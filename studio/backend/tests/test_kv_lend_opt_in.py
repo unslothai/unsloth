@@ -1,0 +1,711 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import core.inference.llama_cpp as lc  # noqa: E402
+
+try:
+    from utils import binary_scan
+except ImportError:
+    binary_scan = None
+
+ENV = "LLAMA_KV_LEND"
+SWITCH = "UNSLOTH_KV_LEND"
+CACHE = ["--moe-cache-mib", "auto"]
+G12 = ["-c", "133888", "-np", "2", "--fit", "on", *CACHE]
+I12 = ["-c", "54784", "-np", "1", "--fit", "on", *CACHE]
+I8 = ["-c", "98560", "-np", "1", "--fit", "on", "--load-mode", "none", *CACHE]
+I16 = ["-c", "74752", "-np", "2", "--kv-unified", "--fit", "on", *CACHE]
+FREE12 = (12015,)
+
+
+def _clear():
+    if binary_scan is not None:
+        binary_scan.clear()
+    getattr(lc._lib_matches, "cache_clear", lambda: None)()
+
+
+@pytest.fixture(autouse = True)
+def _fresh(monkeypatch):
+    for row in lc._PIN_OPT_INS:
+        monkeypatch.delenv(row.env, raising = False)
+        monkeypatch.delenv(row.switch, raising = False)
+    _clear()
+    yield
+    _clear()
+
+
+# KEEP is the last growth fix's log text; the build before it only has KEEP_OLD.
+KEEP = b"%s: KV lend: a MoE cache of %.2f MiB leaves only %.2f MiB of device memory free, %.2f MiB are kept"
+KEEP_OLD = b"%s: KV lend: growth failed: %u -> %u cells do not fit"
+KEPT = b"%s: KV lend: MoE cache kept (LLAMA_KV_LEND_KEEP): %zu of %zu experts stay"
+
+
+def _build(
+    tmp_path: Path,
+    marker: bool = True,
+    keep: bool = True,
+    kept: bool = False,
+) -> str:
+    # LLAMA_KV_LEND_COMPACT alone (no NUL right after the name) is not the switch.
+    keys = (
+        [ENV, "LLAMA_KV_LEND_COMPACT"] if marker else ["LLAMA_KV_LEND_COMPACT", "LLAMA_KV_UNIFIED"]
+    )
+    data = b"\x7fELF" + b"\0" * 32 + b"".join(k.encode() + b"\0" for k in keys) + b"\0" * 32
+    data += (KEEP if keep else KEEP_OLD) + b"\0" + (KEPT + b"\0") * kept
+    (tmp_path / "libllama.so.1.1.1").write_bytes(data)
+    (tmp_path / "libllama.so.1").symlink_to("libllama.so.1.1.1")
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\x7fELF" + b"\0" * 64)
+    return str(server)
+
+
+def _run(
+    binary,
+    args,
+    env = None,
+    arch = "gemma4",
+    backend = "cuda",
+    n_gpus = 1,
+    free = FREE12,
+    model = "m.gguf",
+):
+    env = {} if env is None else env
+    cmd = [binary, "-m", model, *args]
+    done = lc._pin_opt_in_env(
+        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free
+    )
+    return [d for d in done if d == ENV], env
+
+
+def test_measured_12gb_plan_gets_the_measured_cells(tmp_path):
+    done, env = _run(_build(tmp_path), G12)
+    assert done == [ENV] and env[ENV] == "20480"
+    assert int(env[ENV]) < int(G12[1])
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
+    binary = _build(tmp_path)
+    # 12 GB is not measured on the build with the growth fix.
+    assert _run(binary, I12, arch = arch) == ([], {})
+    assert _run(binary, I16, arch = arch, free = FREE16)[1][ENV] == "20480"
+    assert _run(binary, I16, arch = arch, free = FREE24) == ([], {})
+    assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
+
+
+@pytest.mark.parametrize(
+    "free, on",
+    [((6656,), False), ((6657,), True), ((7877,), True), ((8192,), True), ((8193,), False)],
+)
+def test_inkling_2_lends_on_8gb_cuda(tmp_path, free, on):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old, new = _build(old), _build(new, kept = True)
+    run = lambda binary, args = I8, **kw: _run(binary, args, arch = "inkling2_loop", free = free, **kw)[1]
+    assert run(old) == ({ENV: "20480", SHARE: "0"} if on else {})
+    assert run(new) == (KEPT_SET if on else {})
+    assert run(new, backend = "rocm") == run(new, n_gpus = 2) == {}
+    assert run(new, ["-c", "32768", "--load-mode", "none", *CACHE]) == {}
+    # Memory-mapped experts upload too slowly to earn the growth back.
+    mapped = [a for a in I8 if a not in ("--load-mode", "none")]
+    assert run(old, mapped) == run(new, mapped) == run(new, [*mapped, "--mlock"]) == {}
+
+
+@pytest.mark.parametrize("arch", ["qwen4exp", "nemochonk", "qwen35moe", "qwen3moe", None])
+def test_unmeasured_archs_are_left_alone(tmp_path, arch):
+    done, env = _run(_build(tmp_path), G12, arch = arch)
+    assert done == [] and ENV not in env
+
+
+@pytest.mark.parametrize(
+    "free",
+    [
+        (6656,),
+        (8193,),
+        (10240,),
+        (9800,),
+        (13313,),
+        (14500,),
+        (15360,),
+        (17409,),
+        (23000,),
+        (31000,),
+        None,
+        (),
+        (11800, 11800),
+    ],
+)
+def test_outside_the_measured_card_class_is_left_alone(tmp_path, free):
+    done, env = _run(_build(tmp_path), G12, free = free)
+    assert done == [] and ENV not in env
+
+
+@pytest.mark.parametrize("free", [(6657,), (7841,), (8192,)])
+def test_8gb_class_needs_the_kept_cache(tmp_path, free):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    # Without KEEP, a reply after a long chat is slower than without the cache.
+    assert _run(_build(old), [*G12, "--load-mode", "none"], free = free) == ([], {})
+    binary = _build(new, kept = True)
+    pinned = [*G12, "--load-mode", "none"]
+    assert _run(binary, pinned, free = free)[1] == {ENV: "8192", **dict(lc._KV_LEND_KEEP_SETS)}
+    assert _run(binary, G12, free = free) == ([], {})
+    assert _run(binary, pinned, free = free, arch = "nemochonk") == ([], {})
+
+
+@pytest.mark.parametrize("free", [(10241,), (11264,), (12000,), (13312,)])
+def test_12gb_class_edges(tmp_path, free):
+    assert _run(_build(tmp_path), G12, free = free)[0] == [ENV]
+
+
+@pytest.mark.parametrize(
+    "args, env",
+    [
+        (["-c", "133888"], {}),
+        (["-c", "133888", "--moe-cache-mib", "0"], {}),
+        (["-c", "133888", *CACHE, "--moe-cache-mib", "0"], {}),
+        (["-c", "133888", "-ot", "exps=CPU"], {}),
+        (["-c", "40959", *CACHE], {}),  # the lent start would be over half the context
+        (["-c", "20480", *CACHE], {}),
+        (["-c", "0", *CACHE], {}),
+        (CACHE, {}),
+        (["-c", "x", *CACHE], {}),
+    ],
+)
+def test_small_context_or_no_cache_is_left_alone(tmp_path, args, env):
+    done, out = _run(_build(tmp_path), args, env = dict(env))
+    assert done == [] and out == env
+
+
+@pytest.mark.parametrize(
+    "args, env",
+    [
+        (["-c", "40960", *CACHE], {}),
+        (["--ctx-size=133888", "--moe-cache-mib=auto"], {}),
+        (["-c", "8192", *CACHE, "-c", "133888"], {}),
+        ([], {"LLAMA_ARG_CTX_SIZE": "133888", "LLAMA_ARG_MOE_CACHE_MIB": "auto"}),
+        (["-c", "133888", "--moe-cache-mib", "4096"], {}),
+    ],
+)
+def test_context_and_cache_spellings(tmp_path, args, env):
+    done, out = _run(_build(tmp_path), args, env = dict(env))
+    assert done == [ENV] and out[ENV] == "20480"
+
+
+def test_build_without_the_marker_is_left_alone(tmp_path):
+    base = {"PATH": "/usr/bin"}
+    done, env = _run(_build(tmp_path, marker = False), G12, env = dict(base))
+    assert done == [] and env == base
+
+
+@pytest.mark.parametrize("value", ["0", "", "1", "8192", "65536"])
+def test_user_value_wins(tmp_path, value):
+    done, env = _run(_build(tmp_path), G12, env = {ENV: value})
+    assert done == [] and env == {ENV: value}
+
+
+@pytest.mark.parametrize(
+    "backend", ["rocm", "metal", "vulkan", "cpu", "sycl", "unified", "unknown"]
+)
+def test_other_backends_are_left_alone(tmp_path, backend):
+    done, env = _run(_build(tmp_path), G12, backend = backend)
+    assert done == [] and ENV not in env
+
+
+def test_multi_gpu_and_switches(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    assert _run(binary, G12, n_gpus = 2)[0] == []
+    monkeypatch.setenv(SWITCH, "off")
+    assert _run(binary, G12)[0] == []
+    monkeypatch.setenv(SWITCH, "0")
+    assert _run(binary, G12)[0] == []
+    # =on lifts backend, GPU-count and card-class gates, never build, arch, cache or context checks.
+    monkeypatch.setenv(SWITCH, "on")
+    assert _run(binary, G12, backend = "vulkan", n_gpus = 2, free = (23000,))[0] == [ENV]
+    assert _run(binary, ["-c", "133888"])[0] == []
+    assert _run(binary, ["-c", "16384", *CACHE])[0] == []
+    assert _run(binary, G12, arch = "qwen4exp")[0] == []
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _run(_build(stock, marker = False), G12)[0] == []
+
+
+def _backend(
+    arch = "gemma4",
+    gpu = "cuda",
+    free = FREE12,
+):
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = arch
+    b._mtp_draft_gpu_backend = lambda binary: gpu
+    b._detected_gpu_free_mib = free
+    return b
+
+
+def test_spawn_env_uses_the_planned_free_vram_and_copies(tmp_path):
+    base = {"PATH": "/usr/bin"}
+    cmd = [_build(tmp_path), "-m", "m.gguf", *G12]
+    out = _backend()._pin_opt_in_spawn_env(cmd, base, (0,))
+    assert base == {"PATH": "/usr/bin"} and out is not None and out[ENV] == "20480"
+    assert (_backend(free = (14500,))._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
+    assert (_backend(free = None)._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
+    assert (_backend(gpu = "rocm")._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
+    assert (_backend()._pin_opt_in_spawn_env(cmd, base, (0, 1)) or {}).get(ENV) is None
+    assert (_backend()._pin_opt_in_spawn_env(cmd, base, (0,), cpu_only = True) or {}).get(ENV) is None
+    # A backend object from before this field (no load yet) stays closed.
+    b = _backend()
+    del b._detected_gpu_free_mib
+    assert (b._pin_opt_in_spawn_env(cmd, base, (0,)) or {}).get(ENV) is None
+
+
+def test_spawn_env_without_the_marker_is_none(tmp_path):
+    cmd = [_build(tmp_path, marker = False), "-m", "m.gguf", *G12]
+    for arch in ("gemma4", "nemochonk"):
+        assert _backend(arch)._pin_opt_in_spawn_env(cmd, {"PATH": "/usr/bin"}, (0,)) is None
+
+
+def test_row_reads_the_switch_in_libllama():
+    kept, row = [r for r in lc._PIN_OPT_INS if r.env == ENV][:2]
+    for r, cells in ((kept, "8192"), (row, "20480")):
+        assert r.globs == lc._LLAMA_LIB_GLOBS and r.value == cells and r.switch == SWITCH
+    assert int(row.value) == lc._KV_LEND_CELLS and int(kept.value) == lc._KV_LEND_KEEP_CELLS
+
+
+SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+KEPT_SET = {
+    ENV: "8192",
+    SHARE: "0",
+    f"{ENV}_KEEP": "2",
+    f"{ENV}_SHRINK": "1",
+    f"{ENV}_SHRINK_FIRST": "1",
+    f"{ENV}_STEP": "8192",
+}
+
+
+def test_lending_launch_turns_studios_shared_compute_buffers_off(tmp_path, monkeypatch):
+    # llama.cpp turns lending off under LLAMA_SHARE_COMPUTE_BUFFERS=1.
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1", "PATH": "/usr/bin"})
+    assert done == [ENV] and env == {ENV: "20480", SHARE: "0", "PATH": "/usr/bin"}
+
+
+def test_lending_launch_opts_out_of_the_shared_by_default_builds(tmp_path, monkeypatch):
+    # llama.cpp v1.2.0 shares draft compute buffers when unset, which the =1 check cannot see.
+    monkeypatch.delenv(SHARE, raising = False)
+    binary = _build(tmp_path)
+    for arch, args, free in (
+        ("gemma4", G12, FREE12),
+        ("nemochonk", N24, FREE24),
+    ):
+        done, env = _run(binary, args, arch = arch, free = free)
+        assert done == [ENV] and env == {ENV: "20480", SHARE: "0"}, (arch, free)
+    done, env = _run(binary, G12, free = (14500,))
+    assert done == [] and env == {}
+
+
+def test_users_shared_compute_buffers_keep_lending_off(tmp_path, monkeypatch):
+    monkeypatch.setenv(SHARE, "1")
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1"})
+    assert done == [] and env == {SHARE: "1"}
+    # =on never overrides the user's own value.
+    monkeypatch.setenv(SWITCH, "on")
+    _clear()
+    done, env = _run(
+        _build(tmp_path / "on" if (tmp_path / "on").mkdir() is None else tmp_path),
+        G12,
+        env = {SHARE: "1"},
+    )
+    assert done == [] and env == {SHARE: "1"}
+
+
+@pytest.mark.parametrize("value", ["0", "", "2"])
+def test_other_shared_buffer_values_are_kept(tmp_path, monkeypatch, value):
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: value})
+    assert done == [ENV] and env == {ENV: "20480", SHARE: value}
+
+
+@pytest.mark.parametrize(
+    "kw", [{"backend": "rocm"}, {"free": (14500,)}, {"arch": "qwen4exp"}, {"n_gpus": 2}]
+)
+def test_shared_buffers_stay_when_lending_is_not_set(tmp_path, monkeypatch, kw):
+    # The Gemma ROCm 16 GB Auto launch shares buffers and keeps them while it is not lending.
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G12, env = {SHARE: "1"}, **kw)
+    assert done == [] and env == {SHARE: "1"}
+
+
+def test_spawn_env_drops_shared_buffers_on_a_copy(tmp_path, monkeypatch):
+    monkeypatch.delenv(SHARE, raising = False)
+    base = {"PATH": "/usr/bin", SHARE: "1"}
+    cmd = [_build(tmp_path), "-m", "m.gguf", *G12]
+    out = _backend()._pin_opt_in_spawn_env(cmd, base, (0,))
+    assert base == {"PATH": "/usr/bin", SHARE: "1"}
+    assert out is not None and out[ENV] == "20480" and out[SHARE] == "0"
+
+
+def test_row_drops_only_the_shared_buffers_switch():
+    kept, row = [r for r in lc._PIN_OPT_INS if r.env == ENV][:2]
+    assert row.drops == kept.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
+    assert row.sets == ((SHARE, "0"),) and {ENV: kept.value, **dict(kept.sets)} == KEPT_SET
+    others = [r for r in lc._PIN_OPT_INS if r.env != ENV]
+    assert all(r.drops == () and SHARE not in dict(r.sets) for r in others)
+
+
+G16 = ["-c", "139776", "-np", "2", "--fit", "on", *CACHE]
+Q16 = ["-c", "172032", "-np", "2", "--fit", "on", *CACHE]
+N24 = ["-c", "514560", "-np", "2", "--fit", "on", *CACHE]
+FREE16 = (16236,)
+FREE24 = (24100,)
+
+
+Q4KXL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+
+
+@pytest.mark.parametrize("free", [(11961,), (15361,), (15754,), FREE16, (17408,), (23000,), FREE24])
+@pytest.mark.parametrize(
+    "args", [Q16, ["-c", "65536", *CACHE], ["-c", "131072", "-np", "1", *CACHE]]
+)
+def test_qwen4_on_cuda_never_lends(tmp_path, args, free):
+    # On CUDA, Qwen4 lending slows long prompts and gains no decode speed past them.
+    assert _run(_build(tmp_path), [*Q4KXL, *args], arch = "qwen4exp", free = free) == ([], {})
+
+
+@pytest.mark.parametrize(
+    "free, on", [((15360,), 0), ((15361,), 1), (FREE16, 1), ((17409,), 0), (FREE24, 0)]
+)
+def test_qwen4_q4_k_xl_lends_on_16gb_rocm(tmp_path, free, on):
+    binary = _build(tmp_path)
+    kw = dict(arch = "qwen4exp", backend = "rocm", free = free)
+    assert _run(binary, [*Q4KXL, *Q16], **kw)[0] == [ENV] * on
+    # Other quants are unmeasured on ROCm.
+    assert _run(binary, ["-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf", *Q16], **kw)[0] == []
+
+
+@pytest.mark.parametrize(
+    "free, on", [((15360,), 0), ((15361,), 1), ((15909,), 1), ((17408,), 1), (FREE24, 0)]
+)
+def test_gemma_lends_on_16gb_cuda_not_rocm(tmp_path, free, on):
+    binary = _build(tmp_path, kept = True)
+    done, env = _run(binary, G16, free = free)
+    assert done == [ENV] * on
+    if on:
+        assert env == KEPT_SET
+    # On RX 9060 XT the growth costs too much prompt time to earn back.
+    assert _run(binary, G16, backend = "rocm", free = free) == ([], {})
+
+
+def test_gemma_does_not_lend_on_16gb_when_a_growth_empties_the_cache(tmp_path):
+    binary = _build(tmp_path)
+    shared = {SHARE: "1"}
+    assert _run(binary, G16, free = FREE16) == ([], {})
+    assert _run(binary, G16, env = dict(shared), free = FREE16) == ([], shared)
+    assert _run(binary, G12)[1] == {ENV: "20480", SHARE: "0"}
+    assert _run(binary, I16, arch = "inkling2", free = FREE16)[1] == {ENV: "20480", SHARE: "0"}
+
+
+@pytest.mark.parametrize("value", ["0", " 0 ", ""])
+def test_a_user_who_turns_keep_off_does_not_lend_on_16gb_gemma(tmp_path, value):
+    off = {f"{ENV}_KEEP": value}
+    binary = _build(tmp_path, kept = True)
+    assert _run(binary, G16, env = dict(off), free = FREE16) == ([], off)
+    assert _run(binary, G12, env = dict(off)) == ([ENV], {**off, ENV: "20480", SHARE: "0"})
+
+
+@pytest.mark.parametrize(
+    "free, on", [((10240,), 0), ((10241,), 1), (FREE12, 1), ((13312,), 1), ((13313,), 0)]
+)
+def test_gemma_on_12gb_keeps_the_cache_when_the_build_can(tmp_path, free, on):
+    binary = _build(tmp_path, kept = True)
+    assert _run(binary, G12, free = free) == ([ENV] * on, KEPT_SET if on else {})
+    assert _run(binary, G12, backend = "rocm", free = free) == ([], {})
+
+
+G10 = ["-c", "119040", "-np", "1", "--fit", "on", "--load-mode", "none", *CACHE]
+RTX3080 = dict(free = (9928,), model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+
+
+@pytest.mark.parametrize(
+    "free, on", [((8704,), 0), ((8705,), 1), ((9500,), 1), ((9928,), 1), ((10240,), 1)]
+)
+def test_gemma_on_10gb_lends_with_the_kept_cache(tmp_path, linux, free, on):
+    done, env = _run(_build(tmp_path, kept = True), G10, **{**RTX3080, "free": free})
+    assert (done, env) == (([ENV], KEPT_SET) if on else ([], {}))
+
+
+def test_gemma_on_10gb_needs_a_build_that_keeps_the_cache(tmp_path, linux):
+    assert _run(_build(tmp_path), G10, **RTX3080) == ([], {})
+
+
+def test_gemma_on_10gb_lends_only_with_the_measured_quant(tmp_path, linux):
+    other = {**RTX3080, "model": "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf"}
+    assert _run(_build(tmp_path, kept = True), G10, **other) == ([], {})
+
+
+def test_gemma_on_10gb_stays_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert _run(_build(tmp_path, kept = True), G10, **RTX3080) == ([], {})
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [*G10, "--spec-type", "draft-mtp", "--model-draft", "d.gguf"],
+        [*G10, "--spec-type", "draft-dflash", "--model-draft", "d.gguf"],
+        ["-c", "119040", "--fit", "on", "--load-mode", "mmap", *CACHE],
+        ["-c", "32768", "--fit", "on", "--load-mode", "none", *CACHE],
+        ["-c", "119040", "--fit", "on", "--load-mode", "none"],
+    ],
+)
+def test_gemma_on_10gb_lends_only_as_measured(tmp_path, linux, args):
+    assert _run(_build(tmp_path, kept = True), args, **RTX3080) == ([], {})
+
+
+def test_the_switch_turns_10gb_lending_off(tmp_path, linux, monkeypatch):
+    monkeypatch.setenv(SWITCH, "0")
+    assert _run(_build(tmp_path, kept = True), G10, **RTX3080) == ([], {})
+
+
+def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(tmp_path, monkeypatch):
+    monkeypatch.delenv(SHARE, raising = False)
+    done, env = _run(_build(tmp_path), G16, env = {SHARE: "1"}, backend = "rocm", free = FREE16)
+    assert done == [] and env == {SHARE: "1"}
+
+
+@pytest.mark.parametrize(
+    "free, on",
+    [((22528,), False), ((23500,), True), (FREE24, True), ((24577,), False), (FREE16, False)],
+)
+def test_nemochonk_24gb_class(tmp_path, free, on):
+    assert _run(_build(tmp_path), N24, arch = "nemochonk", free = free)[0] == ([ENV] if on else [])
+
+
+def test_nemochonk_is_one_cuda_card(tmp_path):
+    binary = _build(tmp_path)
+    assert _run(binary, N24, arch = "nemochonk", backend = "rocm", free = FREE24)[0] == []
+    assert _run(binary, N24, arch = "nemochonk", free = FREE24, n_gpus = 2)[0] == []
+
+
+@pytest.mark.parametrize("arch, args, free", [("gemma4", G12, FREE12), ("nemochonk", N24, FREE24)])
+def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, args, free):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old = _build(old, keep = False)
+    assert _run(old, args, arch = arch, free = free) == ([], {})
+    assert _run(_build(new), args, arch = arch, free = free)[1] == {ENV: "20480", SHARE: "0"}
+    monkeypatch.setenv(SWITCH, "on")
+    assert _run(old, args, arch = arch, free = free) == ([], {})
+
+
+def test_every_lend_row_keeps_the_shared_conditions():
+    rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
+    assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (6656, 8192)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (8704, 10240)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
+        (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+    ]
+    when = {
+        lc._KV_LEND_FREE_MIB_8: lc._kv_lend_keep_pinned_launch,
+        lc._KV_LEND_FREE_MIB_10: lc._kv_lend_10gb_launch,
+    }
+    for i in (6, 4, 3, 2, 0):
+        kept = rows.pop(i)
+        assert kept.when is when.get(kept.free_mib, lc._kv_lend_keep_launch)
+        assert kept.value == "8192"
+        assert kept.switch == SWITCH and kept.single_gpu and kept.drops == ((SHARE, "1"),)
+        assert kept.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+        assert kept.sets == lc._KV_LEND_KEEP_SETS
+    for r in rows:
+        assert r.switch == SWITCH and r.value == "20480" and r.single_gpu
+        q4 = r.archs == lc._QWEN4_ARCHS
+        small = r.free_mib == lc._KV_LEND_FREE_MIB_8
+        assert r.when is (
+            lc._kv_lend_q4_k_xl_launch
+            if q4
+            else lc._kv_lend_pinned_launch
+            if small
+            else lc._kv_lend_launch
+        )
+        assert r.drops == ((SHARE, "1"),)
+        assert r.sets == ((SHARE, "0"),) and r.markers == (lc._KV_LEND_FREE_KEEP_MARKER,)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "0.03.825.855 I kv_lend_init: KV lend: on, 20480 of 172032 cells allocated, 1965.62 MiB of device KV lent",
+        "0.03.900.001 I kv_lend_init: KV lend off: not a target context (draft / MTP context) (LLAMA_KV_LEND=20480)",
+        "I kv_lend_init: KV lend off: shared compute buffers (LLAMA_SHARE_COMPUTE_BUFFERS=1) are not audited",
+        "kv_lend_init: KV lend: on, 20480 of 139776 cells allocated",
+    ],
+)
+def test_kv_lend_status_lines_are_recognised(line):
+    assert lc._kv_lend_status_line(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "0.06.054.683 I kv_lend_measure_compute: KV lend: device compute buffers 491.68 MiB at 20480 cells",
+        "0.09.000.000 I kv_lend_grow: KV lend: growth 1 (sequence state restore, need 24311): 20480 -> 40960",
+        "please explain KV lend: on and off",
+        "user: kv_lend_init: KV lend: on",
+        "",
+    ],
+)
+def test_other_lines_are_not_kv_lend_status(line):
+    assert not lc._kv_lend_status_line(line)
+
+
+def test_forced_lending_prefers_the_row_measured_on_this_card(tmp_path, monkeypatch):
+    monkeypatch.setenv(SWITCH, "on")
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old, new = _build(old), _build(new, kept = True)
+    for free in (FREE16, FREE12, FREE24):
+        assert _run(new, G16, free = free)[1] == KEPT_SET
+        assert _run(old, G16, free = free)[1] == {ENV: "20480", SHARE: "0"}
+
+
+PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
+DRAFTER = ["--spec-type", "draft-mtp", "--model-draft", "d.gguf"]
+KEEP_LAUNCHES = {
+    "gemma 8 GB": ([*G12, *DRAFTER, "--load-mode", "none"], {"free": (7841,)}),
+    "gemma 10 GB, no drafter": (G10, RTX3080),
+    "gemma 12 GB": ([*G12, *DRAFTER], {}),
+    "gemma 12 GB, no drafter": (G12, {}),
+    "gemma 16 GB": ([*G16, *DRAFTER], {"free": FREE16}),
+    "inkling 8 GB": (I8, {"free": (7841,), "arch": "inkling2"}),
+}
+
+
+def _repaired(binary: str) -> str:
+    lib = Path(binary).with_name("libllama.so.1.1.1")
+    lib.write_bytes(lib.read_bytes() + b"LLAMA_KV_LEND_DRAFT\0")
+    _clear()
+    return binary
+
+
+@pytest.mark.parametrize("name", KEEP_LAUNCHES)
+def test_kept_cache_leaves_the_logits_save_out_until_the_build_is_repaired(tmp_path, linux, name):
+    args, kw = KEEP_LAUNCHES[name]
+    binary = _build(tmp_path, kept = True)
+    env = _run(binary, args, **kw)[1]
+    assert env[f"{ENV}_KEEP"] == "2" and env[SHARE] == "0"
+    cmd = [binary, "-m", "m.gguf", *args]
+    assert lc._kv_lend_logits_env(cmd, env) == {**env, PRESERVE: "0"}
+    for own in ("0", "1"):
+        assert lc._kv_lend_logits_env(cmd, {**env, PRESERVE: own}) is None
+    assert lc._kv_lend_logits_env([_repaired(binary), *cmd[1:]], env) is None
+
+
+def test_shared_compute_buffers_lose_the_kept_cache_instead(tmp_path, monkeypatch):
+    cmd = [_build(tmp_path, kept = True), "-m", "m.gguf", *G12]
+    env = {ENV: "8192", f"{ENV}_KEEP": "2", f"{ENV}_STEP": "8192"}
+    for share in ({}, {SHARE: "1"}):
+        assert lc._kv_lend_logits_env(cmd, {**env, **share}) == {
+            ENV: "8192",
+            f"{ENV}_STEP": "8192",
+            **share,
+        }
+    monkeypatch.setenv(f"{ENV}_KEEP", "2")
+    assert lc._kv_lend_logits_env(cmd, env) is None
+
+
+def test_launches_without_the_kept_cache_are_left_alone(tmp_path):
+    cmd = [_build(tmp_path, kept = True), "-m", "m.gguf", *G12]
+    for env in (
+        {},
+        {SHARE: "0"},
+        {ENV: "20480", SHARE: "0"},
+        {ENV: "8192", f"{ENV}_KEEP": "0", SHARE: "0"},
+        {ENV: "0", f"{ENV}_KEEP": "2", SHARE: "0"},
+        {ENV: "x", f"{ENV}_KEEP": "2", SHARE: "0"},
+    ):
+        assert lc._kv_lend_logits_env(cmd, env) is None, env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the stand-in server is a shell script")
+def test_a_retried_launch_gets_it_too(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    binary, seen = _build(tmp_path, kept = True), tmp_path / "seen"
+    Path(binary).write_text(f'#!/bin/sh\necho "${PRESERVE}" > "{seen}"\n')
+    Path(binary).chmod(0o755)
+    env = {**os.environ, ENV: "8192", f"{ENV}_KEEP": "2", SHARE: "0"}
+    b = lc.LlamaCppBackend()
+    try:
+        assert b._start_llama_process([binary, "-m", "m.gguf"], env, child_gpu_physical_ids = None)
+        b._process.wait(30)
+    finally:
+        b._kill_process()
+    assert seen.read_text().strip() == "0"
+
+
+def test_stored_launches_with_the_kept_cache_carry_it():
+    """Only the libraries made for the tests lack the repair, so only their launches turn the other switch off."""
+    import _launch_plan_harness as H
+
+    golden = Path(__file__).parent / "fixtures" / "launch_plan" / "golden.txt"
+    rows = [
+        r.split(" env=") for r in golden.read_text(encoding = "utf-8").splitlines() if f"{ENV}=" in r
+    ]
+    kept = [cell for cell, env in rows if f"{ENV}_KEEP=" in env]
+    stub = [
+        cell
+        for cell in kept
+        if H.PROFILES.get(cell.split("  ")[0].rsplit("|", 1)[1], {}).get("pin_oi_lib")
+    ]
+    assert len(kept) > len(stub) > 0
+    assert [cell for cell, env in rows if f"{PRESERVE}=0" in env] == stub
+
+
+def test_a_release_without_the_repair_still_gets_it(tmp_path):
+    """b13656-mix-852f67f and earlier free the logits too soon."""
+    import json
+
+    import _launch_plan_harness as H
+
+    H.needs_fork()
+    release = json.loads(json.dumps(H.load_release()))
+    marker = lc._KV_LEND_SAMPLED_MARKER.decode()
+    for group in release["strings"]:
+        group["has"] = [name for name in group["has"] if marker not in name]
+    assert release != H.load_release()
+    old = tmp_path / "older_release.json"
+    old.write_text(json.dumps(release), encoding = "utf-8")
+    cells = [f"cuda-{system}|gemma4_26b_a4b_q4kxl|v16|g4|r64|auto" for system in ("linux", "win")]
+    new, older = H.plan_variants(
+        tmp_path / "plans",
+        [(cells, {}, {"LAUNCH_PLAN_RELEASE": path}) for path in ("1", str(old))],
+    )
+    for cell in cells:
+        env, was = new[cell][0]["env_added"], older[cell][0]["env_added"]
+        assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
+        assert was[PRESERVE] == "0"
+        assert new[cell][2] == older[cell][2]

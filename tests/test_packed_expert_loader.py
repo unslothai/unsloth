@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Per-expert compressed-tensors NVFP4 / MXFP8 checkpoints load into packed fused expert stacks (transformers 5):
-the exact checkpoint bytes, no missing / unexpected keys, a 16-bit kill switch, and a plain-transformers baseline
-that shows the defect (NVFP4 experts scaled by their global scale, MXFP8 experts failing to convert)."""
 
 import json
 import os
+import sys
 
 import pytest
 import torch
@@ -181,6 +179,66 @@ def test_kill_switch_installs_the_same_values_in_16_bit(checkpoint, monkeypatch)
         assert torch.equal(dense, packed.dequantize(torch.bfloat16))
 
 
+def _write_mixed_checkpoint(path):
+    """Layer 0 experts NVFP4, layer 1 experts FP8 with one scale per row, as Qwen3.6-35B-A3B-NVFP4 ships."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from _nvfp4_fixtures import _FP8_W, fp8_channel_tensors
+    from safetensors.torch import load_file, save_file
+
+    _write_checkpoint(path, "nvfp4")
+    torch.manual_seed(1)
+    file = os.path.join(path, "model.safetensors")
+    state, want = load_file(file), {}
+    for key in [k for k in state if ".layers.1.mlp.experts." in k]:
+        value = state.pop(key)
+        if key.endswith(".weight_packed"):
+            stem = key[: -len(".weight_packed")]
+            weight = torch.randn(value.shape[0], 2 * value.shape[1])
+            codes, scale = fp8_channel_tensors(weight)
+            state[f"{stem}.weight"], state[f"{stem}.weight_scale"] = codes, scale
+            want[stem] = codes.float() * scale.float()
+    save_file(state, file, metadata = {"format": "pt"})
+    with open(os.path.join(path, "config.json")) as f:
+        config = json.load(f)
+    quant = config["quantization_config"]
+    quant["config_groups"]["group_0"]["format"] = "nvfp4-pack-quantized"
+    quant["config_groups"]["group_1"] = {
+        "targets": [r"re:.*layers\.1\.mlp\.experts\.\d+\.(gate|up|down)_proj$"],
+        "weights": _FP8_W,
+        "format": "float-quantized",
+    }
+    quant["config_groups"]["group_0"]["targets"] = [
+        r"re:.*layers\.0\.mlp\.experts\.\d+\.(gate|up|down)_proj$"
+    ]
+    quant["format"] = "mixed-precision"
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump(config, f)
+    prefix = "model.layers.1.mlp.experts"
+    row = lambda e, *projs: torch.cat([want[f"{prefix}.{e}.{p}"] for p in projs])  # noqa: E731
+    return {
+        "gate_up_proj": torch.stack([row(e, "gate_proj", "up_proj") for e in range(E)]),
+        "down_proj": torch.stack([row(e, "down_proj") for e in range(E)]),
+    }
+
+
+@pytest.mark.parametrize("mode", ["packed", "older_zoo", "dense"])
+def test_nvfp4_and_fp8_expert_layers_in_one_model(tmp_path, monkeypatch, mode):
+    want = _write_mixed_checkpoint(str(tmp_path))
+    monkeypatch.setenv(pel.PACKED_EXPERTS_ENV, "0" if mode == "dense" else "1")
+    if mode != "dense":
+        monkeypatch.setattr(pel, "_runs_row_scaled_fp8", lambda: mode == "packed")
+    assert pel.install_packed_expert_loading()
+    model, info = _load(str(tmp_path))
+    assert not info, info
+    first, second = (layer.mlp.experts._parameters for layer in model.model.layers)
+    for name, stack in want.items():
+        param = second[name]
+        assert (type(param) is pe.Fp8BlockExpertParam) == (mode == "packed")
+        assert (type(first[name]) is pe.Nvfp4ExpertParam) == (mode != "dense")
+        got = param.dequantize(torch.bfloat16) if mode == "packed" else param
+        assert torch.equal(got, stack.to(torch.bfloat16))
+
+
 def test_a_partly_packed_checkpoint_is_left_to_transformers(tmp_path, monkeypatch):
     want = _write_checkpoint(str(tmp_path), "nvfp4")
     from safetensors.torch import load_file, save_file
@@ -203,8 +261,16 @@ def test_prefix_matching_and_format_detection():
         pel._match_prefix("model.language_model.layers.10.mlp.experts", prefixes)
         == "model.layers.10.mlp"
     )
+    # Prediction layers count from 0 again: they are never a model layer's experts.
+    assert (
+        pel._match_prefix("model.language_model.layers.0.mlp.experts", prefixes)
+        == "model.layers.0.mlp"
+    )
+    assert pel._match_prefix("mtp.layers.0.mlp.experts", prefixes) == "mtp.layers.0.mlp"
+    assert pel._match_prefix("model.layers.0.mlp.experts", ["mtp.layers.0.mlp"]) is None
     # Ambiguous tails decline rather than guess.
-    assert pel._match_prefix("model.language_model.layers.0.mlp.experts", prefixes) is None
+    two = ["model.layers.0.mlp", "draft.layers.0.mlp"]
+    assert pel._match_prefix("model.language_model.layers.0.mlp.experts", two) is None
     assert pel._match_prefix("model.layers.0.mlp.shared_expert", prefixes) is None
     u8, f8, f32 = torch.uint8, torch.float8_e4m3fn, torch.float32
     ct = {
@@ -334,8 +400,7 @@ def test_malformed_scales_are_refused(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("pread", ["1", "0"])
 def test_packed_experts_read_with_pread_where_wanted(checkpoint, monkeypatch, pread):
-    """UNSLOTH_SAFETENSORS_PREAD=1 (what a unified-memory GPU gets by default) opens every expert shard with pread,
-    0 keeps mmap; the installed bytes are the checkpoint's either way."""
+    """UNSLOTH_SAFETENSORS_PREAD=1 is what a unified-memory GPU gets by default."""
     import sys
 
     import safetensors

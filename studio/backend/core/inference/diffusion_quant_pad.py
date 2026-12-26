@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pads int8 Linear rows up to torch._int_mm's >16 floor, pad rows repeat row 0 (zero row gives
-NaN); wrap after loading, since it reparents the Linear; wrap raises on non-per-row granularity"""
+"""Pads int8 Linear rows for torch._int_mm with copies of row 0 (a zero row gives NaN); wrap after loading."""
 
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ DEFAULT_PAD_TO = 32
 
 
 def _weight_tensors(module: Any) -> tuple:
-    """Attributes sit on weight itself for torchao subclasses; check .data too for a wrapping Parameter."""
     weight = getattr(module, "weight", None)
     if weight is None:
         return ()
@@ -29,14 +27,13 @@ def _weight_tensors(module: Any) -> tuple:
 
 
 def is_quantized_linear(module: Any) -> bool:
-    """Dense Linears need no row padding (F.linear has no row floor), so callers skip rather than fail."""
     if not isinstance(module, nn.Linear):
         return False
     return any(hasattr(t, "__tensor_flatten__") for t in _weight_tensors(module))
 
 
 def activation_granularity_is_per_row(module: Any) -> Optional[bool]:
-    """Per-row check over both torchao layouts; None when unrecognised, so callers refuse, not assume."""
+    """None when unrecognised, so callers refuse, not assume."""
     for tensor in _weight_tensors(module):
         kwargs = getattr(tensor, "act_quant_kwargs", None)
         granularity = getattr(kwargs, "granularity", None)
@@ -55,13 +52,6 @@ def activation_granularity_is_per_row(module: Any) -> Optional[bool]:
 
 
 class PadToMinM(nn.Module):
-    """Wrap ``inner`` so its GEMM never sees fewer than ``pad_to`` activation rows (>= ``min_m``).
-
-    Shape-preserving: the caller's leading dims come back untouched. Only the FLATTENED row
-    count is padded, and only when it is below ``pad_to``, so a module that is small on one call
-    and large on the next pays nothing on the large one.
-    """
-
     def __init__(
         self,
         inner: nn.Linear,
@@ -71,7 +61,6 @@ class PadToMinM(nn.Module):
         super().__init__()
         self.inner = inner
         self.min_m = int(min_m)
-        # pad_to may exceed min_m for shape stability but never fall below it, or the floor is not cleared.
         self.pad_to = max(int(pad_to or min_m), self.min_m)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -80,14 +69,14 @@ class PadToMinM(nn.Module):
         flat = x.reshape(-1, x.shape[-1])
         m = flat.shape[0]
         if m == 0:
-            # torchao returns a zero-row input unprojected (wrong width), so build the empty result.
+            # torchao returns a zero-row input unprojected (wrong width).
             return x.new_empty((*lead, self.inner.out_features))
         if _thread_compiling():
             # Branch-free: `m < pad_to` would guard a dynamic row count; dynamo <= 2.8 rejects sym_max.
             rows = torch.arange((m + self.pad_to + abs(m - self.pad_to)) // 2, device = flat.device)
             out = self.inner(flat.index_select(0, torch.where(rows < m, rows, 0)))[:m]
         elif m < self.pad_to:
-            # Normalise everything below pad_to, not just below min_m, so one row count gives one inductor graph.
+            # Pad everything below pad_to, not just below min_m, so one row count gives one graph.
             flat = torch.cat([flat, flat[:1].expand(self.pad_to - m, -1)], dim = 0)
             out = self.inner(flat)[:m]
         else:
@@ -95,7 +84,6 @@ class PadToMinM(nn.Module):
         return out.reshape(*lead, out.shape[-1])
 
     def __getattr__(self, name: str) -> Any:
-        # Forward attribute access to the inner Linear (callers read e.g. `to_q.weight.dtype`).
         try:
             return super().__getattr__(name)
         except AttributeError:
@@ -126,7 +114,6 @@ class PadToMinM(nn.Module):
         unexpected_keys: list,
         error_msgs: list,
     ) -> None:
-        """Maps unwrapped keys to inner. before recursion, so unwrapped checkpoints load into wrappers."""
         for key in [k for k in state_dict if k.startswith(prefix)]:
             leaf = key[len(prefix) :]
             if not leaf or leaf.startswith("inner."):
@@ -141,7 +128,7 @@ class PadToMinM(nn.Module):
 
 
 class ZeroRowSafeLinear(nn.Module):
-    """Answer an EMPTY activation here: torchao NVFP4's global-scale ``max()`` raises on ``numel() == 0``."""
+    """torchao NVFP4's global-scale max() raises on an empty activation."""
 
     def __init__(self, inner: nn.Linear) -> None:
         super().__init__()
@@ -149,7 +136,6 @@ class ZeroRowSafeLinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.numel() == 0:
-            # The bias add broadcasts over zero elements, kept so the result matches F.linear's.
             out = x.new_zeros((*x.shape[:-1], self.inner.out_features))
             bias = getattr(self.inner, "bias", None)
             return out if bias is None else out + bias
@@ -167,7 +153,6 @@ class ZeroRowSafeLinear(nn.Module):
             return getattr(inner, name)
 
     def state_dict(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        """Emit the inner Linear's tensors under the wrapper's prefix, loadable unwrapped."""
         destination = kwargs.pop("destination", args[0] if args else None)
         prefix = kwargs.pop("prefix", args[1] if len(args) > 1 else "")
         keep_vars = kwargs.pop("keep_vars", args[2] if len(args) > 2 else False)
@@ -186,7 +171,6 @@ class ZeroRowSafeLinear(nn.Module):
         unexpected_keys: list,
         error_msgs: list,
     ) -> None:
-        """Accept the unwrapped key names ``state_dict`` above writes, and hand them to ``inner``."""
         for key in [k for k in state_dict if k.startswith(prefix)]:
             leaf = key[len(prefix) :]
             if not leaf or leaf.startswith("inner."):
@@ -198,7 +182,6 @@ class ZeroRowSafeLinear(nn.Module):
 
 
 def wrap_zero_row_linears(model: nn.Module, fqns: Iterable[str]) -> tuple[str, ...]:
-    """Wrap each Linear in ``fqns`` in a ``ZeroRowSafeLinear``; idempotent, and never stacks on ``PadToMinM``."""
     done: list[str] = []
     for fqn in sorted(set(fqns)):
         parent_name, _, leaf = fqn.rpartition(".")
@@ -220,7 +203,7 @@ def padding_is_bitwise_exact(
     *,
     pad_to: int = DEFAULT_PAD_TO,
 ) -> bool:
-    """Test-only: too costly for a per-module load gate, and it cannot replace the granularity check."""
+    """Test-only: too costly for a per-module load gate, and cannot replace the granularity check."""
     weight = getattr(module, "weight", None)
     device = getattr(weight, "device", "cpu")
     dtype = getattr(weight, "dtype", torch.bfloat16)
@@ -239,7 +222,6 @@ def wrap_small_m_linears(
     pad_to: Optional[int] = DEFAULT_PAD_TO,
     require_per_row: bool = True,
 ) -> tuple[str, ...]:
-    """Wraps only the named Linears; a quantised one whose activation granularity is unproven raises."""
     done: list[str] = []
     for fqn in sorted(set(fqns)):
         parent_name, _, leaf = fqn.rpartition(".")
@@ -247,7 +229,6 @@ def wrap_small_m_linears(
             parent = model.get_submodule(parent_name) if parent_name else model
             module = getattr(parent, leaf)
         except AttributeError:
-            # a family token matching nothing on this variant is not an error
             continue
         # Skips dense Linears and already-wrapped PadToMinM (not an nn.Linear), so no double pad.
         if not is_quantized_linear(module):
@@ -265,9 +246,6 @@ def wrap_small_m_linears(
 
 
 def matching_linear_fqns(model: nn.Module, name_tokens: Iterable[str]) -> tuple[str, ...]:
-    """Every quantized-Linear fqn in ``model`` containing one of ``name_tokens`` (substring,
-    case-insensitive) -- the same matching rule ``make_filter_fn`` uses for exclusions, so the
-    pad list and the exclude list are read the same way."""
     tokens = tuple(t.lower() for t in name_tokens if t)
     if not tokens:
         return ()

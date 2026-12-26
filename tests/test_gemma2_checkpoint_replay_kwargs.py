@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Reentrant checkpointing replays each layer after the loop: a Gemma2 layer that is not a
-GradientCheckpointingLayer (transformers < 4.53) must replay with its own use_sliding_window,
-not the last layer's, else the recomputed forward and its gradients differ from the eager ones."""
 
 import types
 
@@ -18,14 +15,11 @@ N_LAYERS = 4
 
 
 class _WindowLayer(torch.nn.Module):
-    """Plain nn.Module like transformers 4.52's Gemma2DecoderLayer; output depends on the window flag."""
-
     def __init__(self, idx, seen):
         super().__init__()
         self.idx = idx
         self.seen = seen
         self.weight = torch.nn.Parameter(torch.full((1,), 1.0 + 0.1 * idx))
-        # Skips the shared rotary build: these layers never read position embeddings.
         self.self_attn = types.SimpleNamespace(rotary_emb = None)
 
     def forward(
@@ -42,9 +36,8 @@ class _WindowLayer(torch.nn.Module):
 
 
 def _run(gradient_checkpointing, monkeypatch):
-    # transformers >= 4.53 Gemma2 layers are GradientCheckpointingLayer and take the other branch.
+    # transformers >= 4.53 Gemma2 layers take the other branch, so force this one.
     monkeypatch.setattr(llama_module, "GradientCheckpointingLayer", type(None))
-    # The final norm's Triton kernel needs a GPU; the replay under test is before it.
     monkeypatch.setattr(llama_module, "fast_rms_layernorm", lambda norm, X, **_: norm(X))
     config = transformers.Gemma2Config(
         vocab_size = 32,
@@ -79,5 +72,4 @@ def test_replay_uses_each_layers_sliding_window(monkeypatch):
     torch.testing.assert_close(torch.cat(grads), torch.cat(eager))
     forward, replay = seen[:N_LAYERS], seen[N_LAYERS:]
     assert forward == [(i, i % 2 == 0) for i in range(N_LAYERS)]
-    # Backward recomputes every layer, last first; each with its own flag.
     assert sorted(replay) == forward, replay

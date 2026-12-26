@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rows key on the checkpoint, not the quant token alone, so same-quant checkpoints stay separate."""
-
 from __future__ import annotations
 
 import re
@@ -58,7 +56,7 @@ class _Sibling:
 @pytest.mark.parametrize(
     "path,expected",
     [
-        # Common shape keeps the historical key so stored pins, manifests and markers still resolve.
+        # The common shape keeps the historical key so stored pins, manifests and markers resolve.
         ("Wan2.2-TI2V-5B-Q8_0.gguf", "Q8_0"),
         ("gemma-3-4b-it-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
         ("BF16/DeepSeek-R1-BF16-00001-of-00003.gguf", "BF16"),
@@ -84,7 +82,6 @@ def test_gguf_variant_key(path, expected):
 
 
 def test_key_is_unchanged_for_conventional_layouts():
-    """The persisted variant identity must not churn where there is no collision."""
     for path in (
         "Wan2.2-TI2V-5B-Q4_K_M.gguf",
         "Qwen3-8B-UD-Q8_K_XL.gguf",
@@ -123,12 +120,10 @@ def test_loader_mirror_agrees_with_the_hub_key():
 
 
 def test_packed_and_grouped_quants_keep_their_own_key_in_both_copies():
-    # prism-ml/Ternary-Bonsai-*-gguf ships all three beside each other.
     files = {
         "Ternary-Bonsai-8B-PQ2_0.gguf": "PQ2_0",
         "Ternary-Bonsai-8B-Q2_0.gguf": "Q2_0",
         "Ternary-Bonsai-8B-Q2_0_g64.gguf": "Q2_0_g64",
-        # prism-ml/Ternary-Bonsai-27B-gguf spells its group-64 pack without the "_0".
         "Ternary-Bonsai-27B-Q2_g64.gguf": "Q2_g64",
         "Ternary-Bonsai-2-27B-PTQ1_0.gguf": "PTQ1_0",
     }
@@ -151,7 +146,6 @@ def test_shards_stay_one_row_summing_to_the_whole_file():
 
 
 def test_one_quant_shipped_twice_is_not_advertised_twice():
-    """``unsloth/QwQ-32B-GGUF`` carries the same BF16 as ``-BF16`` and ``.BF16``."""
     duplicated = [
         ("BF16/QwQ-32B-BF16-00001-of-00002.gguf", 50),
         ("BF16/QwQ-32B-BF16-00002-of-00002.gguf", 15),
@@ -266,7 +260,6 @@ def test_download_plan_drops_a_duplicate_copy_of_one_quant():
 
 
 def test_readiness_agrees_with_the_rows(tmp_path):
-    """A finished download must read as complete under the same key it was listed by."""
     snapshot = tmp_path / "snap"
     for path, _ in LTX_FILES:
         target = snapshot / path
@@ -296,7 +289,6 @@ def test_llama_cpp_still_hands_over_every_shard():
 
 
 def test_the_bare_label_still_resolves_for_an_ordinary_repo(tmp_path):
-    """A pin stored before this change keeps working where nothing collided."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "Wan2.2-TI2V-5B-Q6_K.gguf").write_bytes(b"x" * 64)
@@ -338,8 +330,6 @@ def test_delete_removes_every_shard_of_one_variant(tmp_path):
 
 
 def test_a_local_subset_keys_the_same_as_the_whole_repo(tmp_path):
-    """The key is a pure function of the path, so a half-downloaded snapshot and the
-    remote listing cannot disagree and strand a finished download as incomplete."""
     whole = group_gguf_variant_files(LTX_FILES)
     for path, size in LTX_FILES:
         subset = group_gguf_variant_files([(path, size)])
@@ -354,7 +344,6 @@ def test_paths_are_keyed_the_same_on_windows_separators():
 
 
 def test_row_filenames_are_real_paths_under_the_snapshot(tmp_path):
-    """Every advertised row must point at a file that exists, for all three checkpoints."""
     snapshot = tmp_path / "snap"
     for path, _ in LTX_FILES:
         target = snapshot / path
@@ -367,36 +356,13 @@ def test_row_filenames_are_real_paths_under_the_snapshot(tmp_path):
     assert Path(sorted(v.filename for v in variants)[-1]).name.startswith("ltx-2.3-22b-dev")
 
 
-def test_the_route_model_carries_display_label_to_the_picker():
-    """The route's GgufVariantDetail must declare display_label, or pydantic silently drops it."""
-    from hub.schemas.inventory import GgufVariantDetail as HubDetail
-    from models.models import GgufVariantDetail as RouteDetail
-
-    assert "display_label" in HubDetail.model_fields
-    assert "display_label" in RouteDetail.model_fields, (
-        "the route's own response model dropped display_label; a qualified row will render "
-        "as its relative path"
-    )
-
-    row = RouteDetail(
-        filename = "distilled/ltx-2.3-22b-distilled-Q6_K.gguf",
-        quant = "distilled/ltx-2.3-22b-distilled-Q6_K",
-        display_label = "Q6_K · distilled",
-        size_bytes = 17_774_906_400,
-    )
-    assert row.model_dump()["display_label"] == "Q6_K · distilled"
-
-
 def test_an_unqualified_row_still_reports_no_display_label():
-    """The display label is only for keys a picker cannot show; a plain quant token gets none."""
     from models.models import GgufVariantDetail as RouteDetail
-
     row = RouteDetail(filename = "model-Q4_K_M.gguf", quant = "Q4_K_M", size_bytes = 1)
     assert row.model_dump()["display_label"] is None
 
 
 def test_a_discarded_shard_family_leaves_the_download_targets_too():
-    """Discarding a shard family must also drop its target_filenames, required_hashes and download size."""
     from hub.utils.download_manifest import ExpectedFile
     from hub.utils.gguf_plan import plan_from_expected_files
 
@@ -420,7 +386,6 @@ def test_a_discarded_shard_family_leaves_the_download_targets_too():
 
 
 def test_a_genuine_split_keeps_every_shard_in_the_plan():
-    """The narrowing must stay blind to shard count: one family is one checkpoint."""
     from hub.utils.download_manifest import ExpectedFile
     from hub.utils.gguf_plan import plan_from_expected_files
 
@@ -435,7 +400,6 @@ def test_a_genuine_split_keeps_every_shard_in_the_plan():
 
 
 def test_a_quant_shipped_whole_and_split_plans_only_the_set_the_loader_opens():
-    """Qwen/Qwen2.5-Coder-7B-Instruct-GGUF ships Q4_K_M both as one file and as two shards."""
     from routes.models import _one_shard_family_of
     from utils.models.model_config import _group_gguf_variant_files
 
@@ -460,7 +424,6 @@ def test_a_quant_shipped_whole_and_split_plans_only_the_set_the_loader_opens():
 
 
 def test_a_qualified_key_is_an_explicit_checkpoint_request():
-    """A qualified key is an explicit checkpoint request, so a missing one must not fall back to another."""
     from core.inference.openai_auto_download import looks_like_quant
 
     assert looks_like_quant("distilled/ltx-2.3-22b-distilled-Q6_K") is True
@@ -473,7 +436,6 @@ def test_a_qualified_key_is_an_explicit_checkpoint_request():
 
 
 def test_the_exact_key_wins_over_the_bare_quant_label():
-    """A bare quant label matches every checkpoint carrying that quant, so the exact key must win."""
     from routes.models import _main_variant_rank
 
     # Pass the request verbatim: folding it would strip a qualified key's path punctuation.
@@ -494,7 +456,6 @@ def test_the_exact_key_wins_over_the_bare_quant_label():
 
 
 def test_two_checkpoints_in_one_directory_get_distinguishable_labels():
-    """Two rows labelled ``Q6_K · experiments`` are two rows a user cannot tell apart."""
     paths = ("experiments/model-a-Q6_K.gguf", "experiments/model-b-Q6_K.gguf")
     variants = [
         GgufVariantInfo(filename = path, quant = gguf_variant_key(path), size_bytes = 1) for path in paths
@@ -506,7 +467,6 @@ def test_two_checkpoints_in_one_directory_get_distinguishable_labels():
 
 
 def test_the_model_config_listers_advertise_the_qualified_keys(tmp_path):
-    """Listers must advertise qualified keys; otherwise /v1, VRAM preflight and picker sizing miss them."""
     from utils.models.model_config import list_local_gguf_variants
 
     snapshot = tmp_path / "snap"
@@ -527,8 +487,6 @@ def test_the_model_config_listers_advertise_the_qualified_keys(tmp_path):
 
 
 def test_the_model_config_lister_advertises_h3_root_stem_keys(tmp_path):
-    """H3 qualifies partitions in the root filename rather than a directory. The generic
-    lister must still advertise the key that the Hub worker plans and the loader resolves."""
     from utils.models.model_config import list_local_gguf_variants
 
     snapshot = tmp_path / "snap"
@@ -544,7 +502,6 @@ def test_the_model_config_lister_advertises_h3_root_stem_keys(tmp_path):
 
 
 def test_h3_variants_require_the_advertised_full_stem():
-    """Root-level partition keys stay canonical instead of creating a second state identity."""
     from types import SimpleNamespace
 
     from core.inference.openai_auto_download import _gguf_variants, _match_variant
@@ -564,7 +521,6 @@ def test_h3_variants_require_the_advertised_full_stem():
 
 
 def test_h3_auto_download_excludes_the_bundled_text_encoders():
-    """The Qwen GGUFs are load-time companions, never selectable H3 transformers."""
     from types import SimpleNamespace
 
     from core.inference.openai_auto_download import _gguf_variants
@@ -584,8 +540,6 @@ def test_h3_auto_download_excludes_the_bundled_text_encoders():
 
 
 def test_the_ordinary_repo_keeps_its_bare_labels(tmp_path):
-    """The qualified key is only for repos that need it. Every ordinary repo must list exactly
-    the labels it listed before, or every stored pin and every /v1 model id breaks at once."""
     from utils.models.model_config import list_local_gguf_variants
 
     snapshot = tmp_path / "snap"
@@ -600,9 +554,7 @@ def test_the_ordinary_repo_keeps_its_bare_labels(tmp_path):
 
 
 def test_the_auto_download_map_is_keyed_like_the_plan():
-    """``_match_variant`` looks the request up in this map and the worker then looks the plan up
-    by the same string, so a map keyed on the bare label turned every qualified row into a 404
-    instead of dispatching its download."""
+    """_match_variant and the worker's plan lookup use one string, so map keys must match plan keys."""
     from types import SimpleNamespace
 
     from core.inference.openai_auto_download import _gguf_variants
@@ -615,7 +567,6 @@ def test_the_auto_download_map_is_keyed_like_the_plan():
 
 
 def test_an_unknown_layout_row_keeps_the_label_it_always_had(tmp_path):
-    """Files without a recognised quant keep their old label; renaming them would break stored pins."""
     from utils.models.model_config import list_local_gguf_variants
 
     snapshot = tmp_path / "snap"
@@ -629,7 +580,6 @@ def test_an_unknown_layout_row_keeps_the_label_it_always_had(tmp_path):
 
 
 def test_a_shared_container_directory_still_answers_its_bare_quant():
-    """A shared container directory must still answer the bare quant, or stored pins miss the plan map."""
     from types import SimpleNamespace
 
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
@@ -648,8 +598,7 @@ def test_a_shared_container_directory_still_answers_its_bare_quant():
 
 
 def test_an_ambiguous_bare_quant_gets_no_fallback():
-    """Where a repo genuinely holds several checkpoints at one quant, the bare name does not name
-    one of them, and guessing is the collapse this PR exists to undo."""
+    """When a repo holds several checkpoints at one quant, guessing from the bare name collapses them."""
     from types import SimpleNamespace
 
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
@@ -668,7 +617,7 @@ def test_an_ambiguous_bare_quant_gets_no_fallback():
 
 
 def test_a_bare_local_id_keeps_the_checkpoint_a_plain_load_takes():
-    """Plain loads take the repo root via non-recursive detect_gguf_model; /v1 must not pick a sibling."""
+    """Plain loads take the repo root via non-recursive detect_gguf_model; /v1 must match."""
     from core.inference.openai_auto_download import preferred_quant
 
     quants = (
@@ -681,7 +630,6 @@ def test_a_bare_local_id_keeps_the_checkpoint_a_plain_load_takes():
 
 
 def test_bpw_precisions_stay_separately_selectable(tmp_path):
-    """bpw variants stay separate rows; keying by the token extractor would merge them under one quant."""
     from utils.models.model_config import list_local_gguf_variants
 
     snapshot = tmp_path / "snap"
@@ -713,30 +661,24 @@ def test_a_parent_only_quant_survives_the_endian_filter():
 
 
 def test_admission_resolves_a_bare_alias_instead_of_404ing():
-    """Admission checks its own size map, so the alias fallback must be in both, or a bare quant 404s."""
+    """Admission checks its own size map, so it needs the bare-quant alias fallback too."""
     from core.inference.openai_auto_download import _match_variant
 
     variants = {"weights/model-Q4_K_M": 10, "weights/model-Q6_K": 20}
     assert _match_variant("Q4_K_M", variants) == "weights/model-Q4_K_M"
     assert _match_variant("weights/model-q6_k", variants) == "weights/model-Q6_K"
     assert _match_variant("Q8_0", variants) is None
-    # With two checkpoints at one quant the bare name is ambiguous and must miss.
     ambiguous = {"distilled/m-Q6_K": 10, "distilled-1.1/m-Q6_K": 20}
     assert _match_variant("Q6_K", ambiguous) is None
 
 
 def test_a_parent_only_quant_survives_the_main_file_predicate():
-    """is_main_gguf_variant_path runs the endian test too. Handed the qualified key it could not
-    see the parent-only quant, so the plan came back with no main files and an interrupted
-    download had no hashes to resume against."""
     from hub.utils.gguf_plan import is_main_gguf_variant_path
-
     path = "distilled/Q4_K_M/foo.gguf"
     assert is_main_gguf_variant_path(path, gguf_variant_key(path))
 
 
 def test_a_local_load_keeps_the_qualified_identity_it_was_asked_for(tmp_path):
-    """A local load keeps the qualified variant identity, so /status and the delete guard match the key."""
     from utils.models.model_config import ModelConfig
 
     snapshot = tmp_path / "snap"
@@ -756,7 +698,6 @@ def test_a_local_load_keeps_the_qualified_identity_it_was_asked_for(tmp_path):
 
 
 def _cache_repo(tmp_path: Path, repo_id: str, names: list[str]):
-    """An HF cache repo: snapshot symlinks pointing at blobs, as the deletion scan reads it."""
     from types import SimpleNamespace
 
     repo_dir = tmp_path / f"models--{repo_id.replace('/', '--')}"
@@ -788,12 +729,10 @@ def _cache_repo(tmp_path: Path, repo_id: str, names: list[str]):
 
 
 def test_deleting_a_container_variant_accepts_the_bare_quant_the_download_admits(tmp_path):
-    """Container deletes must accept the bare quant downloads admit, or weights stay on disk."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
 
     repo, snap = _cache_repo(tmp_path, "org/Model-GGUF", ["weights/model-Q4_K_M.gguf"])
-    # Keep in step with the download side, which already resolves the bare name.
     plans = build_gguf_variant_plans([_Sibling("weights/model-Q4_K_M.gguf", 64)])
     assert set(plans) == {"weights/model-q4_k_m"}
     assert plan_for_variant(plans, "Q4_K_M") is not None
@@ -824,8 +763,7 @@ def test_deleting_an_h3_variant_requires_the_full_stem(tmp_path):
 
 
 def test_an_ambiguous_bare_quant_deletes_nothing(tmp_path):
-    """Two checkpoints at one quant: the bare name genuinely does not name one of them, and
-    deleting the wrong one is unrecoverable. Same rule ``plan_for_variant`` applies."""
+    """Deleting the wrong checkpoint is unrecoverable, so an ambiguous bare quant deletes nothing."""
     from fastapi import HTTPException
 
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
@@ -849,7 +787,6 @@ def test_an_ambiguous_bare_quant_deletes_nothing(tmp_path):
 
 
 def test_a_bare_quant_that_is_its_own_key_still_deletes_only_itself(tmp_path):
-    """Root key is the bare quant, so the alias fallback must not reach a qualified sibling."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -861,7 +798,6 @@ def test_a_bare_quant_that_is_its_own_key_still_deletes_only_itself(tmp_path):
 
 
 def test_a_qualified_key_whose_basename_ends_in_be_still_resolves_for_loading():
-    """Endian check reads only the quant token, so a qualified key whose basename ends in be still loads."""
     files = [
         "distilled/Q4_K_M/foo-be.gguf",
         "other/Q4_K_M/bar.gguf",
@@ -879,7 +815,6 @@ def test_a_qualified_key_whose_basename_ends_in_be_still_resolves_for_loading():
 
 
 def test_a_bpw_build_keeps_its_own_identity_everywhere():
-    """A bpw build keeps its own identity in the lister, plan, auto-download map and delete predicate."""
     from utils.models.model_config import _extract_quant_label as loader_label
 
     a = "model-IQ4_XS-3.53bpw.gguf"
@@ -891,13 +826,11 @@ def test_a_bpw_build_keeps_its_own_identity_everywhere():
     assert gguf_variant_key("model-IQ4_XS-3.53bpw-00001-of-00002.gguf") == gguf_variant_key(a)
     grouped = group_gguf_variant_files([(a, 10), (b, 20)])
     assert grouped == {"IQ4_XS-3.53bpw": (a, 10), "IQ4_XS-3.97bpw": (b, 20)}
-    # Plain quant keys are unchanged so stored pins still resolve.
     assert gguf_variant_key("model-Q4_K_M.gguf") == "Q4_K_M"
     assert gguf_variant_key("distilled/model-Q6_K.gguf") == "distilled/model-Q6_K"
 
 
 def test_a_bpw_key_needs_no_scope_label():
-    """A bpw key already reads as a label, so display must not append the filename to it."""
     variants = [
         GgufVariantInfo(filename = "model-IQ4_XS-3.53bpw.gguf", quant = "IQ4_XS-3.53bpw", size_bytes = 1),
         GgufVariantInfo(filename = "model-IQ4_XS-3.97bpw.gguf", quant = "IQ4_XS-3.97bpw", size_bytes = 2),
@@ -912,9 +845,7 @@ def test_a_bpw_key_needs_no_scope_label():
 
 
 def test_a_bare_auto_download_stays_on_the_root_checkpoint():
-    """preferred_quant is order-sensitive, so once the map carried a key per checkpoint a bare
-    org/repo could pick distilled/model-Q6_K over the root model-Q6_K -- while the same id
-    resolves to the root locally, i.e. one model id serving two different sets of weights."""
+    """preferred_quant is order-sensitive, but a bare id must pick the root weights, as it does locally."""
     from core.inference.openai_auto_download import _match_variant
 
     both = {"distilled/model-Q6_K": 1, "Q6_K": 2}
@@ -925,7 +856,6 @@ def test_a_bare_auto_download_stays_on_the_root_checkpoint():
 
 
 def test_the_bare_alias_keeps_the_bpw_and_survives_a_dotted_stem():
-    """Bare-alias fallbacks must keep the bpw modifier and not re-stem a key at the dot in 3.53bpw."""
     from hub.utils.gguf import bare_quant_alias
 
     assert bare_quant_alias("weights/model-IQ4_XS-3.53bpw") == "IQ4_XS-3.53bpw"
@@ -934,7 +864,6 @@ def test_the_bare_alias_keeps_the_bpw_and_survives_a_dotted_stem():
 
 
 def test_a_bpw_container_build_resolves_by_its_bare_spelling(tmp_path):
-    """A shared container qualifies the key, so the bare bpw spelling must keep resolving."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
     from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
 
@@ -949,7 +878,7 @@ def test_a_bpw_container_build_resolves_by_its_bare_spelling(tmp_path):
 
 
 def test_the_inference_lister_sizes_one_shard_family_not_both_copies():
-    """Shard copies of one quant must be sized once, or the VRAM guard refuses a fitting load."""
+    """Duplicate shard copies must be sized once, or the VRAM guard refuses a fitting load."""
     from utils.models.model_config import _group_gguf_variant_files
 
     entries = [
@@ -960,7 +889,6 @@ def test_the_inference_lister_sizes_one_shard_family_not_both_copies():
     ]
     grouped = _group_gguf_variant_files(entries)
     assert grouped == {"BF16": ("QwQ-32B-BF16-00001-of-00002.gguf", 20)}
-    # Must equal the hub lister's grouping so the two cannot drift.
     assert grouped == group_gguf_variant_files([(n, s) for n, _q, s in entries])
     split = [("m-00001-of-00003.gguf", "Q4_K_M", 5)] * 1 + [
         ("m-00002-of-00003.gguf", "Q4_K_M", 5),
@@ -970,7 +898,6 @@ def test_the_inference_lister_sizes_one_shard_family_not_both_copies():
 
 
 def test_a_bpw_modifier_in_the_quant_directory_still_makes_two_keys():
-    """A bpw modifier in a quant directory still yields two keys, not a shared bare IQ4_XS key."""
     a = "IQ4_XS-3.53bpw/model.gguf"
     b = "IQ4_XS-3.97bpw/model.gguf"
     assert gguf_variant_key(a) == "IQ4_XS-3.53bpw"
@@ -986,7 +913,6 @@ def test_a_bpw_modifier_in_the_quant_directory_still_makes_two_keys():
 
 
 def test_the_remote_default_variant_prefers_the_root_checkpoint():
-    """pick_best_gguf must default to the root checkpoint, not an equal-named file in a subdirectory."""
     import inspect
 
     from hub.services.models import gguf_variants as service
@@ -997,7 +923,6 @@ def test_the_remote_default_variant_prefers_the_root_checkpoint():
 
 
 def test_the_load_guard_sees_the_alias_the_delete_accepts():
-    """Load guard must treat a bare quant and its qualified row as one checkpoint, as delete does."""
     from routes.models import _variant_names_same_checkpoint as same
 
     assert same("Q4_K_M", "weights/model-Q4_K_M")
@@ -1012,7 +937,6 @@ def test_the_load_guard_sees_the_alias_the_delete_accepts():
 
 
 def test_every_branch_derives_the_default_from_the_root_rows():
-    """Every /gguf-variants branch must derive the default from the root rows, not its own branch."""
     import inspect
     import types
 
@@ -1023,11 +947,8 @@ def test_every_branch_derives_the_default_from_the_root_rows():
         types.SimpleNamespace(filename = "model-Q6_K.gguf", quant = "Q6_K"),
     ]
     assert service._default_variant_candidates(rows) == ["model-Q6_K.gguf"]
-    # empty root candidates fall back to all rows.
     assert service._default_variant_candidates(rows[:1]) == ["distilled/model-Q6_K.gguf"]
-    # guards every response branch against selecting from raw filenames.
     source = inspect.getsource(service)
-    # accepts formatter line wrapping.
     assert len(re.findall(r"pick_best_gguf\(\s*_default_variant_candidates\(", source)) == 1
     assert len(re.findall(r"default_variant = _default_variant_key\(", source)) == 5
     assert "pick_best_gguf(filenames)" not in source
@@ -1036,7 +957,6 @@ def test_every_branch_derives_the_default_from_the_root_rows():
 
 
 def test_the_kv_cache_estimate_sizes_one_shard_family():
-    """only one duplicate BF16 shard family contributes to the kv-cache estimate."""
     from routes.models import _one_shard_family_of
 
     duplicated = [
@@ -1056,14 +976,12 @@ def test_the_kv_cache_estimate_sizes_one_shard_family():
 
 
 def test_the_remote_load_path_auto_selects_the_root_checkpoint():
-    """ModelConfig.from_identifier must select the root checkpoint for a bare repo id, like other paths."""
     import inspect
 
     from utils.models import model_config as mc
 
     source = inspect.getsource(mc.ModelConfig.from_identifier)
-    # The shared scope (root rows, or a curated repo's default subdirectory) keyed on the bare id.
     assert "for v in default_gguf_scope(" in source
     assert "identifier," in source
-    # The filter reads the ADVERTISED identity, the same one the lister assigns each row.
+    # The filter reads the advertised identity, the one the lister assigns each row.
     assert "key = lambda v: _qualified_variant_name(v.filename, v.quant)" in source

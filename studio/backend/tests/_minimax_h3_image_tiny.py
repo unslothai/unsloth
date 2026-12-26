@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tiny random MiniMax-H3-Image release in the NATIVE layout (MiniMaxH3DiTModel keys, per-head interleaved fused
-qkv, [gate; value] fc1, stacked PDD heads, native VAE keys), built offline from a random diffusers-layout model, plus
-a tiny Qwen3-VL conditioner (51 layers: the DiT reads hidden_states[50]) and an offline tokenizer / processor."""
+"""Conditioner has 51 layers: the DiT reads hidden_states[50]."""
 
 from __future__ import annotations
 
@@ -50,7 +48,7 @@ TINY_VAE_NATIVE = {
         "rope_dim_ratio": 0.5,
         "rope_theta": 100.0,
     },
-    # Not in the release (it uses the class defaults): shrinks the CNN encoder for CPU tests, 16x like the release.
+    # Not in the release: a smaller CNN encoder for CPU tests, still 16x like the release.
     "block_out_channels": [32, 32, 32, 32],
     "layers_per_block": 1,
     "spatial_downsample_factors": [2, 2, 2, 2],
@@ -256,7 +254,6 @@ def make_text_encoder(
 
 
 def make_tiny_release(out: Path, seed: int = 0) -> dict:
-    """Writes the release layout under ``out``; returns the diffusers-layout reference modules."""
     import torch
     from safetensors.torch import save_file
 

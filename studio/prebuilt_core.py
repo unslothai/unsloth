@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ggml installer core: verified downloads, safe extraction, install lock; monkeypatchable ops."""
-
 from __future__ import annotations
 
 import errno
@@ -29,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-# Bootstrap studio/ on sys.path: an importlib spec load prepares no path.
+# An importlib spec load prepares no path, so put studio/ on sys.path.
 if __package__:
     from .backend.utils.auth_safe import AuthSafeRedirectHandler
 else:
@@ -42,11 +40,7 @@ _FILELOCK_CLASSES: tuple[Any, Any] | None = None
 
 
 def filelock_classes() -> tuple[Any, Any]:
-    """``(FileLock, Timeout)``, or ``(None, None)`` when filelock is not installed.
-
-    First use, not import: filelock pulls in asyncio and costs ~25 ms, and only
-    ``install_lock`` needs it. Cached because repeating an ImportError is not cheap.
-    """
+    """Imported on first use, not at module import, because filelock is slow to load."""
     global _FILELOCK_CLASSES
     if _FILELOCK_CLASSES is None:
         try:
@@ -81,23 +75,14 @@ class PrebuiltFallback(RuntimeError):
 
 
 class ReleaseIntegrityError(PrebuiltFallback):
-    """A release that ANSWERED, and the answer was that it cannot be trusted.
-
-    A PrebuiltFallback means "this lookup could not answer", which says nothing about the tree
-    already on disk, so the keep-existing paths treat it as a reason to hold the install and
-    report success. An asset missing from the checksum index, or a manifest digest that
-    disagrees with it, is not that: the release was fetched and found untrustworthy, and
-    reporting "update unavailable" over it turns a tamper signal into a routine offline notice.
-    A subclass rather than a sibling so every existing `except PrebuiltFallback` still catches
-    it; only the keep paths single it out and re-raise.
-    """
+    """An untrusted release; subclasses PrebuiltFallback, but the keep-existing paths must re-raise it."""
 
 
 class BusyInstallConflict(RuntimeError):
     pass
 
 
-# ── Defaults a component module may override via its own globals ──
+# Defaults a component module may override via its own globals.
 USER_AGENT = "unsloth-studio-prebuilt"
 GITHUB_AUTH_HOSTS = {"api.github.com", "github.com"}
 HF_AUTH_HOSTS = {"huggingface.co", "www.huggingface.co"}
@@ -115,7 +100,6 @@ SCHEMA_VERSION = 1
 FALLBACK_BACKEND: str | None = "cpu"
 _RATE_LIMIT_WAIT_CAP_SECONDS = 60.0
 
-# Lowest CUDA major shipped; higher majors are probed generically by naming convention.
 _MIN_CUDA_MAJOR = 12
 _MAX_PROBE_CUDA_MAJOR = 19
 
@@ -127,17 +111,22 @@ _BLACKWELL_MIN_SM = 100
 _BLACKWELL_MIN_TOOLKIT = (12, 8)
 _BLACKWELL_SM_MIN_TOOLKIT = {103: (12, 9), 121: (12, 9)}
 
+LIBGOMP_INSTALL_HINT = (
+    "To fix it, install libgomp and try again: "
+    "sudo apt-get update && sudo apt-get install -y libgomp1 "
+    "(Fedora: dnf install libgomp, Arch: pacman -S gcc-libs, openSUSE: zypper install libgomp1)"
+)
+LIBGOMP_ABSENT = "libgomp.so.1: cannot open shared object file"
+
 
 def log(message: str) -> None:
     print(f"[prebuilt-core] {message}", file = sys.stderr)
 
 
 def _cuda_runtime_lines_for_major(major: int) -> list[str]:
-    """Runtime lines for a driver of this CUDA major: its own major and older, newest first."""
     return [f"cuda{m}" for m in range(major, _MIN_CUDA_MAJOR - 1, -1)]
 
 
-# ── The ops seam ──
 _MISSING = object()
 
 # Core functions taking ops first; installer wrappers and test monkeypatches win over defaults.
@@ -201,11 +190,7 @@ _OPS_FIRST_NAMES = {
 
 
 class ModuleOps:
-    """Late-binding name resolver over an installer module's globals.
-
-    Lookup hits the wrapped globals first (so a ``monkeypatch.setattr`` is always
-    observed), then this module's defaults (ops-first defaults come back bound).
-    """
+    """The wrapped module globals win over this module's defaults, so monkeypatches are observed."""
 
     def __init__(self, module_globals: dict[str, Any]) -> None:
         self._globals = module_globals
@@ -223,19 +208,12 @@ class ModuleOps:
 
 @dataclass(frozen = True)
 class ComponentDescriptor:
-    """Everything the generic flow needs about one ggml-family component.
-
-    Hooks mirror the module-level names an installer defines; a descriptor-only
-    component supplies them here and ``component_ops`` builds a namespace with
-    core defaults behind them.
-    """
-
-    component: str  # manifest "component" value, e.g. "whisper.cpp"
-    log_prefix: str  # stderr prefix, e.g. "whisper-prebuilt"
-    published_repo: str  # fork publishing the prebuilt releases
+    component: str  # manifest "component" value
+    log_prefix: str
+    published_repo: str
     manifest_asset_name: str
     sha256_asset_name: str
-    metadata_filename: str  # marker written into the install dir
+    metadata_filename: str
     user_agent: str
     supported_backends: tuple[str, ...] = ("cpu", "cuda", "metal", "vulkan", "rocm")
     schema_version: int = SCHEMA_VERSION
@@ -243,7 +221,7 @@ class ComponentDescriptor:
     fallback_backend: str | None = "cpu"
     staging_root_name: str = INSTALL_STAGING_ROOT_NAME
     run_staged_validation: bool = False
-    # Hooks; None keeps the core default.
+    # None keeps the core default.
     detect_host: Callable[[], Any] | None = None
     host_platform_tokens: Callable[[Any], tuple[str, str]] | None = None
     server_binary_name: Callable[[Any], str] | None = None
@@ -252,7 +230,6 @@ class ComponentDescriptor:
 
 
 def component_namespace(descriptor: ComponentDescriptor) -> dict[str, Any]:
-    """Namespace for ModuleOps to resolve against; core defaults cover unlisted names."""
     prefix = descriptor.log_prefix
 
     def component_log(message: str) -> None:
@@ -289,7 +266,6 @@ def component_ops(descriptor: ComponentDescriptor) -> ModuleOps:
     return ModuleOps(component_namespace(descriptor))
 
 
-# ── Lock/busy classification ──
 def _os_error_messages(exc: BaseException) -> list[str]:
     messages: list[str] = []
     if isinstance(exc, OSError):
@@ -337,7 +313,6 @@ def is_busy_lock_error(exc: BaseException) -> bool:
     return False
 
 
-# ── HTTP: auth, redirects, retries ──
 def parsed_hostname(url: str | None) -> str | None:
     if not url:
         return None
@@ -409,7 +384,6 @@ def is_retryable_url_error(exc: Exception) -> bool:
 
 
 def _http_error_retry_delay(exc: Exception) -> float | None:
-    """Rate-limit wait on 403/429; None if absent or over the cap (source build is faster)."""
     if not isinstance(exc, urllib.error.HTTPError):
         return None
     headers = getattr(exc, "headers", None)
@@ -423,7 +397,7 @@ def _http_error_retry_delay(exc: Exception) -> float | None:
     if rate_reset and rate_reset.strip().isdigit():
         wait = float(rate_reset.strip()) - time.time()
         if 0.0 < wait <= _RATE_LIMIT_WAIT_CAP_SECONDS:
-            return wait + 1.0  # +1s of slack so the bucket is fresh
+            return wait + 1.0
     return None
 
 
@@ -441,14 +415,8 @@ def sleep_backoff(
     time.sleep(delay)
 
 
-# ── Atomic writes and hashing ──
 def make_staging_dir(parent: Path, prefix: str) -> Path:
-    """``tempfile.mkdtemp``, except a Windows dir inherits ``parent``'s ACL.
-
-    mkdtemp's 0o700 gives a Windows dir a protected SYSTEM / Administrators / OWNER RIGHTS DACL
-    (CPython gh-118486), and a tree renamed out of it keeps those entries. An elevated run owns it
-    as Administrators, so the same account cannot read it unelevated (#14052, #9928).
-    """
+    """Like mkdtemp, but Windows dirs inherit parent's ACL; mkdtemp's blocks unelevated reads after elevated runs."""
     if sys.platform != "win32":
         return Path(tempfile.mkdtemp(prefix = prefix, dir = str(parent)))
     for _ in range(100):
@@ -459,6 +427,50 @@ def make_staging_dir(parent: Path, prefix: str) -> Path:
             continue
         return path
     raise FileExistsError(f"no free staging name under {parent}")
+
+
+@contextmanager
+def staging_dir(parent: Path, prefix: str) -> Iterator[Path]:
+    path = make_staging_dir(parent, prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors = True)
+
+
+# The random end of a make_staging_dir name: mkdtemp's 8 characters, or 12 hex digits on Windows.
+_STAGING_DIR_TAIL = re.compile(r"[a-z0-9_]{8}|[0-9a-f]{12}")
+
+
+def remove_stale_install_staging(
+    install_dir: Path, staging_root_name: str, log: Callable[[str], None]
+) -> None:
+    """Call only under the install lock, before staging."""
+    root = install_dir.parent / staging_root_name
+    prefix = f"{install_dir.name}.staging-"
+    try:
+        found = [
+            path
+            for path in root.iterdir()
+            if path.name.startswith(prefix)
+            and _STAGING_DIR_TAIL.fullmatch(path.name[len(prefix) :])
+            and path.is_dir()
+            and not path.is_symlink()
+        ]
+    except OSError:
+        return
+    for path in found:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            log(f"could not remove {path}, left by an interrupted install: {exc}")
+        else:
+            log(f"removed {path}, left by an interrupted install")
+    if found:
+        try:
+            root.rmdir()
+        except OSError:
+            pass
 
 
 def atomic_write_bytes(destination: Path, data: bytes) -> None:
@@ -481,7 +493,6 @@ def atomic_replace_from_tempfile(
     *,
     attempts: int = 8,
 ) -> None:
-    """Retries os.replace on Windows sharing violations (scanner holds file); others raise."""
     destination.parent.mkdir(parents = True, exist_ok = True)
     delay = 0.25
     for attempt in range(attempts):
@@ -498,15 +509,7 @@ def atomic_replace_from_tempfile(
 
 
 def write_live_marker(marker_path: Path, marker: dict[str, Any]) -> None:
-    """Rewrite a marker that is already in service, keeping its mode and owner.
-
-    Temp-and-replace, so a write that fails part-way leaves the valid marker it found;
-    and the mode and owner restored on the temp file BEFORE the swap, since os.replace
-    keeps the source file's, and NamedTemporaryFile's 0600 would leave a group-shared
-    install's marker readable only by whoever ran this update. Mirrors the llama
-    installer's marker writer. Raises on failure; callers decide what a failed
-    refresh costs.
-    """
+    """Temp-and-replace; restore mode and owner before the swap, since os.replace keeps the temp file's."""
     data = (json.dumps(marker, indent = 2) + "\n").encode("utf-8")
     try:
         original = marker_path.stat()
@@ -584,7 +587,6 @@ def validate_schema_version(
         raise error(f"{label} schema_version={normalized} is unsupported")
 
 
-# ── Download progress ──
 def format_byte_count(num_bytes: float) -> str:
     units = ["B", "KiB", "MiB", "GiB", "TiB"]
     value = float(num_bytes)
@@ -598,8 +600,6 @@ def format_byte_count(num_bytes: float) -> str:
 
 
 def _progress_percent_step() -> int:
-    """Non-tty milestone granularity. The in-app updater sets
-    UNSLOTH_PROGRESS_PERCENT_STEP=5 for finer progress lines."""
     try:
         step = int(os.environ.get("UNSLOTH_PROGRESS_PERCENT_STEP", "25"))
     except ValueError:
@@ -608,8 +608,15 @@ def _progress_percent_step() -> int:
 
 
 class DownloadProgress:
-    def __init__(self, label: str, total_bytes: int | None) -> None:
+    def __init__(
+        self,
+        label: str,
+        total_bytes: int | None,
+        *,
+        initial_bytes: int = 0,
+    ) -> None:
         self.label = label
+        self.initial_bytes = initial_bytes
         self.total_bytes = total_bytes if total_bytes and total_bytes > 0 else None
         self.start_time = time.monotonic()
         self.last_emit = 0.0
@@ -631,7 +638,7 @@ class DownloadProgress:
         final: bool = False,
     ) -> str:
         elapsed = max(time.monotonic() - self.start_time, 1e-6)
-        speed = downloaded_bytes / elapsed
+        speed = max(downloaded_bytes - self.initial_bytes, 0) / elapsed
         speed_text = f"{format_byte_count(speed)}/s"
         if self.total_bytes is not None:
             percent = min(100.0, (downloaded_bytes / self.total_bytes) * 100.0)
@@ -704,8 +711,7 @@ class DownloadProgress:
 
 
 class TruncatedDownload(http.client.IncompleteRead):
-    """The server closed the body before Content-Length bytes arrived. http.client's read(amt)
-    returns b"" here instead of raising, so without this a short file is hashed as if whole."""
+    """http.client's read(amt) returns b"" on an early close, so a short file would hash as if whole."""
 
     def __init__(self, received: int, expected: int) -> None:
         super().__init__(b"", expected - received)
@@ -719,11 +725,9 @@ class TruncatedDownload(http.client.IncompleteRead):
 
 
 class StalledDownload(TimeoutError):
-    """The body is still arriving but too slowly to finish; the socket timeout never fires on a
-    trickle, so one stalled connection could otherwise hold an install for an hour."""
+    """The body is arriving too slowly to finish; the socket timeout never fires on a slow trickle."""
 
 
-# Bytes that must arrive per window, else the attempt is abandoned and retried on a new connection.
 DOWNLOAD_STALL_WINDOW_SECONDS = 60.0
 DOWNLOAD_STALL_MIN_BYTES = 256 * 1024
 
@@ -735,12 +739,13 @@ def copy_response_body(
     total_bytes: int | None,
     progress: "DownloadProgress | None" = None,
     chunk_size: int = 1024 * 1024,
+    initial_bytes: int = 0,
 ) -> int:
-    """Byte count; retryable stall/truncation errors; read1 on HTTPResponse, as read(n) blocks."""
+    """Use read1 on HTTPResponse, as read(n) blocks until n bytes arrive."""
     per_receive = isinstance(response, http.client.HTTPResponse)
     read = response.read1 if per_receive else response.read
-    downloaded = 0
-    next_report = chunk_size
+    downloaded = initial_bytes
+    next_report = initial_bytes + chunk_size
     window_start = time.monotonic()
     window_bytes = 0
     while True:
@@ -778,7 +783,6 @@ def download_label_from_url(url: str) -> str:
     return name or url
 
 
-# ── Downloads ──
 def download_bytes(
     ops: ModuleOps,
     url: str,
@@ -828,7 +832,6 @@ def fetch_json(ops: ModuleOps, url: str) -> Any:
                 else ops.auth_headers(url),
             )
         except urllib.error.HTTPError as exc:
-            # GitHub signals rate limits with 403 or 429.
             if exc.code in GITHUB_RATE_LIMIT_STATUS and is_github_api_url(url):
                 hint = ""
                 if not (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")):
@@ -857,97 +860,441 @@ def fetch_json(ops: ModuleOps, url: str) -> Any:
     raise last_decode_exc
 
 
-def download_file(ops: ModuleOps, url: str, destination: Path) -> None:
-    destination.parent.mkdir(parents = True, exist_ok = True)
-    attempts = ops.HTTP_FETCH_ATTEMPTS
-    last_exc: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        tmp_path: Path | None = None
+DOWNLOAD_RETRY_RESET_BYTES = 1024 * 1024
+DOWNLOAD_CACHE_SUFFIX = ".downloads"
+DOWNLOAD_CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
+DOWNLOAD_CACHE_MIN_FREE_BYTES = 2 * 1024**3
+_DISK_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_DISK_FULL_WINERRORS = {39, 112}
+# Paths a DownloadCache handed out: only there may an unfinished download outlive the process.
+_CACHED_DESTINATIONS: set[Path] = set()
+
+
+def _is_private_file(info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and info.st_nlink <= 1
+
+
+def _make_private_dir(path: Path) -> None:
+    try:
+        # Not 0o700 on Windows: that ACL locks out the unelevated user (make_staging_dir).
+        os.mkdir(path, 0o777 if sys.platform == "win32" else 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # junctions are not S_ISLNK
+    if not stat.S_ISDIR(info.st_mode) or reparse:
+        raise OSError(f"{path} is not a plain directory")
+    if hasattr(os, "geteuid"):
+        if info.st_uid != os.geteuid():
+            raise OSError(f"{path} belongs to another user")
+        if info.st_mode & 0o077:
+            os.chmod(path, 0o700)
+
+
+def _remove_cache_entry(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors = True)
+        else:
+            path.unlink()
+    except OSError:
+        pass
+
+
+class DownloadCache:
+    """Use only under the install lock, or two installers may append to one file."""
+
+    def __init__(
+        self, install_dir: Path, staging_root_name: str, log: Callable[[str], None]
+    ) -> None:
+        self.path = (
+            install_dir.parent / staging_root_name / (install_dir.name + DOWNLOAD_CACHE_SUFFIX)
+        )
+        self.log = log
+        self.release: str | None = None
+        self._used: set[str] = set()
+        oldest = time.time() - DOWNLOAD_CACHE_MAX_AGE_SECONDS
+        for entry in self._releases():
+            try:
+                newest = max(os.lstat(p).st_mtime for p in (entry, *entry.rglob("*")))
+            except OSError:
+                continue
+            if newest < oldest:
+                _remove_cache_entry(entry)
+
+    def _releases(self) -> list[Path]:
+        if self.path.is_symlink():
+            return []
         try:
-            request = urllib.request.Request(url, headers = ops.auth_headers(url))
-            with tempfile.NamedTemporaryFile(
-                prefix = destination.name + ".tmp-",
-                dir = destination.parent,
-                delete = False,
-            ) as handle:
-                tmp_path = Path(handle.name)
-                with ops._URL_OPENER.open(request, timeout = 120) as response:
-                    total_bytes: int | None = None
-                    content_length = response.headers.get("Content-Length")
-                    if content_length and content_length.isdigit():
-                        total_bytes = int(content_length)
-                    progress = DownloadProgress(f"Downloading {destination.name}", total_bytes)
-                    copy_response_body(
-                        response, handle.write, total_bytes = total_bytes, progress = progress
-                    )
-                handle.flush()
-                os.fsync(handle.fileno())
-            if not tmp_path.exists() or tmp_path.stat().st_size == 0:
-                raise RuntimeError(f"downloaded empty file from {url}")
-            atomic_replace_from_tempfile(tmp_path, destination)
+            return list(self.path.iterdir())
+        except OSError:
+            return []
+
+    def begin(self, release: str) -> None:
+        self.release = re.sub(r"[^A-Za-z0-9._-]", "_", release).strip(".")[:64] or "release"
+        self._used.add(self.release)
+        for entry in self._releases():
+            if entry.name not in self._used:
+                _remove_cache_entry(entry)
+
+    def destination(self, name: str, expected_sha256: str | None, fallback_dir: Path) -> Path:
+        fallback = fallback_dir / name
+        digest = normalize_sha256_digest(expected_sha256)
+        # Without a digest nothing proves that kept bytes belong to this file.
+        if self.release is None or digest is None or name != Path(name).name:
+            return fallback
+        folder = self.path / self.release / digest[:16]
+        try:
+            self.path.parent.mkdir(parents = True, exist_ok = True)
+            for path in (self.path, folder.parent, folder):
+                _make_private_dir(path)
+            free = shutil.disk_usage(folder).free
+            if free < min(DOWNLOAD_CACHE_MIN_FREE_BYTES, shutil.disk_usage(fallback_dir).free):
+                self.log(f"little free space beside the install; downloading to {fallback_dir}")
+                _remove_cache_entry(self.path)
+                return fallback
+        except OSError as exc:
+            self.log(f"an interrupted download will not be resumable: {exc}")
+            return fallback
+        _CACHED_DESTINATIONS.add(folder / name)
+        return folder / name
+
+    def finish(self) -> None:
+        for entry in self._releases():
+            partial = entry.name != self.release and any(entry.glob("*/*.part"))
+            if not partial:
+                _remove_cache_entry(entry)
+
+    def close(self) -> None:
+        if self.path.is_symlink():
             return
-        except Exception as exc:
-            last_exc = exc
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok = True)
-                except Exception:
-                    pass
-            if attempt >= attempts or not is_retryable_url_error(exc):
-                raise
-            ops.log(f"download failed ({attempt}/{attempts}) for {url}: {exc}; retrying")
-            sleep_backoff(attempt, exc = exc)
-    assert last_exc is not None
-    raise last_exc
+        folders = [p for r in self._releases() if not r.is_symlink() for p in (*r.glob("*"), r)]
+        for path in (*folders, self.path, self.path.parent):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+class _PartialFile:
+    def __init__(self, url: str, destination: Path) -> None:
+        self.url = url
+        self.name = destination.name
+        self.kept = destination in _CACHED_DESTINATIONS
+        self.validator: str | None = None
+        self.total: int | None = None
+        self.resumable = False
+        if self.kept:
+            self.path = destination.with_name(destination.name + ".part")
+            self.info_path = destination.with_name(destination.name + ".part.json")
+            self._load()
+        else:
+            fd, name = tempfile.mkstemp(prefix = destination.name + ".tmp-", dir = destination.parent)
+            os.close(fd)
+            self.path = Path(name)
+
+    def _load(self) -> None:
+        try:
+            if _is_private_file(os.lstat(self.info_path)):
+                info = json.loads(self.info_path.read_text(encoding = "utf-8"))
+                if info["url"] == self.url:
+                    total, validator = info["total"], info["validator"]
+                    self.total = total if isinstance(total, int) else None
+                    self.validator = validator if isinstance(validator, str) else None
+                    self.resumable = True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if not self.size():
+            self.discard()
+
+    def size(self) -> int:
+        if not self.resumable:
+            return 0
+        try:
+            info = os.lstat(self.path)
+        except OSError:
+            return 0
+        return info.st_size if _is_private_file(info) else 0
+
+    def discard(self) -> None:
+        self.validator, self.total, self.resumable = None, None, False
+        for path in (self.path, self.info_path) if self.kept else (self.path,):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _open(path: Path, flags: int) -> int:
+        flags |= (
+            os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            planted = not _is_private_file(os.lstat(path))
+        except OSError:
+            planted = False
+        if planted:
+            path.unlink()
+        fd = os.open(path, flags, 0o600)
+        if not _is_private_file(os.fstat(fd)):
+            os.close(fd)
+            raise OSError(f"refusing to write through a link: {path}")
+        return fd
+
+    def start(self, total: int | None, validator: str | None, *, resumable: bool) -> Any:
+        self.discard()
+        handle = os.fdopen(self._open(self.path, os.O_TRUNC), "wb")
+        self.total, self.validator = total, validator
+        # In the cache the sha256 decides in the end; elsewhere only the server's word links two answers.
+        self.resumable = resumable and (self.kept or validator is not None)
+        if self.kept and self.resumable:
+            info = {"url": self.url, "total": total, "validator": validator}
+            with os.fdopen(self._open(self.info_path, os.O_TRUNC), "w", encoding = "utf-8") as out:
+                json.dump(info, out)
+        return handle
+
+    def append(self) -> Any:
+        return os.fdopen(self._open(self.path, os.O_APPEND), "ab")
+
+
+def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
+    match = re.fullmatch(r"\s*bytes\s+(?:(\d+)-\d+|\*)/(\d+|\*)\s*", value or "", re.IGNORECASE)
+    if match is None:
+        return None, None
+    start, total = match.groups()
+    return int(start) if start else None, int(total) if total != "*" else None
+
+
+def _response_validator(headers: Any) -> str | None:
+    etag = (headers.get("ETag") or "").strip()
+    return etag if etag.startswith('"') else (headers.get("Last-Modified") or "").strip() or None
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (
+        exc.errno in _DISK_FULL_ERRNOS or getattr(exc, "winerror", None) in _DISK_FULL_WINERRORS
+    )
+
+
+def _receive_body(
+    response: Any,
+    partial: _PartialFile,
+    offset: int,
+    make_progress: Callable[[int | None, int], DownloadProgress],
+    log: Callable[[str], None],
+) -> bool:
+    headers = response.headers
+    plain = (headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
+    length = headers.get("Content-Length")
+    total = int(length) if length and length.isdigit() else None
+    validator = _response_validator(headers)
+    name = partial.name
+    if getattr(response, "status", None) == 206:
+        start, whole = _parse_content_range(headers.get("Content-Range"))
+        etags = [v for v in (partial.validator, validator) if v and v.startswith('"')]
+        if (
+            not offset
+            or start != offset
+            or not plain
+            or (whole is not None and partial.total not in (None, whole))
+            or (len(etags) == 2 and etags[0] != etags[1])
+        ):
+            partial.discard()
+            if not offset:
+                raise RuntimeError(
+                    "the server sent a part of the file although all of it was asked for"
+                )
+            log(f"the server's answer does not continue {name} at byte {offset}; starting again")
+            return False
+        total = whole or partial.total or (offset + total if total is not None else None)
+        log(f"resuming {name} from byte {offset}" + (f" of {total}" if total else ""))
+        partial.total = total
+        handle = partial.append()
+    else:
+        if offset:
+            log(f"the server sent {name} from the beginning; downloading all of it again")
+            offset = 0
+        handle = partial.start(total, validator, resumable = plain)
+    with handle:
+        copy_response_body(
+            response,
+            handle.write,
+            total_bytes = total,
+            progress = make_progress(total, offset),
+            initial_bytes = offset,
+        )
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
+def download_resumable(
+    url: str,
+    destination: Path,
+    *,
+    open_url: Callable[[dict[str, str]], Any],
+    attempts: int,
+    is_retryable: Callable[[Exception], bool],
+    backoff: Callable[[int, Exception], None],
+    make_progress: Callable[[int | None, int], DownloadProgress],
+    log: Callable[[str], None],
+) -> bool:
+    """True when the file was joined from several answers, so a wrong digest may only mean a bad join."""
+    destination.parent.mkdir(parents = True, exist_ok = True)
+    partial = _PartialFile(url, destination)
+    attempt, furthest = 1, partial.size()
+    joined = furthest > 0
+    from_zero = False
+    try:
+        while True:
+            offset = 0 if from_zero else partial.size()
+            from_zero = False
+            if partial.total is not None and offset >= partial.total > 0:
+                if offset == partial.total:
+                    break
+                partial.discard()
+                offset = 0
+            headers = {"Range": f"bytes={offset}-"} if offset else {}
+            if offset and partial.validator:
+                headers["If-Range"] = partial.validator
+            try:
+                with open_url(headers) as response:
+                    if not _receive_body(response, partial, offset, make_progress, log):
+                        continue
+                    joined = getattr(response, "status", None) == 206
+                break
+            except Exception as exc:
+                if _is_disk_full(exc):
+                    partial.discard()
+                    raise
+                if isinstance(exc, urllib.error.HTTPError) and offset and not is_retryable(exc):
+                    if exc.code == 416 and _parse_content_range(
+                        exc.headers.get("Content-Range") if exc.headers else None
+                    ) == (None, offset):
+                        break
+                    log(f"cannot resume {destination.name} ({exc}); starting again")
+                    # Not discarded: a proxy or an outage may refuse the plain request as well.
+                    from_zero = True
+                    continue
+                if not is_retryable(exc):
+                    raise
+                reached = partial.size()
+                if reached >= furthest + DOWNLOAD_RETRY_RESET_BYTES:
+                    furthest, attempt = reached, 1
+                elif attempt >= attempts:
+                    raise
+                log(
+                    f"download failed ({attempt}/{attempts}) for {url}: {exc}; retrying"
+                    + (f" from byte {reached}" if reached else "")
+                )
+                backoff(attempt, exc)
+                attempt += 1
+        if partial.path.stat().st_size == 0:
+            partial.discard()
+            raise RuntimeError(f"downloaded empty file from {url}")
+        atomic_replace_from_tempfile(partial.path, destination)
+        partial.discard()
+        return joined
+    finally:
+        if not partial.kept:
+            partial.discard()
+
+
+def fetch_with_digest(
+    download: Callable[[], Any],
+    digest_of: Callable[[Path], str],
+    destination: Path,
+    expected: str,
+    label: str,
+    log: Callable[[str], None],
+) -> str | None:
+    """None if verified, else the wrong digest; a wrong one after a resume is retried from zero."""
+    if (
+        destination in _CACHED_DESTINATIONS
+        and destination.is_file()
+        and not destination.is_symlink()
+    ):
+        if digest_of(destination) == expected:
+            log(f"verified {label} sha256={expected} (already downloaded by an earlier run)")
+            return None
+        destination.unlink()
+    attempt, joined_before = 1, False
+    while True:
+        joined = download() is True
+        actual = digest_of(destination)
+        if actual == expected:
+            log(f"verified {label} sha256={actual}")
+            return None
+        destination.unlink(missing_ok = True)
+        if joined and not joined_before:
+            joined_before = True
+            log(f"{label} has the wrong checksum after a resume; downloading it from the beginning")
+            continue
+        log(
+            f"{label} checksum mismatch on attempt {attempt}/2: expected={expected} actual={actual}"
+        )
+        if attempt == 2:
+            return actual
+        attempt += 1
+        log(f"retrying {label} download after checksum mismatch")
+
+
+def download_file(ops: ModuleOps, url: str, destination: Path) -> bool:
+    def open_url(extra: dict[str, str]) -> Any:
+        request = urllib.request.Request(url, headers = {**ops.auth_headers(url), **extra})
+        return ops._URL_OPENER.open(request, timeout = 120)
+
+    return download_resumable(
+        url,
+        destination,
+        open_url = open_url,
+        attempts = ops.HTTP_FETCH_ATTEMPTS,
+        is_retryable = is_retryable_url_error,
+        backoff = lambda attempt, exc: sleep_backoff(attempt, exc = exc),
+        make_progress = lambda total, start: DownloadProgress(
+            f"Downloading {destination.name}", total, initial_bytes = start
+        ),
+        log = ops.log,
+    )
 
 
 def download_file_verified(
     ops: ModuleOps, url: str, destination: Path, *, expected_sha256: str | None, label: str
 ) -> None:
-    normalized_expected = normalize_sha256_digest(expected_sha256)
-    if not normalized_expected:
+    expected = normalize_sha256_digest(expected_sha256)
+    if not expected:
         ops.download_file(url, destination)
         ops.log(f"downloaded {label} without a published sha256; relying on install validation")
         return
-
-    for attempt in range(1, 3):
-        ops.download_file(url, destination)
-        actual_sha256 = ops.sha256_file(destination)
-        if actual_sha256 == normalized_expected:
-            ops.log(f"verified {label} sha256={actual_sha256}")
-            return
-
-        ops.log(
-            f"{label} checksum mismatch on attempt {attempt}/2: "
-            f"expected={normalized_expected} actual={actual_sha256}"
+    actual = fetch_with_digest(
+        lambda: ops.download_file(url, destination),
+        ops.sha256_file,
+        destination,
+        expected,
+        label,
+        ops.log,
+    )
+    if actual is not None:
+        raise PrebuiltFallback(
+            f"{label} checksum mismatch after retry: expected={expected} actual={actual}"
         )
-        destination.unlink(missing_ok = True)
-        if attempt == 2:
-            raise PrebuiltFallback(
-                f"{label} checksum mismatch after retry: expected={normalized_expected} actual={actual_sha256}"
-            )
-        ops.log(f"retrying {label} download after checksum mismatch")
 
 
 def download_file_verified_strict(
     ops: ModuleOps, url: str, destination: Path, *, expected_sha256: str, label: str
 ) -> None:
-    """Verified download; generic flow fails closed on missing checksum, so None never arrives."""
-    for attempt in range(1, 3):
-        ops.download_file(url, destination)
-        actual = ops.sha256_file(destination)
-        if actual == expected_sha256:
-            ops.log(f"verified {label} sha256={actual}")
-            return
-        ops.log(
-            f"{label} checksum mismatch {attempt}/2: expected={expected_sha256} actual={actual}"
-        )
-        destination.unlink(missing_ok = True)
-        if attempt == 2:
-            raise PrebuiltFallback(f"{label} checksum mismatch after retry")
+    actual = fetch_with_digest(
+        lambda: ops.download_file(url, destination),
+        ops.sha256_file,
+        destination,
+        expected_sha256,
+        label,
+        ops.log,
+    )
+    if actual is not None:
+        raise PrebuiltFallback(f"{label} checksum mismatch after retry")
 
 
-# ── GitHub release primitives ──
 def release_asset_map(release: dict[str, Any]) -> dict[str, str]:
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -962,8 +1309,6 @@ def release_asset_map(release: dict[str, Any]) -> dict[str, str]:
 
 
 def release_asset_digests(release: dict[str, Any]) -> dict[str, str]:
-    """Maps asset name to bare sha256 hex from GitHub's digest field, accepting only sha256:
-    prefixed digests; kept separate from release_asset_map to leave its return type alone."""
     assets = release.get("assets")
     if not isinstance(assets, list):
         return {}
@@ -1006,8 +1351,7 @@ def github_release_assets(ops: ModuleOps, repo: str, tag: str) -> dict[str, str]
 
 
 def release_asset_download_url(repo: str, release_tag: str, asset_name: str) -> str:
-    """Tag-pinned asset URL on the release-assets CDN (github.com redirect, NOT
-    api.github.com, so no 60-req/hour unauthenticated limit)."""
+    """Uses github.com, not api.github.com, so the 60-req/hour unauthenticated limit does not apply."""
     return (
         f"https://github.com/{urllib.parse.quote(repo, safe = '/')}/releases/download/"
         f"{urllib.parse.quote(release_tag, safe = '')}/"
@@ -1015,16 +1359,13 @@ def release_asset_download_url(repo: str, release_tag: str, asset_name: str) -> 
     )
 
 
-# Currency check + resolve ask seconds apart; short TTL so a failure, later run or long-lived importer re-asks.
+# Short TTL so a failure, later run or long-lived importer re-asks.
 _DOWNLOAD_HOST_LATEST_TAG_TTL_S = 300.0
 _DOWNLOAD_HOST_LATEST_TAG_MEMO: dict[tuple[str, Any], tuple[str, float]] = {}
 
 
 def download_host_latest_release_tag(ops: ModuleOps, repo: str) -> str | None:
-    """Latest release tag from github.com/<repo>/releases/latest via its redirect
-    target (no api.github.com call). None on 404 so the caller falls back to the
-    API. /releases/latest resolves by created_at/make_latest, which can lag the
-    published_at newest the freshness check uses -- acceptable for install."""
+    """None on 404. /releases/latest can lag the newest published_at."""
     key = (repo, ops._URL_OPENER)
     cached = _DOWNLOAD_HOST_LATEST_TAG_MEMO.get(key)
     if cached is not None and time.monotonic() - cached[1] < _DOWNLOAD_HOST_LATEST_TAG_TTL_S:
@@ -1086,11 +1427,7 @@ _ATTR_DIGEST_RE = re.compile(r"value=\"sha256:(?P<hex>[0-9a-f]{64})\"", re.IGNOR
 
 
 def _fetch_web_metadata(ops: ModuleOps, url: str) -> str:
-    """GET a github.com (not api.github.com) metadata page, unauthenticated.
-
-    The web host is outside the anonymous API's hourly budget, which is the whole point
-    of the callers below. No token is ever attached.
-    """
+    """Never attach a token; github.com pages are outside the anonymous API's hourly budget."""
     data = ops.download_bytes(
         url,
         timeout = 30,
@@ -1107,8 +1444,6 @@ def web_release_tags(
     *,
     limit: int = 30,
 ) -> list[str]:
-    """Recent release tags, newest first, from releases.atom: the only tokenless source that orders
-    releases, so it can name the newest nightly and restore the older-release walk-back."""
     url = f"https://github.com/{urllib.parse.quote(repo, safe = '/')}/releases.atom"
     body = _fetch_web_metadata(ops, url)
     tags: list[str] = []
@@ -1125,8 +1460,7 @@ _PRERELEASE_LABEL_RE = re.compile(r"Label--warning[^>]*>\s*Pre-release\s*<", re.
 
 
 def web_release_prerelease(ops: ModuleOps, repo: str, tag: str) -> bool:
-    """Reads the pre-release flag from the release page so the web path never picks a release the
-    REST path filters out; drafts go unchecked since the page proves publication."""
+    """Keeps the web path from picking pre-releases, which the REST path filters out."""
     url = (
         f"https://github.com/{urllib.parse.quote(repo, safe = '/')}/releases/tag/"
         f"{urllib.parse.quote(tag, safe = '')}"
@@ -1137,7 +1471,6 @@ def web_release_prerelease(ops: ModuleOps, repo: str, tag: str) -> bool:
 def _web_release_prerelease_or_default(
     ops: ModuleOps, repo: str, tag: str, default: bool | None
 ) -> bool:
-    """Returns default when the page is unreadable; a failed request must not drop a release."""
     try:
         return web_release_prerelease(ops, repo, tag)
     except Exception as exc:  # noqa: BLE001 - a known answer beats losing the release
@@ -1154,14 +1487,7 @@ def web_release_payload(
     *,
     prerelease_default: bool | None = None,
 ) -> dict[str, Any]:
-    """An ordinary release payload for <repo>@<tag>, built without api.github.com.
-
-    Shaped like the REST payload on purpose: release_asset_map and release_asset_digests
-    keep reading the same fields, so digest enforcement stays authoritative instead of
-    being bypassed by a second code path. An asset whose link is not for this exact repo
-    and tag, or whose digest is absent or not a sha256, is dropped rather than guessed
-    at, since these archives are extracted, chmod 0o755'd and executed.
-    """
+    """Mimics the REST payload so digest checks still apply; unverifiable assets are dropped, as they get executed."""
     quoted_repo = urllib.parse.quote(repo, safe = "/")
     url = (
         f"https://github.com/{quoted_repo}/releases/expanded_assets/"
@@ -1204,7 +1530,6 @@ def web_release_payload(
     }
 
 
-# ── Archive extraction (traversal/symlink guarded) ──
 def extract_archive(archive_path: Path, destination: Path) -> None:
     def safe_extract_path(base: Path, member_name: str) -> Path:
         normalized = member_name.replace("\\", "/")
@@ -1223,8 +1548,7 @@ def extract_archive(archive_path: Path, destination: Path) -> None:
     def _try_repair_missing_slash(
         member_name: str, link_name: str, archive_names: set[str]
     ) -> str | None:
-        """Repairs Mac llama.cpp symlinks (e.g. b9165) that lost the separator and leading char;
-        unique match, relative to member's parent (callers join onto target.parent)."""
+        """Repairs Mac llama.cpp symlinks (e.g. b9165); the result is relative to the member's parent directory."""
         if "/" not in member_name or "/" in link_name:
             return None
         top, _, _ = member_name.partition("/")
@@ -1359,11 +1683,9 @@ def extract_archive(archive_path: Path, destination: Path) -> None:
 
 
 def restore_tar_exec_bits(archive_path: Path, destination: Path) -> None:
-    """Restores exec bits lost in guarded extraction; servers must stay executable on Unix."""
     if os.name == "nt" or not archive_path.name.endswith(".tar.gz"):
         return
     import tarfile
-
     with tarfile.open(archive_path, "r:gz") as archive:
         for member in archive.getmembers():
             if not (member.isfile() and member.mode & 0o111):
@@ -1373,7 +1695,6 @@ def restore_tar_exec_bits(archive_path: Path, destination: Path) -> None:
                 os.chmod(target, target.stat().st_mode | 0o111)
 
 
-# ── Install lock ──
 @contextmanager
 def install_lock(lock_path: Path, *, timeout: float | None = None) -> Iterator[None]:
     seconds = INSTALL_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
@@ -1381,7 +1702,6 @@ def install_lock(lock_path: Path, *, timeout: float | None = None) -> Iterator[N
 
     file_lock, file_lock_timeout = filelock_classes()
     if file_lock is None:
-        # Fallback lock: exclusive create with our PID for stale-lock detection.
         fd: int | None = None
         deadline = time.monotonic() + seconds
         while True:
@@ -1412,13 +1732,13 @@ def install_lock(lock_path: Path, *, timeout: float | None = None) -> Iterator[N
                     continue
                 try:
                     holder_pid = int(raw)
-                    os.kill(holder_pid, 0)  # signal 0 = existence check
+                    os.kill(holder_pid, 0)
                 except ValueError:
-                    stale = True  # PID unreadable (corrupted file)
+                    stale = True
                 except ProcessLookupError:
-                    stale = True  # holder is dead
+                    stale = True
                 except PermissionError:
-                    pass  # alive but owned by another user -- not stale
+                    pass
                 if stale:
                     lock_path.unlink(missing_ok = True)
                     continue
@@ -1448,9 +1768,7 @@ def install_lock_path(install_dir: Path) -> Path:
     return install_dir.parent / f".{install_dir.name}.install.lock"
 
 
-# ── macOS version parsing ──
 def parse_macos_version(value: str | None) -> tuple[int, int] | None:
-    """(major, minor) of macOS version; None if unparseable, deferring to runtime validation."""
     if not value:
         return None
     match = re.match(r"\s*(\d+)(?:\.(\d+))?", str(value))
@@ -1459,7 +1777,6 @@ def parse_macos_version(value: str | None) -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(2) or 0)
 
 
-# ── GPU and CUDA runtime-line selection primitives ──
 def normalize_compute_cap(value: Any) -> str | None:
     raw = str(value).strip()
     if not raw:
@@ -1614,7 +1931,6 @@ def linux_runtime_dirs_for_required_libraries(
 
 
 def detected_linux_runtime_lines(ops: ModuleOps) -> tuple[list[str], dict[str, list[str]]]:
-    """cuda<major> lines and dirs holding libcudart/libcublas; globs match versioned names."""
     line_requirements = {
         f"cuda{m}": [f"libcudart.so.{m}", f"libcublas.so.{m}"]
         for m in range(_MAX_PROBE_CUDA_MAJOR, _MIN_CUDA_MAJOR - 1, -1)
@@ -1644,7 +1960,6 @@ def detected_linux_runtime_lines(ops: ModuleOps) -> tuple[list[str], dict[str, l
 
 
 def windows_runtime_line_info() -> dict[str, tuple[str, ...]]:
-    # Generated per CUDA major, newest first, so a new toolkit needs no code change.
     return {
         f"cuda{m}": (
             f"cudart64_{m}*.dll",
@@ -1668,7 +1983,6 @@ def detected_windows_runtime_lines(ops: ModuleOps) -> tuple[list[str], dict[str,
 
 
 def driver_below_cuda_prebuilt_floor(host: Any) -> bool:
-    """A reported driver too old for any CUDA prebuilt (see _COMPRESSED_FATBIN_MIN_DRIVER)."""
     driver = host.driver_cuda_version
     return bool(driver) and tuple(driver[:2]) < _COMPRESSED_FATBIN_MIN_DRIVER
 
@@ -1715,13 +2029,7 @@ class CudaRuntimePreference:
 def detect_torch_cuda_runtime_preference(
     host: Any, *, gpu_hidden_by_mask: bool = False
 ) -> CudaRuntimePreference:
-    """The runtime line Torch was built against, so the bundle matches the venv.
-
-    `gpu_hidden_by_mask` is for a caller that already established an NVIDIA GPU hidden by
-    CUDA_VISIBLE_DEVICES. Both usual gates answer "no GPU" under that mask, so selection
-    would fall back to newest-first and hand a cu12 venv a CUDA 13 bundle. No mask touches
-    torch.version.cuda, so it is read without the availability check.
-    """
+    """CUDA_VISIBLE_DEVICES masking hides the GPU, so torch.version.cuda is read without an availability check."""
     selection_log: list[str] = []
     if host.is_macos:
         selection_log.append("torch_cuda_preference: skipped on macOS")
@@ -1779,7 +2087,6 @@ def detect_torch_cuda_runtime_preference(
 
 
 def artifact_covers_sms(artifact: Any, host_sms: Iterable[str]) -> bool:
-    """True when every host SM is in supported_sms and within [min_sm, max_sm]."""
     if not artifact.supported_sms or artifact.min_sm is None or artifact.max_sm is None:
         return False
     supported = {str(value) for value in artifact.supported_sms}
@@ -1787,14 +2094,12 @@ def artifact_covers_sms(artifact: Any, host_sms: Iterable[str]) -> bool:
 
 
 def sm_range(artifact: Any) -> int:
-    """SM span sort key (tighter wins); bundles lacking SM metadata get 9999 to sort last."""
     if artifact.min_sm is not None and artifact.max_sm is not None:
         return artifact.max_sm - artifact.min_sm
     return 9999
 
 
 def blackwell_capable_linux_runtime_lines(host_sms: list[str], artifacts: list[Any]) -> list[str]:
-    """Highest-major CUDA lines covering all host SMs; lets Blackwell prefer native sm_120."""
     lines: set[str] = set()
     for artifact in artifacts:
         line = artifact.runtime_line
@@ -1817,29 +2122,17 @@ def host_is_blackwell(host: Any) -> bool:
 
 
 def blackwell_min_toolkit_for_host(host: Any) -> tuple[int, int]:
-    """Minimum CUDA toolkit this Blackwell host needs: 12.8 for the family, 12.9
-    if any SM is sm_103/sm_121 (no native target before 12.9)."""
     req = _BLACKWELL_MIN_TOOLKIT
     for sm in normalize_compute_caps(host.compute_caps):
         req = max(req, _BLACKWELL_SM_MIN_TOOLKIT.get(int(sm), _BLACKWELL_MIN_TOOLKIT))
     return req
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# ════════════════════════════════════════════════════════════════════════════
 def host_platform_tokens(host: Any) -> tuple[str, str]:
-    """Default (os, arch) asset tokens; components with their own HostInfo field names override it."""
     return host.os_token, host.arch_token
 
 
-# ── Manifest parsing ──
 def parse_manifest(ops: ModuleOps, payload: Any, *, label: str) -> dict[str, Any]:
-    """Validate a component prebuilt manifest and return it normalized.
-
-    Rejects an unknown schema_version or wrong component. Returns keys:
-    schema_version, component, studio_protocol, upstream_tag, source_commit,
-    artifacts (list of dicts).
-    """
     component = ops.COMPONENT
     if not isinstance(payload, dict):
         raise PrebuiltFallback(f"{label} was not a JSON object")
@@ -1882,10 +2175,7 @@ def parse_manifest(ops: ModuleOps, payload: Any, *, label: str) -> dict[str, Any
 
 
 def macos_min_os_ok(ops: ModuleOps, host: Any, min_os: Any) -> bool:
-    """True if a macOS artifact requiring `min_os` can load here. The manifest
-    labels it `macos-<version>` (e.g. `macos-14.0`); strip that prefix before
-    parsing or every entry parses as None and the guard no-ops. Unknown host or
-    min_os -> True (defer to runtime validation)."""
+    """Strip the manifest's "macos-" prefix before parsing, or the guard no-ops."""
     if not isinstance(min_os, str) or not min_os.strip():
         return True
     raw = min_os.strip()
@@ -1900,7 +2190,6 @@ def macos_min_os_ok(ops: ModuleOps, host: Any, min_os: Any) -> bool:
 def artifacts_for_host(
     ops: ModuleOps, manifest: dict[str, Any], host: Any, backend: str
 ) -> list[dict[str, Any]]:
-    """Host-matching artifacts; on macOS, drops any whose `min_os` exceeds the host version."""
     os_token, arch_token = ops.host_platform_tokens(host)
     return [
         artifact
@@ -1915,11 +2204,7 @@ def artifacts_for_host(
 def select_artifact(
     ops: ModuleOps, manifest: dict[str, Any], host: Any, backend: str
 ) -> dict[str, Any] | None:
-    """First manifest artifact matching this host os/arch and backend, or None
-    (caller then applies the component's fallback policy). No accelerator
-    capability matching here: whisper bundles are slim per os/arch (the paired
-    llama.cpp installer already picked SM/gfx-appropriate ggml backends), and
-    llama keeps its own selection chain in install_llama_prebuilt.py."""
+    """No accelerator capability matching here; llama keeps its own selection in install_llama_prebuilt.py."""
     candidates = ops.artifacts_for_host(manifest, host, backend)
     return candidates[0] if candidates else None
 
@@ -1927,12 +2212,6 @@ def select_artifact(
 def select_artifact_with_fallback(
     ops: ModuleOps, manifest: dict[str, Any], host: Any, backend: str
 ) -> tuple[dict[str, Any], str, bool]:
-    """Select the backend artifact, else the descriptor's fallback-backend
-    artifact of the same release (whisper: CPU; llama: none, so a GPU miss
-    surfaces as "no prebuilt" and the caller does a source build).
-
-    Returns (artifact, effective_backend, used_fallback). Raises PrebuiltFallback
-    when neither the requested backend nor the fallback has an asset."""
     os_token, arch_token = ops.host_platform_tokens(host)
     artifact = ops.select_artifact(manifest, host, backend)
     if artifact is not None:
@@ -1952,7 +2231,6 @@ def select_artifact_with_fallback(
 
 
 def artifact_coverage(artifact: dict[str, Any]) -> dict[str, Any]:
-    """The sm/gfx/min_os coverage recorded for an artifact (marker/fingerprint)."""
     coverage: dict[str, Any] = {}
     for key in ("sm_coverage", "gfx_coverage", "min_os", "sm", "gfx"):
         if key in artifact and artifact.get(key) is not None:
@@ -1960,9 +2238,7 @@ def artifact_coverage(artifact: dict[str, Any]) -> dict[str, Any]:
     return coverage
 
 
-# ── Backend resolution ──
 def auto_detect_backend(ops: ModuleOps, host: Any) -> str:
-    """Host-preferred: metal (Apple Silicon), cuda (usable NVIDIA), rocm (AMD gfx), else cpu."""
     if host.is_apple_silicon:
         return "metal"
     if host.has_usable_nvidia:
@@ -1973,7 +2249,6 @@ def auto_detect_backend(ops: ModuleOps, host: Any) -> str:
 
 
 def resolve_backend(ops: ModuleOps, host: Any, requested: str | None, *, cpu_fallback: bool) -> str:
-    """Resolve the effective backend from --backend / --cpu-fallback and detection."""
     if cpu_fallback:
         return "cpu"
     value = (requested or "auto").strip().lower()
@@ -2001,8 +2276,6 @@ def valid_sha256(value: Any) -> str | None:
 def parse_release_checksums(
     ops: ModuleOps, repo: str, release_tag: str, payload: Any
 ) -> dict[str, str]:
-    """Maps asset name to sha256 from the checksum-index asset, the authority for each digest; the
-    index must match schema, component and release_tag, and malformed input fails closed."""
     label = f"{ops.SHA256_ASSET_NAME} in {repo}@{release_tag}"
     if not isinstance(payload, dict):
         raise PrebuiltFallback(f"{label} was not a JSON object")
@@ -2033,7 +2306,6 @@ def parse_release_checksums(
 
 
 def fetch_release_checksums(ops: ModuleOps, bundle: "ReleaseBundle") -> dict[str, str]:
-    """Fetches the checksum-index asset; fails closed if the release does not publish it."""
     sha_asset = ops.SHA256_ASSET_NAME
     url = bundle.asset_urls.get(sha_asset)
     if not url:
@@ -2062,7 +2334,6 @@ def expected_sha256_for(
     *,
     manifest_sha256: str | None = None,
 ) -> str:
-    """Index sha256 of the asset; unlisted assets fail closed, manifest mismatch is tampering."""
     digest = checksums.get(asset_name)
     if digest is None:
         raise ReleaseIntegrityError(
@@ -2079,7 +2350,6 @@ def expected_sha256_for(
     return digest
 
 
-# ── Release resolution ──
 @dataclass
 class ReleaseBundle:
     repo: str
@@ -2089,13 +2359,7 @@ class ReleaseBundle:
 
 
 def fetch_release_bundle(ops: ModuleOps, repo: str, release_tag: str) -> ReleaseBundle:
-    """Fetch a fork release, download+validate its manifest, return the bundle.
-
-    The single network seam for API-path release resolution; tests inject a fake
-    to exercise selection/install offline. A missing or unreachable release (404,
-    rate limit, no network) surfaces as PrebuiltFallback so the caller does a
-    source build rather than error out.
-    """
+    """A missing or unreachable release raises PrebuiltFallback, so the caller can source build."""
     manifest_asset = ops.MANIFEST_ASSET_NAME
     try:
         release = ops.github_release(repo, release_tag)
@@ -2142,9 +2406,7 @@ def asset_download_url(ops: ModuleOps, bundle: ReleaseBundle, asset_name: str) -
 
 
 def resolve_newest_release_tag(ops: ModuleOps, repo: str) -> str:
-    """Newest published (non-draft/non-prerelease) release tag for `repo` by
-    ``published_at`` -- what the freshness checks use, NOT GitHub's
-    ``/releases/latest`` pointer (sorts by commit date, can lag the newest build)."""
+    """Uses published_at, not GitHub's /releases/latest, which sorts by commit date and can lag."""
     payload = ops.fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=30")
     if not isinstance(payload, list):
         raise PrebuiltFallback(f"unexpected releases payload for {repo}")
@@ -2166,8 +2428,7 @@ def resolve_newest_release_tag(ops: ModuleOps, repo: str) -> str:
 def resolve_release_tag(
     ops: ModuleOps, published_repo: str, *, published_release_tag: str | None
 ) -> str:
-    """The release tag to install: an explicit override, else the newest
-    published release resolved at runtime."""
+    """An explicit override, else the newest published release resolved at runtime."""
     override = (published_release_tag or "").strip()
     if override:
         return override
@@ -2177,10 +2438,7 @@ def resolve_release_tag(
 def resolve_release_via_download_host(
     ops: ModuleOps, repo: str, published_release_tag: str | None
 ) -> tuple[ReleaseBundle, dict[str, str]] | None:
-    """Resolve the release + manifest + checksum index entirely from the download
-    host, with zero api.github.com calls. None (caller falls back to the API) on a
-    missing/renamed asset, a 404, or a tag mismatch. Fetches the checksum index
-    first (an in-progress release can publish it before the manifest)."""
+    """Checksum index is fetched first, since an in-progress release can publish it before the manifest."""
     manifest_asset = ops.MANIFEST_ASSET_NAME
     sha_asset = ops.SHA256_ASSET_NAME
     release_tag = (published_release_tag or "").strip() or ops._download_host_latest_release_tag(
@@ -2206,7 +2464,7 @@ def resolve_release_via_download_host(
     try:
         checksums = ops.parse_release_checksums(repo, release_tag, sha_payload)
     except PrebuiltFallback:
-        return None  # schema/component/tag mismatch -> let the API path decide
+        return None
     manifest_url = ops.release_asset_download_url(repo, release_tag, manifest_asset)
     try:
         manifest_payload = ops._download_host_json(manifest_url)
@@ -2244,9 +2502,6 @@ def resolve_release_via_download_host(
 def fetch_release_for_install(
     ops: ModuleOps, repo: str, *, published_release_tag: str | None
 ) -> tuple[ReleaseBundle, dict[str, str]]:
-    """Resolve the release + manifest + checksum index, preferring the download
-    host (no api.github.com rate limit) and falling back to the GitHub API. The
-    single network seam the install/probe paths use."""
     fast = ops._resolve_release_via_download_host(repo, published_release_tag)
     if fast is not None:
         bundle, checksums = fast
@@ -2258,7 +2513,6 @@ def fetch_release_for_install(
     return bundle, checksums
 
 
-# ── Marker and fingerprint ──
 def compute_install_fingerprint(
     *,
     published_repo: str,
@@ -2289,8 +2543,6 @@ def compute_install_fingerprint(
 
 @dataclass(frozen = True)
 class InstallSelection:
-    """The identity of a chosen prebuilt: everything the marker/fingerprint record."""
-
     published_repo: str
     release_tag: str
     upstream_tag: str | None
@@ -2305,7 +2557,6 @@ class InstallSelection:
     install_kind: str | None = None
     paired_llama_tag: str | None = None
     linked_from: str | None = None
-    # Verified by the sidecar launch guard instead of hardcoded names.
     linked_libraries: tuple[str, ...] | None = None
     runtime_wiring_version: int | None = None
     linked_runtime_directories: tuple[str, ...] | None = None
@@ -2331,15 +2582,7 @@ class InstallSelection:
 
 @dataclass(frozen = True)
 class WalkBack:
-    """A macOS release walk-back: the newest published release the planner skipped
-    because the host was below its OS floor, and the host version that decided it.
-
-    Recorded on the marker as walk_back and walked_back_on_macos, outside the
-    fingerprint (it describes the choice, not the bundle). The marker-only re-check
-    holds an install current while BOTH still stand: the newest published release is
-    the one skipped, and the host is the macOS version that skipped it. A newer release
-    or an OS upgrade takes the full path, which re-decides the walk-back.
-    """
+    """A newer published release skipped because the host is below its macOS floor; kept outside the fingerprint."""
 
     release_tag: str
     macos_version: str
@@ -2355,8 +2598,6 @@ WALK_BACK_KEYS = ("walked_back_from", "walked_back_on_macos")
 
 
 def macos_version_label(host: Any) -> str | None:
-    """The host's macOS version as recorded beside a walk-back ("14.7"); None off
-    macOS or when the version is unknown."""
     if not getattr(host, "is_macos", False):
         return None
     version = getattr(host, "macos_version", None)
@@ -2366,7 +2607,6 @@ def macos_version_label(host: Any) -> str | None:
 
 
 def walk_back_for(host: Any, skipped_release_tag: str | None) -> WalkBack | None:
-    """Walk-back for a skipped release on macOS; None without a skip or a comparable version."""
     if not skipped_release_tag:
         return None
     label = macos_version_label(host)
@@ -2376,7 +2616,6 @@ def walk_back_for(host: Any, skipped_release_tag: str | None) -> WalkBack | None
 
 
 def marker_walk_back(marker: dict[str, Any]) -> WalkBack | None:
-    """Walk-back a marker records; None unless both the tag and the macOS version are present."""
     release_tag = marker.get("walked_back_from")
     macos_version = marker.get("walked_back_on_macos")
     if not (isinstance(release_tag, str) and release_tag):
@@ -2387,7 +2626,6 @@ def marker_walk_back(marker: dict[str, Any]) -> WalkBack | None:
 
 
 def walk_back_stands(marker: dict[str, Any], host: Any, expected_release: str | None) -> bool:
-    """Walk-back still explains expected_release not being installed; same skip and macOS."""
     recorded = marker_walk_back(marker)
     if recorded is None or not expected_release:
         return False
@@ -2398,7 +2636,7 @@ def walk_back_stands(marker: dict[str, Any], host: Any, expected_release: str | 
 
 
 def walk_back_patch(marker: dict[str, Any], walk_back: WalkBack | None) -> dict[str, Any]:
-    """Walk-back marker fields to patch; keys still set are None when there is no walk-back."""
+    """Keys mapped to None are to be removed from the marker."""
     if walk_back is None:
         return {key: None for key in WALK_BACK_KEYS if marker.get(key) is not None}
     return {
@@ -2456,12 +2694,13 @@ def write_prebuilt_metadata(ops: ModuleOps, install_dir: Path, selection: Instal
         "min_os": coverage.get("min_os"),
         "studio_protocol": selection.studio_protocol,
         "install_fingerprint": selection.fingerprint(),
-        # Lets a later run tell a whole marker from an edited one.
         "fingerprint_coverage": coverage,
         "installed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     if selection.walk_back is not None:
         payload.update(selection.walk_back.marker_fields())
+    if selection.release_tag == (os.environ.get(getattr(ops, "RELEASE_TAG_ENV", "")) or "").strip():
+        payload["release_pinned"] = True
     if selection.platform_os and selection.platform_arch:
         payload["os"] = selection.platform_os
         payload["arch"] = selection.platform_arch
@@ -2496,14 +2735,7 @@ def write_prebuilt_metadata(ops: ModuleOps, install_dir: Path, selection: Instal
 
 
 def marker_install_fingerprint(metadata: dict[str, Any]) -> str | None:
-    """The fingerprint recomputed from the marker's own recorded fields.
-
-    Self-consistency, not a comparison against a fresh plan: equal to the recorded
-    install_fingerprint only when every field it was computed from is still the one
-    written with it, which is what lets a no-network check trust the release_tag it
-    reads. None for a marker that predates fingerprint_coverage, which then takes the
-    full path once and is settled there (_backfill_fingerprint_inputs).
-    """
+    """Checks marker self-consistency, not against a fresh plan; None without fingerprint_coverage."""
     coverage = metadata.get("fingerprint_coverage")
     if not isinstance(coverage, dict):
         return None
@@ -2526,13 +2758,7 @@ def marker_install_fingerprint(metadata: dict[str, Any]) -> str | None:
 def _kept_marker_patch(
     ops: ModuleOps, install_dir: Path, selection: InstallSelection
 ) -> dict[str, Any] | None:
-    """What a kept install's marker still has to take from this run's selection.
-
-    fingerprint_coverage and the platform on a marker written before those keys
-    existed, and the walk-back this run's plan made (or retired). None when nothing
-    is owed, or when the component has no marker readers (optional, like the settle
-    hooks).
-    """
+    """Marker fields a kept install still needs from this run; None if nothing is owed."""
     load = getattr(ops, "load_prebuilt_metadata", None)
     if load is None or getattr(ops, "metadata_path", None) is None:
         return None
@@ -2562,13 +2788,7 @@ def _kept_marker_needs_settle(
 def _backfill_fingerprint_inputs(
     ops: ModuleOps, install_dir: Path, selection: InstallSelection
 ) -> None:
-    """Catch a kept marker up to this run: fingerprint_coverage and the platform where
-    the marker predates those keys, and the walk-back the plan made or retired.
-
-    Only for a marker whose fingerprint this run's selection reproduces, so the
-    coverage written is the one it was computed from; anything else is left for the
-    install path to rewrite whole.
-    """
+    """Patch only a marker whose fingerprint this selection reproduces, so the written coverage matches."""
     patch = _kept_marker_patch(ops, install_dir, selection)
     if not patch:
         return
@@ -2601,7 +2821,6 @@ def load_prebuilt_metadata(ops: ModuleOps, install_dir: Path) -> dict[str, Any] 
 def existing_install_matches(
     ops: ModuleOps, install_dir: Path, host: Any, selection: InstallSelection
 ) -> bool:
-    """True iff the marker records this exact selection and the server binary is on disk."""
     metadata = ops.load_prebuilt_metadata(install_dir)
     if metadata is None:
         return False
@@ -2617,7 +2836,6 @@ def existing_install_matches(
     return True
 
 
-# ── Install tree assembly and staged activation ──
 def locate_server_in_tree(ops: ModuleOps, root: Path, host: Any) -> Path:
     name = ops.server_binary_name(host)
     matches = sorted(root.rglob(name))
@@ -2645,7 +2863,7 @@ def assemble_install_tree(ops: ModuleOps, bundle_root: Path, staged_root: Path, 
 
 
 def swap_into_place(staged_root: Path, install_dir: Path) -> None:
-    """Atomically replace install_dir with staged_root (same filesystem), with rollback."""
+    """staged_root must be on the same filesystem as install_dir."""
     install_dir.parent.mkdir(parents = True, exist_ok = True)
     backup: Path | None = None
     try:
@@ -2675,8 +2893,6 @@ def swap_into_place(staged_root: Path, install_dir: Path) -> None:
 
 
 def validate_staged_server(ops: ModuleOps, staged_root: Path, host: Any) -> None:
-    """Optional pre-activate smoke test, gated off by default (the component's
-    _RUN_STAGED_PREBUILT_VALIDATION switch)."""
     if not ops._RUN_STAGED_PREBUILT_VALIDATION:
         return
     server = ops.installed_server_path(staged_root, host)
@@ -2705,7 +2921,6 @@ def validate_staged_server(ops: ModuleOps, staged_root: Path, host: Any) -> None
 
 
 def windows_hidden_subprocess_kwargs() -> dict[str, object]:
-    """Return Windows-only subprocess kwargs that suppress console windows."""
     if sys.platform != "win32":
         return {}
 
@@ -2729,12 +2944,16 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
 def install_from_bundle(
     ops: ModuleOps, install_dir: Path, host: Any, bundle: ReleaseBundle, selection: InstallSelection
 ) -> None:
+    # The caller holds the install lock.
+    remove_stale_install_staging(install_dir, ops.INSTALL_STAGING_ROOT_NAME, ops.log)
     staging_root = install_dir.parent / ops.INSTALL_STAGING_ROOT_NAME
     staging_root.mkdir(parents = True, exist_ok = True)
     staging = make_staging_dir(staging_root, f"{install_dir.name}.staging-")
+    cache = DownloadCache(install_dir, ops.INSTALL_STAGING_ROOT_NAME, ops.log)
     try:
-        archive_path = staging / selection.asset
         url = ops.asset_download_url(bundle, selection.asset)
+        cache.begin(bundle.release_tag)
+        archive_path = cache.destination(selection.asset, selection.asset_sha256, staging)
         ops.log(f"downloading {url}")
         ops.download_file_verified(
             url, archive_path, expected_sha256 = selection.asset_sha256, label = selection.asset
@@ -2747,19 +2966,17 @@ def install_from_bundle(
 
         staged_root = staging / "staged"
         ops.assemble_install_tree(bundle_root, staged_root, host)
-        # Wire the slim runtime before staged validation; the returned selection supersedes the input.
+        # Wire the slim runtime before staged validation; a returned selection replaces the input.
         updated = ops.prepare_runtime_payload(staged_root, host, selection)
         if updated is not None:
             selection = updated
         ops.validate_staged_server(staged_root, host)
         ops.write_prebuilt_metadata(staged_root, selection)
         ops._swap_into_place(staged_root, install_dir)
+        cache.finish()
     finally:
         shutil.rmtree(staging, ignore_errors = True)
-        try:
-            staging_root.rmdir()
-        except OSError:
-            pass
+        cache.close()
 
 
 def plan_selection(
@@ -2771,7 +2988,6 @@ def plan_selection(
     backend: str,
     checksums: dict[str, str],
 ) -> InstallSelection:
-    """Picks an artifact via the fallback policy; its sha256 comes from the checksum index."""
     artifact, effective_backend, _used_fallback = ops.select_artifact_with_fallback(
         bundle.manifest, host, backend
     )
@@ -2842,12 +3058,7 @@ def install_selected_prebuilt(
     selection: InstallSelection,
     force: bool,
 ) -> int:
-    """Validate and activate an already selected release plan.
-
-    Components that need to examine more than one published release can keep
-    release selection component-specific while sharing the lock, idempotency,
-    atomic activation, and post-install verification path.
-    """
+    """Activates a selected plan; callers may examine more than one published release themselves."""
 
     if not force and ops.existing_install_matches(install_dir, host, selection):
         if _settle_kept_install(ops, install_dir, host, selection, locked = False):
@@ -2872,8 +3083,7 @@ def install_selected_prebuilt(
 def _settle_kept_install(
     ops: ModuleOps, install_dir: Path, host: Any, selection: InstallSelection, *, locked: bool
 ) -> bool:
-    """Catches up a kept install's marker under the lock, since an unlocked rewrite can race a swap;
-    optional per component; False only if re-check finds another install; never raises."""
+    """Updates a kept marker under the lock (unlocked writes race swaps); never raises; False if another install won."""
     settle = getattr(ops, "settle_kept_install", None)
     needs_settling = getattr(ops, "kept_install_needs_settling", None)
     try:
@@ -2911,7 +3121,6 @@ def resolve_prebuilt(
     backend: str | None,
     cpu_fallback: bool,
 ) -> dict[str, Any]:
-    """Host-aware "is a prebuilt available" probe. No archive download."""
     effective_backend = ops.resolve_backend(host, backend, cpu_fallback = cpu_fallback)
     try:
         bundle, _checksums = ops.fetch_release_for_install(
@@ -2942,15 +3151,11 @@ def resolve_prebuilt(
 
 
 def prepare_runtime_payload(staged_root: Path, host: Any, selection: InstallSelection) -> Any:
-    """Post-assemble hook; the core stages nothing extra. Components override it
-    to wire external runtime files into the staged bin dir (whisper slim hardlinks
-    the llama install's ggml libraries) before validation, and may return an
-    updated InstallSelection for the marker to record instead."""
+    """Override to wire external runtime files before validation; may return an updated InstallSelection."""
     return None
 
 
 def resolver_payload_extra(artifact: dict[str, Any]) -> dict[str, Any]:
-    """Additive --resolve-prebuilt payload fields; the core adds none."""
     return {}
 
 

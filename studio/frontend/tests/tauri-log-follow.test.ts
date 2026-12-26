@@ -28,7 +28,6 @@ test("scrolling back down to the bottom resumes the follow", () => {
 });
 
 test("a sub-pixel gap at the end still counts as the bottom", () => {
-  // Fractional line heights and zoom land just short of the end; that is not a scroll-up.
   assert.equal(isFollowingTail({ ...TALL, scrollTop: 399.4 }), true);
   assert.equal(isFollowingTail({ ...TALL, scrollTop: 400 - STICK_THRESHOLD_PX }), true);
 });
@@ -54,8 +53,6 @@ test("LogDetails drives its scrolling through the shared predicate", async () =>
   assert.match(source, /isFollowingTail\(log\)/);
   assert.match(source, /onScroll=\{handleScroll\}/);
   assert.match(source, /onToggle=\{handleToggle\}/);
-  // A passive effect paints new lines at the old offset first, which judders.
   assert.match(source, /useLayoutEffect/);
-  // A render per scroll event is too costly for a streaming log, so no useState.
   assert.doesNotMatch(source, /useState/);
 });

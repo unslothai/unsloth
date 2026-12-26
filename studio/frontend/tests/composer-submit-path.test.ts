@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
+import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   composerKeyEventForImeSubmit,
   composerSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
@@ -82,12 +85,14 @@ function createCallback(
 test("the shipped main composer key handler protects IME and mention selection", () => {
   let submits = 0;
   let prevented = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const skipEnterRef = { current: false };
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "mod-enter",
     submitOnEnter: true,
@@ -103,6 +108,7 @@ test("the shipped main composer key handler protects IME and mention selection",
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -119,6 +125,7 @@ test("the shipped main composer key handler protects IME and mention selection",
       prevented += 1;
     },
   };
+  imeSessionOpenRef.current = true;
   onKey({ ...event, nativeEvent: { isComposing: true } });
   onKey(event); // Candidate-confirming Enter can arrive with native isComposing=false.
   assert.equal(submits, 0);
@@ -132,16 +139,26 @@ test("the shipped main composer key handler protects IME and mention selection",
   onKey(event);
   assert.equal(submits, 1);
   assert.ok(prevented > 0);
+  others.length = 0;
+  imeSessionOpenRef.current = true;
+  onKey({ ...event, key: "ArrowUp", keyCode: 229, metaKey: false, nativeEvent: { isComposing: true } });
+  assert.deepEqual(others, []);
+  imeSessionOpenRef.current = false;
+  composingRef.current = false;
+  onKey({ ...event, key: "ArrowUp", keyCode: 38, metaKey: false });
+  assert.deepEqual(others, ["ArrowUp"]);
 });
 
 test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#12137)", () => {
   let submits = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const compositionEndedAtRef = { current: Number.NEGATIVE_INFINITY };
   const deps = {
     composerSubmitIntent,
     composerKeyEventForImeSubmit,
+    enterClosesImeSession,
     imeKeydownBlocksComposerSubmit,
     sendShortcut: "enter",
     submitOnEnter: true,
@@ -157,6 +174,7 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -186,12 +204,14 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
   assert.equal(composingRef.current, false);
 });
 
-for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
+for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
   test(`parked send retains the submitted follow-up choice with ${active} state at release`, () => {
     const calls: unknown[] = [];
     const pendingFollowUpBehaviorRef = { current: "steer" };
     const pendingSendRef = { current: true };
     const deps = {
+      awaitsUserAnswer,
+      cancelReplyRef: { current: null },
       pendingSend: true,
       hasPendingAttachments: false,
       pendingSendRef,
@@ -209,7 +229,13 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
           getState: () => ({ text: "Follow up", attachments: [] }),
         }),
         thread: () => ({
-          getState: () => ({ isRunning: active === "runtime" }),
+          getState: () => ({
+            isRunning: active === "runtime",
+            messages: active === "answer" ? [{
+              role: "assistant",
+              content: [{ type: "tool-call", toolName: "ask_user", result: "Asked the user: Which format?" }],
+            }] : [],
+          }),
         }),
       },
       setPendingSend: () => undefined,
@@ -223,7 +249,7 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => active === "queue",
+      isPromptQueueSending: () => active === "queue" || active === "answer",
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
       canQueueCurrentPrompt: true,
@@ -241,7 +267,9 @@ for (const active of ["runtime", "pre-stream", "queue", "idle"]) {
     release(); // stale renders cannot release a consumed or cancelled send twice.
     assert.deepEqual(
       calls,
-      active === "idle" ? ["clear", "send"] : [[active !== "queue", "steer"]],
+      active === "idle" || active === "answer"
+        ? ["clear", "send"]
+        : [[active !== "queue", "steer"]],
     );
     assert.equal(pendingSendRef.current, false);
   });
@@ -262,6 +290,8 @@ for (const [active, behavior] of [
     const pendingSendRef = { current: true };
     const pendingFollowUpBehaviorRef = { current: behavior };
     const deps = {
+      awaitsUserAnswer,
+      cancelReplyRef: { current: null },
       pendingSend: true,
       hasPendingAttachments: false,
       pendingSendRef,
@@ -280,6 +310,7 @@ for (const [active, behavior] of [
         }),
         thread: () => ({
           getState: () => ({
+            messages: [],
             isRunning:
               state.active && (active === "runtime" || active === "ending"),
           }),
@@ -297,7 +328,7 @@ for (const [active, behavior] of [
         getState: () => ({ followUpBehavior: "queue" }),
       },
       isResearchActive: false,
-      findPromptQueueEntry: () => state.active && active === "queue",
+      isPromptQueueSending: () => state.active && active === "queue",
       hasPendingQueueStart: () => false,
       usePromptQueueUI: { getState: () => ({}) },
       disableQueue: false,
@@ -409,17 +440,20 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       aui: {
         threads: () => ({ __internal_getAssistantRuntime: () => undefined }),
         composer: () => ({
-          getState: () => ({ text: "Draft" }),
+          getState: () => ({ text: "Draft", attachments: [] }),
           send: () => calls.push("send"),
         }),
       },
       reservePreStreamRun: () => reservationToken,
+      formRef: { current: null },
+      submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
       parseExternalModelId: () => null,
       useChatRuntimeStore: {
         getState: () => ({
           params: { checkpoint: "local/model" },
           incognito: false,
+          draftMemoryOff: [],
           activeGgufVariant: null,
         }),
       },
@@ -433,6 +467,10 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
+      composerIdentity: "chat",
+      draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: "draft:chat" },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -446,6 +484,59 @@ test("main cancels an audio upload only after a normal send reservation succeeds
     "send",
     "arm",
   ]);
+});
+
+test("a message whose file fails while sending comes back, above what was typed since", () => {
+  const file = new File(["x"], "report.pdf");
+  const run = (openChat: string, typedSince: string, scope = "draft:chat") => {
+    let failed = () => {};
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
+    const added: File[] = [];
+    const stored: unknown[][] = [];
+    const nothing = () => undefined;
+    createCallback(reservedSendCallback, {
+      aui: {
+        threads: () => ({}),
+        composer: () => ({
+          getState: () => draft,
+          setText: (text: string) => (draft = { ...draft, text }),
+          addAttachment: async (next: File) => added.push(next),
+          send: () => (draft = { text: "", attachments: [] }),
+        }),
+      },
+      reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
+        failed = options.failed;
+        return Symbol("reservation");
+      },
+      formRef: { current: null },
+      submittedChoice: { current: null },
+      preStreamThreadIds: ["chat"],
+      parseExternalModelId: () => null,
+      useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
+      preStreamRunReservationRef: { current: null },
+      cancelAudioUpload: nothing,
+      claimThreadCreation: nothing,
+      projectScope: null,
+      armJustSent: nothing,
+      justSentRef: { current: {} },
+      composerIdentity: "chat",
+      stillOnScreen: (identity: string) => identity === openChat,
+      draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: scope },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
+      pastedTextOf: () => undefined,
+      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
+      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
+      latestDraft: () => typedSince,
+      writeComposerDraft: (...entry: string[]) => stored.push(entry),
+    })();
+    draft = { ...draft, text: typedSince };
+    failed();
+    return [draft.text, added, stored];
+  };
+  assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
+  assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

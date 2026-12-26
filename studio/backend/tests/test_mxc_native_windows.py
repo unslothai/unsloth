@@ -309,11 +309,11 @@ def test_native_mxc_timeout_reclaims_child_and_grandchild_tree():
     result = tools._python_exec(
         code,
         None,
-        2,
+        10,  # three Pythons must start inside the container before it ends
         session,
         tool_execution_mode = "required",
     )
-    assert "Execution timed out after 2 seconds" in result
+    assert "Execution timed out after 10 seconds" in result
     pid_file = Path(tools._get_workdir(session)) / "tree-pids.txt"
     assert pid_file.is_file()
     pids = [int(value) for value in pid_file.read_text(encoding = "utf-8").split()]
@@ -330,6 +330,23 @@ def test_native_mxc_timeout_reclaims_child_and_grandchild_tree():
                     capture_output = True,
                     check = False,
                 )
+
+
+@pytest.mark.native_mxc
+def test_native_mxc_container_stops_what_studio_could_not(monkeypatch):
+    _require_native_mxc()
+    monkeypatch.setattr(tools, "_kill_process_tree", lambda _proc: None)
+    monkeypatch.setattr(tools, "_killpg_captured", lambda _pgid: None)
+    result = tools._python_exec(
+        "import time\nprint('started', flush=True)\ntime.sleep(120)",
+        None,
+        5,
+        "__LOCALID_native_mxc_clock",
+        tool_execution_mode = "required",
+    )
+    assert "started" in result
+    assert "Execution timed out after 5 seconds" in result
+    assert tools._last_tool_execution_record.completion_status == "timed_out"
 
 
 @pytest.mark.native_mxc
@@ -641,11 +658,11 @@ def test_native_cmd_timeout_reclaims_terminal_child_and_grandchild(monkeypatch):
     result = tools._bash_exec(
         command,
         None,
-        2,
+        10,  # cmd and two Pythons must start inside the container before it ends
         session,
         tool_execution_mode = "required",
     )
-    assert "Execution timed out after 2 seconds" in result
+    assert "Execution timed out after 10 seconds" in result
     pids = [int(value) for value in (workdir / "terminal-pids.txt").read_text().split()]
     _wait_for_dead(pids)
 

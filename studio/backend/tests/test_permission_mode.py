@@ -5,6 +5,7 @@
 
 import os
 import shlex
+import sys
 import time
 import uuid
 
@@ -1110,6 +1111,155 @@ def test_terminal_high_risk_classifier(command, high_risk):
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        "ps auxe",
+        "ps e",
+        "/bin/ps axeww | head -3",
+        "ps -p 1 e",
+        "ps -C node e",
+        "ps axo pid,cmd e",
+        "ps -xe",
+        "ps -aux -e",
+        "ps -aue",
+        "ps -eu",
+        "ps -er",
+        "ps -ef -o pid,args",
+        "ps -eo args -f",
+        "ps -efo pid,args",
+        "ps -ef --format pid,args",
+        "ps -eT --forest",
+        "ps -eOM",
+        "ps -eO -M",
+        "PS_PERSONALITY=bsd ps -e",
+        "CMD_ENV=bsd ps -ef",
+        "I_WANT_A_BROKEN_PS=1 ps -ef",
+        "env PS_PERSONALITY=old ps -eo pid,args",
+        "export PS_PERSONALITY=bsd; ps -e",
+        "PS_PERSONALITY=bsd ps -E",
+        "ps -E",
+        "timeout 5 ps auxeww",
+        "bash -c 'ps auxe'",
+        "x=auxe; ps $x",
+        "ps aux; ps e",
+        "ps 2>/dev/null auxe",
+    ],
+)
+def test_listing_other_processes_environment_asks(monkeypatch, command):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert is_high_risk_tool_call("terminal", {"command": command}) is True
+    code = f"import subprocess\nprint(subprocess.check_output({command!r}, shell=True))"
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ps",
+        "ps aux",
+        "ps -ef",
+        "ps -eLf",
+        "ps -ejH",
+        "ps -ef --forest",
+        "ps -eo pid,args --forest",
+        "ps -ejo pid,pgid,args",
+        "ps -e --sort -exe",
+        "ps -uroot -ef",
+        "ps -u james -ef",
+        "ps -fujames",
+        "ps -eO rss",
+        "ps -eO s",
+        "ps -eO pid,args",
+        "PS_PERSONALITY=bsd ps aux",
+        "PS_PERSONALITY=linux ps -ef",
+        "CMD_ENV=dev ps -ef",
+        "export CMD_ENV=bsd; echo done",
+        "ps aux -ef",
+        "ps aux --sort=-%mem | head -5",
+        "ps aux --sort -etime",
+        "ps -eo pid,etime,args",
+        "ps -axo pid,etime,command",
+        "ps -C node",
+        "ps -u steve",
+        "ps --user steve",
+        "ps -p 1 -o comm=",
+        "ps aux > here.txt",
+        "ps -ef | grep -E 'node|deno'",
+        "echo ps e",
+        "docker ps",
+        "top -bn1",
+        "free -h",
+    ],
+)
+def test_plain_process_listings_stay_silent(monkeypatch, command):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert is_high_risk_tool_call("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize(
+    "command, high_risk",
+    [
+        ("ps -E", True),
+        ("ps auxe", True),
+        ("ps axEww", True),
+        ("ps eww -p 1", True),
+        ("ps aux -e", True),
+        ("ps ax -eo pid,command", True),
+        ("ps ax -u -E", True),
+        ("ps -C -E", True),
+        ("ps -u Eve -o etime", False),
+        ("ps aux", False),
+        ("ps ax -o etime", False),
+        ("ps -ef", False),
+        ("ps -ex", False),
+        ("ps -ceo pid,comm", False),
+        ("ps -eo pid,rss,comm -r", False),
+    ],
+)
+def test_macos_process_listings(monkeypatch, command, high_risk):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert is_high_risk_tool_call("terminal", {"command": command}) is high_risk
+
+
+@pytest.mark.parametrize(
+    "code, high_risk",
+    [
+        ("import psutil\nprint(psutil.Process(1).environ())", True),
+        ("from psutil import Process\nread = Process(1).environ\nprint(read())", True),
+        ("import psutil\nprint([p.info for p in psutil.process_iter(['pid', 'environ'])])", True),
+        ("import psutil\nprint(getattr(psutil.Process(1), 'environ')())", True),
+        ("import psutil\nprint(psutil.Process(1).as_dict())", True),
+        ("import psutil\nread = psutil.Process(1).as_dict\nprint(read())", True),
+        ("import psutil\nprint(getattr(psutil.Process(1), 'as_dict')())", True),
+        ("import psutil\nprint(getattr(psutil.Process(1), 'en' + 'viron')())", True),
+        ("import psutil\nnames = ['pid']\nprint(psutil.Process().as_dict(attrs=names))", False),
+        ("print(__import__('psutil').Process(1).environ())", True),
+        ("import importlib\nprint(importlib.import_module('psutil').Process(1).environ())", True),
+        ("from importlib import import_module\nimport_module('psutil').Process(5).kill()", True),
+        ("print(__import__('psutil').cpu_percent())", False),
+        ("import importlib\nprint(importlib.import_module('os').environ.get('PATH'))", False),
+        ("import psutil\nprint(psutil.Process(1).as_dict(None))", True),
+        ("import psutil\nprint(psutil.Process(1).as_dict(attrs=None))", True),
+        ("import psutil\nprint(psutil.Process(1).as_dict(attrs=[]))", True),
+        ("import psutil\nprint(psutil.Process(1).as_dict(()))", True),
+        ("import psutil\nprint([p.info for p in psutil.process_iter(attrs=[])])", True),
+        ("from psutil import process_iter\nprint([p.info for p in process_iter([])])", True),
+        ("import psutil\nprint([p.pid for p in psutil.process_iter()])", False),
+        ("import psutil\nprint([p.pid for p in psutil.process_iter(attrs=None)])", False),
+        ("import psutil\nprint(psutil.Process().as_dict(['pid', 'name']))", False),
+        ("import subprocess\nsubprocess.run(['ps', 'axeww'])", True),
+        ("import psutil\nprint(psutil.virtual_memory(), psutil.cpu_percent())", False),
+        ("import psutil\nprint([p.info for p in psutil.process_iter(['pid', 'name'])])", False),
+        ("import psutil\nprint(psutil.Process().as_dict(attrs=['pid', 'name']))", False),
+        ("import os, psutil\nprint(os.environ.get('PATH'), psutil.Process().memory_info())", False),
+        ("import subprocess\nsubprocess.run(['ps', 'aux'])", False),
+    ],
+)
+def test_python_reading_other_processes_environment_asks(code, high_risk):
+    assert is_high_risk_tool_call("python", {"code": code}) is high_risk
+
+
+@pytest.mark.parametrize(
     ("command", "high_risk"),
     [
         ("trap 'rm -rf /tmp/x' EXIT; echo ok", True),
@@ -1309,8 +1459,7 @@ def test_code_fed_to_an_interpreter_through_a_heredoc_is_screened(command, high_
 
 
 def test_the_heredoc_quote_scanner_keeps_its_own_substitution_helper():
-    # tools.py also defines _substitution_end for the Windows nul rewrite (index of the ")" and len()
-    # when unterminated); a second definition of that name silently replaced this one module-wide.
+    # A second _substitution_end in tools.py once silently replaced the scanner's helper.
     from core.inference import tools
 
     assert tools._quoted_substitution_end("a)", 0) == 2
@@ -4623,8 +4772,6 @@ def test_reviewed_false_positives_stay_silent(code):
 
 
 def test_high_risk_implies_potentially_unsafe():
-    """The stricter gate must stay a superset of the looser one. Gating the out-of-sandbox check on
-    a leading / or ~ broke that: every Windows spelling skipped the stricter classifier."""
     for command in (*_REVIEWED_BYPASS_TERMINAL, "cat 'C:\\Users\\alice\\notes.txt'"):
         if is_high_risk_tool_call("terminal", {"command": command}):
             assert (
@@ -4633,8 +4780,7 @@ def test_high_risk_implies_potentially_unsafe():
 
 
 def test_credentials_inside_a_silent_root_still_ask():
-    """A relocated cache is allowlisted wholesale, so the token store inside it needs a name-based
-    rule: the path no longer contains the directory name the credential regex looks for."""
+    """A relocated cache is allowlisted wholesale, so its token store needs a name-based rule."""
     from core.inference import tool_path_approval as path_gate
 
     read_roots, _ = path_gate._silent_roots()

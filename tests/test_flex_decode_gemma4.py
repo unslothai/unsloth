@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 greedy generate() with one-token steps on unsloth_flex_decode equals SDPA decode: real head dims
-(sliding 256, full 512), GQA, sliding windows (512 E2B-like, 1024 26B-like), KV-shared consumer layers (E2B) and
-k_eq_v full layers (26B), batch 1 and a left-padded ragged batch, decoding past the window. zoo's flex decode is
-stood in by eager flex_attention over the same mask semantics (CPU has no flex_decoding kernel). float64: SDPA and
-flex then agree bit for bit, so any difference is a routing / mask error, not rounding (Gemma 4's attention scale
-is 1.0, which turns fp32 summation-order noise into visible logit differences)."""
+"""float64 makes SDPA and flex agree bit for bit; differences are routing or mask bugs."""
 
 import pytest
 import torch
@@ -39,11 +34,10 @@ def _ref_block_mask(
     device = None,
     graph_contract = True,
 ):
-    # zoo's decode_block_mask contract: slot j holds position kv_offset + j, the query sits at q_offset,
-    # mask_function is transformers' (causal / causal + sliding overlay), the 2D mask adds per-slot padding.
+    # zoo's mask contract: slot j holds position kv_offset + j, the query sits at q_offset.
     from torch.nn.attention.flex_attention import create_block_mask
 
-    # Copies: a hybrid StaticLayer's cumulative_length is bumped in place before attention reads the mask.
+    # Copies: a hybrid StaticLayer bumps cumulative_length in place before attention reads the mask.
     q_o = q_offset.clone() if isinstance(q_offset, torch.Tensor) else torch.tensor(q_offset)
     kv_o = kv_offset.clone() if isinstance(kv_offset, torch.Tensor) else torch.tensor(kv_offset)
     pad = None
@@ -79,7 +73,6 @@ def _ref_attention(
 
 @pytest.fixture
 def flex(monkeypatch):
-    # The routing is under test, not zoo's kernels: always the reference mask / attention (CPU float64).
     monkeypatch.setattr(FD, "decode_block_mask", _ref_block_mask)
     monkeypatch.setattr(FD, "flex_decode_attention", _ref_attention)
     monkeypatch.setattr(
@@ -89,7 +82,7 @@ def flex(monkeypatch):
     FD._SUPPORT_CACHE.clear()
     assert FD.register()
     monkeypatch.setattr(FD, "wanted", lambda device: True)
-    # No CUDA graphs on CPU: force flex decode for eager calls too.
+    # No CUDA graphs on CPU: force flex decode for eager calls.
     monkeypatch.setenv(FD.ENV, "1")
     monkeypatch.setattr(vision, "_model_device", lambda model: torch.device("cpu"))
     return FD
@@ -172,7 +165,7 @@ def _generate(model, ids, mask, new):
     return out.sequences, torch.stack(out.logits, 1)
 
 
-# The checkpoints' windows on CPU take minutes: over the default per-test timeout on a CI runner.
+# Real windows take minutes on CPU, over the CI per-test timeout.
 _SLOW = [pytest.mark.slow, pytest.mark.timeout(900)]
 
 
@@ -181,7 +174,6 @@ _SLOW = [pytest.mark.slow, pytest.mark.timeout(900)]
     [
         ("e2b", 32, 40, 4, 40),
         ("26b", 32, 40, 4, 40),
-        # The checkpoints' windows (512 / 1024); a batch past the 1024 window is covered by the window-32 rows.
         pytest.param("e2b", None, 400, 1, 160, marks = _SLOW),
         pytest.param("e2b", None, 400, 4, 160, marks = _SLOW),
         pytest.param("26b", None, 900, 1, 140, marks = _SLOW),
@@ -199,7 +191,6 @@ def test_gemma4_flex_decode_matches_sdpa_past_the_window(flex, kind, window, pro
     stats = FD.stats(model)
     window = model.config.sliding_window
     assert prompt + new > window, "the test must decode past the sliding window"
-    # Every attention layer ran every decode step on flex (KV-shared consumers included), none fell back.
     assert len(stats) == model.config.num_hidden_layers
     assert all(s["flex"] == new - 1 and not s["fallback"] for s in stats.values()), stats
     assert torch.equal(seq, ref_seq)
@@ -207,7 +198,6 @@ def test_gemma4_flex_decode_matches_sdpa_past_the_window(flex, kind, window, pro
 
 
 def test_gemma4_unsupported_full_layers_stay_on_sdpa(flex, monkeypatch):
-    # head_dim 512 without flex decode support (sm75): full layers keep SDPA, sliding layers decode on flex.
     monkeypatch.setattr(
         FD, "flex_decode_supported", lambda head_dim, n_q, n_kv, dtype, device: head_dim != 512
     )
@@ -243,3 +233,13 @@ def test_gemma4_with_zoo_decode_block_mask(flex, monkeypatch):
     assert all(s["flex"] == 39 and not s["fallback"] for s in FD.stats(model).values())
     assert torch.equal(seq, ref_seq)
     assert (logits - ref_logits).abs().max().item() < 1e-9
+
+
+@pytest.mark.parametrize("kind,auto", [("e2b", True), ("26b", False)])
+def test_gemma4_without_shared_kv_layers_keeps_dense_masks_by_default(
+    flex, monkeypatch, kind, auto
+):
+    model = _gemma4(kind)
+    assert FD.routable(model, model.config)
+    monkeypatch.setenv(FD.ENV, "auto")
+    assert FD.routable(model, model.config) is auto

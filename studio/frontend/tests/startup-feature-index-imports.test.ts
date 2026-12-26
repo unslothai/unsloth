@@ -91,7 +91,7 @@ test("the project dialogs load on first open, not in the startup graph", () => {
   const parent = startupGraph();
   const reached = [
     "features/chat/components/new-project-dialog.tsx",
-    "features/chat/components/edit-project-dialog.tsx",
+    "features/chat/components/project-settings-panel.tsx",
     "features/chat/components/project-memory.tsx",
   ].flatMap((file) => (parent.has(join(SRC, file)) ? [chain(parent, join(SRC, file))] : []));
   assert.deepEqual(reached, []);

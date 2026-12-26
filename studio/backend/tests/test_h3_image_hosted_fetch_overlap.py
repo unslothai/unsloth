@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import io
 import shutil
 import sys
 import threading
@@ -249,6 +251,16 @@ def _install_fake_hub(
         ),
     )
     monkeypatch.setattr(dmod, "apply_diffusion_device_ordinal", lambda _target: None)
+
+
+def _noise_png(size: int) -> str:
+    import numpy as np
+    from PIL import Image
+
+    pixels = np.random.RandomState(7).randint(0, 256, (size, size, 3), dtype = np.uint8)
+    out = io.BytesIO()
+    Image.fromarray(pixels).save(out, format = "PNG")
+    return base64.b64encode(out.getvalue()).decode("ascii")
 
 
 def _render_pixels(pipe):
@@ -536,7 +548,134 @@ def test_h3_image_stop_during_mapped_encoder(monkeypatch, tmp_path, tiny_assets,
         backend.unload()
 
 
-def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
+@pytest.mark.parametrize("stop_enabled", [True, False])
+@pytest.mark.parametrize("stage", ["prompt", "vision", "reference", "last_step"])
+def test_h3_image_stop_on_a_host_that_keeps_the_encoder(
+    monkeypatch, tmp_path, tiny_assets, stage, stop_enabled
+):
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
+    monkeypatch.setenv(h3i.SOURCE_RESIZE_ENV, "0")
+    monkeypatch.delenv("UNSLOTH_IMAGE_STOP", raising = False)
+    if not stop_enabled:
+        monkeypatch.setenv("UNSLOTH_IMAGE_STOP", "0")
+    monkeypatch.setattr(h3i, "H3_IMAGE_REFERENCE_SHORT_EDGE", (64, 64))
+    monkeypatch.setattr(h3i, "H3_IMAGE_VISION_SHORT_EDGE", (64, 64))
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_kept")
+    for repo in (BASE, HOSTED, TE_INT8_REPO, TE_MIRROR, TE_UPSTREAM):
+        huggingface_hub.snapshot_download(repo)
+    real_plan = h3i.plan_placement
+    monkeypatch.setattr(h3i, "plan_placement", lambda **kw: real_plan(**{**kw, "vram_gb": 12.4}))
+    backend = DiffusionBackend()
+    backend._load_token = 42
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        local_files_only = True,
+        model_kind = "pipeline",
+        _load_token = 42,
+        _cancel_event = threading.Event(),
+    )
+    try:
+        pipe = backend._state.pipe
+        assert pipe._unsloth_h3_plan.te_kept_on_host and pipe._unsloth_h3_te_loader is None
+        request = dict(prompt = "a red cube", seed = 11, width = 256, height = 256, steps = 6, guidance = 1.0)
+        if stage in ("vision", "reference"):
+            image_pad = pipe.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+            pipe.__dict__["processor"] = SimpleNamespace(
+                image_processor = SimpleNamespace(patch_size = 16, temporal_patch_size = 2, merge_size = 2),
+                create_mm_token_type_ids = lambda rows: [
+                    [int(token == image_pad) for token in row] for row in rows
+                ],
+            )
+            request["init_image"] = _noise_png(64)
+            pipe.vae.enable_tiling(32, 32, 16, 16)
+        model = pipe.text_encoder.model
+        calls = {"vision": 0, "prompt": 0, "reference": 0, "last_step": 0, "decode": 0}
+        stop_at = {"prompt": 5, "vision": 1, "reference": 2, "last_step": 6}
+        armed = []
+
+        def count(name):
+            def hook(_module, _args):
+                calls[name] += 1
+                if armed and name == stage and calls[name] == stop_at[name]:
+                    assert backend.cancel_generate()
+
+            return hook
+
+        for name, modules in (
+            ("vision", model.visual.blocks),
+            ("prompt", model.language_model.layers),
+            ("reference", [pipe.vae.encoder]),
+            ("last_step", [pipe.transformer]),
+            ("decode", [pipe.vae.decoder]),
+        ):
+            for module in modules:
+                module.register_forward_pre_hook(count(name))
+        hooked = (*model.visual.blocks, *model.language_model.layers, pipe.vae.encoder)
+        hooks = [len(m._forward_pre_hooks) for m in hooked]
+
+        def forget():
+            calls.update(dict.fromkeys(calls, 0))
+            pipe._unsloth_prompt_cache.clear()
+            pipe.__dict__.get("_unsloth_h3_ref_posteriors", {}).clear()
+
+        expected = backend.generate(**request)["images"][0].tobytes()
+        full = dict(calls)
+        assert full["prompt"] == 50 and full["last_step"] == 6 and full["decode"]
+        forget()
+        armed.append(1)
+        with pytest.raises(RuntimeError) as err:
+            backend.generate(**request)
+        assert str(err.value) == df.DIFFUSION_CANCELLED_MSG
+        if stop_enabled:
+            assert calls[stage] == stop_at[stage]
+            assert calls["decode"] == 0
+            assert calls["last_step"] == (6 if stage == "last_step" else 0)
+        else:
+            assert calls[stage] == full[stage] if stage != "last_step" else calls["decode"]
+            assert calls["last_step"] == (6 if stage == "last_step" else 1)
+        assert [len(m._forward_pre_hooks) for m in hooked] == hooks
+
+        armed.clear()
+        if stop_enabled and stage != "last_step":
+            calls.update(dict.fromkeys(calls, 0))
+        else:
+            forget()
+        assert backend.generate(**request)["images"][0].tobytes() == expected
+        if stage != "reference":
+            assert calls == full
+        assert calls["reference"] == full["reference"]
+    finally:
+        backend.unload()
+
+
+@pytest.mark.parametrize("stop_enabled", [True, False])
+def test_h3_image_stop_between_reference_pictures(monkeypatch, stop_enabled):
+    Image = pytest.importorskip("PIL.Image")
+    monkeypatch.setenv(h3i.SOURCE_RESIZE_ENV, "0")
+    monkeypatch.setenv("UNSLOTH_IMAGE_STOP", "1" if stop_enabled else "0")
+    monkeypatch.setattr(h3i, "_PREPARED_PICTURES", h3i.OrderedDict())
+    cancel, resized = threading.Event(), []
+    real = h3i.lanczos_resize
+
+    def resize(picture, size):
+        resized.append(picture.getpixel((0, 0))[0])
+        cancel.set()
+        return real(picture, size)
+
+    monkeypatch.setattr(h3i, "lanczos_resize", resize)
+    pictures = [Image.new("RGB", (64, 64), (shade, 0, 0)) for shade in (10, 20, 30)]
+    with h3i.deferred_te_stop_scope(cancel):
+        if stop_enabled:
+            with pytest.raises(RuntimeError, match = df.DIFFUSION_CANCELLED_MSG):
+                h3i.MiniMaxH3ImagePipeline.prepare_references(pictures)
+            assert set(resized) == {10}
+        else:
+            h3i.MiniMaxH3ImagePipeline.prepare_references(pictures)
+            assert set(resized) == {10, 20, 30}
+
+
+def test_h3_image_short_host_ram_downloads_the_conditioner_in_the_load(
     monkeypatch, tmp_path, tiny_assets
 ):
     for env in (
@@ -583,17 +722,50 @@ def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
     try:
         names = [name for _r, name, _locked, _has_cancel in downloaded]
         assert HOSTED_INT8 in names and VAE_WEIGHTS in names
-        assert TE_INT8_FILE not in names
-        assert h3i.H3_IMAGE_TE_CONFIG_FILE not in names
-        assert not any(name.startswith("text_encoder/") for name in names)
+        assert TE_INT8_FILE in names and h3i.H3_IMAGE_TE_CONFIG_FILE in names
         for _repo, name, locked, has_cancel in downloaded:
-            if name in (HOSTED_INT8, VAE_WEIGHTS):
+            if name in (HOSTED_INT8, VAE_WEIGHTS, TE_INT8_FILE):
                 assert not locked and has_cancel
-        assert planned_during_dit and TE_INT8_REPO not in planned_during_dit[0]
+        assert planned_during_dit and TE_INT8_REPO in planned_during_dit[0]  # in the progress bar
         pipe = backend._state.pipe
         assert pipe.text_encoder is None and pipe._unsloth_h3_te_loader is not None
+        downloaded.clear()
+        encoder = pipe._unsloth_h3_te_loader()  # what the first image does
+        assert encoder is not None and not downloaded
     finally:
         backend.unload()
+
+
+def test_h3_image_short_host_ram_stop_ends_the_conditioner_download(
+    monkeypatch, tmp_path, tiny_assets
+):
+    for env in (H3_OVERLAP_ENV, H3_PRELOCK_ENV, DIFFUSION_OVERLAP_ENV, h3i.VRAM_BUDGET_ENV):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "28")
+    monkeypatch.setenv(diffusion_download_pool.WORKERS_ENV, "1")
+    real_plan = h3i.plan_placement
+
+    def short_host_plan(**kw):
+        plan = real_plan(**{**kw, "vram_gb": 12.0})
+        assert not plan.te_kept_on_host
+        return plan
+
+    monkeypatch.setattr(h3i, "plan_placement", short_host_plan)
+    started: list[str] = []
+    stop = threading.Event()
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        started.append(filename)
+        if filename == TE_INT8_FILE:
+            stop.set()
+            assert cancel_ev.wait(START_S)
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_stop", on_download = on_download)
+    with pytest.raises(Exception, match = "(?i)cancel"):
+        h3i.stage_minimax_h3_image_downloads(
+            BASE, device = "cpu", cache_dir = str(tmp_path / "hub_stop"), cancel_event = stop
+        )
+    assert started[-1] == TE_INT8_FILE and VAE_WEIGHTS not in started
 
 
 @pytest.mark.parametrize(

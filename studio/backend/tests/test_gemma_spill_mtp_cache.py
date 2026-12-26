@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spilled gemma-4 26B on a 10 GB card: Auto drops the MTP sidecar when it alone keeps the expert cache off."""
-
 from __future__ import annotations
 
 import json
@@ -20,19 +18,17 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("gemma_spill_mtp_cache")
+
 
 @pytest.mark.parametrize(
     "share_with, share_without, expected",
     [
-        # RTX 3080 10 GB, gemma-4-26B-A4B UD-Q4_K_XL at 146K q8_0: 24.9% with the sidecar, 29% without.
         (0.249, 0.29, True),
         (0.10, 0.25, True),
-        # Already in the band with the drafter: the cache runs beside it.
         (0.25, 0.30, False),
         (0.40, 0.45, False),
-        # Under the floor either way (8 GB): nothing to win back.
         (0.10, 0.20, False),
-        # Above the band without the drafter: the --fit split wins there.
         (0.20, 0.80, False),
         (None, 0.30, False),
         (0.20, None, False),
@@ -55,6 +51,8 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
     root = tmp_path_factory.mktemp("gemma_mtp_cache")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
@@ -90,7 +88,7 @@ def test_10gb_drops_the_sidecar_for_the_cache(plans):
     assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert _spec(argv) in (None, "none")
     assert H.flag(argv, "--model-draft", "-md") is None
-    # Auto stays the recorded ask (else the same Auto /load relaunches), with the UI's reason.
+    # Auto stays the recorded ask, else the same Auto /load relaunches.
     assert plans["10gb"]["requested_spec_mode"] == "auto"
     assert plans["10gb"]["spec_fallback_reason"] == "drafter_moe_spill"
     assert plans["10gb"]["spec_mtp_dropped_for_cache"] is True
@@ -100,11 +98,17 @@ def test_kill_switch_keeps_the_sidecar(plans):
     argv = plans["off"]["argv"]
     assert _spec(argv) == "draft-mtp"
     assert H.flag(argv, "--moe-cache-mib") is None
-    # Same context either way: only the drafter / cache trade moves.
     assert H.flag(argv, "-c", "--ctx-size") == H.flag(plans["10gb"]["argv"], "-c", "--ctx-size")
 
 
-# "mmap" (explicit mmap load) and "ram16" (RAM under the GGUF) never get the cache, so the drafter is kept.
-@pytest.mark.parametrize("cell", ["12gb", "8gb", "win", "mmap", "ram16"])
+# "mmap" and "ram16" (RAM under the GGUF) never get the cache, so the drafter is kept.
+@pytest.mark.parametrize("cell", ["12gb", "8gb", "mmap", "ram16"])
 def test_other_gemma_launches_keep_the_sidecar(plans, cell):
     assert _spec(plans[cell]["argv"]) == "draft-mtp"
+
+
+def test_windows_cuda_takes_the_same_trade(plans):
+    argv = plans["win"]["argv"]
+    assert H.flag(argv, "--moe-cache-mib") == "auto"
+    assert _spec(argv) in (None, "none")
+    assert plans["win"]["spec_mtp_dropped_for_cache"] is True

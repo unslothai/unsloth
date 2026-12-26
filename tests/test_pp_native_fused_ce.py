@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The DeepSeek-V4.1 last pipeline stage scores lm_head + CE through the chunked fused CE: no [mb, seq, vocab]
-logits, the same loss and gradients as lm_head then loss_function, and the logits route when the fused one cannot
-apply (kill switch, live adapter or bias on the head)."""
-
 import importlib.machinery
 import importlib.util
 import os
@@ -22,7 +18,7 @@ if not os.path.exists(os.path.join(REPO, "unsloth", "models", "deepseek_v41", "m
 
 
 def _packages():
-    """unsloth / unsloth.models as plain namespace packages (importing unsloth itself needs a GPU)."""
+    """Plain namespace packages, because importing unsloth itself needs a GPU."""
     for name, path in (("unsloth", ("unsloth",)), ("unsloth.models", ("unsloth", "models"))):
         package = types.ModuleType(name)
         package.__path__ = [os.path.join(REPO, *path)]
@@ -44,8 +40,7 @@ def _load(name):
     return sys.modules[full]
 
 
-# unsloth_zoo on its CPU backend while this module imports it. Only for the import: left set, every later
-# test in the worker and every interpreter it spawns would take the CPU route too.
+# Force unsloth_zoo's CPU backend for this import only, or later tests and spawns inherit it.
 _FORCE_CPU = os.environ.get("UNSLOTH_FORCE_CPU")
 if not torch.cuda.is_available():
     os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
@@ -112,7 +107,7 @@ def build(seed = 0):
             if p.ndim == 1 or name.endswith(("q_weight", "k_weight")):
                 p.add_(torch.randn_like(p) * 0.1)
     model.bind_token_map([i % 97 for i in range(VOCAB)])
-    # A model built from a config has no checkpoint to bind its engram tables to: give them rows.
+    # A config-built model has no checkpoint to bind its engram tables to.
     for rows, layer_id in zip(text["engram_num_embeddings"], text["engram_layer_ids"]):
         model.model.set_engram_table(layer_id, torch.randn(rows, text["engram_head_dim"]) * 0.5)
     for layer in model.model.layers:
@@ -132,7 +127,6 @@ def batch():
 
 
 def _stage(model, n_items):
-    """One stage owning every layer (first and last), as _model_stage_forward reads it."""
     ctx = types.SimpleNamespace(
         stage_forward = (model.model, model, None),
         is_first = True,
@@ -156,7 +150,6 @@ def _stage_loss(model, ids, labels, n_items):
 
 
 def _reference(model, ids, labels, n_items):
-    """The model's own forward: lm_head then loss_function."""
     model.zero_grad(set_to_none = True)
     extra = {} if n_items is None else {"num_items_in_batch": n_items}
     loss = model(input_ids = ids, labels = labels, **extra).loss
@@ -174,8 +167,6 @@ def _assert_parity(got, want):
 
 
 class _VocabLogits(TorchDispatchMode):
-    """Records every op output shaped [*, *, vocab]: the full logits the fused route never builds."""
-
     def __init__(self, vocab):
         super().__init__()
         self.vocab, self.seen = vocab, []
@@ -213,7 +204,6 @@ def test_last_stage_fused_ce_matches_the_logits_route(n_items):
 
 
 def test_last_stage_builds_no_vocab_logits():
-    """Flip: the merge base runs lm_head(h) and builds [mb, seq, vocab] logits (and their fp32 copy / grad)."""
     model = build()
     ids, labels = batch()
     calls = []
@@ -269,13 +259,11 @@ def test_lora_head_takes_the_logits_route_and_a_plain_peft_head_fuses():
         _assert_parity(_stage_loss(model, ids, labels, 37), want)
         after = _stats()
         assert after[route] - before[route] == 1, (targets, before, after)
-        if route == "logits":  # the head adapter trains on this route
+        if route == "logits":
             assert any("lm_head.lora_B" in n for n in want[1])
 
 
 class _Scaler:
-    """GradScaler stand-in: the scale the pipeline's _loss_fn multiplies the returned loss by."""
-
     def __init__(self, scale):
         self.scale_value = scale
 
@@ -284,9 +272,7 @@ class _Scaler:
 
 
 def test_fused_ce_saves_gradients_at_the_pipeline_loss_scale(monkeypatch):
-    """float16 + GradScaler: the fused CE computes its gradients in the forward, so they must be saved at the
-    step's loss scale (else they underflow before the scaled backward reaches them). The returned loss stays
-    unscaled and the scaled backward gives the scaled gradients, not the scale squared."""
+    """The fused CE makes gradients in the forward, so save them at the loss scale or they underflow."""
     from unsloth_zoo.fused_losses import cross_entropy_loss as zoo_ce
 
     seen = []

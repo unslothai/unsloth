@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recover `unsloth`/`unsloth_zoo` from a namespace-package shadow. Stdlib-only."""
-
 from __future__ import annotations
 
 import os
@@ -10,7 +8,7 @@ import sys
 
 
 def ensure_real_packages(*names: str) -> None:
-    """Bare <name>/ dirs without __init__.py shadow packages as namespaces; pass dependency-first names."""
+    """Pass names dependency-first."""
     import importlib
     import importlib.util
 
@@ -21,7 +19,7 @@ def ensure_real_packages(*names: str) -> None:
             spec = importlib.util.find_spec(name)
         except (ImportError, ValueError, AttributeError):
             spec = None
-        # real package -> spec.origin is its __init__; namespace shadow -> None/"namespace"
+        # A namespace shadow has origin None or "namespace".
         if spec is None or spec.origin not in (None, "namespace"):
             continue
         dirs = {os.path.realpath(d) for d in (spec.submodule_search_locations or [])}
@@ -43,7 +41,7 @@ def ensure_real_packages(*names: str) -> None:
             del sys.modules[cached]
     try:
         importlib.invalidate_caches()
-        # import unsloth before unsloth_zoo: unsloth.__init__ runs GPU/bnb fixes zoo relies on
+        # unsloth first: its __init__ runs fixes unsloth_zoo needs.
         for name in reversed(names):
             importlib.import_module(name)
     finally:

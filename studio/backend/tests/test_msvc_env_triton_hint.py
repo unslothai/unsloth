@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The "install Triton" hint names the triton-windows range setup.ps1 would install for this torch."""
-
 import importlib.metadata
 import platform
 import re
@@ -25,6 +23,7 @@ from unsloth_pwsh_runner import run_pwsh
         ("2.15.0", "triton-windows>=3.9,<3.10"),
         ("2.15.0+cu130", "triton-windows>=3.9,<3.10"),
         ("2.15.1", "triton-windows>=3.9,<3.10"),
+        ("2.16.0+cu132", "triton-windows>=3.9,<3.10"),
         ("2.11.0+cu128", "triton-windows<3.7"),
         ("2.12.1+cu130", "triton-windows>=3.7,<3.8"),
         ("2.12.0", "triton-windows>=3.7,<3.7.1"),
@@ -52,7 +51,7 @@ def test_spec_follows_the_resident_torch(monkeypatch, torch_version, spec):
     ],
 )
 def test_rocm_torch_gets_the_setup_pairing(monkeypatch, torch_version, spec):
-    # setup.ps1 pairs ROCm torch 2.11 / 2.12 with triton-windows 3.8; the hint must not name the NVIDIA range.
+    # setup.ps1 pairs ROCm torch 2.11 / 2.12 with triton-windows 3.8, not the NVIDIA range.
     monkeypatch.setattr(platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(importlib.metadata, "version", lambda name: torch_version)
     monkeypatch.setattr(_msvc_env, "_torch_is_rocm_build", lambda: True)
@@ -74,12 +73,11 @@ def test_unreadable_torch_keeps_the_old_range(monkeypatch):
         # Torch below 2.14 pairs with no win_arm64 triton-windows: the open floor.
         ("2.11.0", "triton-windows>=3.8.0.post28"),
         ("2.13.0+cu130", "triton-windows>=3.8.0.post28"),
-        # The x64 per-minor upper bound, never below the first win_arm64 wheel.
         ("2.14.0+cu134", "triton-windows>=3.8.0.post28,<3.9"),
         ("2.15.0", "triton-windows>=3.9,<3.10"),
-        ("2.16.0", "triton-windows>=3.8.0.post28"),
-        # The nightly index's torch: a minor the table does not name keeps the open floor.
-        ("2.16.0.dev20261126+cu135", "triton-windows>=3.8.0.post28"),
+        ("2.16.0", "triton-windows>=3.9,<3.10"),
+        ("2.16.0.dev20261126+cu135", "triton-windows>=3.9,<3.10"),
+        ("2.17.0.dev20270105+cu135", "triton-windows>=3.8.0.post28"),
     ],
 )
 def test_windows_on_arm_pairs_by_torch_minor(monkeypatch, torch_version, spec):
@@ -100,6 +98,7 @@ def test_windows_on_arm_pairs_by_torch_minor(monkeypatch, torch_version, spec):
         "2.15.0+cu134",
         "2.16.0",
         "2.16.0.dev20261126+cu135",
+        "2.17.0.dev20270105+cu135",
     ],
 )
 def test_windows_on_arm_hint_matches_setup_ps1(monkeypatch, torch_version):
@@ -133,7 +132,6 @@ _SETUP_PS1 = Path(__file__).resolve().parents[2] / "setup.ps1"
 
 
 def _setup_ps1_triton_spec(torch_version: str) -> str:
-    """Evaluate setup.ps1's Get-TritonWindowsSpec (non-ARM) for a torch version, from its source."""
     body = re.search(
         r"^function Get-TritonWindowsSpec \{\n(.*?)^\}\n",
         _SETUP_PS1.read_text(encoding = "utf-8"),
@@ -192,7 +190,6 @@ def _fast_path_needs_pass(
     arm64 = False,
     offline = False,
 ):
-    """Run setup.ps1's Test-TritonWindowsPairingNeedsPass in pwsh against a stubbed metadata probe."""
     triton = triton_versions[0] if len(triton_versions) == 1 else ""
     stubs = (
         "function Invoke-BoundedPythonProbe { param([string]$PythonExe, [string]$Code)\n"
@@ -243,7 +240,7 @@ _SKIP_NO_PWSH = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh 
         ("2.12.1+cu130", ["3.7.1.post22"], False),
         ("2.10.0+cu128", ["3.6.0.post25"], False),
         ("2.10.0+cu128", ["3.7.0.post21"], True),
-        # Nothing the CUDA branch of the pass would repair: no or several records, non-CUDA torch, unparseable version.
+        # The CUDA branch of the pass would repair none of these.
         ("2.15.0+cu130", [], False),
         ("2.15.0+cu130", ["3.6.0.post25", "3.9.0.post30"], False),
         ("2.15.0+cpu", ["3.6.0.post25"], False),
@@ -266,7 +263,7 @@ def test_fast_path_pairing_uses_the_windows_on_arm_floor_and_bound():
     assert _fast_path_needs_pass("2.15.0+cu134", ["3.9.0.post30"], arm64 = True) is False
     assert _fast_path_needs_pass("2.15.0+cu134", ["3.8.0.post29"], arm64 = True) is True
     assert _fast_path_needs_pass("2.15.0+cu130", ["3.7.0.post21"], arm64 = True) is True
-    # The nightly index's torch 2.16 dev with the 3.9 wheel the open floor resolves to: kept.
+    # The open floor resolves torch 2.16 dev to the 3.9 wheel, so it is kept.
     assert _fast_path_needs_pass("2.16.0.dev20261126+cu135", ["3.9.0.post30"], arm64 = True) is False
 
 
@@ -276,7 +273,7 @@ def test_fast_path_pairing_waits_when_offline():
 
 
 def test_fast_path_runs_the_pairing_escape_after_its_definitions():
-    # PowerShell defines a function only when execution reaches it: the escape must follow every helper it calls.
+    # PowerShell defines functions only when reached, so the escape must follow every helper it calls.
     text = _SETUP_PS1.read_text(encoding = "utf-8")
     call = text.index("(Test-TritonWindowsPairingNeedsPass)) {")
     assert (

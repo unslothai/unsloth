@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An image load on an RTX 30 card whose Triton int8 GEMM lost its latency check races CUTLASS after the load, not
-inside it (CPU, fakes only).
-
-sm_86 is an unlisted arch: its fused-dequant Triton tile must beat cuBLAS in a latency check, which it lost on 13 of 16
-image loads of an RTX 3060 (by 0.3-3.7%). A lost check left no Triton kernel to serve the shapes, so ``_plan_or_defer``
-raced every CUTLASS shape inside the load: 22-25 s before the first image (FLUX.3 klein load 41.4 vs 18.3 s). The race
-now runs right after the load returns (``defer.hold``), cuBLAS serving the shapes until it ends; only a render that
-arrives before it ended waits for the rest, later renders never wait, and the verdicts persist as before."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,6 +18,7 @@ torch = pytest.importorskip("torch")
 _TILE = (256, 128, 128, 8, 8, 3)
 _WINNERS = {512: None, 4096: 1, 4224: 8, 16384: 2}
 _LOST_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST"
+_WON_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_WON"
 _UNLISTED = ("_UNLISTED_PROBE", "_UNLISTED_OK", "_UNLISTED_LOST", "_UNLISTED_KEY", "_DEVICE_CFG")
 
 
@@ -52,8 +44,11 @@ def _clean(monkeypatch):
         defer.MAX_RENDERS_ENV,
         defer.PER_RENDER_ENV,
         _LOST_ENV,
+        _WON_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
+    # The faked RTX 30 would need no race where the INT8 library is installed.
+    monkeypatch.setenv(cut.SETTLED_ENV, "0")
     monkeypatch.setenv(defer.IDLE_ENV, "0")
     saved = {n: dict(getattr(g8, n)) for n in _UNLISTED}
     cards = set(g8._UNLISTED_CARDS)
@@ -150,7 +145,6 @@ def _rtx3060(
     lost = True,
     probe = True,
 ):
-    """Card ``index`` as ``unlisted_config`` leaves an RTX 3060: probed tile, latency check lost (or won)."""
     key = (index, "auto", _TILE)
     g8._UNLISTED_CARDS.add(index)
     g8._UNLISTED_PROBE[index] = probe
@@ -166,7 +160,7 @@ def _image_load(
     recs,
     triton = False,
 ):
-    """An image load's plan; returns (plan, what raced inside the load). The load returns when ``allow`` exits."""
+    """The load returns when allow() exits."""
     g8._CUT_TRITON_ON[index] = triton
     with defer.allow():
         plan = g8._plan_or_defer(index, recs, triton, False)
@@ -201,10 +195,8 @@ def test_a_lost_check_races_nothing_inside_the_load(monkeypatch, raced_ref):
     raced_ref.append(raced)
     _rtx3060()
     plan, inside = _image_load(0, [_rec()])
-    # main raced (64, 512), (64, 4096), (64, 16384) here, inside the load
     assert inside == 0 and plan == {}
     assert getattr(g8, "_CUT_LOST", {}).get(0) is True and _key() in g8._CUT_DEFER_KEYS[0]
-    # until the race ends the shape runs cuBLAS: no CUTLASS tile, no Triton tile (the op falls to ``reference``)
     assert g8._cutlass_tile(0, *_call(4096)) is None
     assert g8.tile_for(0, 4096, 64, 32) is None
     go.set()
@@ -217,8 +209,7 @@ def test_the_race_runs_after_the_load_with_no_render_and_persists(monkeypatch):
     _rtx3060()
     _image_load(0, [_rec()])
     st = _wait_state("done")
-    # cuBLAS is the incumbent at large rows (today None), as in the load-time race; the 16384-row point waits for a
-    # call that needs it, as on a card whose Triton GEMM won
+    # The 16384-row point waits for a call that needs it.
     assert raced == [(64, 512, False), (64, 4096, True)]
     assert st["shapes"] == 1 and st["won"] == 1 and st["waits"] == 0
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4096: 1, 16384: None}
@@ -239,7 +230,7 @@ def test_a_render_arriving_first_waits_for_the_rest_and_later_renders_never_wait
     raced = _env(monkeypatch, table, gate = gate)
     _rtx3060()
     _image_load(0, [_rec()])
-    assert started.wait(5)  # racing right after the load, before any render
+    assert started.wait(5)
     done = {}
 
     def first_render():
@@ -250,12 +241,12 @@ def test_a_render_arriving_first_waits_for_the_rest_and_later_renders_never_wait
     th = threading.Thread(target = first_render)
     th.start()
     time.sleep(0.3)
-    assert th.is_alive()  # the first render waits for the race in flight
+    assert th.is_alive()
     go.set()
     th.join(5)
     assert not th.is_alive() and done["waited"] >= 0.25
     assert raced == [(64, 512, False), (64, 4096, True)]
-    assert g8._cutlass_tile(0, *_call(4096)) == 1  # the first render runs the winner
+    assert g8._cutlass_tile(0, *_call(4096)) == 1
     defer.render_end()
     for _ in range(4):
         t0 = time.perf_counter()
@@ -294,25 +285,176 @@ def test_a_second_load_plans_from_the_stored_verdicts_with_no_race(
     _image_load(0, [_rec()])
     _wait_state("done")
     first = list(raced)
-    defer.cancel()  # unload
+    defer.cancel()
     g8.cancel_deferred_race()
     if fresh_process:
         for d in _dicts():
             d.clear()
         _rtx3060()
     plan, inside = _image_load(0, [_rec()])
-    assert inside == len(first) and raced == first  # nothing raced, in the load or after it
+    assert inside == len(first) and raced == first
     assert plan[_key()] == {512: None, 4096: 1, 16384: None}
     assert not _held() and not defer.pending() and not g8._CUT_DEFER_KEYS.get(0)
 
 
-def test_a_card_whose_triton_gemm_won_keeps_main_s_deferred_race(monkeypatch):
+def test_a_won_check_races_right_after_the_load_and_later_renders_never_wait(
+    monkeypatch, raced_ref
+):
+    table: dict = {}
+    go = threading.Event()
+    started = threading.Event()
+
+    def gate(n, m):
+        started.set()
+        assert go.wait(10)
+
+    raced = _env(monkeypatch, table, gate = gate)
+    raced_ref.append(raced)
+    _rtx3060(lost = False)
+    plan, inside = _image_load(0, [_rec()], triton = True)
+    assert inside == 0 and plan == {}
+    assert started.wait(5)
+    assert g8._cutlass_tile(0, *_call(4096)) is None
+    go.set()
+    st = _wait_state("done")
+    assert st["won"] == 1 and _key() in g8._CUT_PLAN[0] and not g8._CUT_DEFER_KEYS.get(0)
+    assert table["ck"][repr(_key())]["4096"] == g8._CUT_PLAN[0][_key()][4096]
+    first = list(raced)
+    for _ in range(5):
+        defer.render_begin()
+        defer.render_end()
+    st = defer.status()
+    assert raced == first and st["waits"] == 0 and st["yields"] == 0
+
+
+def test_a_won_check_s_race_gives_way_to_the_first_render_and_only_the_next_waits(monkeypatch):
+    table: dict = {}
+    started, first, go = threading.Event(), threading.Event(), threading.Event()
+
+    def gate(n, m):
+        started.set()
+        while not first.is_set():
+            cut._race_check()
+            time.sleep(0.005)
+        assert go.wait(10)
+
+    raced = _env(monkeypatch, table, gate = gate)
+    _rtx3060(lost = False)
+    _image_load(0, [_rec(), _rec(n = 96)], triton = True)
+    assert started.wait(5)
+    t0 = time.perf_counter()
+    defer.render_begin()
+    assert time.perf_counter() - t0 < 0.5
+    assert raced == [] and g8._cutlass_tile(0, *_call(4096)) is None
+    first.set()
+    time.sleep(0.1)
+    assert raced == [] and not defer.status()["running"]
+    defer.render_end()
+    out = {}
+    th = threading.Thread(target = lambda: out.update(refresh = defer.render_begin()))
+    th.start()
+    time.sleep(0.3)
+    assert th.is_alive()
+    go.set()
+    th.join(5)
+    assert not th.is_alive() and out["refresh"] is True
+    assert {_key(), _key(96)} <= set(g8._CUT_PLAN[0]) and not defer.pending()
+    defer.render_end()
+    waits = defer.status()["waits"]
+    for _ in range(4):
+        assert defer.render_begin() is False
+        defer.render_end()
+    assert defer.status()["waits"] == waits and not defer._STATE["lead_next"]
+
+
+def test_a_won_check_s_race_never_drains_into_a_background_compile(monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "30")
+    table: dict = {}
+    go = threading.Event()
+
+    def gate(n, m):
+        while not go.is_set():
+            cut._race_check()
+            time.sleep(0.005)
+
+    raced = _env(monkeypatch, table, gate = gate)
+    _rtx3060(lost = False)
+    _image_load(0, [_rec()], triton = True)
+    compiling = [True]
+    for _ in range(2):
+        t0 = time.perf_counter()
+        defer.render_begin()
+        go.set()
+        assert time.perf_counter() - t0 < 0.5
+        defer.render_end(busy = lambda: compiling[0])
+        time.sleep(0.1)
+        assert raced == []
+    compiling[0] = False
+    defer.render_begin()
+    defer.render_end(busy = lambda: compiling[0])
+    _wait_state("done")
+    assert _key() in g8._CUT_PLAN[0]
+
+
+def test_a_won_check_s_finished_race_leaves_no_drain_for_later_races():
+    compiling, ran, checking = [True], [], threading.Event()
+
+    def step():
+        checking.set()
+        while not defer.should_yield():
+            time.sleep(0.005)
+        return False
+
+    nop = lambda: True  # noqa: E731
+    queue_step = lambda: defer.schedule(0, [step], None, nop, nop, owner = 1, drain = False)  # noqa: E731
+    defer.hold(0, [lambda: ran.append("race")], None, nop, queue_step, owner = 1, give_way = True)
+    defer.render_begin()
+    defer._release_held(1)
+    defer.render_end(busy = lambda: compiling[0])
+    compiling[0] = False
+    assert checking.wait(5) and ran == ["race"]
+    defer.render_begin()
+    defer.schedule(0, [lambda: ran.append("live")] * 2, None, nop, nop, owner = 2)
+    defer.render_end(busy = lambda: compiling[0])
+    assert not defer._STATE["drain"] and not defer._STATE["lead_next"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "kill_switch",
+        "no_idle_yield",
+        "idle_only",
+        "slow_race",
+        "force",
+        "sm_80",
+        "sm_89",
+        "listed_card",
+    ],
+)
+def test_other_won_cards_keep_the_race_after_the_first_image(monkeypatch, case):
     table: dict = {}
     raced = _env(monkeypatch, table)
     _rtx3060(lost = False)
+    caps = {"sm_80": (8, 0), "sm_89": (8, 9)}
+    if case == "kill_switch":
+        monkeypatch.setenv(_WON_ENV, "0")
+    elif case == "no_idle_yield":
+        monkeypatch.setenv(defer.RACE_IDLE_ENV, "0")
+    elif case == "idle_only":
+        monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
+    elif case == "slow_race":
+        monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
+    elif case == "force":
+        key = (0, "force", _TILE)
+        g8._UNLISTED_KEY[0] = key
+        g8._UNLISTED_OK[key], g8._UNLISTED_LOST[key] = True, False
+    elif case == "listed_card":
+        g8._UNLISTED_CARDS.discard(0)
+    else:
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: caps[case])
     plan, _inside = _image_load(0, [_rec()], triton = True)
     assert plan == {} and not getattr(g8, "_CUT_LOST", {}).get(0)
-    # main's schedule: queued now, raced only once a render ended
     assert defer.status()["state"] == "pending" and not _held()
     time.sleep(0.2)
     assert raced == []
@@ -347,7 +489,6 @@ def test_other_cuBLAS_cards_race_inside_the_load_as_before(monkeypatch, case, ra
     else:
         _rtx3060()
     if case == "inside_a_render":
-        # a merged Q/K/V shape planned by the first forward races there, as on main
         defer.render_begin()
     try:
         plan, inside = _image_load(0, [_rec()])
@@ -364,12 +505,12 @@ def test_a_shape_no_tile_won_goes_back_to_the_stock_forward(monkeypatch):
     _rtx3060()
     won, lost = _rec(), _rec(n = 96)
     for module, rec in (won, lost):
-        # as ``_swap_on`` installs a waiting shape: the op serves it (cuBLAS, then the winner)
+        # As _swap_on installs a waiting shape.
         module.__dict__[g8._REC] = (rec[0], rec[1], False, rec[3], True)
     _image_load(0, [won, lost])
     _wait_state("done")
     assert won[0].__dict__[g8._REC][4] is True
-    assert lost[0].__dict__[g8._REC][4] is False  # main never put a lost shape on the op
+    assert lost[0].__dict__[g8._REC][4] is False
 
 
 def test_a_shape_that_lost_4096_rows_still_races_its_16384_row_point(monkeypatch):
@@ -380,7 +521,7 @@ def test_a_shape_that_lost_4096_rows_still_races_its_16384_row_point(monkeypatch
     lost[0].__dict__[g8._REC] = (lost[1][0], lost[1][1], False, lost[1][3], True)
     _image_load(0, [lost])
     _wait_state("done")
-    # the stock forward never calls ``_huge_later``: main raced this point at load, so the held race does too
+    # The stock forward never calls _huge_later, so the held race must run the 16384-row point.
     assert (96, 16384, True) in raced
     assert g8._CUT_PLAN[0][_key(96)][16384] == 2
     assert lost[0].__dict__[g8._REC][4] is True
@@ -409,7 +550,7 @@ def test_a_render_begun_before_the_load_returned_starts_the_race_when_it_ends(mo
         g8._plan_or_defer(0, [_rec()], False, False)
         defer.render_begin()  # the client saw "ready" before the load's own context closed
     time.sleep(0.2)
-    assert raced == []  # nothing races under that render
+    assert raced == []
     defer.render_end()
     _wait_state("done")
     assert raced == [(64, 512, False), (64, 4096, True)]

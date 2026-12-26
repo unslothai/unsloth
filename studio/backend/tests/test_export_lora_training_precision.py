@@ -17,7 +17,11 @@ from huggingface_hub import constants as hf_constants
 from peft import LoraConfig, get_peft_model
 
 from core.export import export as export_mod
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
 from core.inference.worker import _resolve_lora_4bit
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 BASE = "Qwen/Qwen1.5-0.5B-Chat"
 KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
