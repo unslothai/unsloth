@@ -10,7 +10,6 @@ from unsloth.models import loader_utils
 
 
 def _loaded(model, folder):
-    """Transformers notes on a loaded model what it has to undo when it saves."""
     model.save_pretrained(folder)
     return type(model).from_pretrained(folder, torch_dtype = torch.bfloat16)
 
