@@ -41,6 +41,7 @@ def _shim_steps(
     floor,
     state = None,
     lift = False,
+    weights = None,
 ):
     q1, q2 = _maps()
     p = torch.zeros(16, 256)
@@ -78,6 +79,8 @@ def _shim_steps(
             v_floor = floor,
         )  # fmt: skip
         largest = max(largest, (p - before).abs().max().item())
+    if weights is not None:
+        weights.append(p)
     return largest, state
 
 
@@ -90,6 +93,24 @@ def test_a_weight_whose_gradient_stops_does_not_jump(name):
     _, saved = _shim_steps(name, [1], False)
     assert _shim_steps(name, range(2, 6), True, [t.clone() for t in saved])[0] > 0.1
     assert _shim_steps(name, range(2, 6), True, saved, lift = True)[0] < limit
+
+
+@pytest.mark.parametrize("name", ["adam", "ademamix"])
+def test_a_weight_that_never_had_a_gradient_stays(name, monkeypatch):
+    # -0.0 too: bitsandbytes stores it as a small negative first moment, which moves the weight.
+    busy = torch.rand(16, 256, generator = torch.Generator().manual_seed(1)) < 0.5
+    signs = torch.where(
+        torch.rand(16, 256, generator = torch.Generator().manual_seed(2)) < 0.5, 0.0, -0.0
+    )
+    noise = torch.randn(16, 256, generator = torch.Generator().manual_seed(3))
+    monkeypatch.setitem(globals(), "_grad", lambda step: torch.where(busy, noise * step, signs))
+    moved = {}
+    for floor in (False, True):
+        weights = []
+        _shim_steps(name, range(1, 21), floor, weights = weights)
+        moved[floor] = int((weights[0][~busy] != 0).sum())
+        assert (weights[0][busy] != 0).all()
+    assert moved[True] == 0 < moved[False]
 
 
 def test_every_weight_is_floored_unless_switched_off(monkeypatch):
@@ -191,6 +212,7 @@ q2 = torch.linspace(0, 1, 256) ** 3
 n = 4 * 256
 first = torch.randn(n, generator = torch.Generator().manual_seed(0)) * 1e-2
 first[::3] *= 1e-6
+first[1::4] = -0.0
 
 
 def run(step_fn, **kw):

@@ -44,9 +44,16 @@ def _absmax(s):
     return torch.where(torch.isnan(s), _NEG_MAX, s.abs()).amax(1)
 
 
-def _signed_codes(code, s, new):
+def _signed_codes(
+    code,
+    s,
+    new,
+    keep_zero = False,
+):
     q = quantize_2d_torch(code, s / new[:, None], True)
     flip = torch.signbit(code[q]) != torch.signbit(s)
+    if keep_zero:  # a -0.0 is not a negative first moment
+        flip = flip & (s != 0)
     return torch.where(flip, torch.where(s > 0, q + 1, q - 1), q) & 255
 
 
@@ -214,12 +221,12 @@ def ademamix_8bit_blockwise_torch(
             pv, cut(s1), cut(s2), cut(s3), c1, c2, lr, alpha, eps, weight_decay, has_decay, p.dtype
         )
         pv.copy_(torch.where(cut(finite), stepped, pv))
-        flat_1[lo:hi] = cut(_signed_codes(code1, s1, new1)).to(torch.uint8)
+        flat_1[lo:hi] = cut(_signed_codes(code1, s1, new1, v_floor)).to(torch.uint8)
         new_q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
         if v_floor:
             new_q2 = torch.where((s2 > 0) & (new_q2 == 0), 1, new_q2)
         flat_2[lo:hi] = cut(new_q2).to(torch.uint8)
-        flat_3[lo:hi] = cut(_signed_codes(code1, s3, new3)).to(torch.uint8)
+        flat_3[lo:hi] = cut(_signed_codes(code1, s3, new3, v_floor)).to(torch.uint8)
 
 
 @torch.no_grad()
