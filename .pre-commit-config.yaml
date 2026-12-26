@@ -12,6 +12,7 @@ repos:
         args:
           - --fix
           - --exit-non-zero-on-fix
+        # diffusion_mini is a vendored copy (VENDORED.json): edit its source, not here.
         exclude: '\.ipynb$|^\.github/scripts/diffusion_mini/'
   - repo: local
     hooks:

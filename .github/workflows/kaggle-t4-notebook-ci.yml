@@ -229,6 +229,7 @@ jobs:
       - name: Test the harness
         run: |
           python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
+          # Must cover unguarded tests/kaggle imports (test_harness_dependencies.py).
           python -m pip install --quiet pytest transformers peft datasets pillow pyyaml huggingface_hub
           python -c "import torch, sys; sys.exit(None if torch.version.cuda is None else 'torch %s is built for CUDA %s: the CPU-index install was skipped as already satisfied' % (torch.__version__, torch.version.cuda))"
           python -m pytest tests/kaggle -q

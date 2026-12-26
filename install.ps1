@@ -8443,7 +8443,7 @@ main()
         return $false
     }
 
-    # Must match the Intel route's pattern exactly; a $null pattern would match everything.
+    # Must match the Intel route's pattern exactly (test_nvidia_adapter_presence.ps1); a $null pattern would match everything.
     function Get-XpuCapableNameRegex { return "(?i)Intel.*(Arc|Data Center GPU)" }
 
     function Test-IntelXpuRuntimeProven {
@@ -9422,7 +9422,7 @@ main()
         return $torchVer
     }
 
-    # Keep in step with _XFORMERS_WHEEL_VERSIONS in wheel_utils.py.
+    # Keep in step with _XFORMERS_WHEEL_VERSIONS in wheel_utils.py and tests/python/test_windows_xformers_wheel_match.py.
     $script:XformersWheelVersions = @{
         "2.7.1"  = @{ "cu126" = "0.0.31.post1"; "cu128" = "0.0.31.post1" }
         "2.8.0"  = @{ "cu126" = "0.0.32.post2"; "cu128" = "0.0.32.post2"; "cu129" = "0.0.32.post2" }
@@ -9842,6 +9842,7 @@ main()
     }
 
     # uv splits -r paths on spaces; `uv pip install unsloth --torch-backend=cpu` resolves to unsloth==2024.8.
+    # Mirrors uv_safe_path in uv_path_safety.py.
     function Get-UvSafeRequirementsPath {
         param([Parameter(Mandatory = $true)][string]$Path)
         if (-not $Path.Contains(" ")) { return @{ Path = $Path; Temporary = $false } }
@@ -10123,7 +10124,7 @@ print(*pair)
         Write-TauriLog "STEP" "Installing unsloth"
         substep "upgrading unsloth in migrated environment..."
         if ($SkipTorch) {
-            # --no-deps skips unsloth's metadata: keep this zoo floor equal to pyproject.toml's.
+            # --no-deps skips unsloth's metadata: keep this zoo floor equal to pyproject.toml's (tests/test_installer_zoo_floor_parity.py).
             $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth (migrated no-torch)" { & $script:UvExe pip install --python $VenvPython --no-deps --reinstall-package unsloth --reinstall-package unsloth-zoo "$_unslothReleaseInstallSpec" "$_unslothZooInstallSpec" }
             if ($baseInstallExit -eq 0) {
                 $baseInstallExit = Invoke-InstallCommandRetry -Label "install pydantic" { & $script:UvExe pip install --python $VenvPython pydantic }

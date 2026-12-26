@@ -302,6 +302,7 @@ jobs:
               --deselect tests/test_managed_tools_master_root.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
+          # Gloo files starting with d, i, m, s or u run here, the rest in distributed-cpu-ci.yml (tests/test_ci_repo_cpu_shards.py).
           # The slow multi-process gloo files go first, so light files fill the other workers meanwhile.
           - shard: rest-2
             selection: >-

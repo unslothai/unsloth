@@ -3710,7 +3710,8 @@ _setup_rocminfo_gpu_records() {
 # amd-smi lists in discovery order but HIP/ROCR masks index HIP order; map via `amd-smi list -e`
 # (HIP_ID). Keep in sync with install.sh.
 _setup_amd_smi_hip_order() {
-    # POSIX awk forbids a newline in a -v value, so records arrive on stdin.
+    # POSIX awk forbids a newline in a -v value (fatal under gawk --posix), so records arrive
+    # on stdin before the map, sentinel-separated. Line 1 names the index space.
     { printf '%s\n' "$1"; echo "@@hip-map@@"; cat; } | awk '
         function value(line,   v) {
             v = line

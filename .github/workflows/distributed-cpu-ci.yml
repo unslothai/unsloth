@@ -118,7 +118,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Each glob must match a file, or bash hands pytest the literal pattern.
+          # Each glob must match a file, or bash hands pytest the literal pattern (tests/test_ci_repo_cpu_shards.py checks).
           - shard: fsdp2-1
             split: 1/2
             rank_zygote: '0'
@@ -290,7 +290,7 @@ jobs:
       - name: Install uv (the installer of the next step)
         run: pip install uv
 
-      # No sentence-transformers: it slows every rank's `import unsloth`.
+      # core-repo-tests-ci.yml's install (tests/test_ci_repo_cpu_shards.py) minus sentence-transformers, which slows every rank.
       - name: Install deps (shared shape with backend pytest job)
         env:
           # unsafe-best-match picks across indexes as pip does; checked by comparing pip freeze.

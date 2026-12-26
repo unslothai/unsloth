@@ -167,6 +167,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         with:
+          # Path and key must match studio-inference-smoke.yml, which shares this entry.
           path: gguf-cache-tools
           key: gguf-unsloth/Qwen3.5-2B-GGUF-Qwen3.5-2B-UD-Q4_K_XL.gguf-v3
           enableCrossOsArchive: true

@@ -400,7 +400,7 @@ function Refresh-Environment {
     $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
     $venvScripts = if ($env:VIRTUAL_ENV) { Join-Path $env:VIRTUAL_ENV 'Scripts' } else { $null }
-    # Active conda lives only in process PATH, so keep it in front; keep in parity with install.ps1.
+    # Active conda lives only in process PATH; mirrors install.ps1 Refresh-SessionPath (tests/python/test_installer_conda_path_guard.py).
     $condaFront = @()
     if (Test-ActiveCondaEnvironment) {
         $prefixes = Get-ActiveCondaPrefixes
@@ -482,7 +482,7 @@ function Test-PathUnderCondaPrefix {
     return $false
 }
 
-# A persistent prepend would shadow conda's entries; mirrors install.ps1.
+# A persistent prepend would shadow conda's entries; mirrors install.ps1 (tests/python/test_installer_conda_path_guard.py).
 function Resolve-UserPathPosition {
     param(
         [ValidateSet('Append','Prepend')]
@@ -3765,7 +3765,7 @@ function Test-NvidiaAdapterPresent {
     return $false
 }
 
-# Must match the Intel route's pattern; a function, as an unset $script: pattern matches all.
+# Must match the Intel route's pattern (test_nvidia_adapter_presence.ps1); a function, as an unset $script: pattern matches all.
 function Get-XpuCapableNameRegex { return "(?i)Intel.*(Arc|Data Center GPU)" }
 
 function Test-IntelXpuRuntimeProven {
