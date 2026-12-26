@@ -194,6 +194,7 @@ export interface GgufVariantsResponse {
   variant_format?: string | null;
   engram_tables?: EngramTableDetail[];
   engram_supported?: boolean | null;
+  extras_pending?: boolean;
 }
 
 export function isMultimodalResponse(
