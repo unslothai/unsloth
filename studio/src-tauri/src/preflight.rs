@@ -267,16 +267,20 @@ pub async fn mutation_blocking_backend_ignoring(
 }
 
 /// Whether `port` still serves a backend the app would attach to; the probe sends no real secret.
-pub async fn attachable_backend_on(port: u16) -> bool {
-    backend::probe_backend_ports(&[])
-        .await
-        .iter()
-        .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
+pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> bool {
+    matches!(
+        backend::probe_backend_port(port, timeout).await,
+        BackendProbe::Ready { .. }
+    )
 }
 
-pub async fn desktop_preflight_result() -> DesktopPreflightResult {
-    let (managed, backend) = tokio::join!(probe_managed_install(), probe_existing_backends(&[]));
-    choose_preflight(managed, backend)
+/// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
+/// that, so its CLI is not started here.
+pub async fn attached_backend_port() -> Option<u16> {
+    match probe_existing_backends(&[]).await {
+        BackendProbe::Ready { port } => Some(port),
+        _ => None,
+    }
 }
 
 pub async fn desktop_preflight_result_with_state(
