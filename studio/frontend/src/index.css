@@ -3153,6 +3153,26 @@ html[data-chat-font] .aui-root {
 	.dark:not([data-glass][data-chat-wallpaper-workspace-ready], [data-glass="macos"]) .app-user-trigger:is(:hover, [data-state="open"], [aria-expanded="true"]) {
 		background-color: color-mix(in srgb, var(--card), white 6.5%) !important;
 	}
+	/* Corner = half a row plus the gutter, so the pill nests. */
+	:is(.unsloth-plus-menu, .app-user-menu).sidebar-menu:not(.plus-sub, [data-pill-menu]) :is(
+			[data-slot="dropdown-menu-item"],
+			[data-slot="dropdown-menu-sub-trigger"],
+			[data-slot="dropdown-menu-checkbox-item"],
+			[data-slot="dropdown-menu-radio-item"],
+			[data-slot="context-menu-item"],
+			[data-slot="context-menu-sub-trigger"]
+		) {
+		border-radius: 9999px;
+	}
+	.unsloth-plus-menu.sidebar-row-menu.sidebar-menu:not(.plus-sub, [data-pill-menu])[data-slot] {
+		border-radius: calc(
+			(1.25rem * var(--ui-font-scale, 1) + 16px * var(--ui-space-scale, 1)) / 2 + 8px *
+				var(--ui-space-scale, 1)
+		) !important;
+	}
+	[data-slot="dropdown-menu-content"].app-user-menu.sidebar-menu.menu-soft-surface-up {
+		border-radius: calc(28px * var(--ui-space-scale, 1)) !important;
+	}
 	.dark .sidebar-more-menu[data-slot] {
 		background-color: var(--sidebar) !important;
 	}
