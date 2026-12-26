@@ -595,8 +595,7 @@ jobs:
           - name: 'pip scan-packages :: extras'
             id: extras
             files: 'extras on-demand'
-          # scan_packages.py keeps the first requirement per package name, so each torchcodec line
-          # needs its own shard.
+          # scan_packages.py keeps the first requirement per package name, so each torchcodec line needs its own shard.
           - name: 'pip scan-packages :: audio-torch290'
             id: audio-torch290
             files: 'audio-torch290'
