@@ -2408,10 +2408,6 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
-            if isinstance(chat_template, str) and _writes_a_second_think_block(
-                chat_template, original
-            ):
-                conversations = _inline_reasoning_as_field(conversations)
             if (
                 isinstance(chat_template, str)
                 and _has_several_calls(conversations)
@@ -2444,6 +2440,11 @@ def fix_gemma4_string_tool_arguments():
                     args = (decoded,) + args[1:]
                 else:
                     kwargs["conversations"] = decoded
+        if isinstance(chat_template, str) and _writes_a_second_think_block(chat_template, original):
+            if args:
+                args = (_inline_reasoning_as_field(args[0]),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _inline_reasoning_as_field(kwargs["conversations"])
         fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
         if fields:
             if args:
