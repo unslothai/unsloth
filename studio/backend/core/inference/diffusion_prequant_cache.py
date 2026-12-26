@@ -685,12 +685,14 @@ def _remote_etag(
         token = _LOAD_HF_TOKEN.get()  # a gated / private base answers only to the load's own token
     except Exception:  # noqa: BLE001
         token = None
+    head = None
     try:
-        etag = get_hf_file_metadata(
+        metadata = get_hf_file_metadata(
             hf_hub_url(repo, filename, revision = revision),
             token = token or None,
             timeout = _REMOTE_TIMEOUT_SECONDS,
-        ).etag
+        )
+        etag, head = metadata.etag, getattr(metadata, "commit_hash", None)
         value = str(etag) if etag else None  # already normalized (no quotes, no W/ prefix)
     except EntryNotFoundError:
         value = _GONE
@@ -701,7 +703,16 @@ def _remote_etag(
     with _lock:
         _UNREACHABLE.pop(endpoint, None)
         _REMOTE_MEMO[memo] = (time.monotonic(), value)
+        if revision == "main":
+            _REMOTE_MEMO[(repo, None, revision)] = (time.monotonic(), head)
     return value
+
+
+def _main_is_at(repo: str, commit: str) -> bool:
+    """Whether the last answer about main, for any file of the repo, came from this commit."""
+    with _lock:
+        hit = _REMOTE_MEMO.get((repo, None, "main"))
+    return hit is not None and hit[1] == commit and time.monotonic() - hit[0] < _REMOTE_TTL_SECONDS
 
 
 def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
@@ -719,7 +730,11 @@ def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
         if coords is None:
             continue
         repo, filename, blob, commit = coords
+        if _main_is_at(repo, commit):
+            continue  # main has not moved since the download, so none of its files changed
         etag = _remote_etag(repo, filename)
+        if _main_is_at(repo, commit):
+            continue
         if etag is not None and not _is_content_hash(blob):
             # No symlink content hash: ask what the snapshot's own commit serves.
             blob = _remote_etag(repo, filename, revision = commit)
