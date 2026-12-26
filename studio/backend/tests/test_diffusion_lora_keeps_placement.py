@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A LoRA on an image model that streams through the card (8 to 16 GB) leaves the resident blocks where they are."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import logging
+import threading
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+diffusers = pytest.importorskip("diffusers")
+pytest.importorskip("peft")
+transformers = pytest.importorskip("transformers")
+
+from safetensors.torch import save_file
+
+from core.inference import diffusion as diff
+from core.inference import diffusion_lora as dl
+from core.inference import diffusion_lora_files as dlf
+from core.inference import diffusion_memory as dm
+
+LOG = logging.getLogger("test")
+LAYERS = {
+    "flux.1": (
+        "x_embedder",
+        "transformer_blocks.0.attn.to_q",
+        "single_transformer_blocks.3.proj_mlp",
+    ),
+    "z-image": ("cap_embedder.1", "layers.0.attention.to_q", "layers.4.attention.to_k"),
+}
+
+
+def _vae():
+    return diffusers.AutoencoderKL(
+        block_out_channels = (32, 32), latent_channels = 4, layers_per_block = 1
+    )
+
+
+def _encoder():
+    config = transformers.T5Config(
+        vocab_size = 500, d_model = 256, d_ff = 1024, d_kv = 64, num_layers = 4, num_heads = 4
+    )
+    return transformers.T5EncoderModel(config).eval()
+
+
+def _pipe(family):
+    torch.manual_seed(0)
+    common = dict(scheduler = diffusers.FlowMatchEulerDiscreteScheduler(), vae = _vae())
+    if family == "flux.1":
+        dit = diffusers.FluxTransformer2DModel(
+            patch_size = 1,
+            in_channels = 4,
+            num_layers = 2,
+            num_single_layers = 4,
+            attention_head_dim = 64,
+            num_attention_heads = 4,
+            joint_attention_dim = 256,
+            pooled_projection_dim = 64,
+            axes_dims_rope = [16, 24, 24],
+        ).eval()
+        return diffusers.FluxPipeline(
+            **common,
+            text_encoder = None,
+            tokenizer = None,
+            text_encoder_2 = _encoder(),
+            tokenizer_2 = None,
+            transformer = dit,
+        )
+    dit = diffusers.ZImageTransformer2DModel(
+        in_channels = 16,
+        dim = 240,
+        n_layers = 5,
+        n_refiner_layers = 1,
+        n_heads = 2,
+        n_kv_heads = 2,
+        cap_feat_dim = 256,
+        axes_dims = [40, 40, 40],
+        axes_lens = [512, 64, 64],
+    ).eval()
+    return diffusers.ZImagePipeline(
+        **common, text_encoder = _encoder(), tokenizer = None, transformer = dit
+    )
+
+
+def _run(dit, family):
+    g = torch.Generator().manual_seed(7)
+    r = lambda *s: torch.randn(*s, generator = g)  # noqa: E731
+    if family == "flux.1":
+        inputs = dict(
+            hidden_states = r(1, 16, 4),
+            encoder_hidden_states = r(1, 6, 256),
+            pooled_projections = r(1, 64),
+            timestep = torch.tensor([0.5]),
+            img_ids = torch.zeros(16, 3),
+            txt_ids = torch.zeros(6, 3),
+        )
+    else:
+        inputs = dict(x = [r(16, 1, 8, 8)], t = torch.tensor([0.5]), cap_feats = [r(5, 256)])
+    with torch.no_grad():
+        out = dit(**inputs, return_dict = False)[0]
+    return (out[0] if isinstance(out, list) else out).clone()
+
+
+def _file(
+    dit,
+    family,
+    path,
+    seed,
+    dora = False,
+):
+    g = torch.Generator().manual_seed(seed)
+    state = {}
+    for name in LAYERS[family]:
+        layer = dit.get_submodule(name)
+        state[f"transformer.{name}.lora_A.weight"] = (
+            torch.randn(4, layer.in_features, generator = g) * 0.1
+        )
+        state[f"transformer.{name}.lora_B.weight"] = (
+            torch.randn(layer.out_features, 4, generator = g) * 0.1
+        )
+        if dora:
+            state[f"transformer.{name}.lora_magnitude_vector"] = (
+                layer.weight.detach().norm(dim = 1) * 1.1
+            )
+    save_file({k: v.contiguous() for k, v in state.items()}, path)
+
+
+def _stream_copies(module):
+    """The streamed groups as on a card: host copies looked up by tensor, so a tensor without one is an error."""
+    stream = types.SimpleNamespace(
+        synchronize = lambda: None, wait_event = lambda _e: None, wait_stream = lambda _s: None
+    )
+    accel = types.SimpleNamespace(
+        stream = lambda _s: contextlib.nullcontext(), current_stream = lambda: stream
+    )
+    for g in dm._offload_groups(module):
+        if g.offload_leader is module:
+            continue
+        g.stream, g._torch_accelerator_module, g.record_stream = stream, accel, False
+        g.cpu_param_dict = {t: t.data.detach().clone() for t in dm._resident_tensors(g)}
+        g._pinned_memory_tensors = lambda _g = g: contextlib.nullcontext(_g.cpu_param_dict)
+
+
+@pytest.fixture(params = ["flux.1", "z-image"])
+def rig(request, monkeypatch, tmp_path):
+    family = request.param
+    pipe = _pipe(family)
+    plain = copy.deepcopy(pipe)
+    for n, name in enumerate("ab"):
+        _file(pipe.transformer, family, tmp_path / f"{name}.safetensors", n)
+    _file(pipe.transformer, family, tmp_path / "dora.safetensors", 5, dora = True)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_: [
+            dl.ResolvedLora(
+                i, dl.sanitize_alias(i), str(tmp_path / f"{i}.safetensors"), "safetensors", w
+            )
+            for i, w in specs
+        ],
+    )
+    from core.inference import diffusion_lora_memory as lm
+
+    monkeypatch.setattr(lm, "forward_mib", lambda _m: 1, raising = False)
+    dit = pipe.transformer
+    encoder = pipe.components.get("text_encoder_2") or pipe.text_encoder
+    monkeypatch.setattr(
+        dm, "_apply_group_offloading_packed", _packed(dm._apply_group_offloading_packed)
+    )
+    room = sum(t.nbytes for t in dit.parameters()) * 2 // 3 >> 20
+    dm._apply_streaming_offload(
+        pipe, "cpu", LOG, resident_transformer_mib = room, resident_text_encoder_mib = 6
+    )
+
+    def state(p, **kw):
+        return types.SimpleNamespace(
+            **{
+                **dict(
+                    pipe = p,
+                    family = types.SimpleNamespace(name = family),
+                    kind = "gguf",
+                    transformer_quant = None,
+                    speed_optims = (),
+                    base_repo = "x/y",
+                    hf_token = None,
+                    offload_policy = "streaming",
+                    memory_mode = "auto",
+                    lora_fuse = "off",
+                    cuda_graphs = (),
+                ),
+                **kw,
+            }
+        )
+
+    backend = diff.DiffusionBackend()
+
+    def apply(loras, **kw):
+        backend._apply_loras(state(pipe, **kw), loras, threading.Event())
+        return _run(dit, family)
+
+    def expected(loras):
+        backend._apply_loras(state(plain, offload_policy = "none"), loras, threading.Event())
+        return _run(plain.transformer, family)
+
+    return types.SimpleNamespace(
+        family = family, pipe = pipe, dit = dit, encoder = encoder, apply = apply, expected = expected
+    )
+
+
+def _packed(apply_packed):
+    def run(
+        apply,
+        module,
+        kwargs,
+        logger = None,
+    ):
+        out = apply_packed(apply, module, kwargs, logger)
+        _stream_copies(module)
+        return out
+
+    return run
+
+
+def _resident(module):
+    return {id(g) for g in dm._offload_groups(module) if getattr(g, "_unsloth_resident", False)}
+
+
+def _groups(module):
+    return [id(g) for g in dm._offload_groups(module)]
+
+
+def _count_loads(monkeypatch):
+    loads = []
+    load = dlf.load_adapter
+    monkeypatch.setattr(dlf, "load_adapter", lambda *a: loads.append(a[2]) or load(*a))
+    return loads
+
+
+def test_the_resident_blocks_stay_and_a_new_strength_loads_nothing(rig, monkeypatch):
+    loads = _count_loads(monkeypatch)
+    groups = _groups(rig.dit), _groups(rig.encoder)
+    dit, encoder = _resident(rig.dit), _resident(rig.encoder)
+    assert len(dit) > 2 and encoder
+    bare = _run(rig.dit, rig.family)
+    assert torch.equal(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
+    assert (_groups(rig.dit), _groups(rig.encoder)) == groups
+    # the adapter and its forward take the place of a block or two, never of the prompt encoder
+    assert len(dit) - len(_resident(rig.dit)) in (0, 1, 2) and _resident(rig.encoder) == encoder
+    loads.clear()
+    assert torch.equal(rig.apply([("a", 0.4)]), rig.expected([("a", 0.4)]))
+    assert loads == []
+    assert torch.equal(rig.apply([]), bare)
+    assert (_groups(rig.dit), _groups(rig.encoder)) == groups
+    assert (_resident(rig.dit), _resident(rig.encoder)) == (dit, encoder)
+
+
+def test_other_loras_and_two_at_once_match_the_unstreamed_model(rig):
+    bare = _run(rig.dit, rig.family)
+    before = _resident(rig.dit)
+    for loras in ([("a", 1.0)], [("b", 0.7)], [("a", 0.5), ("b", 1.0)], [("b", 1.0), ("a", 0.2)]):
+        assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
+        assert _resident(rig.dit)
+    assert torch.equal(rig.apply([]), bare) and _resident(rig.dit) == before
+
+
+def test_blocks_released_for_a_large_request_come_back_with_the_lora(rig):
+    want = rig.expected([("a", 1.0)])
+    rig.apply([("a", 1.0)])
+    kept = _resident(rig.dit)
+    restore = dm.release_resident_groups(rig.pipe, 10_000, LOG)
+    assert not _resident(rig.dit)
+    assert torch.equal(_run(rig.dit, rig.family), want)
+    restore()
+    assert _resident(rig.dit) == kept
+    assert torch.equal(_run(rig.dit, rig.family), want)
+
+
+def test_too_few_resident_blocks_stream_the_lora_as_before(rig, monkeypatch):
+    from core.inference import diffusion_lora_memory as lm
+
+    monkeypatch.setattr(lm, "forward_mib", lambda _m: 100_000)
+    bare = _run(rig.dit, rig.family)
+    assert torch.equal(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
+    assert not _resident(rig.dit)
+    assert torch.equal(rig.apply([]), bare)
+
+
+def test_dora_and_a_switched_off_placement_still_match(rig, monkeypatch):
+    bare = _run(rig.dit, rig.family)
+    want = rig.expected([("dora", 1.0)])
+    torch.testing.assert_close(rig.apply([("dora", 1.0)]), want)
+    assert torch.equal(rig.apply([]), bare)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
+    torch.testing.assert_close(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
+    assert not _resident(rig.dit)
+
+
+def test_a_file_that_fails_leaves_the_placement_and_the_model(rig, monkeypatch):
+    bare, before = _run(rig.dit, rig.family), _resident(rig.dit)
+    monkeypatch.setattr(
+        dlf, "set_adapter_weights", lambda *_a: (_ for _ in ()).throw(ValueError("no"))
+    )
+    with pytest.raises(ValueError):
+        rig.apply([("a", 1.0)])
+    assert torch.equal(_run(rig.dit, rig.family), bare) and _resident(rig.dit) == before
+
+
+def test_a_streamed_step_graph_is_dropped_once_and_strengths_need_no_reload(rig, monkeypatch):
+    declined = []
+
+    class _Placement:
+        mode = "group"
+        _declined = None
+
+        def decline(self, reason):
+            self._declined = reason
+            declined.append(reason)
+
+    handle = types.SimpleNamespace(placement = _Placement(), reset = lambda: None)
+    rig.apply([("a", 1.0)], cuda_graphs = (handle,))
+    assert len(declined) == 1
+    loads = _count_loads(monkeypatch)
+    rig.apply([("a", 0.3)], cuda_graphs = (handle,))
+    assert loads == []

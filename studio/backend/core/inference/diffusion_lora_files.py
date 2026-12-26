@@ -1607,6 +1607,12 @@ def set_kron_weights(pipe: Any, weights: dict) -> None:
 
 
 def unload_adapters(pipe: Any) -> None:
+    from .diffusion_lora_placement import keep_placement
+    with keep_placement(pipe):
+        _unload_adapters(pipe)
+
+
+def _unload_adapters(pipe: Any) -> None:
     roots = _kron_roots(pipe)
     for adapters in pipe.__dict__.pop(KRON_ATTR, {}).values():
         for adapter in adapters:

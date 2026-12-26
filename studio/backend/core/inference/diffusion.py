@@ -814,8 +814,12 @@ def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any)
     loaded = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
     if not loaded or loaded != _lora_file_sigs(desired):
         return False
-    handles = getattr(state, "cuda_graphs", ()) or ()
-    return not any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles)
+    return all(getattr(p, "_declined", None) is not None for p in _streamed_graphs(state))
+
+
+def _streamed_graphs(state: Any) -> list:
+    placements = [getattr(h, "placement", None) for h in getattr(state, "cuda_graphs", ()) or ()]
+    return [p for p in placements if getattr(p, "mode", None) == "group"]
 
 
 def _quant_build_label(state: Any) -> str:
@@ -19936,6 +19940,8 @@ class DiffusionBackend:
         from .diffusion_tp2 import check_loras as _tp2_check_loras
         from .diffusion_tp2 import adapter_file_refusal as _tp2_adapter_file_refusal
 
+        from .diffusion_lora_placement import keep_placement
+
         pipe = state.pipe
         # TP shards run adapters unfolded beside their base layers, so there is nothing to bake
         tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
@@ -20026,15 +20032,18 @@ class DiffusionBackend:
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            if current:
-                lora_files.unload_adapters(pipe)
-            setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
-            for name, path, _weight in desired:
-                # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
-                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
-                if why is not None:
-                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
-                lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
+            with keep_placement(pipe):
+                if current:
+                    lora_files.unload_adapters(pipe)
+                setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
+                for name, path, _weight in desired:
+                    # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
+                    why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                    if why is not None:
+                        raise LoraSelectionError(
+                            f"tensor parallelism cannot run adapter {name}: {why}"
+                        )
+                    lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
@@ -20058,6 +20067,9 @@ class DiffusionBackend:
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
         # load_lora_weights can re-materialise parameters the graphs baked pointers to.
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+        for placement in _streamed_graphs(state):
+            # a second recording fails on streamed blocks
+            placement.decline("the LoRA adapters changed while blocks stream")
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     def _check_h3_image_loras(

@@ -238,6 +238,12 @@ def price_attached_loras(
         return None
 
 
+def forward_mib(module: Any) -> Optional[int]:
+    """What the attached adapters' forward adds at the default size; None when a layer is unpriceable."""
+    per = _widest_layer_bytes_per_token(module, 2)
+    return None if per is None else _mib(per, False, 1, None, None, 1)
+
+
 def priced(pipe: Any) -> Optional[LoraPricing]:
     pricing = getattr(pipe, PRICED_ATTR, None)
     if not isinstance(pricing, LoraPricing):
