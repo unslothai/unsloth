@@ -63,7 +63,6 @@ const SPEAKER_COLORS = 5;
 
 type SourceAudio = {
   status: "idle" | "loading" | "missing" | "ready";
-  /** Null while a link is renewed. */
   url: string | null;
   peaks: number[] | null;
   durationS: number | null;
@@ -88,7 +87,6 @@ function useSourceAudio(source: TranscriptSource | null) {
     const controller = new AbortController();
     const { signal } = controller;
     current.current = signal;
-    // Revoking a signed link instead of an object URL does nothing.
     let url: string | null = null;
     setState({ status: "loading", ...NO_AUDIO });
     openSourceAudio({ kind, id }, links.current, signal)
@@ -217,7 +215,6 @@ function SpeakerChip({
   );
 }
 
-// An hour has about 1,000 rows, and playback moves the active one every few seconds.
 const SegmentRow = memo(function SegmentRow({
   segment,
   rowRef,
@@ -229,7 +226,6 @@ const SegmentRow = memo(function SegmentRow({
   player,
 }: Pick<TranscriptDetails, "speakers"> & {
   segment: TranscriptSegment;
-  /** Set on the row being played. */
   rowRef?: Ref<HTMLLIElement>;
   stampClass: string;
   speakersOn: boolean;
@@ -244,7 +240,6 @@ const SegmentRow = memo(function SegmentRow({
       ref={rowRef}
       aria-current={current ? "true" : undefined}
       className={cn(
-        // No side bar: on a rounded row it reads as a stray edge.
         "flex items-start gap-2 rounded-md px-2 py-1 transition-colors duration-150 motion-reduce:transition-none",
         current && "bg-muted",
       )}
@@ -308,7 +303,6 @@ export function TranscriptView({
   const player = audio.status === "ready" ? control : null;
   const [active, setActive] = useState(-1);
   const [playing, setPlaying] = useState(false);
-  // State only for the row: the position itself changes about four times a second.
   const handlePosition = useCallback(
     (seconds: number, isPlaying: boolean) => {
       setPlaying(isPlaying);

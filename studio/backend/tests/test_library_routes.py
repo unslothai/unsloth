@@ -3902,7 +3902,6 @@ def test_a_long_audio_item_gets_its_bars_from_the_server(client):
     assert peaks("upload:missing").status_code == 404
     assert peaks("attachment:m:a").status_code == 404
     assert peaks(fake).status_code == 400
-    # No link gate here: the bearer is the only credential.
     bare = _app(None).get("/api/library/items/peaks", params = {"id": song})
     assert bare.status_code in (401, 403)
 

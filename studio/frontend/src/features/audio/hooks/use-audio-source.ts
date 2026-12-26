@@ -88,7 +88,6 @@ export function useAudioSource({
   const acquisition = useRef(0);
   const objectUrl = useRef<string | null>(null);
   const links = useRef(new AudioPlaybackLinks());
-  // Revoking a signed link instead of an object URL does nothing.
   const setObjectUrl = useCallback((url: string | null) => {
     if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     objectUrl.current = url;
@@ -98,7 +97,6 @@ export function useAudioSource({
     async (key: string, url: string, decode: () => Promise<DecodedAudio>) => {
       setObjectUrl(url);
       dispatch({ type: "preview", key, peaks: null, durationS: null, url });
-      // The link may be renewed meanwhile, so this keeps whichever URL is shown.
       dispatch({ type: "preview", key, ...(await decode()), url: null });
     },
     [setObjectUrl],

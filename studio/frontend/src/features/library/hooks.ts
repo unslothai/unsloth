@@ -115,7 +115,6 @@ export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): numbe
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    // Chat attachments have no file the server could read the bars from.
     const serverPeaks = streamsPreview(item.id, "audio") ? () => fetchLibraryPeaks(item) : undefined;
     fetchLibraryBlob(item, item.contentType, DECODE_MAX_BYTES)
       .catch((error: unknown) => {

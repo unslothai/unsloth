@@ -16,7 +16,6 @@ import {
 
 type SourceId = Pick<AudioSourceSelection, "kind" | "id">;
 
-/** A stored recording to play: its own copy up to 60 MB, else a signed link that streams it. */
 export async function openSourceAudio(
   source: SourceId,
   links: AudioPlaybackLinks,

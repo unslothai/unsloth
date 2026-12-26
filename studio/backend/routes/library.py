@@ -502,7 +502,6 @@ async def get_item_stream_url(
 async def get_item_peaks(
     id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
 ) -> dict:
-    """An audio item's waveform bars, for one too long to decode in the page."""
     from core.inference import audio_inputs, audio_peaks
 
     id = _from_caller(id)

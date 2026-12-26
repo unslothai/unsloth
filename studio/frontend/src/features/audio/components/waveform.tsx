@@ -85,7 +85,7 @@ export function Waveform({
     durationS && durationS > 0 ? durationS : (mediaDuration ?? 0);
   const fraction = duration > 0 ? Math.min(1, position / duration) : 0;
 
-  // A signed link lasts an hour: its replacement, the same path with a new token, plays on from here.
+  // A signed link lasts an hour; its replacement (same path, new token) resumes from here.
   const failed = useRef<{ path: string; at: number; play: boolean } | null>(null);
   useEffect(() => {
     const audio = audioRef.current;

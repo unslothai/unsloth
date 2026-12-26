@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Long uploads play from a signed link by range, and the server draws their waveform bars."""
-
 from __future__ import annotations
 
 import asyncio
@@ -65,7 +63,6 @@ def _signed(input_id: str, account = ALICE) -> str:
 
 
 def _page_peaks(samples: np.ndarray, bars: int = 240) -> list[float]:
-    """computePeaks in the frontend's waveform-peaks.ts, step by step."""
     values = np.abs(samples.astype(np.float64)) / 32768
     length = len(values)
     if not length:
@@ -106,7 +103,6 @@ def test_the_bars_match_the_ones_the_page_computes(frames, channels, scale, tmp_
 def test_compressed_and_other_wav_formats_get_even_bars(fmt, codec, layout, tmp_path):
     bars = _peaks_of(encode(fmt, codec, 48000, layout, 12.0), tmp_path)
     assert len(bars) == 240
-    # A steady tone: every bar but a codec's padding at the ends is near full height.
     assert min(bars[2:-2]) > 0.85 and max(bars) == 1.0
 
 
@@ -130,7 +126,6 @@ def test_a_small_file_that_decodes_for_hours_is_given_up(kind, monkeypatch, tmp_
     data = b"RIFF\xff\xff\xff\x7fWAVE" + b"junk\0\0\0\0" * 200_000
     if kind == "flac":
         data = encode("flac", "flac", 48000, "mono", 12.0)
-    # Each look at the clock is a second later, so the limit is met part way.
     clock = iter(range(10**6))
     monkeypatch.setattr(audio_peaks, "_MAX_SECONDS", 5)
     monkeypatch.setattr(audio_peaks, "time", types.SimpleNamespace(monotonic = lambda: next(clock)))
@@ -265,7 +260,6 @@ def test_an_upload_link_serves_one_upload_of_one_account_and_dies_with_it(monkey
         assert status(path, token.replace(ALICE.account_id, BOB.account_id)) == 401
         assert status(path, token[:-1] + ("0" if token[-1] != "0" else "1")) == 401
         assert status(path, token[:-1] + "é") == 401
-        # Links of one kind never open the other, even for the same id.
         clip_token = run_as(ALICE, inference._sign_audio_id, input_id)
         assert status(path, clip_token) == 401
         assert status(f"/v1/audio/gallery/{input_id}/file-signed", token) == 401

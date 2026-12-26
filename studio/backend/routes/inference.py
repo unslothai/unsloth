@@ -59889,8 +59889,6 @@ async def list_gallery_audio(
 
 
 async def _audio_file_response(path, peaks: bool, cache_control: str) -> Response:
-    """One WAV of the account, or with ``?peaks=true`` its 240 waveform bars, for a page that would
-    otherwise fetch and decode an hour of audio to draw them."""
     from fastapi.responses import FileResponse
 
     headers = {"Cache-Control": cache_control}
@@ -60154,7 +60152,6 @@ async def get_audio_input_signed_url(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    """As for a gallery clip: the page plays an hour-long upload by range instead of fetching it whole."""
     from auth.authentication import request_admitted_without_credential
 
     if request_admitted_without_credential(request):
@@ -60172,7 +60169,7 @@ async def get_audio_input_signed_url(
 
 @studio_router.get("/audio/inputs/{input_id}/file-signed")
 async def get_audio_input_file_signed(input_id: str, token: str = Query(...)):
-    """Serve one upload gated by the HMAC token instead of the bearer, bound to the token's account."""
+    """Serve one upload gated by its HMAC token, not the bearer; the token names the account."""
     from core.inference import audio_inputs
 
     account = media_link_account(

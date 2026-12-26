@@ -277,7 +277,6 @@ export async function clearAudioGallery(
   return body.removed;
 }
 
-/** The bars of an audio file URL, for a recording too long to decode in the page. */
 export async function fetchAudioPeaks(
   fileUrl: string,
   signal?: AbortSignal,
@@ -298,7 +297,6 @@ export function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
   );
 }
 
-/** A link a media element plays by range, for a gallery clip or an upload. */
 export async function fetchAudioSignedUrl(
   fileUrl: string,
   signal?: AbortSignal,
@@ -505,7 +503,6 @@ export async function fetchAudioBlob(
   return (await audioFileResponse(url, signal)).blob();
 }
 
-/** Null when the file is larger, known from its headers: its body is not fetched. */
 export async function fetchAudioBlobWithin(
   url: string,
   maxBytes: number,

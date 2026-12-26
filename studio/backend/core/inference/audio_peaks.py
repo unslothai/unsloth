@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Waveform bars for recordings too long to decode in a browser tab: an hour takes 2.6 GB there."""
-
 from __future__ import annotations
 
 import math
@@ -32,7 +30,6 @@ _admitted: list[None] = []
 
 
 async def limited(read: Callable[[], list[float]]) -> list[float]:
-    """Runs ``read`` with one other at most, and never on the worker threads all routes share."""
     # Counted here: run_sync yields before it queues, so a burst would pass a check of the queue.
     if len(_admitted) >= _ADMITTED_MAX:
         raise AudioInputError(429, "Too many waveforms are being drawn. Try again in a moment.")
@@ -44,8 +41,6 @@ async def limited(read: Callable[[], list[float]]) -> list[float]:
 
 
 class _Timed:
-    """An open file that can be read for _MAX_SECONDS, whichever parser holds it."""
-
     def __init__(self, handle: BinaryIO):
         self._handle = handle
         self._until = time.monotonic() + _MAX_SECONDS
@@ -59,7 +54,7 @@ class _Timed:
 
 
 def file_peaks(handle: BinaryIO) -> list[float]:
-    """0..1 per bar. Takes an open file, so the caller's ownership checks decide what is read."""
+    """0..1 per bar. No ownership check here: the caller must have made it."""
     stat = os.fstat(handle.fileno())
     key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
     cached = _cache.get(key)
@@ -69,7 +64,7 @@ def file_peaks(handle: BinaryIO) -> list[float]:
         if _is_pcm16(handle):
             try:
                 peaks = _wav_peaks(handle)
-            except (wave.Error, EOFError, RuntimeError):  # RuntimeError: a wrong size in the header
+            except (wave.Error, EOFError, RuntimeError):
                 pass
         cached = _scaled(_decoded_peaks(handle) if peaks is None else peaks)
         if len(_cache) >= _CACHE_MAX:

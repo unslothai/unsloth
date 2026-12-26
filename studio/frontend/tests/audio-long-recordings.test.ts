@@ -86,7 +86,6 @@ test("a long recording is never decoded in the page, however small its file", as
   for (const [bytes, seconds] of [
     [2 * MB, 601],
     [2 * MB, 3 * 3600],
-    // A browser recording names no length.
     [10 * MB, null],
     [61 * MB, 60],
   ] as const) {
@@ -119,7 +118,6 @@ test("a WAV tells its length by its header, without a media element", async () =
 test("without bars from the server the player stays, with its flat placeholder", async () => {
   const failed = await run(2 * MB, 3600, () => Promise.reject(new Error("404")));
   assert.deepEqual([failed.peaks, failed.durationS, failed.decodes], [null, 3600, 0]);
-  // No server copy to ask, such as a chat attachment: decoded as before.
   assert.equal((await run(2 * MB, 3600)).decodes, 1);
 });
 
@@ -199,7 +197,6 @@ test("a recording over 60 MB plays from a signed link; a smaller one still takes
     await sourceAudio.renewSourceLink(source, links, long.url),
     "/link?token=2",
   );
-  // A link that fails right after it was renewed is not an expired one.
   assert.equal(sourceAudio.renewSourceLink(source, links, "/link?token=2"), null);
 });
 
@@ -233,9 +230,7 @@ test("a renewed link reaches only the recording it was signed for", () => {
 test("playback redraws only the rows whose state changed", () => {
   const view = readSrc("features/audio/components/transcript-view.tsx");
   assert.match(view, /const SegmentRow = memo\(/);
-  // The position changes four times a second; an hour has about 1,000 rows.
   assert.doesNotMatch(view, /setPosition\(/);
   const row = view.slice(view.indexOf("<SegmentRow"));
-  // An inline function or object here would redraw every row each time.
   assert.doesNotMatch(row.slice(0, row.indexOf("/>")), /=>|=\{\{|=\{\[/);
 });
