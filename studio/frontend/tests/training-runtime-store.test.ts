@@ -770,6 +770,9 @@ test("a status with only the new steps extends the histories and moves the point
   assert.equal(store.getState().historyPolledTo, null);
   store.getState().applyStatus(status("job-b", [1]));
   assert.deepEqual(seen(), [1]);
+  store.getState().setStartPending("job-c", "Starting");
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-c", [1]));
   store.getState().resetRuntime();
   assert.equal(store.getState().historyPolledTo, null);
 });

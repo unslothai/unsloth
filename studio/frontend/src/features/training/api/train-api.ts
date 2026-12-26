@@ -361,9 +361,10 @@ export function getTrainingMetrics(
   options?: { fresh?: boolean; held?: HeldHistory },
 ): Promise<TrainingMetricsResponse> {
   const scope = JSON.stringify([requestKey, expectedJobId]);
+  const held = options?.held;
   const input = {
     expectedJobId,
-    from: options?.held?.historyPolledTo ?? null,
+    from: held?.jobId === expectedJobId ? held.historyPolledTo : null,
   };
   return options?.fresh
     ? requestTrainingMetrics.refresh(scope, input)
