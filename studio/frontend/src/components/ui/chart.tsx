@@ -43,7 +43,7 @@ function useCanBeSeen(ref: React.RefObject<HTMLElement | null>): boolean {
   React.useEffect(() => {
     if (!ref.current) return;
     return watchCanBeSeen(ref.current, (next) => {
-      // Showing cannot wait for a later frame: that one would still have the old drawing.
+      // Show synchronously: a later frame would still have the old drawing.
       if (next) flushSync(() => setCanBeSeen(true));
       else setCanBeSeen(false);
     });
@@ -52,7 +52,6 @@ function useCanBeSeen(ref: React.RefObject<HTMLElement | null>): boolean {
   return canBeSeen;
 }
 
-/** Keeps the last drawing while nobody can see it, and catches up when it comes into view. */
 const DrawWhileSeen = React.memo(
   function DrawWhileSeen({
     children,

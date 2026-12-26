@@ -19,7 +19,6 @@ test("a training step redraws only the chart cards whose data changed", () => {
   for (const card of cards) {
     assert.match(read(card), /export const \w+ChartCard = memo\(/, card);
   }
-  // An array or object written in the props is new on every step.
   const content = read("../charts-content.tsx");
   assert.doesNotMatch(content, /=\{(\[|\{)/);
 });

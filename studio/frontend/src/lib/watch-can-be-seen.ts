@@ -3,10 +3,7 @@
 
 const MARGIN = "200px 0px";
 
-/**
- * Reports whether any part of the element can be seen (assumed true at the start), in time for the
- * frame that shows it. Returns the cleanup.
- */
+/** Calls onChange when the element starts or stops being seen (assumed seen at the start). */
 export function watchCanBeSeen(
   element: HTMLElement,
   onChange: (canBeSeen: boolean) => void,
@@ -22,7 +19,6 @@ export function watchCanBeSeen(
   };
   const update = () => report(near && !document.hidden);
 
-  // The observer reports after a frame is painted, so a jump past the margin needs this check.
   const showIfInView = () => {
     if (reported || document.hidden) return;
     const { top, bottom, width } = element.getBoundingClientRect();
@@ -34,7 +30,6 @@ export function watchCanBeSeen(
   };
   const showForPrint = () => report(true);
 
-  // scrollMargin is the margin inside scrolling elements; older engines ignore it.
   const options: IntersectionObserverInit & { scrollMargin: string } = {
     rootMargin: MARGIN,
     scrollMargin: MARGIN,
@@ -44,7 +39,6 @@ export function watchCanBeSeen(
     update();
   }, options);
   observer.observe(element);
-  // A hidden page that is shown again only changes the size.
   const sizes =
     typeof ResizeObserver === "undefined"
       ? null

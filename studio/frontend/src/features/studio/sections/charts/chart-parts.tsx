@@ -12,7 +12,6 @@ import { type ComponentProps, type ReactElement, useMemo } from "react";
 import { CartesianGrid } from "recharts";
 import { formatAxisMetric, formatStepTick } from "./utils";
 
-// A new step redraws every chart: a part that is the same element as before is skipped.
 export const CHART_GRID = (
   <CartesianGrid vertical={false} strokeDasharray="3 3" />
 );
@@ -23,7 +22,6 @@ export const stepTickFormatter = (value: unknown): string =>
 export const metricTickFormatter = (value: unknown): string =>
   formatAxisMetric(Number(value));
 
-/** `formatter` must keep its identity between steps. */
 export function useStepTooltip(
   formatter: ComponentProps<typeof ChartTooltipContent>["formatter"],
 ): ReactElement {
