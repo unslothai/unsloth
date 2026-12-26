@@ -946,7 +946,9 @@ def test_generation_restores_exact_base_then_training_reenables_fp8(
     api = owner.FastLlamaModel if backend == "llama" else owner.FastBaseModel
     monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "0")
     monkeypatch.setattr(
-        owner, "enable_fp8_lora", lambda model: f8t.enable_fp8_lora(model, allow_cpu = True)
+        owner,
+        "enable_fp8_lora_for_training",
+        lambda model: f8t.enable_fp8_lora(model, allow_cpu = True),
     )
     model = _tiny_qwen3_peft().eval()
     ids = torch.randint(0, 256, (1, 32))

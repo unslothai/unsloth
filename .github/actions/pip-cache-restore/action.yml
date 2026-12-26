@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Replaces setup-python's built-in pip cache, which saves on PR refs and evicts main's copy.
-# Pair with pip-cache-save after the install.
+# setup-python's built-in pip cache saves on PR refs and evicts main's copy.
 
 name: Restore the pip cache
 description: >-
@@ -58,7 +57,6 @@ outputs:
 runs:
   using: composite
   steps:
-    # Ask pip for the cache dir; it differs per OS.
     - name: Resolve the pip cache directory and key
       id: probe
       shell: bash
@@ -81,7 +79,7 @@ runs:
             exit 1 ;;
         esac
 
-        # `v2` distinguishes new keys from legacy ones for the janitor, which matches `pip-v2-` only.
+        # The janitor matches `pip-v2-` only.
         prefix="pip-v2-${name}-${{ runner.os }}-${{ runner.arch }}-py${pyver}-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=${prefix}${hash}" >> "$GITHUB_OUTPUT"

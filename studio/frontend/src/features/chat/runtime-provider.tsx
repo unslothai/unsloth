@@ -155,6 +155,8 @@ import {
   isOpenDocumentAttachmentName,
   isRtfAttachmentName,
   isToolOnlyAttachmentName,
+  markToolOnlyFile,
+  temporaryChatRefusal,
 } from "./open-document-accept";
 import {
   providerHostsCodeExecution,
@@ -442,6 +444,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
     return this.delegate.remove(attachment);
   }
 
+  read(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.delegate.send(attachment);
+  }
+
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
@@ -472,8 +478,7 @@ const MCP_TOOL_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp"];
 const MCP_LOOKUP_FAILED =
   "Could not read your MCP servers, so the image was not attached. Try again.";
 
-async function mcpToolOnlyEnabled(): Promise<boolean | null> {
-  const state = useChatRuntimeStore.getState();
+export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState()): Promise<boolean | null> {
   const checkpoint = state.params.checkpoint;
   const toolsSupported = parseExternalModelId(checkpoint)
     ? externalModelSupportsStudioTools(checkpoint)
@@ -713,6 +718,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     }
     yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
       const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      if (!text) markToolOnlyFile(file);
       return {
         text,
         refused: refused && (unread ?? refused),
@@ -937,6 +943,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
             (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
         pythonToolOpensAttachments()
       ) {
+        markToolOnlyFile(file);
         return null;
       }
       throw cause;
@@ -1136,8 +1143,12 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   >();
   private readonly uploadedAt = new Map<string, number>();
 
+  private get temporary(): boolean {
+    return this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+  }
+
   private upload(file: File): Promise<ChatAttachmentOriginal | null> {
-    return uploadChatAttachmentOriginal(file).catch(() => null);
+    return this.temporary ? Promise.resolve(null) : uploadChatAttachmentOriginal(file).catch(() => null);
   }
 
   async *add({
@@ -1147,8 +1158,8 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const refusal = !pythonToolRunsInStudio()
       ? `Turn on Tools with a model that runs the python tool to attach ${file.name}.`
-      : this.alwaysTemporary || useChatRuntimeStore.getState().incognito
-        ? `Temporary chats save no files, so the python tool cannot open ${file.name}.`
+      : this.temporary
+        ? temporaryChatRefusal(file.name)
         : file.size > MAX_TOOL_ONLY_ATTACHMENT_BYTES
           ? `File is too large: ${file.name}`
           : null;
@@ -1156,6 +1167,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
       toast.error(refusal);
       throw new Error(refusal);
     }
+    markToolOnlyFile(file);
     const attachment = {
       id: crypto.randomUUID(),
       type: "document",
@@ -1185,7 +1197,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const original =
-      (reuseStagedUpload(this.uploadedAt.get(attachment.id))
+      (!this.temporary && reuseStagedUpload(this.uploadedAt.get(attachment.id))
         ? await this.uploads.get(attachment.id)
         : null) ?? (await this.upload(attachment.file));
     this.uploads.delete(attachment.id);
@@ -1344,7 +1356,11 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
     generationUnfinished &&
     !needsGenerationRecovery &&
     custom.incomplete === undefined
-      ? { ...custom, incomplete: { reason: "interrupted" as const } }
+      ? {
+          ...custom,
+          incomplete: { reason: "interrupted" as const },
+          generationInterrupted: true,
+        }
       : custom;
   const restoredStatus = restoredAssistantStatus({ custom: restoredCustom });
   return {
@@ -1450,6 +1466,9 @@ function scheduleGenerationRecovery(
     let quoteCut =
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
+    let repeating =
+      (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
+      "repeating";
     let currentMetadata = { ...metadata };
     let stopped = false;
     const serverCancel = () => {
@@ -1566,6 +1585,7 @@ function scheduleGenerationRecovery(
         lastEventSeq: run.lastEventSeq,
         lengthLimited,
         quoteCut,
+        repeating,
         firstChunkAt,
         totalChunks,
         usage: recoveryUsage,
@@ -1708,6 +1728,7 @@ function scheduleGenerationRecovery(
                 choices?: Array<{ delta?: unknown }>;
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
+                repeating?: boolean;
               };
               if (
                 caughtUp(update.run) &&
@@ -1818,6 +1839,7 @@ function scheduleGenerationRecovery(
                 };
               }
               if (chunk.quote_cut === true) quoteCut = true;
+              if (chunk.repeating === true) repeating = true;
               if (chunk.usage) recoveryUsage = chunk.usage;
               if (chunk.timings) recoveryTimings = chunk.timings;
               if (typeof chunk.usage?.completion_tokens === "number") {
@@ -1978,6 +2000,7 @@ function scheduleGenerationRecovery(
               timings: recoveryTimings,
             }),
             incomplete: { reason: "interrupted" as const },
+            generationInterrupted: true,
             // Stops another follower; history.load clears it if the server still has the run.
             generationLocallyInterrupted: true,
           },
@@ -2576,6 +2599,24 @@ function createPersistedRunAdapter(
       }
     },
   };
+}
+
+function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: number } {
+  const ends = useRef(0);
+  useEffect(
+    () =>
+      useChatRuntimeStore.subscribe((state, prev) => {
+        if (!prev.incognito || state.incognito) return;
+        try {
+          const { remoteId } = aui.threadListItem().getState();
+          if (remoteId && !isThreadIncognito(remoteId)) return;
+        } catch {
+        }
+        ends.current += 1;
+      }),
+    [aui],
+  );
+  return ends;
 }
 
 function useStudioRuntimeAdapters(
@@ -3259,6 +3300,7 @@ function useStudioRuntimeAdapters(
   );
 
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
@@ -3303,7 +3345,10 @@ function useStudioRuntimeAdapters(
         const draftAttempt = switchState?.draftAttempt;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
+        const temporary = !detached && useChatRuntimeStore.getState().incognito;
+        const endsAtStart = temporaryEnds.current;
         return () => {
+          if (temporary && temporaryEnds.current !== endsAtStart) return false;
           let current: ReturnType<ReturnType<typeof aui.threadListItem>["getState"]>;
           try {
             current = aui.threadListItem().getState();
@@ -3320,7 +3365,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached]);
+  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],

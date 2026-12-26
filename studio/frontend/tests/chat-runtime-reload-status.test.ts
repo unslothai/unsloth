@@ -51,10 +51,11 @@ test("first-token recovery ignores role and control chunks", () => {
       { choices: [{ delta: { role: "assistant" } }] },
       { context_truncated: { checkpoint: true } },
       { choices: [], quote_cut: true },
+      { choices: [], repeating: true },
       { choices: [], usage: { completion_tokens: 1 } },
       { choices: [{ delta: { content: "token" } }] },
     ].map(generationChunkCountsTowardTiming),
-    [true, false, false, false, true],
+    [true, false, false, false, false, true],
   );
   assert.equal(
     generationChunkHasSubstantiveDelta({
@@ -330,13 +331,14 @@ test("recovery distinguishes interrupted runs from generic failures without hidi
   const status = restoredAssistantStatus(restart);
   assert.equal(isInterruptedGeneration(restart, status), true);
   assert.equal(isInterruptedGeneration(restart, { type: "running" }), false);
+  // The tab that watched the cut keeps the error it threw.
   assert.equal(
     isInterruptedGeneration(restart, {
       type: "incomplete",
       reason: "error",
-      error: "Model failed to load",
+      error: "Unsloth restarted during generation",
     }),
-    false,
+    true,
   );
 
   // Both cases carry the same incomplete reason. Only the run distinguishes them.
@@ -385,7 +387,7 @@ test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => 
     ],
   );
 
-  const recovered = (lengthLimited: boolean, quoteCut: boolean) =>
+  const recovered = (lengthLimited: boolean, quoteCut: boolean, repeating = false) =>
     generationRecoveryMetadata({
       current: { generationRunId: "run-1" },
       runId: "run-1",
@@ -394,9 +396,11 @@ test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => 
       lastEventSeq: 4,
       lengthLimited,
       quoteCut,
+      repeating,
     }).incomplete;
   assert.deepEqual(recovered(false, true), { reason: "quote_cut" });
   assert.deepEqual(recovered(true, true), { reason: "length" });
+  assert.deepEqual(recovered(true, false, true), { reason: "repeating" });
   assert.equal(recovered(false, false), undefined);
 
   const windowTarget = new EventTarget();

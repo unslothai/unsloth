@@ -109,6 +109,7 @@ export const de = {
     revealFolder: "Im Ordner anzeigen",
     pathCopied: "Pfad kopiert",
     contentsCopied: "Inhalt kopiert",
+    versionNotKept: "Die Version von {name} aus dieser Antwort wurde nicht aufbewahrt. Dies ist die, die jetzt im Projektordner liegt.",
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
@@ -3900,6 +3901,7 @@ export const de = {
             vllm: "vLLM-Cache",
             unslothCompiled: "Kompilierte Unsloth-Module",
             mlxDiffusion: "Für den Mac konvertierte Bildmodelle",
+            unslothFp8: "In FP8 umgewandelte Modelle",
             hfXet: "Hugging Face-Übertragungs-Cache",
             hfAssets: "Hugging Face-Asset-Cache",
             hfDatasets: "Hugging Face-Datensatz-Cache",
@@ -4988,6 +4990,8 @@ export const de = {
         dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Dateien in anderen Ordnern des Containers werden nicht kopiert. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
         dockerCopyDataCommand: "Docker-Kopierbefehl",
         dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
+        dockerModelsNotKept: "Heruntergeladene Modelle liegen weder auf einem benannten Volume noch in einem Ordner des Hosts und gehen deshalb verloren, wenn dieser Container entfernt wird. Mit der folgenden Volume-Option bleiben die Modelle erhalten, die Sie danach herunterladen. Das Volume ist anfangs leer und bringt Ihre jetzigen Modelle nicht zurück.",
+        dockerPullAndAddVolume: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu, ergänzt um die folgende Volume-Option:",
         dockerVolumeOption: "Volume-Option für docker run",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:
@@ -9775,11 +9779,13 @@ export const de = {
         contextWindow: "Die Antwort hat das Kontextfenster des Modells gefüllt.",
         empty: "Das Modell hat eine leere Antwort zurückgegeben.",
         quoteCut: "Diese Antwort wurde möglicherweise zu früh beendet.",
+        repeating: "Gestoppt, weil das Modell immer wieder denselben Text wiederholt hat.",
       },
       remedy: {
         contextWindow: "Starte einen neuen Chat oder kürze diesen, um weiterzumachen.",
         empty: "Versuche es erneut oder wähle ein anderes Modell.",
         quoteCut: "Das Modell hat beim Zitieren möglicherweise ein Spezial-Token ausgegeben. Schreibe Spezial-Tokens mit einem Leerzeichen darin, etwa < |im_end|> oder < end_of_turn>, bitte das Modell, dasselbe zu tun, und versuche es erneut.",
+        repeating: "Die bisherige Antwort bleibt erhalten. Versuche es erneut oder verringere den Denkaufwand.",
       },
     },
     infoHint: {
@@ -9856,6 +9862,13 @@ export const de = {
     failed: "Die Installation wurde nicht fertig. Einzelheiten stehen im Serverprotokoll.",
     retry: "Erneut versuchen",
     notInstalled: "Die Pakete für Data Recipes sind noch nicht installiert.",
+  },
+  recipeCommand: {
+    title: "Befehl dieses Rezepts ausführen?",
+    body: "Dieses Rezept wurde importiert und startet einen lokalen MCP-Server: Der Befehl unten läuft auf dem Computer, auf dem Unsloth läuft, außerhalb der Sandbox. Führe ihn nur aus, wenn du der Herkunft des Rezepts vertraust.",
+    env: "Umgebungsvariablen: {names}",
+    run: "Ausführen",
+    refused: "Der Befehl aus dem importierten Rezept wurde nicht genehmigt.",
   },
   projectDialog: {
     removeItem: "{name} entfernen",

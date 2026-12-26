@@ -108,6 +108,7 @@ export const vi = {
     revealFolder: "Hiển thị trong thư mục",
     pathCopied: "Đã sao chép đường dẫn",
     contentsCopied: "Đã sao chép nội dung",
+    versionNotKept: "Phiên bản {name} của câu trả lời này không được giữ lại. Đây là phiên bản hiện có trong thư mục dự án.",
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
@@ -4085,6 +4086,7 @@ export const vi = {
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
             mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
+            unslothFp8: "Mô hình đã chuyển sang FP8",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
@@ -5229,6 +5231,8 @@ export const vi = {
         dockerCopyData: "Để giữ lại, hãy sao chép chúng vào một volume mới trước khi chuyển sang image mới nhất. Lệnh này dừng Unsloth trước. Các tệp lưu trong thư mục khác của container sẽ không được sao chép. Trên Windows, hãy chạy lệnh trong Command Prompt (cmd), vì PowerShell có thể làm hỏng bản sao:",
         dockerCopyDataCommand: "Lệnh sao chép Docker",
         dockerPullThenAddVolume: "Sau đó pull image mới nhất, xóa container và khởi động lại bằng cùng lệnh docker run, thêm tùy chọn volume bên dưới:",
+        dockerModelsNotKept: "Các mô hình đã tải xuống không nằm trên volume có tên hay thư mục trên máy chủ, nên sẽ mất khi container này bị xóa. Tùy chọn volume bên dưới giữ các mô hình bạn tải xuống từ lúc đó. Volume này ban đầu trống và không đưa các mô hình bạn đang có trở lại.",
+        dockerPullAndAddVolume: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume, thêm tùy chọn volume bên dưới:",
         dockerVolumeOption: "Tùy chọn volume của docker run",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
@@ -10074,11 +10078,13 @@ export const vi = {
         contextWindow: "Phản hồi đã lấp đầy cửa sổ ngữ cảnh của mô hình.",
         empty: "Mô hình trả về phản hồi trống.",
         quoteCut: "Phản hồi này có thể đã kết thúc sớm.",
+        repeating: "Đã dừng vì mô hình cứ lặp lại cùng một đoạn văn bản.",
       },
       remedy: {
         contextWindow: "Bắt đầu cuộc trò chuyện mới, hoặc rút ngắn cuộc trò chuyện này, để tiếp tục.",
         empty: "Hãy thử lại hoặc chọn mô hình khác.",
         quoteCut: "Mô hình có thể đã phát ra một token đặc biệt khi trích dẫn nó. Hãy viết token đặc biệt có khoảng trắng bên trong, như < |im_end|> hoặc < end_of_turn>, yêu cầu mô hình làm tương tự rồi thử lại.",
+        repeating: "Phần trả lời đến đây vẫn được giữ lại. Hãy thử lại hoặc giảm mức suy luận.",
       },
     },
     infoHint: {
@@ -10155,6 +10161,13 @@ export const vi = {
     failed: "Quá trình cài đặt chưa hoàn tất. Chi tiết nằm trong nhật ký máy chủ.",
     retry: "Thử lại",
     notInstalled: "Các gói của Data Recipes chưa được cài đặt.",
+  },
+  recipeCommand: {
+    title: "Chạy lệnh của công thức này?",
+    body: "Công thức này được nhập vào và khởi động một máy chủ MCP cục bộ: lệnh bên dưới chạy trên máy tính đang chạy Unsloth, bên ngoài sandbox. Chỉ chạy lệnh nếu bạn tin tưởng nguồn của công thức.",
+    env: "Biến môi trường: {names}",
+    run: "Chạy",
+    refused: "Lệnh từ công thức đã nhập chưa được chấp thuận.",
   },
   projectDialog: {
     removeItem: "Xóa {name}",

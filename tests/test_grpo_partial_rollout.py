@@ -336,7 +336,7 @@ def test_every_rollout_tokenizes_with_its_own_rows_tools(on):
     tokenize = trainer._tokenize_prompts
 
     def with_tools(prompts):
-        names = [tools[0]["name"] for _, tools in trainer._unsloth_batch_tools]
+        names = [tools[0]["name"] for _, tools, _ in trainer._unsloth_batch_tools]
         assert names == [f"f{prompt}" for prompt in prompts]
         return tokenize(prompts)
 
