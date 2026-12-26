@@ -255,6 +255,10 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     if disabled() or _resident_device(root) is None:
         return result
     from . import diffusion_qwenimage21_fused as q21f
+    from .diffusion_int8_fused import weights_may_be_replaced
+
+    if not weights_may_be_replaced(root):
+        return result
 
     qkv_ok = not q21f.q21_convrot_fused_disabled() and q21f._patch_prepare(logger)
     fused_now = 0

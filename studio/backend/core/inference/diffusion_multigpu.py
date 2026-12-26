@@ -2372,6 +2372,74 @@ def _replica_over_planned_split(
     return fallback, []
 
 
+# True / False: the speed layer was set up for a denoiser cut across cards / whole on the primary. Unset: not previewed.
+SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
+
+
+# Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
+_WHOLE_FIRST_DENOISERS = (
+    "Flux3Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "ZImageTransformer2DModel",
+)
+
+
+def _whole_denoiser_plan(
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+) -> Optional[Any]:
+    """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
+    policy = getattr(plan, "offload_policy", None)
+    if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
+        return None
+    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+        return None
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return None  # never cut: refine_plan_for_layer_split declines it
+    dit = _denoiser_mib(dict(sizes))
+    if dit <= 0 or int(getattr(plan, "resident_transformer_mib", None) or 0) < dit:
+        return None
+    if policy == "group":
+        return plan
+    return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
+
+
+# A cut costs about 13% for the hop (2x RTX 3060, Z-Image); a card 1.25x as fast earns that back.
+CUT_FASTER_CARD_RATIO = 1.25
+
+
+def _cut_reaches_a_faster_card(selection: Any) -> bool:
+    """Another model of card beside the primary that is clearly faster, or whose speed is unknown."""
+    primary = int(selection.primary)
+    try:
+        torch = _torch()
+        name = str(torch.cuda.get_device_name(primary))
+        others = [
+            int(o) for o in selection.secondaries if str(torch.cuda.get_device_name(int(o))) != name
+        ]
+        if not others:
+            return False
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .diffusion_device import physical_gpu_id_for_ordinal
+
+        if not hw._cuda_order_matches_smi():
+            return True
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        own = speeds[physical_gpu_id_for_ordinal(primary)][1]
+        return any(
+            speeds[physical_gpu_id_for_ordinal(o)][1] >= CUT_FASTER_CARD_RATIO * own for o in others
+        )
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _cut_refuses_edits(pipe: Any) -> bool:
+    """Qwen-Image-2.1 fits its large edits by keeping the pictures in system memory, which a cut denoiser cannot."""
+    denoiser = getattr(pipe, "transformer", None)
+    return type(denoiser).__name__ == "QwenImage21Transformer2DModel"
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2470,6 +2538,17 @@ def refine_plan_for_multigpu(
     sizes = _loaded_component_mib(pipe)
     if not sizes:
         return one_card_plan("component sizes are unreadable")
+    single = plan
+    # memory another process holds on the primary was not in the one-card plan's price
+    held = int((card_reserve_mib or {}).get(primary, 0) or 0)
+    set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
+    whole = (
+        _whole_denoiser_plan(pipe, plan, sizes)
+        if held <= 0 and set_up_for_cut is not True
+        else None
+    )
+    if whole is not None:
+        plan = whole
     mode = getattr(plan, "requested_mode", None)
     if plan.estimates.get("fast_fell_back_to_auto"):
         mode = "fast"
@@ -2557,6 +2636,18 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
+        if not layer_force and (
+            set_up_for_cut is False
+            or whole is not None
+            and (_cut_refuses_edits(pipe) or not _cut_reaches_a_faster_card(selection))
+        ):
+            stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
+            if whole is None:
+                stays = f"the speed layer was set up for the denoiser on cuda:{primary} alone"
+            rejected.append(PlacementCandidate("layer_split", stays))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", stays)
+            return offload_or_park(plan, stays)
 
         def split_with(primary_mib: int, card_mib: Callable[[int], Optional[int]], log: Any) -> Any:
             return refine_plan_for_layer_split(
@@ -2644,7 +2735,7 @@ def refine_plan_for_multigpu(
             if park_why:
                 rejected.append(PlacementCandidate("encoder_park", park_why))
             _record_decision(pipe, selection, "offload", summary, rejected)
-            return out
+            return single if out is plan else out
         summary = (
             f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
         )
@@ -2759,7 +2850,7 @@ def refine_plan_for_multigpu(
         reasons = tuple(plan.reasons) + (reason,),
         secondary_ordinal = secondary,
         secondary_components = tuple(moved),
-        fallback_plan = plan,
+        fallback_plan = single,
     )
 
 
