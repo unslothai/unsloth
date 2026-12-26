@@ -1305,7 +1305,6 @@ class TemporaryChatsEnded(BaseModel):
 def end_temporary_chats(
     payload: TemporaryChatsEnded, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, list[str]]:
-    """Removes what Studio saved for chats that are gone; the page asks again for the ``kept`` ones."""
     from core.inference.tools import remove_tool_outputs
     from state.active_generations import active_thread_ids
 

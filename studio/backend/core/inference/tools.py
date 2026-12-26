@@ -12836,7 +12836,6 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
 
 
 def remove_tool_outputs(session_id: str) -> bool:
-    """For a temporary chat that is gone: True once nothing Studio saved for it on its own is left."""
     if _spill_scope(session_id, None) is None:
         return True
     workdir = resolve_sandbox_workdir(session_id)

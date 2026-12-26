@@ -26,7 +26,6 @@ export function holdTemporaryChat(id: string): void {
     .catch(() => undefined);
 }
 
-/** The chat was saved: what it left on disk is a saved chat's now. */
 export function keepTemporaryChat(id: string): void {
   open.delete(id);
   localStorage.removeItem(keyOf(id));
@@ -53,11 +52,9 @@ async function removeOutputs(ids: string[]): Promise<void> {
 export async function endTemporaryChat(id: string | undefined, retryMs = FIRST_RETRY_MS): Promise<void> {
   if (!id || !open.has(id) || !isThreadIncognito(id)) return;
   await removeOutputs([id]).catch(() => undefined);
-  // A reply still being written, or a file open on Windows.
   if (open.has(id) && retryMs <= LAST_RETRY_MS) setTimeout(endTemporaryChat, retryMs, id, retryMs * 2);
 }
 
-/** For chats whose page went away without a sign; one open in another window keeps its lock. */
 export function endLeftTemporaryChats(retryMs = FIRST_RETRY_MS): void {
   clearTimeout(leftRetry);
   const prefix = keyOf("");
@@ -67,7 +64,6 @@ export function endLeftTemporaryChats(retryMs = FIRST_RETRY_MS): void {
       ?.request(key, { ifAvailable: true }, async (lock) => {
         if (!lock) return;
         await removeOutputs([key.slice(prefix.length)]).catch(() => undefined);
-        // Its reply can outlive the page.
         if (localStorage.getItem(key) === null || retryMs > LAST_RETRY_MS) return;
         clearTimeout(leftRetry);
         leftRetry = setTimeout(endLeftTemporaryChats, retryMs, retryMs * 2);

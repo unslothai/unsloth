@@ -18,7 +18,6 @@ type Page = {
   die: () => void;
 };
 
-/** One browser: its storage and locks outlive the pages opened in it. */
 function browser(t: { mock: typeof test.mock }, { locks = true } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const data = new Map<string, string>();

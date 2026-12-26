@@ -363,7 +363,6 @@ test("a chat ends when another new chat replaces it, not while Back can still op
     return ended.filter(Boolean);
   };
   assert.deepEqual(await ends(null, own, "n1"), [], "Back");
-  // "local" is the chat on screen.
   assert.deepEqual(await ends("n1", own, "n2"), ["t12", "local"]);
   assert.deepEqual(await ends(null, null, "n3"), ["local"]);
   assert.deepEqual(await ends("n1", { nonce: "n1", threadId: "local" }, "n2"), ["local"], "once");
