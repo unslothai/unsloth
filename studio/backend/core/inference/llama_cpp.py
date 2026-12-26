@@ -16049,7 +16049,6 @@ def _swa_kv_max_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only, F16 K/V, the whole model on the card."""
     return (
         sys.platform.startswith("linux")
         and _argv_fully_gpu_resident(cmd, env)
@@ -17379,8 +17378,7 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_fitted,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
-    # Steps of up to 8 tokens use the attention kernel that CUDA takes by itself. After a 16K prompt: R9700 5%, RX 9060 XT 11%,
-    # Strix Halo 10% faster per step; with q8_0 K/V only 2%, left off.
+    # After a 16K prompt, F16 K/V is 5-11% faster per step; q8_0 K/V gains only 2%, so it stays off.
     _PinOptIn(
         "LLAMA_INKLING_DENSE_NMAX",
         "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
@@ -17398,7 +17396,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _INKLING2_ARCHS,
         backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _inkling2_small_steps_fitted,  # not gpu_only, as above
+        when = _inkling2_small_steps_fitted,
         value = "8",
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),

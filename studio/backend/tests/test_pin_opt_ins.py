@@ -1607,7 +1607,6 @@ def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch)
 
 
 def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, monkeypatch):
-    """Gemma-4-26B on gfx1151, Inkling 2 there and on RX 9000: whole on the card, F16 K/V, Linux."""
     monkeypatch.setattr(lc.sys, "platform", "linux")
     dense = "LLAMA_INKLING_DENSE_NMAX"
     binary = _build(tmp_path, {"libllama.so": (SWA_MAX, dense), "libggml-hip.so": ()})
@@ -1620,7 +1619,7 @@ def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, mon
     i_1151 = {**g_1151, "arch": "inkling2"}
     i_1201 = {"arch": "inkling2", "backend": "rocm", "hip_arch": "gfx1201"}
     g_on, i_on = ([SWA_MAX], {SWA_MAX: "1"}), ([dense], {dense: "8"})
-    for gpus in (1, None):  # None: a chat-only install, which also plans with --fit
+    for gpus in (1, None):
         for extra in ([], MTP, fitted):
             assert _run(binary, [*gemma, *extra], n_gpus = gpus, **g_1151) == g_on
             assert _run(binary, [*ink, *extra], n_gpus = gpus, **i_1151) == i_on
@@ -1636,7 +1635,7 @@ def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, mon
             assert _run(binary, cmd, **{**card, **change}) == off
         assert _run(binary, cmd, **{**card, "n_gpus": 2}) == off
         name = SWA_MAX if cmd is gemma else dense
-        assert _run(binary, cmd, env = {name: "0"}, **card) == ([], {name: "0"})  # the user's own
+        assert _run(binary, cmd, env = {name: "0"}, **card) == ([], {name: "0"})
     monkeypatch.setenv("UNSLOTH_SWA_KV_MAX", "0")
     monkeypatch.setenv("UNSLOTH_INKLING_ROCM_SMALL_STEPS", "0")
     assert (
