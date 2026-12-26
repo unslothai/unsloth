@@ -2225,10 +2225,9 @@ class UnslothTrainer:
                     **({"text_only": True} if text_only else {}),
                 )
                 self._text_decoder_only = loaded_text_decoder(self.model, text_only)
-                logger.info(
-                    "Loaded text model%s",
-                    " (without its vision / audio weights)" if self._text_decoder_only else "",
-                )
+                logger.info("Loaded text model")
+                if self._text_decoder_only:
+                    logger.info("Skipped the vision / audio weights: this run trains on text")
                 # The config probe misses a Hub LoRA (no config.json), but core loads a diffusion base through
                 # its diffusion path: train it with its own objective, never next-token SFT.
                 loaded = loaded_diffusion_profile(self.model)
