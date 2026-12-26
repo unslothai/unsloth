@@ -81,6 +81,8 @@ test("tables, sequences and codes never cost over half more than the room they a
     ["        1 gatcctccat atacaacggt atctccacct caggtttaga\n", 25],
     ["gatcctccatatacaacggtatctccacctcaggtttagatctcaacaacggaaccattg\n", 31],
     ["qzjxkvbwyp ", 7.1],
+    ["gct ", 2],
+    ["gctgctgct ", 6],
     ["user_k3v9qz7tm2xw,ok\n", 15],
   ];
   for (const [text, tokens] of counted) assert.ok(tokensAtMost(text.repeat(50)) * 1.5 >= tokens * 50, text);
