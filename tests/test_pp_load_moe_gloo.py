@@ -129,6 +129,8 @@ def _case_load_nemochonk(
         ):
             parent, _, leaf = name.rpartition(".")
             setattr(sys.modules[parent], leaf, sys.modules[name])
+        # Only the rewritten source is under test: Dynamo cannot trace the packed experts on a CPU.
+        torch._dynamo.config.disable = True
         os.environ["UNSLOTH_COMPILE_LOCATION"] = os.path.join(tmp, f"compiled{rank}")
         unsloth_compile_transformers("nemochonk")
     from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
