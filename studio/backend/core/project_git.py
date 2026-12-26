@@ -1455,7 +1455,7 @@ def _reader(root: str) -> Callable[..., bytes]:
     try:
         filters = project_files._disabled_filters(git, root, deadline)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        detail = str(exc) if isinstance(exc, PermissionError) else ""
+        detail = str(exc) if isinstance(exc, project_files.GitUnconfinable) else ""
         raise GitRefused("failed", detail) from exc
     config = ["log.showSignature=false", *filters]
 

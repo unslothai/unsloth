@@ -119,3 +119,13 @@ def test_the_opt_out_keeps_an_accounts_own_history(owner_repo, monkeypatch):
     root = Path(run_as(BOB, tools._get_workdir, "chat"))
     _init_repo(root)
     assert run_as(BOB, project_git.log, str(root))["commits"]
+
+
+def test_a_git_that_cannot_start_does_not_name_server_paths(owner_repo, monkeypatch):
+    def denied(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", "/srv/private/git")
+
+    monkeypatch.setattr(project_files, "_run_git", denied)
+    with pytest.raises(project_git.GitRefused) as refused:
+        project_git.log(str(owner_repo))
+    assert (refused.value.code, refused.value.detail) == ("failed", "")

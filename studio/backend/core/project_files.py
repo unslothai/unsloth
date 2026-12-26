@@ -333,6 +333,10 @@ def _git_env(root: str) -> dict:
     return env
 
 
+class GitUnconfinable(PermissionError):
+    pass
+
+
 def _account_confinement():
     """A managed account's git runs under its tools' confinement, or not at all."""
     if is_owner_context():
@@ -343,7 +347,7 @@ def _account_confinement():
         confinement = account_confinement(_SANDBOX_SITE_DIR)
     except Exception as exc:
         # The account can point .git at any repository the server can read.
-        raise PermissionError(
+        raise GitUnconfinable(
             "Git is unavailable for this account: this host cannot confine it to your workspace."
         ) from exc
     return confinement if confinement.confines else None
