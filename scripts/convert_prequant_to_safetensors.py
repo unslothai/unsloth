@@ -277,7 +277,7 @@ def convert(
     if is_te:
         written = state_dict
         if drop_tied:
-            # TE loader never refills lm_head: keep it.
+            # Old readers fail; lm_head isn't refilled.
             dropped = {
                 alias: key
                 for alias, key in tied_copies(state_dict).items()

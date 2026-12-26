@@ -217,7 +217,7 @@ jobs:
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
         run: |
           cd unsloth
-          # Only this job has sentence-transformers.
+          # st_modules needs sentence-transformers.
           PYTHONPATH=. python -m pytest \
             tests/vllm_compat/test_unsloth_zoo_imports.py \
             tests/vllm_compat/test_extended_module_imports.py \
