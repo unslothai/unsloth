@@ -186,6 +186,7 @@ import {
 import {
   archiveChatItem,
   type ChatSleepTarget,
+  collectItemThreadIds,
   deleteChatItem,
   renameChatItem,
   type SidebarItem,
@@ -200,10 +201,12 @@ import {
   sleepPresets,
 } from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
+import { probeDeleteFiles } from "@/features/chat/utils/chat-sandbox-files";
 import {
   type ConversationExportFormat,
   canForkChatRow,
   chatExportOptions,
+  chatHasSandboxFiles,
   exportConversationByFormat,
   forkChatRow,
   getSidebarItemThreadIds,
@@ -4205,6 +4208,9 @@ export function AppSidebar() {
   const [confirmingDelete, setConfirmingDelete] =
     useState<DeleteTarget | null>(null);
   const [deleteFilesOnDelete, setDeleteFilesOnDelete] = useState(false);
+  // Null until probed: the switch shows meanwhile, and hides only for a chat known to hold no files.
+  const [deleteHasFiles, setDeleteHasFiles] = useState<boolean | null>(null);
+  const deleteProbeRef = useRef(0);
   const [clearingAll, setClearingAll] = useState(false);
 
   /** Always through here: a stale switch would delete an unrelated sandbox. */
@@ -4215,12 +4221,21 @@ export function AppSidebar() {
       target.kind === "clearAll";
     setDeleteFilesOnDelete(chats && alwaysDeleteChatFiles);
     setConfirmingDelete(target);
+    const files = target.kind === "chat" || target.kind === "chats"
+      ? collectItemThreadIds(target.kind === "chat" ? [target.item] : target.items)
+          .then(chatHasSandboxFiles)
+      : null;
+    void probeDeleteFiles(deleteProbeRef, files, setDeleteHasFiles);
   }
 
   /** A project chat has its own sandbox; deletion never touches the project workspace. */
   function deleteTargetHasFiles(target: DeleteTarget | null): boolean {
     if (!target) return false;
-    return target.kind !== "run";
+    if (target.kind === "run") return false;
+    if (target.kind === "chat" || target.kind === "chats") {
+      return deleteHasFiles !== false;
+    }
+    return true;
   }
 
   async function commitDelete() {
