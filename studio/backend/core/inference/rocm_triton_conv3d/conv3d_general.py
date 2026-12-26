@@ -103,19 +103,7 @@ def _conv3d_general_kernel(
     ACTIVATION: tl.constexpr,
     LAYOUT: tl.constexpr,
 ):
-    """General conv3d kernel (im2col-free).
-
-    Computes one GEMM over ``M = N*OD*P*Q`` rows x ``K_out`` cols, reducing over
-    the flattened ``C*T*R*S`` axis (padded to ``K_pad``). Each reduction index
-    ``kred`` is decoded on the fly into ``(c, t, r, s)`` -> input coordinate
-    ``(id, ih, iw)`` with a bounds mask plus a ``c < C`` channel-bound check, so
-    the zero-padded weight tail contributes 0. fp32 accumulator, downcast at
-    store.
-
-    ``LAYOUT`` ("ncdhw" or "ndhwc") selects the input/output strides; the same
-    kernel serves both. NDHWC assumes channels-last-3d physical storage, so
-    channels are the inner contiguous axis (stride_x_c=1, stride_y_k=1).
-    """
+    """GEMM over M = N*OD*P*Q rows x K_out cols, reducing over the flattened C*T*R*S axis padded to K_pad."""
     if LAYOUT == "ncdhw":
         # X: [N, C, D, H, W_in] contiguous
         stride_x_w: tl.constexpr = 1

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt-embedding cache, off unless UNSLOTH_DIFFUSION_COND_CACHE_DIR is set; bypassed while LoRA
-adapters are attached; best-effort, any cache failure falls back to the real encode; torch
-imported lazily"""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +16,6 @@ _KEY_EXCLUDED_ARGS = frozenset({"device", "generator"})
 
 
 def cache_dir() -> Optional[str]:
-    """Cache dir, or None when off; blank means off, like the trainers' ``cond_cache_dir``."""
     value = (os.environ.get(_ENV_DIR) or "").strip()
     return value or None
 
@@ -33,13 +28,11 @@ def _json_safe(value: Any) -> bool:
     return False
 
 
-# Diffusers quant schemes that cannot host ControlNet cleanly (torchao tensor subclasses); gated off like LoRA, with GGUF-via-diffusers
 _SLOT_NONE = -1
 _SLOT_TENSOR = -2
 
 
 def _flatten(result: Any) -> Optional[list]:
-    """Flatten encode_prompt to [layout_tensor, *tensors]; None if anything else is present."""
     if not isinstance(result, tuple) or not result:
         return None
     layout: list[int] = []
@@ -63,7 +56,6 @@ def _flatten(result: Any) -> Optional[list]:
 
 
 def _unflatten(stored: tuple, device: Any) -> tuple:
-    """Rebuild from a ``_flatten`` record; tensors go to ``device``, dtype kept as stored."""
     layout = stored[0].tolist()
     tensors = list(stored[1:])
     out: list[Any] = []
@@ -90,7 +82,6 @@ def install(
     te_quant: Any = None,
     logger: Any = None,
 ) -> bool:
-    """Per-instance wrapper of pipe.encode_prompt; dies with the pipe, never mutates the class."""
     root = cache_dir()
     if root is None:
         return False
@@ -98,7 +89,7 @@ def install(
     if not callable(encode):
         return False
     try:
-        # Lazy: core.training imports parts of core.inference, so a module-level import would be circular.
+        # Lazy: core.training imports parts of core.inference, so a top-level import is circular.
         from core.training.diffusion_train_extras import PersistentConditioningCache
 
         from .diffusion_te_fp32 import te_compute_tag
@@ -125,10 +116,9 @@ def install(
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
         try:
-            # LoRA may target the text encoders; adapters attached -> always encode.
             if getattr(pipe, "_unsloth_loras", ()):
                 return encode(*args, **kwargs)
-            # Textual-inversion embeddings applied for this generation: the text alone does not key the result.
+            # Textual inversion changes the result for the same text.
             if getattr(pipe, "__dict__", {}).get("_unsloth_embeddings"):
                 return encode(*args, **kwargs)
             bound = signature.bind(*args, **kwargs)
@@ -195,7 +185,6 @@ def _diffusers_version() -> Optional[str]:
 
 
 def _source_revision(ref: Any) -> str:
-    """Delegates to the trainer's source_revision so both caches agree on what counts as the same source."""
     try:
         from core.training.diffusion_train_extras import source_revision  # noqa: PLC0415
         return source_revision(ref)

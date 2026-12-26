@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion GGUF to mflux layout (numpy and gguf only, streamed per tensor); Q2_K and Q3_K refused;
-Q6_K re-quantized to 8-bit; others map onto MLX group-32."""
+"""Diffusion GGUF to mflux layout: Q2_K / Q3_K refused, Q6_K re-quantized to 8-bit, others map to MLX group-32."""
 
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ MARKER_FILENAME = "unsloth_mlx_convert.json"
 CONVERTIBLE_TYPES = frozenset(
     {"Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "BF16", "F16", "F32"}
 )
-# File-name tokens whose mixes hold only the types above (a Q4_K_M also carries Q5_K / Q6_K, a Q5_K_M Q6_K).
+# File-name tokens whose mixes hold only the types above (a Q4_K_M also carries Q5_K / Q6_K).
 CONVERTIBLE_QUANT_TOKENS = frozenset(
     {
         "Q4_0",
@@ -79,8 +78,6 @@ class UnsupportedGGUFError(ValueError):
     """The GGUF holds a tensor type this converter cannot map onto MLX affine weights."""
 
 
-# ── Filename-level verdict (router) ─────────────────────────────────────────────────────────────
-
 _QUANT_RE = re.compile(
     r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+_[A-Z0-9_]+|Q\d+|BF16|F16|F32|MXFP4|TQ\d_\d))(?:\.gguf)?$",
     re.IGNORECASE,
@@ -117,15 +114,11 @@ def quant_convertible(gguf_filename: Optional[str]) -> tuple[bool, Optional[str]
     return False, (f"GGUF quant {token} is not convertible to MLX yet (only {_SUPPORTED_NAMES})")
 
 
-# ── Block math ──────────────────────────────────────────────────────────────────────────────────
-
-
 _ROW_CHUNK = 256
 
 
 def _pack(q: np.ndarray, bits: int) -> np.ndarray:
-    """(R, C) integers in [0, 2**bits) -> (R, C * bits / 32) uint32: MLX's layout, a little-endian bit stream per row
-    (for 4 and 8 bits, element i at bits * (i % per_word) of word i // per_word)."""
+    """(R, C) ints in [0, 2**bits) -> (R, C * bits / 32) uint32: MLX's little-endian bit stream per row."""
     rows, cols = q.shape
     if (cols * bits) % 32:
         raise ValueError(f"{cols} columns do not pack into {bits}-bit words")
@@ -176,7 +169,7 @@ def _f16_field(blocks: np.ndarray, start: int) -> np.ndarray:
 def affine_from_ggml(
     kind: str, raw: np.ndarray, rows: int, cols: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """GGUF block bytes -> (packed uint32, scales f32, biases f32, bits), MLX affine g32 (see the module docstring)."""
+    """GGUF block bytes -> (packed uint32, scales f32, biases f32, bits), MLX affine group 32."""
     kind = str(kind).upper()
     if kind not in _BLOCK_BYTES:
         raise UnsupportedGGUFError(f"{kind} blocks have no exact MLX affine mapping")
@@ -233,7 +226,7 @@ def _kquant_blocks(kind: str, raw: np.ndarray, rows: int, cols: int) -> np.ndarr
 def _affine_from_kquant(
     kind: str, raw: np.ndarray, rows: int, cols: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Same block layout as gguf-py's dequantizers (``gguf.quants``), which the tests hold this to."""
+    """Same block layout as gguf-py's dequantizers (gguf.quants)."""
     blocks = _kquant_blocks(kind, raw, rows, cols)
     n = blocks.shape[0]
     if kind == "Q6_K":
@@ -303,7 +296,7 @@ def quantize_dense_affine(
     scale = round_to_bf16((hi - bias) / levels)
     flat = scale == 0
     safe_scale = np.where(flat, np.float32(1.0), scale).astype(np.float32)
-    # In place, same ops and order as before: output stays byte-identical.
+    # Keep the op order: the output must stay byte-identical.
     q = np.subtract(g, bias[..., None], dtype = np.float32)
     np.divide(q, safe_scale[..., None], out = q)
     np.rint(q, out = q)
@@ -328,9 +321,6 @@ def dequantize_affine(
     return (q * s + b).reshape(rows, cols)
 
 
-# ── Names ───────────────────────────────────────────────────────────────────────────────────────
-
-
 def zimage_rename(name: str) -> str:
     """Single-file Z-Image tensor name -> mflux's (the qkv split happens in the converter)."""
     k = re.sub(r"^final_layer\.", "all_final_layer.2-1.", name)
@@ -347,8 +337,6 @@ def zimage_rename(name: str) -> str:
     )
     return k
 
-
-# ── Planning ────────────────────────────────────────────────────────────────────────────────────
 
 _ST_DTYPE_BYTES = {"U32": 4, "BF16": 2, "F16": 2}
 
@@ -517,9 +505,6 @@ def _check_types(reader: Any) -> dict[str, int]:
     return counts
 
 
-# ── Writer ──────────────────────────────────────────────────────────────────────────────────────
-
-
 def _nbytes(dtype: str, shape: list[int]) -> int:
     return int(np.prod(shape)) * _ST_DTYPE_BYTES[dtype] if shape else _ST_DTYPE_BYTES[dtype]
 
@@ -548,7 +533,7 @@ def _open_gguf(path: os.PathLike | str) -> Any:
 def planned_output_bytes(
     gguf_path: os.PathLike | str, dense_bits_options: tuple[int, ...] = (0, 8, 4)
 ) -> dict[int, int]:
-    """Exact size of the converted transformer per ``dense_bits``, from the GGUF header alone (no tensor data read)."""
+    """Exact converted transformer size per dense_bits, from the GGUF header alone."""
     reader = _open_gguf(gguf_path)
     _check_types(reader)
     sizes: dict[int, int] = {}
@@ -659,9 +644,6 @@ class _suppress_missing:
         return exc_type is not None and issubclass(exc_type, FileNotFoundError)
 
 
-# ── Cache layout ────────────────────────────────────────────────────────────────────────────────
-
-
 def _safe(text: str) -> str:
     out = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(text).replace("\\", "/").replace("/", "--"))
     return "_" if out in ("", ".", "..") else out
@@ -675,7 +657,6 @@ def cache_dir_for(
     dense_bits: int,
     scale_dtype: str = "bf16",
 ) -> Path:
-    """``<studio cache>/mlx_diffusion/<repo>@<revision>/<gguf stem>-d<bits>-<scale dtype>``."""
     from utils.paths.storage_roots import cache_root
 
     stem = str(gguf_filename)
