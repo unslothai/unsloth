@@ -10779,9 +10779,7 @@ class DiffusionBackend:
         and its int8 build is not, or its int8 file is the only build on disk. Elsewhere int8 is no faster."""
         try:
             if (
-                normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
-                or _memory_request_forces_offload(memory_mode, cpu_offload)
-                or not _uncompiled_int8_runs(target)
+                not _uncompiled_int8_runs(target)
                 or _planned_quant_scheme(
                     fam, target, TQ_AUTO, base_repo = base, prequant_path = prequant_path
                 )
