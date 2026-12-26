@@ -49,6 +49,7 @@ def private_urls_locked_by_environment() -> bool:
     return os.environ.get(BLOCK_PRIVATE_ENV) == "1"
 
 
+# An unreadable setting fails closed, so managed accounts cannot widen their reach.
 def get_managed_private_provider_urls_allowed() -> bool:
     if private_urls_locked_by_environment():
         return False
