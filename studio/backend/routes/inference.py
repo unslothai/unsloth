@@ -57779,11 +57779,15 @@ def _require_resolved_image_base_access(request, fam, kind: str, engine_name) ->
         return
     from core.inference.diffusion import _resolve_base_repo
     from core.inference.diffusion_families import named_variant_base, resolve_base_repo
+    from core.inference.diffusion_own_files import own_file_base, own_file_for
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
 
     explicit = bool((request.base_repo or "").strip())
 
     def _diffusers_base():
+        own = own_file_for(fam, request.model_path, request.gguf_filename)
+        if own is not None:
+            return own_file_base(own, request.base_repo)
         return _resolve_base_repo(
             request.model_path, request.base_repo, fam, request.hf_token, request.gguf_filename
         )

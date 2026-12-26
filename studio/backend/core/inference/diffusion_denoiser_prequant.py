@@ -297,6 +297,8 @@ def prequant_artifact_label(source: Any, module: Any = None) -> Optional[str]:
     location = getattr(source, "location", None)
     if not location:
         return None
+    if getattr(source, "local_file", None):
+        return f"prequant:{os.path.basename(source.local_file)}"
     if kind != "repo":
         return f"prequant:{location}"
     filename = _loaded_filename(module) or getattr(source, "filename", None)

@@ -137,6 +137,7 @@ def rocm_convrot_source(source: Any) -> Any:
             filename = names[0],
             fallback_filenames = tuple(names[1:]),
             declared_filenames = declared,
+            local_file = getattr(source, "local_file", None),
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
         return None
@@ -251,7 +252,10 @@ def load_rocm_hosted_transformer(
                 scheme = TQ_INT8,
                 logger = logger,
             )
-        base_name = os.path.basename(str(path or "")).lower()
+        # A picked file may have any name; its header said which layout it is.
+        base_name = os.path.basename(
+            str(convrot.local_file and convrot.filename or path or "")
+        ).lower()
         if not _is_convrot_safetensors(base_name):
             if path is not None and logger is not None:
                 logger.info(

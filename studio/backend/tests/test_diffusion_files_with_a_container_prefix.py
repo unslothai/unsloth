@@ -3,6 +3,7 @@
 
 """Re-saved files carry model.diffusion_model. before every name and FLUX's norm .scale as .weight."""
 
+import contextlib
 import json
 
 import pytest
@@ -356,7 +357,8 @@ def test_our_own_quantized_file_names_the_model_and_the_precision_to_pick(
     want = f"Pick Qwen/Qwen-Image-2.1-Turbo and set {knob} to INT8"
     assert want in compat.single_file_pick_refusal(folder, name)
     fam = detect_family("Qwen/Qwen-Image-2.1-Turbo")
-    with pytest.raises(ValueError, match = want):
+    # A transformer in a folder loads (test_diffusion_own_files); an encoder has only the sentence.
+    with contextlib.nullcontext() if component is None else pytest.raises(ValueError, match = want):
         d.DiffusionBackend().preflight_base_access(
             folder,
             fam,
