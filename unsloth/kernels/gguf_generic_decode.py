@@ -23,7 +23,10 @@ __all__ = ["recorded_step", "keep_lora_casts", "GGUF_GENERIC_DECODE_STATS"]
 
 GGUF_GENERIC_DECODE_STATS = {"base": 0, "lora": 0}
 _DTYPES = (torch.float16, torch.bfloat16)
-_KEPT = {}  # (address, type, N, K) of a packed weight -> its launches: addresses and numbers only
+_KEPT = {}  # (address, type, N, K) of a packed weight -> its launches without a LoRA: addresses and numbers only
+_LAYERS = (
+    weakref.WeakValueDictionary()
+)  # same keys -> launches with a LoRA: they hold card memory, so the layer owns them
 _HOOKED = [
     False
 ]  # read by _with_lora: compiled code of a recorded step then serves recorded steps only
@@ -45,7 +48,9 @@ def in_recorded_step():
 
 
 def _launches(packed, ggml_type, N, columns):
-    return _KEPT.setdefault((packed.data_ptr(), ggml_type, N, columns), NF4._Kept())
+    key = (packed.data_ptr(), ggml_type, N, columns)
+    kept = _LAYERS.get(key)
+    return _KEPT.setdefault(key, NF4._Kept()) if kept is None else kept
 
 
 def _base_rows(index, ggml_type, N, columns):
@@ -178,6 +183,11 @@ def _with_lora(layer, x):
     return _lora_op(x, packed, ggml_type, N, lora_A.weight, lora_B.weight, float(scale), base.bias)
 
 
+def _own_launches(base):
+    key = (base.weight_packed.data_ptr(), base.ggml_type, base.out_features, base.in_features)
+    _LAYERS[key] = base.__dict__.setdefault("_unsloth_lora_rows", NF4._Kept())
+
+
 def keep_lora_casts(model):
     """Lets the operator find each layer's own 16-bit copies of its adapters from their addresses, and notes on each layer
     for how many rows it takes the kernel. False without a packed GGUF layer."""
@@ -198,6 +208,7 @@ def keep_lora_casts(model):
                 and A.is_cuda
             ):
                 _ADAPTERS[A.data_ptr()] = (weakref.ref(A), weakref.ref(B))
+                _own_launches(base)
                 rows[name] = _lora_rows(
                     A.device.index, base.ggml_type, base.out_features, base.in_features, A.shape[0]
                 )

@@ -5,7 +5,10 @@
 (anywhere), its products against the reference decoder in float64, and PEFT's layers, plain and compiled (on a card)."""
 
 import contextlib
+import gc
+import inspect
 import types
+import weakref
 
 import pytest
 import torch
@@ -425,8 +428,6 @@ def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
 @pytest.mark.parametrize("dynamic", (None, True))
 def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic):
     """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces."""
-    import inspect
-
     source = inspect.getsource(D._with_lora)
     assert (
         source.count("or not x.is_cuda") == 1
@@ -462,6 +463,8 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
             with _recorded_step():
                 run(x)
             assert graphs[before:] in ([2], [])  # one graph, both layers in it
+            for layer in (block.up, block.down):
+                D._own_launches(layer.base_layer)
             taken, again = len(graphs), run(x)
             assert len(graphs) == taken
             assert plain.isfinite().all() and torch.equal(again, plain)
@@ -501,6 +504,38 @@ def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
         for length, taken in ((5, False), (1, True), (5, False), (1, True)):
             assert model(input_ids = ids[:, :length]) == [taken] * 3
     assert model(input_ids = ids[:, :1]) == [False] * 3
+
+
+def test_a_deleted_model_frees_its_launches(monkeypatch):
+    """A launch with a LoRA holds card memory. Every layer of a chain still takes the kernel, with launches of its own."""
+    taken = []
+
+    def kernel(rows, packed, ggml_type, N, A, B, scale, bias, out, kept):
+        kept.setdefault("scratch", torch.zeros(1))
+        taken.append(kept)
+        return torch.nn.functional.linear(rows, torch.zeros(N, rows.shape[-1], dtype = rows.dtype))
+
+    source = inspect.getsource(D._lora_op._init_fn).split("\n", 1)[1]
+    assert source.count("if x.is_cuda:") == 1
+    scope = {**D.__dict__, "G": types.SimpleNamespace(packed_lora_linear = kernel)}
+    exec(source.replace("if x.is_cuda:", "if True:"), scope)
+    layers = torch.nn.ModuleList(_lora_layer(12, 256, 256, "cpu") for _ in range(4))
+    for layer in layers:
+        D._own_launches(layer.base_layer)
+    before, x = len(D._KEPT), torch.randn(2, 1, 256)
+    for _ in range(2):
+        for layer in layers:
+            A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+            packed = layer.base_layer.weight_packed
+            scope["_lora_op"](x, packed, 12, 256, A, B, 2.0, None)
+    assert [id(kept) for kept in taken] == 2 * [
+        id(layer.base_layer.__dict__["_unsloth_lora_rows"]) for layer in layers
+    ]
+    assert len(set(map(id, taken))) == 4 and len(D._KEPT) == before
+    scratch = [weakref.ref(kept["scratch"]) for kept in taken]
+    del layers, layer, A, B, packed, taken[:]
+    gc.collect()
+    assert all(ref() is None for ref in scratch)
 
 
 @pytest.mark.skipif(torch.version.cuda is None, reason = "needs a torch built for NVIDIA")
