@@ -5872,7 +5872,6 @@ export function createOpenAIStreamAdapter(
       });
       const dropEarlierImages =
         imageGateReason !== null && (isExternalRequest || imageModelLoaded);
-      // Bound before building the envelope so dropped content is never stringified.
       const carriedTurn = continuation?.carried;
       const carriedContent = (carriedTurn?.content ?? []) as ReturnType<
         typeof parseAssistantContent
@@ -5894,6 +5893,7 @@ export function createOpenAIStreamAdapter(
             } as unknown as RunMessage,
           ]
         : rawMessages;
+      // Bound before building the envelope so dropped content is never stringified.
       const messages = boundMcpImageResults(historyMessages, {
         readsImages: targetReadsImages,
         localMarkers: mcpImagesLocalMarkers,
@@ -6108,8 +6108,9 @@ export function createOpenAIStreamAdapter(
       // Anthropic 400s on a trailing assistant turn; a provider-run tool leaves one with no text to extend.
       if (
         continuation &&
-        outboundMessages.at(-1)?.role === "assistant" &&
-        (!resumesText || rejectsAssistantPrefill(externalProvider?.providerType))
+        (resumesText
+          ? rejectsAssistantPrefill(externalProvider?.providerType)
+          : outboundMessages.at(-1)?.role === "assistant")
       ) {
         outboundMessages.push({
           role: "user",
