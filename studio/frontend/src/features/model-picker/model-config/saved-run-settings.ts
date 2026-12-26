@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Named run settings per model, across quants, and which one each model + quant loads with. The selected set is
-// mirrored into the per-model record, which is what a load (and the API) applies.
-
 import { useSyncExternalStore } from "react";
 import { normalizeModelIdentity } from "./model-identity";
 import {
@@ -38,7 +35,7 @@ export interface SavedRunSettings {
 
 type StoredEntry = { name: string; savedAt: number; config: unknown };
 type StoredMap = Record<string, StoredEntry[]>;
-/** model + quant key -> set name, or null for Default. Absent = never chosen. */
+/** Null means Default; absent means never chosen. */
 type SelectionMap = Record<string, string | null>;
 
 function storage(): Storage | null {
@@ -98,7 +95,6 @@ function writeJson(key: string, value: object): boolean {
     return false;
   }
   cache.clear();
-  // Best-effort: the write already landed.
   if (typeof window?.dispatchEvent === "function") {
     window.dispatchEvent(new Event(SAVED_RUN_SETTINGS_UPDATED_EVENT));
   }
@@ -112,8 +108,7 @@ const readSelections = () =>
   readJson<SelectionMap>(SELECTED_RUN_SETTINGS_STORAGE_KEY);
 const writeSelections = (map: SelectionMap) =>
   writeJson(SELECTED_RUN_SETTINGS_STORAGE_KEY, map);
-// The quant as the picker spells it, by selection key: a server override key keeps that case, and
-// an exact key wins over a folded one, so a lower-cased write would lose to a stale entry.
+// Keeps quant case: a lower-cased override key loses to a stale exact one.
 const SELECTED_VARIANTS_STORAGE_KEY =
   "unsloth_model_selected_run_settings_variants";
 const readSelectedVariants = () =>
@@ -223,7 +218,6 @@ function selectionsNaming(
   });
 }
 
-/** False when ``to`` is blank or another set already has that name. */
 export function renameSavedRunSettings(
   modelId: string,
   from: string,
@@ -278,7 +272,6 @@ export function renameSavedRunSettings(
   return renamed.length === 0 || writeSelections(selections);
 }
 
-/** Drops the set; quants that loaded with it go to Default. */
 export function deleteSavedRunSettings(modelId: string, name: string): boolean {
   const map = readMap();
   const key = modelKey(modelId);
@@ -304,14 +297,14 @@ export function deleteSavedRunSettings(modelId: string, name: string): boolean {
   }
   const selections = readSelections();
   const dropped = selectionsNaming(selections, modelId, name);
-  // Default, not unchosen: an unchosen quant would adopt its remembered record back into a set.
+  // Null, not absent, or the remembered record is adopted back into a set.
   for (const selected of dropped) {
     selections[selected] = null;
   }
   return dropped.length === 0 || writeSelections(selections);
 }
 
-/** The quants of this model that load with the set ("" is a model without quants). */
+/** "" is a model without quants. */
 export function quantsSelectingRunSettings(
   modelId: string,
   name: string,
@@ -338,7 +331,6 @@ export function findSavedRunSettings(
     : null;
 }
 
-/** The set this model + quant loads with, null for Default, undefined when never chosen. */
 export function getSelectedRunSettings(
   modelId: string,
   ggufVariant: string | null | undefined,
@@ -405,8 +397,7 @@ export function forgetPerModelConfigsForOverrideKeys(
   return deletePerModelConfigsForOverrideKeys(overrideKeys, unchangedSince);
 }
 
-// The set a one-time load used and what it sent: the runtime reports resolved values, so sets alone
-// miss it. Stored, as the model stays loaded across a refresh.
+// The set a one-time load used and what it sent; stored as the model stays loaded across a refresh.
 type LoadedOnceMap = Record<string, { name: unknown; sent: unknown }>;
 
 export function noteRunSettingsLoadedOnce(
@@ -480,7 +471,6 @@ export function usePinnedRunSettings(
   );
 }
 
-/** "<model> custom settings", numbered past the names already taken. */
 export function newRunSettingsName(
   list: readonly SavedRunSettings[],
   modelName: string,
@@ -500,7 +490,6 @@ function withSuffix(base: string, suffix: string): string {
   );
 }
 
-/** Remembered settings saved before named sets existed: list them as a set and select it. Returns its name. */
 export function adoptRememberedRunSettings(
   modelId: string,
   ggufVariant: string | null | undefined,

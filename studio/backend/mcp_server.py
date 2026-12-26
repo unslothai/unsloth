@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth Studio's MCP server at /mcp: curated tools that reach Unsloth Studio through its own routes as the agent's API key. Off until the owner turns it on, because several tools start GPU work or write files."""
+"""MCP server at /mcp; off until the owner enables it, as some tools use the GPU or write files."""
 
 from __future__ import annotations
 
@@ -63,7 +63,6 @@ TOOL_MODULES = (
 
 
 def tool_catalog() -> list[dict[str, str]]:
-    """Every tool as ``{name, area}`` in registration order; the area is its module's short name."""
     return [
         {"name": tool.__name__, "area": module.__name__.rsplit(".", 1)[-1]}
         for module in TOOL_MODULES
@@ -76,7 +75,6 @@ def tool_names() -> tuple[str, ...]:
 
 
 def tool_facts() -> dict[str, frozenset[str]]:
-    """What each tool declares about itself (studio_mcp.profile), for the profiles to choose by."""
     return {
         name: frozenset(facts)
         for module in TOOL_MODULES
@@ -85,7 +83,6 @@ def tool_facts() -> dict[str, frozenset[str]]:
 
 
 def withheld(profile: CallerProfile = CHAT) -> dict[str, str]:
-    """The tools ``profile`` is never offered, each with the reason."""
     return profile.withheld(tool_facts())
 
 
@@ -94,7 +91,6 @@ def surface(profile: CallerProfile) -> frozenset[str]:
 
 
 def create_studio_mcp(profile: CallerProfile = AGENT, exclude: frozenset = frozenset()) -> FastMCP:
-    """The Unsloth MCP server as ``profile`` sees it: its tools minus ``exclude``, their text rendered for that surface."""
     mcp = FastMCP("Unsloth Studio", instructions = INSTRUCTIONS)
     mcp.add_middleware(StudioToolAccess())
     tools = surface(profile) - exclude

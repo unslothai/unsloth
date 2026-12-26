@@ -27,7 +27,7 @@ async function previewSource(
     try {
       return { url: await fetchLibraryStreamUrl(item), streamed: true };
     } catch {
-      // An older server without the route: the blob below still plays it.
+      // An older server lacks the route: the blob below still plays it.
     }
   }
   const tooLarge = () => new Error(translate("library.preview.tooLargeToPreview"));
@@ -64,7 +64,7 @@ export function useLibraryPreviewUrl(
       cancelled = true;
       void next.then(({ url, streamed }) => !streamed && URL.revokeObjectURL(url), () => {});
     };
-    // `key` carries the item's identity and version; the object changes on every refresh.
+    // `key` covers identity and version; the item object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const current = body && state?.key === key ? state : null;
@@ -108,10 +108,8 @@ export function useLibraryDocument(
   return { file: current?.file ?? null, error: current?.error ?? null };
 }
 
-/** decodePeaks' own cap: past it the decode is skipped, so the bytes are not worth fetching. */
 const MAX_PEAKS_BYTES = 60 * 1024 * 1024;
 
-/** Waveform peaks; null while decoding or when the clip cannot decode (flat bars). */
 export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): number[] | null {
   const key = itemVersion(item);
   const [state, setState] = useState<{ key: string; peaks: number[] | null } | null>(null);
@@ -127,15 +125,11 @@ export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): numbe
     return () => {
       cancelled = true;
     };
-    // `key` carries the item's identity and version; the object itself changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled]);
   return enabled && state?.key === key ? state.peaks : null;
 }
 
-/** A card's picture once `enabled`: a bounded thumbnail of the image, or a video's first frame,
- *  never the original, whose decoded size has no limit. Cached, and held while the card shows it;
- *  `failed` once it cannot load, so the card can fall back to the type icon. */
 export function useLibraryThumbnail(
   item: LibraryItem,
   enabled: boolean,
@@ -154,14 +148,12 @@ export function useLibraryThumbnail(
       cancelled = true;
       release();
     };
-    // `key` carries the item's identity and version; the object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled]);
   const current = enabled && state?.key === key ? state : null;
   return { url: current?.url ?? null, failed: current !== null && current.url === null };
 }
 
-/** `baseGap` is the gap at 100%, so `minColumnWidth` scales with interface zoom and text size. */
 export function useColumnCount(
   ref: RefObject<HTMLElement | null>,
   minColumnWidth = 200,
@@ -184,7 +176,7 @@ export function useColumnCount(
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    // A zoom step can change the gap without resizing the container.
+    // Zoom can change the gap without a resize.
     const unsubscribe = subscribeLayoutScale(measure);
     return () => {
       observer.disconnect();

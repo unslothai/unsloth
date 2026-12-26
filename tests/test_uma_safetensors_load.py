@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Tests the UMA safetensors fast load; the gate is read at wrapper time, so off means passthrough."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -38,8 +36,6 @@ def uma():
 
 @pytest.fixture()
 def force_uma(uma, monkeypatch):
-    """Force the UMA gate on (or off) and keep the lru_cache from sticking."""
-
     def _set(on):
         monkeypatch.setenv("UNSLOTH_FORCE_UMA", "1" if on else "0")
         uma.is_integrated_unified_memory_gpu.cache_clear()
@@ -103,8 +99,6 @@ def test_is_cuda_target_torch_device(uma):
 
 
 def test_wrapper_passes_through_off_uma(uma, force_uma, monkeypatch):
-    """Gate OFF: every call -- including CUDA targets -- passes straight through
-    to the real safe_open (the gate is evaluated lazily inside the wrapper)."""
     force_uma(False)
     sentinel = object()
     calls = []
@@ -122,9 +116,7 @@ def test_wrapper_passes_through_off_uma(uma, force_uma, monkeypatch):
 
 
 def test_patch_install_does_not_evaluate_gate(uma, monkeypatch):
-    """Installing the wrapper must NOT query the integrated-GPU property -- that
-    would init CUDA at ``import unsloth`` (fork-unsafe, and before the Spark
-    allocator config is set)."""
+    """Install must not query the GPU: that inits CUDA at import (fork-unsafe, pre-Spark config)."""
 
     def _boom():
         raise AssertionError("gate must not be evaluated at install time")

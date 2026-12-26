@@ -146,7 +146,7 @@ def _case_env(rank, world, tmp, ckpt):
     try:
         trainer = SequentialTrainer(model = model, args = args, train_dataset = data)
     except RuntimeError as e:
-        if "full finetuning on a tensor parallel x native FSDP2" not in str(e):
+        if "tensor parallel full finetuning with FSDP2 replicas" not in str(e):
             raise
         return {"refused": None, "trainer_refused": str(e)}
     trainer.train()
@@ -379,7 +379,7 @@ def test_env_tp2_x_fsdp2_full_finetuning_is_refused_before_training():
         )
     for res in results:
         assert res["refused"] is None, res["refused"]  # the load itself is fine
-        assert "UNSLOTH_TP_SIZE without UNSLOTH_FSDP2" in res.get("trainer_refused", ""), res
+        assert "tp alone or with DDP replicas" in res.get("trainer_refused", ""), res
 
 
 def _torch_below_2_7():

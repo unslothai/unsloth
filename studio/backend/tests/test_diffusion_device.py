@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Device resolver on CPU with torch faked; both the studio-layer and torch-probe fallback paths."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +79,7 @@ def _make_torch(
         if set_device_calls is not None:
             set_device_calls.append(index)
 
-    # Same optional-device signature as torch's own, so a probe of a SELECTED card is answered rather than raising.
+    # Optional device arg, as in torch, so probing a selected card does not raise.
     def _get_cap(device = None):
         if capability_raises:
             raise RuntimeError("no capability")
@@ -123,10 +121,8 @@ def _install(
     is_rocm = False,
     hardware_fails = False,
 ):
-    """Install the fake torch and either a fake or failing `utils.hardware`."""
     monkeypatch.setitem(sys.modules, "torch", torch)
     if hardware_fails:
-        # Force `from utils.hardware import ...` to raise, exercising the torch-probe fallback.
         monkeypatch.setitem(sys.modules, "utils.hardware", None)
         return
 
@@ -303,8 +299,7 @@ def test_from_torch_device_cuda(monkeypatch):
 
 
 def test_from_torch_device_tag_only_rocm(monkeypatch):
-    # AMD SDK / Radeon wheels: no torch.version.hip, ROCm only in __version__. Must stay ROCm so the
-    # probe and UNSLOTH_DIFFUSION_ROCM_COMPILE apply.
+    # AMD wheels lack torch.version.hip, so ROCm must be read from __version__.
     torch = _make_torch()
     torch.__version__ = "2.9.0+rocm7.1.0"
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -450,15 +445,10 @@ def test_the_video_loader_demotes_rope():
     )
 
 
-# ── Frame padding by concatenation on Metal ───────────────────────────
-
-
 def _frame_pad_pipe(factor_t: int, name: str = "AvgDown3D"):
     torch = pytest.importorskip("torch")
 
     class Shortcut(torch.nn.Module):
-        """The diffusers shortcut's padding, recording how much of it ``F.pad`` was left to do."""
-
         def __init__(self):
             super().__init__()
             self.factor_t = factor_t
@@ -484,7 +474,7 @@ def test_frame_pad_fix_pads_by_concatenation_on_mps(factor_t, frames, name):
     assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0  # one hook, however often a load runs
     shortcut.padded.clear()
     assert torch.equal(shortcut(x), expected)
-    assert shortcut.padded == [0]  # nothing left for the pad Metal gets wrong
+    assert shortcut.padded == [0]
 
 
 def test_frame_pad_fix_is_metal_only():
@@ -593,8 +583,6 @@ def _target(device: str) -> dd.DiffusionDeviceTarget:
 
 
 class _FakeDecoder:
-    """A VAE decoder module, following nn.Module: a hook returning non-None replaces the output."""
-
     def __init__(self) -> None:
         self.hooks: list = []
 
@@ -1021,8 +1009,6 @@ def test_a_multi_card_pick_declines_to_rank_when_ranking_is_barred(monkeypatch):
         dd.resolve_selected_cuda_ordinal([9], allow_ranking = False)
 
 
-# ── MPS allocation cap ────────────────────────────────────────────────
-
 GIB = 1024**3
 
 
@@ -1249,7 +1235,6 @@ def test_h3_causal_conv_on_metal_concatenates_its_causal_frames_bit_exactly(
         )
         got = conv(x)
     assert torch.equal(got, expected)
-    # the spatial pad keeps F.pad; no frame-axis pad is left for Metal
     assert all(p[4:] == (0, 0) for p in pads)
     assert len(pads) == (1 if spatial else 0)
 

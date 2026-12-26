@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_flux2_rope.py``: the fused FLUX.2 RoPE engages only for an fp16 FLUX.2 load (bf16 GPUs keep the
-stock function), honours its kill switch, restores cleanly, and is bit-identical to stock (CUDA tests)."""
-
 from __future__ import annotations
 
 import ast
@@ -19,8 +16,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 from diffusers.models.embeddings import apply_rotary_emb as stock_rope  # noqa: E402
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# Studio also reads ROCm from a "+rocm" version tag, so faking NVIDIA clears that and version.hip.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 needs_cuda = pytest.mark.skipif(
@@ -32,8 +28,6 @@ needs_cuda = pytest.mark.skipif(
 
 
 class _Flux2Like:
-    """A pipe whose transformer reports the FLUX.2 module, without building the model."""
-
     def __init__(self, module = fr._MODULE):
         self.transformer = type("Flux2Transformer2DModel", (), {"__module__": module})()
 
@@ -49,7 +43,6 @@ def _restore(monkeypatch):
 
 @pytest.fixture
 def fake_kernel(monkeypatch):
-    """Gate tests run without a GPU: pretend Triton built the kernel on a CUDA (non-ROCm) torch."""
     monkeypatch.setattr(fr, "_kernel", lambda: (lambda x, cos, sin: None))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", _CUDA_TORCH_VERSION, raising = False)
@@ -142,13 +135,11 @@ def test_teardown_and_load_wiring():
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "_uninstall_fused_dit_patches"
     )
-    # The teardown restores the registry's fused-DiT group, which carries the FLUX.2 RoPE spec ...
     assert "uninstall_group(GROUP_FUSED_DIT)" in ast.unparse(teardown)
     from core.inference.diffusion_autoopt import patches as ap
 
     spec = next(s for s in ap.specs(group = ap.GROUP_FUSED_DIT) if s.name == "flux2_rope")
     assert spec.stage == ap.STAGE_LOAD and spec.backends == ("image",)
-    # ... and the load runs that stage for the pipe with its dtype / device / logger.
     load = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_pipeline"
     )
@@ -233,7 +224,7 @@ def test_grad_and_bf16_calls_use_stock():
 
 @needs_cuda
 def test_compiled_block_has_no_graph_break():
-    """Studio compiles FLUX.2 blocks on fp16 explicit tiers: the patch must trace as stock, never split the block."""
+    """Studio compiles FLUX.2 blocks on fp16 tiers: the patch must trace without splitting the block."""
     assert fr.install(torch.float16, "cuda")
     x, freqs = _case((1, 64, 4, 32), "contiguous", torch.float32)
     torch._dynamo.reset()
@@ -272,7 +263,6 @@ def test_a_failed_launch_disables_the_fused_path_for_the_load(monkeypatch):
     for _ in range(4):
         assert torch.equal(fmod.apply_rotary_emb(x, freqs, sequence_dim = 1), want)
     assert len(calls) == 1
-    # The next load re-arms, whether or not the previous one was torn down first.
     assert fr.install_for_pipe(_Flux2Like(), torch.float16, "cuda")
     fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
     assert len(calls) == 2

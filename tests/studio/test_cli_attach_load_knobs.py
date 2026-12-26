@@ -18,8 +18,6 @@ RESIDENT = {"id": "unsloth/Qwen3-8B", "loaded": True}
 
 
 class FakeServer:
-    """Serves the loaded-model listing and /api/inference/status; records every load payload."""
-
     def __init__(self, models, status):
         self.models = models
         self.status = status
@@ -71,7 +69,7 @@ def loads(monkeypatch):
 
 
 def sent(server, index = 0):
-    """The load payload without force_reload, which the tests that care assert alone."""
+    """Drops force_reload, which the tests that care assert separately."""
     return {k: v for k, v in server.loads[index].items() if k != "force_reload"}
 
 
@@ -109,7 +107,6 @@ def test_bare_attach_does_not_load(loads):
 
 
 def test_bare_attach_does_not_query_status(monkeypatch):
-    """A bare attach must not even ask for status."""
     server = FakeServer(
         [dict(RESIDENT)],
         {"is_gguf": False, "active_model": RESIDENT["id"], "model_identifier": RESIDENT["id"]},
@@ -143,7 +140,6 @@ def test_path_loaded_resident_is_reloaded_by_its_real_path(monkeypatch):
 
 
 def test_inferred_target_still_runs_the_preload_check(monkeypatch):
-    """preload_check still runs on an inferred target."""
     server = FakeServer(
         [dict(RESIDENT)],
         {"is_gguf": False, "active_model": RESIDENT["id"], "model_identifier": RESIDENT["id"]},
@@ -170,7 +166,6 @@ def test_inferred_target_still_runs_the_preload_check(monkeypatch):
 
 
 def test_inferred_reload_warns_that_it_unloads_for_every_session(monkeypatch, capsys):
-    """A settings change is announced as an unload."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -189,7 +184,7 @@ def test_inferred_reload_warns_that_it_unloads_for_every_session(monkeypatch, ca
 
 
 def test_another_quant_without_model_loads_with_its_saved_settings(monkeypatch):
-    """Another quant is another checkpoint: the resident's settings describe a different one."""
+    """Another quant is another checkpoint, so the resident's settings do not describe it."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -260,7 +255,6 @@ def test_unreloadable_resident_fails_before_loading(monkeypatch):
 
 
 def test_explicit_flags_matching_defaults_still_reload(monkeypatch):
-    """A flag typed at its default value is still sent."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -291,7 +285,6 @@ def test_explicit_flags_matching_defaults_still_reload(monkeypatch):
 
 
 def test_inferred_attach_pins_the_resident_quant(monkeypatch):
-    """A repo-id GGUF is re-sent with the quant it is running."""
     server = FakeServer(
         [{"id": "unsloth/Qwen3-30B-A3B-GGUF", "loaded": True}],
         {
@@ -318,7 +311,6 @@ def test_inferred_attach_pins_the_resident_quant(monkeypatch):
 
 
 def test_inferred_attach_at_the_default_context_does_not_reresolve_the_quant(monkeypatch):
-    """The --context-length 0 reset still names the running quant."""
     server = FakeServer(
         [{"id": "unsloth/Qwen3-30B-A3B-GGUF", "loaded": True}],
         {
@@ -345,7 +337,6 @@ def test_inferred_attach_at_the_default_context_does_not_reresolve_the_quant(mon
 
 
 def test_inferred_attach_does_not_pin_a_variant_onto_a_direct_gguf_file(monkeypatch):
-    """A direct .gguf path is sent with no variant."""
     path = "/srv/models/Foo-Q4_K_M.gguf"
     server = FakeServer(
         [{"id": "Foo-Q4_K_M", "loaded": True}],
@@ -364,7 +355,6 @@ def test_inferred_attach_does_not_pin_a_variant_onto_a_direct_gguf_file(monkeypa
 
 
 def test_inferred_attach_to_a_non_gguf_resident_sends_no_variant(monkeypatch):
-    """A non-GGUF resident is sent no variant."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -381,7 +371,6 @@ def test_inferred_attach_to_a_non_gguf_resident_sends_no_variant(monkeypatch):
 
 
 def test_hf_cache_resident_matches_the_advertised_repo_id(monkeypatch):
-    """A cache-path resident resolves to the repo id the server advertises."""
     cache_path = (
         "/home/u/.cache/huggingface/hub/models--unsloth--Qwen3-8B-GGUF"
         "/snapshots/abc123/qwen3-8b-Q4_K_M.gguf"
@@ -403,7 +392,6 @@ def test_hf_cache_resident_matches_the_advertised_repo_id(monkeypatch):
 
 
 def test_status_names_the_resident_even_when_the_catalog_lags(monkeypatch):
-    """A status id absent from the listing still names the resident."""
     server = FakeServer(
         [{"id": "unsloth/whisper-large", "loaded": True}],
         {
@@ -439,7 +427,6 @@ def test_a_freshly_started_server_is_not_reloaded(monkeypatch):
 
 
 def test_omitted_default_flags_are_not_forwarded(monkeypatch):
-    """A bare --model load sends only model_path, leaving the rest to the saved settings."""
     server = FakeServer(
         [dict(RESIDENT)],
         {"is_gguf": False, "active_model": RESIDENT["id"], "model_identifier": RESIDENT["id"]},
@@ -451,13 +438,13 @@ def test_omitted_default_flags_are_not_forwarded(monkeypatch):
 
 
 def _registered_command_name(command) -> str:
-    """Name the CLI dispatches on. Ask Typer, so an unnamed command cannot drop out."""
+    """Ask Typer for the name, so an unnamed command cannot drop out."""
     from typer.main import get_command_name
     return command.name or get_command_name(command.callback.__name__)
 
 
 def _scan_start_commands() -> tuple:
-    """(all-knob, partial-knob) commands, read off the app: a hardcoded roster missed dsh."""
+    """Read off the app, because a hardcoded roster missed dsh."""
     knobs = set(start_cli._LOAD_OPTION_PARAMS) - {
         "engine",
         "engine_precision",
@@ -478,8 +465,6 @@ AGENT_COMMANDS, PARTIAL_KNOB_COMMANDS = _scan_start_commands()
 
 
 class TestExplicitFlagsThroughTheRealCli:
-    """`supplied` tracking through the real Typer and Click stack."""
-
     @staticmethod
     def _load_for(argv):
         from typer.testing import CliRunner
@@ -541,7 +526,6 @@ class TestExplicitFlagsThroughTheRealCli:
 
 
 def test_inferred_reload_carries_the_resident_runtime_settings(monkeypatch):
-    """Knobs the user did not name are carried over from the resident."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -592,7 +576,6 @@ def test_user_supplied_knobs_beat_the_resident_values(monkeypatch):
 
 
 def test_explicit_zero_context_forces_the_reload(monkeypatch):
-    """An explicit 0 is force_reloaded."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -664,7 +647,6 @@ def test_four_bit_flag_does_not_warn_about_a_gguf_resident(monkeypatch, capsys):
 
 
 def test_status_reporting_no_chat_resident_does_not_pick_a_speech_sidecar(monkeypatch):
-    """A null active_model is refused, not resolved from the catalog."""
     server = FakeServer(
         [{"id": "unsloth/whisper-large-v3", "loaded": True}],
         {"is_gguf": False, "active_model": None, "model_identifier": None},
@@ -677,7 +659,6 @@ def test_status_reporting_no_chat_resident_does_not_pick_a_speech_sidecar(monkey
 
 
 def test_failed_inferred_load_names_the_inferred_resident(monkeypatch, capsys):
-    """The survivor probe uses the inferred target."""
     server = FakeServer(
         [
             {"id": "unsloth/whisper-large-v3", "loaded": True},
@@ -705,7 +686,6 @@ def test_failed_inferred_load_names_the_inferred_resident(monkeypatch, capsys):
 
 
 def test_inferred_reload_keeps_a_full_precision_resident(monkeypatch):
-    """A full-precision resident comes back at the same precision."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -745,7 +725,6 @@ def test_an_explicit_precision_flag_beats_the_resident(monkeypatch):
 
 
 def test_a_gguf_resident_is_sent_no_precision_flag(monkeypatch):
-    """A GGUF resident is sent no load_in_4bit."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -776,7 +755,6 @@ def _gguf_status(**extra):
 
 
 def test_changing_one_knob_keeps_the_custom_context(monkeypatch):
-    """A custom context survives a change to another knob."""
     server = FakeServer([dict(RESIDENT)], _gguf_status()).install(monkeypatch)
 
     start_cli._resolve_model(
@@ -790,7 +768,6 @@ def test_changing_one_knob_keeps_the_custom_context(monkeypatch):
 
 
 def test_remote_code_resident_is_refused_before_the_load(monkeypatch):
-    """A trust_remote_code resident is refused before anything is evicted."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -843,7 +820,6 @@ def test_a_differently_spelled_quant_still_counts_as_a_change(monkeypatch, capsy
 
 
 def test_manual_mode_keeps_a_pinned_layer_count(monkeypatch, capsys):
-    """A resident already in manual keeps its pinned layer count."""
     server = FakeServer(
         [dict(RESIDENT)],
         _gguf_status(gpu_memory_mode = "manual", gpu_layers = 20),
@@ -875,7 +851,6 @@ def test_switching_into_manual_still_asks_for_automatic_layers(monkeypatch):
 
 
 def test_arch_gated_tensor_request_is_not_restarted(monkeypatch):
-    """Re-asking for an arch-gated tensor request is a no-op."""
     server = FakeServer(
         [dict(RESIDENT)],
         _gguf_status(tensor_parallel = False, tensor_parallel_dropped_by_arch_gate = True),
@@ -909,7 +884,7 @@ def test_paravirtual_placement_is_not_restarted(monkeypatch):
 
 
 def test_a_no_op_attach_to_a_custom_code_resident_is_allowed(monkeypatch):
-    """The refusal exists to protect a reload; a no-op has no reload to protect."""
+    """The refusal protects a reload, and a no-op has none."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -1017,7 +992,6 @@ def test_a_resident_keeps_its_mlx_offload_on_reload(monkeypatch):
 
 
 def test_a_proven_no_op_skips_the_preload_gate(monkeypatch):
-    """A proven no-op skips the gate."""
     server = FakeServer([dict(RESIDENT)], _gguf_status()).install(monkeypatch)
     checked = []
 
@@ -1052,7 +1026,6 @@ def test_a_real_change_still_runs_the_preload_gate(monkeypatch):
 
 
 def test_a_quant_override_on_a_direct_file_is_refused(monkeypatch):
-    """A different quant on a direct .gguf file is refused."""
     path = "/srv/models/Foo-Q4_K_M.gguf"
     server = FakeServer(
         [{"id": "Foo-Q4_K_M", "loaded": True}],
@@ -1072,7 +1045,6 @@ def test_a_quant_override_on_a_direct_file_is_refused(monkeypatch):
 
 
 def test_explicit_tensor_disable_clears_an_arch_gated_fallback(monkeypatch, capsys):
-    """Turning tensor_parallel off clears an arch-gated fallback."""
     server = FakeServer(
         [dict(RESIDENT)],
         _gguf_status(tensor_parallel = False, tensor_parallel_dropped_by_arch_gate = True),
@@ -1090,7 +1062,6 @@ def test_explicit_tensor_disable_clears_an_arch_gated_fallback(monkeypatch, caps
 
 
 def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
-    """auto to manual is a real change."""
     server = FakeServer([dict(RESIDENT)], _gguf_status(gpu_memory_mode = "auto")).install(monkeypatch)
 
     start_cli._resolve_model(
@@ -1105,7 +1076,6 @@ def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
 
 
 def test_no_status_and_one_loaded_model_still_works(monkeypatch):
-    """One loaded model is unambiguous without status."""
     server = FakeServer([dict(RESIDENT)], {}).install(monkeypatch)
 
     start_cli._resolve_model(BASE, KEY, None, start_cli.LoadOptions(max_seq_length = 32768))
@@ -1114,7 +1084,6 @@ def test_no_status_and_one_loaded_model_still_works(monkeypatch):
 
 
 def test_no_status_and_several_loaded_models_refuses_to_guess(monkeypatch):
-    """Several loaded models without status is refused."""
     server = FakeServer(
         [
             {"id": "unsloth/whisper-large-v3", "loaded": True},
@@ -1130,7 +1099,6 @@ def test_no_status_and_several_loaded_models_refuses_to_guess(monkeypatch):
 
 
 def test_non_gguf_gpu_selection_survives_a_reload(monkeypatch):
-    """GPU placement is carried over."""
     server = FakeServer(
         [dict(RESIDENT)],
         {
@@ -1162,7 +1130,6 @@ def _direct_gguf_server(monkeypatch, path = "/srv/models/Foo-Q4_K_M.gguf"):
 
 
 def test_restating_the_running_quant_applies_the_other_overrides(monkeypatch):
-    """Restating the running quant does not block the other overrides."""
     path = "/srv/models/Foo-Q4_K_M.gguf"
     server = _direct_gguf_server(monkeypatch, path)
 
@@ -1207,7 +1174,7 @@ def test_a_differing_quant_on_a_direct_file_is_still_refused(monkeypatch):
 
 
 def test_a_diffusion_resident_is_never_an_attach_target(monkeypatch):
-    """An image runtime answers with an active_model but can never serve chat."""
+    """An image runtime reports an active_model but can never serve chat."""
     server = FakeServer(
         [{"id": "unsloth/FLUX.1-dev-GGUF", "loaded": True}],
         {

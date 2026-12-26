@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stored preference only: the transport does not change until a user picks one in Settings."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,7 +26,6 @@ import utils.download_transport_settings as transport_settings
 
 @pytest.fixture
 def store(monkeypatch):
-    """An in-memory app_settings."""
     values: dict = {}
     monkeypatch.setattr(
         studio_db, "get_app_setting", lambda key, fallback = None: values.get(key, fallback)
@@ -41,7 +38,7 @@ def store(monkeypatch):
 
 def test_nothing_picked_means_auto(store):
     assert transport_settings.get_download_transport_mode() == "auto"
-    # read-only: seeding a value would decide for an install that never opened the setting
+    # Read-only: seeding would decide for installs that never opened the setting.
     assert store == {}
 
 
@@ -56,8 +53,6 @@ def test_junk_on_disk_reads_as_nothing_picked(store):
 
 
 def test_an_unreadable_db_reports_the_default(monkeypatch):
-    """A settings row is not worth a 500, and the default is what the install already ran on."""
-
     def locked(*_args, **_kwargs):
         raise RuntimeError("database is locked")
 

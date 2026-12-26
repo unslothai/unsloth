@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in planning for device_map unsloth; most checks pin the placements existing callers keep."""
-
 import ast
 import os
 import sys
@@ -45,7 +43,7 @@ class _FakeCuda:
         return self._count
 
     def mem_get_info(self, index):
-        # (free, total). The planner must read the first, not the second.
+        # (free, total): the planner must read free.
         return (self._free.get(index, 8 * 2**30), 16 * 2**30)
 
 
@@ -57,7 +55,6 @@ def _load(
     planner = None,
     distributed = False,
 ):
-    """Rebuild the two functions over a fabricated CUDA and unsloth_zoo."""
     ns = {
         "os": os,
         "torch": types.SimpleNamespace(cuda = _FakeCuda(devices, free)),
@@ -86,7 +83,7 @@ def _load(
         ):
             exec(ast.get_source_segment(_SRC, node), ns)
 
-    # Stub so the test never imports the real unsloth_zoo or tracks its skip list contents.
+    # Stubbed so the real unsloth_zoo is never imported.
     peft_utils = types.ModuleType("unsloth_zoo.peft_utils")
     peft_utils.SKIP_QUANTIZATION_MODULES = list(_SKIP_MODULES)
     sys.modules["unsloth_zoo.peft_utils"] = peft_utils
@@ -109,15 +106,14 @@ class _Plan:
 @pytest.mark.parametrize(
     "device_map",
     [
-        "sequential",  # today's default
-        "auto",  # accelerate's, which this must never reinterpret
-        "balanced",  # what Unsloth Studio passes
+        "sequential",
+        "auto",
+        "balanced",
         "balanced_low_0",
         None,
     ],
 )
 def test_every_existing_device_map_is_returned_untouched(device_map):
-    """Existing device_maps pass through; planning them would move non-opt-in multi-GPU users."""
     ns = _load(planner = lambda *a, **k: pytest.fail("the planner must not run"))
     assert ns["resolve_unsloth_device_map"](device_map, "some/model") is device_map
 
@@ -130,7 +126,7 @@ def test_an_explicit_dict_is_returned_untouched():
 
 @pytest.mark.parametrize("switch", [None, "1"])
 def test_only_the_default_is_ever_upgraded(monkeypatch, switch):
-    """Only the untouched default is upgraded; a typed sequential equals the default, hence the marker."""
+    """A typed "sequential" equals the default, so a marker tells them apart."""
     ns = _load()
     if switch is None:
         monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
@@ -144,7 +140,6 @@ def test_only_the_default_is_ever_upgraded(monkeypatch, switch):
 
 
 def test_the_env_var_can_turn_planning_back_off(monkeypatch):
-    """UNSLOTH_AUTO_DEVICE_MAP=0 must reach the default; accelerate's greedy fill returns."""
     ns = _load()
     monkeypatch.setenv("UNSLOTH_AUTO_DEVICE_MAP", "0")
     assert ns["requested_device_map"](ns["DEFAULT_DEVICE_MAP"]) == "sequential"
@@ -152,8 +147,6 @@ def test_the_env_var_can_turn_planning_back_off(monkeypatch):
 
 
 def test_an_unset_switch_plans_so_a_bare_from_pretrained_needs_no_device_map(monkeypatch):
-    """The reason the default flipped: a notebook should not have to pass
-    `device_map = "unsloth"` to get the placement that fits."""
     monkeypatch.delenv("UNSLOTH_AUTO_DEVICE_MAP", raising = False)
     planned = {"model.embed_tokens": 0, "lm_head": 1}
     calls = []
@@ -186,12 +179,11 @@ def test_a_caller_that_vetoes_planning_is_obeyed():
     """Only the leaf knows its config differs from the repo, so it vetoes via skip_reason."""
     ns = _load(planner = lambda *a, **k: pytest.fail("planned despite the veto"))
     assert ns["resolve_unsloth_device_map"]("unsloth", "m", skip_reason = "text_only") == "sequential"
-    # A veto is not a licence to reinterpret a placement the caller chose.
     assert ns["resolve_unsloth_device_map"]("auto", "m", skip_reason = "text_only") == "auto"
 
 
 def test_a_text_only_decoder_is_never_planned_against_the_full_vlm():
-    """A text_only decoder must not be planned against the full VLM; no decoder weight matches its map."""
+    """No text_only decoder weight matches a map planned against the full VLM."""
     models = os.path.join(HERE, "unsloth", "models")
 
     vision = open(os.path.join(models, "vision.py"), encoding = "utf-8").read()
@@ -236,7 +228,6 @@ def test_a_text_only_decoder_is_never_planned_against_the_full_vlm():
 
 
 def test_a_task_head_the_planner_cannot_see_declines_planning():
-    """A task head the planner cannot see, like score from num_labels, must decline planning."""
     ns = _load()
     mismatch = ns["planner_class_mismatch_reason"]
 
@@ -258,7 +249,6 @@ def test_a_task_head_the_planner_cannot_see_declines_planning():
 
 
 def test_the_optimized_llama_path_also_declines_a_classification_load():
-    """The optimized Llama path must decline planning for num_labels loads; it would plan the causal LM."""
     llama = open(os.path.join(HERE, "unsloth", "models", "llama.py"), encoding = "utf-8").read()
     tree = ast.parse(llama)
 
@@ -279,7 +269,7 @@ def test_the_optimized_llama_path_also_declines_a_classification_load():
         assert "num_labels" in source, f"llama.py:{call.lineno}"
         assert "planner_class_mismatch_reason" in source, f"llama.py:{call.lineno}"
 
-    # The veto must be decided before the call, or it is a NameError on every load.
+    # The veto must be decided before the call, or every load raises NameError.
     veto_line = min(
         node.lineno
         for node in ast.walk(tree)
@@ -290,7 +280,6 @@ def test_the_optimized_llama_path_also_declines_a_classification_load():
 
 
 def test_a_distributed_launch_never_gets_an_intra_model_split():
-    """Distributed launches get one model per rank, so planning must never split a model across cards."""
     ns = _load(
         distributed = True, planner = lambda *a, **k: pytest.fail("planned inside a distributed launch")
     )
@@ -299,7 +288,7 @@ def test_a_distributed_launch_never_gets_an_intra_model_split():
 
 @pytest.mark.parametrize("device_type", ["xpu", "mps", "cpu", "hpu"])
 def test_a_non_cuda_backend_never_reaches_the_cuda_planner(device_type):
-    """Planner reads torch.cuda, absent or wrong on XPU/MPS, so non-CUDA backends fall back."""
+    """The planner reads torch.cuda, which is absent or wrong on XPU/MPS."""
     ns = _load(
         device_type = device_type,
         planner = lambda *a, **k: pytest.fail("CUDA planner on a non-CUDA backend"),
@@ -309,7 +298,6 @@ def test_a_non_cuda_backend_never_reaches_the_cuda_planner(device_type):
 
 @pytest.mark.parametrize("devices", [0, 1])
 def test_one_gpu_or_none_falls_back_silently(devices):
-    """Not a failure, just nothing to split across, so it prints nothing."""
     ns = _load(devices = devices, planner = lambda *a, **k: pytest.fail("nothing to plan across"))
     assert ns["resolve_unsloth_device_map"]("unsloth", "m") == "sequential"
 
@@ -320,8 +308,6 @@ def test_a_planner_that_declines_falls_back():
 
 
 def test_a_planner_that_raises_falls_back_rather_than_failing_the_load():
-    """A model that loads the old way beats one that will not load at all."""
-
     def _boom(*a, **k):
         raise RuntimeError("hub unreachable")
 
@@ -354,7 +340,7 @@ def test_an_infeasible_plan_is_raised_not_swallowed():
     ],
 )
 def test_the_balanced_sentinel_declines_to_balanced_not_sequential(kwargs, devices, planner):
-    """unsloth_balanced declines to balanced, since sequential fills cuda:0 first and never shards."""
+    """sequential fills cuda:0 first and never shards, so unsloth_balanced declines to balanced."""
     ns = _load(devices = devices, planner = planner)
     assert ns["resolve_unsloth_device_map"]("unsloth_balanced", "m", **kwargs) == "balanced"
     assert ns["resolve_unsloth_device_map"]("unsloth", "m", **kwargs) == "sequential"
@@ -362,13 +348,11 @@ def test_the_balanced_sentinel_declines_to_balanced_not_sequential(kwargs, devic
 
 @pytest.mark.parametrize("devices", [0, 1])
 def test_the_balanced_sentinel_declines_to_balanced_on_one_device_too(devices):
-    """The silent fallbacks are the easy ones to leave hardcoded, and both were."""
     ns = _load(devices = devices, planner = lambda *a, **k: pytest.fail("nothing to plan"))
     assert ns["resolve_unsloth_device_map"]("unsloth_balanced", "m") == "balanced"
 
 
 def test_both_names_plan_identically_when_the_planner_answers():
-    """The name only picks the fallback; both names share one plan path that cannot drift."""
     planned = {"": 0, "model.vision_tower": 1}
     for name in ("unsloth", "unsloth_balanced"):
         ns = _load(planner = lambda *a, **k: _Plan(dict(planned)))
@@ -376,8 +360,6 @@ def test_both_names_plan_identically_when_the_planner_answers():
 
 
 def test_an_infeasible_plan_is_still_raised_for_the_balanced_name():
-    """The one deliberate raise must not be softened into a shard by the new name."""
-
     class DeviceMapInfeasible(RuntimeError):
         pass
 
@@ -390,7 +372,6 @@ def test_an_infeasible_plan_is_still_raised_for_the_balanced_name():
 
 
 def test_the_default_device_map_still_resolves_to_the_plain_sentinel():
-    """Unset device_map: planner declines stay sequential; balanced would change 1-card loads."""
     ns = _load()
     assert ns["requested_device_map"](ns["DEFAULT_DEVICE_MAP"]) == "unsloth"
 
@@ -414,7 +395,7 @@ def test_the_plan_is_returned_and_the_model_name_reaches_the_planner():
 
 
 def test_free_memory_is_planned_against_not_total():
-    """Planning on total memory OOMed (unsloth-zoo#1048); a CUDA context leaves little free."""
+    """Planning on total memory OOMed (unsloth-zoo#1048)."""
     seen = {}
     ns = _load(
         free = {0: 4 * 2**30, 1: 15 * 2**30},
@@ -426,7 +407,7 @@ def test_free_memory_is_planned_against_not_total():
 
 
 def test_planning_happens_only_where_the_model_name_is_final():
-    """Plan only in llama.py and vision.py: loader.py remaps model_name after its device_map block."""
+    """loader.py remaps model_name after its device_map block, so only the leaves plan."""
     models = os.path.join(HERE, "unsloth", "models")
     loader = open(os.path.join(models, "loader.py"), encoding = "utf-8").read()
     assert (
@@ -438,10 +419,7 @@ def test_planning_happens_only_where_the_model_name_is_final():
 
 
 def test_every_entry_point_accepts_the_planner_kwargs():
-    """FastLanguageModel and FastModel only forward what they were given, so a signature
-    that quietly lacks the parameter turns the notebook's hint into a TypeError."""
     import ast as _ast
-
     models = os.path.join(HERE, "unsloth", "models")
     for name in ("loader.py", "llama.py", "vision.py"):
         source = open(os.path.join(models, name), encoding = "utf-8").read()
@@ -459,8 +437,7 @@ def test_every_entry_point_accepts_the_planner_kwargs():
 
 
 def test_planner_kwargs_reach_the_planner():
-    """A GRPO backward retains rows the planner's inference-shaped default (0) does not
-    reserve for, so the notebook has to be able to say so."""
+    """GRPO backward retains rows that the planner's default of 0 does not reserve."""
     seen = {}
     ns = _load(planner = lambda name, **kw: seen.update(kw) or _Plan({"": 0}))
     ns["resolve_unsloth_device_map"](
@@ -474,7 +451,6 @@ def test_planner_kwargs_reach_the_planner():
 
 
 def test_a_user_quantization_config_replaces_the_flags_for_the_planner():
-    """Planner must use the caller's quantization_config, else a QLoRA is sized as full precision."""
     ns = _load()
     config = types.SimpleNamespace(load_in_4bit = True, load_in_8bit = False)
     kwargs = ns["planner_quantization_kwargs"](
@@ -502,14 +478,12 @@ def test_the_flags_are_used_when_no_config_was_given(four_bit, eight_bit):
 
 
 def test_a_16bit_load_is_planned_without_a_skip_list():
-    """Nothing is being quantized, so there is nothing to keep out of it. A stray
-    llm_int8_skip_modules would reach AutoConfig as an attribute of the model config."""
+    """A stray llm_int8_skip_modules would reach AutoConfig as a model config attribute."""
     ns = _load()
     assert ns["planner_quantization_kwargs"]() == {"load_in_4bit": False, "load_in_8bit": False}
 
 
 def test_the_modules_unsloth_keeps_in_compute_dtype_are_sized_that_way():
-    """Planner must size SKIP_QUANTIZATION_MODULES at compute dtype, not 4bit, as bnb keeps them dense."""
     seen = {}
     ns = _load(planner = lambda name, **kw: seen.update(kw) or _Plan({"": 0}))
     ns["resolve_unsloth_device_map"](
@@ -525,7 +499,6 @@ def test_the_modules_unsloth_keeps_in_compute_dtype_are_sized_that_way():
 
 
 def test_the_skip_list_is_not_sent_alongside_a_user_config():
-    """The config already carries its own; sending both is what transformers refuses."""
     ns = _load()
     kwargs = ns["planner_quantization_kwargs"](
         quantization_config = types.SimpleNamespace(load_in_4bit = True),
@@ -548,8 +521,7 @@ def test_the_config_is_what_reaches_the_planner():
 
 
 def test_the_leaf_loaders_derive_the_planner_quantization_from_the_config():
-    """A bare `load_in_4bit = load_in_4bit` at the call site is the bug above: the leaf
-    receives the flag already cleared by loader.py."""
+    """loader.py clears the load_in_4bit flag before the leaf receives it."""
     models = os.path.join(HERE, "unsloth", "models")
     for name in ("llama.py", "vision.py", "diffusion.py"):
         source = open(os.path.join(models, name), encoding = "utf-8").read()
@@ -583,7 +555,6 @@ def _resolve_calls(source):
 
 @pytest.mark.parametrize("name", ["llama.py", "vision.py", "diffusion.py"])
 def test_the_planner_sizes_the_dtype_the_load_will_really_use(name):
-    """Planner must size the dtype from_pretrained uses, not config.json's, via add_dtype_kwargs."""
     source = open(os.path.join(HERE, "unsloth", "models", name), encoding = "utf-8").read()
     calls = _resolve_calls(source)
     assert calls, f"{name} never resolves a device map"
@@ -597,7 +568,6 @@ def test_the_planner_sizes_the_dtype_the_load_will_really_use(name):
 
 
 def test_the_diffusion_plan_is_sized_against_the_config_the_load_applies():
-    """Diffusion plan must use the config the load applies, since bnb keeps lm_head and experts dense."""
     path = os.path.join(HERE, "unsloth", "models", "diffusion.py")
     source = open(path, encoding = "utf-8").read()
     tree = ast.parse(source)
@@ -636,7 +606,6 @@ def test_the_diffusion_plan_is_sized_against_the_config_the_load_applies():
 
 
 def _helpers():
-    """`planner_kwargs_with_max_memory` / `planner_hub_kwargs`, without importing torch."""
     src = open(LOADER_UTILS, encoding = "utf-8").read()
     ns = {"os": os}
     for node in ast.parse(src).body:
@@ -660,7 +629,7 @@ def _helpers():
 
 
 def test_a_transformers_max_memory_reaches_the_planner():
-    """max_memory must reach the planner, since transformers ignores it once device_map is a dict."""
+    """transformers ignores max_memory once device_map is a dict."""
     ns = _helpers()
     merged = ns["planner_kwargs_with_max_memory"](None, {"max_memory": {0: "12GiB"}})
     assert merged["max_memory"] == {0: "12GiB"}
@@ -682,9 +651,6 @@ def test_no_max_memory_leaves_the_planner_kwargs_untouched():
 
 
 def test_the_planner_is_told_where_the_hub_is(monkeypatch):
-    """It resolves the config a second time from `model_name`. Without these it can reach
-    the network behind `local_files_only`, or miss a model that only exists in the caller's
-    cache and lose a plan the load needed."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     ns = _helpers()
@@ -698,7 +664,6 @@ def test_the_planner_is_told_where_the_hub_is(monkeypatch):
 
 @pytest.mark.parametrize("name", ["vision.py", "llama.py", "diffusion.py"])
 def test_every_leaf_planner_call_forwards_the_budget_and_the_hub(name):
-    """A leaf that misses either one silently plans against the wrong facts."""
     source = open(os.path.join(MODELS, name), encoding = "utf-8").read()
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -720,7 +685,7 @@ def test_every_leaf_planner_call_forwards_the_budget_and_the_hub(name):
 
 
 def test_the_wrapper_tells_the_leaf_the_config_was_the_callers():
-    """The caller-config flag must be passed explicitly, since FastModel renames config to auto_config."""
+    """FastModel renames config to auto_config, so the caller-config flag is passed explicitly."""
     loader = open(os.path.join(MODELS, "loader.py"), encoding = "utf-8").read()
     assert "auto_config_from_caller = user_config is not None" in loader
 
@@ -736,18 +701,13 @@ def test_the_wrapper_tells_the_leaf_the_config_was_the_callers():
 
 
 def test_a_resize_declines_the_automatic_offload():
-    """`resize_token_embeddings` replaces the embedding module, and forward hooks do not
-    travel to the replacement, so an offload installed during the load would leave a CPU
-    embedding feeding a GPU decoder. An explicit request is left alone."""
+    """Forward hooks do not follow resize_token_embeddings to the new embedding module."""
     loader = open(os.path.join(MODELS, "loader.py"), encoding = "utf-8").read()
     assert "resize_model_vocab is not None" in loader
     assert "and offload_embedding == OFFLOAD_EMBEDDING_AUTO" in loader
 
 
 def test_a_caller_supplied_config_declines_planning():
-    """The weights load against their config; the planner rebuilds the repo's. Same class,
-    different `num_hidden_layers` or `vocab_size`, and the map omits blocks or under-budgets
-    weights -- which the class comparison cannot see."""
     source = open(os.path.join(MODELS, "vision.py"), encoding = "utf-8").read()
     assert "user_config is not None" in source
     tree = ast.parse(source)
@@ -761,9 +721,6 @@ def test_a_caller_supplied_config_declines_planning():
 
 
 def test_the_optimized_path_honours_offload_embedding():
-    """`FastLanguageModel` accepts `offload_embedding`, and the optimized architectures used to
-    drop it in silence. Now the loader forwards it and FastLlamaModel applies the same offload as
-    FastModel, through the shared helper."""
     loader = open(os.path.join(MODELS, "loader.py"), encoding = "utf-8").read()
     assert "does not support it" not in loader
     llama = open(os.path.join(MODELS, "llama.py"), encoding = "utf-8").read()
@@ -772,7 +729,6 @@ def test_the_optimized_path_honours_offload_embedding():
 
 
 def test_the_auto_mode_is_recognised_by_value_everywhere():
-    """Auto mode must be tested with ==, not is, so an equal but non-interned auto string is recognised."""
     loader = open(os.path.join(MODELS, "loader.py"), encoding = "utf-8").read()
     for node in ast.walk(ast.parse(loader)):
         if not isinstance(node, ast.Compare):
@@ -786,7 +742,6 @@ def test_the_auto_mode_is_recognised_by_value_everywhere():
 
 
 def test_the_optimized_path_declines_a_caller_supplied_config():
-    """The optimized path must decline planning for a caller config; the planner rebuilds from the name."""
     llama = open(os.path.join(MODELS, "llama.py"), encoding = "utf-8").read()
     tree = ast.parse(llama)
     body = None
@@ -808,7 +763,6 @@ def test_the_optimized_path_declines_a_caller_supplied_config():
 
 
 def test_the_diffusion_leaf_plans_with_the_locality_the_load_uses():
-    """The planner needs the resolved local_files_only; raw kwargs would miss the offline env vars."""
     source = open(os.path.join(MODELS, "diffusion.py"), encoding = "utf-8").read()
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -824,9 +778,6 @@ def test_the_diffusion_leaf_plans_with_the_locality_the_load_uses():
 
 
 def test_a_code_revision_reaches_the_planner():
-    """`trust_remote_code` makes resolving the model class a second Hub lookup, and the
-    planner honours `code_revision` for it. The load already gets it through kwargs, so
-    leaving it out plans one revision of the remote code and loads another."""
     ns = _helpers()
     assert ns["planner_hub_kwargs"]({"code_revision": "abc123"}) == {"code_revision": "abc123"}
     assert "code_revision" not in ns["planner_hub_kwargs"]({})
@@ -834,7 +785,6 @@ def test_a_code_revision_reaches_the_planner():
 
 
 def test_a_max_position_embeddings_override_reaches_the_planner():
-    """Planner rebuilds config from the name, so a max_position_embeddings override must be forwarded."""
     ns = _helpers()
     assert ns["planner_config_overrides"]({"max_position_embeddings": 8192}) == {
         "max_position_embeddings": 8192,
@@ -845,7 +795,6 @@ def test_a_max_position_embeddings_override_reaches_the_planner():
 
 
 def test_the_diffusion_leaf_plans_with_the_code_revision_too():
-    """Diffusion leaf builds its own helper input, so code_revision must be named here too."""
     source = open(os.path.join(MODELS, "diffusion.py"), encoding = "utf-8").read()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "planner_hub_kwargs":
@@ -857,21 +806,18 @@ def test_the_diffusion_leaf_plans_with_the_code_revision_too():
 
 
 def test_an_unresolvable_explicit_model_class_declines_planning():
-    """An explicit model class without an auto mapping must decline planning; unknown reads as a match."""
     vision = open(os.path.join(MODELS, "vision.py"), encoding = "utf-8").read()
     assert 'getattr(auto_model, "_model_mapping", None) is None' in vision
     assert "an explicit model class has no auto mapping" in vision
 
-    # Ahead of the class comparison it backstops, or the caller-config branch claims the slot.
+    # Must precede the caller-config branch, or that branch claims the slot.
     veto = vision.index("an explicit model class has no auto mapping")
     caller = vision.index("a caller-supplied config may not describe the repo the planner")
     assert veto < caller, "the unresolvable-class veto never gets to run"
 
 
 def test_an_auto_class_still_plans():
-    """The veto is keyed on the absence of `_model_mapping`, which every Auto class has,
-    so a remote-code checkpoint whose config simply is not in the mapping keeps its plan.
-    Declining on `model_class is None` alone would have turned planning off for those."""
+    """Every Auto class has _model_mapping; model_class None alone would veto remote-code checkpoints."""
     import ast as _ast
 
     vision = open(os.path.join(MODELS, "vision.py"), encoding = "utf-8").read()
@@ -885,7 +831,6 @@ _QUANT_NAMES = ("is_quantized", "load_in_4bit", "load_in_8bit", "load_in_fp8")
 
 
 def _prepare_device_map_guards():
-    """Every `prepare_device_map()` call in loader.py, with the `if` tests enclosing it."""
     source = open(LOADER, encoding = "utf-8").read()
     tree = ast.parse(source)
     found = []
@@ -912,7 +857,7 @@ def _prepare_device_map_guards():
 
 
 def test_every_rank_of_a_16bit_distributed_launch_still_gets_its_own_device():
-    """Every distributed rank must pin its own card at any precision, else all ranks queue on cuda:0."""
+    """Every rank must pin its own card at any precision, else all queue on cuda:0."""
     calls = _prepare_device_map_guards()
     assert calls, "loader.py no longer pins a distributed rank to its own device"
     for lineno, guards in calls:
@@ -926,8 +871,6 @@ def test_every_rank_of_a_16bit_distributed_launch_still_gets_its_own_device():
 
 
 class _FakeDistributed:
-    """torch.distributed as a rank sees it. `rank` is the GLOBAL rank, as get_rank() returns."""
-
     def __init__(
         self,
         rank = None,
@@ -991,7 +934,6 @@ def _load_distributed(
     world_size = None,
     env = None,
 ):
-    """The placement helpers over a fabricated launcher environment and accelerator."""
     for key in ("LOCAL_RANK", "RANK", "WORLD_SIZE"):
         monkeypatch.delenv(key, raising = False)
     for key, value in (env or {}).items():
@@ -1024,7 +966,7 @@ def _pinned_device_map(ns):
 
 
 def test_the_second_node_of_a_multi_node_job_pins_to_its_own_card():
-    """Pin to LOCAL_RANK, not get_rank(): the global rank is not a device index on later nodes."""
+    """The global rank is not a device index on later nodes."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, accelerator = _load_distributed(
@@ -1043,7 +985,6 @@ def test_the_second_node_of_a_multi_node_job_pins_to_its_own_card():
 
 
 def test_a_launcher_that_sets_no_local_rank_still_names_a_card_that_exists():
-    """No LOCAL_RANK: the global rank is folded onto the visible cards rather than overflowing."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, accelerator = _load_distributed(
@@ -1061,7 +1002,7 @@ def test_a_launcher_that_sets_no_local_rank_still_names_a_card_that_exists():
 
 
 def test_a_per_rank_cuda_visible_devices_pins_to_the_one_card_it_can_see():
-    """LOCAL_RANK=3 with a single visible card is card 0 -- cuda:3 does not exist here."""
+    """With one visible card, LOCAL_RANK=3 means card 0."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, accelerator = _load_distributed(
@@ -1080,7 +1021,6 @@ def test_a_per_rank_cuda_visible_devices_pins_to_the_one_card_it_can_see():
 
 @pytest.mark.parametrize("local_rank", [0, 1])
 def test_a_single_node_launch_keeps_the_rank_it_already_had(local_rank):
-    """The case the PR exists for must not move: one node, one card per rank."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, accelerator = _load_distributed(
@@ -1099,7 +1039,6 @@ def test_a_single_node_launch_keeps_the_rank_it_already_had(local_rank):
 
 
 def test_a_single_process_run_is_never_pinned():
-    """No launcher, no distribution: one GPU and CPU-only runs keep their own placement."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, accelerator = _load_distributed(monkeypatch, devices = 1)
@@ -1114,8 +1053,7 @@ def test_a_single_process_run_is_never_pinned():
     ["auto", "balanced", "balanced_low_0", "sequential", "unsloth", "unsloth_balanced", "cuda"],
 )
 def test_an_unchosen_placement_is_the_one_a_rank_may_pin(device_map):
-    """Every strategy name spreads one model over all the cards, which is the #3459 failure
-    on every rank. A bare "cuda" names the type and leaves the index to us."""
+    """A bare "cuda" names only the type, so the rank may choose the index."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, _ = _load_distributed(monkeypatch)
@@ -1131,7 +1069,6 @@ def test_an_unchosen_placement_is_the_one_a_rank_may_pin(device_map):
     "device_map", ["cpu", "cuda:2", "mps", "xpu:1", "meta", {"": "cpu"}, {"": 0}, 0, None]
 )
 def test_a_device_the_caller_named_survives_a_distributed_launch(device_map):
-    """A device the caller named, like cpu or cuda:2, must not be replaced by the rank's own card."""
     monkeypatch = pytest.MonkeyPatch()
     try:
         ns, _ = _load_distributed(monkeypatch)
@@ -1143,11 +1080,7 @@ def test_a_device_the_caller_named_survives_a_distributed_launch(device_map):
 
 
 def test_the_loader_pins_on_the_placement_being_unchosen_not_on_it_being_a_string():
-    """The guard at both `prepare_device_map()` call sites, read off loader.py.
-
-    `isinstance(device_map, str)` is true of "cpu" and "cuda:2" as well, so it was the
-    broadened condition that clobbered them.
-    """
+    """isinstance(device_map, str) would also clobber "cpu" and "cuda:2"."""
     calls = _prepare_device_map_guards()
     assert calls, "loader.py no longer pins a distributed rank to its own device"
     for lineno, guards in calls:
@@ -1160,9 +1093,6 @@ def test_the_loader_pins_on_the_placement_being_unchosen_not_on_it_being_a_strin
                 f"loader.py:{lineno}: an explicit device_map='cpu' is a str too, so this guard "
                 f"moves the load onto the rank's GPU"
             )
-
-
-# ------------------------------------------------- a model one card holds stays on one card
 
 
 class _SizedPlan(_Plan):
@@ -1191,7 +1121,6 @@ def test_a_model_that_fits_one_card_is_not_split(total_gib, capsys):
 
 
 def test_the_single_card_is_one_the_caller_allowed():
-    """max_memory {2, 3} withholds cuda:0 and cuda:1."""
     seen = {}
 
     def planner(name, max_memory, **kw):
@@ -1222,7 +1151,6 @@ def test_the_single_card_line_is_a_fifth_of_the_card_free(total_gib, transient_g
 
 
 def test_a_plan_without_sizes_is_used_as_before():
-    """An older unsloth_zoo whose plan carries no sizes keeps its split."""
     plan = _Plan({"model.layers.0": 0, "lm_head": 1})
     ns = _load(planner = lambda name, **kw: plan)
     assert ns["resolve_unsloth_device_map"]("unsloth", "m") == plan.device_map
@@ -1243,7 +1171,7 @@ def test_balanced_still_splits_a_small_model():
 @pytest.mark.parametrize(
     "planner_kwargs, single",
     [
-        (None, True),  # an auto-derived reserve stays the planner's business
+        (None, True),
         ({"activation_reserve_bytes": 4 * 2**30}, True),
         ({"activation_reserve_bytes": 6 * 2**30}, False),
     ],
