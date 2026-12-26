@@ -1016,12 +1016,14 @@ def test_dataset_budget_for_blank_csv_answer(tmp_path):
     assert evalmod._completion_budget(data, "question", "answer", _tokenizer(), 512) == 12
 
 
-def test_dataset_budget_sizes_crlf_answers_as_written(tmp_path):
+@pytest.mark.parametrize("suffix", [".jsonl", ".csv"])
+def test_dataset_budget_sizes_crlf_answers_as_written(tmp_path, suffix):
     # few-shot shows CRLF golds as written, so a verbatim reply costs the raw answer's tokens
-    data = tmp_path / "qa.jsonl"
+    data = tmp_path / f"qa{suffix}"
     _write_dataset(data, [{"question": "q", "answer": "{}\r\n" * 300}])
     tokenizer = SimpleNamespace(encode = lambda text, add_special_tokens = True: list(text))
     assert evalmod._completion_budget(data, "question", "answer", tokenizer, 4096) == 1214
+    assert evalmod._stop_sequence(data, "answer") == "\n\n"
 
 
 def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path):

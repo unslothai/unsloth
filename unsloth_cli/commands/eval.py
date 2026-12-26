@@ -493,17 +493,18 @@ def _dataset_builder(data_file: Path) -> str:
 
 
 def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
-    text = data_file.read_text(encoding = "utf-8-sig")
     if (builder or _dataset_builder(data_file)) == "csv":
         import csv
-        import io
 
         limit = csv.field_size_limit(2**31 - 1)
         try:
-            rows = list(csv.DictReader(io.StringIO(text)))
+            # Preserve embedded CRLF in quoted fields for token counts, as the CSV loader does.
+            with data_file.open(encoding = "utf-8-sig", newline = "") as source:
+                rows = list(csv.DictReader(source))
         finally:
             csv.field_size_limit(limit)
     else:
+        text = data_file.read_text(encoding = "utf-8-sig")
         try:
             rows = json.loads(text)
         except json.JSONDecodeError:
