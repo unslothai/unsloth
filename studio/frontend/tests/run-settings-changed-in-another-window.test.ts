@@ -18,8 +18,7 @@ const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLE
 
 const MODEL = "unsloth/Qwen3-0.6B-GGUF";
 
-// Single-store scenarios reuse a captured payload to simulate a fresh edit
-// in another tab. The two-store race below delivers the original events as-is.
+// Bump the revision to simulate a fresh edit.
 let fixtureRevision = 0;
 function deliver(newValue: string | null): void {
   const edit = newValue && JSON.parse(newValue);

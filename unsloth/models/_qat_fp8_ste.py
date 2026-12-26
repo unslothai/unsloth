@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Straight-through backward for torchao's Float8FakeQuantizer (fp8-fp8, fp8-int4 activations).
-
-torchao dequantizes with `q.to(float32) * s` on a float8 q, so autograd rounds the gradient times s to
-float8_e4m3fn unscaled: training-sized gradients become 0 (large ones NaN) and only the amax term survives.
-The forward is bitwise equal to torchao's and the gradient passes straight through with s held
-constant, as torchao's float8 training does (float8_utils.tensor_to_scale under no_grad). UNSLOTH_QAT_FP8_STE=0 opts out.
-The fp8-int4 weight quantizer (Int4WeightFakeQuantizer._fp8_activations_forward) calls the same primitives inline for
-its rowwise fp8 stage, so it gets the same straight-through rowwise stage; its groupwise int4 stage is unchanged.
-"""
+"""Straight-through backward for torchao's Float8FakeQuantizer, whose autograd rounds gradients to float8."""
 
 import os
 
@@ -41,12 +33,12 @@ def _primitives():
 
 
 def _nonzero_scale(scale):
-    """torchao gives an all-zero or fp16-underflowed row scale 0 (no hp_value_lb), and 0 / 0 dequantizes to NaN."""
+    """torchao gives an all-zero or fp16-underflowed row scale 0, and 0 / 0 dequantizes to NaN."""
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
 def _selective_checkpoint_active():
-    """Selective activation checkpointing may cache the FP32 cast; the in place scratch would then mutate a saved tensor."""
+    """Selective checkpointing may cache the FP32 cast; the in-place scratch would then mutate a saved tensor."""
     stack_len = getattr(torch._C, "_len_torch_dispatch_stack", None)
     if stack_len is not None and stack_len() == 0:
         return False
@@ -99,7 +91,7 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
 
 
 def _ste_forward(self, x):
-    # torchao 0.17's Float8FakeQuantizer has no `enabled` (0.18 added it, default True).
+    # torchao 0.17's Float8FakeQuantizer has no `enabled`.
     if not getattr(self, "enabled", True):
         return x
     config = self.config
@@ -131,13 +123,13 @@ _INT4_GROUP_SCALE_FLOORS = {
 
 
 def int4_group_scale_floor(dtype):
-    """torchao's 1e-6 scale floor; in fp16, where 1/1e-6 overflows, the smallest value with a finite reciprocal."""
+    """torchao's 1e-6 floor; in fp16, where 1/1e-6 overflows, the smallest value with a finite reciprocal."""
     floor = _INT4_GROUP_SCALE_FLOORS.get(dtype)
     return _smallest_floor_with_finite_reciprocal(dtype) if floor is None else floor
 
 
 def fp8_int4_weight_qparams(w, group_size):
-    """(fp8 round-tripped weight, int4 scale per group): the grid QAT trains on and _fp8_int4_export.py writes."""
+    """(fp8 round-tripped weight, int4 scale per group): must match the grid _fp8_int4_export.py writes."""
     from torchao.quantization import PerRow
 
     w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
@@ -149,9 +141,7 @@ def fp8_int4_weight_qparams(w, group_size):
 
 
 def _fp8_int4_fake_quantize(w, group_size):
-    """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
-    through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
-    only the fp16 group scale floor differs."""
+    """torchao's _fp8_activations_forward with a straight-through fp8 stage; only the fp16 scale floor differs."""
     from torchao.quantization.qat import fake_quantizer as fq
 
     w_fp8, scale = fp8_int4_weight_qparams(w, group_size)
@@ -167,8 +157,7 @@ def _fp8_int4_fake_quantize(w, group_size):
     return out.to(w.dtype)
 
 
-# Opaque to torch.compile: Inductor compares unrounded weights with the rounded group max, so no element matches
-# and amax's backward is 0 / 0. Compile caches key on the op name: bump the suffix on any change.
+# Opaque: Inductor makes amax's backward 0 / 0. Compile caches key on the op name: bump the suffix on change.
 @torch.library.custom_op("unsloth::qat_fp8_int4_weight_v1", mutates_args = ())
 def _fp8_int4_op(w: torch.Tensor, group_size: int) -> torch.Tensor:
     with torch.no_grad():
@@ -234,7 +223,6 @@ def keep_qat_dtype_tables_traceable():
 
 
 def _install_int4_weight_ste():
-    """Patch the fp8-int4 weight quantizer's rowwise fp8 stage; a no-op when torchao lacks the class / method."""
     keep_qat_dtype_tables_traceable()
     try:
         from torchao.quantization import PerRow  # noqa: F401
@@ -264,8 +252,7 @@ def _already_installed(forward):
 
 
 def install_float8_fake_quant_ste(model = None):
-    """Class level, so compile traces, the weight memo wrapper and later quantizers (expert stacks) share it.
-    Returns the Float8 fake quantizer count under `model`, or -1 when off."""
+    """Patches the class, so later quantizers share it. Returns the quantizer count under `model`, or -1 when off."""
     if not float8_fake_quant_ste_enabled():
         return -1
     try:

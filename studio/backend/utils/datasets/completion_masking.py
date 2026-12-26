@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Completion-only masking for CUDA and MLX: explicit dataset markers if requested, else template
-detection with manual markers as fallback; candidates are checked on a chat-template probe."""
-
 from .iterable import is_streaming_dataset
 from .model_mappings import (
     MODEL_TO_TEMPLATE_MAPPER,
@@ -13,9 +10,6 @@ from .model_mappings import (
 
 
 def lookup_manual_markers(model_name):
-    """Return (template_name, instruction_part, response_part) from the
-    manual template table, with None parts when the model or template is
-    not mapped."""
     template = MODEL_TO_TEMPLATE_MAPPER.get((model_name or "").lower())
     markers = TEMPLATE_TO_RESPONSES_MAPPER.get(template) if template else None
     if markers:
@@ -24,7 +18,6 @@ def lookup_manual_markers(model_name):
 
 
 def count_truncated_drops(rows, kept_rows, max_length):
-    """Rows masking dropped (rows minus kept_rows) that had been truncated at max_length."""
     from collections import Counter
 
     kept = Counter(map(tuple, kept_rows))
@@ -39,10 +32,8 @@ def count_truncated_drops(rows, kept_rows, max_length):
 
 
 def truncated_drop_cause(cut, dropped, max_length):
-    """Error text when dropped rows reached the context length, or None when none did."""
     if not cut:
         return None
-    # Reaching the cap suggests truncation but does not prove it, so the template advice stays as the fallback.
     cause = (
         f"{cut} of them reach the context length ({max_length} tokens), so truncation most likely "
         f"cut off their response: raise the context length or shorten those rows."
@@ -61,7 +52,7 @@ def truncated_drop_cause(cut, dropped, max_length):
 
 
 def _text_follower(inner):
-    """follows_text(ids, i): ids[i] comes after ordinary text, not a special token or the row start."""
+    """True when ids[i] follows ordinary text, not a special token or the row start."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
     blank = {}
@@ -87,7 +78,6 @@ _TURN_PAIRS = (("<|turn>", "<turn|>"), ("<start_of_turn>", "<end_of_turn>"))
 
 
 def _tool_block_rules(inner):
-    """(opens_block(ids, i), block_end(ids, start, limit, end_id)) for tool results rendered in the model turn."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials, is_blank, follows_text = _text_follower(inner)
     pairs = [(vocab[a], vocab[b]) for a, b in _TURN_PAIRS if a in vocab and b in vocab]
@@ -140,20 +130,17 @@ def _tool_block_rules(inner):
 
 
 def _ints(values):
-    """A row (list, array or tensor) as a list of Python ints, so set lookups and comparisons hold."""
     return values.tolist() if hasattr(values, "tolist") else list(values)
 
 
 def _lengths(seq_lengths):
-    """A row's packed document lengths as a list of ints (they may come as an array or tensor)."""
     if seq_lengths is None:
         return []
     return [int(length) for length in _ints(seq_lengths)]
 
 
 def _any_row(dataset, check):
-    """False only if ``check(ids, starts)`` is False for every stored batch: ``ids`` are the token ids of its rows
-    one after the other, ``starts`` where each row begins. NumPy over the stored table, no Python lists."""
+    """False only if check(ids, starts) is False for every batch; ids are flat, starts mark where rows begin."""
     import numpy as np
     import pyarrow as pa
     from datasets import Dataset
@@ -163,7 +150,6 @@ def _any_row(dataset, check):
     try:
         batches = dataset.select_columns(["input_ids"]).with_format("arrow")
         for table in batches.iter(batch_size = 1000):
-            # Selected rows come as one chunk each.
             rows = pa.concat_arrays(table.column("input_ids").chunks)
             values = rows.flatten()
             if rows.null_count or values.null_count or not pa.types.is_integer(values.type):
@@ -182,7 +168,7 @@ def _batch_lengths(batch):
 
 
 def _documents(size, seq_lengths = None):
-    """(start, stop) of each document in a row; TRL packing records their lengths in seq_lengths."""
+    """TRL packing records each document's length in seq_lengths."""
     spans, start = [], 0
     for length in _lengths(seq_lengths) + [size]:
         stop = min(start + int(length), size)
@@ -238,7 +224,6 @@ _SPLITS = ("train_dataset", "eval_dataset")
 
 
 def _forged_marker_finder(inner, instruction, response):
-    """Return find(ids, seq_lengths) for openers in message text (after ordinary text or in a tool response), else None."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials, is_blank, follows_text = _text_follower(inner)
     opens_block, block_end = _tool_block_rules(inner)
@@ -287,8 +272,7 @@ def _forged_marker_finder(inner, instruction, response):
         ]
 
     def may_find(ids, starts):
-        """Whether find() can return anything for these rows. Packed documents are not told apart: it may say yes
-        where find() says no, never the other way round."""
+        """May return True where find() finds nothing in packed rows, never the reverse."""
         import numpy as np
 
         hits = np.flatnonzero(np.isin(ids, list(openers)))
@@ -331,7 +315,7 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
         before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
         masked = train_fn(trainer, **kwargs)
         after = {n: _split_columns(getattr(masked, n, None)) for n in _SPLITS}
-        # A packed split whose document lengths the masker dropped can no longer be told apart by document.
+        # Skip packed splits whose document lengths the masker dropped: documents are indistinguishable.
         targets = [
             n
             for n in _SPLITS
@@ -453,7 +437,6 @@ def _leading_special(text, specials):
 
 
 def _emitted_header(probe, response):
-    """The part of the response marker the model writes itself, from its role token on, else ""."""
     header = (probe or {}).get("emitted_header") or ""
     role = _leading_special(header, probe["specials"]) if header.strip() else ""
     if not role:
@@ -468,13 +451,7 @@ def _emitted_header_ids(
     inner,
     response = None,
 ):
-    """Token ids of the reply header the model must generate itself, else None.
-
-    A template whose generation prompt renders nothing (Inkling 2's GGUF template) ends the
-    prompt at the user turn's end, so the model writes ``<|message_model|><|content_text|>``
-    itself; masked, a fine-tune learns only ``<|end_message|>`` -> end-of-sequence and replies
-    with an empty message.
-    """
+    """Token ids of the reply header the model must write itself, else None; masking it can leave replies empty."""
     header = _emitted_header(probe, response)
     if not header:
         return None
@@ -611,7 +588,7 @@ def _eot_spans(text, assistants, eot):
         shared = 0
         while shared < min(len(eot), len(following)) and eot[shared] == following[shared]:
             shared += 1
-        # gpt-oss closes a non-final turn with <|end|> but the last with <|return|>: check the first token.
+        # gpt-oss ends non-final turns with <|end|>, the last with <|return|>: check the first token.
         spans.append((start, start + max(shared, 1)))
     return tuple(spans)
 
@@ -661,7 +638,7 @@ def marker_problems(processor, probe, instruction, response):
         problems.append("user or system text would be trained")
 
     def eot_tokens(span):
-        # The shared prefix can end mid-token (Phi-3.5 "<|end|>\n<|"): only the first token may overrun it.
+        # The shared prefix can end mid-token (Phi-3.5): only the first token may overrun it.
         found = tokens(span)
         return [i for k, i in enumerate(found) if k == 0 or offsets[i][1] <= span[1]]
 
@@ -753,7 +730,7 @@ def apply_completion_masking(
     detect_fn = None,
     dataset_template = None,
 ):
-    """Only marker detection failures use the table fallback; masking errors propagate so a real failure stops the run instead of silently changing the objective."""
+    """Only marker detection failures fall back to the table; masking errors must propagate."""
     if notify is None:
         notify = lambda level, message: None
     kwargs = {}
@@ -777,7 +754,7 @@ def apply_completion_masking(
     if type(trainer).__name__ != "MLXTrainer":
         train_fn = _ignore_forged_markers(train_fn, processor, inner, get_probe)
 
-    # Gemma 4 puts tool results inside the model turn; MLX labels its batches inside train_fn, out of reach here.
+    # Gemma 4 puts tool results in the model turn; MLX labels inside train_fn, out of reach here.
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     tool_response = (vocab.get("<|tool_response>"), vocab.get("<tool_response|>"))
     if None not in tool_response and type(trainer).__name__ != "MLXTrainer":
@@ -786,7 +763,7 @@ def apply_completion_masking(
         def train_fn(trainer, **kwargs):
             before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
             masked = mask_responses(trainer, **kwargs)
-            # A packed split whose document lengths the masker dropped no longer shows where conversations end.
+            # Skip packed splits whose seq_lengths the masker dropped: conversation ends are lost.
             names = [
                 n
                 for n in _SPLITS
@@ -827,7 +804,7 @@ def apply_completion_masking(
 
     template, instruction_part, response_part = lookup_manual_markers(model_name)
 
-    # gpt-oss goes auto-first: some checkpoints ship a channel-less template, so manual markers match nothing and zero tokens train.
+    # gpt-oss auto-detects first: some checkpoints' channel-less templates match no manual markers.
     if is_gpt_oss_model_name(model_name) and not (instruction_part and response_part):
         markers = TEMPLATE_TO_RESPONSES_MAPPER.get("gpt-oss")
         if markers:
@@ -860,7 +837,7 @@ def apply_completion_masking(
         header_ids = _emitted_header_ids(probe, inner, response)
         if type(trainer).__name__ == "MLXTrainer":
             header_ids = None
-        # Labels a split brought with it stay as given: only completion masking may have hidden the header.
+        # Labels a split brought with it stay: only completion masking may have hidden the header.
         labelled = (
             {
                 name
@@ -873,7 +850,7 @@ def apply_completion_masking(
         if not auto:
             kwargs.update(instruction_part = instruction, response_part = response)
         masked = train_fn(trainer, **kwargs)
-        # Collate-time maskers (vision, audio) leave no labels column to edit, so they keep the header masked.
+        # Collate-time maskers (vision, audio) leave no labels column, so they keep the header masked.
         targets = (
             [
                 name
@@ -896,7 +873,6 @@ def apply_completion_masking(
     auto_instruction = auto_response = None
     try:
         if detect_fn is None:
-            # MLX train_fn needs unsloth_zoo.dataset_utils anyway, so torch import is fine.
             from unsloth_zoo.dataset_utils import get_chat_template_parts as detect_fn
         auto_instruction, auto_response = detect_fn(processor)
     except Exception as e:
@@ -906,7 +882,6 @@ def apply_completion_masking(
             f"falling back to the template table",
         )
 
-    # With no probe (template cannot render), candidates keep their old order.
     candidates = []
     if auto_instruction and auto_response:
         candidates.append(

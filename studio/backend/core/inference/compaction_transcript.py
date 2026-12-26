@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A plain-text transcript of a compacted chat, linked from the <carried_forward> block.
-
-Written to the chat's sandbox folder (where the python and terminal tools read) on every compacted
-request, so it always holds the whole branch the client sent: the turns the reset dropped included.
-"""
+"""Plain-text transcript of a compacted chat, for the python and terminal tools to read."""
 
 from __future__ import annotations
 
@@ -40,7 +36,6 @@ def write(
     *,
     locate_cut: bool = False,
 ) -> Optional[str]:
-    """Return the exported path, optionally annotated for the recovery prompt."""
     if not thread_id:
         return None
     path = path_for(thread_id)
@@ -51,7 +46,7 @@ def write(
     cut = cut_thought.recent(thread_id)
     try:
         lines = [f"# Chat transcript ({thread_id})", ""]
-        # Keep the range stable when a later fit rewrites a different subset of the branch.
+        # Keeps the line range stable when a later fit rewrites a different subset.
         if cut is not None:
             emitted = cut.emitted.replace("\r\n", "\n").replace("\r", "\n")
             original = emitted.strip()
@@ -60,7 +55,7 @@ def write(
             lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
-            # Recall quotes turns this file already holds, once per reset.
+            # Recall quotes turns this file already holds.
             if role in ("system", "developer") or is_injected(message, ("conv_recall_",)):
                 continue
             text = _text(without_image_notes(message).get("content"))
@@ -98,7 +93,7 @@ def write(
 
 
 def _replace_file(path: str, text: str) -> None:
-    """Tool code can write the chat folder: rename a fresh file over the name so a planted link is replaced, not followed."""
+    """Tool code can write here: replacing the file keeps a planted link from being followed."""
     folder, name = os.path.split(path)
     fd, temp = tempfile.mkstemp(dir = folder, prefix = f".{name}.", suffix = ".tmp")
     try:
@@ -118,9 +113,7 @@ def mention(path: str) -> str:
 
 
 def link_in_block(messages: list[dict], path: str) -> list[dict]:
-    """Adds the transcript's path to the block's opening paragraph (not a quoted bullet, so it is
-    never carried into the next epoch as one of the user's instructions). Idempotent; the same list
-    when nothing changes."""
+    """The transcript path goes outside the quoted bullets, so it is never carried on as a user instruction."""
     sentence = mention(path)
     for index, message in enumerate(messages):
         content = message.get("content")

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO shares the prompt between its answers on Ministral 3, Qwen3-VL and Muse Glimmer (text prompts): log-probs and
-gradients match every answer run on its own. CPU flex has no backward, so the grad test uses a dense mask."""
-
 import inspect
 import sys
 from pathlib import Path

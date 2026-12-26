@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The attachment refusal must be a JSON 400, raised before the SSE stream opens and the model switch."""
-
 import os
 import sys
 
@@ -13,7 +11,6 @@ import pytest
 
 
 def _route_client():
-    """The real inference router, with only the auth dependency stubbed."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from auth.authentication import get_current_subject
@@ -80,7 +77,7 @@ def test_the_route_answers_json_400_not_a_500(case):
 
 @pytest.mark.parametrize("case", _REFUSED_PARTS, ids = _part_id)
 def test_a_streaming_request_is_refused_before_the_stream_opens(case):
-    """A 200 text/event-stream carrying an error frame is a broken stream, not a refusal."""
+    """A 200 event stream carrying an error frame is a broken stream, not a refusal."""
     part, needle = case
     with _route_client() as client:
         response = client.post("/v1/responses", json = _body(part, stream = True))
@@ -112,7 +109,7 @@ def test_the_route_refuses_a_servable_image_on_a_role_that_flattens(role):
 
 @pytest.mark.parametrize("case", _REFUSED_PARTS, ids = _part_id)
 def test_the_refusal_lands_before_the_model_switch(case, monkeypatch):
-    """The route holds this for its other refusals: a 400 must not evict the model."""
+    """A 400 must not evict the model."""
     import routes.inference as inference_route
 
     switched = []
@@ -142,7 +139,7 @@ def test_the_refusal_lands_before_the_model_switch(case, monkeypatch):
     ids = ["url", "url+detail", "url+file_id", "text"],
 )
 def test_a_servable_turn_is_not_refused(part):
-    """A servable turn must reach the no-model-loaded check, since only an accepted turn gets that far."""
+    """Only an accepted turn reaches the no-model-loaded check."""
     with _route_client() as client:
         response = client.post("/v1/responses", json = _body(part))
 

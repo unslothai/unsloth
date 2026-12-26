@@ -7,7 +7,7 @@ import test from "node:test";
 import { pythonToolImagePath } from "../src/components/assistant-ui/python-tool-image-path.ts";
 
 test("escapes Python tool image path segments", () => {
-  // Proxies reject or decode an encoded slash, so ids with separators go in the query.
+  // Proxies mangle an encoded slash.
   assert.equal(
     pythonToolImagePath("session/id", "loss curve #1.png"),
     "/api/inference/sandbox/_/loss%20curve%20%231.png?session=session%2Fid",

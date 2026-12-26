@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF image picks PyTorch cannot hold on this Mac: they load on the native engine instead of being refused.
-
-PyTorch keeps the image model, a 16-bit or INT8 text encoder and the VAE in memory together. sd.cpp maps every file, so
-its weights stay file pages, and its auto-fit reads what does not fit from the disk. Only a text encoder or VAE may end
-up there (one read per picture): a Mac whose GPU cannot keep the image model itself, 8 GB ones included, is refused."""
+"""Routes GGUF image picks PyTorch cannot hold on this Mac to the native engine."""
 
 from __future__ import annotations
 
@@ -28,11 +24,11 @@ logger = logging.getLogger(__name__)
 
 MAC_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT"
 
-# sd.cpp's auto-fit (src/core/backend_fit.cpp): the image model stays on the GPU when it fits beside these.
+# Mirrors sd.cpp's auto-fit (src/core/backend_fit.cpp).
 _ENGINE_COMPUTE_MIB = 2048
 _ENGINE_GPU_MARGIN_MIB = 512
 
-# Hosted INT8 encoder file + VAE at bf16, as the load counts them; the rounded-up family table would move picks that fit.
+# Hosted INT8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
 _HOSTED_COMPANIONS_MIB = {
     "flux.2-dev": 23491,
     "flux.3-klein": 5164,
@@ -44,7 +40,7 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# Hub sizes already read, so the plan and the load of one pick answer alike.
+# Cached so the plan and the load of one pick answer alike.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
 
@@ -73,7 +69,6 @@ def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network:
 
 
 def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> bool:
-    """Whether the load's own weight check refuses this pick even on a Mac with little else open."""
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
     from core.inference.diffusion_memory import (
         estimate_gguf_resident_mib,
@@ -106,7 +101,6 @@ def _outgrows(fam: DiffusionFamily, base: str, gguf_bytes: int, target: Any) -> 
 
 
 def _native_holds(gguf_bytes: int) -> bool:
-    """Whether the native engine keeps the image model in memory for every step."""
     from core.inference import diffusion_memory as dm
 
     total, _free = dm._system_memory_mib()
@@ -139,9 +133,7 @@ def gguf_outgrows_mac(
     allow_oversized: bool = False,
     allow_network: bool = True,
 ) -> bool:
-    """True when an automatic load of this GGUF belongs on the native engine because PyTorch would refuse it here.
-    ``load_blocker`` (``mlx_load_blocker``) names an option only PyTorch honours; ``allow_oversized`` is the user's
-    Load anyway, which PyTorch never refuses. Anything unread answers False."""
+    """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env
 
     off = os.environ.get(MAC_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
