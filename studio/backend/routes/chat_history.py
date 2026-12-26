@@ -1188,34 +1188,6 @@ def _cancel_deleted_research_runs(request: Request, run_ids: list[str]) -> None:
             )
 
 
-def _cancel_active_research(request: Request, thread_ids: list[str]) -> None:
-    if not thread_ids:
-        return
-    try:
-        from storage import research_runs_db
-    except Exception:  # noqa: BLE001 - research storage optional/unavailable
-        return
-    supervisor = getattr(request.app.state, "research_supervisor", None)
-    for thread_id in thread_ids:
-        try:
-            active = research_runs_db.list_active(thread_id)
-        except Exception:  # noqa: BLE001
-            continue
-        for run in active:
-            try:
-                status = research_runs_db.request_cancel(run["id"])
-                if status == "cancelling" and (
-                    supervisor is not None or policy.installation_has_managed_accounts()
-                ):
-                    cancel_account_run(request, run["id"], supervisor_name = "research_supervisor")
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "chat_history.cancel_active_research_failed run_id=%s",
-                    run.get("id"),
-                    exc_info = True,
-                )
-
-
 def _cancel_research_runs(request: Request, run_ids: list[str]) -> None:
     if not run_ids:
         return
