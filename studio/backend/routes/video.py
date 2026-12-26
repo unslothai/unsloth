@@ -2087,9 +2087,7 @@ async def update_gallery_video_flags(
     from core.inference import video_gallery
 
     try:
-        record = await asyncio.to_thread(
-            video_gallery.set_flags, video_id, archived = patch.archived
-        )
+        record = await asyncio.to_thread(video_gallery.set_flags, video_id, archived = patch.archived)
     except OSError as exc:
         # The client applied this optimistically; a silent miss would undo on reload.
         logger.warning("video_gallery.set_flags_failed: %s", exc)

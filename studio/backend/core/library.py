@@ -574,7 +574,6 @@ def _media_details(record: dict) -> dict:
 
 def pins_to_favorites() -> None:
     from core.inference import gallery_flags
-
     for kind in ("image", "video", "audio"):
         try:
             gallery_flags.pins_to_favorites(_gallery(kind).module.gallery_dir(), kind)
