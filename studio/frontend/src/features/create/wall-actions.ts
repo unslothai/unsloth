@@ -10,6 +10,7 @@ import {
   notifyArchiveChanged,
   notifyGalleryChanged,
 } from "@/lib/gallery-flags";
+import { settleEach } from "@/lib/settle-each";
 import { toast } from "@/lib/toast";
 import { offerUndoDelete } from "@/lib/undoable-delete";
 
@@ -77,7 +78,7 @@ async function change(
   const done: string[] = [];
   try {
     await useLibraryStore.getState().patchMedia(ids, patch, async () => {
-      const results = await Promise.allSettled(ids.map(request));
+      const results = await settleEach(ids, request);
       results.forEach(
         (result, i) => result.status === "fulfilled" && done.push(ids[i]),
       );
@@ -127,13 +128,16 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
             .items.filter(({ archived }) => !archived)
             .map(({ id }) => id),
         );
-        await Promise.all(
-          gone
-            .filter((id) => !kept.has(id))
-            .map((id) =>
-              send(id, "DELETE", { keepalive: leaving, mayBeGone: true }),
-            ),
-        );
+        const doomed = gone.filter((id) => !kept.has(id));
+        const remove = (id: string) =>
+          send(id, "DELETE", { keepalive: leaving, mayBeGone: true });
+        // A closing page runs nothing later, so all of them go out now.
+        if (leaving) await Promise.all(doomed.map(remove));
+        else {
+          const results = await settleEach(doomed, remove);
+          const failed = results.find(({ status }) => status === "rejected");
+          if (failed?.status === "rejected") throw failed.reason;
+        }
         if (!leaving) announce(gone, true);
       },
     },
