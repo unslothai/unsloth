@@ -7531,6 +7531,7 @@ export const zhCN = {
     skippedUpdates: "已暂时跳过 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "无需重启",
+    takenBack: "{component} {version} 存在缺陷，已被撤回。更新将恢复到 {target}。",
     downloadSize: "下载大小 {size}",
     backendChange: "{change} 后端",
     updating: "正在更新 {component}...",
