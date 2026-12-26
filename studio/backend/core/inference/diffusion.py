@@ -22351,7 +22351,7 @@ class DiffusionBackend:
                         q21_answer = None
 
                         def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
-                            """``(guard kwargs, verdict or the refusal, undo)``; the same answer while the card's
+                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the card's
                             free memory is the same"""
                             nonlocal q21_answer
                             cur = cur or _guard_kwargs()
@@ -22365,7 +22365,8 @@ class DiffusionBackend:
                                         *q21_host_prefix.admit(state.pipe, cur, **q21_edit),
                                     )
                                 except ImageActivationShortfallError as exc:
-                                    q21_answer = (cur, exc, None)
+                                    # not the exception: its traceback would keep this request in memory
+                                    q21_answer = (cur, str(exc), None)
                             return q21_answer
 
                         # the room above and the released groups emptied PyTorch's cache just now
@@ -22374,11 +22375,11 @@ class DiffusionBackend:
                             guard_target.torch_device,
                             _admit_q21(guard_kwargs),
                             _admit_q21,
-                            lambda ans: isinstance(ans[1], ImageActivationShortfallError)
+                            lambda ans: isinstance(ans[1], str)
                             or (ans[1] is None and _guard_refuses(ans[0])),
                         )
-                        if isinstance(verdict, ImageActivationShortfallError):
-                            raise verdict
+                        if isinstance(verdict, str):
+                            raise ImageActivationShortfallError(verdict)
                     if verdict is None:
                         try:
                             if not asked_again:

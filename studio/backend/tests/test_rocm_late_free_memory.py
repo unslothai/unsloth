@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import gc
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -215,3 +216,21 @@ def test_combining_pictures_with_little_free_system_memory_is_checked_again(
         with pytest.raises(diffusion.ImageActivationShortfallError, match = "free system memory"):
             generate(1024)
         assert card.now == pytest.approx(R._GIVEN_BACK_S, abs = 0.03)
+
+
+def test_a_refused_combination_does_not_stay_in_memory(backend21, monkeypatch, card):  # noqa: F811
+    generate, _pipe = _q21_edit(backend21, monkeypatch, card, True, 3_000)
+    gc.collect()
+    gc.disable()
+    try:
+        try:
+            generate(1024)
+        except diffusion_memory.ImageActivationShortfallError as exc:
+            message = str(exc)
+        kept = [
+            o for o in gc.get_objects() if type(o) is diffusion_memory.ImageActivationShortfallError
+        ]
+    finally:
+        gc.enable()
+    assert "free system memory" in message
+    assert not kept
