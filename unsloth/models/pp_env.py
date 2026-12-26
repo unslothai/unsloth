@@ -2010,6 +2010,9 @@ def _pp_training_step(
     **kwargs,
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
+    from .int8_lora_stage import settle
+
+    settle(self, stage, inputs)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
