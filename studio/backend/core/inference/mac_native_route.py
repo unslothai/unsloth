@@ -43,11 +43,11 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# (Q4_K_M, default) where the PC decides, else one size.
+# (Q4_K_M, default, BF16 if larger) where the quant can be chosen, else one size.
 _ENGINE_ENCODER_MIB = {
     "flux.1": (9318,),
     "flux.1-kontext": (9318,),
-    "flux.2-dev": (13670, 23894),
+    "flux.2-dev": (13670, 23894, 44969),
     "flux.2-klein": (2382, 7678),
     "flux.2-klein-9b": (4795, 15629),
     "flux.3-klein": (4082,),
@@ -151,7 +151,10 @@ def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
     sizes = _ENGINE_ENCODER_MIB.get(name)
     if sizes is None:
         return None
-    return sizes[0 if "Q4_K_M" == sd_cpp_text_encoder_quant() else -1]
+    tag = sd_cpp_text_encoder_quant()
+    if tag in ("Q4_K_M", "BF16"):
+        return sizes[0 if tag == "Q4_K_M" else -1]
+    return sizes[:2][-1]
 
 
 def _native_holds(

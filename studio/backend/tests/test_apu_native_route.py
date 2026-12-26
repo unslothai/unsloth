@@ -167,7 +167,7 @@ def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch)
         if fam.single_file_is_pipeline:
             continue
         for base in (fam.base_repo, *(fam.named_variant_bases or ())):
-            for tag in (None, "Q4_K_M"):
+            for tag in (None, "Q4_K_M", "BF16"):
                 small(tag)
                 mib = route._windows_encoder_mib(fam, base)
                 assert mib, f"{fam.name} ({base}) has no size in _ENGINE_ENCODER_MIB"
@@ -176,6 +176,18 @@ def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch)
                     encoders = families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
                 files = families._with_text_encoder_quant(encoders, tag)
                 assert sizes.setdefault(files, mib) == mib, f"{fam.name}: same files, other size"
+    assert len(set(sizes.values())) == len(sizes)
+
+
+def test_a_bf16_encoder_that_outgrows_the_ram_keeps_the_refusal(ryzen, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    pick = ("unsloth/FLUX.2-dev-GGUF", "flux2-dev-Q3_K_M.gguf")
+    _real_windows_pc(ryzen, monkeypatch, 48)
+    monkeypatch.setitem(route._GGUF_BYTES, pick, 15096 * MIB)
+    assert _outgrows(pick) is True
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "bf16")
+    assert _outgrows(pick) is False
 
 
 def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
