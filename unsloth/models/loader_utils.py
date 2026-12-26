@@ -3117,10 +3117,9 @@ def _quantized_from(source, original):
         )
 
 
-# Our 4-bit repos whose name does not give the original away. The weights are compared all the same.
 _16BIT_ORIGINALS = {
     "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit-fp8ngram": "unsloth/Qwen4-35B-A3B",
-    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",  # the same repo, renamed
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",
 }
 
 
