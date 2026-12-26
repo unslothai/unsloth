@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 and Krea-2 load their Qwen3-VL text encoder without its unread vision tower (dense, int8 ConvRot and fp8
-files alike), with bit-identical text embeddings; families that run the tower keep it."""
 
 from __future__ import annotations
 
@@ -109,8 +107,7 @@ def test_drop_frees_the_tower_of_either_qwen3_vl_class(cls_name):
 
 
 def test_a_stub_torch_in_sys_modules_keeps_the_stand_in_a_module_and_the_drop_working(monkeypatch):
-    # Backend tests stub ``torch`` / ``torch.nn`` in sys.modules; a scope or a drop that runs then must still see the
-    # real nn.Module, or the stand-in is set as a plain attribute and the drop reports no tower.
+    # With torch.nn stubbed in sys.modules, scope and drop must still see the real nn.Module.
     import sys
 
     from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
@@ -127,9 +124,16 @@ def test_a_stub_torch_in_sys_modules_keeps_the_stand_in_a_module_and_the_drop_wo
 
 
 def test_only_text_only_families_drop_and_the_kill_switch_keeps_it(monkeypatch):
-    for family in ("flux.3-klein", "flux.3-klein-base", "krea-2"):
+    for family in (
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "hunyuanimage-2.1",
+        "krea-2",
+        "qwen-image",
+        "qwen-image-layered",
+    ):
         assert tv.family_drops_vision_tower(family)
-    # Their edit / reference modes run the tower.
+    # Their edit / reference modes run the tower (or have their own post-load policy).
     for family in (
         "qwen-image-edit",
         "qwen-image-2.1",
@@ -141,6 +145,7 @@ def test_only_text_only_families_drop_and_the_kill_switch_keeps_it(monkeypatch):
         assert not tv.family_drops_vision_tower(family)
     monkeypatch.setenv(tv.DROP_VISION_ENV, "0")
     assert not tv.family_drops_vision_tower("flux.3-klein")
+    assert not tv.family_drops_vision_tower("qwen-image")
 
 
 def test_moss_keeps_its_drop():
@@ -386,15 +391,27 @@ def _pipe_kwargs(family, mode):
 
 @pytest.fixture
 def reads(monkeypatch):
-    """Every tensor name a pre-cast load reads from its safetensors file."""
     import safetensors
+    import transformers.modeling_utils as mu
 
     seen: list = []
     real = safetensors.safe_open
 
+    class _SliceSpy:
+        def __init__(self, name, inner):
+            self._name = name
+            self._inner = inner
+
+        def __getitem__(self, item):
+            seen.append(self._name)
+            return self._inner[item]
+
+        def __getattr__(self, attr):
+            return getattr(self._inner, attr)
+
     class _Spy:
         def __init__(self, *a, **k):
-            self._h = real(*a, **k)
+            self._h = self._inner = real(*a, **k)
 
         def __enter__(self):
             self._inner = self._h.__enter__()
@@ -407,10 +424,15 @@ def reads(monkeypatch):
             seen.append(name)
             return self._inner.get_tensor(name)
 
+        def get_slice(self, name):
+            return _SliceSpy(name, self._inner.get_slice(name))
+
         def __getattr__(self, name):
             return getattr(self._inner, name)
 
     monkeypatch.setattr(safetensors, "safe_open", _Spy)
+    if hasattr(mu, "safe_open"):
+        monkeypatch.setattr(mu, "safe_open", _Spy)
     return seen
 
 
@@ -449,3 +471,273 @@ def test_a_family_that_runs_the_tower_still_reads_it(tmp_path, monkeypatch):
     assert vis and vis <= set(kept) and not vis & set(skipped)
     assert set(kept) - set(skipped) == vis
     shutil.rmtree(tmp_path, ignore_errors = True)
+
+
+QWEN25_VOCAB = 320
+
+
+def _qwen25_config():
+    pytest.importorskip("transformers.models.qwen2_5_vl")
+    from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import (
+        Qwen2_5_VLConfig,
+        Qwen2_5_VLTextConfig,
+        Qwen2_5_VLVisionConfig,
+    )
+
+    config = Qwen2_5_VLConfig(
+        vision_config = Qwen2_5_VLVisionConfig(
+            depth = 2,
+            hidden_size = 64,
+            intermediate_size = 128,
+            num_heads = 4,
+            out_hidden_size = HIDDEN,
+        ).to_dict(),
+        text_config = Qwen2_5_VLTextConfig(
+            hidden_size = HIDDEN,
+            intermediate_size = 512,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            vocab_size = QWEN25_VOCAB,
+            tie_word_embeddings = True,
+            bos_token_id = 1,
+            eos_token_id = 2,
+            pad_token_id = 0,
+            rope_scaling = {"rope_type": "default", "mrope_section": [16, 8, 8]},
+        ).to_dict(),
+        tie_word_embeddings = True,
+    )
+    config._attn_implementation = "sdpa"
+    return config
+
+
+def _qwen25_encoder(cls_name = "Qwen2_5_VLForConditionalGeneration", seed = 0):
+    import transformers
+    torch.manual_seed(seed)
+    return getattr(transformers, cls_name)(_qwen25_config()).eval()
+
+
+@pytest.mark.parametrize("cls_name", ["Qwen2_5_VLModel", "Qwen2_5_VLForConditionalGeneration"])
+def test_qwen25_vl_from_pretrained_in_scope_skips_tower_and_cast_cache_ignores_it(
+    tmp_path, cls_name
+):
+    import transformers
+    from core.inference import diffusion_cast_cache as cc
+
+    _qwen25_encoder(cls_name, seed = 11).save_pretrained(tmp_path)
+    cls = getattr(transformers, cls_name)
+    full = cls.from_pretrained(tmp_path, dtype = torch.float32).eval()
+    with tv.vision_tower_skipped():
+        lean, info = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
+    lean = lean.eval()
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    assert tv.drop_vision_tower(lean)
+    assert not _vision_params(lean) and _vision_params(full)
+    assert tv.vision_dropped(lean)
+    assert _same_hidden(full, lean, _ids())
+
+    # Base-repo cast-cache entries are shared across Qwen-Image and Qwen-Image-Edit: never capture a towerless build.
+    cand = cc.CastCandidate(
+        component = "text_encoder",
+        library = "transformers",
+        class_name = cls_name,
+        cls = cls,
+        dtype = torch.float16,
+        source = str(tmp_path),
+        shards = [],
+        config_path = str(tmp_path / "config.json"),
+        key = "k",
+        parts = {},
+    )
+    assert cc.capture(types.SimpleNamespace(text_encoder = lean), [cand]) == []
+    assert len(cc.capture(types.SimpleNamespace(text_encoder = full), [cand])) == 1
+
+
+@pytest.mark.parametrize("mode", ["int8", "fp8"])
+@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-layered", "hunyuanimage-2.1"])
+def test_qwen25_vl_precast_skips_tower_while_qwen_image_edit_keeps_it(
+    tmp_path, reads, monkeypatch, family, mode
+):
+    monkeypatch.setattr(ps, "_torchao_helpers", lambda: None)
+    import huggingface_hub
+    import transformers
+
+    monkeypatch.setattr(
+        transformers.AutoConfig, "from_pretrained", lambda *_a, **_k: _qwen25_config()
+    )
+    monkeypatch.setattr(
+        huggingface_hub, "hf_hub_download", lambda *a, **k: pytest.fail("the Hub was asked")
+    )
+    root = tmp_path / "qwen_mirror"
+    enc = _qwen25_encoder("Qwen2_5_VLForConditionalGeneration", seed = 13)
+    base = detect_family("", override = "qwen-image").base_repo
+    _write(
+        root / "unsloth/Qwen-Image-FP8/Qwen-Image-text_encoder-INT8-ConvRot.safetensors",
+        _int8_state(enc),
+        tpq.TE_PREQUANT_FORMAT_INT8_CONVROT,
+        "int8",
+        "Qwen2_5_VLForConditionalGeneration",
+        base,
+    )
+    _write(
+        root / "unsloth/Qwen-Image-FP8/Qwen-Image-text_encoder-FP8.safetensors",
+        _fp8_state(_qwen25_encoder("Qwen2_5_VLForConditionalGeneration", seed = 13)),
+        tpq.TE_PREQUANT_FORMAT,
+        "fp8",
+        "Qwen2_5_VLForConditionalGeneration",
+        base,
+    )
+    monkeypatch.setenv(tpq.TE_PREQUANT_MIRROR_ENV, str(root))
+
+    reads.clear()
+    lean = _pipe_kwargs(family, mode)["text_encoder"]
+    assert reads and not [n for n in reads if tv.is_vision_tower_key(n)]
+    assert getattr(lean, tpq.TE_PREQUANT_SCHEME_ATTR) == mode
+    assert not tv.has_vision_tower(lean) and not _vision_params(lean)
+
+    # Qwen-Image-Edit shares the exact same hosted file and must still read and retain its vision tower.
+    reads.clear()
+    edit_te = _pipe_kwargs("qwen-image-edit", mode)["text_encoder"]
+    assert [n for n in reads if tv.is_vision_tower_key(n)] and _vision_params(edit_te)
+
+    reads.clear()
+    monkeypatch.setenv(tv.DROP_VISION_ENV, "0")
+    full = _pipe_kwargs(family, mode)["text_encoder"]
+    assert [n for n in reads if tv.is_vision_tower_key(n)] and _vision_params(full)
+    assert _same_hidden(full, lean, _ids())
+
+
+def _tiny_qwen_tokenizer(dst):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import Qwen2Tokenizer
+
+    bs = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    cs = list(bs)
+    extra = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + extra)
+            extra += 1
+    vocab = {"<|endoftext|>": 0, "<|im_start|>": 1, "<|im_end|>": 2}
+    for code in cs:
+        vocab.setdefault(chr(code), len(vocab))
+    while len(vocab) < QWEN25_VOCAB:
+        vocab[f"<|extra_{len(vocab)}|>"] = len(vocab)
+    vocab_path = dst / "vocab.json"
+    merges_path = dst / "merges.txt"
+    dst.mkdir(parents = True, exist_ok = True)
+    vocab_path.write_text(json.dumps(vocab), encoding = "utf-8")
+    merges_path.write_text("#version: 0.2\n", encoding = "utf-8")
+    tk = Tokenizer(models.BPE(vocab = vocab, merges = []))
+    tk.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    try:
+        return Qwen2Tokenizer(
+            tokenizer_object = tk,
+            unk_token = "<|endoftext|>",
+            eos_token = "<|endoftext|>",
+            pad_token = "<|endoftext|>",
+        )
+    except TypeError:
+        return Qwen2Tokenizer(
+            vocab_file = str(vocab_path),
+            merges_file = str(merges_path),
+            unk_token = "<|endoftext|>",
+            eos_token = "<|endoftext|>",
+            pad_token = "<|endoftext|>",
+        )
+
+
+def test_diffusion_backend_qwen_image_loads_and_renders_without_reading_vision_tower(
+    tmp_path, reads, monkeypatch
+):
+    diffusers = pytest.importorskip("diffusers")
+
+    from core.inference import diffusion as diff_mod
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    repo_dir = tmp_path / "qwen_repo"
+    torch.manual_seed(17)
+    te = _qwen25_encoder("Qwen2_5_VLForConditionalGeneration", seed = 17)
+    tok = _tiny_qwen_tokenizer(tmp_path / "tok_seed")
+    vae = diffusers.AutoencoderKLQwenImage(
+        base_dim = 16,
+        z_dim = 16,
+        dim_mult = [1, 1],
+        num_res_blocks = 1,
+        temperal_downsample = [False],
+    ).eval()
+    dit = diffusers.QwenImageTransformer2DModel(
+        patch_size = 2,
+        in_channels = 64,
+        out_channels = 16,
+        num_layers = 1,
+        attention_head_dim = 32,
+        num_attention_heads = 2,
+        joint_attention_dim = HIDDEN,
+        axes_dims_rope = (8, 12, 12),
+    ).eval()
+    sched = diffusers.FlowMatchEulerDiscreteScheduler()
+    diffusers.QwenImagePipeline(
+        scheduler = sched,
+        vae = vae,
+        text_encoder = te,
+        tokenizer = tok,
+        transformer = dit,
+    ).save_pretrained(repo_dir)
+
+    cpu_target = DiffusionDeviceTarget(
+        device = "cpu",
+        dtype = torch.float32,
+        backend = "cpu",
+        vendor = None,
+        supports_model_cpu_offload = False,
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
+    )
+    monkeypatch.setattr(diff_mod, "resolve_diffusion_device_target", lambda *_a, **_k: cpu_target)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CAST_CACHE", "0")
+
+    def _load_and_render(drop_env: str, expect_vis: bool):
+        monkeypatch.setenv(tv.DROP_VISION_ENV, drop_env)
+        reads.clear()
+        backend = DiffusionBackend()
+        status = backend.load_pipeline(
+            "Qwen/Qwen-Image-2512",
+            model_kind = "pipeline",
+            _base_local_dir = str(repo_dir),
+            local_files_only = True,
+            transformer_quant = "none",
+            text_encoder_quant = "none",
+            speed_mode = "off",
+        )
+        assert status["loaded"] is True
+        try:
+            pipe = backend._state.pipe
+            vis_reads = [n for n in reads if tv.is_vision_tower_key(n)]
+            has_vis = tv.has_vision_tower(pipe.text_encoder) or bool(
+                _vision_params(pipe.text_encoder)
+            )
+            assert bool(vis_reads) is expect_vis and has_vis is expect_vis
+            result = backend.generate(
+                prompt = "a vivid photograph of a cat sitting on a wooden bench in warm sunlight",
+                width = 256,
+                height = 256,
+                steps = 2,
+                guidance = 1.0,
+                seed = 7,
+            )
+            rendered = result["images"][0]
+            assert rendered
+            return rendered
+        finally:
+            backend.unload()
+
+    lean_img = _load_and_render("1", expect_vis = False)
+    full_img = _load_and_render("0", expect_vis = True)
+    assert lean_img == full_img

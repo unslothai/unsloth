@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# DPO with a PEFT policy and no ref_model adds a frozen "ref" adapter (TRL 1.x). PEFT then saves the trainable
-# "default" adapter at the checkpoint root and "ref" under ref/. On resume, Trainer._load_from_checkpoint sees
-# the ref/ subdirectory and loads only subdirectories, so the policy restarts from its initial weights.
+# If ref/ exists, Trainer resume skips the root policy adapter.
 
 import importlib.util
 import pathlib
@@ -45,16 +43,14 @@ def _peft_model(seed, with_ref = True):
         num_key_value_heads = 2,
     )
     base = LlamaForCausalLM(config)
-    base._unsloth_full_finetuning = False  # what an Unsloth load stamps
+    base._unsloth_full_finetuning = False
     lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj"])
     model = peft.get_peft_model(base, lora)
     if with_ref:
-        # What TRL's DPOTrainer does for a PEFT policy without a ref_model.
         model.add_adapter("ref", model.peft_config["default"])
         for name, param in model.named_parameters():
             if ".default." in name:
                 model.get_parameter(name.replace(".default.", ".ref.")).data.copy_(param.data)
-    # Distinct values per seed: a "trained" policy that differs from its frozen reference.
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():
         for name, param in model.named_parameters():
@@ -88,9 +84,7 @@ def test_resume_restores_trainable_policy_next_to_reference(tmp_path, with_ref):
     after = _adapter(model, "default")
     assert after.keys() == expected_policy.keys() and len(after) == 8
     for name, p in after.items():
-        assert (
-            p is policy[name]
-        ), name  # same Parameter objects: an optimizer built earlier keeps them
+        assert p is policy[name], name  # An optimizer built earlier keeps the Parameter objects.
         assert p.requires_grad, name
         assert torch.equal(p.detach(), expected_policy[name]), name
     for name, p in _adapter(model, "ref").items():

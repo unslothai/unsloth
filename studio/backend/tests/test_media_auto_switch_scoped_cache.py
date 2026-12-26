@@ -68,6 +68,7 @@ class _Planner:
 @pytest.fixture
 def planner(monkeypatch):
     seen: list = []
+    monkeypatch.setattr(locality, "_SEARCHES", {})
     dit = {None: 20, "int8": 20, "fp8": 0}
     te = {None: 67, "int8": 0}
     monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
@@ -131,6 +132,45 @@ def test_nothing_cached_keeps_the_auto_shortfall(tmp_path, planner):
 
     assert locality.cached_build(arb.DIFFUSION, pick) == (87, {})
     assert len(seen) <= 18
+
+
+def test_a_found_build_is_tried_first_and_dropped_once_deleted(tmp_path, planner):
+    dit, te, seen = planner
+    pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
+    build = {"transformer_quant": "fp8", "text_encoder_quant": "int8"}
+    assert locality.cached_build(arb.DIFFUSION, pick) == (0, build)
+
+    seen.clear()
+    assert locality.cached_build(arb.DIFFUSION, pick) == (0, build)
+    assert seen == [(_REPO, None, None), (_REPO, "fp8", "int8")]
+
+    dit["fp8"] = 5
+    assert locality.cached_build(arb.DIFFUSION, pick) == (87, {})
+
+
+def test_only_the_catalog_reuses_a_miss_and_a_cache_change_ends_it(tmp_path, monkeypatch, planner):
+    dit, te, seen = planner
+    dit["fp8"] = 5
+    epoch = [1]
+    monkeypatch.setattr(locality, "_hf_cache_epoch", lambda: epoch[0])
+    pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
+    build = {"transformer_quant": "fp8", "text_encoder_quant": "int8"}
+
+    assert locality.cached_build(arb.DIFFUSION, pick, reuse_miss = True) == (87, {})
+    seen.clear()
+    assert locality.cached_build(arb.DIFFUSION, pick, reuse_miss = True) == (87, {})
+    assert len(seen) == 1
+
+    dit["fp8"] = 0
+    epoch[0] = 2
+    assert locality.cached_build(arb.DIFFUSION, pick, reuse_miss = True) == (0, build)
+
+    locality._SEARCHES.clear()
+    dit["fp8"] = 5
+    assert locality.cached_build(arb.DIFFUSION, pick, reuse_miss = True) == (87, {})
+    dit["fp8"] = 0
+    # A request never trusts a remembered miss.
+    assert locality.cached_build(arb.DIFFUSION, pick) == (0, build)
 
 
 def test_an_unanswered_plan_tries_no_other_build(tmp_path, monkeypatch, planner):
@@ -214,6 +254,8 @@ def _h3_plan_with_hub_down(
     cached,
     *,
     wrong_size = False,
+    blob = None,
+    sizes_out = None,
 ):
     from types import SimpleNamespace
 
@@ -240,9 +282,9 @@ def _h3_plan_with_hub_down(
         "_hub_file_is_loadable",
         staticmethod(lambda repo, name, revision = None, size = None: name in cached and size is None),
     )
-    monkeypatch.setattr("core.inference.video._cached_checkpoint_file", lambda repo, name: None)
+    monkeypatch.setattr("core.inference.video._cached_checkpoint_file", lambda repo, name: blob)
     return VideoBackend._h3_native_download_plan(
-        "unsloth/MiniMax-H3-GGUF", _H3_FILES[0], hf_token = None
+        "unsloth/MiniMax-H3-GGUF", _H3_FILES[0], hf_token = None, sizes_out = sizes_out
     )
 
 
@@ -250,6 +292,15 @@ def test_an_unanswered_hub_plans_a_cached_h3_gguf_from_the_cache(monkeypatch):
     plan = _h3_plan_with_hub_down(monkeypatch, set(_H3_FILES))
     assert not plan.get("plan_failed")
     assert plan["entries"] == [] and plan["total_bytes"] == 0
+
+
+def test_the_cached_h3_plan_reports_file_sizes_for_the_memory_check(tmp_path, monkeypatch):
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"x" * 7)
+    sizes: dict = {}
+    plan = _h3_plan_with_hub_down(monkeypatch, set(_H3_FILES), blob = blob, sizes_out = sizes)
+    assert plan["required_bytes"] == 28 and plan["checkpoint_bytes"] == 7
+    assert sizes == dict.fromkeys(_H3_FILES, 7)
 
 
 def test_an_unanswered_hub_with_a_file_missing_stays_unverified(monkeypatch):

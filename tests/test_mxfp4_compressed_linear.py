@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """compressed-tensors ``mxfp4-pack-quantized`` Linears stay packed and train through."""
 
@@ -164,8 +154,7 @@ def test_dequant_matches_compressed_tensors_decompress(device):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_torch_fp16_decode_rounds_once_for_every_finite_scale(device):
-    # E8M0 1..254 (0xFF is NaN): past fp16's range a value is inf, a zero nibble stays +-0, small ones go subnormal.
-    # torch < 2.12's ldexp built 2^e in fp16, so 0 * 2^16 was NaN, 2^-10 * 2^20 inf and 6 * 2^-25 zero.
+    # torch < 2.12's ldexp built 2^e in fp16; scale 0xFF is NaN.
     packed, scale = _random_packed(8, 64, low = 1, high = 255)
     packed[0, :16] = torch.arange(0, 256, 16, dtype = torch.uint8)
     packed[1, :16] = torch.arange(0, 16, dtype = torch.uint8)
@@ -739,6 +728,8 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     x = torch.randn(3, 64, generator = torch.Generator().manual_seed(0)).to(torch.bfloat16)
     base = packed_model.base_model.model[0].base_layer
     packed_bytes, scale = base.weight_packed, base.weight_scale
+    # merge_and_unload keeps a light LoRA by its own rounding, merge_adapter rounds to nearest.
+    dense_unloaded = copy.deepcopy(dense_model).merge_and_unload()
     with torch.no_grad():
         with_lora = packed_model(x)
         packed_model.merge_adapter()
@@ -758,7 +749,7 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     torch.testing.assert_close(merged.float(), with_lora.float(), atol = 2e-2, rtol = 2e-2)
     unloaded = packed_model.merge_and_unload()
     assert type(unloaded[0]) is nn.Linear
-    assert torch.equal(unloaded[0].weight, dense_model.base_model.model[0].base_layer.weight)
+    assert torch.equal(unloaded[0].weight, dense_unloaded[0].weight)
 
 
 def _write_tiny_mxfp4_llama(root):

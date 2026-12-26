@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A split GGUF loaded by repo id: transformers downloads only `gguf_file` (the first shard). The other shards are
-fetched into the same Hub snapshot (same revision) instead of failing with "needs all N shards next to it"."""
+"""A split GGUF loaded by repo id must fetch its other shards from the same revision."""
 
 import os
 
@@ -13,8 +12,7 @@ from unsloth.models import gguf_packed  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _fresh_hub_options():
-    """Every real load sets gguf_packed._HUB_OPTIONS first; these tests call gguf_split_paths directly, so a
-    load with local_files_only = True earlier in the same xdist worker would otherwise skip the fetch."""
+    """Real loads set _HUB_OPTIONS first; reset it so an earlier local_files_only load cannot skip the fetch."""
     token = gguf_packed._HUB_OPTIONS.set((False, None))
     try:
         yield

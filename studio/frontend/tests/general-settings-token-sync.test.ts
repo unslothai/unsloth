@@ -202,6 +202,10 @@ function generalTab(initialToken: string) {
       loadTrayIconVisible: noop,
       updateTrayIconVisible: noop,
     },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
+    },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,

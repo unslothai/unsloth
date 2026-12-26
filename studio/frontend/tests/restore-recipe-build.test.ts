@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { pickRunsRecipe, recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 function restoreBody(page: string, end: string): string {
@@ -55,4 +55,32 @@ test("Video Restore names a different model without loading it", () => {
   assert.match(body, /recipeModelToReload\(video, restoreStatusRef\.current, ggufQuantLabel\)/);
   assert.match(body, /toast\.info\(`This clip was made with \$\{reloadModel\}`/);
   assert.doesNotMatch(body, /handleModelSelect|loadModel\(/);
+});
+
+test("a pick is matched to the recipe by repo, file and folder", () => {
+  const repo = { model: "Org/Model", model_kind: "pipeline" };
+  assert.ok(pickRunsRecipe(repo, "org/model"));
+  assert.ok(!pickRunsRecipe(repo, "org/other"));
+  assert.ok(!pickRunsRecipe(repo, "org/model", "model-Q4_K_M.gguf"));
+  assert.ok(pickRunsRecipe({ ...repo, model: "/cache/snap" }, "org/model", null, "/cache/snap"));
+  const q8 = { model: "org/model-GGUF", model_kind: "gguf", gguf_filename: "model-Q8_0.gguf" };
+  assert.ok(pickRunsRecipe(q8, "org/model-GGUF", "model-Q8_0.gguf"));
+  assert.ok(pickRunsRecipe(q8, "org/model-GGUF/model-Q8_0.gguf"));
+  assert.ok(!pickRunsRecipe(q8, "org/model-GGUF", "model-Q4_K_M.gguf"));
+  assert.ok(!pickRunsRecipe(q8, "org/model-GGUF"));
+  const local = { model: "C:\\models", model_kind: "gguf", gguf_filename: "mine.gguf" };
+  assert.ok(pickRunsRecipe(local, "C:/models/mine.gguf", "mine.gguf"));
+  assert.ok(!pickRunsRecipe(local, "C:/models/other.gguf", "other.gguf"));
+  const file = { model: "/models", model_kind: "single_file", gguf_filename: "mine.safetensors" };
+  assert.ok(pickRunsRecipe(file, "/models/mine.safetensors", "mine.safetensors"));
+  assert.ok(!pickRunsRecipe(file, "/models/other.safetensors", "other.safetensors"));
+  const other = { loaded: true, repo_id: "/models", model_kind: "single_file", gguf_filename: "other.safetensors" };
+  assert.equal(recipeModelToReload(file, other), "/models");
+  assert.equal(recipeModelToReload(file, { ...other, gguf_filename: "mine.safetensors" }), null);
+  // The Video page picks a catalog file as repo/file and passes what it loads from on its own.
+  const dev = { model: "Lightricks/LTX-2.3", model_kind: "single_file", gguf_filename: "ltx-2.3-22b-dev.safetensors" };
+  assert.ok(!pickRunsRecipe(dev, "Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors", null, "Lightricks/LTX-2.3"));
+  assert.ok(pickRunsRecipe({ ...dev, model: "/cache/snap" }, "Lightricks/LTX-2.3/ltx-2.3-22b-dev.safetensors", null, "/cache/snap"));
+  // Recorded before builds were.
+  assert.ok(pickRunsRecipe({ model: "org/model-GGUF" }, "org/model-GGUF", "model-Q4_K_M.gguf"));
 });

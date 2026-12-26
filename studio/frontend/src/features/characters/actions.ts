@@ -9,6 +9,7 @@ import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
@@ -19,28 +20,25 @@ import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
 import { applyMacros, applyNameMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
+import { queueTemporaryCharacterChat } from "./temporary-chat";
 import type { Character, Persona } from "./types";
 
 type T = ReturnType<typeof useT>;
 
-export async function startCharacterChat(
-  characterIds: string[],
-  options: { projectId?: string | null } = {},
-): Promise<string> {
+async function characterChatInput(characterIds: string[]) {
   const store = useCharactersStore.getState();
-  // Not swallowed: unloaded personas would address the stored greetings to the account instead.
+  // Not swallowed: unloaded personas would address stored greetings to the account.
   if (store.personasStatus !== "ready") await store.refreshPersonas();
   const persona = resolvePersona(null, useCharactersStore.getState().personas);
   const missing = [...new Set(characterIds)].filter((id) => !useCharactersStore.getState().characters[id]);
   for (const full of await Promise.all(missing.map((id) => charactersApi.getCharacter(id).catch(() => null)))) {
     if (full) useCharactersStore.getState().upsert(full);
   }
-  // Resolved here, where the user's clock and locale are, and stored once so history never rerolls.
+  // Macros resolve here with the user's clock and locale, once, so history never rerolls.
   const { characters } = useCharactersStore.getState();
   const cast = [...new Set(characterIds)].map((id) => characters[id]).filter((c): c is Character => Boolean(c));
   const group = cast.map((c) => c.name);
   const now = new Date();
-  // A failed read leaves them to the server, which fills in only the names.
   const groupOnly = await Promise.all(
     cast.map((c) =>
       cast.length > 1
@@ -56,30 +54,52 @@ export async function startCharacterChat(
       ),
     ]),
   );
-  // The selected model's levels: the server only knows what it has loaded, not a connection.
+  // Send the selected model's levels: the server only knows the model it has loaded, not a connection's.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
-  const created = await charactersApi.createCharacterChat({
+  return {
     characterIds,
     reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
     personaId: persona.id,
     userName: persona.name,
-    projectId: options.projectId ?? null,
     greetings,
-  });
+  };
+}
+
+export async function startCharacterChat(
+  characterIds: string[],
+  options: { projectId?: string | null } = {},
+): Promise<string> {
+  const input = await characterChatInput(characterIds);
+  const created = await charactersApi.createCharacterChat({ ...input, projectId: options.projectId ?? null });
+  const store = useCharactersStore.getState();
   writeBranchHead(created.threadId, created.headId);
   for (const id of characterIds) {
     const character = useCharactersStore.getState().characters[id];
-    if (character) store.upsert({ ...character, lastChatAt: now.getTime(), chatCount: character.chatCount + 1 });
+    if (character) store.upsert({ ...character, lastChatAt: Date.now(), chatCount: character.chatCount + 1 });
   }
   store.setScene(created.scene);
   notifyChatHistoryUpdated();
   return created.threadId;
 }
 
-/** Starts a chat and opens it; resolves false (after a toast) when it could not start. */
+async function startTemporaryCharacterChat(characterIds: string[]): Promise<string> {
+  const chat = await charactersApi.createTemporaryCharacterChat(await characterChatInput(characterIds));
+  const nonce = createNavigationNonce();
+  queueTemporaryCharacterChat(nonce, chat);
+  const runtime = useChatRuntimeStore.getState();
+  runtime.setActiveThreadId(null);
+  runtime.setActiveProjectId(null);
+  return nonce;
+}
+
+interface OpenChatOptions {
+  projectId?: string | null;
+  temporary?: boolean;
+}
+
 export function useOpenCharacterChat(): {
-  open: (characterIds: string[], options?: { projectId?: string | null }) => Promise<boolean>;
+  open: (characterIds: string[], options?: OpenChatOptions) => Promise<boolean>;
   starting: boolean;
 } {
   const t = useT();
@@ -87,13 +107,15 @@ export function useOpenCharacterChat(): {
   const [starting, setStarting] = useState(false);
   const busy = useRef(false);
   const open = useCallback(
-    async (characterIds: string[], options?: { projectId?: string | null }) => {
+    async (characterIds: string[], options?: OpenChatOptions) => {
       if (busy.current) return false;
       busy.current = true;
       setStarting(true);
       try {
-        const threadId = await startCharacterChat(characterIds, options);
-        void navigate({ to: "/chat", search: { thread: threadId } });
+        const search = options?.temporary
+          ? { new: await startTemporaryCharacterChat(characterIds) }
+          : { thread: await startCharacterChat(characterIds, options) };
+        void navigate({ to: "/chat", search });
         return true;
       } catch (error) {
         toast.error(t("characters.chat.startFailed"), { description: errorMessage(error) });
@@ -111,14 +133,14 @@ export function useOpenCharacterChat(): {
 export const CARD_EXTENSIONS = ".png,.json,.charx";
 const CARD_ACCEPT = `${CARD_EXTENSIONS},image/png,application/json`;
 
-/** Opens the file chooser for character cards; call it from a click (needs user activation). */
+/** Needs user activation: call from a click. */
 export function pickCardFiles(t: T): void {
   openFilePicker(CARD_ACCEPT, (files) => void importCards(files, t));
 }
 
 export async function importCards(files: File[], t: T): Promise<Character[]> {
   const imported: Character[] = [];
-  // A sign-in to another account mid-batch must not import the rest into it, nor show these there.
+  // An account switch mid-batch must not import into, or show in, the other account.
   const epoch = getAuthSessionEpoch();
   for (const file of files) {
     if (getAuthSessionEpoch() !== epoch) break;
@@ -175,7 +197,6 @@ export async function duplicateCharacter(character: Character, t: T): Promise<Ch
   }
 }
 
-/** Opens the file chooser and overwrites the character from the chosen card; chats stay. */
 export function pickReplacementCard(character: Character, t: T): void {
   openFilePicker(CARD_ACCEPT, (files) => {
     const file = files[0];
@@ -205,13 +226,13 @@ async function replaceFromCard(character: Character, file: File, t: T): Promise<
 }
 
 export async function makePersonaFromCharacter(character: Character, t: T): Promise<void> {
-  // A sign-out or account switch mid-way must not put this persona into the next session's list.
+  // An account switch mid-way must not add this persona to the next session's list.
   const epoch = getAuthSessionEpoch();
   const sameSession = () => getAuthSessionEpoch() === epoch;
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card (any-case <BOT>/<CHAR>/<USER> too).
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card.
       description: applyNameMacros(
         character.description.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
         "{{user}}",

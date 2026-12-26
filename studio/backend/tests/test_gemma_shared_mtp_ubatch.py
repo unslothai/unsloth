@@ -1,14 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared-KV Gemma 4 assistant launches with --spec-draft-n-ubatch = slots, so --fit sizes its
-compute buffer at the rows it drafts instead of the target's prompt ubatch."""
-
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -21,6 +16,8 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 import utils.models.gguf_metadata as gm  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("gemma_shared_mtp_ubatch")
 
 ON = {"supports_spec_draft_n_ubatch": True}
 SWITCH = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
@@ -74,45 +71,32 @@ CELLS = {
 }
 
 
-def _plans(root, extra_env):
-    out = root / "plan.json"
-    pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
-        [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
-            "--out",
-            str(out),
-            "-j",
-            "4",
-        ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
-        env = {**os.environ, "LAUNCH_PLAN_FILTER": pat, **extra_env},
+@pytest.fixture(scope = "module")
+def every_plan(tmp_path_factory):
+    cids = list(CELLS.values())
+    on, off, retry = H.plan_variants(
+        tmp_path_factory.mktemp("shared_mtp"),
+        [(cids, {}), (cids, {SWITCH: "0"}), (cids, {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"})],
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    with open(out) as f:
-        res = json.load(f)["results"]
-    assert set(res) == set(CELLS.values())
-    return {k: res[cid] for k, cid in CELLS.items()}
+    return {
+        name: {k: res[cid][0] for k, cid in CELLS.items()}
+        for name, res in (("on", on), ("off", off), ("retry", retry))
+    }
 
 
 @pytest.fixture(scope = "module")
-def plans(tmp_path_factory):
-    return _plans(tmp_path_factory.mktemp("shared_mtp_on"), {})
+def plans(every_plan):
+    return every_plan["on"]
 
 
 @pytest.fixture(scope = "module")
-def plans_off(tmp_path_factory):
-    return _plans(
-        tmp_path_factory.mktemp("shared_mtp_off"), {"LAUNCH_PLAN_ENV": json.dumps({SWITCH: "0"})}
-    )
+def plans_off(every_plan):
+    return every_plan["off"]
 
 
 @pytest.fixture(scope = "module")
-def plans_retry(tmp_path_factory):
-    return _plans(tmp_path_factory.mktemp("shared_mtp_retry"), {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"})
+def plans_retry(every_plan):
+    return every_plan["retry"]
 
 
 def _dnub(argv):
@@ -142,7 +126,6 @@ def test_kill_switch_restores_the_stock_launch(plans, plans_off, cell):
         argv = [x for x in argv if "llama_api_key" not in x]
         return [x for j, x in enumerate(argv) if j == 0 or argv[j - 1] != "--port"]
 
-    # Only the draft ubatch differs: the target's -c, -ub and MoE cache are planned as before.
     assert [os.path.basename(x) for x in strip(on)] == [os.path.basename(x) for x in norm(off)]
 
 
@@ -155,7 +138,7 @@ def test_text_only_retry_keeps_it(plans_retry, cell):
 
 
 def test_existing_draft_ubatch_rules_win(plans):
-    # The resident 24 GB plan is priced at one row per slot (64 with UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0).
+    # The resident 24 GB plan is priced at one row per slot.
     assert _dnub(plans["resident"]["argv"]) == "1"
     assert _dnub(plans["pair"]["argv"]) == "1"
     user = plans["user"]["argv"]

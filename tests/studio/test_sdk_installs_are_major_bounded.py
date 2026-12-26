@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Guards SDKs whose keyword arguments our probes call, since a major may remove them."""
-
 from __future__ import annotations
 
 import re
@@ -21,19 +19,17 @@ ANTHROPIC_PROBES = (
     WORKFLOWS / "studio-windows-inference-smoke.yml",
 )
 
-# Each with the first major it must NOT reach: `<999` contains a `<` and admits everything.
+# Values are the first excluded major; `<999` contains `<` yet admits everything.
 GUARDED = {
     # v1 probes pass sampling parameters through extra_body.
     "anthropic": (2,),
-    # 3.3.1 resolves today and the probes pass, so the bound sits above it.
     "openai": (4,),
     "playwright": (2,),
 }
 
-# The specifier is optional: a bare `pip install openai` must be seen too.
+# The specifier is optional so a bare `pip install openai` is seen.
 _REQUIREMENT = re.compile(r"""^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?(?P<spec>.*)$""")
 
-# Any pip spelling, behind any path, quoted or not (e.g. "$STUDIO_VENV/bin/pip").
 _PIP_INSTALL = re.compile(
     r"""(?:^|[\s"'/\\])pip[0-9]*(?:\.[0-9]+)*(?:\.exe)?["']?\s+install(?:\s|$)"""
 )
@@ -46,7 +42,7 @@ _COMPATIBLE = re.compile(r"~=(?P<version>[0-9][0-9.]*)")
 
 
 def _strip_inline_comment(line: str) -> str:
-    """Trailing comments are stripped, but only where a hash starts a word, so URL fragments survive."""
+    """Strip a hash only where it starts a word, so URL fragments survive."""
     quote = ""
     for index, char in enumerate(line):
         if quote:
@@ -60,7 +56,6 @@ def _strip_inline_comment(line: str) -> str:
 
 
 def _install_commands_in(text: str) -> list[tuple[int, str]]:
-    """Joins backslash continuations, so a guarded SDK on a later line of a pip install is seen."""
     commands = []
     pending: list[str] = []
     start = 0
@@ -87,7 +82,6 @@ def _install_commands_in(text: str) -> list[tuple[int, str]]:
 
 
 def _workflow_files(root: Path = WORKFLOWS) -> list[Path]:
-    """GitHub accepts .yaml too, so scanning only .yml would silently miss those workflows."""
     return sorted(list(root.glob("*.yml")) + list(root.glob("*.yaml")))
 
 
@@ -100,7 +94,6 @@ def _install_lines() -> list[tuple[Path, int, str]]:
 
 
 def _requirements_in(command: str, package: str) -> list[str]:
-    """Tokenized so a name inside a URL or -r path is not an install; an empty string is a bare install."""
     try:
         tokens = shlex.split(command, posix = True)
     except ValueError:
@@ -149,12 +142,12 @@ def _anthropic_create_blocks() -> list[tuple[Path, str]]:
 
 
 def _release(raw: str) -> tuple[int, ...]:
-    """Keeps every written component: ~=3.0 means <4 but ~=3.0.0 means <3.1, so zeros matter."""
+    """Keeps every component: ~=3.0 means <4 but ~=3.0.0 means <3.1."""
     return tuple(int(part) for part in raw.strip(".").split(".") if part.isdigit())
 
 
 def _version(raw: str) -> tuple[int, ...]:
-    """Drops trailing zeros so <4.0 and <4 compare equal; the tuples differed for the same release."""
+    """Drops trailing zeros so <4.0 and <4 compare equal."""
     parts = list(_release(raw))
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
@@ -162,7 +155,7 @@ def _version(raw: str) -> tuple[int, ...]:
 
 
 def _excludes(spec: str, major: tuple[int, ...]) -> bool:
-    """Only a spec that cannot resolve to the major counts; <=2 admits 2.0 itself, so it does not."""
+    """<=2 admits 2.0, so it does not exclude major 2."""
     if not spec.strip():
         return False
     for match in _EXACT.finditer(spec):
@@ -229,7 +222,6 @@ def test_anthropic_smokes_install_v1() -> None:
 
 
 def test_a_bound_above_the_next_major_is_not_accepted() -> None:
-    """Presence of an upper bound is not enough; a bound like <999 that admits the next major must fail."""
     assert not _excludes(">=1.50,<999", GUARDED["openai"])
     assert not _excludes(">=1.50,<5", GUARDED["openai"])
     assert not _excludes(">=1.50", GUARDED["openai"])
@@ -240,7 +232,6 @@ def test_a_bound_above_the_next_major_is_not_accepted() -> None:
 
 
 def test_a_pin_that_cannot_drift_is_accepted() -> None:
-    """Judged by what the requirement can resolve to, not by operator: ==3.0.0 and ~=1.4 are accepted."""
     assert _excludes("==3.0.0", GUARDED["openai"])
     assert _excludes("===3.0.0", GUARDED["openai"])
     assert not _excludes("==4.1.0", GUARDED["openai"])
@@ -249,7 +240,6 @@ def test_a_pin_that_cannot_drift_is_accepted() -> None:
 
 
 def test_a_bare_or_extras_install_is_not_invisible() -> None:
-    """A bare or extras install still counts as an install, so an unbounded package is reported."""
     assert _requirements_in("pip install openai", "openai") == [""]
     assert _requirements_in("pip install 'openai[datalib]>=1.50'", "openai") == [">=1.50"]
     assert not _excludes("", GUARDED["openai"]), "a bare install constrains nothing"
@@ -263,7 +253,6 @@ def test_a_bare_or_extras_install_is_not_invisible() -> None:
 
 
 def test_a_pin_on_a_continuation_line_is_still_seen() -> None:
-    """Pins on backslash-continued pip install lines must be seen; a line scan only reads the first."""
     text = (
         "      - name: Install\n"
         "        run: |\n"
@@ -279,7 +268,6 @@ def test_a_pin_on_a_continuation_line_is_still_seen() -> None:
 
 
 def test_the_guard_is_reading_real_pins() -> None:
-    """An empty scan would make every assertion above pass silently."""
     for package in GUARDED:
         assert _specs_for(package), (
             f"no `pip install` line in .github/workflows pins {package} any more; either"
@@ -295,14 +283,12 @@ def test_a_commented_out_pin_is_not_mistaken_for_an_install() -> None:
 
 
 def test_a_yaml_workflow_is_scanned_too(tmp_path) -> None:
-    """GitHub accepts .yaml. Scanning one extension leaves the other unchecked."""
     (tmp_path / "a.yml").write_text("x", encoding = "utf-8")
     (tmp_path / "b.yaml").write_text("x", encoding = "utf-8")
     assert [p.name for p in _workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
 
 
 def test_pip_is_recognized_beyond_the_bare_command() -> None:
-    """Matches pip3 and a quoted venv pip path too, not only the literal pip install text."""
     for command in (
         "pip install openai",
         "pip3 install openai",
@@ -315,7 +301,6 @@ def test_pip_is_recognized_beyond_the_bare_command() -> None:
 
 
 def test_equivalent_bounds_compare_equal() -> None:
-    """`<4.0` and `<4` are the same boundary; only tuple length differed."""
     assert _version("4.0") == _version("4") == (4,)
     assert _version("1.58") == (1, 58)
     assert _excludes(">=1.50,<4.0", GUARDED["openai"])
@@ -324,14 +309,12 @@ def test_equivalent_bounds_compare_equal() -> None:
 
 
 def test_a_bound_with_a_suffix_is_not_read_as_its_digits() -> None:
-    """A bound with a suffix, like <4.post1, admits 4.0 and must fail closed, not be read as <4."""
     assert not _excludes(">=1.50,<4.post1", GUARDED["openai"])
     assert not _excludes(">=1.50,<4+local", GUARDED["openai"])
     assert _excludes(">=1.50,<4", GUARDED["openai"])
 
 
 def test_a_compatible_pin_keeps_its_written_precision() -> None:
-    """~=3.0 means <4 but ~=3.0.0 means <3.1, so trailing zeros must not be normalized away."""
     assert _excludes("~=3.0", GUARDED["openai"])
     assert _excludes("~=3.0.0", GUARDED["openai"])
     assert _release("3.0.0") == (3, 0, 0)
@@ -339,7 +322,6 @@ def test_a_compatible_pin_keeps_its_written_precision() -> None:
 
 
 def test_a_trailing_comment_is_not_an_install() -> None:
-    """Trailing comments must not count as installs in either direction, so commented pins are ignored."""
     assert _install_commands_in("      - run: echo ok  # pip install 'openai<4'\n") == []
     assert _install_commands_in("          pip install 'openai>=1.50,<4'  # below 4\n")
     assert _strip_inline_comment("pip install 'git+https://x#egg=y'") == (
@@ -351,7 +333,6 @@ def test_a_trailing_comment_is_not_an_install() -> None:
 
 
 def test_a_windows_pip_executable_is_recognized() -> None:
-    """`pip.exe` matched neither the digits-only suffix nor the `/`-only separator."""
     for command in (
         "pip.exe install openai",
         '"$VENV\\Scripts\\pip.exe" install openai',
@@ -363,7 +344,6 @@ def test_a_windows_pip_executable_is_recognized() -> None:
 
 
 def test_a_powershell_continuation_is_joined() -> None:
-    """PowerShell continues lines with a backtick, not a backslash, so pwsh installs must be joined too."""
     text = (
         "        shell: pwsh\n"
         "        run: |\n"

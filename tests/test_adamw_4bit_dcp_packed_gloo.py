@@ -180,8 +180,7 @@ def _block_case(world, tmp):
             p.grad = torch.randn_like(p)
         opt.step()
     saved = _local_state(opt)
-    # The default full file must retain dense Adam entries and recover the original scales
-    # for both a narrow adapter and an uneven expert split.
+    # Full file keeps dense Adam entries and scales.
     full = os.path.join(tmp, "optimizer.pt")
     native.native_save_optimizer(net, opt, full)
     loaded = torch.load(full, map_location = "cpu", weights_only = True)

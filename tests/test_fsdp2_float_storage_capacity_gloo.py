@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""test_fsdp2_absmax_shard_gloo's harness on 2 gloo ranks with short-byte bfloat16 weights (see _LAYERS)."""
-
 import importlib.util
 import os
 from pathlib import Path
@@ -51,7 +49,7 @@ def _guarded_case(rank, world_size, guard):
     q = harness._load("fsdp2_qlora")
     out = {}
     if guard:
-        # Explicit bf16 storage: the automatic choice is covered in test_fsdp2_float_storage_capacity.py.
+        # Explicit bf16 storage: the automatic choice is tested in test_fsdp2_float_storage_capacity.py.
         config = BitsAndBytesConfig(load_in_4bit = True, bnb_4bit_quant_storage = torch.bfloat16)
         q.set_fsdp2_quant_storage(config, torch.bfloat16)
         out["guarded"] = getattr(bnb.functional.quantize_4bit, "_unsloth_packed_capacity", False)

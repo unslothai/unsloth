@@ -36,7 +36,7 @@ def _row_chunks(path, size = _CHUNK_ROWS):
 
 
 def json_rows_features(files):
-    """One schema every row of ``files`` fits (missing keys become nulls), or None if none does."""
+    """One schema fitting every row (missing keys become nulls), or None."""
     import pyarrow as pa
     from datasets import Features
 
@@ -79,7 +79,6 @@ def head_rows(path, count):
 
 
 def timestamps_as_strings(data_type):
-    """``data_type`` with every timestamp, at any depth, read as the string written."""
     import pyarrow as pa
 
     if isinstance(data_type, pa.Schema):
@@ -102,19 +101,39 @@ def _rows(files):
 
 
 def json_rows_dataset(files, cache_dir = None):
-    """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
     from datasets import Dataset
+    from utils.datasets.cache_safe import PREPARATION_VERSION
 
     features = json_rows_features(files)
     if features is None:
         return None
-    # Size and mtime key the cache, so an edited file is reread.
-    stats = [(str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns) for path in files]
+    # These key the cache, so an edited file or a raised version is reread.
+    stats = [
+        (str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns, PREPARATION_VERSION)
+        for path in files
+    ]
     return Dataset.from_generator(
         _rows,
         features = features,
         cache_dir = cache_dir,
         gen_kwargs = {"files": stats},
-        # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
+        # A large writer batch of long-context rows holds too much RAM.
         writer_batch_size = 100,
+    )
+
+
+def json_rows_in_memory(files):
+    from datasets import Dataset, concatenate_datasets
+
+    features = json_rows_features(files)
+    if features is None:
+        return None
+    chunks = (rows for path in files for rows in _row_chunks(path))
+    return concatenate_datasets(
+        [
+            Dataset.from_dict(
+                {name: [row.get(name) for row in rows] for name in features}, features = features
+            )
+            for rows in chunks
+        ]
     )

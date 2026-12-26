@@ -242,8 +242,7 @@ export const ContextUsageBar: FC<
     ? {}
     : input;
   const { percent, advice, face } = state;
-  // A narrow chat header needs the icon fallback even when a provider has no known window.
-  // The tooltip and accessible label still carry the full token count.
+  // Narrow headers need the icon fallback even when the provider has no known context window.
   const compactFace = compactUnknownAsIcon ? null : state.compactFace;
   const severity = getSeverityColor(percent ?? 0);
   // The ring shows whenever there is a window to fill, even before anything is counted.
@@ -255,7 +254,7 @@ export const ContextUsageBar: FC<
   const compactWidth =
     compactFace === null ? "calc(30px * var(--ui-space-scale, 1))" : `calc(${faceWidthCh(compactFace)}ch + ${2 * padX} * var(--spacing))`;
   const padStyle = { paddingInline: `calc(${padX} * var(--spacing))` };
-  const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
+  const hover = hoverClassName ?? "rounded-full transition-colors group-hover:bg-chat-icon-bg-hover";
 
   const detailValueClass = renderPanel ? "font-normal" : "font-mono tabular-nums";
   const withSetting = (key: TranslationKey) => {
@@ -306,7 +305,7 @@ export const ContextUsageBar: FC<
             }
       }
       className={cn(
-        "group grid h-full items-center justify-self-end overflow-hidden rounded-[10px] text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group grid h-full items-center justify-self-end overflow-hidden rounded-full text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
       )}
     >
@@ -383,6 +382,18 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       ) : null}
+      {renderPanel && includeTotals && !input.cloud && percent !== null && (
+        <div
+          aria-hidden="true"
+          data-slot="context-usage-track"
+          className="relative mb-1 flex h-1 overflow-hidden rounded-full bg-muted-foreground/25"
+        >
+          <div className={severity.bar} style={{ flexBasis: `${percent}%` }} />
+          {state.compactMarkPercent !== null && (
+            <div className="absolute inset-y-0 w-px bg-foreground" style={{ insetInlineStart: `${state.compactMarkPercent}%` }} />
+          )}
+        </div>
+      )}
       {promptTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">

@@ -3,6 +3,7 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -42,22 +43,25 @@ import {
 } from "react";
 import {
   collapseCrumbs,
+  completeTyped,
   filterEntries,
   folderName,
   isPathLike,
   isWindowsPath,
   joinChild,
+  namedEntry,
   readRecentFolders,
   rememberRecentFolder,
   resolveTypedPath,
   splitBreadcrumb,
   splitTypedPath,
+  typedLookup,
 } from "./folder-browser-path";
 
 export interface FolderBrowserProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSelect: (path: string) => void;
+  onSelect: (path: string) => void | Promise<void>;
   /** Optional initial directory. Defaults to the user's home on the server. */
   initialPath?: string;
   title?: string;
@@ -73,6 +77,8 @@ const PLACE_ICONS: Record<string, IconSvgElement> = {
   drive: HardDriveIcon,
   models: PackageIcon,
 };
+
+const TYPED_LOOKUP_MS = 150;
 
 const SIDE_ROW_CLASS =
   "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-13 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50 data-[active=true]:bg-muted data-[active=true]:text-foreground";
@@ -96,13 +102,15 @@ export function FolderBrowser({
   onOpenChange,
   onSelect,
   initialPath,
-  title = "Select folder to detect models",
+  title: givenTitle,
   description,
-  confirmLabel = "Use this folder",
+  confirmLabel: givenLabel,
   showModelHints = true,
   acceptUnbrowsable = false,
 }: FolderBrowserProps) {
   const t = useT();
+  const title = givenTitle ?? t("folderBrowser.title");
+  const confirmLabel = givenLabel ?? t("folderBrowser.confirm");
   const listId = useId();
   const [data, setData] = useState<BrowseFoldersResponse | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -113,6 +121,11 @@ export function FolderBrowser({
   const [active, setActive] = useState(0);
   const [newName, setNewName] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   const [recents, setRecents] = useState<string[]>(() =>
     readRecentFolders(recentStore()),
   );
@@ -124,6 +137,11 @@ export function FolderBrowser({
   useEffect(() => {
     if (naming) nameRef.current?.focus();
   }, [naming]);
+
+  const placeLabel = ({ kind, label }: { kind: string; label: string }) => {
+    if (kind === "home") return t("folderBrowser.home");
+    return label === "Computer" ? t("folderBrowser.computer") : label;
+  };
 
   function navigate(
     target: string | undefined,
@@ -188,13 +206,6 @@ export function FolderBrowser({
   }, [open]);
 
   const current = data?.current;
-  const handleConfirm = useCallback(() => {
-    if (!current) return;
-    setRecents(rememberRecentFolder(recentStore(), current));
-    onSelect(current);
-    onOpenChange(false);
-  }, [onSelect, onOpenChange, current]);
-
   const places = useMemo(
     () =>
       data?.places ??
@@ -206,19 +217,80 @@ export function FolderBrowser({
     [data],
   );
 
-  const crumbs = useMemo(
-    () => collapseCrumbs(current ? splitBreadcrumb(current) : []),
-    [current],
-  );
   const typedPath = isPathLike(query, isWindowsPath(current));
+  const [typed, setTyped] = useState<{
+    parent: string;
+    hidden: boolean;
+    data: BrowseFoldersResponse;
+  } | null>(null);
+  const lookup = useMemo(
+    () => (typedPath && current ? typedLookup(current, query) : null),
+    [typedPath, current, query],
+  );
+  const typedHidden = showHidden || Boolean(lookup?.leaf.startsWith("."));
+  const typedData =
+    lookup && typed?.parent === lookup.parent && typed.hidden === typedHidden
+      ? typed.data
+      : null;
+  const typedParent = lookup?.parent;
+  useEffect(() => {
+    if (!open || typedParent === undefined) return;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      browseFolders(typedParent, typedHidden, ctrl.signal, showModelHints).then(
+        (res) => {
+          if (ctrl.signal.aborted) return;
+          setTyped({ parent: typedParent, hidden: typedHidden, data: res });
+          setActive(0);
+        },
+        () => undefined,
+      );
+    }, TYPED_LOOKUP_MS);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [open, typedParent, typedHidden, showModelHints]);
+  const listing = typedPath ? typedData : data;
   const visible = useMemo(
     () =>
-      data
-        ? typedPath
-          ? data.entries
-          : filterEntries(data.entries, query)
+      listing
+        ? filterEntries(listing.entries, lookup ? lookup.leaf : query)
         : [],
-    [data, query, typedPath],
+    [listing, lookup, query],
+  );
+  const newFolderName = (lookup ? lookup.leaf : query).trim();
+  let target = newFolderName ? undefined : listing?.current;
+  if (listing && newFolderName) {
+    const named =
+      namedEntry(listing.entries, newFolderName) ??
+      (!lookup && visible.length === 1 ? visible[0] : undefined);
+    if (named) target = joinChild(listing.current, named.name);
+  }
+  const handleConfirm = useCallback(async () => {
+    if (!target || confirming) return;
+    setError(null);
+    try {
+      const chosen = onSelect(target);
+      if (chosen) {
+        setConfirming(true);
+        await chosen;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    } finally {
+      setConfirming(false);
+    }
+    setRecents(rememberRecentFolder(recentStore(), target));
+    onOpenChange(false);
+  }, [confirming, onSelect, onOpenChange, target]);
+  const shownFolder = typedData?.current ?? current;
+  const modelFiles =
+    showModelHints && !newFolderName ? (listing?.model_files_here ?? 0) : 0;
+  const crumbs = useMemo(
+    () => collapseCrumbs(shownFolder ? splitBreadcrumb(shownFolder) : []),
+    [shownFolder],
   );
   const activeIndex = Math.min(active, Math.max(visible.length - 1, 0));
   const {
@@ -236,7 +308,11 @@ export function FolderBrowser({
   }, [activeIndex, listId, visible]);
 
   function openEntry(name: string) {
-    if (current) navigate(joinChild(current, name), showHidden);
+    if (listing)
+      navigate(
+        joinChild(listing.current, name),
+        typedPath ? typedHidden : showHidden,
+      );
   }
 
   // Handled keys stop here: React bubbles portal events, and a parent dialog saves on Cmd/Ctrl+Enter.
@@ -258,12 +334,26 @@ export function FolderBrowser({
       event.stopPropagation();
       if (loading || !current) return;
       if (event.metaKey || event.ctrlKey) {
-        handleConfirm();
+        void handleConfirm();
+      } else if (visible[activeIndex] && (!lookup || lookup.leaf)) {
+        const named =
+          activeIndex === 0 && listing
+            ? namedEntry(listing.entries, newFolderName)
+            : undefined;
+        openEntry((named ?? visible[activeIndex]).name);
       } else if (typedPath) {
         navigate(resolveTypedPath(current, query), showHidden, { typed: true });
-      } else if (visible[activeIndex]) {
-        openEntry(visible[activeIndex].name);
       }
+      return;
+    }
+    if (event.key === "Tab" && !event.shiftKey && lookup && listing) {
+      const names = listing.entries.map((entry) => entry.name);
+      const completed = completeTyped(query, names, isWindowsPath(current));
+      if (completed === query) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery(completed);
+      setActive(0);
       return;
     }
     if (event.key === "Backspace" && query === "" && data?.parent && !loading) {
@@ -273,9 +363,11 @@ export function FolderBrowser({
     }
   }
 
-  async function createFolder() {
-    const name = (newName ?? "").trim();
-    if (!name || !current || creating) return;
+  async function createFolder(
+    parent = shownFolder,
+    name = (newName ?? "").trim(),
+  ) {
+    if (!name || !parent || creating) return;
     setCreating(true);
     setError(null);
     // Shares navigation's controller: a later navigation wins over this response.
@@ -284,7 +376,7 @@ export function FolderBrowser({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const created = await createBrowseFolder(current, name);
+      const created = await createBrowseFolder(parent, name);
       if (ctrl.signal.aborted) return;
       setData(created);
       setQuery("");
@@ -320,15 +412,13 @@ export function FolderBrowser({
         <DialogHeader className="px-6 pt-6 pb-4">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="sr-only">
-            {description ?? title}. Type to filter the folders or enter a path,
-            use the arrow keys to move, Enter to open a folder and Backspace to
-            go up.
+            {description ?? title}. {t("folderBrowser.help")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex h-[calc(27rem*var(--ui-space-scale,1))] min-h-0 border-t border-border">
           <nav
-            aria-label="Places"
+            aria-label={t("folderBrowser.places")}
             className="hidden w-44 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-2 sm:flex"
             data-testid="folder-browser-places"
           >
@@ -339,7 +429,7 @@ export function FolderBrowser({
                   type="button"
                   title={place.path}
                   disabled={loading}
-                  data-active={place.path === current}
+                  data-active={place.path === shownFolder}
                   onClick={() => navigate(place.path, showHidden)}
                   className={SIDE_ROW_CLASS}
                 >
@@ -348,14 +438,14 @@ export function FolderBrowser({
                     strokeWidth={1.75}
                     className="size-4 shrink-0"
                   />
-                  <span className="truncate">{place.label}</span>
+                  <span className="truncate">{placeLabel(place)}</span>
                 </button>
               ))}
             </div>
             {recents.length > 0 && (
               <div className="flex flex-col gap-0.5">
                 <p className="px-2 pb-0.5 text-ui-11 font-medium text-muted-foreground/80">
-                  Recent
+                  {t("folderBrowser.recent")}
                 </p>
                 {recents.map((path) => (
                   <button
@@ -363,7 +453,7 @@ export function FolderBrowser({
                     type="button"
                     title={path}
                     disabled={loading}
-                    data-active={path === current}
+                    data-active={path === shownFolder}
                     onClick={() => navigate(path, showHidden)}
                     className={SIDE_ROW_CLASS}
                   >
@@ -384,9 +474,9 @@ export function FolderBrowser({
               <div
                 className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-ui-13 text-muted-foreground"
                 data-testid="folder-browser-crumbs"
-                title={current}
+                title={shownFolder}
               >
-                {!current ? (
+                {!shownFolder ? (
                   loading ? (
                     <Spinner className="size-3 text-muted-foreground" />
                   ) : (
@@ -395,7 +485,7 @@ export function FolderBrowser({
                       className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
                       onClick={() => navigate(undefined, showHidden)}
                     >
-                      Go to home folder
+                      {t("folderBrowser.goHome")}
                     </button>
                   )
                 ) : (
@@ -406,7 +496,7 @@ export function FolderBrowser({
                           type="button"
                           className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
                           disabled={loading}
-                          aria-label="Earlier folders"
+                          aria-label={t("folderBrowser.earlier")}
                           title={crumbs.hidden[crumbs.hidden.length - 1].value}
                           onClick={() =>
                             navigate(
@@ -463,7 +553,7 @@ export function FolderBrowser({
                 size="sm"
                 className="shrink-0 gap-1.5 rounded-full px-2.5 text-ui-13 text-muted-foreground"
                 disabled={!current || loading}
-                aria-label="New folder"
+                aria-label={t("folderBrowser.newFolder")}
                 onClick={() => {
                   if (naming) nameRef.current?.focus();
                   else setNewName("");
@@ -474,7 +564,9 @@ export function FolderBrowser({
                   strokeWidth={1.75}
                   className="size-4"
                 />
-                <span className="hidden sm:inline">New folder</span>
+                <span className="hidden sm:inline">
+                  {t("folderBrowser.newFolder")}
+                </span>
               </Button>
             </div>
 
@@ -489,7 +581,7 @@ export function FolderBrowser({
                     className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-ui-12 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
                     title={place.path}
                   >
-                    {place.label}
+                    {placeLabel(place)}
                   </button>
                 ))}
               </div>
@@ -501,7 +593,7 @@ export function FolderBrowser({
                   ref={inputRef}
                   type="text"
                   role="combobox"
-                  aria-label="Filter folders or type a path"
+                  aria-label={t("folderBrowser.filter")}
                   aria-expanded={true}
                   aria-controls={listId}
                   aria-activedescendant={
@@ -519,15 +611,23 @@ export function FolderBrowser({
                     setError(null);
                   }}
                   onKeyDown={onInputKeyDown}
-                  placeholder="Filter, or type a path like ~/models"
+                  placeholder={t("folderBrowser.placeholder", {
+                    path: "~/models",
+                  })}
                   className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                   data-testid="folder-browser-input"
                 />
-                {typedPath && (
-                  <span className="shrink-0 text-ui-11 text-muted-foreground">
-                    Enter to open
-                  </span>
-                )}
+                <span
+                  aria-hidden={!typedPath}
+                  className={cn(
+                    "min-w-24 shrink-0 text-end text-ui-11 text-muted-foreground",
+                    !typedPath && "invisible",
+                  )}
+                >
+                  {visible.length > 0 && lookup?.leaf
+                    ? t("folderBrowser.tabToComplete")
+                    : t("folderBrowser.enterToOpen")}
+                </span>
               </div>
             </div>
 
@@ -542,6 +642,7 @@ export function FolderBrowser({
               <div>
                 {error && (
                   <div
+                    ref={errorRef}
                     role="alert"
                     className="px-2.5 py-2 text-ui-13 text-destructive"
                     data-testid="folder-browser-error"
@@ -559,7 +660,7 @@ export function FolderBrowser({
                         }}
                         data-testid="folder-browser-add-unbrowsable"
                       >
-                        Add {unbrowsable} anyway
+                        {t("folderBrowser.addAnyway", { path: unbrowsable })}
                       </Button>
                     )}
                   </div>
@@ -583,14 +684,14 @@ export function FolderBrowser({
                     <input
                       ref={nameRef}
                       type="text"
-                      aria-label="New folder name"
+                      aria-label={t("folderBrowser.folderName")}
                       autoComplete="off"
                       spellCheck={false}
                       maxLength={255}
                       value={newName}
                       disabled={creating}
                       onChange={(event) => setNewName(event.target.value)}
-                      placeholder="Folder name"
+                      placeholder={t("folderBrowser.folderName")}
                       className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                       data-testid="folder-browser-new-name"
                     />
@@ -601,7 +702,11 @@ export function FolderBrowser({
                       className="h-7 shrink-0 rounded-full px-2.5 text-ui-13"
                       disabled={creating || !newName.trim()}
                     >
-                      {creating ? "Creating…" : "Create"}
+                      {t(
+                        creating
+                          ? "folderBrowser.creating"
+                          : "folderBrowser.create",
+                      )}
                     </Button>
                   </form>
                 )}
@@ -621,35 +726,68 @@ export function FolderBrowser({
                     )}
                   >
                     {visible.length === 0 &&
-                      (!showModelHints ||
-                        !(
-                          data.model_files_here && data.model_files_here > 0
-                        )) && (
+                      modelFiles === 0 && (
                         <div className="px-2.5 py-6 text-center text-ui-13 text-muted-foreground">
-                          {data.entries.length === 0
-                            ? "No folders in here."
-                            : `No folder matches "${query.trim()}".`}
+                          {!listing
+                            ? t("folderBrowser.pressEnter")
+                            : newFolderName
+                              ? t("folderBrowser.noMatch", {
+                                  name: newFolderName,
+                                })
+                              : t("folderBrowser.empty")}
+                          {listing && newFolderName ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="mx-auto mt-2 flex h-8 max-w-full gap-1.5 rounded-full px-3 text-ui-13 text-foreground"
+                              disabled={creating}
+                              onClick={() =>
+                                void createFolder(
+                                  listing.current,
+                                  newFolderName,
+                                )
+                              }
+                              data-testid="folder-browser-create-typed"
+                            >
+                              <HugeiconsIcon
+                                icon={FolderAddIcon}
+                                strokeWidth={1.75}
+                                className="size-4 shrink-0"
+                              />
+                              <span className="truncate">
+                                {t("folderBrowser.createHere", {
+                                  name: newFolderName,
+                                })}
+                              </span>
+                            </Button>
+                          ) : null}
                         </div>
                       )}
-                    {showModelHints &&
-                      data.model_files_here !== undefined &&
-                      data.model_files_here > 0 && (
-                        <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
-                          {data.model_files_here} model file
-                          {data.model_files_here === 1 ? "" : "s"} in this
-                          folder. Click "{confirmLabel}" to scan it.
-                        </div>
-                      )}
-                    {data.truncated === true && (
+                    {modelFiles > 0 && (
+                      <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
+                        {t(
+                          modelFiles === 1
+                            ? "folderBrowser.modelFileOne"
+                            : "folderBrowser.modelFileOther",
+                          {
+                            count: modelFiles,
+                            action: confirmLabel,
+                          },
+                        )}
+                      </div>
+                    )}
+                    {listing?.truncated === true && (
                       <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground/80">
-                        Showing the first {data.entries.length} folders. Type a
-                        path to go straight to one.
+                        {t("folderBrowser.firstFolders", {
+                          count: listing.entries.length,
+                        })}
                       </div>
                     )}
                     <div
                       id={listId}
                       role="listbox"
-                      aria-label="Folders"
+                      aria-label={t("folderBrowser.folders")}
                       tabIndex={-1}
                     >
                       {visible.map((e, index) => (
@@ -685,7 +823,7 @@ export function FolderBrowser({
                           </span>
                           {showModelHints && e.has_models && (
                             <span className="shrink-0 rounded-full border border-border px-1.5 py-0 text-ui-10 text-muted-foreground">
-                              Models
+                              {t("folderBrowser.models")}
                             </span>
                           )}
                           <HugeiconsIcon
@@ -702,7 +840,7 @@ export function FolderBrowser({
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border py-3 pr-4 pl-5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border py-3 pr-4 pl-5">
               <label
                 htmlFor="folder-browser-show-hidden"
                 className="flex shrink-0 cursor-pointer items-center gap-2 text-ui-13 text-muted-foreground"
@@ -714,25 +852,33 @@ export function FolderBrowser({
                   onCheckedChange={(checked) => {
                     const next = checked === true;
                     setShowHidden(next);
-                    navigate(current, next, { filter: typedPath ? "" : query });
+                    navigate(current, next, { filter: query });
                   }}
                 />
-                Show hidden
+                {t("folderBrowser.showHidden")}
               </label>
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="ms-auto flex min-w-0 items-center gap-2">
                 <DialogClose asChild={true}>
                   <Button type="button" variant="ghost">
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                 </DialogClose>
                 <Button
                   type="button"
                   variant="dark"
-                  onClick={handleConfirm}
-                  disabled={!current || loading}
-                  title={current}
+                  onClick={() => void handleConfirm()}
+                  disabled={!target || loading || confirming}
+                  title={target}
                 >
                   {confirmLabel}
+                  {target && target !== shownFolder && (
+                    <>
+                      <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} />
+                      <span className="max-w-40 truncate">
+                        {folderName(target)}
+                      </span>
+                    </>
+                  )}
                 </Button>
               </div>
             </div>

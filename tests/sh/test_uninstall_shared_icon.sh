@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit tests for _drop_shared_icon_if_unused() from scripts/uninstall.sh: the shared icon is kept
-# while any "Unsloth Studio*.lnk" remains. Reciprocal of uninstall.ps1.
+# The shared icon is kept while any "Unsloth Studio*.lnk" remains, reciprocal of uninstall.ps1.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,8 +22,6 @@ sed -n '/_drop_shared_icon_if_unused() {/,/^[[:space:]]*}$/p' "$UNINSTALL_SH" > 
 # shellcheck disable=SC1090
 . "$FUNC_FILE"
 
-# make_user [shortcut_relpath] : a fresh fake Windows user dir with unsloth.ico,
-# optionally placing an "Unsloth Studio*.lnk" at the given relative path.
 make_user() {
     _u=$(mktemp -d "$_TMP_ROOT/user.XXXXXX")
     mkdir -p "$_u/AppData/Local/Unsloth Studio"

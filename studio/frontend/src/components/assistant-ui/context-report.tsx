@@ -80,6 +80,7 @@ export function ContextPanel({
   const incognito = useChatRuntimeStore((s) => s.incognito);
   const temporary = incognito || (remoteId && isThreadIncognito(remoteId));
   const [memoryRevision, setMemoryRevision] = useState(0);
+  const [technicalHost, setTechnicalHost] = useState<HTMLElement | null>(null);
   return (
     <>
       <PanelUsage
@@ -87,30 +88,27 @@ export function ContextPanel({
         cloud={cloud}
         renderUsage={renderUsage}
         compactAt={compactAt}
+        technicalHost={technicalHost}
         autoCompact={
           autoCompact ? (
             <ChatAutoCompact {...autoCompact} compactAt={compactAt} />
           ) : null
         }
       />
-      {remoteId && !temporary ? (
+      {temporary ? (
+        <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+          {t("context.memoryTemporary")}
+        </p>
+      ) : (
         <ContextMemory
-          key={remoteId}
+          key={remoteId ?? ""}
           threadId={remoteId}
           contextLength={memoryContextLength}
           connection={memoryConnection}
-          onChange={() => {
-            useContextReportStore.getState().setBreakdown(null, null);
-            setMemoryRevision((revision) => revision + 1);
-          }}
+          onChange={() => setMemoryRevision((old) => old + 1)}
         />
-      ) : (
-        <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
-          {temporary
-            ? t("context.memoryTemporary")
-            : t("context.memoryUnsaved")}
-        </p>
       )}
+      <div ref={setTechnicalHost} className="text-ui-13 leading-5 empty:hidden" />
     </>
   );
 }
@@ -120,7 +118,8 @@ const PanelUsage: FC<{
   renderUsage: RenderContextUsage;
   compactAt?: number | null;
   autoCompact?: ReactNode;
-}> = ({ cloud, renderUsage, compactAt, autoCompact }) => {
+  technicalHost?: HTMLElement | null;
+}> = ({ cloud, renderUsage, compactAt, autoCompact, technicalHost }) => {
   const t = useT();
   const running = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
@@ -152,6 +151,7 @@ const PanelUsage: FC<{
       renderUsage={renderUsage}
       compactAt={compactAt}
       autoCompact={autoCompact}
+      technicalHost={technicalHost}
     />
   );
 };
@@ -161,7 +161,8 @@ const ContextCard: FC<{
   renderUsage?: RenderContextUsage;
   compactAt?: number | null;
   autoCompact?: ReactNode;
-}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt, autoCompact }) => {
+  technicalHost?: HTMLElement | null;
+}> = ({ onDismiss, renderUsage, compactAt: liveCompactAt, autoCompact, technicalHost }) => {
   const t = useT();
   const aui = useAui();
   const panel = !!renderUsage;
@@ -222,8 +223,16 @@ const ContextCard: FC<{
     };
   }, [aui, branch, cached, remoteId, panel]);
 
-  if (count.state === "measured" && renderUsage) {
-    return <ContextSummary>{renderUsage()}{autoCompact}</ContextSummary>;
+  if (renderUsage && (count.state === "measured" || count.state === "loading")) {
+    return (
+      <ContextSummary>
+        {renderUsage()}
+        {count.state === "loading" && (
+          <p role="status" className="text-xs text-muted-foreground">{t("context.loading")}</p>
+        )}
+        {autoCompact}
+      </ContextSummary>
+    );
   }
   const view = count.state === "done" ? count.view : null;
   const shownCompactAt = liveCompactAt ?? view?.compactAt?.tokens;
@@ -246,6 +255,7 @@ const ContextCard: FC<{
       ref={ref}
       exactCounts={!renderUsage}
       technicalDetails={view ? renderUsage?.(false) : undefined}
+      technicalHost={technicalHost}
       beforeDetails={autoCompact}
       className={
         onDismiss &&

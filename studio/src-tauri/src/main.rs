@@ -10,6 +10,8 @@ mod browser_context_downloads;
 mod browser_downloads;
 #[cfg(target_os = "macos")]
 mod browser_layer;
+#[cfg(target_os = "macos")]
+mod browser_load_errors;
 mod browser_open_with;
 mod browser_proxy;
 #[cfg(target_os = "linux")]
@@ -26,6 +28,8 @@ mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
+#[cfg(target_os = "linux")]
+mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]
@@ -48,6 +52,7 @@ mod native_file_dialogs;
 mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
+mod nvidia_video_memory;
 mod preflight;
 mod process;
 mod process_identity;
@@ -59,6 +64,9 @@ mod studio_home;
 mod tcp_listeners;
 mod update;
 mod webview_permissions;
+mod window_visibility;
+#[cfg(windows)]
+mod windows_error_boxes;
 mod windows_job;
 mod x11_threads;
 
@@ -114,12 +122,20 @@ fn native_termination(native_seen: &AtomicBool, requested: &AtomicBool) -> Nativ
 
 const IN_APP_RELAUNCH_MARKER_FILE: &str = "in-app-relaunch-v1";
 
-const CLOSE_TO_TRAY_PREFERENCE_FILE: &str = "close-to-tray-v1";
+const CLOSE_TO_TRAY_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("close-to-tray-v1", "close-to-tray");
 
 /// Absent or unreadable = shown, so a hidden start never loses its only way back (see `.setup`).
-const TRAY_ICON_VISIBLE_PREFERENCE_FILE: &str = "tray-icon-visible-v1";
+const TRAY_ICON_VISIBLE_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("tray-icon-visible-v1", "tray icon visibility");
+
+const HIDE_FROM_DOCK_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("hide-from-dock-v1", "hide-from-Dock");
 
 const TRAY_ID: &str = "main";
+
+#[cfg(target_os = "macos")]
+static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The user's answer to "Run Unsloth at login", kept beside the OS entry rather than derived
 /// from it. The Windows entry is one HKCU Run value that outside things delete without asking:
@@ -127,7 +143,8 @@ const TRAY_ID: &str = "main";
 /// quarantine or a registry cleaner takes it the same way. Reading the setting back off the
 /// registry alone, as this file used to, turns every one of those into a silent, permanent
 /// "off" that the user only discovers the next morning.
-const LAUNCH_AT_LOGIN_PREFERENCE_FILE: &str = "launch-at-login-v1";
+const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
+    OnOffPreference::new("launch-at-login-v1", "launch-at-login");
 
 struct CloseToTrayState(AtomicBool);
 
@@ -236,92 +253,68 @@ fn reveal_main_window(app: tauri::AppHandle) {
     show_main_window(&app);
 }
 
-fn close_to_tray_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(CLOSE_TO_TRAY_PREFERENCE_FILE)
+struct OnOffPreference {
+    file: &'static str,
+    label: &'static str,
+}
+
+impl OnOffPreference {
+    const fn new(file: &'static str, label: &'static str) -> Self {
+        Self { file, label }
+    }
+
+    fn path(&self, config_dir: &Path) -> PathBuf {
+        config_dir.join(self.file)
+    }
+
+    /// None is not false: there is no usable record, and the caller decides what that means.
+    fn read(&self, config_dir: &Path) -> Option<bool> {
+        let path = self.path(config_dir);
+        match fs::read_to_string(&path) {
+            Ok(value) => match value.trim().parse::<bool>() {
+                Ok(enabled) => return Some(enabled),
+                Err(error) => warn!(
+                    "Ignoring invalid {} preference {}: {error}",
+                    self.label,
+                    path.display()
+                ),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => warn!(
+                "Could not read {} preference {}: {error}",
+                self.label,
+                path.display()
+            ),
+        }
+        None
+    }
+
+    fn write(&self, config_dir: &Path, enabled: bool) -> Result<(), String> {
+        fs::create_dir_all(config_dir).map_err(|error| {
+            format!(
+                "Failed to create app configuration directory {}: {error}",
+                config_dir.display()
+            )
+        })?;
+        let path = self.path(config_dir);
+        fs::write(&path, format!("{enabled}\n")).map_err(|error| {
+            format!(
+                "Failed to save {} preference {}: {error}",
+                self.label,
+                path.display()
+            )
+        })
+    }
 }
 
 fn read_close_to_tray_preference(config_dir: &Path) -> bool {
-    let path = close_to_tray_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(enabled) => enabled,
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid close-to-tray preference {}: {error}",
-                    path.display()
-                );
-                false
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            warn!(
-                "Could not read close-to-tray preference {}: {error}",
-                path.display()
-            );
-            false
-        }
-    }
-}
-
-fn write_close_to_tray_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = close_to_tray_preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save close-to-tray preference {}: {error}",
-            path.display()
-        )
-    })
-}
-
-fn tray_icon_visible_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(TRAY_ICON_VISIBLE_PREFERENCE_FILE)
+    CLOSE_TO_TRAY_PREFERENCE.read(config_dir).unwrap_or(false)
 }
 
 fn read_tray_icon_visible_preference(config_dir: &Path) -> bool {
-    let path = tray_icon_visible_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(visible) => visible,
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid tray icon visibility preference {}: {error}",
-                    path.display()
-                );
-                true
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => {
-            warn!(
-                "Could not read tray icon visibility preference {}: {error}",
-                path.display()
-            );
-            true
-        }
-    }
-}
-
-fn write_tray_icon_visible_preference(config_dir: &Path, visible: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = tray_icon_visible_preference_path(config_dir);
-    fs::write(&path, format!("{visible}\n")).map_err(|error| {
-        format!(
-            "Failed to save tray icon visibility preference {}: {error}",
-            path.display()
-        )
-    })
+    TRAY_ICON_VISIBLE_PREFERENCE
+        .read(config_dir)
+        .unwrap_or(true)
 }
 
 fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
@@ -334,56 +327,55 @@ fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
         })
 }
 
-fn launch_at_login_preference_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(LAUNCH_AT_LOGIN_PREFERENCE_FILE)
+fn read_hide_from_dock_preference(config_dir: &Path) -> bool {
+    HIDE_FROM_DOCK_PREFERENCE.read(config_dir).unwrap_or(false)
 }
 
-/// None is not false: with no record, inventing one could enable autostart nobody asked for.
-fn read_launch_at_login_preference(config_dir: &Path) -> Option<bool> {
-    let path = launch_at_login_preference_path(config_dir);
-    match fs::read_to_string(&path) {
-        Ok(value) => match value.trim().parse::<bool>() {
-            Ok(enabled) => Some(enabled),
-            Err(error) => {
-                warn!(
-                    "Ignoring invalid launch-at-login preference {}: {error}",
-                    path.display()
-                );
-                None
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            warn!(
-                "Could not read launch-at-login preference {}: {error}",
-                path.display()
-            );
-            None
-        }
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn hide_dock_icon_with_window(hide_from_dock: bool, tray_icon_visible: bool) -> bool {
+    hide_from_dock && tray_icon_visible
+}
+
+#[cfg(target_os = "macos")]
+fn should_hide_dock_icon_with_window(app: &tauri::AppHandle) -> bool {
+    let hide_from_dock = app
+        .path()
+        .app_config_dir()
+        .map(|dir| read_hide_from_dock_preference(&dir))
+        .unwrap_or(false);
+    hide_dock_icon_with_window(hide_from_dock, TRAY_ICON_SHOWN.load(Ordering::SeqCst))
+}
+
+#[tauri::command]
+fn get_hide_from_dock(app: tauri::AppHandle) -> Result<Option<bool>, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
     }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    Ok(Some(read_hide_from_dock_preference(&config_dir)))
 }
 
-fn write_launch_at_login_preference(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        format!(
-            "Failed to create app configuration directory {}: {error}",
-            config_dir.display()
-        )
-    })?;
-    let path = launch_at_login_preference_path(config_dir);
-    fs::write(&path, format!("{enabled}\n")).map_err(|error| {
-        format!(
-            "Failed to save launch-at-login preference {}: {error}",
-            path.display()
-        )
-    })
+#[tauri::command]
+fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Hiding from the Dock is only available on macOS".to_string());
+    }
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
+    HIDE_FROM_DOCK_PREFERENCE.write(&config_dir, enabled)?;
+    Ok(enabled)
 }
 
 /// A failed write must not fail the toggle: the OS entry is already written.
 fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
     match app.path().app_config_dir() {
         Ok(dir) => {
-            if let Err(error) = write_launch_at_login_preference(&dir, enabled) {
+            if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(&dir, enabled) {
                 warn!("Could not record the launch-at-login preference: {error}");
             }
         }
@@ -395,7 +387,7 @@ fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
     app.path()
         .app_config_dir()
         .ok()
-        .and_then(|dir| read_launch_at_login_preference(&dir))
+        .and_then(|dir| LAUNCH_AT_LOGIN_PREFERENCE.read(&dir))
 }
 
 fn close_to_tray_available() -> bool {
@@ -437,7 +429,7 @@ fn set_close_to_tray(
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
-    write_close_to_tray_preference(&config_dir, enabled)?;
+    CLOSE_TO_TRAY_PREFERENCE.write(&config_dir, enabled)?;
     state.0.store(enabled, Ordering::SeqCst);
     Ok(enabled)
 }
@@ -450,6 +442,8 @@ fn get_tray_icon_visible(app: tauri::AppHandle) -> Option<bool> {
 /// tray-icon rebuilds the status item on show, so the appearance observer must follow it.
 fn apply_tray_icon_visible(tray: &tauri::tray::TrayIcon, visible: bool) -> tauri::Result<()> {
     tray.set_visible(visible)?;
+    #[cfg(target_os = "macos")]
+    TRAY_ICON_SHOWN.store(visible, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     if visible {
         if let Err(error) = macos_tray::install_appearance_observer(tray) {
@@ -473,11 +467,15 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
     let previous = stored_tray_icon_visible_preference(&app);
     apply_tray_icon_visible(&tray, enabled)
         .map_err(|error| format!("Could not update the menu bar icon: {error}"))?;
+    #[cfg(target_os = "macos")]
+    if !enabled {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     let persisted = app
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
-        .and_then(|config_dir| write_tray_icon_visible_preference(&config_dir, enabled));
+        .and_then(|config_dir| TRAY_ICON_VISIBLE_PREFERENCE.write(&config_dir, enabled));
     if let Err(error) = persisted {
         // Keep the icon matching the preference the next launch will read.
         if let Err(restore_error) = apply_tray_icon_visible(&tray, previous) {
@@ -1630,7 +1628,6 @@ fn setup_unix_termination_signals(app: &tauri::App) -> Result<(), Box<dyn std::e
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    // Hidden login starts run as an accessory app (no Dock icon); restore the regular policy.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     // Not get_webview_window: that is None while browser views are children of the window.
@@ -1647,7 +1644,17 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// The frontend calls this once the main window is on screen. Under the GPU supervisor it is
 /// the point after which a crash is no longer a launch failure.
 #[tauri::command]
-fn renderer_ready() {
+fn renderer_ready(app: tauri::AppHandle) {
+    // Frontend shows the window itself, bypassing show_main_window; a prior close set the policy.
+    #[cfg(target_os = "macos")]
+    if app
+        .get_window("main")
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
     #[cfg(target_os = "linux")]
     linux_gpu_supervisor::note_window_shown();
 }
@@ -2364,6 +2371,10 @@ fn main() {
     // Must precede any Xlib call; see x11_threads.
     x11_threads::init_x11_threads();
 
+    // Before the first child process: every child inherits it.
+    #[cfg(windows)]
+    windows_error_boxes::turn_off();
+
     let mut context = tauri::generate_context!();
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
     // Read before the webview starts: a changed setting applies on the next launch.
@@ -2440,15 +2451,13 @@ fn main() {
     #[cfg(windows)]
     {
         let gpu_args = gpu_rendering::windows_main_browser_args(gpu_setting);
-        if gpu_args.is_some() {
+        if gpu_setting == gpu_rendering::GpuRendering::Off {
             gpu_rendering::set_pages_disable_gpu(true);
         }
         // Main window only: browser-panel pages have their own profile and keep the system language.
         let args = spellcheck_language::with_windows_lang(gpu_args, spellcheck_language.as_deref());
-        if let Some(args) = args {
-            if let Some(window) = context.config_mut().app.windows.get_mut(0) {
-                window.additional_browser_args = Some(args);
-            }
+        if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+            window.additional_browser_args = Some(args);
         }
     }
     let spellcheck_launch = spellcheck_language::LaunchState {
@@ -2561,6 +2570,7 @@ fn main() {
     if gpu_setting == gpu_rendering::GpuRendering::Off {
         info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
     }
+    let nvidia_launch = nvidia_video_memory::apply_at_launch(config_dir.as_deref());
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
@@ -2616,6 +2626,7 @@ fn main() {
         .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
         .manage(spellcheck_launch)
+        .manage(nvidia_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
         .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
@@ -2631,6 +2642,8 @@ fn main() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
             appimage_webkit::missing_media_codec_packages,
+            #[cfg(windows)]
+            window_visibility::main_window_covered,
             #[cfg(target_os = "linux")]
             linux_speech::linux_system_voice_available,
             #[cfg(target_os = "linux")]
@@ -2677,7 +2690,6 @@ fn main() {
             app_layout::mark_app_window_layout_initialized,
             app_layout::reset_app_window_layout_initialized,
             app_layout::take_native_layout_restored,
-            commands::check_install_status,
             studio_home::studio_install_location,
             studio_home::choose_studio_install_location,
             studio_home::reset_studio_install_location,
@@ -2689,7 +2701,6 @@ fn main() {
             commands::check_health,
             commands::check_backend_present,
             commands::check_backend_is_gone,
-            commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
             commands::attached_update_blocker,
@@ -2735,7 +2746,6 @@ fn main() {
             elevated_file_picker::desktop_file_picker_elevated,
             elevated_file_picker::pick_elevated_files,
             elevated_file_picker::read_elevated_file,
-            native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
             native_intents::register_native_dataset_path,
@@ -2758,6 +2768,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            nvidia_video_memory::get_nvidia_video_memory,
+            nvidia_video_memory::set_nvidia_video_memory,
             desktop_port_setting::get_desktop_port,
             desktop_port_setting::set_desktop_port,
             renderer_ready,
@@ -2771,6 +2783,8 @@ fn main() {
             set_launch_at_login,
             get_tray_icon_visible,
             set_tray_icon_visible,
+            get_hide_from_dock,
+            set_hide_from_dock,
             set_tray_server_status,
             ];
             handler(invoke)
@@ -2840,6 +2854,8 @@ fn main() {
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]
             renderer_recovery::install(app)?;
+            #[cfg(windows)]
+            window_visibility::install(app)?;
             #[cfg(target_os = "macos")]
             {
                 setup_quit_menu(app)?;
@@ -2891,6 +2907,12 @@ fn main() {
                     MainWindowCloseAction::Hide => {
                         let _ = window.hide();
                         browser_webview::window_changed(window.app_handle(), None);
+                        #[cfg(target_os = "macos")]
+                        if should_hide_dock_icon_with_window(window.app_handle()) {
+                            let _ = window
+                                .app_handle()
+                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        }
                     }
                     MainWindowCloseAction::Quit => request_quit(window.app_handle()),
                 }
@@ -3189,16 +3211,16 @@ media-src 'self' https:"
         let dir = tempfile::tempdir().unwrap();
 
         assert!(!read_close_to_tray_preference(dir.path()));
-        write_close_to_tray_preference(dir.path(), false).unwrap();
+        CLOSE_TO_TRAY_PREFERENCE.write(dir.path(), false).unwrap();
         assert!(!read_close_to_tray_preference(dir.path()));
-        write_close_to_tray_preference(dir.path(), true).unwrap();
+        CLOSE_TO_TRAY_PREFERENCE.write(dir.path(), true).unwrap();
         assert!(read_close_to_tray_preference(dir.path()));
     }
 
     #[test]
     fn invalid_close_to_tray_preference_falls_back_to_disabled() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(close_to_tray_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(CLOSE_TO_TRAY_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
         assert!(!read_close_to_tray_preference(dir.path()));
     }
@@ -3208,16 +3230,39 @@ media-src 'self' https:"
         let dir = tempfile::tempdir().unwrap();
 
         assert!(read_tray_icon_visible_preference(dir.path()));
-        write_tray_icon_visible_preference(dir.path(), false).unwrap();
+        TRAY_ICON_VISIBLE_PREFERENCE
+            .write(dir.path(), false)
+            .unwrap();
         assert!(!read_tray_icon_visible_preference(dir.path()));
-        write_tray_icon_visible_preference(dir.path(), true).unwrap();
+        TRAY_ICON_VISIBLE_PREFERENCE
+            .write(dir.path(), true)
+            .unwrap();
         assert!(read_tray_icon_visible_preference(dir.path()));
+    }
+
+    #[test]
+    fn hide_from_dock_preference_defaults_off_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!read_hide_from_dock_preference(dir.path()));
+        HIDE_FROM_DOCK_PREFERENCE.write(dir.path(), true).unwrap();
+        assert!(read_hide_from_dock_preference(dir.path()));
+        fs::write(HIDE_FROM_DOCK_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
+        assert!(!read_hide_from_dock_preference(dir.path()));
+    }
+
+    #[test]
+    fn dock_icon_is_only_hidden_while_the_menu_bar_icon_is_shown() {
+        assert!(hide_dock_icon_with_window(true, true));
+        assert!(!hide_dock_icon_with_window(true, false));
+        assert!(!hide_dock_icon_with_window(false, true));
+        assert!(!hide_dock_icon_with_window(false, false));
     }
 
     #[test]
     fn invalid_tray_icon_visible_preference_falls_back_to_visible() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(tray_icon_visible_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(TRAY_ICON_VISIBLE_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
         assert!(read_tray_icon_visible_preference(dir.path()));
     }
@@ -3226,19 +3271,19 @@ media-src 'self' https:"
     fn launch_at_login_preference_round_trips_and_starts_with_no_record() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(read_launch_at_login_preference(dir.path()), None);
-        write_launch_at_login_preference(dir.path(), true).unwrap();
-        assert_eq!(read_launch_at_login_preference(dir.path()), Some(true));
-        write_launch_at_login_preference(dir.path(), false).unwrap();
-        assert_eq!(read_launch_at_login_preference(dir.path()), Some(false));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), None);
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), false).unwrap();
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(false));
     }
 
     #[test]
     fn an_unreadable_launch_at_login_preference_restores_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(launch_at_login_preference_path(dir.path()), b"maybe\n").unwrap();
+        fs::write(LAUNCH_AT_LOGIN_PREFERENCE.path(dir.path()), b"maybe\n").unwrap();
 
-        assert_eq!(read_launch_at_login_preference(dir.path()), None);
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), None);
         assert!(!should_restore_autostart_entry(None, false, false));
     }
 
