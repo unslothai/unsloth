@@ -15439,11 +15439,9 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
-    # host link (GB/s) of the launch's single NVIDIA GPU, by its highest PCIe generation (the current one drops at idle) and its lanes;
-    # unknown = off
+    # Host link (GB/s) of the launch's single NVIDIA GPU; unknown = off.
     min_link_gbps: Optional[float] = None
     max_link_gbps: Optional[float] = None
-    # only while the per-layer lookup table lies in RAM
     table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
@@ -16654,10 +16652,9 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# PCIe 3 x8 and 4 x4 (7.88 GB/s by the table of lanes, 6 to 7 measured) and every slower link. PCIe 3 x16 and 4 x8 have 15.75.
+# PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
-# 12288: with 16384 the drafter's rows of a pass are 512 MiB when the cache takes its loan back, and 175 MiB stay free.
-# The last two only ever with one pass: its own defaults (1 and 400) cut some prompts elsewhere, so replies changed, and left 223 MiB free.
+# A batch of 16384 left 175 MiB of VRAM free. llama.cpp's one-pass defaults for the last two (1 and 400) changed replies and left 223 MiB.
 _ONE_PASS_SETS = (
     ("LLAMA_SERVER_CKPT_INCALL", "1"),
     ("LLAMA_MOE_PROMPT_LEND", "1"),
@@ -16668,13 +16665,13 @@ _ONE_PASS_SETS = (
 
 
 def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The 16 GB launch whose long prompts were timed in one pass: UD-Q4_K_XL, micro-batches of 1024, MTP, experts in RAM."""
+    """The one launch this was timed on."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
-        and _moe_cache_on(cmd, env)
+        and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
         and _extra_args_requests_mtp(cmd, env)
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
@@ -17584,9 +17581,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # unslothai/llama.cpp#896: a prompt of 6144 tokens or more ("auto") uploads the experts outside the cache once, in memory the
-    # cache lends, not once per 4096 tokens. RTX 5060 Ti behind PCIe 3 x8: 1.31x at 6.3K, 1.72x at 8K, 1.37x at 16K, 1.63x at 32K,
-    # 1.60x with a full context, writing 0.995x, same replies, 305 MiB free (287 without). RTX 40 is only timed in a PC with 32 GB.
+    # llama.cpp#896: long prompts upload the experts outside the cache once per 12288 tokens, not per 4096. RTX 40 is untimed with the table in RAM.
     _PinOptIn(
         "LLAMA_PROMPT_ONE_PASS_MIN",
         "UNSLOTH_MOE_PROMPT_ONE_PASS",
@@ -17599,7 +17594,6 @@ _PIN_OPT_INS = (
         sets = _ONE_PASS_SETS,
         cuda_sms = frozenset({120}),
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
-        # A pass wants the table's rows of 12288 tokens at once. With the table on disk new prompts of 16K were level (0.89x to 1.38x).
         table_in_ram = True,
     ),
     _PinOptIn(
@@ -42597,7 +42591,7 @@ class LlamaCppBackend:
         return kept if moved else None
 
     def _lookup_table_in_ram(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-        """Whether the per-layer lookup table is in RAM: loaded with the rest, or read once after the load beside the pinned experts."""
+        """Loaded with the rest, or llama.cpp will have room to read it once after the load."""
         if _effective_lazy_mode(cmd, env) == "off":
             return True
         scan = self._gguf_tensor_scan(_last_flag_value(cmd, frozenset({"-m", "--model"})))

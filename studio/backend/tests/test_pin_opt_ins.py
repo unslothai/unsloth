@@ -3436,6 +3436,7 @@ def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
         {"args": [*_from_ram("1024"), *DFLASH]},
         {"args": _from_ram("1024")},
         {"args": [*_from_ram("1024"), *MTP, "-b", "2048"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-mib", "6000"]},
         {"args": ["-m", Q4_GGUF, *CACHE, *MTP, "--ubatch-size", "1024"]},  # mapped experts
         {"env": {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}},
         {"env": {"LLAMA_ARG_BATCH": "4096"}},
