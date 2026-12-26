@@ -738,6 +738,14 @@ def refuse_video_cpu_host_ram(
         return
     if getattr(fam, "name", None) != "minimax-h3" and not getattr(fam, "bf16_components_gb", None):
         return
+    from .video_minimax_h3 import is_h3_native
+
+    if is_h3_native(fam, model_kind):
+        device, _engine = h3_gguf_engine(
+            checkpoint_repo or "", checkpoint_filename, target = video_sd_cpp.h3_target(target)
+        )
+        if device != "cpu":
+            return  # h3_gguf_host_fit or the load prices the card
     try:
         base = (
             checkpoint_repo
@@ -1908,6 +1916,7 @@ def h3_gguf_host_fit(
                 if gpu_ordinal is None
                 else resolve_diffusion_device_target(ordinal = gpu_ordinal)
             )
+            target = video_sd_cpp.h3_target(target)
         # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
         if target.device not in ("cuda", "mps") or forces_cpu_backend(target.device):
             return None
@@ -1998,6 +2007,8 @@ def h3_gguf_host_fit(
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
             if amd and not (cards and all(cards)):
                 cards = _sole_radeon_bytes()
+            elif not cards and video_sd_cpp.torch_absent():
+                cards = video_sd_cpp.nvidia_card_bytes()
             # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
             if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
                 return None
@@ -8782,7 +8793,7 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
     try:
         from .video_minimax_h3 import H3NativeMemoryRefusal
 
-        if isinstance(exc, H3NativeMemoryRefusal):
+        if isinstance(exc, (H3NativeMemoryRefusal, video_sd_cpp.NativeClipError)):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"

@@ -141,6 +141,14 @@ def h3_target(target: Any) -> Any:
     return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
 
 
+def nvidia_card_bytes() -> list[int]:
+    """Each card's memory, read without PyTorch; 0: not readable."""
+    from .diffusion_engine_router import _physical_inventory
+
+    found = [d for d in _physical_inventory().get("devices") or [] if d.get("vendor") == "nvidia"]
+    return [int(float(d.get("memory_total_gb") or 0) * 1024**3) for d in found]
+
+
 def takes_gpu_pick() -> bool:
     return torch_absent() and host_device() in ("cuda", "rocm")
 
@@ -682,6 +690,48 @@ class _PreviewFile:
         )
 
 
+class NativeClipError(RuntimeError):
+    """Says to the user what stopped the clip; the engine's own words are its cause."""
+
+
+# Linux resets a Radeon that works on one layer for too long. LTX: a Radeon 8060S decodes up to 1280x704x33 in one piece
+# and loses 1280x704x41; the limit is one latent frame lower. Pieces of 4 latent frames that overlap by one give the same
+# picture (LPIPS 0.001).
+_LTX_ONE_PIECE = 1280 * 704 * 32
+# Wan 2.2 5B: 480x288x25 works, 832x480x25 does not. Windows does not reset the card, and one piece keeps more detail.
+_WAN_5B_ONE_PIECE = 480 * 288 * 28
+
+
+def _decode_pieces(fam: Any, device: str, width: int, height: int, frames: int) -> dict[str, Any]:
+    if device == "vulkan" and fam.name == "wan2.2-ti2v-5b" and sys.platform == "linux":
+        one_piece = width * height * ((frames - 1) // 4 + 1) * 4 <= _WAN_5B_ONE_PIECE
+        return {} if one_piece else {"decode_frames": 4, "decode_picture_tiles": True}
+    if device != "vulkan" or fam.name not in ("ltx-2", "ltx-2.5"):
+        return {}
+    fits = _LTX_ONE_PIECE // (width * height * 8)
+    return {} if (frames - 1) // 8 + 1 <= fits else {"decode_frames": min(4, max(2, fits))}
+
+
+def _with_smaller_decode(params: Any, runtime: NativeVideoRuntime) -> Any:
+    # Wan needs picture tiles: it loses the card even with one latent frame at a time.
+    tiles = bool(params.decode_frames) or not runtime.files.audio_vae
+    return replace(params, decode_frames = params.decode_frames or 4, decode_picture_tiles = tiles)
+
+
+def _clip_error(error: str) -> Optional[NativeClipError]:
+    from .sd_cpp_backend import output_shows_capacity_failure, output_shows_vulkan_device_lost
+
+    advice = "Pick a smaller size or a shorter clip, or load a smaller quant."
+    if output_shows_capacity_failure(error):
+        return NativeClipError(f"The engine ran out of graphics or system memory. {advice}")
+    if output_shows_vulkan_device_lost(error):
+        return NativeClipError(
+            "The graphics driver stopped the engine twice while it made this clip. It does that when one piece of "
+            f"work takes too long, or when memory runs out. {advice}"
+        )
+    return None
+
+
 def clip_params(
     state: Any,
     *,
@@ -797,6 +847,7 @@ def _run_server(
 ) -> Optional[tuple[Path, tuple[str, ...]]]:
     """None: use sd-cli, with the server stopped so the two never hold the model at once."""
     from .sd_cpp_args import build_clip_request, device_backend_flags, metal_te_cpu_rung
+    from .sd_cpp_backend import output_shows_vulkan_device_lost
     from .sd_cpp_engine import SdCppCancelled
     from .sd_cpp_server import SdCppServerUnsupported
     from .video_minimax_h3 import h3_native_server_enabled
@@ -811,13 +862,16 @@ def _run_server(
     def b64(path: Optional[str]) -> Optional[str]:
         return base64.b64encode(Path(path).read_bytes()).decode("ascii") if path else None
 
-    request = build_clip_request(
-        runtime.files,
-        params,
-        init_image_b64 = b64(params.init_img),
-        end_image_b64 = b64(params.end_img),
-        preview = on_preview is not None,
-    )
+    def request_of(wanted: Any) -> dict[str, Any]:
+        return build_clip_request(
+            runtime.files,
+            wanted,
+            init_image_b64 = b64(params.init_img),
+            end_image_b64 = b64(params.end_img),
+            preview = on_preview is not None,
+        )
+
+    request, lost, resent = request_of(params), False, False
     slot.begin_render()
     try:
         flags = slot.render_flags if slot.is_alive() else None
@@ -850,6 +904,24 @@ def _run_server(
                     raise SdCppCancelled("sd-server generation was cancelled.") from exc
                 error = str(exc)
                 alive = server is not None and server.is_alive()
+                if output_shows_vulkan_device_lost(error):
+                    # Only a new process gets a new device, so a second loss does not go on to sd-cli.
+                    if lost or not slot.restart_for_retry("the graphics device was lost"):
+                        slot.stop("render failed")
+                        raise
+                    logger.warning("video.native_device_lost: smaller decode: %s", error[:300])
+                    request, lost = request_of(_with_smaller_decode(params, runtime)), True
+                    restart()
+                    continue
+                # Windows ends a killed engine slowly: it still counts as running, but takes no clip any more.
+                if "connection lost during vid_gen submit" in error and not resent:
+                    if slot.restart_for_retry("the engine did not take the clip"):
+                        logger.warning(
+                            "video.native_server_gone: starting it again: %s", error[:300]
+                        )
+                        resent = True
+                        restart()
+                        continue
                 retry = None
                 if metal_te_cpu_rung(flags, error):
                     retry = flags
@@ -883,9 +955,9 @@ def _run_cli(
     cancel: threading.Event,
 ) -> tuple[Path, tuple[str, ...]]:
     from .sd_cpp_args import build_sd_cpp_clip_command, device_backend_flags, metal_te_cpu_rung
-    from .sd_cpp_backend import _explicit_threads
+    from .sd_cpp_backend import _explicit_threads, output_shows_vulkan_device_lost
 
-    flags = tuple(runtime.offload_flags)
+    flags, lost = tuple(runtime.offload_flags), False
     for _attempt in range(3):
         try:
             return (
@@ -905,7 +977,12 @@ def _run_cli(
             if cancel.is_set():
                 raise
             error = str(exc)
-            if metal_te_cpu_rung(flags, error):
+            if output_shows_vulkan_device_lost(error):
+                if lost:
+                    raise
+                logger.warning("video.native_device_lost: smaller decode: %s", error[:300])
+                params, lost = _with_smaller_decode(params, runtime), True
+            elif metal_te_cpu_rung(flags, error):
                 logger.warning(
                     "video.native_metal_te_cpu: retrying with the text encoder on the CPU: %s",
                     error[:300],
@@ -992,6 +1069,9 @@ def generate(
             preview_path = str(preview) if preview else None,
             lossless = lossless,
         )
+        if "--temporal-tiling" not in runtime.offload_flags:
+            pieces = _decode_pieces(state.family, state.device, width, height, frames)
+            params = replace(params, **pieces)
         record = backend._gen = {
             "active": True,
             "phase": "encode",
@@ -1042,6 +1122,8 @@ def generate(
         except RuntimeError as exc:
             if not cancel.is_set() and VIDEO_CANCELLED_MSG not in str(exc):
                 host._note_sd_cpp_accelerator_failure(binary, str(exc), card = runtime.selected_card)
+                if (said := _clip_error(str(exc))) is not None:
+                    raise said from exc
             raise
         if cancel.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
