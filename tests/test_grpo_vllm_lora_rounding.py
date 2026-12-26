@@ -125,12 +125,33 @@ def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
 
     vllm_utils = pytest.importorskip("unsloth_zoo.vllm_utils")
     monkeypatch.setattr(vllm_utils, "merged_rollout_keeps_lora", keeps_lora, raising = False)
-    cls = type("T", (_Trainer,), {})
+
+    class T(_Trainer):
+        def evaluate(self, *args, **kwargs):
+            # unsloth_zoo reads the trainer's step through this link, also after a nested evaluate.
+            super().evaluate()
+            link = getattr(self.model, "_unsloth_rollout_trainer", None)
+            self.linked.append(link is not None and link() is self)
+
+        def train(self, *args, **kwargs):
+            out = super().train()
+            link = getattr(self.model, "_unsloth_rollout_trainer", None)
+            self.linked.append(link is not None and link() is self)
+            return out
+
+    cls = T
     _wrap_grpo_vllm_lora_rounding(cls)
     trainer = cls(True)
+    trainer.linked = []
     trainer.model = type("Model", (), {"vllm_engine": object()})()
     trainer.train()
     assert trainer.seen == [("train", keeps), ("evaluate", keeps)] and asked[0] is trainer.model
+    assert trainer.linked == [True, True] and not hasattr(trainer.model, "_unsloth_rollout_trainer")
+    trainer.fail = True
+    with pytest.raises(ValueError):
+        trainer.train()
+    assert not hasattr(trainer.model, "_unsloth_rollout_trainer")
+    trainer.fail = False
     # A vLLM server or an older rollout samples as before.
     del type(trainer.model).vllm_engine
     trainer.seen.clear()
