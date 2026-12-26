@@ -22,7 +22,11 @@ import os
 import sys
 
 # Python puts the folder of a script it runs first, and transformers >= 5.25 then takes unsloth/kernels for the `kernels` package.
-if sys.path and os.path.abspath(sys.path[0]) == os.path.dirname(os.path.abspath(__file__)):
+# It follows links for that, `__file__` does not.
+if sys.path and os.path.realpath(sys.path[0]) in (
+    os.path.dirname(os.path.realpath(__file__)),
+    os.path.realpath(os.path.dirname(__file__)),
+):
     del sys.path[0]
 
 

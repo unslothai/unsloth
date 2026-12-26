@@ -4,8 +4,10 @@
 """A compressed-tensors export that llm-compressor cannot do here says which exports work, and its second process finds the
 installed packages and keeps the LoRA with newer llm-compressor releases."""
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import transformers
@@ -41,18 +43,36 @@ def test_a_failed_install_names_them_too(monkeypatch):
         assert save._WITHOUT_LLM_COMPRESSOR in str(error.value)
 
 
-def test_the_runner_does_not_take_unsloths_folders_for_packages(tmp_path):
-    """Run by path, Python puts unsloth/ first on sys.path: `import kernels` then found unsloth/kernels."""
-    runner = save.__file__.replace("save.py", "_compressed_quantize.py")
-    code = (
-        "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2]); "
-        "print(sys.argv[1] in sys.path)"
+@pytest.mark.parametrize("linked", [None, "folder", "file"])
+def test_the_runner_does_not_take_unsloths_folders_for_packages(tmp_path, linked):
+    """Run by path, Python puts the folder of the real file first on sys.path: `import kernels` then found unsloth/kernels."""
+    source = (Path(save.__file__).parent / "_compressed_quantize.py").read_text(encoding = "utf-8")
+    folder = tmp_path / "unsloth"
+    (folder / "kernels").mkdir(parents = True)
+    (folder / "kernels" / "__init__.py").write_text("print('ours')")
+    runner = folder / "_compressed_quantize.py"
+    runner.write_text(
+        source.replace(
+            'if __name__ == "__main__":\n    main()', "print(sys.path[0])\nimport kernels"
+        ),
+        encoding = "utf-8",
     )
-    folder = runner.replace("_compressed_quantize.py", "").rstrip("/\\")
+    if linked:
+        link = tmp_path / "link"
+        try:
+            if linked == "folder":
+                link.symlink_to(folder, target_is_directory = True)
+                runner = link / runner.name
+            else:
+                link.symlink_to(runner)
+                runner = link
+        except OSError:
+            pytest.skip("this user may not make links")
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONSAFEPATH"}
     result = subprocess.run(
-        [sys.executable, "-c", code, folder, runner], capture_output = True, text = True, cwd = tmp_path
+        [sys.executable, str(runner)], capture_output = True, text = True, cwd = tmp_path, env = env
     )
-    assert result.stdout.strip() == "False", result.stderr
+    assert result.stdout and "ours" not in result.stdout, result.stderr
 
 
 def test_weights_stay_unpacked_until_the_lora_was_rounded(monkeypatch):
