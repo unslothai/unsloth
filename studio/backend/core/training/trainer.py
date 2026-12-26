@@ -60,6 +60,10 @@ from core.training import parallel_launch as _parallel_launch
 from core.training.offload_default import default_offload_layers
 from core.training.muon_args import muon_ddp_optim_args
 from core.training.resume import checked_resume_checkpoint
+from core.training.text_only_load import (
+    loaded_text_decoder,
+    name_layers_as_full_model,
+)
 from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
@@ -782,6 +786,7 @@ class UnslothTrainer:
         self._offload_plan_shape = {}
         # GRPO with vLLM generation: fast_inference kwargs for the text model load.
         self._fast_inference_kwargs = {}
+        self._text_decoder_only = False
         # True until a probe says otherwise, so a path that never probes cannot trip the inconclusive-detection guard.
         self._audio_type_known = True
         self._is_dataset_audio = False
@@ -1187,6 +1192,31 @@ class UnslothTrainer:
                 **self._offload_plan_shape,
             },
         }
+
+    def _can_load_text_decoder(self, lookup_name, hf_token, full_finetuning) -> bool:
+        """Only a new LoRA on text loads the text decoder alone: an existing LoRA may hold vision layers."""
+        if (
+            full_finetuning
+            or self._fast_inference_kwargs
+            or self._low_precision_requested()
+            or _parallel_launch.is_multi_process()
+        ):
+            return False
+        from utils.models.model_config import get_base_model_from_lora_identifier
+
+        try:
+            return not get_base_model_from_lora_identifier(lookup_name, hf_token)
+        except Exception:
+            return False
+
+    def _finish_adapter_files(self, output_dir: str) -> None:
+        if self._text_decoder_only:
+            try:
+                name_layers_as_full_model(output_dir, self.model.config.model_type)
+            except Exception as error:
+                # Core maps either layout, so the LoRA still loads in Studio and Unsloth.
+                logger.warning("Kept the text decoder's layer names in the LoRA: %s", error)
+        self._patch_adapter_config(output_dir)
 
     def _low_precision_requested(self) -> Optional[str]:
         precision = self.lora_base_precision or "default"
@@ -1652,7 +1682,7 @@ class UnslothTrainer:
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
-                self._patch_adapter_config(output_dir)
+                self._finish_adapter_files(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
             elif self.gguf_file and self._gguf_export_is_collective():
@@ -1675,7 +1705,7 @@ class UnslothTrainer:
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
-                self._patch_adapter_config(output_dir)
+                self._finish_adapter_files(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
             elif self.gguf_file and self._gguf_export_is_collective():
@@ -1754,6 +1784,7 @@ class UnslothTrainer:
         offload_layers: Union[int, str, None] = None,
         prefetch_depth: Union[int, str] = 2,
         offload_plan_shape: Optional[dict] = None,
+        allow_text_only: bool = False,
     ) -> bool:
         """Load model for training (supports both text and vision models)"""
         # Offloading streams frozen base weights, so it has nothing to do in a full finetune.
@@ -2170,6 +2201,12 @@ class UnslothTrainer:
                 )
                 logger.info(f"[VLM Diagnostic] Usable as vision processor: {has_image_proc}\n")
             else:
+                text_only = (
+                    allow_text_only
+                    and vision
+                    and not trust_remote_code  # a repo's own class can name its layers anything
+                    and self._can_load_text_decoder(lookup_name, hf_token, full_finetuning)
+                )
                 self.model, self.tokenizer = FastLanguageModel.from_pretrained(
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
@@ -2185,8 +2222,12 @@ class UnslothTrainer:
                     on_model_resolved = on_model_resolved,
                     **self._offload_load_kwargs(device_map),
                     **self._fast_inference_kwargs,
+                    **({"text_only": True} if text_only else {}),
                 )
+                self._text_decoder_only = loaded_text_decoder(self.model, text_only)
                 logger.info("Loaded text model")
+                if self._text_decoder_only:
+                    logger.info("Skipped the vision / audio weights: this run trains on text")
                 # The config probe misses a Hub LoRA (no config.json), but core loads a diffusion base through
                 # its diffusion path: train it with its own objective, never next-token SFT.
                 loaded = loaded_diffusion_profile(self.model)
@@ -2252,6 +2293,7 @@ class UnslothTrainer:
                     offload_layers = offload_layers,
                     prefetch_depth = prefetch_depth,
                     offload_plan_shape = offload_plan_shape,
+                    allow_text_only = allow_text_only,
                 )
             error_msg = str(e)
             error_lower = error_msg.lower()

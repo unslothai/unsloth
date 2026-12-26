@@ -2598,6 +2598,14 @@ def _transformers_exceeds_llm_compressor_ceiling(transformers_version = None):
         return False, str(transformers_version)
 
 
+# What saves the same model without llm-compressor, for the messages that refuse an export.
+_WITHOUT_LLM_COMPRESSOR = (
+    'This works here instead: model.save_pretrained_merged("model", tokenizer, save_method = "merged_16bit"), '
+    'the same call with save_method = "torchao_fp8" for FP8, or '
+    'model.save_pretrained_gguf("model", tokenizer, quantization_method = "q8_0").'
+)
+
+
 # A caller (Unsloth Studio) can point this at an llm-compressor-main shadow (transformers>=5.9 over the existing torch); the subprocess then uses it and the ceiling check is bypassed.
 _COMPRESSED_QUANTIZE_PYTHONPATH_ENV = "UNSLOTH_COMPRESSED_QUANTIZE_PYTHONPATH"
 
@@ -2632,14 +2640,14 @@ def _llm_compressor_missing_error(*, autoinstall_disabled: bool) -> str:
             "\nOr drop install_missing_dependencies=False to let Unsloth install the pinned "
             "package into this interpreter."
         )
-    return message
+    return f"{message}\n{_WITHOUT_LLM_COMPRESSOR}"
 
 
 def _llm_compressor_imports_in_subprocess():
     """True only if a fresh interpreter, launched like the export's quantize runner, imports an llm-compressor inside _LLM_COMPRESSOR_SPEC."""
-    # sys.path[0] as `python _compressed_quantize.py` sets it; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
+    # As _compressed_quantize.py, which takes its own folder off sys.path; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
     probe = (
-        f"import sys; sys.path[0] = {os.path.dirname(os.path.abspath(__file__))!r}\n"
+        "import sys; sys.path[:1] = [] if sys.path[0] == '' else sys.path[:1]\n"
         "import llmcompressor\n"
         "from llmcompressor import oneshot\n"
         "from llmcompressor.modifiers.quantization import QuantizationModifier\n"
@@ -2740,7 +2748,8 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
             f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
-            "(pin torch and transformers to your current versions to avoid upgrading them)."
+            "(pin torch and transformers to your current versions to avoid upgrading them).\n"
+            f"{_WITHOUT_LLM_COMPRESSOR}"
         )
     cmd = [*installer, _LLM_COMPRESSOR_SPEC]
     pillow = _pillow_version()
@@ -2758,7 +2767,7 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
             f"    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
             f"or, if pip is available:\n    {sys.executable} -m pip install '{_LLM_COMPRESSOR_SPEC}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them).\n"
-            f"Underlying error: {e}"
+            f"Underlying error: {e}\n{_WITHOUT_LLM_COMPRESSOR}"
         )
     finally:
         if cpath is not None:
@@ -11092,15 +11101,14 @@ def _unsloth_save_compressed_tensors(
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
     if _shadow_pythonpath is None:
-        install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge.
+        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge. Asked first, so that nothing is installed for an export that cannot run.
         _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
         if _exceeds:
             raise RuntimeError(
-                f"Unsloth: FP8/FP4 compressed-tensors export is not available for this model. It runs "
-                f"under transformers {_tf_ver}, but llm-compressor supports transformers "
-                f"<= {_LLM_COMPRESSOR_MAX_TRANSFORMERS}. Export to GGUF or 16-bit instead."
+                f"Unsloth: this FP8/FP4 export needs llm-compressor, which runs with transformers up to "
+                f"{_LLM_COMPRESSOR_MAX_TRANSFORMERS}, not with your {_tf_ver}. {_WITHOUT_LLM_COMPRESSOR}"
             )
+        install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
         if not _scheme_is_available(scheme):
             try:
                 import transformers as _tf
