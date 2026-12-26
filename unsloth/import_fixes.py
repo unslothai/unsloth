@@ -141,8 +141,9 @@ if not UNSLOTH_ENABLE_LOGGING:
     import sys
 
     sys.stderr = HidePrintMessage(sys.stderr)
+    # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs
+    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -2480,8 +2481,7 @@ def fix_gemma4_string_tool_arguments():
     if original is None or getattr(original, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, False):
         return
 
-    @functools.wraps(original)
-    def render_jinja_template(*args, **kwargs):
+    def render(*args, **kwargs):
         tools = _decode_tool_schemas(args[1] if len(args) > 1 else kwargs.get("tools"))
         if len(args) > 1:
             args = (args[0], tools, *args[2:])
@@ -2584,6 +2584,27 @@ def fix_gemma4_string_tool_arguments():
         else:
             kwargs["tools"] = wrapped
         return original(*args, **kwargs)
+
+    from unsloth._template_drops import note_dropped_text
+
+    @functools.wraps(original)
+    def render_jinja_template(*args, **kwargs):
+        rendered = render(*args, **kwargs)
+        if kwargs.get("continue_final_message"):
+            return rendered
+        try:
+            note_dropped_text(
+                args[0] if args else kwargs.get("conversations"),
+                args[1] if len(args) > 1 else kwargs.get("tools"),
+                kwargs.get("chat_template", args[3] if len(args) > 3 else None),
+                render,
+                kwargs,
+            )
+        except Exception:
+            logger.debug(
+                "Unsloth: could not check what the chat template leaves out", exc_info = True
+            )
+        return rendered
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
     # Tokenizers and processors call the name they imported, not the module attribute.
@@ -6932,8 +6953,10 @@ def name_empty_train_dataset(cls):
 
     @functools.wraps(original)
     def __init__(self, *args, **kwargs):
+        from unsloth._template_drops import counting_dropped_text
         try:
-            return original(self, *args, **kwargs)
+            with counting_dropped_text(kwargs.get("model", args[0] if args else None)):
+                return original(self, *args, **kwargs)
         except Exception:
             try:
                 bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
