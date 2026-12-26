@@ -13619,7 +13619,7 @@ class VideoBackend:
                     return None
                 if _staged_fits(current, now, outgoing_mib, connectors_too = True):
                     return None
-                # Not with the connectors in their file: a 48 GB PC would fetch 36 GB that fit only without a desktop.
+                # Not with the connectors in their file: that would fetch a large file that fits only without a desktop.
                 staged_could_fit = _staged_fits(plan, capacity)
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)

@@ -124,7 +124,10 @@ def _pc(
     free_gib,
     backend = "rocm",
     vendor = "amd",
+    ram_gib = 62.4,
 ):
+    from core.inference import diffusion_memory as dm
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(ram_gib * 1024))
     unified._unified_linux_host(
         monkeypatch,
         backend = backend,
@@ -169,7 +172,7 @@ def test_what_stays_in_its_file(
         assert backend._state.clip_room_mib >= 7839, "the default clip was measured with this room"
 
 
-@pytest.mark.parametrize("why", ["switch", "NVIDIA"])
+@pytest.mark.parametrize("why", ["switch", "NVIDIA", "48 GB of RAM"])
 def test_everywhere_else_as_before(
     fake_runtime,  # noqa: F811
     monkeypatch,
@@ -181,6 +184,9 @@ def test_everywhere_else_as_before(
     if why == "switch":
         monkeypatch.setenv(SWITCH, "0")
         _pc(monkeypatch, 28.4)
+    elif why == "48 GB of RAM":
+        # The GPU's share raised by hand: it is the RAM that is short.
+        _pc(monkeypatch, 28.4, ram_gib = 46.6)
     else:
         _pc(monkeypatch, 28.4, backend = "cuda", vendor = "nvidia")
     with pytest.raises(RuntimeError, match = "unified memory"):
@@ -211,21 +217,17 @@ def test_the_check_before_the_download_agrees(monkeypatch, sizes, baking_loras, 
     assert ask() == (None, second_run)
 
 
-@pytest.mark.parametrize("file_gb, desktop_gib, loads", [(9.5, 2, True), (14.0, 2, False)])
-def test_a_48_gb_pc_fetches_only_a_file_that_fits_beside_its_desktop(
-    monkeypatch,
-    sizes,  # noqa: F811
-    file_gb,
-    desktop_gib,
-    loads,
-):
-    """The default file would fit with nothing else on the GPU, which no PC with a desktop has."""
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD", "0")
+@pytest.mark.parametrize("file_gb", [9.5, 14.0])
+def test_a_48_gb_pc_is_refused_before_the_download_as_before(monkeypatch, sizes, file_gb):  # noqa: F811
+    """The smallest file would fit with the connectors in theirs, but the second and third clip then push 2.7 GB into swap."""
     early._pc(monkeypatch, ram_gib = 48)
-    early._desktop(monkeypatch, 48, desktop_gib)
+    early._desktop(monkeypatch, 48, 2)
     early._target(monkeypatch)
-    message = early._early("ltx-2.5", early.LTX_25, kind = "gguf", file_gb = file_gb)
-    assert (message is None) is loads
+    ask = lambda: early._early("ltx-2.5", early.LTX_25, kind = "gguf", file_gb = file_gb)  # noqa: E731
+    assert ask() is not None
+    if file_gb == 9.5:
+        monkeypatch.setattr(v25, "LTX25_CONNECTORS_MIN_RAM_MIB", 0)
+        assert ask() is None
 
 
 # 1280x704 at 121 frames on a Ryzen AI Max held to 64 GB, file UD-Q4_K_XL. Free before the decode: 12.8 GB beside a
@@ -279,7 +281,10 @@ def test_a_decode_beside_a_desktop_is_whole_only_with_its_full_allowance(
         assert vae.decode(torch.zeros(1, 128, 16, 22, 40)) == (way,)
 
 
-def test_which_loads_may_leave_them_in_the_file():
+def test_which_loads_may_leave_them_in_the_file(monkeypatch):
+    from core.inference import diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 63_900)
     pack = "Lightricks/LTX-2.5-Diffusers"
     amd, nvidia, mac = (SimpleNamespace(backend = b) for b in ("rocm", "cuda", "mps"))
     assert v25.connectors_stay_in_file(amd, pack)
@@ -287,6 +292,9 @@ def test_which_loads_may_leave_them_in_the_file():
     assert not v25.connectors_stay_in_file(mac, pack)
     assert not v25.connectors_stay_in_file(amd, pack, ("a LoRA",))
     assert not v25.connectors_stay_in_file(amd, "Lightricks/LTX-2.5")
+    for ram_mib in (47_700, None):
+        monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda ram_mib = ram_mib: ram_mib)
+        assert not v25.connectors_stay_in_file(amd, pack)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc/self/maps")

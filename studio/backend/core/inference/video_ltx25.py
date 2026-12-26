@@ -91,6 +91,8 @@ LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
 LTX25_CONNECTORS_GB = 6.34
 # "0": a Ryzen AI PC under Linux that has no room for them loads every weight into ordinary RAM, as before.
 LTX25_CONNECTORS_LINUX_STAGED_ENV = "UNSLOTH_LTX25_CONNECTORS_LINUX_STAGED"
+# A 64 GB PC reports about 62 GB. Held to 48 GB, the second and third clip pushed 2.7 GB into swap.
+LTX25_CONNECTORS_MIN_RAM_MIB = 56 * 1024
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -864,14 +866,19 @@ def connectors_stay_in_file(
 ) -> bool:
     """Whether a Ryzen AI PC under Linux leaves the text connectors in their file too: asked only once the staged encoder
     alone does not make the load fit. Not with a LoRA, which may be merged into them (private memory), nor for the
-    single-file release. Not NVIDIA's shared memory: never measured. Not Macs: at 36 GB the clip swapped 16 GB and never ended."""
+    single-file release, nor with less than 64 GB of RAM. Not NVIDIA's shared memory: never measured. Not Macs: at 36 GB
+    the clip swapped 16 GB and never ended."""
     env = (os.environ.get(LTX25_CONNECTORS_LINUX_STAGED_ENV) or "").strip().lower()
-    return (
-        getattr(target, "backend", None) == "rocm"
-        and env not in _OFF
-        and not loras
-        and not is_ltx25_single_file_base(base)
-    )
+    if (
+        getattr(target, "backend", None) != "rocm"
+        or env in _OFF
+        or loras
+        or is_ltx25_single_file_base(base)
+    ):
+        return False
+    from .diffusion_memory import _host_ram_capacity_mib
+
+    return (_host_ram_capacity_mib() or 0) >= LTX25_CONNECTORS_MIN_RAM_MIB
 
 
 def _empty_cuda_cache(*_args: Any) -> None:
