@@ -13,6 +13,59 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
+const stylePx = (element: HTMLElement, name: string) =>
+  Number.parseFloat(element.style.getPropertyValue(name)) || 0;
+
+// Sonner places toasts from heights it measures only when their content changes, not on a tap.
+function shiftToasts(list: HTMLElement): void {
+  let top = 0;
+  for (const toast of list.querySelectorAll<HTMLElement>("[data-sonner-toast]")) {
+    if (toast.dataset.removed === "true") continue;
+    const shift = `${top - stylePx(toast, "--offset")}px`;
+    if (toast.style.getPropertyValue("--toast-shift") !== shift) {
+      toast.style.setProperty("--toast-shift", shift);
+    }
+    top += toast.getBoundingClientRect().height + stylePx(list, "--gap");
+  }
+}
+
+function toggleFullTextOnTap(scope: HTMLElement): () => void {
+  const toggle = (toast: HTMLElement) => {
+    toast.dataset.fullText = String(toast.dataset.fullText !== "true");
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (event.key === "Enter" && target?.matches?.("[data-sonner-toast]")) toggle(target);
+  };
+  const onClick = (event: MouseEvent) => {
+    const target = event.target as Element | null;
+    const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
+    if (!(target && toast)) return;
+    if (target.closest("a,button")) return;
+    if (window.getSelection()?.toString()) return;
+    toggle(toast);
+  };
+  const changed = new MutationObserver(() => {
+    if (!scope.querySelector("[data-full-text]")) return;
+    for (const list of scope.querySelectorAll<HTMLElement>("[data-sonner-toaster]")) {
+      shiftToasts(list);
+    }
+  });
+  changed.observe(scope, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributeFilter: ["style", "data-full-text"],
+  });
+  scope.addEventListener("click", onClick);
+  scope.addEventListener("keydown", onKeyDown);
+  return () => {
+    changed.disconnect();
+    scope.removeEventListener("click", onClick);
+    scope.removeEventListener("keydown", onKeyDown);
+  };
+}
+
 // Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
   event: React.PointerEvent<HTMLDivElement>,
@@ -70,9 +123,11 @@ function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
   const releaseLines = markMultilineToasts(element);
+  const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
     releaseLines();
+    releaseTap();
   };
 }
 

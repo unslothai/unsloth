@@ -5072,6 +5072,7 @@ def _is_sizable_local_path(model: str) -> bool:
     for root in roots:
         if candidate == root or candidate.startswith(root + os.sep):
             try:
+                # Inside by name only: resolve symlinks and check again before touching the file.
                 real = os.path.realpath(candidate)
             except (OSError, RuntimeError, ValueError):
                 return False

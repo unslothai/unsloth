@@ -306,7 +306,8 @@ class NemoChonkLinearAttention(nn.Module):
             output_state = cache is not None,
         )
         if cache is not None:
-            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :], state)
+            # A copy: a slice would keep the qkv of the whole prompt alive until the next token.
+            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :].clone(), state)
         out = out.reshape(b, t, h * self.dv).to(x.dtype) * F.silu(self.output_gate(x))
         return self.o_proj(self.o_norm(out))
 
@@ -1007,23 +1008,27 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         hidden = out.last_hidden_state
         stage = _pipeline_stage(self) if labels is not None else None
         if stage is not None:
-            from ..pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
+            from unsloth.models.pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
 
             loss = _fused_stage_loss(
                 self, hidden, labels, kwargs.get("num_items_in_batch"), stage.loss_scaler
             )
             if loss is not None:
                 return CausalLMOutputWithPast(loss = loss)
-            PP_FUSED_CE_STATS["logits"] += 1
+            PP_FUSED_CE_STATS["own"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden
             else:
                 hidden = hidden[:, logits_to_keep]
-        if labels is None and os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-            logits = hidden
-        else:
-            logits = self.lm_head(hidden)
+            if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
+                return CausalLMOutputWithPast(
+                    loss = None,
+                    logits = hidden,
+                    hidden_states = out.hidden_states,
+                    **{_CACHE_NAME: output_cache(out)},
+                )
+        logits = self.lm_head(hidden)
         loss = None
         if labels is not None:
             loss = self.loss_function(

@@ -586,6 +586,11 @@ def test_only_a_screenshot_request_its_context_affords_reaches_the_model_as_take
     replies = _queue.Queue()
     worker._handle_image_tokens(_Undeclared(16384), {"width": 8, "height": 8}, replies)
     assert {"tokens", "error"}.isdisjoint(replies.get()), "an engine without the budget must say so"
+    engine = _Shots(16384)
+    engine.image_tokens = lambda width, height, screenshot = True: 1120 if screenshot else 280
+    for asked, tokens in (({}, 1120), ({"screenshot": True}, 1120), ({"screenshot": False}, 280)):
+        worker._handle_image_tokens(engine, {"width": 8, "height": 8, **asked}, replies)
+        assert replies.get()["tokens"] == tokens
 
 
 def test_the_fake_unsloth_does_not_outlive_collection():
