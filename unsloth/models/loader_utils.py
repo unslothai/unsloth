@@ -3214,8 +3214,7 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
 
 
 def _fp8_copy_incomplete(folder):
-    """A copy without its config or without all its weights (a rank that wrote none, a cleaned /tmp): it is found by
-    name on every later load, so it would fail until someone deletes it."""
+    """An incomplete copy would fail on every later load."""
     try:
         files = set(os.listdir(folder))
     except OSError:
@@ -3357,8 +3356,7 @@ def _offline_quantize_to_fp8(
                 # Else Transformers restores the whole model's weight names, which the text-only class does not know.
                 names["save_original_format"] = False
             if hasattr(model, "should_save_on_this_rank"):
-                # Transformers 5 writes on rank 0 alone once the ranks are connected (expert / tensor parallel connect
-                # them before the load): another rank published its empty folder, and no later run could load it.
+                # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
