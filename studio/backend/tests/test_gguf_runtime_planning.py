@@ -127,3 +127,45 @@ def test_selected_gpu_placement_uses_named_binary_not_stock(tmp_path, registry_d
     assert asyncio.run(routes._resolve_gguf_gpu_ids_for_request(SimpleNamespace(), [0], diffusion_kind = False, runtime = runtime)) == ([0], True)
     assert asyncio.run(routes._override_gpu_ids_still_resolve([0], "vulkan", runtime = runtime))
     assert seen == [("backend", str(binary)), ("memory", str(binary)), ("backend", str(binary)), ("memory", str(binary))]
+
+
+def test_internal_load_refuses_named_runtime_before_any_model_work(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference
+    from core.inference import npu_backend
+    monkeypatch.setattr(npu_backend, "is_npu_model_path", lambda path: pytest.fail("entered model selection"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference._load_model_impl(LoadRequest(model_path="org/model", llama_runtime_id="00000000-0000-4000-8000-000000000001"), None, "owner"))
+    assert exc.value.status_code == 409
+
+
+def test_request_plan_reuses_snapshot_and_checks_revision_before_model_work(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes import inference
+    from core.inference.llama_cpp import LlamaCppBackend
+    pid, _ = _register(tmp_path)
+    runtime = _resolve(pid)
+    calls = []
+    monkeypatch.setattr(LlamaCppBackend, "resolve_selected_runtime", classmethod(lambda cls, selected: calls.append(selected) or runtime))
+    request = LoadRequest(model_path="org/model", llama_runtime_id=pid, expected_llama_runtime_revision=runtime.public_revision)
+    assert asyncio.run(inference._capture_request_runtime(request)) is runtime
+    copied = request.model_copy(update={"gpu_ids": [0]})
+    assert asyncio.run(inference._capture_request_runtime(copied)) is runtime
+    assert calls == [pid]
+    # Validation is a separate HTTP request, not a shared cached object.
+    validate = ValidateModelRequest(model_path="org/model", llama_runtime_id=pid, expected_llama_runtime_revision="0" * 64)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference._capture_request_runtime(validate))
+    assert exc.value.status_code == 409
+    assert validate._resolved_llama_runtime is None
+    assert calls == [pid, pid]
+    profiles.LocalRuntimeApprovals().unregister(pid, 1)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference._capture_request_runtime(copied))
+    assert exc.value.status_code == 409
+    # Omitted legacy request does not invoke discovery or new authority checks.
+    assert asyncio.run(inference._capture_request_runtime(LoadRequest(model_path="org/model"))) is None

@@ -10025,6 +10025,38 @@ def _deny_unintegrated_runtime(runtime_id):
         raise HTTPException(status_code = 409, detail = "Named llama.cpp runtime execution is unavailable")
 
 
+async def _capture_request_runtime(request: LoadRequest | ValidateModelRequest):
+    """Capture an internal selection once, or reject a changed snapshot.
+
+    Legacy requests without a runtime choice or revision retain their existing
+    Default planning path until selected-runtime loading is fully integrated.
+    This helper resolves approved identity only; it does not execute a binary.
+    """
+    from utils.llama_runtime_resolution import assert_current_authority
+
+    selected = getattr(request, "llama_runtime_id", None)
+    expected = getattr(request, "expected_llama_runtime_revision", None)
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+    if selected in (None, "default") and expected is None and runtime is None:
+        return None
+    selected = selected or "default"
+    if selected != "default" and getattr(request, "engine", "auto") != "auto":
+        raise HTTPException(status_code = 400, detail = "Select a llama.cpp chat model to use a named runtime")
+    try:
+        if runtime is None:
+            runtime = await asyncio.to_thread(LlamaCppBackend.resolve_selected_runtime, selected)
+        elif runtime.key.profile_id != selected:
+            raise RuntimeError("Selection changed")
+        else:
+            await asyncio.to_thread(assert_current_authority, runtime)
+        if expected is not None and expected != runtime.public_revision:
+            raise RuntimeError("Revision changed")
+    except (ValueError, OSError, RuntimeError):
+        raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable; refresh and try again") from None
+    request._resolved_llama_runtime = runtime
+    return runtime
+
+
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     """``request`` with its unset fields filled from the model's saved launch settings, as auto-switch resolves them."""
     from core.inference.local_model_resolver import (
@@ -14922,6 +14954,7 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
+                        _deny_unintegrated_runtime(load_kwargs.get("llama_runtime_id"))
                         if _engine_takes_gguf(load_kwargs.get("engine")):
                             # Only llama.cpp reads a standalone Engram table; the load would refuse it.
                             load_kwargs.pop("engram_precision", None)
@@ -22084,6 +22117,8 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
+            # Check the requested revision after waiting, before slot selection can unload a resident.
+            await _capture_request_runtime(request)
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
@@ -23425,6 +23460,8 @@ async def _load_model_impl(
     speech_codec_path: Optional[str] = None,
     restoring_chat_swap: bool = False,
 ):
+    # Internal auto-switch, replay and recovery callers can bypass /load.
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     from core.inference.npu_backend import is_npu_model_path
 
     if is_npu_model_path(request.model_path):
@@ -25189,6 +25226,8 @@ async def validate_model(
         # Access first, as in /load: a managed account must not learn which paths exist.
         await asyncio.to_thread(_require_resolved_base_access, config)
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
+        if config.is_gguf and request.engine == "auto":
+            await _capture_request_runtime(request)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so /load's engine checks run here too.
             _reject_unsupported_managed_kind(request, config)
