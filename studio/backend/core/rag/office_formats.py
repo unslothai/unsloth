@@ -1457,6 +1457,8 @@ def _rtf_text(data: str) -> str:
             if word == "bin":
                 # A negative \bin length would rewind and loop forever.
                 pos = min(len(data), pos + max(int(arg or 0), 0))
+                # \bin and its data count as one Unicode fallback character.
+                to_skip = max(to_skip - 1, 0)
                 continue
             if word == "ansicpg" and arg:
                 document_codepage = _rtf_codec(arg) or document_codepage

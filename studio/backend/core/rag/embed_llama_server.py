@@ -768,7 +768,10 @@ class LlamaServerBackend:
             from core.inference.llama_cpp import LlamaCppBackend
 
             LlamaCppBackend._clear_device_placement_env(env)
-        return env
+            return env
+        from core.inference.llama_cpp import keep_vulkan_kernels
+
+        return keep_vulkan_kernels(env, binary)
 
     @staticmethod
     def _add_linux_cuda_libs(

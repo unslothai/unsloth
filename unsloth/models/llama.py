@@ -6301,6 +6301,14 @@ class FastLlamaModel:
                     down_proj = mlp_module.down_proj
 
                     if (
+                        apply_lora_mlp is apply_lora_mlp_swiglu
+                        and not _fast_lora.has_silu_activation(mlp_module)
+                    ):
+                        logger.warning_once(
+                            "Unsloth: Keeping the original LoRA MLP forward because the fused "
+                            "SwiGLU kernel requires a SiLU activation."
+                        )
+                    elif (
                         hasattr(gate_proj, "lora_A")
                         and hasattr(up_proj, "lora_A")
                         and hasattr(down_proj, "lora_A")

@@ -141,9 +141,11 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
-    # Else a gloo thread may still run while Python exits: "terminate called without an active exception", code -6.
     torch.distributed.barrier()
     torch.distributed.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "terminate called without an active exception"
 """
 
 
@@ -333,14 +335,24 @@ def _launch(out, name, world, layout, args):
     return [p.returncode for p in procs], text
 
 
-def _same_adapter(out, a, b, tolerance):
+def _same_adapter(
+    out,
+    a,
+    b,
+    limit = 1e-3,
+    file = "adapter_model.safetensors",
+):
+    """`limit` bounds the whole adapter, not one element: rounding-noise gradients still get full Adam steps."""
     from safetensors.torch import load_file
 
-    x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
+    x, y = (load_file(out / f"{n}_adapter" / file) for n in (a, b))
     assert x.keys() == y.keys() and x
+    off = norm = 0.0
     for key in x:
         assert x[key].shape == y[key].shape, key
-        assert float((x[key] - y[key]).abs().max()) < tolerance, key
+        off += float((x[key] - y[key]).double().square().sum())
+        norm += float(x[key].double().square().sum())
+    assert off**0.5 < limit * norm**0.5, (a, b, (off / norm) ** 0.5)
 
 
 def _close_adapter(out, a, b):
