@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -39,6 +40,16 @@ def _photo(number: int = 1, **extra) -> dict:
     return {"id": f"p{number}", "type": "image", "name": f"{number}.png", "content": [part]}
 
 
+def _photo_of(*size: int) -> dict:
+    file = io.BytesIO()
+    Image.new("1", size).save(file, "PNG")
+    photo = _photo()
+    photo["content"][0]["image"] = (
+        "data:image/png;base64," + base64.b64encode(file.getvalue()).decode()
+    )
+    return photo
+
+
 def _ask(photos: list[dict], parent: str | None = None) -> dict:
     return _message("user-1", "user", "What is this plant?", parent, photos)
 
@@ -55,6 +66,23 @@ def _loaded(monkeypatch, vision: bool = True):
     model = SimpleNamespace(is_loaded = True, is_vision = vision, _mmproj_projector_type = "gemma4v")
     monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: model)
     return model
+
+
+def _worker_loaded(monkeypatch, tokens):
+    from core.inference import orchestrator
+
+    _loaded(monkeypatch).is_loaded = False
+    worker = orchestrator.InferenceOrchestrator.__new__(orchestrator.InferenceOrchestrator)
+    worker.models, worker.active_model_name = {"m": {"is_vision": True}}, "m"
+    worker._gen_lock, worker._mailbox_lock = threading.Lock(), threading.Lock()
+    worker._mailboxes = {}
+    worker._worker_released, worker._worker_reserved_for = threading.Condition(), None
+    worker._direct_reader = lambda _id: (None, None, lambda: None)
+    asked = []
+    worker._send_cmd = lambda command: asked.append((command["width"], command["height"]))
+    worker._await_reply = lambda *args: {"tokens": tokens}
+    monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: worker)
+    return worker, asked
 
 
 def _shown(messages: list[dict]) -> list[str]:
@@ -184,16 +212,65 @@ def test_a_photo_is_charged_what_the_model_takes_for_it(
             model._image_token_counts[size] = counted
 
     model.image_tokens = image_tokens
-    file = io.BytesIO()
-    Image.new("1", (900, 600)).save(file, "PNG")
-    photo = _photo()
-    photo["content"][0]["image"] = (
-        "data:image/png;base64," + base64.b64encode(file.getvalue()).decode()
-    )
+    photo = _photo_of(900, 600)
     prompts, _ = _run(monkeypatch, [_ask([photo] * 3)], context_length = 8_192, search = EVIDENCE)
 
     for phase in ("synthesis_audit", "synthesis"):
         assert len(_shown(prompts[phase][0])) == photos
+
+
+@pytest.mark.parametrize(
+    "context_length, tokens, photos",
+    [(8_192, 280, 3), (8_192, -24, 3), (8_192, 1_400, 1), (16_384, 7_600, 0), (16_384, None, 1)],
+)
+def test_a_photo_is_charged_what_a_transformers_or_mlx_model_takes_for_it(
+    research_home, monkeypatch, context_length, tokens, photos
+):
+    _, asked = _worker_loaded(monkeypatch, tokens)
+    prompts, _ = _run(
+        monkeypatch,
+        [_ask([_photo_of(4_000, 3_000)] * 3)],
+        context_length = context_length,
+        search = EVIDENCE,
+    )
+
+    for phase in ("synthesis_audit", "synthesis"):
+        assert len(_shown(prompts[phase][0])) == photos
+    assert set(asked) == {(800, 600)} and len(asked) == 1
+
+
+def test_a_worker_that_dies_while_counting_a_photo_does_not_fail_the_run(
+    research_home, monkeypatch
+):
+    worker, _ = _worker_loaded(monkeypatch, 280)
+
+    def died(command):
+        raise RuntimeError("Inference subprocess is not running")
+
+    worker._send_cmd = died
+    prompts, _ = _run(monkeypatch, [_ask([_photo_of(640, 480)])])
+
+    assert len(_shown(prompts["synthesis"][0])) == 1
+
+
+def test_a_photo_counted_for_the_last_model_is_counted_again(research_home, monkeypatch):
+    worker, asked = _worker_loaded(monkeypatch, 280)
+
+    def switch(phase, messages):
+        if phase == "synthesis_audit":
+            worker.load_generation += 1
+            worker._await_reply = lambda *args: {"tokens": 1_400}
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_ask([_photo_of(640, 480)] * 3)],
+        context_length = 8_192,
+        search = EVIDENCE,
+        refuse = switch,
+    )
+
+    assert [len(_shown(prompts[p][0])) for p in ("synthesis_audit", "synthesis")] == [3, 1]
+    assert asked == [(640, 480)] * 2
 
 
 @pytest.mark.parametrize(

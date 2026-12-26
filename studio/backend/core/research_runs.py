@@ -499,14 +499,31 @@ def _research_pictures(run: dict) -> list[dict]:
     return [{"type": "image_url", "image_url": {"url": url}} for url in urls[-_HISTORY_PICTURES:]]
 
 
+def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
+    # Chat's resize_image shrinks a photo before the worker reads it.
+    from core.inference.context_window import image_dimensions
+
+    size = image_dimensions(picture)
+    if size is None:
+        return None
+    ratio = min(1, backend.image_max_side() / max(size))
+    return max(1, int(size[0] * ratio)), max(1, int(size[1] * ratio))
+
+
 def _count_pictures(pictures: list[dict]) -> None:
     from core.inference.context_window import image_dimensions
     from routes.inference import get_llama_cpp_backend
 
     llama = get_llama_cpp_backend()
-    for size in filter(None, map(image_dimensions, pictures)):
-        if llama.is_loaded:
+    if llama.is_loaded:
+        for size in filter(None, map(image_dimensions, pictures)):
             llama.image_tokens(*size)
+    elif backend := _peek_inference_backend():
+        for size in filter(None, [_sent_size(backend, picture) for picture in pictures]):
+            try:
+                backend.image_tokens(*size)
+            except Exception:
+                logger.debug("research.picture_count_failed", exc_info = True)
 
 
 def _picture_tokens(picture: dict) -> int:
@@ -514,7 +531,17 @@ def _picture_tokens(picture: dict) -> int:
     from routes.inference import get_llama_cpp_backend
 
     llama = get_llama_cpp_backend()
-    return _image_token_price(llama if llama.is_loaded else None, picture)
+    if llama.is_loaded:
+        return _image_token_price(llama, picture)
+    if backend := _peek_inference_backend():
+        # Only what _count_pictures cached: asking the worker here would block the event loop.
+        generation, counts = backend._image_token_counts
+        if counts and generation == backend.load_generation:
+            tokens = counts.get(_sent_size(backend, picture))
+            if tokens is not None:
+                # Llama 3.2 Vision leaves its date line out beside a picture, so it counts below zero.
+                return max(1, tokens)
+    return _image_token_price(None, picture)
 
 
 def _positive_int_or_none(value: object) -> int | None:
