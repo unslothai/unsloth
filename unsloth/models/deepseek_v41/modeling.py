@@ -996,7 +996,10 @@ class _DeepseekV41Experts(nn.Module):
         if self._mxfp4:
             # fp4 experts kept packed; finalize_packed() turns them into Mxfp4ExpertParam after loading.
             def raw(*shape):
-                return nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                # Not zeros(): an offload plan builds the model on meta and only catches empty().
+                return nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
 
             self.gate_up_blocks = raw(E, 2 * I, H // 32, 16)
             self.gate_up_scales = raw(E, 2 * I, H // 32)
@@ -1247,7 +1250,8 @@ class DeepseekV41EngramEmbedding(nn.Embedding):
         self.weight.requires_grad_(False)
         self.block_size = block_size
         self.weight_scale_inv = nn.Parameter(
-            torch.ones(num_embeddings, max(1, head_dim // block_size)), requires_grad = False
+            torch.empty(num_embeddings, max(1, head_dim // block_size)).fill_(1.0),
+            requires_grad = False,
         )
 
     def forward(self, ids):
