@@ -474,6 +474,38 @@ def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, v
     assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, misread",
+    [
+        (r"\frac12", "0.5", "12"),
+        (r"$\dfrac59$", "5/9", "59"),
+        (r"-\tfrac 34", "-0.75", "34"),
+        (r"\frac3 4.", "0.75", "4"),
+        (r"\frac{3}4", "0.75", "4"),
+        (r"\frac{−13}4", "-3.25", "4"),
+        (r"\frac3{20}", "0.15", "20"),
+        (r"\frac1{2,\!000}", "0.0005", "2000"),
+        (r"\boxed{\frac12}", r"\boxed{\frac{1}{2}}", "12"),
+        (r"\frac12 \times 10^{3}", "500", "1000"),
+    ],
+)
+def test_numeric_match_reads_latex_fractions_without_braces(mode, fraction, value, misread):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, _chat(fraction), value, misread]
+    assert _score(spec, completions, [value, misread, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_leaves_unclear_latex_fraction_shorthand_alone():
+    from core.training.grpo import parse_number
+
+    assert parse_number(r"\frac10") is None
+    # TeX takes one digit per argument: these are not 1/23 or 1/2.5.
+    assert parse_number(r"\frac123") == 123
+    assert parse_number(r"\frac12.5") == 12.5
+    assert parse_number(r"\frac{x}2") == 2
+
+
 def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
     parse_number = _grpo_module().parse_number
     assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
