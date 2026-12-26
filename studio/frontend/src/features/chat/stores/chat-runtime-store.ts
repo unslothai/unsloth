@@ -68,7 +68,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
 import {
   type ChatPresetSource,
   type Preset,
@@ -79,6 +79,7 @@ import {
   isSamePresetConfig,
   isRecommendedSamplingKey,
   getPresetSource,
+  recommendedValuesForPick,
 } from "../presets/preset-policy";
 import {
   modelIdsMatch,
@@ -1583,6 +1584,22 @@ function firstSetThreadScopedValue(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined);
 }
 
+/** The remembered rows, with the defaults of another quant size in this model's row replaced by the loaded quant's. */
+function rowsForQuant(
+  state: ChatRuntimeStore,
+  rows: Record<string, PersistedInferenceParams>,
+  checkpoint: string,
+  variant: string | null = state.activeGgufVariant,
+): Record<string, PersistedInferenceParams> {
+  const row = rows[checkpoint];
+  const moved = row && recommendedValuesForPick(
+    otherQuantDefaults(row, checkpoint, variant),
+    state.activePresetSource,
+    state.presetEditedKeys,
+  );
+  return moved ? { ...rows, [checkpoint]: { ...row, ...moved } } : rows;
+}
+
 let paramsUnderChatValues: InferenceParams | null = null;
 
 function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | null {
@@ -1591,7 +1608,7 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
   if (!memory || !state.rememberParamsPerModel || paramsUnderChatValues?.checkpoint !== checkpoint) {
     return globalThreadScopedDefaults;
   }
-  const own = getReplayedParams(true, state.paramsByModel, paramsUnderChatValues, checkpoint, true);
+  const own = getReplayedParams(true, rowsForQuant(state, state.paramsByModel, checkpoint), paramsUnderChatValues, checkpoint, true);
   const remembered = THREAD_SCOPED_PARAM_KEYS.filter((key) => memory[key] !== undefined);
   return {
     ...globalThreadScopedDefaults,
@@ -4732,9 +4749,11 @@ function getHydratedSettingsState(
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
-  const remembered = (nextState.paramsByModel ?? state.paramsByModel)[
-    params.checkpoint
-  ];
+  const remembered = rowsForQuant(
+    { ...state, ...nextState },
+    nextState.paramsByModel ?? state.paramsByModel,
+    params.checkpoint,
+  )[params.checkpoint];
   if (
     (nextState.rememberParamsPerModel ?? state.rememberParamsPerModel) &&
     remembered
@@ -5866,7 +5885,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : undefined;
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
-        outgoing ?? state.paramsByModel,
+        rowsForQuant(state, outgoing ?? state.paramsByModel, params.checkpoint),
         deferred ? { ...loadBase, ...deferred.values }
           : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,
@@ -6246,7 +6265,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : state.params;
       let baseParams = getReplayedParams(
         state.rememberParamsPerModel,
-        outgoing ?? state.paramsByModel,
+        rowsForQuant(state, outgoing ?? state.paramsByModel, modelId, ggufVariant ?? null),
         deferred ? { ...loadBase, ...deferred.values } : loadBase,
         modelId,
         checkpointChanged,

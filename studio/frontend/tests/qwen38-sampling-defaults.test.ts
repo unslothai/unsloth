@@ -108,12 +108,44 @@ test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
 
 test("the table gives the same values as the backend's", () => {
   const cases = new URL("../../backend/tests/fixtures/qwen_thinking_sampling.json", import.meta.url);
-  for (const { model, thinking, nonThinking } of JSON.parse(readFileSync(cases, "utf8"))) {
+  for (const { model, variant, thinking, nonThinking } of JSON.parse(readFileSync(cases, "utf8"))) {
     for (const [on, expected] of [[true, thinking], [false, nonThinking]]) {
-      const p = resolveQwenThinkingParams(model, on);
-      assert.deepEqual([p?.temperature, p?.topP, p?.topK, p?.minP, p?.presencePenalty ?? 0], expected, model);
+      const p = resolveQwenThinkingParams(model, on, variant);
+      assert.deepEqual([p?.temperature, p?.topP, p?.topK, p?.minP, p?.presencePenalty ?? 0], expected, `${model} ${variant}`);
     }
   }
+});
+
+test("a remembered row follows the loaded quant unless the user set its values", () => {
+  const model = "unsloth/Qwen3.8-27B-GGUF";
+  const large = { temperature: 1, topP: 0.95, topK: 20, minP: 0, repetitionPenalty: 1, presencePenalty: 0 };
+  const small = { ...large, minP: 0.01, presencePenalty: 1.5 };
+  const load = (row: object, variant: string, held: string[] = []) => {
+    const store = useChatRuntimeStore.getState();
+    useChatRuntimeStore.setState({
+      params: { ...store.params, checkpoint: "" },
+      paramsByModel: { [model]: row },
+      rememberParamsPerModel: true,
+      activePresetSource: held.length > 0 ? "modified" : "builtin-default",
+      presetEditedKeys: held as never,
+    });
+    store.setCheckpoint(model, variant);
+    const { params, setParams } = useChatRuntimeStore.getState();
+    setParams({ ...params, ...resolveQwenThinkingParams(model, true, variant) }, { fromModelDefaults: true });
+    const { temperature, minP, presencePenalty } = useChatRuntimeStore.getState().params;
+    return [temperature, minP, presencePenalty];
+  };
+  const thinkingOff = { ...large, temperature: 0.7, topP: 0.8, presencePenalty: 1.5 };
+  assert.deepEqual(load(large, "UD-IQ1_S"), [1, 0.01, 1.5]);
+  assert.deepEqual(load(thinkingOff, "UD-IQ1_S"), [0.7, 0.01, 1.5]);
+  assert.deepEqual(load(small, "UD-IQ1_S"), [1, 0.01, 1.5]);
+  assert.deepEqual(load(small, "UD-Q4_K_XL"), [1, 0, 0]);
+  assert.deepEqual(load(large, "UD-Q4_K_XL"), [1, 0, 0]);
+  for (const edit of [{ temperature: 0.4 }, { presencePenalty: 0.3 }, { minP: 0.05 }, { repetitionPenalty: 1.1 }]) {
+    const row = { ...large, ...edit };
+    assert.deepEqual(load(row, "UD-IQ1_S"), [row.temperature, row.minP, row.presencePenalty]);
+  }
+  assert.deepEqual(load(large, "UD-IQ1_S", ["minP", "presencePenalty"]), [1, 0, 0]);
 });
 
 test("the file name outranks the folders it sits in", () => {
