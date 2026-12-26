@@ -18323,6 +18323,7 @@ class VideoBackend:
                 speed_mode = h3_vae_speed,
                 workflow = workflow,
                 logger = logger,
+                int8_policy = int8_policy,
             )
             speed_optims = speed_optims + tuple(f"h3_vae_{name}" for name in vae_levers)
         except Exception as exc:  # noqa: BLE001 -- optimisation only, never fail a load
