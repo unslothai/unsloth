@@ -91,7 +91,6 @@ const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 pub struct GpuInputs {
     pub setting: GpuRendering,
     pub unsafe_flag: bool,
-    /// See `amd_only_host`.
     pub amd_only: bool,
 }
 
@@ -291,8 +290,7 @@ fn mesa_render_node_accessible(dev_dir: &Path, drm_class_dir: &Path) -> bool {
     })
 }
 
-/// Shared memory copies every frame off the GPU, which lags on AMD Wayland (#15999). Mixed-GPU hosts can
-/// hit Error 71 (#13875), so every render node must be amdgpu.
+/// Mixed-GPU hosts hit Error 71 (#13875), so every render node must be amdgpu.
 fn amd_only_host(
     env: impl Fn(&str) -> Option<OsString>,
     dev_dir: &Path,
