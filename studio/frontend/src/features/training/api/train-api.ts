@@ -22,6 +22,7 @@ import type {
 } from "../types/api";
 import type {
   TrainingMetricsResponse,
+  TrainingRuntimeState,
   TrainingStatusResponse,
 } from "../types/runtime";
 
@@ -298,16 +299,22 @@ export async function resetTraining(
   return parseJson<TrainingResetResponse>(response);
 }
 
+type HeldHistory = Pick<TrainingRuntimeState, "jobId" | "historyPolledTo">;
+
 const requestTrainingStatus = createScopedSingleFlightRequest<
-  undefined,
+  HeldHistory | undefined,
   TrainingStatusResponse
->(async (_scope, _input, signal) =>
+>(async (_scope, held, signal) =>
   runRequestWithTimeout(
     TRAINING_STATUS_TIMEOUT_MS,
     "Training status request timed out",
     async (requestSignal) => {
+      const query =
+        held?.jobId && held.historyPolledTo !== null
+          ? `?history_job_id=${encodeURIComponent(held.jobId)}&history_from=${held.historyPolledTo}`
+          : "";
       const response = await authFetch(
-        "/api/train/status",
+        `/api/train/status${query}`,
         { signal: requestSignal },
         { retryNetworkErrors: false },
       );
@@ -319,24 +326,25 @@ const requestTrainingStatus = createScopedSingleFlightRequest<
 
 export function getTrainingStatus(
   requestKey: string,
-  options?: { fresh?: boolean },
+  options?: { fresh?: boolean; held?: HeldHistory },
 ): Promise<TrainingStatusResponse> {
   return options?.fresh
-    ? requestTrainingStatus.refresh(requestKey, undefined)
-    : requestTrainingStatus.run(requestKey, undefined);
+    ? requestTrainingStatus.refresh(requestKey, options.held)
+    : requestTrainingStatus.run(requestKey, options?.held);
 }
 
 const requestTrainingMetrics = createScopedSingleFlightRequest<
-  string,
+  { expectedJobId: string; from: number | null },
   TrainingMetricsResponse
->(async (_scope, expectedJobId, signal) =>
+>(async (_scope, { expectedJobId, from }, signal) =>
   runRequestWithTimeout(
     TRAINING_STATUS_TIMEOUT_MS,
     "Training metrics request timed out",
     async (requestSignal) => {
       const jobId = encodeURIComponent(expectedJobId);
+      const since = from === null ? "" : `&history_from=${from}`;
       const response = await authFetch(
-        `/api/train/metrics?expected_job_id=${jobId}`,
+        `/api/train/metrics?expected_job_id=${jobId}${since}`,
         { signal: requestSignal },
         { retryNetworkErrors: false },
       );
@@ -349,12 +357,17 @@ const requestTrainingMetrics = createScopedSingleFlightRequest<
 export function getTrainingMetrics(
   expectedJobId: string,
   requestKey: string,
-  options?: { fresh?: boolean },
+  options?: { fresh?: boolean; held?: HeldHistory },
 ): Promise<TrainingMetricsResponse> {
   const scope = JSON.stringify([requestKey, expectedJobId]);
+  const held = options?.held;
+  const input = {
+    expectedJobId,
+    from: held?.jobId === expectedJobId ? held.historyPolledTo : null,
+  };
   return options?.fresh
-    ? requestTrainingMetrics.refresh(scope, expectedJobId)
-    : requestTrainingMetrics.run(scope, expectedJobId);
+    ? requestTrainingMetrics.refresh(scope, input)
+    : requestTrainingMetrics.run(scope, input);
 }
 
 /** Which drafter `modelName` can train after fine-tuning (MTP retrain or EAGLE-3) and where it runs. */

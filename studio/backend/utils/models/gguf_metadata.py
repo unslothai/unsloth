@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, Optional, Tuple
 
 from loggers import get_logger
+from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
 
@@ -73,15 +74,12 @@ _SPLIT_COUNT_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 def _cache_key(path: str) -> Optional[_CacheKey]:
     try:
-        st = os.stat(path)
+        st = scan_stat(path)
     except OSError:
         return None
-    try:
-        resolved = str(Path(path).resolve())
-    except OSError:
-        resolved = str(path)
+    # Not resolved: that walks every path part; the inode already names the linked file.
     return (
-        resolved,
+        os.path.abspath(path),
         st.st_mtime_ns,
         st.st_size,
         int(getattr(st, "st_ctime_ns", 0)),

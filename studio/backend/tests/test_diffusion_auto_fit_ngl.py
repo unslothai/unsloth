@@ -135,9 +135,52 @@ def test_unpinned_multi_gpu_never_cuts_a_load_that_fits_a_card(monkeypatch):
     assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = False) == 8
 
 
-def test_fit_skips_vulkan_and_a_failed_probe(monkeypatch):
-    backend = _fit_host(monkeypatch, [(0, 7_800, 8_188)], vulkan = True)
-    assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = False) is None
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("gpu", ["0", ""])
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ([(0, 15_500, 16_368)], 21),  # RX 7800 XT
+        ([(0, 60_000, 0), (1, 15_500, 16_368)], 21),  # beside a Ryzen iGPU
+        ([(0, 23_500, 24_576)], None),
+        ([(0, 60_000, 0)], None),
+        ([(0, 12_000, 0)], 15),  # iGPU whose heap is smaller than the file
+        ([(0, 2_000, 16_368)], 0),
+        ([(0, 12_000, 16_368), (1, 12_000, 16_368)], None),
+        ([], None),
+    ],
+)
+def test_vulkan_sizes_the_one_card_the_runner_uses(monkeypatch, rows, expected, gpu, platform):
+    # Without CUDA torch the runner's CUDA mask is empty, yet Vulkan still uses the card.
+    sysmem_fallback_risk = LlamaCppBackend._sysmem_fallback_risk
+    backend = _fit_host(monkeypatch, rows, vulkan = True)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(sysmem_fallback_risk)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_SYSMEM_FALLBACK_RISK", {})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _b = None: {"vulkan"})
+    )
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", platform)
+    assert backend._diffusion_fit_ngl("/m.gguf", gpu, 4096, pinned = False) == expected
+
+
+def test_a_respawn_at_a_smaller_context_updates_the_reported_one(monkeypatch):
+    backend = _fit_host(monkeypatch, [])
+    backend._is_diffusion = backend._healthy = True
+    backend._effective_context_length = backend._max_context_length = 8192
+    backend._process = _types.SimpleNamespace(
+        pid = 999_999_999,
+        args = [],
+        stdout = iter(["context: MAXTOK=2048 requested=2048 budget=requested\n"]),
+        poll = lambda: None,
+    )
+    backend._stdout_lines = []
+    backend._drain_stdout()
+    assert (backend._effective_context_length, backend._max_context_length) == (2048, 2048)
+
+
+def test_fit_skips_a_failed_probe(monkeypatch):
     backend = _fit_host(monkeypatch, [(0, 7_800, 8_188)])
 
     def _boom(_b = None, **_k):
@@ -159,9 +202,10 @@ def _launch(
     shim_has_ngl = True,
     n_ctx = 4096,
     runner_log = None,
+    vulkan = False,
     **kwargs,
 ):
-    backend = _fit_host(monkeypatch, gpus)
+    backend = _fit_host(monkeypatch, gpus, vulkan = vulkan)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("DG_GPU", raising = False)
     seen = {}
@@ -180,6 +224,7 @@ def _launch(
 
         def __init__(self, cmd, **kw):
             seen["cmd"] = list(cmd)
+            backend.spawn_env = kw["env"]
 
         def poll(self):
             return None
@@ -191,7 +236,9 @@ def _launch(
     monkeypatch.setattr(backend, "_kill_process", lambda: None)
     monkeypatch.setattr(backend, "_find_free_port", lambda: 18_123)
     monkeypatch.setattr(
-        LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *_a: len(gpus))
+        LlamaCppBackend,
+        "_effective_gpu_count",
+        staticmethod(lambda *_a: 0 if vulkan else len(gpus)),
     )
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(llama_cpp_module.subprocess, "Popen", _FakePopen)
@@ -288,6 +335,18 @@ def test_zero_layer_fit_runs_on_the_cpu(monkeypatch, tmp_path):
     backend._is_diffusion = True
     assert backend.gpu_memory_mode == "auto"
     assert backend.holds_no_vram is True
+
+
+@pytest.mark.parametrize("free, ngl, mask", [(0, "0", ","), (15_500, "21", None)])
+def test_vulkan_launch_splits_and_a_zero_split_hides_the_card(
+    monkeypatch, tmp_path, free, ngl, mask
+):
+    monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+    lines = _warnings(monkeypatch)
+    cmd, backend = _launch(monkeypatch, tmp_path, [(0, free, 16_368)], n_ctx = 0, vulkan = True)
+    assert (_ngl(cmd), _maxtok(cmd)) == (ngl, "4096")
+    assert backend.spawn_env.get("GGML_VK_VISIBLE_DEVICES") == mask
+    assert any("does not fit GPU memory: keeping" in ln for ln in lines)
 
 
 def test_stop_during_the_fit_probe_spawns_nothing(monkeypatch, tmp_path):

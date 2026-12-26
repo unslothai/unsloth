@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from functools import partial, wraps
 from importlib._bootstrap import _ModuleLockManager
-from typing import Collection, Optional
+from typing import Callable, Collection, Optional
 
 from loggers import get_logger
 
@@ -692,7 +692,10 @@ def prewarm_quant_probe_if_image_models_exist() -> None:
     _prewarm_quant_probe()
 
 
-def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -> bool:
+def prewarm_diffusers_if_image_models_exist(
+    *, warm_quantization: bool = True, load_waits: bool = False
+) -> bool:
+    """``load_waits``: a model that needs diffusers is downloading, so none has to be local."""
     global _diffusers_prewarmed
     if _diffusers_prewarmed:
         return False
@@ -708,7 +711,7 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
             logger.debug("diffusers prewarm skipped: a load is importing diffusers")
             return False
         try:
-            if not _a_local_model_would_load_through_diffusers():
+            if not load_waits and not _a_local_model_would_load_through_diffusers():
                 logger.debug("diffusers prewarm skipped: no local model routes to diffusers")
                 return False
         except Exception as exc:  # noqa: BLE001 -- a gate that cannot answer means skip, not crash
@@ -791,10 +794,20 @@ _MEDIA_PAGE_WARM_MIN_FREE_MIB = 4096
 _media_page_warm_lock = threading.Lock()
 _media_page_warm_thread: Optional[threading.Thread] = None
 _media_load_started = False
+_media_page_opened = False
+# A smaller download ends before the import would.
+_IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 
 
-def warm_media_imports_on_page_open() -> bool:
-    global _media_page_warm_thread
+def warm_media_imports_on_page_open(
+    *, to_download: Optional[int] = None, then: Optional[Callable[[], None]] = None
+) -> bool:
+    """``to_download``: bytes the picked model still has to download; ``then`` runs after the import, on its thread."""
+    global _media_page_warm_thread, _media_page_opened
+    if to_download is None:
+        _media_page_opened = True
+    elif not _media_page_opened or to_download < _IMPORTS_MIN_DOWNLOAD_BYTES:
+        return False
     if _diffusers_prewarmed or _media_import_claimed or _media_load_started:
         return False
     if os.environ.get(MEDIA_PAGE_WARM_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
@@ -812,7 +825,7 @@ def warm_media_imports_on_page_open() -> bool:
         _media_page_warm_thread = threading.Thread(
             # The request's context: local models are listed per account.
             target = contextvars.copy_context().run,
-            args = (_warm_media_page,),
+            args = (_warm_media_page, to_download is not None, then),
             name = "media-page-warm",
             daemon = True,
         )
@@ -861,32 +874,98 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
     install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
-        thread = _media_page_warm_thread
+    wait_for_media_imports(reason, log)
+
+
+def wait_for_media_imports(reason: str, log = None) -> None:
+    """Never two importers at once: also joins the import of a stopped load."""
+    thread = _media_page_warm_thread
     if thread is None or not thread.is_alive():
         return
     waited = time.perf_counter()
     thread.join(_dynamo_gate_timeout())
     (log or logger).info(
-        "%s: waited %.1fs for the import the page started", reason, time.perf_counter() - waited
+        "%s: waited %.1fs for the diffusers import already running",
+        reason,
+        time.perf_counter() - waited,
     )
+
+
+DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
+
+
+def import_beside_download(
+    load_progress: Callable[[], dict], then: Optional[Callable[[], None]] = None
+) -> None:
+    """The load must call ``wait_for_media_imports`` before it imports anything itself. Never raises."""
+    global _media_page_warm_thread
+    if (
+        _diffusers_prewarmed
+        or _media_import_claimed
+        or not _dynamo_done
+        or os.environ.get(DISABLE_ENV_VAR) == "1"
+        or os.environ.get(DOWNLOAD_IMPORTS_ENV_VAR, "").strip().lower()
+        in ("0", "false", "no", "off")
+    ):
+        return
+    try:
+        seen = load_progress()  # the image and the video load name their bytes differently
+        missing = (seen.get("bytes_total") or seen.get("expected_bytes") or 0) - (
+            seen.get("bytes_downloaded") or seen.get("downloaded_bytes") or 0
+        )
+        if missing < _IMPORTS_MIN_DOWNLOAD_BYTES or not _early_media_imports_fit():
+            return
+        # On this thread first: with an older unsloth_zoo the download's own import takes the same window.
+        from utils import hf_xet_fallback  # noqa: PLC0415
+
+        hf_xet_fallback._load_shared()
+        with _media_page_warm_lock:
+            if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
+                return
+
+            def run() -> None:
+                if (
+                    prewarm_diffusers_if_image_models_exist(
+                        warm_quantization = False, load_waits = True
+                    )
+                    and then is not None
+                ):
+                    then()
+
+            thread = threading.Thread(
+                target = run,
+                name = "media-download-imports",
+                daemon = True,
+            )
+            thread.start()
+            _media_page_warm_thread = thread
+    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
+        logger.debug("import beside the download skipped: %r", exc)
 
 
 def _media_stack_installed() -> bool:
     return all(importlib.util.find_spec(name) for name in ("torch", "diffusers"))
 
 
-def _warm_media_page() -> None:
+def _early_media_imports_fit() -> bool:
+    if not _media_stack_installed():
+        return False
+    from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
+
+    free = usable_host_ram_mib()
+    if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
+        logger.debug("early media imports skipped: %s MiB of RAM free", free)
+        return False
+    return True
+
+
+def _warm_media_page(model_comes: bool = False, then: Optional[Callable[[], None]] = None) -> None:
     try:
-        if not _media_stack_installed():
+        if not _early_media_imports_fit():
             return
-        from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
         from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
-        free = usable_host_ram_mib()
-        if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
-            logger.debug("media page warm skipped: %s MiB of RAM free", free)
-            return
-        if not _a_local_model_would_load_through_diffusers():
+        if not model_comes and not _a_local_model_would_load_through_diffusers():
             return
         join_background_warm()
         install_lean_media_imports()
@@ -899,7 +978,7 @@ def _warm_media_page() -> None:
             return
         finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
         if not _media_load_started:
-            prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+            prewarm_diffusers_if_image_models_exist(warm_quantization = False, load_waits = model_comes)
         if not _media_load_started:
             from core.inference import page_read_ahead  # noqa: PLC0415
             from core.inference.diffusion_rocm_miopen_db import warm_ahead  # noqa: PLC0415
@@ -909,6 +988,8 @@ def _warm_media_page() -> None:
                 warm_ahead(logger = logger)
             if finish_checks is not None:
                 finish_checks()
+            if then is not None:
+                then()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

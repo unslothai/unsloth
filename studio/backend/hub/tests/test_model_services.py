@@ -4311,27 +4311,24 @@ def test_running_job_never_reads_progress_from_a_remembered_cache(monkeypatch, t
 
 def test_hf_cache_model_file_probe_is_bounded(monkeypatch, tmp_path):
     snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
-    first = tmp_path / "README.md"
-    second = tmp_path / "notes.txt"
-    model = tmp_path / "model.safetensors"
-    first.write_text("readme", encoding = "utf-8")
-    second.write_text("notes", encoding = "utf-8")
-    model.write_bytes(b"weights")
-    entries = [first, second, model]
+    nested = snapshot / "nested"
+    nested.mkdir(parents = True)
+    files = [nested / name for name in ("README.md", "notes.txt", "model.safetensors")]
+    for file in files:
+        file.write_bytes(b"data")
 
-    monkeypatch.setattr(model_common.Path, "rglob", lambda _self, _pattern: iter(entries))
-    monkeypatch.setattr(model_common, "_HF_CACHE_MODEL_FILE_PROBE_LIMIT", 2)
+    # The folder itself counts as one entry.
+    monkeypatch.setattr(model_common, "_HF_CACHE_MODEL_FILE_PROBE_LIMIT", 3)
 
     bounded = model_common._iter_hf_cache_model_files(snapshot)
 
-    assert bounded == [first, second]
+    assert len(bounded) == 2 and set(bounded) < set(files)
 
-    monkeypatch.setattr(model_common, "_HF_CACHE_MODEL_FILE_PROBE_LIMIT", 3)
+    monkeypatch.setattr(model_common, "_HF_CACHE_MODEL_FILE_PROBE_LIMIT", 4)
 
     unbounded = model_common._iter_hf_cache_model_files(snapshot)
 
-    assert unbounded == [first, second, model]
+    assert set(unbounded) == set(files)
 
 
 def test_download_state_lookup_is_repo_case_insensitive(monkeypatch, tmp_path):

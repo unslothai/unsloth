@@ -30,6 +30,7 @@ function loadSystem(body: unknown) {
       react: {
         useState: (initial: unknown) => [initial, () => {}],
         useMemo: (factory: () => unknown) => factory(),
+        useRef: (initial: unknown) => ({ current: initial }),
         useEffect: (effect: () => (() => void) | undefined) => {
           cleanup = effect();
         },

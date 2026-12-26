@@ -254,7 +254,8 @@ def test_random_chats_lose_no_message_to_a_thought_and_stay_in_the_window(kind):
             context_length = window,
             max_tokens = chance.choice([None, 1, 64, 256, 2000]),
             headroom_ratio = chance.choice([None, 0.0]),
-            retain_tool_receipts = True,
+            # Short forms of old calls fill the room a restated turn left: they would count as messages.
+            retain_tool_receipts = kind != "always",
         )
         question = {"role": "user", "content": "the next question"}
         later = [*chat, *run, {"role": "assistant", "content": "done"}, question]

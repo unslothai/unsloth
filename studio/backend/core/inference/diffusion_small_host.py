@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -1123,6 +1124,29 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+_WEIGHT_DTYPE_READ = re.compile(r"\bself\.([\w.\[\]]+)\.weight\.dtype\b")
+
+
+def _weight_dtype_reads(cls: type) -> set[str]:
+    """Child layers whose ``weight.dtype`` this class's own code reads, so before the child's cast hook runs."""
+    found: set[str] = set()
+    for base in cls.__mro__:
+        if base.__module__.partition(".")[0] in ("torch", "builtins"):
+            continue
+        for fn in vars(base).values():
+            fn = inspect.unwrap(fn) if inspect.isfunction(fn) else None
+            if fn is None or not {"weight", "dtype"} <= set(fn.__code__.co_names):
+                continue
+            try:
+                source = inspect.getsource(fn)
+            except (OSError, TypeError):
+                continue
+            found.update(
+                re.sub(r"\[(\w+)\]", r".\1", p) for p in _WEIGHT_DTYPE_READ.findall(source)
+            )
+    return found
+
+
 def prepare_streamed_encoder_(
     module: Any,
     compute_dtype: Any,
@@ -1145,10 +1169,14 @@ def prepare_streamed_encoder_(
     def _want(mname: str) -> Any:
         return torch.float32 if _kept(mname) else compute_dtype
 
-    def _convert(sub: Any, want: Any) -> None:
+    def _convert(
+        sub: Any,
+        want: Any,
+        every: bool = False,
+    ) -> None:
         # fp32 buffers (RoPE ``inv_freq``) stay fp32, as in the dense load
         for pname, p in list(sub.named_parameters(recurse = False)):
-            if p.dtype in sources and p.dtype != want:
+            if (p.dtype in sources or (every and p.is_floating_point())) and p.dtype != want:
                 p.data = p.data.to(want)
         for bname, b in list(sub.named_buffers(recurse = False)):
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
@@ -1175,6 +1203,13 @@ def prepare_streamed_encoder_(
             host_table = None
     else:
         host_table = None
+    # Qwen3-VL's ``pos_embed``, Gemma 4's ``input_proj``, Z-Image's timestep Linear: bf16 inputs would meet fp16 weights (#16375)
+    reads = {cls: _weight_dtype_reads(cls) for cls in {type(sub) for sub in module.modules()}}
+    read_early = {
+        f"{mname}.{path}".lstrip(".")
+        for mname, sub in module.named_modules()
+        for path in reads[type(sub)]
+    }
     streamed = 0
     with torch.no_grad():
         for mname, sub in module.named_modules():
@@ -1184,13 +1219,7 @@ def prepare_streamed_encoder_(
                 type(sub) in streamable
                 and not _kept(mname)
                 and mname != first_owner
-                # Z-Image casts the timestep to this weight's dtype before the Linear hook runs.
-                and not (
-                    mname == "t_embedder.mlp.0"
-                    and type(module).__name__ == "ZImageTransformer2DModel"
-                    and not keep_mapping
-                    and _env("UNSLOTH_ZIMAGE_MAPPED_TIMESTEP") not in ("0", "off", "false", "no")
-                )
+                and mname not in read_early
                 and sub.weight.dtype != want
             ):
                 storage = sub.weight.dtype
@@ -1209,7 +1238,8 @@ def prepare_streamed_encoder_(
                     )
                 sub._unsloth_mmap_streamed = True
                 continue
-            _convert(sub, want)
+            # fp8 files hold these layers in fp8
+            _convert(sub, want, every = mname in read_early and type(sub) in streamable)
     if keep_mapping:
         if not _host_token_table_(module) and host_table is not None:
             _convert(host_table[1], _want(host_table[0]))

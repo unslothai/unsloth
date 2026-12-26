@@ -158,9 +158,10 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -255,7 +256,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -366,7 +367,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
-    text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -1087,19 +1088,18 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
+        if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
-            body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
+            prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
+        elif pair == _CONTEXT_QA:
+            prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
             prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
+        # The context can mention every option without listing its label.
+        if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
-            if prefix and prefix not in example[prompt_col]:
+            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
                 prompt = f"{prefix}\n\n{prompt.strip()}"
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}

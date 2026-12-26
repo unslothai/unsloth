@@ -71,6 +71,12 @@ def _recipe_supported(fam: Any, recipe: str) -> bool:
         return False
     key = (cls_name, recipe)
     if key not in _SUPPORTED:
+        from .diffusion_families import diffusers_model_source
+
+        src = diffusers_model_source(cls_name)
+        if src is not None:
+            _SUPPORTED[key] = all(tok in src for tok in tokens)
+            return _SUPPORTED[key]
         # Runs ahead of load_pipeline's own guard: `import diffusers` imports torch._dynamo.
         try:
             from loggers import get_logger
