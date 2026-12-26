@@ -11314,7 +11314,7 @@ def install_python_stack() -> int:
     _hnsw_prebuilt_step()
 
     # 12. Patch metadata for single-env compatibility
-    _finalize_ran = _dd_ran or _patch_metadata_is_pending()
+    _finalize_ran = _dd_ran or _full_deps_requested() or _patch_metadata_is_pending()
     _progress("finalizing" if _finalize_ran else "finalizing (satisfied, skipped)")
     _record_step("patch-metadata", "ran" if _finalize_ran else "skipped")
     if _finalize_ran:
