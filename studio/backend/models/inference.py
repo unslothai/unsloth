@@ -4072,6 +4072,10 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
 
     model_config = {"extra": "allow"}
 
+    # Declared, or extra = "allow" lets a request body set what only the scheduler may.
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
+
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",
