@@ -593,7 +593,6 @@ def _cached_norm(
     dtype,
     packed = None,
 ):
-    # packed = (quantization tensors, sizes, dtype) of an NF4 base: weight is None and unpacked here on a miss only.
     # Entries are replaced, never written in place, so a saved graph stays valid.
     if packed is None:
         shape, wdtype = weight.shape, weight.dtype
@@ -737,12 +736,7 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
 
 
 def _traced_nf4_norm(base_layer, x, lora_A_weight, lora_B_weight, scaling, dtype):
-    """Norm over an NF4 base in a traced forward, None where it does not apply.
-
-    The op gets the packed weight and unpacks it itself when the cached norm is stale (once per optimizer step). A
-    weight unpacked in the graph would be unpacked at every forward, and it cuts a CUDA graph into pieces around the
-    op. In passes without gradients Inductor then let the results of a piece overwrite each other: a NaN loss.
-    """
+    """Unpacking in the graph splits it on CUDA, and Inductor gave NaN losses in passes without gradients."""
     if not (_NORM_CACHE and _HAS_NORM_OP):
         return None
     nf4 = _traced_nf4(base_layer, x)

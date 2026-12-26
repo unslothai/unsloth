@@ -1861,7 +1861,6 @@ def _start_studio_server(
     launch_head = _managed_cli_argv(Path(sys.executable))
     parsed = urlparse(base)
     # Mirrors .github/scripts/serve-unsloth-run.sh.
-    # Healing and nudging travel via env: an older run could mistake new flags for llama-server args.
     command = [
         *launch_head,
         "run",
