@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Kimi-K3 KDA A_log is stored zero-padded past num_heads; fla's backward needs it narrowed."""
+"""Kimi-K3 A_log is zero-padded past num_heads; fla's backward needs it narrowed."""
 
 import importlib.util
 import os
@@ -37,7 +37,7 @@ def _remote_attention_class():
 
 
 class _KdaGate(torch.autograd.Function):
-    # Mirrors fla/ops/kda/gate.py: forward reads A_log[:H], backward returns dA.view_as(A_log).
+    # Mirrors fla/ops/kda/gate.py's A_log shapes.
     @staticmethod
     def forward(ctx, g, A_log):
         H = g.shape[-1]

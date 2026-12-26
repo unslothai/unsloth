@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 16-bit save of a non-PEFT model must keep what transformers loads in fp32
-(`_keep_in_fp32_modules_strict`, e.g. the MoE router's `e_score_correction_bias`): a bf16 copy
-moves the expert-selection scores by up to 0.03 and changes which experts fire. Sliced with
-`ast`: importing `unsloth.save` needs a GPU."""
+"""Sliced with `ast`: importing `unsloth.save` needs a GPU."""
 
 import ast
 import re
@@ -61,8 +58,7 @@ def test_router_bias_stays_fp32(helpers, target):
     state_dict = model.state_dict()
     biases = [k for k in state_dict if k.endswith("e_score_correction_bias")]
     assert biases and all(state_dict[k].dtype == torch.float32 for k in biases)
-    # Everything transformers loaded in fp32 (_keep_in_fp32_modules_strict): the bias, and from 5.27 on
-    # also the router's gate.weight.
+    # From transformers 5.27 on, the router's gate.weight is also loaded in fp32.
     kept = [k for k, v in state_dict.items() if v.dtype == torch.float32]
     assert set(biases) <= set(kept)
     with torch.no_grad():
@@ -79,8 +75,6 @@ def test_router_bias_stays_fp32(helpers, target):
 
 @pytest.mark.parametrize("target", [torch.bfloat16, torch.float16])
 def test_strict_list_from_a_submodule_is_honoured(helpers, target):
-    """Same rule on every transformers version: a strict name declared on a nested submodule."""
-
     class Router(torch.nn.Module):
         _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
 
@@ -168,7 +162,6 @@ def _tiny_qwen3_5(dtype):
 
 @pytest.mark.parametrize("target", [torch.bfloat16, torch.float16])
 def test_float32_decay_parameters_stay_fp32(helpers, target):
-    """A float32 full finetune of a Gated DeltaNet model keeps its learned decay exact, as Qwen3.5 ships it."""
     model = _tiny_qwen3_5(torch.float32)
     state_dict = model.state_dict()
     decay = [k for k in state_dict if k.endswith((".A_log", ".dt_bias"))]

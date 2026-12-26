@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_preprocess_snac_dataset`` copies each SNAC level to the host once instead of seven ``.item()``
-reads per frame: rows, skips, progress and stop boundaries must match the old per-scalar loop."""
+"""Rows, skips, progress and stop boundaries must match a per-scalar .item() loop."""
 
 import ast
 import re
@@ -63,7 +62,7 @@ def _codes_for(row, dtype):
         levels[1][0, 2:4] = levels[1][0, 0:2]
         levels[2][0, 4:8] = levels[2][0, 0:4]
     if row % 13 == 6:
-        levels[1] = levels[1][:, :1]  # short middle level: the existing catch-and-skip
+        levels[1] = levels[1][:, :1]  # short middle level: catch-and-skip
     if row % 17 == 7:
         levels[2] = levels[2][:, : 4 * frames - 1]
     if row % 19 == 8:

@@ -288,3 +288,35 @@ def test_anima_keeps_its_bf16_auto_default_once_it_compiles():
     reason = _auto_keeps_bf16_reason(anima, "pipeline", anima.base_repo)
     assert reason and ANIMA_BF16_WHEN_RESIDENT in reason
     assert SMALL_DIT_BF16_WHEN_RESIDENT not in reason
+
+
+_FLIPS = [0]
+
+
+@torch.compiler.assume_constant_result
+def _flipping():
+    _FLIPS[0] += 1
+    return _FLIPS[0] % 2 == 1
+
+
+class _FlippingBlock(torch.nn.Module):
+    """Answers differently when Dynamo traces it again after the graph break."""
+
+    def forward(self, x):
+        x = torch.sin(x) if _flipping() else x.cos().tan()
+        torch._dynamo.graph_break()
+        return x + 1
+
+
+def test_a_trace_that_takes_another_path_falls_back_to_eager():
+    net = torch.nn.Sequential(_FlippingBlock())
+    net[0].compile(backend = "eager")
+    if ds.guard_compiled_blocks(net) != 1:
+        pytest.fail("the block is not guarded")
+    _FLIPS[0] = 0
+    out = net(torch.zeros(2))
+    assert out.shape == (2,) and torch.isfinite(out).all()
+    if hasattr(torch._dynamo.symbolic_convert, "SpeculationLogDivergence"):
+        assert "SpeculationLogDivergence" in net._unsloth_compile_guard.error
+    # an assertion of the model itself still reaches the user
+    assert not ds.is_compile_failure(AssertionError("shape"))

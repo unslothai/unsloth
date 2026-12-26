@@ -43,11 +43,7 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
-
-    Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call.
-    A wait under ``short_call_s`` lets one more call queue up (at most ``_MAX_QUEUED``), so quick calls keep the device
-    fed. A device that is never behind is then looked at only every ``_IDLE_STRIDE`` calls: an event costs host time."""
+    """Run before each call: waits for call n-2 (older if quick), for all earlier once a wait took long_call_s."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
@@ -123,15 +119,13 @@ def _on_card(group: Any) -> bool:
 
 
 def _settle_cut_step(denoiser: Any) -> None:
-    """Return the blocks a cut-off step left on the card."""
     from .diffusion_memory import _offload_groups
     try:
         hooks = getattr(getattr(denoiser, "_diffusers_hook", None), "hooks", None) or {}
         lazy = hooks.get("lazy_prefetch_group_offloading")
         if lazy is not None:
             lazy.execution_order.clear()
-        # Studio's own prefetcher has returned its groups when the forward raised. A group still in RAM is left alone:
-        # its offload would put the load's weights back over an adapter fused since.
+        # Offloading a group still in RAM would put old weights back over an adapter fused since.
         groups = [
             g
             for g in _offload_groups(denoiser)
@@ -153,11 +147,7 @@ def stop_between_blocks(
     check_cancel: Any,
     record_event: Optional[Any] = None,
 ):
-    """Check a Stop before each block of a denoiser step, which takes a minute on a small card. A step that a Stop or an
-    error such as out of memory cut short leaves no block on the card, or the next clip is refused for lack of room.
-
-    The check sits in the loop over the blocks, not in a hook on them: a hook would be traced into a compiled block and
-    turns some fused paths off. A denoiser compiled as a whole keeps its steps in one piece."""
+    """A step cut by a Stop or out of memory must leave no block on the card, or the next clip is refused."""
     before_block = paced_check(check_cancel, record_event, long_call_s = 0.5, short_call_s = 0.05)
     thread = threading.get_ident()
     swapped: list = []
@@ -201,8 +191,7 @@ _export_stopped: contextvars.ContextVar = contextvars.ContextVar("export_stopped
 
 @contextlib.contextmanager
 def stoppable_export(cancel: Any):
-    """``check_export_stop`` inside follows ``cancel``. A finished clip's file does not depend on its model any more, so
-    an unload does not count, only the users' own Stop."""
+    """Only the users' own Stop counts; a finished clip's file does not need the model."""
     token = _export_stopped.set(getattr(cancel, "stopped_by_users", cancel.is_set))
     try:
         yield
@@ -248,7 +237,6 @@ def image_stop_scope(pipe: Any, cancel: Any):
         ):
             yield
     except StopRequested:
-        # what the pipeline does at its end: model offload returns the component still on the card
         free = getattr(pipe, "maybe_free_model_hooks", None)
         if callable(free):
             free()

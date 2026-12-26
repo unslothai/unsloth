@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SIGTERM must reach _graceful_shutdown like Ctrl+C; catching only KeyboardInterrupt skipped it."""
-
 import ast
 import signal
 from pathlib import Path
@@ -55,7 +53,7 @@ def test_sigterm_becomes_a_keyboard_interrupt_once(restore_sigterm):
     "installer", ["_graceful_shutdown_on_sigterm()", "'_forget_running_models_on_hangup'"]
 )
 def test_both_server_wait_loops_install_the_handler(installer):
-    """Both in-process commands, matched on the parsed tree so a commented-out call fails."""
+    """Matched on the parsed tree so a commented-out call fails."""
     functions = [n for n in ast.walk(ast.parse(STUDIO_SRC)) if isinstance(n, ast.FunctionDef)]
     installed = sorted(fn.name for fn in functions if _installs_before_waiting(fn, installer))
     assert installed == ["run", "studio_default"], installed

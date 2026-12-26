@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DDP early stopping above MAX_BEST_WEIGHTS_BYTES: only rank 0 snapshots the best weights, yet every rank ends on
-them. Two CPU ranks over gloo."""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +52,7 @@ def _run(es, rank, world, out_dir):
     callback.on_evaluate(args, state, control, metrics = {"eval_loss": 1.0}, model = model)
     with torch.no_grad():
         for p in model.parameters():
-            p.add_(3.0)  # one more (identical) step on every rank
+            p.add_(3.0)
     state.global_step = 2
     callback.on_evaluate(args, state, control, metrics = {"eval_loss": 2.0}, model = model)
     callback.on_train_end(args, state, control, model = model)

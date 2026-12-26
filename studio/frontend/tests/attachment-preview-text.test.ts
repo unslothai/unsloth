@@ -772,7 +772,7 @@ test("a pdf with a damaged form field still reads its text", async () => {
   assert.equal(await extractPdfAttachmentText(damaged), "## Page 1\n\nBudget: 4200");
 });
 
-test("readAttachmentText reads a pdf under the ceiling", () => {
+test("readAttachmentText reads a pdf under the ceiling", async () => {
   const reads: string[] = [];
   const small = fakeDocumentFile(
     "small.pdf",
@@ -780,8 +780,7 @@ test("readAttachmentText reads a pdf under the ceiling", () => {
     new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     reads,
   );
-  const pending = readAttachmentText(small, small.name, "application/pdf");
-  pending.catch(() => undefined);
+  await readAttachmentText(small, small.name, "application/pdf").catch(() => undefined);
   assert.deepEqual(reads, ["small.pdf"]);
 });
 

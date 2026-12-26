@@ -29,21 +29,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""2.5D Winograd for 3x3x3 conv3d: F(4x4, 3x3) on the (H, W) plane with the
-depth axis handled as a direct 3-tap reduction.
-
-Pipeline (NCDHW, stride=1, pad, dilation=1):
-  1. input transform  : V[36, N*D*T_hw, C_pad] = Bᵀ d B on every input (H,W)
-                         plane of every input depth slice
-  2. batched GEMM      : M[36, N*OD*T_hw, K] = Σ_t Σ_c U[t] · V(depth-shifted),
-                         reducing over the 3 depth taps (id = od - pad_d + t,
-                         masked to [0, D)) and channels
-  3. output transform  : Y[N, K, OD, P, Q] = Aᵀ M A + bias/act per (n, od, tile)
-
-Winograd runs only on H,W (large dims); depth stays a direct fp32 sum, so the
-numerical amplification is the 2D F(4,3) level (~361x), not cubed. The 2D
-input and output transforms are shared with Conv2D.
-"""
+"""Winograd F(4x4, 3x3) on (H, W) only: depth is a direct 3-tap sum, so error growth stays 2D."""
 
 import triton
 import triton.language as tl

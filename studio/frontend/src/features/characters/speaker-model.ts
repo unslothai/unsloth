@@ -10,6 +10,7 @@ import { isExternalModelId } from "@/features/chat/external-providers";
 import { compareModelDisplayName } from "@/features/chat/lib/external-model-label";
 import { publicModelId } from "@/features/hub/lib/model-identity";
 import { taskModelSelection } from "@/features/scheduled-tasks/task-model-pick";
+import { create } from "zustand";
 import type { Character, CharacterModel } from "./types";
 
 export type SpeakerModelRoute =
@@ -69,6 +70,19 @@ export function speakerModelLabel(model: CharacterModel | null | undefined, name
 export function speakerModelValue(model: CharacterModel | null | undefined): string | null {
   if (!model?.id) return null;
   return model.variant ? `${model.id}:${model.variant}` : model.id;
+}
+
+/** Own models whose last turn could not load them, so the chat's model answered. */
+export const useFailedSpeakerModels = create<{ failed: ReadonlySet<string> }>(() => ({ failed: new Set() }));
+
+export function markSpeakerModelFailed(model: CharacterModel | null, isFailed: boolean): void {
+  const value = speakerModelValue(model);
+  const { failed } = useFailedSpeakerModels.getState();
+  if (!value || failed.has(value) === isFailed) return;
+  const next = new Set(failed);
+  if (isFailed) next.add(value);
+  else next.delete(value);
+  useFailedSpeakerModels.setState({ failed: next });
 }
 
 export function speakerModelFromValue(value: string | null): CharacterModel | null {

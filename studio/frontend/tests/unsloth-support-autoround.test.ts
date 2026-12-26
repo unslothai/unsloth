@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 
-// #7997: transformers writes quant_method "auto-round" (QuantizationMethod.AUTOROUND).
+// #7997: transformers writes "auto-round".
 const AUTOROUND = {
   modelId: "Lorbus/Qwen3.6-27B-int4-AutoRound",
   pipelineTag: "image-text-to-text",
@@ -31,7 +31,7 @@ test("with vLLM, AutoRound is marked as vLLM-runnable", () => {
     reason: "Detected AutoRound quantization.",
     supportedIn: "vllm",
   });
-  // ROCm vLLM refuses AutoRound (rocm_loads_quantization), so the hub must not send users there.
+  // ROCm vLLM refuses AutoRound (rocm_loads_quantization).
   assert.equal(
     classifyUnslothSupport({ ...AUTOROUND, vllmAvailable: true, vllmPlatform: "rocm" }).supportedIn,
     undefined,
@@ -40,7 +40,6 @@ test("with vLLM, AutoRound is marked as vLLM-runnable", () => {
     classifyUnslothSupport({ modelId: "o/m", quantMethod: "awq", vllmAvailable: true, vllmPlatform: "rocm" }).supportedIn,
     "vllm",
   );
-  // vLLM recognises only the spelling transformers writes.
   assert.equal(
     classifyUnslothSupport({ modelId: "owner/model", quantMethod: "auto_round", vllmAvailable: true }).supportedIn,
     undefined,

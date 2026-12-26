@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein 4B's text projection takes its input unrounded in the hosted int8 file and in a build made at load,
-through torchao and through the native int8 Linears (fp16-only cards, streamed denoisers, ROCm)."""
+"""FLUX.2 klein 4B's text projection takes unrounded input in hosted int8 and load-time builds."""
 
 from __future__ import annotations
 
@@ -51,7 +50,7 @@ def _dense(width = 7680):
 
 
 def _text(width = 7680):
-    """Tokens shaped like Qwen3's hidden states: two channels hundreds of times above the rest."""
+    """Mimics Qwen3 hidden states: two channels hundreds of times above the rest."""
     x = torch.randn(1, 24, width, generator = torch.Generator().manual_seed(1))
     x[..., 5] = 900.0
     x[..., 300] = -400.0
@@ -75,7 +74,6 @@ def cuda_rules(monkeypatch):
 
 @pytest.fixture
 def published(cuda_rules, monkeypatch, tmp_path):
-    """The hosted file as it is today: the text projection rotated and int8 like every other layer."""
     from core.inference.diffusion_convrot import rotation_metadata
     from core.inference.prequant_safetensors import save_prequant_safetensors
 
@@ -290,7 +288,6 @@ def _native_at_load(
 
 @pytest.fixture
 def released(monkeypatch, tmp_path):
-    """The released bf16 shards on disk and an empty build cache."""
     from core.inference import diffusion_prequant_cache as cache
 
     monkeypatch.delenv(ENV, raising = False)

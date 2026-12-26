@@ -44,7 +44,7 @@ export async function forgetModelOverride(
     );
     return;
   }
-  // Older backends lack removed_keys; a leftover copy is reported since the next save mirrors it.
+  // Older backends lack removed_keys; a leftover copy is reported as the next save mirrors it.
   const cleared =
     result.removedKeys.length > 0
       ? result.removedKeys

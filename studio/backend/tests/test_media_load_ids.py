@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The load-token contract of the image and video unload routes, against a fake engine."""
-
 from __future__ import annotations
 
 import gc
@@ -18,12 +16,10 @@ from utils.account_context import AccountContext, run_as
 
 
 class _State:
-    """Stands in for an engine's resident state (pipeline and weights): weakly referable, as theirs are."""
+    """Weakly referable, as the engines' resident states are."""
 
 
 class _Engine:
-    """begin_load / unload bump the epoch as the real engines do; a load stays in flight until finish()."""
-
     def __init__(self) -> None:
         self._load_token = 0
         self._state = None
@@ -68,7 +64,7 @@ def _load(
     repo = "org/model",
     modality = "video",
 ):
-    # As the routes call it: inside admit_media_load, so under media_load_lock.
+    # As the routes call it: under media_load_lock.
     with account_access.media_load_lock:
         prior = media_load_ids.admitting(modality, engine, token)
         engine.begin_load(repo)
@@ -98,7 +94,6 @@ def test_the_token_unloads_its_own_load_in_flight_or_resident(finished):
 @pytest.mark.parametrize("newer_token", [None, "t2"])
 @pytest.mark.parametrize("finished", [False, True])
 def test_a_stale_token_leaves_a_same_model_replacement_alone(newer_token, finished):
-    # A newer load of the very same repo, from the UI (no token) or any other client.
     engine = _Engine()
     _load(engine, "t1")
     engine.finish()
@@ -125,7 +120,6 @@ def test_a_token_whose_model_was_evicted_elsewhere_leaves_the_slot_alone():
     engine = _Engine()
     _load(engine, "t1")
     engine.finish()
-    # The arbiter's evictor, Studio's idle unload: an unload that is not this token's.
     engine.unload()
     engine.unloads = 0
     assert _unload(engine, "t1") == ("superseded", None)
@@ -133,7 +127,6 @@ def test_a_token_whose_model_was_evicted_elsewhere_leaves_the_slot_alone():
 
 
 def test_a_token_names_a_load_on_one_engine_only():
-    # The image router switched engines since: the record names the old one.
     old, new = _Engine(), _Engine()
     _load(old, "t1")
     new.begin_load("org/model")
@@ -142,11 +135,10 @@ def test_a_token_names_a_load_on_one_engine_only():
 
 
 def test_an_unseen_token_cancels_its_load_before_it_starts():
-    # The POST is still on its way, or its answer was lost: the unload comes first.
+    # The unload may arrive before the load's POST.
     engine = _Engine()
     assert _unload(engine, "t1") == ("cancelled", None)
     assert engine.unloads == 0
-    # The route's early check refuses it (and so does admission, for one already past that check).
     with pytest.raises(media_load_ids.LoadCancelledError):
         media_load_ids.refuse_cancelled("video", "t1")
     assert _unload(engine, "t3") == ("cancelled", None)
@@ -168,7 +160,6 @@ def test_slots_keep_their_own_tokens():
 
 
 def test_the_unload_runs_under_the_admission_lock():
-    # No load can be admitted between the check and the unload.
     engine = _Engine()
     _load(engine, "t1")
     held = []
@@ -182,7 +173,6 @@ def test_the_unload_runs_under_the_admission_lock():
 
 
 def test_a_load_admitted_while_the_unload_waits_is_not_cancelled():
-    # The unload is blocked on the lock while a newer load is admitted: it then finds that load.
     engine = _Engine()
     _load(engine, "t1")
     outcome = []
@@ -234,7 +224,6 @@ def _as(account: str, fn, *args):
 
 
 def test_a_cancelled_token_refuses_only_the_cancelling_accounts_load():
-    # Another account naming a token in advance cannot stop this account's load with it.
     engine = _Engine()
     assert _as("b", _unload, engine, "t1") == ("cancelled", None)
     _as("a", _load, engine, "t1")
@@ -291,7 +280,6 @@ def test_a_blocking_status_read_holds_up_no_admission_or_unload():
     reader.start()
     while not reads:
         time.sleep(0.01)
-    # While the read blocks: a token unload and a new admission both go through.
     done = []
     worker = threading.Thread(
         target = lambda: done.extend([_unload(engine, "t1")[0], _load(engine, "t2")])
@@ -301,7 +289,7 @@ def test_a_blocking_status_read_holds_up_no_admission_or_unload():
     assert not worker.is_alive() and done[0] == "unloaded"
     release.set()
     reader.join(5)
-    # The first read straddled them, so it was read again: the id names the state the answer shows.
+    # The first read straddled them, so it was read again.
     assert result == [({"read": 2}, "t2")]
     assert reads == [False, False]
 
@@ -320,7 +308,6 @@ def test_a_status_read_an_admission_lands_in_every_time_names_no_load(monkeypatc
 
 
 def test_a_token_another_account_used_is_cancelled_for_this_account():
-    # Account a once loaded with t1 (now replaced); account b naming t1 records its own cancellation.
     engine = _Engine()
     _as("a", _load, engine, "t1")
     _as("a", _load, engine, "t2")
@@ -333,8 +320,7 @@ def test_a_token_another_account_used_is_cancelled_for_this_account():
 
 @pytest.mark.parametrize("named", ["t2", "t1"])
 def test_a_load_that_ends_before_the_teardown_costs_no_other_model(named):
-    # t2 is in flight over t1's resident model; between the check and the engine's own recheck,
-    # t2's worker fails (naming t2) or the resident is replaced (naming t1).
+    # t2 is in flight over t1; before the engine's recheck, t2 fails or t1 is replaced.
     engine = _Engine()
     _load(engine, "t1")
     engine.finish()
@@ -379,7 +365,7 @@ def test_the_registry_keeps_no_torn_down_model_alive(how):
     _load(engine, "t1")
     engine.finish()
     old = weakref.ref(engine._state)
-    # A newer load that fails leaves t1's state resident, recorded as the published resident.
+    # A failed newer load leaves t1's state resident.
     _load(engine, "t2")
     engine.fail()
     assert media_load_ids.current_id("video", engine) == "t1"
@@ -389,7 +375,6 @@ def test_the_registry_keeps_no_torn_down_model_alive(how):
     elif how == "token_unload":
         assert _unload(engine, "t1")[0] == "unloaded"
     else:
-        # Studio's own unload route without a token, or the arbiter's evictor.
         engine.unload()
     assert _collected(old)
     assert media_load_ids.current_id("video", engine) == ("t3" if how == "replaced" else None)
@@ -413,12 +398,11 @@ def test_the_resident_load_id_names_the_model_under_a_load_in_flight():
     _load(engine, "t1")
     engine.finish()
     assert media_load_ids.snapshot_ids("video", engine, read) == ({"loaded": True}, "t1", "t1")
-    # A replacement in flight: load_id names it, resident_load_id the model still loaded under it.
+    # load_id names a replacement in flight, resident_load_id the model still loaded.
     _load(engine, "t2")
     assert media_load_ids.snapshot_ids("video", engine, read)[1:] == ("t2", "t1")
     engine.finish()
     assert media_load_ids.snapshot_ids("video", engine, read)[1:] == ("t2", "t2")
-    # Replaced again, and that replacement fails: the resident stays named by both ids.
     _load(engine, "t3")
     engine.fail()
     assert media_load_ids.snapshot_ids("video", engine, read)[1:] == ("t2", "t2")

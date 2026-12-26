@@ -379,8 +379,6 @@ def test_quant_directory_siblings_share_the_media_default_scope(tmp_path, monkey
 
 
 def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
-    """Edit-only checkpoints are tagged text-to-image but have no txt2img workflow, so the switch
-    and /v1/images/generations refuse them."""
     edit = MediaModelPick("org/qwen-image-edit", "/hf/edit")
     plain = MediaModelPick("org/plain-image", "/hf/plain")
     monkeypatch.setattr(
@@ -392,8 +390,7 @@ def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
 
 
 def test_the_media_scan_is_reused_across_requests_in_one_catalog_window(monkeypatch):
-    """Each media index runs its own collect_local_models walk on a short TTL, so
-    resolving them per request made a cached /v1/models pay two extra full scans."""
+    """Each media index does its own full model scan on a short TTL."""
     calls = []
 
     def _ids(task):

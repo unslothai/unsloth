@@ -20,7 +20,6 @@ export type SandboxCapability = {
   setupAction: SandboxSetupAction | null;
   manualCommand: string;
   canRunSetup: boolean;
-  // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
   windowsUpdate: { current: string; required: string } | null;
@@ -148,7 +147,6 @@ export function capabilityPending(capability: SandboxCapability): boolean {
 
 let cached: { at: number; value: SandboxCapability | null } | null = null;
 let inFlight: Promise<SandboxCapability | null> | null = null;
-// Only the latest request writes the cache: an older one finishing last must not replace it.
 let latestRequest = 0;
 const changeListeners = new Set<() => void>();
 
@@ -215,7 +213,6 @@ export function watchSandboxCheck(
 
 const PENDING_RETRY_MS = 1500;
 
-/** A forced read that retries a few times while the backend is still "unknown". */
 export async function loadSettledSandboxCapability({
   attempts = 3,
   delayMs = PENDING_RETRY_MS,

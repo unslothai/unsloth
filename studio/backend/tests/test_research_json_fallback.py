@@ -497,8 +497,7 @@ def test_ordinary_audio_request_retains_audio_dispatch(monkeypatch):
 
 @pytest.mark.parametrize("gguf", [True, False], ids = ["gguf", "non-gguf"])
 def test_a_request_without_headers_still_reaches_audio(monkeypatch, gguf):
-    """The durable-run producer builds its own request without headers, so reading the
-    opt-out off request.headers turned every audio reply there into an AttributeError."""
+    """The durable-run producer's request has no headers."""
     backend = _ScriptedBackend(_fixed("unused"))
     backend.models["sf-model"].update(is_audio = True, audio_type = "tts")
     audio_calls = []

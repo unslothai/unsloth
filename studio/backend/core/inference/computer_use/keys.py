@@ -211,8 +211,7 @@ def chord_char(mods: tuple[str, ...], key: str) -> str:
 def layout_chord(
     mods: tuple[str, ...], key: str, find: Callable[[str], Optional[tuple[int, bool]]]
 ) -> Optional[tuple[int, tuple[str, ...]]]:
-    """A one-character key's code and modifiers on the active layout, or None when it has none.
-    `find` gives a character's (code, needs Shift)."""
+    """`find` gives (code, needs Shift)."""
     plain = find(key)
     if plain and (key.isalpha() or is_shortcut(mods) and (key.isdigit() or not plain[1])):
         return plain[0], mods

@@ -68,8 +68,7 @@ _STOP_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S", 600)
 _CANCEL_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_TRAINING_CANCEL_TIMEOUT_S", 120)
 # Generous: is_run_finished already unwedges the UI, and a post-run wandb sync can legitimately take a while.
 _COMPLETE_EXIT_GRACE_S = _env_int("UNSLOTH_STUDIO_TRAINING_COMPLETE_EXIT_GRACE_S", 120)
-# Also bounded by the stop watchdog above: raising this past _STOP_TIMEOUT_S only waits longer
-# for a worker that gets force-terminated at the watchdog's cap anyway.
+# Raising this past _STOP_TIMEOUT_S does not help: the stop watchdog kills the worker then.
 _SHUTDOWN_STOP_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S", 120)
 
 # A few short retries so a transient SQLite lock doesn't lose the terminal state.
@@ -110,8 +109,7 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
 
 
 def _terminate_descendants(pid: int) -> list:
-    """SIGTERM every process *pid* started (recursively) and return them for _reap_descendants.
-    Collected before the worker dies: once it is gone they are re-parented and lost."""
+    """Collect before the worker dies: afterwards its children are re-parented and lost."""
     try:
         import psutil
         descendants = psutil.Process(pid).children(recursive = True)
@@ -139,6 +137,17 @@ def _reap_descendants(descendants: list, timeout: float = 5.0) -> None:
             child.kill()
         except Exception:
             pass
+
+
+def _sweep_worker_folders(proc) -> None:
+    """Encoded audio rows, S3 downloads: a killed worker cannot remove them. Never raises."""
+    if proc is None or proc.is_alive():
+        return
+    from core.export.orchestrator import _sweep_reap_staging_of
+
+    _sweep_reap_staging_of(proc.pid)
+    # The other ranks of a multi-GPU run own folders under their own pids.
+    _sweep_reap_staging_of(None)
 
 
 @dataclass(frozen = True)
@@ -569,8 +578,6 @@ def resolve_offline_model_snapshot(
     *,
     use_mirror: bool = True,
 ) -> Optional[tuple[str, str]]:
-    """``(repo, snapshot)`` a start without the Hub trains from: the picked repo, or the repo Unsloth loads in its
-    place for this load mode when only that one is downloaded (``X`` in 4-bit is ``X-unsloth-bnb-4bit``)."""
     repo_id = canonical_model_repo_id(model_name)
     picked = _resolve_model_snapshot(model_name, local_path)
     if use_mirror:
@@ -893,8 +900,7 @@ class TrainingProgress:
     is_run_summary: bool = False
     # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
     rl_metrics: Optional[dict] = None
-    # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
-    # from the SFT fields so its step counter never lands in the SFT loss history.
+    # Kept apart from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
 
 
@@ -1350,9 +1356,6 @@ def create_mlx_trainer_adapter(*args, **kwargs):
 
 
 class TrainingBackend:
-    """Training orchestration backend: launches a fresh subprocess per job and communicates via
-    mp.Queue."""
-
     FLUSH_THRESHOLD: int = 10
 
     def __init__(self):
@@ -1517,11 +1520,7 @@ class TrainingBackend:
 
     @job_read(lambda self, *args, **kwargs: None)
     def peek_start_request(self, start_request_id: str) -> Optional[TrainingStartRequestRecord]:
-        """The lookup half of reserve_start_request(), with no reservation.
-
-        Returns the record a retry would replay (live or cancellation-tombstoned), refreshing
-        the tombstone TTL as the reserve path does so a retry keeps a cancellation alive, or
-        None when the id is unknown and the caller is free to reserve it."""
+        """Refreshes the tombstone TTL so a retry keeps a cancellation alive."""
         self._require_start_request_account(start_request_id)
         with self._lock:
             self._prune_start_cancel_tombstones_locked()
@@ -1911,8 +1910,7 @@ class TrainingBackend:
         batch_members: Optional[list] = None,
         **kwargs,
     ) -> bool:
-        """before_spawn runs after validation but before GPU auto-selection, so refused starts free
-        nothing."""
+        """before_spawn runs after validation, so refused starts free nothing."""
         with self._lock:
             if not self._start_request_allows_spawn_locked(start_request_id, job_id):
                 logger.info(
@@ -1959,8 +1957,7 @@ class TrainingBackend:
 
         initialize_resource_provenance(config)
 
-        # Explicit gpu_ids are validated here (400 before teardown); auto selection ranks by FREE
-        # VRAM, so it waits until after the VRAM hook clears GPUs.
+        # Auto selection ranks by free VRAM, so it waits until the VRAM hook clears GPUs.
         from utils.hardware import hardware as _hw
 
         gpu_ids = kwargs.get("gpu_ids")
@@ -2217,8 +2214,7 @@ class TrainingBackend:
             self._xet_fallback_used = False
             self._needs_xet_respawn = False
 
-            # Create the DB run row before the pump consumes events, so it appears in history during model
-            # loading and a fast terminal worker cannot race the pump.
+            # Create the DB row before the pump starts, so a fast terminal worker cannot race it.
             self._ensure_db_run_created()
             if resume_source_run_id and not self._db_run_created:
                 if proc.is_alive():
@@ -2626,9 +2622,6 @@ class TrainingBackend:
                         self._run_finalized = False
 
     def stop_for_shutdown(self, timeout: float = _SHUTDOWN_STOP_TIMEOUT_S) -> bool:
-        """Ask a live run to stop and save, then wait for the worker and for the pump's
-        terminal DB write. True once nothing is left to save; False if the stop was refused
-        or the save outlived ``timeout``, in which case the caller's force_terminate() ends it."""
         with self._lock:
             proc = self._proc
             job_id = self.current_job_id
@@ -2662,8 +2655,7 @@ class TrainingBackend:
         return True
 
     def force_terminate(self, target_proc: "Optional[mp.Process]" = None) -> None:
-        """Force-kill the subprocess to reset state; with target_proc only that handle is killed,
-        and a superseded run is a no-op so the watchdog can never kill a fresh worker."""
+        """With target_proc, a superseded run is a no-op: never kill a fresh worker."""
         with self._lock:
             proc = self._proc
             if target_proc is not None and proc is not target_proc:
@@ -2671,8 +2663,7 @@ class TrainingBackend:
             descendants = []
             if proc is not None and proc.is_alive():
                 logger.info("Force-terminating training subprocess (pid=%s)", proc.pid)
-                # First the processes it started: a kernel source build runs in its own session
-                # (so its compilers can be stopped together) and would outlive the worker.
+                # A kernel source build runs in its own session and would outlive the worker.
                 descendants = _terminate_descendants(proc.pid)
                 proc.terminate()
             cancelled = self._cancel_requested
@@ -2697,6 +2688,7 @@ class TrainingBackend:
                     "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
+        _sweep_worker_folders(proc)
 
     def _handle_stall_event(self, event: dict) -> None:
         """First model-load stall respawns the worker over HTTP; later stalls surface as errors."""
@@ -2728,8 +2720,7 @@ class TrainingBackend:
         if proc is not None and proc.is_alive():
             proc.terminate()
         if not recover:
-            # terminate() is only a request, so arm the same backstop as the other terminal paths. Signal first,
-            # since arming no-ops when a watchdog already watches this proc.
+            # Signal first: arming no-ops when a watchdog already watches this proc.
             self._complete_seen.set()
             self._start_stop_watchdog(
                 cancel = False,
@@ -2956,8 +2947,6 @@ class TrainingBackend:
         return bool(self._complete_seen.is_set() or p.is_completed or p.error)
 
     def is_run_finished(self) -> bool:
-        """Liveness lags until the worker exits, so status reads this; GPU guards keep
-        is_training_active."""
         if getattr(self, "_spawn_in_progress", False):
             return False
         with self._lock:
@@ -3133,13 +3122,7 @@ class TrainingBackend:
 
     @job_pump
     def _pump_loop(self) -> None:
-        """Background thread: consume subprocess events and update state.
-
-        Sole writer of the in-memory progress state that /progress, /status, /metrics and DB history
-        read. If it exited while the worker still ran, the run would burn GPU with events piling up
-        while every surface froze, so no single bad event or transient queue/DB error may end it; it
-        returns only through intended exits (worker gone, respawn handed off, finalized).
-        """
+        """No single bad event or transient queue/DB error may end this loop while the worker runs."""
         self._pump_running = True
         while True:
             if self._proc is None or self._event_queue is None:
@@ -3225,6 +3208,7 @@ class TrainingBackend:
             except Exception:
                 logger.exception("Training event pump: finalization after worker exit failed")
             self._pump_running = False
+            _sweep_worker_folders(proc)
             return
 
     def _has_current_resume_checkpoint(self, output_dir, step) -> bool:
@@ -3314,8 +3298,7 @@ class TrainingBackend:
                     )
 
     def _handle_event(self, event: dict) -> None:
-        """DB I/O happens after the lock is released so status polling is not blocked by slow SQLite
-        writes."""
+        """DB I/O runs after the lock is released, so slow SQLite writes do not block status polling."""
         etype = event.get("type")
         db_action: Optional[str] = None
         db_action_kwargs: dict = {}
@@ -3714,8 +3697,7 @@ class TrainingBackend:
                 s_per_step = round(d_time / d_steps, 3)
                 if tokens is not None and prev_tokens is not None and tokens > prev_tokens:
                     tok_per_s = round((tokens - prev_tokens) / d_time, 1)
-        # The first logged line reports no throughput on purpose: elapsed_seconds is wall time since the
-        # worker started (imports, download, load, dataset build), and a resumed run's counters are older.
+        # The first logged line reports no throughput on purpose: elapsed_seconds includes startup and loading.
 
         self._last_progress_log_ts = now
         self._last_progress_log_step = step
@@ -3865,8 +3847,7 @@ class TrainingBackend:
                     )
 
     def _flush_metrics_to_db(self, run_id: Optional[str] = None) -> None:
-        """Takes run id, batch and snapshot under the lock, so a racing new run cannot redirect the
-        write."""
+        """Snapshot under the lock, so a racing new run cannot redirect the write."""
         if account_is_retired():
             return
         with self._lock:

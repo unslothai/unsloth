@@ -1,9 +1,7 @@
 use crate::process_identity::{ProcessOrigin, RecordedStartTime};
 use std::path::Path;
 
-/// The pid of a live backend of THIS install serving `port`, if recorded. A health probe cannot
-/// tell a local backend from an SSH-forwarded one, so per-port and legacy pid records are
-/// checked against the live process's start time and executable.
+/// A health probe cannot tell a local backend from an SSH-forwarded one.
 pub(super) fn live_backend_pid_on_port(port: u16) -> Option<u32> {
     let root = record_root();
     let interpreters = crate::process_identity::interpreters_of(&root);
@@ -100,8 +98,7 @@ fn per_port_record_pid(root: &Path, port: u16, probe: &Probe) -> Option<u32> {
     None
 }
 
-/// Legacy `studio.pid` has no port or start time: an opaque process is not enough to block
-/// a repair, one possibly running our interpreter is.
+/// An opaque legacy pid must not block a repair.
 fn legacy_record_pid(root: &Path, probe: &Probe) -> Option<u32> {
     let body = std::fs::read_to_string(root.join("studio.pid")).ok()?;
     // pid 0 and 1 are never a backend, and signalling either would be a bug.
@@ -112,8 +109,7 @@ fn legacy_record_pid(root: &Path, probe: &Probe) -> Option<u32> {
         .parse::<u32>()
         .ok()
         .filter(|pid| *pid > 1)?;
-    // A pid with a per-port record was already judged under its port; otherwise our backend on an
-    // ignored port answers for every port. Mirrors `_legacy_studio_on_port` in Python.
+    // Per-port pids are judged by port; mirrors Python `_legacy_studio_on_port`.
     if has_a_per_port_record(root, pid) {
         return None;
     }

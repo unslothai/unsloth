@@ -1,8 +1,11 @@
-"""Compressed exports (w4a16, fp8, nvfp4, ...) quantize the text model only, whatever a model calls its image and audio parts."""
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Compressed exports quantize the text model only, whatever a model calls its image and audio parts."""
 
 import importlib.util
 import json
 import re
+import shutil
 import sys
 import types
 from pathlib import Path
@@ -11,6 +14,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
+from safetensors.torch import save_file
 
 _CHILD = Path(__file__).resolve().parents[1] / "unsloth" / "_compressed_quantize.py"
 _spec = importlib.util.spec_from_file_location("compressed_quantize_towers", _CHILD)
@@ -78,21 +82,24 @@ def _export(
     tmp_path,
     *flags,
     config = None,
-    written = None,
 ):
-    """The modules that llm-compressor is told to skip, and the config.json left behind."""
+    """The modules that llm-compressor is told to skip, and those that config.json lists."""
     recipe = {}
     fake = types.ModuleType("llmcompressor.modifiers.quantization")
     fake.QuantizationModifier = lambda **kwargs: recipe.update(kwargs)
     fake.oneshot = lambda **_: None
     for name in ("llmcompressor", "llmcompressor.modifiers", fake.__name__):
         monkeypatch.setitem(sys.modules, name, fake)
-    written = written or {"quantization_config": {}}
     model = torch.nn.Module()
-    model.config = config
-    model.save_pretrained = lambda out, **_: Path(out, "config.json").write_text(
-        json.dumps(written)
-    )
+    model.config, model.head = config, torch.nn.MultiheadAttention(4, 1)
+    save_file(model.state_dict(), tmp_path / "model.safetensors")
+
+    def save_pretrained(out, **_):
+        shutil.copy(tmp_path / "model.safetensors", out)
+        written = {"quantization_config": {"ignore": ["lm_head"]}}
+        Path(out, "config.json").write_text(json.dumps(written))
+
+    model.save_pretrained = save_pretrained
     tokenizer = types.SimpleNamespace(save_pretrained = lambda out: None)
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *_, **__: tokenizer)
     monkeypatch.setattr(child, "_from_pretrained", lambda *_: model)
@@ -101,7 +108,8 @@ def _export(
     out = tmp_path / "out"
     monkeypatch.setattr(sys, "argv", ["x", "--model", str(tmp_path), "--out", str(out), *flags])
     child.main()
-    return recipe["ignore"], json.loads((out / "config.json").read_text())
+    written = json.loads((out / "config.json").read_text())
+    return recipe["ignore"], written["quantization_config"]["ignore"]
 
 
 def test_calibration_on_text_skips_the_layers_that_look_at_the_image(tmp_path, monkeypatch):
@@ -114,14 +122,7 @@ def test_calibration_on_text_skips_the_layers_that_look_at_the_image(tmp_path, m
         assert skipped == ([3, 8] if len(flags) == 3 else [])
 
 
-def test_the_export_is_read_right_under_other_names(tmp_path, monkeypatch):
-    layer = "model.vision_tower.vision_model.encoder.layers.0.mlp.fc1"
-    written = {"model_type": "gemma3", "quantization_config": {"ignore": [layer, "lm_head"]}}
-    _, config = _export(monkeypatch, tmp_path, "--scheme", "FP8_DYNAMIC", written = written)
-    ignore = config["quantization_config"]["ignore"]
-    assert config["model_type"] == "gemma3" and ignore[:2] == [layer, "lm_head"]
-    assert len(set(ignore)) == len(ignore)
-    # transformers 5 has no `vision_model` there, and compressed-tensors leaves out nn.MultiheadAttention.
-    assert _matches(layer.replace("vision_model.", ""), ignore)
-    assert _matches("model.vision_tower.vision_model.head.attention.out_proj", ignore)
-    assert not _matches("model.language_model.layers.0.mlp.fc1", ignore)
+def test_the_output_layer_of_a_multihead_attention_is_listed(tmp_path, monkeypatch):
+    # compressed-tensors leaves it out, and Transformers 4 then looks for quantized weights.
+    _, listed = _export(monkeypatch, tmp_path, "--scheme", "NVFP4", "--needs-calibration")
+    assert listed == ["lm_head", "head.out_proj"]

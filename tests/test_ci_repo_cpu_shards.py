@@ -25,7 +25,6 @@ _WHOLE_DIRECTORY_JOBS = (
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from ci_run_elsewhere import ALSO_HERE, named_paths  # noqa: E402
 
-# Directories under tests/ that no shard runs, and what runs them instead.
 _NOT_IN_ANY_SHARD = {
     "tests/qlora": "GPU-bound: needs real weights",
     "tests/saving/gpt-oss-merge": "scripts that train a real model, no test functions",
@@ -62,7 +61,7 @@ def _parse(selection: str) -> tuple:
         if token.startswith(("--ignore=", "--ignore-glob=")):
             ignores.append(token.split("=", 1)[1].rstrip("/"))
         elif token == "--deselect":
-            index += 1  # a test id, or a file another shard runs
+            index += 1
             if tokens[index].endswith(".py"):
                 ignores.append("deselect:" + tokens[index])
         elif token.startswith("-"):
@@ -101,7 +100,7 @@ def _studio_jobs() -> dict:
 
 
 def _shards() -> dict:
-    """{shard name: (roots, ignores)}; the parts of a split shard count as one."""
+    """The parts of a split shard count as one."""
     shards, names = _studio_jobs(), set()
     for entry in _shard_entries():
         assert entry["shard"] not in names, f"shard {entry['shard']} is defined twice"
@@ -116,14 +115,13 @@ def _shards() -> dict:
 
 
 def _covers(prefix: str, path: str) -> bool:
-    if "*" in prefix:  # a shell-expanded root or an --ignore-glob, matched like pytest does
+    if "*" in prefix:  # Shell-expanded root or --ignore-glob.
         return fnmatch.fnmatch(path, prefix)
     prefix = prefix.rstrip("/")
     return path == prefix or path.startswith(prefix + "/")
 
 
 def _claiming_shards(path: str, shards: dict) -> list:
-    """Which shards would collect `path`, by pytest's own root-and-ignore rules."""
     claiming = []
     for name, (roots, ignores) in shards.items():
         # --deselect drops a file however it was collected, also one named by a glob root.
@@ -177,8 +175,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         assert not doubled, f"these files are collected by more than one shard: {doubled}"
 
     def test_no_file_root_sits_under_a_directory_root_of_its_shard(self):
-        """pytest folds a file argument into an overlapping directory argument, whose --ignore-glob then
-        drops it, so "a file root is collected anyway" holds only outside the shard's directory roots."""
+        """pytest folds a file root into an overlapping directory root, whose --ignore-glob then drops it."""
         nested = [
             (name, root, parent)
             for name, (roots, _) in _shards().items()
@@ -190,7 +187,6 @@ class TestEveryTestFileLandsInExactlyOneShard:
         assert not nested, f"pytest may drop these file roots: {nested}"
 
     def test_a_brand_new_top_level_directory_is_claimed(self):
-        """The catch-all lets a new directory under tests/ run without a workflow edit."""
         claiming = _claiming_shards("tests/a_directory_added_tomorrow/test_new.py", _shards())
         assert claiming == ["rest"], (
             "a new directory under tests/ must land in the catch-all shard, and only there; "
@@ -211,7 +207,6 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
     @pytest.mark.parametrize("excluded", sorted(_NOT_IN_ANY_SHARD))
     def test_the_directories_no_shard_runs_are_the_expected_ones(self, excluded):
-        """Excluded on purpose, and still excluded from every shard rather than from one."""
         path = excluded if excluded.endswith(".py") else f"{excluded}/test_anything.py"
         claiming = _claiming_shards(path, _shards())
         assert claiming == [], (
@@ -254,7 +249,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
             )
 
     def test_every_shard_keeps_the_marker_filter(self):
-        """`server` needs studio venv, `e2e` the network; the filter sits on the shared step."""
+        """`server` tests need the studio venv and `e2e` tests the network."""
         step = _shard_pytest_step()
         assert "-m 'not server and not e2e'" in step["run"]
         for path, job in (*_WHOLE_DIRECTORY_JOBS, (_CROSS_CI, "studio-cross-tests")):
@@ -265,8 +260,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
                 assert kept in parallel[0], (job, kept)
 
     def test_every_shard_keeps_the_timeouts(self):
-        """A shard that loses these reports "cancelled" and names nothing, which is what
-        #9515 / #9530 were about."""
         run = _shard_pytest_step()["run"]
         assert "--timeout=330" in run
         assert "timeout --signal=INT --kill-after=60" in run
@@ -274,8 +267,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
         assert "--timeout-method=thread" in run
 
     def test_the_split_out_shards_run_the_same_step_and_install(self):
-        """Multi-rank shards moved workflows only: same pytest step, install and environment."""
-
         def named(path, job):
             return {
                 step.get("name"): step
@@ -299,9 +290,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
             assert len({str(job[field]) for job in jobs}) == 1, f"the jobs differ in {field!r}"
 
     def test_the_split_out_shards_skip_what_only_backend_tests_use(self):
-        """Every distributed job paid for a pip cache restore (uv installs without it), node and the
-        pinned ruff-unsloth, which only other jobs' suites use. Bringing one back must come with a
-        multi-rank test that needs it."""
+        """Restoring pip cache, node or ruff-unsloth here needs a multi-rank test that uses it."""
         steps = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"]["steps"]
         uses = [str(step.get("uses", "")) for step in steps]
         runs = "\n".join(str(step.get("run", "")) for step in steps)
@@ -315,17 +304,13 @@ class TestTheSplitKeepsTheSelectionItInherited:
 
 
 def _without_sentence_transformers(run: str) -> str:
-    """The core shards' install as the distributed shards run it: the same, minus sentence-transformers.
-
-    It pulls in scikit-learn and scipy, which transformers then imports in every process (about 2.7 of
-    13.5 CPU s per `import unsloth`, paid by every rank), and only the core shards'
-    tests/test_st_modules_json_trust_gate.py uses it."""
+    """Drops sentence-transformers: its scikit-learn and scipy slow every rank's `import unsloth`."""
     lines = run.split("\n")
     out, i = [], 0
     while i < len(lines):
         line = lines[i]
         if line.strip().startswith("# sentence-transformers rides the transformers pin"):
-            i += 2  # the comment's second line
+            i += 2
             continue
         out.append(line.replace(" sentence-transformers", ""))
         i += 1
@@ -334,8 +319,6 @@ def _without_sentence_transformers(run: str) -> str:
 
 class TestTheDistributedInstallLeavesOutSentenceTransformers:
     def test_no_shard_test_imports_what_it_brought(self):
-        """Dropping sentence-transformers also drops scikit-learn and scipy; a multi-rank test importing
-        one of them would skip or fail here instead of running."""
         import ast
 
         selected = TestTheDistributedWorkflowSeesWhatItsTestsRead()._shard_files()
@@ -397,8 +380,7 @@ class TestTheDistributedShardsForkTheirRanks:
 
 
 class TestTheDistributedWorkflowSeesWhatItsTestsRead:
-    """distributed-cpu-ci.yml runs only when its paths change, so its paths must cover every
-    tests/ file its shards import, directly or through a sibling test module or helper."""
+    """The workflow's paths must cover every tests/ file its shards import, even indirectly."""
 
     def _paths(self, event: str) -> list:
         on = _workflow(_DISTRIBUTED_CI).get(True) or _workflow(_DISTRIBUTED_CI).get("on")
@@ -531,7 +513,6 @@ class TestASplitShardRunsEveryPartOnce:
     def test_the_job_passes_the_part_to_pytest(self):
         env = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"].get("env") or {}
         assert env.get("UNSLOTH_TEST_SPLIT") == "${{ matrix.split || '' }}"
-        # Only a pull request's jobs split a core shard's files (.github/scripts/distributed_ci_plan.py).
         core = _workflow(_SHARD_JOBS[0][0])["jobs"][_SHARD_JOBS[0][1]]
         assert not any("split" in entry for entry in core["strategy"]["matrix"]["include"])
 

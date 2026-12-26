@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Family-specific assemblers must not reach the Hub on a load the user did not request."""
-
 from __future__ import annotations
 
 import ast
@@ -17,7 +15,6 @@ from core.inference import diffusion as diffusion_mod
 
 
 def _call_keyword_sets(module_path: str, function: str, callee: str) -> list[set[str]]:
-    """One set of keyword names per call to callee inside function, read from source by AST"""
     backend_root = pathlib.Path(diffusion_mod.__file__).resolve().parents[2]
     tree = ast.parse((backend_root / module_path).read_text(encoding = "utf-8"))
     found: list[set[str]] = []
@@ -41,14 +38,12 @@ def _h3_te_module():
 
 
 def _drive_h3_conditioner(monkeypatch, *, local_files_only):
-    """The loader swallows errors into None, so its recorded Hub calls are the result, not the return."""
-    # Bare CI runners lack these, and the driver needs the real library, so skip.
     transformers = pytest.importorskip("transformers")
 
     import utils.hf_xet_fallback as xet
 
     seen: dict = {}
-    # Without the accelerate stub the loader returns None before any Hub read and the test is vacuous.
+    # Without the accelerate stub the loader returns before any Hub read.
     monkeypatch.setitem(
         sys.modules, "accelerate", SimpleNamespace(init_empty_weights = lambda **_k: None)
     )
@@ -82,8 +77,6 @@ def _drive_h3_conditioner(monkeypatch, *, local_files_only):
 
 
 def test_the_h3_conditioner_is_opened_from_the_cache_on_a_load_nobody_asked_for(monkeypatch):
-    """The ~27 GB artifact was already accepted by staging, so the loader may only look it up,
-    through the same both-roots rule the stager used, or a moved cache re-pulls it."""
     seen = _drive_h3_conditioner(monkeypatch, local_files_only = True)
     repo, filename, kwargs = seen["download"]
     te_mod = _h3_te_module()
@@ -95,7 +88,6 @@ def test_the_h3_conditioner_is_opened_from_the_cache_on_a_load_nobody_asked_for(
 
 
 def test_a_user_initiated_h3_load_still_fetches_the_conditioner(monkeypatch):
-    """The pre-PR behaviour, unchanged: a load the user asked for pulls the artifact."""
     seen = _drive_h3_conditioner(monkeypatch, local_files_only = False)
     assert seen["download"][2]["local_files_only"] is False
     assert seen["config"]["local_files_only"] is False
@@ -111,7 +103,6 @@ def test_the_h3_modular_build_hands_the_flag_to_the_conditioner_loader():
 
 
 def _drive_resolve_gguf(monkeypatch, *, cached_here, local_files_only):
-    """``_resolve_gguf_path`` with the cache answering ``cached_here`` for the live root."""
     import huggingface_hub
 
     seen: list[dict] = []
@@ -141,14 +132,13 @@ def _drive_resolve_gguf(monkeypatch, *, cached_here, local_files_only):
 
 @pytest.mark.parametrize("cached_here", [True, False])
 def test_reopening_the_image_checkpoint_is_a_cache_lookup_offline(monkeypatch, cached_here):
-    """Offline reopen must be a cache lookup: even a hit makes hf_hub_download re-resolve the Hub."""
+    """Even a cache hit makes hf_hub_download re-resolve the Hub."""
     for kwargs in _drive_resolve_gguf(monkeypatch, cached_here = cached_here, local_files_only = True):
         assert kwargs["local_files_only"] is True
 
 
 @pytest.mark.parametrize("cached_here", [True, False])
 def test_a_user_initiated_image_load_still_revalidates_the_checkpoint(monkeypatch, cached_here):
-    """The UI load still goes to the Hub, so a republished GGUF is picked up."""
     for kwargs in _drive_resolve_gguf(monkeypatch, cached_here = cached_here, local_files_only = False):
         assert kwargs["local_files_only"] is False
 
@@ -167,7 +157,6 @@ def _drive_krea(
     local_files_only,
     with_transformer = True,
 ):
-    """Assemble a Krea pipeline against fakes, recording what each component was asked for."""
     import huggingface_hub
 
     from core.inference.diffusion_krea2 import load_krea2_pipeline
@@ -211,7 +200,7 @@ def _drive_krea(
             ),
         )
     load_krea2_pipeline(
-        # Use a hub id: a local dir would resolve every component off disk and prove nothing.
+        # A local dir would resolve every component off disk and prove nothing.
         "krea/Krea-2-Turbo",
         "bf16",
         with_transformer = with_transformer,
@@ -221,9 +210,6 @@ def _drive_krea(
 
 
 def test_the_krea_assembler_opens_every_component_from_the_cache_offline(monkeypatch, tmp_path):
-    """The 26 GB transformer, the 8.88 GB Qwen3-VL encoder, the VAE, the tokenizer and the
-    scheduler: this branch never sees the guarded pipe_kwargs, so each one has to carry the flag
-    itself or a load that promised nothing pulls it."""
     seen = _drive_krea(monkeypatch, tmp_path, local_files_only = True)
     assert set(seen) == {
         "scheduler",
@@ -244,8 +230,6 @@ def test_a_user_initiated_krea_load_still_fetches_every_component(monkeypatch, t
 
 
 def test_the_krea_model_index_read_is_a_cache_lookup_offline(monkeypatch):
-    """A few KB, but still a fetch: the assembly reads the init config (``is_distilled`` carries
-    Turbo's mu shift) straight off the hub id when the repo is not a local directory."""
     import huggingface_hub
 
     from core.inference.diffusion_krea2 import _load_model_index
@@ -272,9 +256,6 @@ def test_every_krea_call_site_hands_over_the_flag():
 
 
 def test_the_ltx23_extras_fetch_is_a_cache_lookup_offline(monkeypatch):
-    """The text projections, the video VAE and the audio VAE/vocoder: the switch's locality gate
-    clears these three by name, so a miss here is a promise it cannot keep."""
-    # Monkeypatched by dotted path below, which imports the module.
     pytest.importorskip("safetensors")
     import utils.hf_xet_fallback as xet
     from core.inference import video_ltx2
@@ -296,10 +277,13 @@ def test_the_ltx23_extras_fetch_is_a_cache_lookup_offline(monkeypatch):
 
 
 def _drive_ltx23(monkeypatch, *, local_files_only):
-    """Assemble a 2.3 pipeline against fakes, recording what the base repo reads were asked for."""
     diffusers = pytest.importorskip("diffusers")
 
     from core.inference import video_ltx2
+    from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
+
+    # With the pinned transformers, diffusers' LTX2Pipeline imports only after this.
+    assert ensure_ltx2_pipelines_importable()
 
     seen: dict = {}
 
@@ -352,8 +336,6 @@ def _drive_ltx23(monkeypatch, *, local_files_only):
 
 
 def test_the_ltx23_assembler_opens_every_component_from_the_cache_offline(monkeypatch):
-    """Base model_index, scheduler, tokenizer and Gemma3 encoder never see the guarded pipe_kwargs,
-    and no staged snapshot exists, so each resolves its hub id."""
     seen = _drive_ltx23(monkeypatch, local_files_only = True)
     assert seen["load_config"]["local_files_only"] is True
     for name in ("scheduler", "tokenizer", "text_encoder"):
@@ -376,16 +358,14 @@ def test_the_video_assembly_hands_the_flag_to_the_ltx23_assembler():
         assert "local_files_only" in keywords
 
 
-# The HF cache setting changes only the DB, so pin cache_dir to the live root the gate checked.
+# The HF cache setting changes only the DB, so pin cache_dir to the live root.
 
 LIVE_ROOT = "/live-hub"
 
 
 @pytest.fixture
 def live_cache_root(monkeypatch):
-    """Point the live root somewhere unmistakable, so a stale-root read cannot pass by accident."""
     import utils.hf_cache_settings as cache_settings
-
     monkeypatch.setattr(cache_settings, "active_hf_hub_cache", lambda: LIVE_ROOT)
     return LIVE_ROOT
 
@@ -394,13 +374,12 @@ def test_the_krea_assembler_pins_every_component_to_the_live_cache(
     monkeypatch, tmp_path, live_cache_root
 ):
     seen = _drive_krea(monkeypatch, tmp_path, local_files_only = True)
-    # tokenizer and text_encoder are Unsloth helpers that pin internally, not hub calls.
+    # tokenizer and text_encoder are Unsloth helpers that pin internally.
     for tag in ("scheduler", "vae", "transformer", "model_index"):
         assert seen[tag].get("cache_dir") == live_cache_root, tag
 
 
 def test_the_krea_tokenizer_and_encoder_helpers_pin_internally(monkeypatch, live_cache_root):
-    """Both build their own kwargs dict, so the pin has to be inside each one."""
     from core.inference import diffusion_krea2
 
     seen: dict = {}
@@ -440,8 +419,6 @@ def test_the_ltx23_assembler_pins_the_base_reads_to_the_live_cache(monkeypatch, 
 
 
 def test_the_hidream_external_encoder_is_pinned_to_the_live_cache(monkeypatch, live_cache_root):
-    """TE4 lives in its own standalone repo, so it never rides the pipeline's pipe_kwargs (which
-    do carry cache_dir); it is the one 16 GB component that resolves its hub id unaided."""
     transformers = pytest.importorskip("transformers")
 
     from core.inference import diffusion_hidream
@@ -471,8 +448,7 @@ def test_the_hidream_external_encoder_is_pinned_to_the_live_cache(monkeypatch, l
         assert kwargs.get("local_files_only") is True, tag
 
 
-# from_single_file(config=<repo id>) resolves that id via load_config, which needs local_files_only;
-# it runs after eviction. transformer/config.json is staged so the locality gate can refuse up front.
+# from_single_file(config=<repo id>) needs local_files_only, and runs after eviction.
 
 
 def test_the_image_base_file_set_stages_the_transformer_config_but_not_its_shards():
@@ -485,7 +461,6 @@ def test_the_image_base_file_set_stages_the_transformer_config_but_not_its_shard
 
 
 def _sf_kwargs_keys(module_path: str) -> list[set[str]]:
-    """Parsed from source since the branch needs a multi-GB GGUF no unit test can stage."""
     backend_root = pathlib.Path(diffusion_mod.__file__).resolve().parents[2]
     tree = ast.parse((backend_root / module_path).read_text(encoding = "utf-8"))
     found: list[set[str]] = []
@@ -506,5 +481,5 @@ def _sf_kwargs_keys(module_path: str) -> list[set[str]]:
 def test_every_single_file_build_hands_over_the_flag(module_path):
     for keys in _sf_kwargs_keys(module_path):
         assert "local_files_only" in keys
-        # diffusers does not forward cache_dir to the config lookup; local_files_only keeps it offline.
+        # diffusers does not forward cache_dir to the config lookup.
         assert "config" in keys

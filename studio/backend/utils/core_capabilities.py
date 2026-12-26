@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's one door to Unsloth Core's model capabilities, loaded by file path: importing unsloth would patch torch."""
+"""Loads Unsloth Core by file path: importing unsloth would patch torch."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _module: Any = _UNSET
 
 
 def _core_file() -> Optional[str]:
-    # Prefer the unsloth/ beside this tree: it is the Core Studio was built with.
+    # Prefer the sibling unsloth/: Studio was built with that Core.
     here = os.path.dirname(os.path.abspath(__file__))
     sibling = os.path.join(
         here, os.pardir, os.pardir, os.pardir, "unsloth", "model_capabilities.py"

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Studio rank joins its NCCL group the way Core does: NCCL defaults set and its own GPU current (and bound
-on the torch versions Core binds) before init_process_group. No GPU needed: CUDA and the group are faked."""
-
 from __future__ import annotations
 
 import io

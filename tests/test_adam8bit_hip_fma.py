@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Radeon code of the Adam kernels, compiled offline: no add may take a plain product. LLVM fuses such a pair or not
-per kernel, so the per-weight and the all-weights step rounded a float32 weight differently."""
+"""LLVM may fuse product and add per kernel, so no add may take a plain product."""
 
 import re
 

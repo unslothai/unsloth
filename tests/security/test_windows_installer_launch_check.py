@@ -136,7 +136,7 @@ def test_the_check_runs_installer_code_only_on_request_and_needs_working_control
     assert text.index("$measured = Test-EicarRefused") < verdict
     assert text.index("$proven = Test-UnsignedRefused 12 -Refresh") < verdict
     assert text.index("if (-not ($measured -and $cloud))") < verdict
-    # Asked again afterwards: a pass counts only while the unsigned program is still refused.
+    # A pass counts only while the unsigned program is still refused.
     after = text.index("$proven = Test-UnsignedRefused 2")
     assert verdict < after < text.index("if ($Install -and") < text.index("if ($Report)")
     # Without this Defender removes GitHub's agent, and the machine hangs.

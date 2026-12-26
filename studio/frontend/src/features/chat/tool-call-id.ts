@@ -23,7 +23,7 @@ export interface StreamedToolCallPart {
   _has_stable_id?: boolean;
 }
 
-/** Must match backend `_mint_streamed_card_id`. No colon: replayed ids need ^[a-zA-Z0-9_-]+$. */
+/** Must match backend _mint_streamed_card_id; no colons. */
 export function mintStreamedToolCallId(
   parts: StreamedToolCallPart[],
   deltaIndex: number | undefined,
@@ -38,7 +38,6 @@ export function mintStreamedToolCallId(
   return `tool_call_${position}`;
 }
 
-/** Without this binding the turn persists two parts per id-less call. */
 export function bindStreamedToolCallCard(
   ids: Map<string, string>,
   partId: string,
@@ -64,7 +63,7 @@ function findDeltaIndexSlot(
   return -1;
 }
 
-/** Providers restart tool_calls[].index per round, so match on id first, index slot only if unowned. */
+/** Providers restart tool_calls[].index per round: match id first, index slot only if unowned. */
 export function findStreamedToolCallPartIndex(
   parts: readonly StreamedToolCallPart[],
   partId: string | undefined,

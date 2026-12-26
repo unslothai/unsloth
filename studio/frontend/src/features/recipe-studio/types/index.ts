@@ -168,6 +168,7 @@ export type LlmMcpProviderConfig = {
   name: string;
   // biome-ignore lint/style/useNamingConvention: ui schema
   provider_type: McpProviderType;
+  imported?: boolean;
   command?: string;
   args?: string[];
   env?: McpEnvVar[];
@@ -235,7 +236,6 @@ export type LlmConfig = {
   // biome-ignore lint/style/useNamingConvention: api schema
   tool_alias?: string;
   scores?: Score[];
-  // ui-only, serialized into multi_modal_context
   // biome-ignore lint/style/useNamingConvention: ui schema
   image_context?: LlmImageContextConfig;
   // biome-ignore lint/style/useNamingConvention: api schema
@@ -326,7 +326,6 @@ export type ValidatorConfig = {
   code_lang: ValidatorCodeLang;
   oxc_validation_mode: OxcValidationMode;
   oxc_code_shape: OxcCodeShape;
-  // serialized to int in payload
   batch_size: string;
 };
 
@@ -336,7 +335,6 @@ export type MarkdownNoteConfig = {
   name: string;
   markdown: string;
   note_color?: string;
-  // ui-only, 0-100 as a string
   note_opacity?: string;
 };
 
@@ -355,7 +353,6 @@ export type SeedConfig = {
   hf_token?: string;
   hf_endpoint?: string;
   local_file_name?: string;
-  // Stable per-block upload id, since node ids collide across imports.
   unstructured_upload_uid?: string;
   unstructured_file_ids?: string[];
   unstructured_file_names?: string[];
@@ -376,9 +373,7 @@ export type SeedConfig = {
   github_max_comments_per_item?: string;
   resolved_paths?: string[];
   seed_preview_rows?: Record<string, unknown>[];
-  // ui-only
   seed_total_rows?: number;
-  // ui-only (string for input ergonomics)
   unstructured_chunk_size?: string;
   unstructured_chunk_overlap?: string;
   seed_splits?: string[];

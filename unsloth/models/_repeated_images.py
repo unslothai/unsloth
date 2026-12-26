@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resize and normalize each distinct image of a GRPO / RLOO / DPO step once.
-
-GRPO and RLOO repeat every prompt num_generations times, and its images with it: the image processor did the same
-work for each copy, for the rollout and again for scoring. DPO passes each image for chosen and for rejected.
-The first batch of each layout is compared with the full result; a processor whose output cannot be mapped back is
-left alone. Nothing is kept past the step. UNSLOTH_GRPO_IMAGE_DEDUP=0 turns it off."""
+"""Process each distinct image of a GRPO / RLOO / DPO step once; UNSLOTH_GRPO_IMAGE_DEDUP=0 turns it off."""
 
 import contextlib
 import functools
@@ -24,7 +19,7 @@ class _Unknown(Exception):
 
 
 def _key(image):
-    """Equal for equal pixels. The dataset decodes every copy of a row on its own, so identity is not enough."""
+    """The dataset decodes every copy of a row on its own, so identity is not enough."""
     mode = getattr(image, "mode", None)
     if mode in ("RGB", "RGBA", "L") and hasattr(image, "tobytes"):
         return (mode, image.size, hash(image.tobytes()))
@@ -34,8 +29,7 @@ def _key(image):
 
 
 def _plan(images):
-    """(distinct rows, their keys, each row's index in them, images per distinct row), or None without a repeat.
-    A row is one image, or one prompt's list of images."""
+    """(distinct rows, their keys, each row's index in them, images per distinct row), or None without a repeat."""
     if not isinstance(images, (list, tuple)) or len(images) < 2:
         return None
     nested = [isinstance(row, (list, tuple)) for row in images]
@@ -75,7 +69,7 @@ def _repeat(value, sizes, inverse):
         return value.index_select(0, torch.tensor(index, dtype = torch.long, device = value.device))
     if isinstance(value, (list, tuple)):
         return type(value)(value[i] for i in index)
-    return value[index]  # numpy
+    return value[index]
 
 
 def _expand(output, inverse, counts):
@@ -121,7 +115,6 @@ def _same(a, b):
 
 @contextlib.contextmanager
 def repeated_images_once(processing_class):
-    """While active, `processing_class.image_processor` runs on the distinct images of each call only."""
     processor = getattr(processing_class, "image_processor", None)
     original = getattr(processor, "preprocess", None)
     if (
@@ -136,7 +129,6 @@ def repeated_images_once(processing_class):
     done = {}  # distinct images and options -> (return_tensors, output, distinct images)
 
     def processed(distinct, keys, kwargs):
-        """The output for the distinct images, and whether an earlier call made it."""
         wanted = kwargs.get("return_tensors")
         options = tuple(sorted((k, repr(v)) for k, v in kwargs.items() if k != "return_tensors"))
         had = done.get((keys, options))
@@ -194,7 +186,6 @@ def repeated_images_once(processing_class):
 
 
 def _wrap(cls, name, holder):
-    """`cls.name` runs with the image reuse of the processor in its attribute `holder`."""
     original = getattr(cls, name, None)
     if original is None or getattr(original, "_unsloth_images_once", False):
         return
@@ -209,8 +200,6 @@ def _wrap(cls, name, holder):
 
 
 def install_repeated_images(trainer_cls):
-    """GRPO / RLOO: a rollout batch from the prompts to the scores. DPO: its image collator (if TRL has one), which hands
-    each image to the processor for chosen and for rejected."""
     if hasattr(trainer_cls, "_generate_and_score_completions"):
         _wrap(trainer_cls, "_generate_and_score_completions", "processing_class")
         return

@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small in-process supervisor for durable local Deep Research."""
-
 from __future__ import annotations
 
 import weakref
 from core.training.account_jobs import account_is_retired, account_key, job_accounts
 from utils.account_context import arun_as, current_account, run_as
 import asyncio
+import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import string
+import tempfile
 import threading
 import time
 import uuid
@@ -37,6 +38,7 @@ from core.inference.message_content import (
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.sse_control_frames import delta_reasoning_text
 from core.inference.stream_errors import LlamaStreamError, stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
@@ -99,6 +101,8 @@ from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
     get_chat_message,
+    get_chat_project,
+    get_chat_thread,
     is_sqlite_busy_error,
     list_chat_messages,
     upsert_chat_message,
@@ -129,6 +133,7 @@ _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
 )
 _OPENAI_NON_REASONING_CHAT_ALIAS = re.compile(r"-chat(?:-latest)?$")
+_EDIT_RECEIPT = re.compile(r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)")
 # RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
 _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
@@ -137,11 +142,17 @@ _QUESTION_URL = re.compile(
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
+# Twice what the longest chat costs, so a model with an unknown window gets the answer whole.
+_MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
+_MAX_MADE_FILES = 5
+_MAX_MADE_FILES_CHARS = 48_000
+_CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
+_LONG_EVIDENCE_ABOVE_TOKENS = 32_768
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
@@ -151,6 +162,9 @@ _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 _SPARSE_CHARS = string.ascii_letters + " "
 # So do the letters of embedded base64.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
+_RESEARCH_STATE = re.compile(
+    r"(<untrusted_research_state_json>\n).*?(\n</untrusted_research_state_json>)", re.DOTALL
+)
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -164,7 +178,6 @@ _CAP_LOOKUP_ATTEMPTS = 3
 _CAP_LOOKUP_RETRY_SECONDS = 0.2
 _PROGRESS_FLUSH_CHARS = 512
 _PROGRESS_FLUSH_SECONDS = 0.25
-# _PROGRESS_FLUSH_CHARS / _PROGRESS_FLUSH_SECONDS * 64; both arms scale from the same length.
 _PROGRESS_FLUSH_CHARS_PER_SECOND = 131_072
 # Mirrors EXTERNAL_MIN_OUTPUT_TOKENS_BY_PROVIDER in the client module.
 _EXTERNAL_MIN_OUTPUT_TOKENS_BY_PROVIDER = {"kimi": 16_000}
@@ -181,7 +194,7 @@ _MODEL_WAIT_POLL_SECONDS = 2.0
 # A model that keeps disappearing would re-send forever, so cap how many times one call may wait.
 _MAX_MODEL_WAITS = 3
 _NO_MODEL_LOADED_DETAIL = "No model loaded"
-# Every "no grammar engine here" refusal says this (routes, grammar_constraint); a re-send fixes those only.
+# Every "no grammar engine here" refusal says this; a re-send fixes those only.
 _NO_GRAMMAR_ENGINE_DETAIL = "needs a grammar engine"
 # routes.inference reports the same unloaded state this way when auto-switch finds no local match.
 _MODEL_NOT_FOUND_CODE = "model_not_found"
@@ -195,7 +208,7 @@ _NAMED_MODEL_WAIT_SECONDS = 60.0
 _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS = 120.0
 _FIRST_OUTPUT_PROMPT_TOKENS = 12_000
 _MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS = 120.0
-# FastFlowLM serves one request at a time and Lemonade sends headers at once, so a queued call's wait counts.
+# FastFlowLM serves one request at a time and Lemonade sends headers at once, so queue wait counts.
 _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS = 900.0
 # Cancellation is cooperative, so bound the unwind; a stuck iterator keeps a timed-out call open.
 _STREAM_CLEANUP_TIMEOUT_SECONDS = 5.0
@@ -209,16 +222,15 @@ _ADMISSION_HEARTBEAT_MISSES = 3
 # Also the ceiling for any budget, so the poll loop stays bounded however long generation itself runs.
 _DEFAULT_MODEL_TIMEOUT_SECONDS = 900.0
 _MAX_MODEL_WAIT_BUDGET_SECONDS = 3600.0
-# Past the hourly windows providers reset on, short of parking a run and its lease on one mistaken header.
+# Past hourly provider reset windows, short of parking a run and its lease on a mistaken header.
 _MAX_RATE_LIMIT_WAIT_SECONDS = 3600.0
-# Retry waits measure against this: a key that expires mid-backoff fails auth without reaching the provider.
+# Retry waits measure against this: a key that expires mid-backoff fails auth locally.
 _MODEL_CALL_KEY_LIFETIME_SECONDS = 2 * 60 * 60
 # Headroom so the named stall guards expire before HTTPX's own read timeout does.
 _STREAM_READ_TIMEOUT_MARGIN_SECONDS = 30.0
 
 
 def _first_output_budget(config: dict, prompt_tokens: int = 0) -> float:
-    """Seconds a call may wait for its first token; never past a finite run wall clock."""
     budgets = config["budgets"]
     budget = float(budgets.get("firstOutputTimeoutSeconds", _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS))
     inference = config.get("inferenceRequest") or {}
@@ -234,7 +246,6 @@ def _first_output_budget(config: dict, prompt_tokens: int = 0) -> float:
 
 
 def _model_wait_budget(run: dict) -> float:
-    """One model wait's share of the request budget, clamped so the poll loop stays bounded."""
     timeout = float(run["config"]["budgets"]["modelTimeoutSeconds"])
     capped = min(timeout or _DEFAULT_MODEL_TIMEOUT_SECONDS, _MAX_MODEL_WAIT_BUDGET_SECONDS)
     return capped / (_MAX_MODEL_WAITS + 1)
@@ -276,8 +287,6 @@ _NATURAL_FINISH_REASONS = frozenset({"stop"})
 
 
 def _auto_scrape_default() -> int:
-    """Default maxAutoScrape is 0 unless UNSLOTH_RESEARCH_AUTO_SCRAPE is 1/true (top-K) or an
-    explicit count clamped to [0, _AUTO_SCRAPE_TOP_K]."""
     raw = os.environ.get("UNSLOTH_RESEARCH_AUTO_SCRAPE", "").strip().lower()
     if not raw:
         return 0
@@ -329,7 +338,6 @@ class LeaseLost(Exception):
 
 
 class ModelOutputIdleTimeout(httpx.ReadTimeout):
-    # Default message: the stream reader raises the class the deadline names.
     def __init__(self, message: str = "Local model stopped producing output"):
         super().__init__(message)
 
@@ -379,7 +387,6 @@ def _research_question_context(
     override: str = "",
     text_of: Callable[[dict], str] = _extract_text,
 ) -> tuple[str, str, str]:
-    """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
@@ -401,19 +408,25 @@ def _research_question_context(
     ancestors.reverse()
 
     remaining = _MAX_CONTEXT_CHARS
+    whole = False
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
         text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
-        text = text[:_MAX_CONTEXT_MESSAGE_CHARS]
-        if len(text) > remaining:
-            text = text[:remaining]
-        if not text:
+        kept = text[: min(_MAX_CONTEXT_MESSAGE_CHARS, remaining)]
+        if not kept:
             break
-        turns.append({"role": role, "content": text})
-        remaining -= len(text)
+        remaining -= len(kept)
+        if (
+            role == "assistant"
+            and not whole
+            and _MAX_CONTEXT_MESSAGE_CHARS == len(kept) < len(text)
+        ):
+            whole = True
+            kept = text[:_MAX_CONTEXT_CHARS]
+        turns.append({"role": role, "content": kept})
         if remaining <= 0:
             break
     turns.reverse()
@@ -431,7 +444,33 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
-def _fit_conversation_context(context: str, limit: int) -> str:
+def _cut_messages(context: str) -> str:
+    turns = json.loads(context)
+    for turn in turns:
+        turn["content"] = turn["content"][:_MAX_CONTEXT_MESSAGE_CHARS]
+    return json.dumps(turns, ensure_ascii = False)
+
+
+def _fit_conversation_context(
+    context: str,
+    limit: int,
+    room: int | None = None,
+) -> str:
+    cut = _cut_messages(context)
+    fitted = _trim_conversation(cut, min(limit, _MAX_CONTEXT_CHARS))
+    if cut == context or limit <= _MAX_CONTEXT_CHARS:
+        return fitted
+    turns = json.loads(fitted)
+    for turn, long in zip(reversed(turns), reversed(json.loads(context))):
+        if len(long["content"]) > _MAX_CONTEXT_MESSAGE_CHARS:
+            turn["content"] = long["content"]
+    whole = json.dumps(turns, ensure_ascii = False)
+    # The rest of the prompt is counted in characters; dense scripts need more tokens for it.
+    most = limit // 2 if room is None else min(limit // 2, room)
+    return whole if _prompt_cost(whole) <= most else fitted
+
+
+def _trim_conversation(context: str, limit: int) -> str:
     if len(context) <= limit or limit < len("[]"):
         return context[:limit]
     remaining = limit - len("[]")
@@ -458,24 +497,249 @@ def _fit_conversation_context(context: str, limit: int) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
+def _chat_file(
+    thread_id: str,
+    session: str,
+    name: str,
+    label: str,
+    original: str = "",
+) -> str | None:
+    from core.chat_originals import MAX_BYTES
+    from core.inference import file_history
+    from core.library import _open_regular
+    from core.rag import parsers
+    from routes.inference import _contained_sandbox_path
+
+    try:
+        if name.startswith(("/", "\\")):
+            return None
+        name = name.replace(os.sep, "/")
+        folder, path = _contained_sandbox_path(session, name)
+        if os.path.relpath(path, folder).replace(os.sep, "/") != name:
+            return None
+        with _open_regular(path) as source:
+            data = source.read(MAX_BYTES + 1)
+        digest = hashlib.sha256(data).hexdigest()
+        history = file_history.store()
+        shared = session != thread_id or name in history.others_texts(thread_id, session)
+        own = history.last_wrote if shared else history.no_other_chat_wrote
+        if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
+            return None
+        with tempfile.TemporaryDirectory() as spare:
+            copy = os.path.join(spare, os.path.basename(path))
+            with open(copy, "wb") as target:
+                target.write(data)
+            text = "\n\n".join(page.text for page in parsers.parse_for_chat(copy)).strip()
+    except Exception:
+        logger.debug("research.chat_file_unreadable", exc_info = True)
+        return None
+    return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
+
+
+def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
+    from core.inference.moved_chats import _history
+    own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
+    return copies.get(own, "") if own else ""
+
+
+def _saved_names(
+    thread_id: str, copies: dict, reply: dict, session: str, project: dict
+) -> list[tuple[str, ...]]:
+    from core.inference.tools import _ATTACHMENTS_DIR
+    from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
+    from core.rag.conversation_archive import _sandbox_wrapper
+
+    kinds = SUPPORTED_UPLOAD_EXTS | DOCUMENT_UPLOAD_EXTS | {".csv", ".tsv"}
+    content = reply.get("content")
+    names: list[tuple[str, ...]] = []
+    for part in reversed(content if isinstance(content, list) else []):
+        result = part.get("result") if isinstance(part, dict) else None
+        if not _sandbox_wrapper(result, part.get("toolName")):
+            continue
+        saved = [file["name"] for file in result.get("files") or []]
+        if part["toolName"] == "edit_file" and (edit := _EDIT_RECEIPT.match(result["text"])):
+            saved.append(edit[1])
+        ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
+        here = ran_in == (session, project.get("folder"))
+        for name in saved:
+            if ran_in[0] != session:
+                moved = _moved_name(thread_id, copies, ran_in[0], name)
+            else:
+                moved = copies.get(name, "")
+            candidates = (name, moved) if here and name != moved else (moved,)
+            choices = tuple(
+                path
+                for path in candidates
+                if os.path.splitext(path)[1].lower() in kinds
+                and not path.startswith(_ATTACHMENTS_DIR)
+            )
+            if choices and choices not in names:
+                names.append(choices)
+                if len(names) == _MAX_MADE_FILES:
+                    return names
+    return names
+
+
+def _message_attachments(message: dict):
+    attachments = message.get("attachments")
+    if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+        for index, item in enumerate(attachments):
+            if isinstance(item, dict):
+                yield (message["id"], str(item.get("id") or index)), item
+
+
+def _read_chat_files(
+    thread_id: str, user_message_id: str, changed: dict[tuple[str, str], str], made: dict[str, str]
+) -> None:
+    from core.chat_originals import attachment_sha256
+    from core.inference.moved_chats import _history
+    from core.inference.tools import project_session_id, sandbox_attachment_path
+    from core.scheduled_tasks.scheduler import _message_pictures
+
+    until = time.monotonic() + _CHAT_FILES_SECONDS
+    project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
+    session = project_session_id(project["id"]) if project else thread_id
+    moved = _history("moved_files", thread_id, session).items()
+    copies = {name: copy for copy, (_digest, name) in moved}
+    by_id = {message["id"]: message for message in list_chat_messages(thread_id)}
+    branch: list[dict] = []
+    message = by_id.pop(user_message_id, None)
+    while message is not None:
+        branch.append(message)
+        message = by_id.pop(message.get("parentId"), None)
+    read: set[str] = set()
+    for key, attachment in (pair for message in branch for pair in _message_attachments(message)):
+        original = attachment_sha256(attachment)
+        if original is None:
+            continue
+        path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
+        place = attachment.get("projectPlace")
+        there, own = (
+            (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
+        )
+        if there:
+            name = own if there == session else _moved_name(thread_id, copies, there, own)
+        else:
+            name = copies.get(path, path)
+        if name and time.monotonic() < until:
+            text = _chat_file(thread_id, session, name, os.path.basename(path), original)
+            if text is not None:
+                changed[key] = text
+                read.add(name)
+    if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
+        return
+    for choices in _saved_names(thread_id, copies, branch[1], session, project):
+        for name in choices:
+            if name in read or time.monotonic() >= until:
+                break
+            text = _chat_file(thread_id, session, name, name)
+            if text is not None:
+                if text:
+                    made[text] = name
+                break
+
+
+def _research_attachments(
+    thread_id: str, user_message_id: str, question: str, changed: dict[tuple[str, str], str]
+) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[tuple[str, str]] = []
     seen: set[str] = set()
     message = by_id.get(user_message_id)
     while message is not None and str(message["id"]) not in seen:
         seen.add(str(message["id"]))
-        attachments = message.get("attachments")
-        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
-            for attachment in reversed(attachments):
-                if not isinstance(attachment, dict):
-                    continue
-                text = content_to_text(attachment.get("content")).strip()
-                if text and (pasted_text_body(text) or text) not in question:
-                    texts.append((text, str(attachment.get("name") or "attachment")))
+        for key, attachment in reversed(list(_message_attachments(message))):
+            text = (
+                changed[key]
+                if key in changed
+                else content_to_text(attachment.get("content")).strip()
+            )
+            if text and (pasted_text_body(text) or text) not in question:
+                texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
     return dict(reversed(texts))
+
+
+def _research_pictures(run: dict) -> list[dict]:
+    from core.scheduled_tasks.scheduler import _HISTORY_PICTURES, _message_pictures
+
+    if _external_provider_run(_run_inference_request(run)):
+        return []
+    by_id = {message["id"]: message for message in list_chat_messages(run["threadId"])}
+    urls: list[str] = []
+    message = by_id.get(run["userMessageId"])
+    for _ in range(3):
+        if urls or message is None:
+            break
+        urls = _message_pictures(message)
+        message = by_id.get(message.get("parentId"))
+    return [{"type": "image_url", "image_url": {"url": url}} for url in urls[-_HISTORY_PICTURES:]]
+
+
+def _kept_slot(run: dict) -> Any:
+    # As chat routes the run's requests; None is the primary.
+    from core.inference import model_slots
+    from routes.inference import _loaded_satisfies
+
+    model = _run_inference_request(run).get("model") or run["config"].get("model")
+    kept = model_slots.visible()
+    return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
+
+
+def _run_reads_pictures(run: dict) -> bool:
+    from core.inference import model_slots
+    from core.scheduled_tasks.scheduler import serving_model_reads_pictures
+    return model_slots.in_slot(_kept_slot(run), serving_model_reads_pictures)
+
+
+def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
+    # Chat's resize_image shrinks a photo before the worker reads it.
+    from core.inference.context_window import image_dimensions
+
+    size = image_dimensions(picture)
+    if size is None:
+        return None
+    ratio = min(1, backend.image_max_side() / max(size))
+    return max(1, int(size[0] * ratio)), max(1, int(size[1] * ratio))
+
+
+def _count_pictures(pictures: list[dict], cancel: threading.Event) -> None:
+    from core.inference.context_window import image_dimensions
+    from routes.inference import get_llama_cpp_backend
+
+    llama = get_llama_cpp_backend()
+    if llama.is_loaded:
+        for size in filter(None, map(image_dimensions, pictures)):
+            if cancel.is_set():
+                break
+            llama.image_tokens(*size)
+    elif backend := _peek_inference_backend():
+        for size in filter(None, (_sent_size(backend, picture) for picture in pictures)):
+            if cancel.is_set():
+                break
+            try:
+                backend.image_tokens(*size, screenshot = False, cancel_event = cancel)
+            except Exception:
+                logger.debug("research.picture_count_failed", exc_info = True)
+
+
+def _picture_tokens(picture: dict) -> int:
+    from core.inference.llama_cpp import _image_token_price
+    from routes.inference import get_llama_cpp_backend
+
+    llama = get_llama_cpp_backend()
+    if llama.is_loaded:
+        return _image_token_price(llama, picture)
+    if backend := _peek_inference_backend():
+        # Only what _count_pictures cached: asking the worker here would block the event loop.
+        generation, counts = backend._image_token_counts
+        if counts and generation == backend.load_generation:
+            tokens = counts.get((_sent_size(backend, picture), False))
+            if tokens is not None:
+                # Llama 3.2 Vision leaves its date line out beside a picture, so it counts below zero.
+                return max(1, tokens)
+    return _image_token_price(None, picture)
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -483,10 +747,10 @@ def _positive_int_or_none(value: object) -> int | None:
 
 
 def _peek_inference_backend() -> Any:
-    """Returns the existing orchestrator or None; building one would block the loop on a torch import."""
+    """Never builds an orchestrator: that would block the loop on a torch import."""
     from core.inference import get_inference_backend
 
-    # Native / transformers: the orchestrator the API layer reads (not the subprocess singleton).
+    # Read the orchestrator the API layer uses, not the subprocess singleton.
     try:
         from core.inference.orchestrator import get_inference_backend as _real
         from core.inference.orchestrator import peek_inference_backend
@@ -565,7 +829,7 @@ async def _refresh_served_context_length(run: dict) -> None:
 
 
 def _loaded_context_length(inference: dict[str, Any] | None = None) -> int | None:
-    """Active model's context window, or None; reads the orchestrator the routes use, not the ML worker."""
+    """Reads the orchestrator the routes use, not the ML worker."""
     if _external_provider_run(inference):
         return _served_context_lengths.get(_served_window_key(inference))
     try:
@@ -596,8 +860,7 @@ def _loaded_context_length(inference: dict[str, Any] | None = None) -> int | Non
 
 
 def _estimate_prompt_tokens(messages: list[dict]) -> int:
-    """Conservative token estimate for clamping max_tokens; same chars-per-token heuristic as synthesis."""
-    chars = 0
+    chars = pictures = 0
     for message in messages:
         content = message.get("content")
         if isinstance(content, str):
@@ -609,7 +872,10 @@ def _estimate_prompt_tokens(messages: list[dict]) -> int:
                     text = part.get("text")
                     if isinstance(text, str):
                         chars += len(text)
-    return max(1, int(chars / _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN) + len(messages) * 4)
+                    elif part.get("type") == "image_url":
+                        pictures += _picture_tokens(part)
+    tokens = int(chars / _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN) + pictures
+    return max(1, tokens + len(messages) * 4)
 
 
 def _clamp_max_tokens_for_context(
@@ -634,23 +900,22 @@ def _resolve_max_tokens(
     else:
         # Re-capping a budget the caller already resolved is what truncated the report.
         requested = max(1, int(max_tokens))
-    # Defers, not short-circuits: a provider run has no window unless its server reports one.
+    # Defers rather than short-circuits: a provider run has a window only if its server reports one.
     return _clamp_max_tokens_for_context(requested, messages, inference = inference)
 
 
 def _synthesis_max_tokens(inference: dict[str, Any], model_timeout_seconds: Any = None) -> int:
-    """Output budget between _report_floor and the ceiling; the published cap is stated, not proven."""
     if not inference.get("providerType"):
         return _SYNTHESIS_MAX_TOKENS
     floor = _provider_output_floor(inference.get("providerType"))
     saved = _saved_connection_cap(inference.get("providerId"))
     if saved is _CAP_UNREADABLE:
-        # Neither cap is confirmable: take the smaller, since losing a run to a transient lock costs more.
+        # Neither cap is confirmable: take the smaller, as losing a run to a transient lock costs more.
         unconfirmed = _positive_int_or_none(inference.get("maxOutputTokens"))
         return max(min(unconfirmed or _SYNTHESIS_MAX_TOKENS, _SYNTHESIS_MAX_TOKENS), floor)
     resolved = _positive_int_or_none(inference.get("maxOutputTokens"))
     if resolved and not saved and inference.get("maxOutputTokensFromSavedCap") is True:
-        # Only the saved cap supports this number; on undocumented models, clearing it is the field's point.
+        # Only the saved cap backs this number; on undocumented models, clearing that cap must take effect.
         resolved = None
     if resolved:
         # The run is durable, so the cap can have been lowered since the client resolved this.
@@ -667,7 +932,7 @@ def _synthesis_max_tokens(inference: dict[str, Any], model_timeout_seconds: Any 
 
 
 def _report_floor(inference: dict[str, Any]) -> int:
-    """Pre-ceiling default: only a model's own published limit may lower it, never a chat override."""
+    """Default report budget: only a model's own published limit may lower it, never a chat override."""
     published = _positive_int_or_none(inference.get("maxOutputTokensPublished"))
     if published:
         return min(_SYNTHESIS_MAX_TOKENS, published)
@@ -675,7 +940,7 @@ def _report_floor(inference: dict[str, Any]) -> int:
 
 
 def _synthesis_budget_ceiling(model_timeout_seconds: Any = None) -> int:
-    """Most this run can ask for, never below the previous default; a timeout aborts without the report."""
+    """Never below _SYNTHESIS_MAX_TOKENS; a timeout aborts without the report."""
     ceiling = _SYNTHESIS_MAX_TOKENS_CEILING
     timeout = model_timeout_seconds
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
@@ -711,7 +976,6 @@ def _saved_connection_cap(provider_id: object) -> int | None | object:
 
 
 def _custom_responses_rejects_sampling(inference: dict[str, Any]) -> bool:
-    """Whether this research hop targets fixed-sampling OpenAI Responses semantics."""
     if inference.get("providerType") != "custom":
         return False
     provider_id = inference.get("providerId")
@@ -767,7 +1031,7 @@ def _synthesis_length_limit_error(
     requested_max_tokens: int,
     inference: dict[str, Any] | None = None,
 ) -> str:
-    # Saved connections skip loaded context; their cap is the provider's output limit, not Context Length.
+    # Saved connections skip loaded context; their cap is an output limit, not Context Length.
     if _external_provider_run(inference):
         return "Connected model report reached its output limit before completion"
     if _completion_hit_context_wall(
@@ -794,13 +1058,13 @@ async def _response_format_unsupported(response: httpx.Response) -> bool:
         isinstance(error, dict)
         and error.get("code") == "unsupported_parameter"
         and error.get("param") == "response_format"
-        # Code and param alone also match the audio and tool-loop refusals, which no re-send fixes.
+        # Code and param alone also match audio and tool-loop refusals, which no re-send fixes.
         and _NO_GRAMMAR_ENGINE_DETAIL in str(error.get("message") or "")
     )
 
 
 async def _model_unloaded(response: httpx.Response) -> str | None:
-    """Names the transient refusal (empty, named, switching) a durable run waits out; None for others."""
+    """Names the transient refusal (empty, named, switching) a durable run waits out, else None."""
     if response.status_code not in (400, 404, 503):
         return None
     try:
@@ -816,7 +1080,6 @@ async def _model_unloaded(response: httpx.Response) -> str | None:
 
 
 def _retry_after_delay(raw: object) -> float | None:
-    """Parses Retry-After as seconds or an HTTP-date, since CDNs send dates; None when absent or past."""
     if raw is None:
         return None
     text = str(raw).strip()
@@ -832,26 +1095,25 @@ def _retry_after_delay(raw: object) -> float | None:
         if at is None:
             return None
         if at.tzinfo is None:
-            # RFC 9110 dates are GMT; a form that omits the zone is not a local time.
+            # RFC 9110 dates are GMT, so a missing zone is not local time.
             at = at.replace(tzinfo = timezone.utc)
         delay = (at - datetime.now(timezone.utc)).total_seconds()
     return delay if delay > 0 else None
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
-    """The response's Retry-After delay in seconds, or None when it is absent or already past."""
     return _retry_after_delay(response.headers.get("Retry-After"))
 
 
 async def _peek_stream_head(lines: AsyncIterator[str]) -> str | None:
-    """Returns only the first line: queue notices belong to another loop; a refusal is always first."""
+    """Returns only the first line: a proxied refusal is always first."""
     async for line in lines:
         return line
     return None
 
 
 def _stream_rate_limit_delay(head: str | None) -> float | None:
-    """Retry delay from a proxied 429 line: None if the stream has no such line, 0.0 if no delay."""
+    """None if the line is not a 429 refusal, 0.0 if it gives no delay."""
     if head is None or not head.startswith("data:"):
         return None
     try:
@@ -865,7 +1127,7 @@ def _stream_rate_limit_delay(head: str | None) -> float | None:
         return None
     metadata = error.get("metadata")
     if isinstance(metadata, dict) and metadata.get("terminal"):
-        # Quota exhausted rather than throttled: no wait clears it, so surface it now.
+        # Quota exhausted: no wait clears it.
         return None
     requested = error.get("retry_after")
     if requested is None and isinstance(metadata, dict):
@@ -874,7 +1136,6 @@ def _stream_rate_limit_delay(head: str | None) -> float | None:
 
 
 async def _with_head(head: str | None, rest: AsyncIterator[str]) -> AsyncIterator[str]:
-    """Yields ``head`` (if not None) then ``rest``; a blank SSE separator line is still a line."""
     if head is not None:
         yield head
     async for line in rest:
@@ -882,15 +1143,13 @@ async def _with_head(head: str | None, rest: AsyncIterator[str]) -> AsyncIterato
 
 
 def _rate_limit_wait(requested: float, remaining: float, headroom: float) -> float:
-    """Never reserve all of what is left for re-send room, or every wait collapses to zero."""
+    """Never reserve all that is left for re-send room, or every wait collapses to zero."""
     headroom = min(headroom, remaining / 2)
     return max(0.0, min(requested, _MAX_RATE_LIMIT_WAIT_SECONDS, remaining - headroom))
 
 
 def _local_model_ready() -> bool:
-    """Whether the local chat-completions path has a model to serve, using the same two checks
-    routes.inference.openai_chat_completions makes before it 400s. Fails open when neither
-    backend can be probed, so a probe failure can only run a request, never withhold one."""
+    """Mirrors openai_chat_completions' pre-400 checks; fails open if neither backend can be probed."""
     probed = False
     try:
         from routes.inference import get_llama_cpp_backend
@@ -900,7 +1159,7 @@ def _local_model_ready() -> bool:
     except Exception:
         logger.debug("research.model_probe_llama_failed", exc_info = True)
     try:
-        # No orchestrator yet is a real answer (nothing is loaded), not a failed probe.
+        # No orchestrator yet means nothing is loaded, not a failed probe.
         if getattr(_peek_inference_backend(), "active_model_name", None):
             return True
         probed = True
@@ -910,7 +1169,7 @@ def _local_model_ready() -> bool:
 
 
 def _fit_source_catalog(catalog: str, max_chars: int) -> str:
-    """Drops whole catalog entries from the tail, never mid-entry, so every kept URL stays citable."""
+    """Drops whole entries from the tail, so every kept URL stays citable."""
     if max_chars <= 0 or len(catalog) <= max_chars:
         return catalog if max_chars > 0 else ""
     kept: list[str] = []
@@ -942,7 +1201,6 @@ def _fit_synthesis_catalogs(
 def _fit_decision_inputs(
     question: str, plan: dict, system_chars: int, total_budget: int | None
 ) -> tuple[str, str]:
-    """Fit the decision question and plan while keeping the plan valid JSON."""
     full_plan = json.dumps(plan, ensure_ascii = False)
     if total_budget is None:
         minimum_question_chars = min(len(question), _MIN_QUESTION_CHARS)
@@ -985,7 +1243,6 @@ def _fit_decision_inputs(
 
 @asynccontextmanager
 async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
-    """Use asyncio.timeout when available, with the same behavior on Python 3.9/3.10."""
     if seconds is None:
         yield
         return
@@ -1042,7 +1299,7 @@ def _prompt_char_budget(
     inference: dict[str, Any] | None = None,
     published: int | None = None,
 ) -> int | None:
-    """Prompt char budget; the output reserve is capped at half the window so a reserve cannot empty it."""
+    """The output reserve is capped at half the window so it cannot empty the prompt budget."""
     ctx = _loaded_context_length(inference) or published
     if not ctx:
         return None
@@ -1067,7 +1324,7 @@ def _phase_system_prompt(base: str, run: dict) -> str:
 
 
 def _trimmable_budget(total: int | None, fixed_chars: int, hard_cap: int) -> int:
-    """Chars left for a trimmable section; 0 rather than a floor, since a short report beats a failure."""
+    """No floor, since a short report beats a failure."""
     if total is None:
         return hard_cap
     return max(0, min(hard_cap, total - fixed_chars))
@@ -1076,7 +1333,6 @@ def _trimmable_budget(total: int | None, fixed_chars: int, hard_cap: int) -> int
 def _synthesis_evidence_budget(
     fixed_chars: int = 0, inference: dict[str, Any] | None = None
 ) -> int:
-    """Char budget for synthesis evidence (full cap when the context is unknown)."""
     return _trimmable_budget(
         _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, inference),
         fixed_chars,
@@ -1115,10 +1371,10 @@ def _bounded_synthesis_evidence(
         return "(none)"
     if max_chars <= 0:
         return ""
-    # Split evenly: a per-note floor lets early notes eat the budget and drop later steps entirely.
+    # Split evenly: a per-note floor lets early notes eat the budget and drop later steps.
     separator = "\n\n"
     available = max(0, max_chars - len(separator) * (len(notes) - 1))
-    # A (heading, *parts) note pays its heading once and splits the rest of its share across parts.
+    # A (heading, *parts) note pays its heading once and splits the rest across parts.
     texts = [
         note if isinstance(note, str) else f"{note[0]}\n" + separator.join(note[1:])
         for note in notes
@@ -1146,13 +1402,12 @@ def _prompt_cost(text: str) -> int:
     return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
 
 
-def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
+def _fit_attachments(attachments: list[str] | list[tuple[str, ...]], room: int, floor: int) -> str:
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
         if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
             return fitted
-        # The extra 1% ends the loop in a few passes when only a little is left to cut.
         limit = max(floor, len(fitted) * room * 99 // (cost * 100))
 
 
@@ -1161,8 +1416,9 @@ def _fit_synthesis_context(
     prioritized_payloads: list[dict[str, Any]],
     fixed_chars: int = 0,
     inference: dict[str, Any] | None = None,
+    room: int = 0,
 ) -> tuple[str, list[str]]:
-    """Shares the budget across JSON blocks by priority; an oversized one becomes {}, keeping JSON valid."""
+    """Shares the budget by priority; an oversized JSON block becomes {}, keeping JSON valid."""
     total_budget = _synthesis_evidence_budget(fixed_chars, inference)
     placeholder = "{}"
     minimum_evidence = min(_MIN_SYNTHESIS_EVIDENCE_CHARS, total_budget)
@@ -1180,7 +1436,39 @@ def _fit_synthesis_context(
         else:
             serialized_payloads.append(placeholder)
     evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
-    return _bounded_synthesis_evidence(notes, evidence_budget), serialized_payloads
+    room -= sum(map(_prompt_cost, serialized_payloads))
+    return _fit_attachments(notes, room, evidence_budget), serialized_payloads
+
+
+def _with_pictures(
+    messages: list[dict],
+    pictures: list[dict],
+    notes: list[str | tuple[str, ...]],
+    evidence: str,
+    window: int | None,
+) -> list[dict]:
+    system, prompt = messages
+    fixed = len(system["content"])
+    # The steps saw no picture, and a small model believes their notes that it is missing.
+    words = _RESEARCH_STATE.sub(r"\1{}\2", prompt["content"], count = 1)
+    room = math.inf
+    if window is not None:
+        room = max(window, fixed + len(prompt["content"])) - fixed - len(words) + len(evidence)
+    shown: list[dict] = []
+    used = 0
+    for picture in reversed(pictures):
+        cost = used + int(_picture_tokens(picture) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        if cost > (room / 2 if shown else room - min(len(evidence), _MIN_SYNTHESIS_EVIDENCE_CHARS)):
+            break
+        shown.insert(0, picture)
+        used = cost
+    if not shown:
+        return messages
+    if room - used < len(evidence):
+        shorter = _bounded_synthesis_evidence(notes, room - used)
+        words = words.replace(_shield_untrusted(evidence), _shield_untrusted(shorter), 1)
+    # Gemma 4 can miss a picture that comes after the text.
+    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}]
 
 
 def _page_part(
@@ -1210,7 +1498,7 @@ def _add_page_note(
     heading: str,
     web_part: str,
 ) -> None:
-    """Every part of a page goes in one note, so a long page takes one share of the evidence."""
+    """All parts of a page go in one note, so a long page takes one share of the evidence."""
     if url in page_notes:
         notes[page_notes[url]] += (f"{heading}\n{web_part}",)
     else:
@@ -1219,7 +1507,7 @@ def _add_page_note(
 
 
 def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
-    """Appends grounded excerpts after the snippets; replacing snippets lost answers to distractors."""
+    """Appends rather than replaces: replacing snippets lost answers to distractors."""
     raw = (raw_result or "").strip()
     scraped = (scraped_section or "").strip()
     if not scraped:
@@ -1289,7 +1577,7 @@ def _mcp_evidence(sources: list[dict]) -> str:
 
 
 def _question_url(question: str, match: re.Match) -> str:
-    """GFM tail trim, plus the closing half of a *_~' run that opens the URL ('url', **url**)."""
+    """GFM tail trim, plus the closing half of a *_~' run that opens the URL."""
     opener = question[: match.start()]
     scheme, rest = match.group(0).split(":", 1)
     url = f"{scheme.lower()}:{rest}"
@@ -1317,7 +1605,6 @@ def _research_step_failed(
     rag_sources: list[dict],
     page_read: bool = False,
 ) -> bool:
-    """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
     return (
@@ -1328,7 +1615,7 @@ def _research_step_failed(
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:
-    """engine errors need retries; empty searches need new queries, so preserve engine errors."""
+    """Engine errors need retries and empty searches new queries, so preserve engine errors."""
     if not candidate:
         return current
     if is_tool_error(current) and not is_tool_error(candidate):
@@ -1337,7 +1624,7 @@ def _preferred_step_error(current: str, candidate: str) -> str:
 
 
 def _run_moved_on(fresh: dict | None, attempt: int) -> bool:
-    """True once the user has re-pointed the run; a stale terminal reply would stamp the new question."""
+    """A stale terminal reply would stamp the question the user has since re-pointed the run to."""
     if not fresh:
         return True
     return int(fresh.get("retryCount") or 0) != attempt
@@ -1349,16 +1636,15 @@ def _cited_sources(run: dict) -> list[dict]:
     return list(run.get("sources") or [])[:max_sources]
 
 
-# A WAL commit on a busy disk has held the writer lock for 37s; under the 120-second lease.
+# Above the 37s a busy-disk WAL commit has held the writer lock; under the 120-second lease.
 _TERMINAL_WRITE_DEADLINE_SECONDS = 60.0
 _TERMINAL_WRITE_RETRY_SECONDS = 1.0
 
 
 def _as_literal_markdown(text: str) -> str:
-    """Provider text for a Markdown surface, as the one inline context nothing reparses."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default = 0)
     fence = "`" * (longest + 1)
-    # A span whose content touches a backtick needs padding, which the renderer then strips.
+    # Content touching a backtick needs padding, which the renderer strips.
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
 
@@ -1379,13 +1665,12 @@ def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *file
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
-    """A report under a notice; above it, since a cut report can end in an unterminated fence."""
+    """The notice goes above, since a cut report can end in an unterminated fence."""
     return f"> **{lead}** {notice}\n\n{report.lstrip()}"
 
 
 class _ReportDraft(NamedTuple):
-    """``whole`` is whether the provider said the model stopped of its own accord, which an
-    interrupted stream can still have done; ``reason`` is why it stops short, when known."""
+    """whole: the provider said the model stopped itself, possible even on an interrupted stream."""
 
     text: str
     whole: bool
@@ -1418,7 +1703,7 @@ def _update_assistant(
             return
     existing = get_chat_message(run["threadId"], message_id) or {}
     content = existing.get("content") if isinstance(existing.get("content"), list) else []
-    # Only replace this worker's text/source parts; retain artifacts, reasoning, and other extensions.
+    # Replace only this worker's text and source parts (reasoning only if given); retain artifacts and other parts.
     replaced_types = {"text", "source"}
     if reasoning:
         replaced_types.add("reasoning")
@@ -1488,7 +1773,7 @@ class ResearchSupervisor:
         self._task: asyncio.Task | None = None
         self._cancel_events: dict[str, threading.Event] = {}
         self._lost_leases: set[str] = set()
-        # In memory, not read back on failure: every write that would store a draft can itself fail.
+        # Kept in memory because every write that would store a draft can itself fail.
         self._report_drafts: dict[str, _ReportDraft] = {}
         self._last_claim_account: str | None = None
 
@@ -1508,7 +1793,6 @@ class ResearchSupervisor:
                 try:
                     await self._task
                 except asyncio.CancelledError:
-                    # Polling is intentionally sufficient for one local process; requests never own tasks.
                     pass
         finally:
             for account in job_accounts():
@@ -1552,7 +1836,6 @@ class ResearchSupervisor:
         website_policy: dict | None,
         unread: dict[str, tuple[int, int]] | None = None,
     ) -> tuple[str, list[str]]:
-        """Reads up to limit URLs concurrently, dropping failures; the caller enforces cancellation."""
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
         if cap <= 0:
             return "", []
@@ -1607,7 +1890,6 @@ class ResearchSupervisor:
             )
         if not pages:
             return "", []
-        # Runs off the event loop, since embedding and the sqlite/vec index work are CPU/GPU bound.
         from core.rag import web_rank
 
         section, _sources = await asyncio.to_thread(
@@ -1711,8 +1993,7 @@ class ResearchSupervisor:
     async def _finish_terminal(
         self, run_id: str, status: str, error: str | None, report: str
     ) -> str | None:
-        """Commits terminal status with a bounded lock wait; raises rather than overwrite an expired
-        lease."""
+        """Raises rather than overwrite an expired lease."""
         deadline = time.monotonic() + _TERMINAL_WRITE_DEADLINE_SECONDS
         while True:
             try:
@@ -1802,7 +2083,6 @@ class ResearchSupervisor:
                 await asyncio.sleep(1)
 
     def _claim_account_run(self):
-        # Round robin from the account after the last claim: runs are processed one at a time.
         accounts = job_accounts()
         start = 0
         for index, account in enumerate(accounts):
@@ -1814,7 +2094,7 @@ class ResearchSupervisor:
             try:
                 run = run_as(account, db.claim_next, self.worker_id)
             except Exception:
-                # The order is stable, so one corrupt database would shadow the accounts behind it.
+                # Order is stable, so one corrupt database would shadow the accounts behind it.
                 logger.exception("research.claim_failed_for_account")
                 continue
             if run is not None:
@@ -1854,7 +2134,8 @@ class ResearchSupervisor:
         run: dict,
         max_seconds: float | None = None,
     ) -> bool:
-        """Waits up to the model timeout for a reload, so a resumed run survives its model being gone."""
+        from core.inference import model_slots
+
         loop = asyncio.get_running_loop()
         # Split the model budget across waits, or the outer wall clock fires first and buries the refusal.
         budget = _model_wait_budget(run)
@@ -1865,16 +2146,16 @@ class ResearchSupervisor:
         while loop.time() < deadline:
             await self._check_active(run["id"])
             await asyncio.sleep(_MODEL_WAIT_POLL_SECONDS)
-            if _local_model_ready():
+            # Any loaded model ends the wait, even when routed to a kept-alongside one.
+            if model_slots.in_slot(None, _local_model_ready):
                 return True
         return False
 
     async def _wait_for_model_switch(self, run: dict, response: httpx.Response, waits: int) -> None:
-        """Waits out an in-flight model switch before re-sending, since a loaded model looks like
-        success."""
+        """Waits out the switch before re-sending, since a loaded model looks like success."""
         run_id = run["id"]
         step = _retry_after_seconds(response) or _MODEL_SWITCH_RETRY_SECONDS
-        # Same split as _wait_for_local_model, leaving room for the refusal, not a wall-clock timeout.
+        # Cap by the model budget, so the refusal surfaces rather than a wall-clock timeout.
         remaining = min(step * waits, _NAMED_MODEL_WAIT_SECONDS, _model_wait_budget(run))
         logger.info("research.waiting_for_model_switch run_id=%s seconds=%.0f", run_id, remaining)
         while remaining > 0:
@@ -1886,15 +2167,13 @@ class ResearchSupervisor:
     async def _wait_out_rate_limit(
         self, run: dict, requested: float, deadline: float, headroom: float
     ) -> None:
-        """Wait out a provider's retry delay, whatever carried it, against the same budget."""
         remaining = deadline - asyncio.get_running_loop().time()
         await self._wait_out_retry_after(
             run["id"], _rate_limit_wait(requested, remaining, headroom)
         )
 
     async def _wait_out_retry_after(self, run_id: str, delay: float) -> None:
-        """Wait out a provider-set retry delay in the same poll-sized slices as the model waits
-        above, so a cancel or a lost lease ends the run during the wait rather than after it."""
+        """Sleeps in slices so a cancel or lost lease ends the run during the wait."""
         remaining = delay
         while remaining > 0:
             await self._check_active(run_id)
@@ -1903,7 +2182,6 @@ class ResearchSupervisor:
 
     @staticmethod
     def _absorb_late_task(run_id: str, what: str, task: asyncio.Task) -> None:
-        """Retrieve the outcome of a task that outlived the cleanup bound."""
         if task.cancelled():
             return
         error = task.exception()
@@ -1913,20 +2191,18 @@ class ResearchSupervisor:
             )
 
     def _absorb_when_done(self, run_id: str, task: asyncio.Task, what: str) -> None:
-        """Arrange for a task still running past cleanup to have its outcome retrieved."""
         if task.done():
             self._absorb_late_task(run_id, what, task)
             return
         task.add_done_callback(lambda finished: self._absorb_late_task(run_id, what, finished))
 
     async def _discard_task(self, run_id: str, task: asyncio.Task, what: str) -> None:
-        """Cancels a task, absorbing only its own outcome; the wait is bounded, so a stuck task
-        cannot hang."""
+        """The wait is bounded, so a stuck task cannot hang."""
         task.cancel()
         try:
             await asyncio.wait({task}, timeout = _STREAM_CLEANUP_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
-            # Re-raise cancellation, but hand the task off first: it outlives this frame and is absorbed later.
+            # Hand the task off before re-raising: it outlives this frame.
             self._absorb_when_done(run_id, task, what)
             raise
         if not task.done():
@@ -1975,7 +2251,7 @@ class ResearchSupervisor:
                         discarded = True
                         await self._discard_task(run_id, line_task, "stream_iterator")
                         await self._check_active(run_id)
-                    # Lines arriving during the wait count; recomputing the deadline first would let expiry drop them.
+                    # Check done before recomputing the deadline, or expiry drops lines that arrived in the wait.
                     if line_task.done():
                         break
                     timeout = wait_timeout()
@@ -2051,9 +2327,9 @@ class ResearchSupervisor:
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            # Each hop gets its own Codex prompt-cache thread_id, not the shared transport fallback.
+            # Each hop needs its own Codex prompt-cache thread_id, not the shared fallback.
             "thread_id": f"research:{run['id']}",
-            # Both opt-outs needed: --enable-tools overrides enable_tools; omitted enabled_tools = all built-ins.
+            # Both opt-outs needed: --enable-tools overrides enable_tools; omitted enabled_tools means all built-ins.
             "tool_choice": "none",
             "enabled_tools": [],
         }
@@ -2062,7 +2338,7 @@ class ResearchSupervisor:
         if marco_report:
             payload["grammar"] = _MARCO_REPORT_GRAMMAR
 
-        # _sanitize_config already admits only enabled saved studio-tools-capable connections.
+        # _sanitize_config admits only enabled saved studio-tools-capable connections.
         if inference.get("providerType"):
             payload.update(
                 {
@@ -2086,11 +2362,7 @@ class ResearchSupervisor:
             "azure",
             "bedrock",
         ):
-            # These providers forward reasoning fields verbatim, and a strict upstream rejects one the model lacks.
-            # Mistral documents reasoning_effort for mistral-small-latest and mistral-medium-3-5 only, so the
-            # planner opt-out must not reach mistral-large and the other non-reasoning models.
-            # `is not True`, not `is False`: a run from before these flags carries neither, and a
-            # thinking planner call on a resumed run beats a request the model rejects.
+            # Strict upstreams reject unsupported reasoning fields; `is not True` also covers runs lacking the flags.
             if inference.get("supportsReasoning") is not True:
                 enable_thinking = None
                 inference = {
@@ -2216,7 +2488,7 @@ class ResearchSupervisor:
                 )
 
             call_started = loop.time()
-            # No backoff below may outlast this call's wall clock or the key the re-send authenticates with.
+            # No backoff may outlast this call's wall clock or the re-send's API key.
             retry_deadline = key_minted + _MODEL_CALL_KEY_LIFETIME_SECONDS
             if model_timeout:
                 retry_deadline = min(retry_deadline, call_started + model_timeout)
@@ -2226,7 +2498,6 @@ class ResearchSupervisor:
             ):
                 response: httpx.Response | None = None
                 send_task: asyncio.Task | None = None
-                # A retry builds a fresh task, so the guard starts over with it.
                 send_discarded = False
                 model_waits = 0
                 attempt = 0
@@ -2237,7 +2508,7 @@ class ResearchSupervisor:
                             and inference.get("providerType")
                             and phase in ("synthesis", "synthesis_recovery")
                         ):
-                            # Each re-send after a queue or rate-limit wait is bounded by the cap in force when it goes out.
+                            # Re-cap after queue or rate-limit waits, using the cap in force at send time.
                             max_tokens = min(
                                 max_tokens,
                                 await asyncio.to_thread(
@@ -2255,7 +2526,6 @@ class ResearchSupervisor:
                             json = payload,
                             headers = {
                                 "Authorization": f"Bearer {token}",
-                                # Keep text-only intent across retries and model switches.
                                 "X-Unsloth-Require-Text": "1",
                             },
                         )
@@ -2273,7 +2543,7 @@ class ResearchSupervisor:
                             response.raise_for_status()
                             first_output_deadline = loop.time() + first_output_budget
                         except (httpx.TransportError, httpx.HTTPStatusError) as exc:
-                            # Only reachable before a body byte is touched, so a re-send cannot duplicate report text.
+                            # Only reachable before any body byte, so a re-send cannot duplicate report text.
                             if (
                                 not _external_provider_run(inference)
                                 and "response_format" in payload
@@ -2307,13 +2577,12 @@ class ResearchSupervisor:
                             elif not retryable or attempt == 2:
                                 raise
                             if response is not None:
-                                # Manual stream mode owns the connection; release it to re-send.
                                 await response.aclose()
                                 response = None
                             if unloaded == "switching":
                                 await self._wait_for_model_switch(run, exc.response, model_waits)
                             elif unloaded:
-                                # Nothing loaded (restart or eject): wait for a model, without spending a transport attempt.
+                                # Waiting for a model to load does not spend a transport attempt.
                                 if not await self._wait_for_local_model(
                                     run,
                                     _NAMED_MODEL_WAIT_SECONDS if unloaded == "named" else None,
@@ -2322,7 +2591,6 @@ class ResearchSupervisor:
                             else:
                                 delay = 2**attempt
                                 if rate_limited:
-                                    # This runs to minutes, so re-read the run while it waits.
                                     await self._wait_out_rate_limit(
                                         run,
                                         _retry_after_seconds(exc.response) or delay,
@@ -2353,9 +2621,9 @@ class ResearchSupervisor:
                         if self._cancel_event(run["id"]).is_set():
                             await self._check_active(run["id"])
                         if not line.startswith("data:"):
-                            # Queueing has no timeout by design; start the model budget only when the slot is granted.
+                            # Queueing has no timeout by design; start the model budget when the slot is granted.
                             if line.startswith(_ADMISSION_WAIT_COMMENT):
-                                # Unlimited has no wall clock, so bound the gap between queue notices; each notice refreshes it.
+                                # Unlimited has no wall clock, so bound the gap between queue notices.
                                 first_output_deadline = (
                                     None if model_timeout else loop.time() + admission_gap_budget
                                 )
@@ -2370,7 +2638,6 @@ class ResearchSupervisor:
                             break
                         if not data:
                             continue
-                        # Arming research is the approval: queue the plan as stored, not parked for a second confirm.
                         try:
                             chunk = json.loads(data)
                             _stream_error = stream_error_from_chunk(chunk)
@@ -2396,7 +2663,7 @@ class ResearchSupervisor:
                                         phase,
                                     )
                                     return "", "", None, usage
-                                # Keep the server's error text: it names the cause and both token counts a user can act on.
+                                # Keep the server's error text: it names the cause and token counts a user can act on.
                                 raise _stream_error
                             normalized_usage = _normalize_completion_usage(
                                 chunk.get("usage") if isinstance(chunk, dict) else None
@@ -2412,8 +2679,8 @@ class ResearchSupervisor:
                                 text = (text if isinstance(text, str) else "") + delta["refusal"]
                         except (AttributeError, IndexError, json.JSONDecodeError, TypeError):
                             continue
-                        thought = delta.get("reasoning_content")
-                        if isinstance(thought, str) and thought:
+                        thought = delta_reasoning_text(delta)
+                        if thought:
                             semantic_output_at = loop.time()
                             if not pending_reasoning:
                                 pending_reasoning_offset = len(reasoning)
@@ -2461,7 +2728,7 @@ class ResearchSupervisor:
                         try:
                             await response.aclose()
                         except Exception:
-                            # Closing a broken stream is best-effort and must not mask the result or the teardown error.
+                            # Stream cleanup must not mask the result or the teardown error.
                             logger.warning(
                                 "research.stream_cleanup_failed run_id=%s",
                                 run["id"],
@@ -2469,16 +2736,16 @@ class ResearchSupervisor:
                             )
             await flush_progress()
             return report, reasoning, finish_reason, usage
-        # Not errors: the flush below would fail without writing.
+        # The flush below would fail without writing for these.
         except (RunCancelled, LeaseLost):
             raise
         except Exception as exc:
-            # Before the flush, which only displays it; with the finish reason, which text cannot carry.
+            # Call before the flush; finish_reason carries what the text cannot.
             if on_partial is not None:
                 on_partial(report, reasoning, finish_reason)
             if report_progress:
                 try:
-                    # Best effort: a progress update must not replace the error that stopped the run.
+                    # A progress update must not replace the error that stopped the run.
                     await flush_progress()
                 except Exception:
                     logger.warning(
@@ -2488,7 +2755,7 @@ class ResearchSupervisor:
                 exc, (ModelFirstOutputTimeout, ModelOutputIdleTimeout, ModelWallClockTimeout)
             ):
                 raise
-            # Transport backstop: HTTPX raises this with no message, so name the stall instead.
+            # HTTPX raises ReadTimeout with no message, so name the stall.
             if isinstance(exc, httpx.ReadTimeout):
                 if semantic_output_at is None:
                     raise ModelFirstOutputTimeout("Local model never produced output") from exc
@@ -2499,7 +2766,7 @@ class ResearchSupervisor:
                 ) from exc
             raise
         finally:
-            # revoked before the phase event, so a cancel there cannot leak a live key.
+            # Revoke before the phase event, so a cancel there cannot leak a live key.
             try:
                 await asyncio.to_thread(auth_storage.revoke_internal_api_key, int(key["id"]))
             except Exception:
@@ -2513,8 +2780,6 @@ class ResearchSupervisor:
     async def _emit_preview_labels(
         self, run_id: str, phase: str, call_id: str, streamed: str, already_emitted: int
     ) -> int:
-        """Publish each plan step title as the planner finishes writing it, and return the
-        running total. Turns a multi-minute silent JSON generation into visible progress."""
         titles = _streamed_titles(streamed)
         emitted = already_emitted
         for label in titles[already_emitted:_MAX_PREVIEW_LABELS]:
@@ -2535,7 +2800,6 @@ class ResearchSupervisor:
     async def _note_phase(
         self, run_id: str, event_type: str, phase: str, call_id: str, step_position: int | None
     ) -> None:
-        """Brackets a silent model call with a timeline event so a long phase does not look like a stall."""
         try:
             await asyncio.to_thread(
                 db.append_worker_event,
@@ -2549,11 +2813,11 @@ class ResearchSupervisor:
                 },
             )
         except Exception:
-            # Best effort: a progress marker must never fail the run it is reporting on.
+            # A progress marker must never fail the run.
             logger.debug("research.phase_event_failed run_id=%s", run_id, exc_info = True)
 
     async def _process(self, run: dict) -> None:
-        # After a terminal status, this worker may write only while the run is still on its attempt.
+        # After a terminal status, write only while the run is still on this attempt.
         attempt = int(run.get("retryCount") or 0)
         cancel_event = self._cancel_event(run["id"])
         if await asyncio.to_thread(db.is_cancel_requested, run["id"]):
@@ -2667,7 +2931,7 @@ class ResearchSupervisor:
         planner_system = _phase_system_prompt(
             _planner_system_prompt(max_steps, run["config"].get("websitePolicy")), run
         )
-        # The question needs its own budget: a pasted document arrives verbatim and would overflow planning.
+        # A pasted document arrives verbatim in the question and would overflow planning.
         planning_total = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
         )
@@ -2686,7 +2950,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 planning_total,
                 len(planner_system) + len(language_prompt) + len(planning_question),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         messages = [
@@ -2755,13 +3019,11 @@ class ResearchSupervisor:
             raise
         run.update(result)
 
-    # The structured inline card renders the plan; no second markdown copy below it.
     async def _research(self, run: dict) -> None:
-        # The routes refuse to start a run while tools are off; a durable run approved before a
-        # restart under `--disable-tools` is still claimed here.
+        # A run approved before a restart under `--disable-tools` is still claimed here.
         if get_tool_policy() is False:
             raise RuntimeError(tools_off_message())
-        # Completed steps on a queued run are ones a Retry kept (a fresh plan's steps are all pending).
+        # Completed steps on a queued run are ones a Retry kept.
         resuming = run.get("claimedFromStatus") == "running" or any(
             step.get("status") == "completed" for step in run.get("steps") or ()
         )
@@ -2769,13 +3031,12 @@ class ResearchSupervisor:
         if not fresh or not fresh.get("plan"):
             raise ValueError("Approved plan is missing")
         run = fresh
-        # The attempt this pass belongs to, kept because ``run`` is re-read below.
+        # Kept because `run` is re-read below.
         research_attempt = int(run.get("retryCount") or 0)
         budgets = run["config"]["budgets"]
         max_steps = int(budgets["maxSteps"])
         max_sources = int(budgets["maxSources"])
         tool_timeout = int(budgets["toolTimeoutSeconds"])
-        # default 0 preserves behavior for runs created before auto-scrape.
         max_auto_scrape = int(budgets.get("maxAutoScrape", 0))
         await _refresh_served_context_length(run)
         # prompt overhead fills tiny context windows, so use snippets alone.
@@ -2826,8 +3087,26 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        changed: dict[tuple[str, str], str] = {}
+        made: dict[str, str] = {}
+        if not _external_provider_run(_run_inference_request(run)):
+            from core.rag.pdf_worker import stop_when
+
+            cancelled = self._cancel_event(run["id"])
+            finished = threading.Event()
+            reading = asyncio.to_thread(
+                _read_chat_files, run["threadId"], run["userMessageId"], changed, made
+            )
+            try:
+                with stop_when(lambda: finished.is_set() or cancelled.is_set()):
+                    await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
+            except Exception:
+                logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
+            finally:
+                finished.set()
+            changed, made = dict(changed), dict(made)
         attachments = await asyncio.to_thread(
-            _research_attachments, run["threadId"], run["userMessageId"], question
+            _research_attachments, run["threadId"], run["userMessageId"], question, changed
         )
         question_urls = [
             url
@@ -2893,7 +3172,7 @@ class ResearchSupervisor:
                 )
                 for source in document_sources
             }
-            # Only cataloged chunks may be evidence, or synthesis builds claims on text the validator strips.
+            # Only cataloged chunks may be evidence; the validator strips claims built on uncataloged text.
             accepted_rag_sources = []
             for source in restored_rag_sources:
                 source_key = str(
@@ -2979,7 +3258,7 @@ class ResearchSupervisor:
                     + (f"\n\n{policy_prompt}" if policy_prompt else ""),
                     run,
                 )
-                # A fixed 60k tail dwarfs small contexts and runs every step; overflow kills the run pre-synthesis.
+                # Trim to context: overflow would kill the run before synthesis.
                 decision_total = _prompt_char_budget(
                     _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
                 )
@@ -2989,7 +3268,7 @@ class ResearchSupervisor:
                     len(decision_system),
                     decision_total,
                 )
-                # Catalog is unbounded too (maxSources, 4000-char snippets); fit it before dependent sections.
+                # The catalog is unbounded too; fit it before dependent sections.
                 decision_catalog = _fit_source_catalog(
                     source_catalog,
                     _trimmable_budget(
@@ -3020,7 +3299,9 @@ class ResearchSupervisor:
                 decision_context = _fit_conversation_context(
                     conversation_context,
                     _trimmable_budget(
-                        decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
+                        decision_total,
+                        decision_scaffold + evidence_chars,
+                        _MAX_CONTEXT_PROMPT_COST,
                     ),
                 )
                 (
@@ -3157,7 +3438,7 @@ class ResearchSupervisor:
                 rag_result = ""
             else:
                 used_queries.add(argument)
-                # Side lookups overlap the web search; awaited after it so a web error still wins.
+                # Side lookups are awaited after the web search so a web error still wins.
                 rag_task = (
                     asyncio.ensure_future(
                         asyncio.to_thread(
@@ -3234,7 +3515,7 @@ class ResearchSupervisor:
                     for source in accepted_rag_sources
                 )
             elif rag_sources:
-                # uncataloged chunks lose citations; keep text-only replies when no chunks exist.
+                # Uncataloged chunks lose citations; text-only replies with no chunks are kept.
                 rag_result = ""
             rag_sources = accepted_rag_sources
             for source in mcp_sources:
@@ -3326,7 +3607,6 @@ class ResearchSupervisor:
                     page_part["partlyRead"] = partly_read
                 await self._check_active(run["id"])
                 if scraped_section:
-                    # replacing snippets with scraped chunks reduced accuracy.
                     result = _merge_scraped_evidence(result, scraped_section)
             if action["action"] == "search":
                 result = _truncate_evidence(result, _MAX_STEP_RESULT_CHARS)
@@ -3336,7 +3616,7 @@ class ResearchSupervisor:
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
             web_part = f"Result:\n{result}"
             rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
-            # Text-only replies such as "No matching chunks" stay behind the web results, cut first.
+            # Text-only knowledge replies stay behind web results, so they are cut first.
             if action["action"] == "fetch" and not step_failed:
                 _add_page_note(notes, page_notes, argument, heading, web_part)
             else:
@@ -3366,7 +3646,7 @@ class ResearchSupervisor:
                 ),
                 **page_part,
                 **({"researchState": research_state} if research_state else {}),
-                # tool_failed as well as step_failed: a tool error RAG rescued still records why.
+                # tool_failed too: a tool error that RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
             }
             await self._check_active(run["id"])
@@ -3398,16 +3678,25 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
-        attachments_are_only_evidence = False
+        no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
+        pictures = await asyncio.to_thread(_research_pictures, run)
+        attachments_are_only_evidence = pictures_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
-            # Undeduplicated: a paste already inlined in the question is still the user's material.
+            # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
-                _research_attachments, run["threadId"], run["userMessageId"], ""
+                _research_attachments, run["threadId"], run["userMessageId"], "", changed
             )
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
-            if not readable:
-                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-            attachments_are_only_evidence = all(text in attachments for text in readable)
+            if not readable and made:
+                readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+                attachments.update({text: made[text] for text in readable})
+                made.clear()
+            if readable:
+                attachments_are_only_evidence = all(text in attachments for text in readable)
+            elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
+                pictures_are_only_evidence = True
+            else:
+                raise ValueError(no_evidence)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -3421,7 +3710,6 @@ class ResearchSupervisor:
             for index, source in enumerate(document_sources, 1)
         ]
         await _refresh_served_context_length(run)
-        # Model-derived JSON shares the evidence budget; history gets only what the fixed scaffold leaves.
         total_budget = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
         )
@@ -3463,7 +3751,7 @@ class ResearchSupervisor:
             plan_json,
             source_catalog,
             document_source_catalog,
-            conversation_context,
+            _cut_messages(conversation_context),
             json.dumps(research_state, ensure_ascii = False),
             _bounded_synthesis_evidence(notes),
         ]
@@ -3472,7 +3760,7 @@ class ResearchSupervisor:
             _run_inference_request(run),
             published = await _published_context_length(run) if attachments else None,
         )
-        # The audit is written after the attachments are fitted, then joins them in the report prompt.
+        # The audit is written after attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
         attachment_floor = min(
             _MAX_ATTACHMENT_CHARS,
@@ -3500,7 +3788,37 @@ class ResearchSupervisor:
             attachments_are_only_evidence
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
         ):
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            if not (pictures and await asyncio.to_thread(_run_reads_pictures, run)):
+                raise ValueError(no_evidence)
+            pictures_are_only_evidence = True
+
+        made_text = made_block = ""
+
+        def _add_made_files(messages: list[dict]) -> None:
+            nonlocal made_text, made_block
+            made_block = ""
+            if not made:
+                return
+            system, user = messages
+            prompt = "" if attachments else _ATTACHMENTS_PROMPT
+            used = "".join((system["content"], prompt, user["content"]))
+            chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
+            room = max(
+                min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
+                _trimmable_budget(total_budget, chars, _MAX_ATTACHMENT_CHARS),
+            )
+            made_text = _fit_attachments(
+                [("Files saved in this chat, as they are now:", *made)], room, 0
+            )
+            if len(made_text) < min(_MIN_SYNTHESIS_EVIDENCE_CHARS, sum(map(len, made))):
+                return
+            made_block = (
+                f"<user_attachments>\n{_shield_untrusted(made_text)}\n</user_attachments>\n\n"
+            )
+            system["content"] += prompt
+            user["content"] = user["content"].replace(
+                "<approved_plan>", f"{made_block}<approved_plan>", 1
+            )
 
         def _attachments_block() -> str:
             if not attachment_text:
@@ -3513,7 +3831,13 @@ class ResearchSupervisor:
 
         def _shorten_attachments(messages: list[dict]) -> bool:
             """Some scripts, rate limits and slow machines need less than the window."""
-            nonlocal attachment_text, attachments_block
+            nonlocal attachment_text, attachments_block, made_block
+            if made_block:
+                logger.warning("research.made_files_dropped run_id=%s", run["id"], exc_info = True)
+                messages[1]["content"] = messages[1]["content"].replace(made_block, "", 1)
+                made.clear()
+                made_block = ""
+                return True
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
                 return False
             logger.warning(
@@ -3527,6 +3851,52 @@ class ResearchSupervisor:
             attachments_block = _attachments_block()
             messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
             return True
+
+        async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
+            from core.inference.orchestrator import routed_slot
+            from core.scheduled_tasks.scheduler import serving_model_reads_pictures
+
+            while pictures:
+                routed = routed_slot.set(await asyncio.to_thread(_kept_slot, run))
+                try:
+                    if not serving_model_reads_pictures():
+                        break
+                    cancel = self._cancel_event(run["id"])
+                    count = asyncio.create_task(
+                        asyncio.to_thread(_count_pictures, pictures, cancel)
+                    )
+                    try:
+                        while not count.done():
+                            await asyncio.wait({count}, timeout = 0.2)
+                            if cancel.is_set():
+                                raise RunCancelled()
+                            if not count.done():
+                                await self._check_active(run["id"])
+                        count.result()
+                    finally:
+                        if not count.done():
+                            count.cancel()
+                    # Re-read: the model can be loaded or changed between audit and report.
+                    loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
+                    shown = _with_pictures(messages, pictures, notes, evidence, loaded)
+                    if shown is messages:
+                        break
+                    return await self._stream_completion(run, shown, **kwargs)
+                except (RunCancelled, LeaseLost, ModelOutputIdleTimeout):
+                    raise
+                except Exception as exc:
+                    logger.warning("research.pictures_refused run_id=%s", run["id"], exc_info = True)
+                    # Some engines take one picture per message.
+                    one_left = len(pictures) > 1 and not isinstance(exc, httpx.ReadTimeout)
+                    if pictures_are_only_evidence and not one_left:
+                        raise
+                    pictures[:] = pictures[-1:] if one_left else []
+                finally:
+                    routed_slot.reset(routed)
+                await self._check_active(run["id"])
+            if pictures_are_only_evidence and kwargs["phase"] != "synthesis_audit":
+                raise ValueError(no_evidence)
+            return await self._stream_completion(run, messages, **kwargs)
 
         audit_scaffold_chars = (
             len(audit_system)
@@ -3547,7 +3917,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         audit_messages = [
@@ -3581,6 +3951,7 @@ class ResearchSupervisor:
                 ),
             },
         ]
+        _add_made_files(audit_messages)
         while True:
             try:
                 (
@@ -3588,9 +3959,9 @@ class ResearchSupervisor:
                     audit_reasoning,
                     _audit_finish_reason,
                     _audit_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     audit_messages,
+                    audit_evidence_text,
                     json_mode = True,
                     report_progress = False,
                     phase = "synthesis_audit",
@@ -3630,12 +4001,45 @@ class ResearchSupervisor:
             + len(source_catalog)
             + len(document_source_catalog)
         )
+        evidence_room = (
+            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
+        ) - _prompt_cost(
+            report_system
+            + language_prompt
+            + attachments_block
+            + question
+            + plan_json
+            + source_catalog
+            + document_source_catalog
+            + conversation_context
+        )
+        if (
+            _loaded_context_length(_run_inference_request(run)) or 0
+        ) <= _LONG_EVIDENCE_ABOVE_TOKENS:
+            evidence_room = 0
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
             report_scaffold_chars,
             _run_inference_request(run),
+            evidence_room,
         )
+        beside_history = [
+            report_system,
+            language_prompt,
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            evidence_text,
+            synthesis_audit_json,
+            synthesis_state_json,
+        ]
+        report_room = None
+        if window is not None:
+            # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
+            beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
+            report_room = window - _prompt_cost(attachments_block) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
@@ -3644,8 +4048,9 @@ class ResearchSupervisor:
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
+            report_room,
         )
         synthesis_messages = [
             {
@@ -3680,6 +4085,29 @@ class ResearchSupervisor:
                 ),
             },
         ]
+        _add_made_files(synthesis_messages)
+
+        def _shorten_evidence(refused: Exception | None = None) -> bool:
+            nonlocal evidence_text
+            shorter, _ = _fit_synthesis_context(
+                notes,
+                [synthesis_audit, research_state],
+                report_scaffold_chars,
+                _run_inference_request(run),
+            )
+            if len(shorter) >= len(evidence_text):
+                return False
+            logger.warning(
+                "research.evidence_shortened run_id=%s chars=%s",
+                run["id"],
+                len(evidence_text),
+                exc_info = refused,
+            )
+            synthesis_messages[1]["content"] = synthesis_messages[1]["content"].replace(
+                _shield_untrusted(evidence_text), _shield_untrusted(shorter), 1
+            )
+            evidence_text = shorter
+            return True
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
@@ -3688,6 +4116,11 @@ class ResearchSupervisor:
                 sources,
                 unread,
                 *(name for text, name in attachments.items() if text not in attachment_text),
+                *(
+                    name
+                    for text, name in made.items()
+                    if made_block and text not in made_text and os.path.basename(name) in draft
+                ),
             )
 
         def _keep_draft(
@@ -3695,8 +4128,7 @@ class ResearchSupervisor:
             finish_reason: str | None,
             reason: str = "",
         ) -> None:
-            """Keep the best report reached, so a later failure can still publish it. Ranked as
-            the success path ranks its drafts: finished over cut off, then longer, then newest."""
+            """Keep the best report reached, so a later failure can still publish it."""
             if not reason and finish_reason == "length":
                 # Without the token count, which only a call reaching its own end reports.
                 reason = _synthesis_length_limit_error(
@@ -3726,9 +4158,9 @@ class ResearchSupervisor:
                     synthesis_reasoning,
                     synthesis_finish_reason,
                     synthesis_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     synthesis_messages,
+                    evidence_text,
                     phase = "synthesis",
                     max_tokens = synthesis_max_tokens,
                     on_partial = _keep_partial,
@@ -3749,7 +4181,7 @@ class ResearchSupervisor:
                         exc_info = True,
                     )
                     synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-                elif not _shorten_attachments(synthesis_messages):
+                elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
                     raise
             await self._check_active(run["id"])
         asked_back = (
@@ -3761,6 +4193,13 @@ class ResearchSupervisor:
         await self._check_active(run["id"])
         truncation_notice = ""
         if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
+            if synthesis_finish_reason == "length" and _completion_hit_context_wall(
+                synthesis_usage,
+                requested_max_tokens = synthesis_max_tokens,
+                inference = _run_inference_request(run),
+            ):
+                # A request that fits can still leave no room for the report.
+                _shorten_evidence()
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"
@@ -3790,9 +4229,9 @@ class ResearchSupervisor:
                     recovery_reasoning,
                     recovery_finish_reason,
                     recovery_usage,
-                ) = await self._stream_completion(
-                    run,
+                ) = await _stream_with_pictures(
                     recovery_messages,
+                    evidence_text,
                     phase = "synthesis_recovery",
                     max_tokens = synthesis_max_tokens,
                     enable_thinking = False,
@@ -3878,7 +4317,6 @@ class ResearchSupervisor:
 
 
 def retire_account_research(account) -> None:
-    """Cancel this account's in-flight generation without stopping the supervisor."""
     for supervisor in tuple(_supervisors):
         for key, event in list(supervisor._cancel_events.items()):
             if (isinstance(key, str) and account.is_owner) or (

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Windows installer Smart App Control or Defender refuses is held back before it is published (#25581)."""
-
 import hashlib
 import io
 import json
@@ -64,7 +62,6 @@ def test_three_machines_start_all_and_install_and_use_one():
     assert machines["strategy"]["matrix"] == {"machine": [1, 2, 3]}
     assert machines["strategy"]["fail-fast"] is False
     assert "--machines 3 " in _step(gate, "Check the answers")["run"]
-    # Not on a machine that could not enforce both guards, and with the backend this release names.
     assert start["id"] == "start" and use["if"] == "steps.start.outputs.defender == 'true'"
     assert re.findall(r"exit \S+", start["run"]) == ["exit 0", "exit $code"]
     assert "-eq 2) { exit 0 }" in start["run"]
@@ -106,7 +103,7 @@ def test_a_slow_build_still_leaves_time_for_the_check():
     assert (
         sac.USE_SECONDS / 60 > longest
     ), "a refusal in the real use could arrive after the verdict"
-    # An installer that hangs is refused three times, with a minute between; about three minutes go before.
+    # A hanging installer is refused three times, a minute apart; about three minutes go before.
     launch = (ROOT / ".github" / "scripts" / "Test-InstallerLaunch.ps1").read_text(encoding = "utf-8")
     hang = int(re.search(r"\$setup\.process\.WaitForExit\((\d+)\)", launch)[1]) / 60000
     assert (
@@ -171,7 +168,6 @@ def _report(
     use = None,
     proven = True,
 ):
-    """One machine's report as the zip GitHub serves."""
     hashes = _hashes()
     names = {**hashes, "": f"{ARM64}, installed and opened"}
     rows = [
@@ -214,7 +210,7 @@ def _run(
     unreadable = (),
     earlier = 0,
 ):
-    """Run the verdict on a fake clock; `uploads` is (second it appears, artifact name, zip). Those in `unreadable` fail once, the first `earlier` ones are from the attempt before."""
+    """uploads: (second it appears, artifact name, zip); unreadable fail once; first `earlier` are a prior attempt."""
     now = [0.0]
     failing = set(unreadable)
 
@@ -307,7 +303,6 @@ def test_a_hung_machine_costs_only_the_grace_time(tmp_path, monkeypatch, capsys)
 
 
 def test_a_runner_that_starts_late_still_gets_its_time(tmp_path, monkeypatch):
-    # Seen on staging: one machine answered four minutes after the first one.
     uploads = [*_machine(2, 200, 690), *_machine(3, 430, 810), *_machine(1, 450, 945)]
     assert _run(tmp_path, monkeypatch, uploads) == (0, 945)
 
@@ -363,7 +358,6 @@ def test_a_lenient_smart_app_control_keeps_what_defender_says(tmp_path, monkeypa
 
 
 def test_blind_machines_do_not_hide_the_one_that_sees(tmp_path, monkeypatch, capsys):
-    # The two that cannot tell are done at once, which must not cut the third one short.
     uploads = [*BLIND[:4], *_machine(3, 200, 750)]
     assert _run(tmp_path, monkeypatch, uploads) == (0, 750)
     assert "Only 1 of 3 machines could check" in capsys.readouterr().out
@@ -398,7 +392,6 @@ def test_an_earlier_refusal_stands_until_a_machine_can_tell(tmp_path, monkeypatc
 
 
 def test_an_earlier_pass_does_not_hide_a_new_refusal_by_defender(tmp_path, monkeypatch):
-    # Smart App Control was lenient on this machine, Defender was not.
     uploads = [_starts(1, 0), _starts(1, 200, refused = [ARM64], proven = False)]
     assert _run(tmp_path, monkeypatch, uploads, earlier = 1) == (1, 210)
 

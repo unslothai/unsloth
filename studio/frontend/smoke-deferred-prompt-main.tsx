@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DeferredTextarea } from "@/components/deferred-textarea";
-// DeferredTextarea under a deliberately slow, impure owner (the Images page in WebKitGTK). No backend.
 /* eslint-disable react-hooks/purity, react-hooks/immutability, react-refresh/only-export-components */
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -18,7 +17,6 @@ declare global {
 }
 window.ownerRenders = 0;
 window.ownerRendersInKey = 0;
-// Brackets each keystroke's input dispatch: the first listener to see it and the last.
 let inKey = false;
 document.addEventListener(
   "input",

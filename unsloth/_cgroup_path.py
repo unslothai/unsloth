@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Copy of Studio's cgroup_path_in_mount (utils/host_memory.py); Studio and this package cannot import each other."""
+"""Copy of Studio's cgroup_path_in_mount (utils/host_memory.py); neither package can import the other."""
 
 import functools
 import glob

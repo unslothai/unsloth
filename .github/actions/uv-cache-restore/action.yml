@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Single definition of uv cache key (Windows too); exports UV_CACHE_DIR; ROOT-CHECKOUT ONLY.
+# Root checkout only: the key hashes root paths.
 
 name: Restore the uv download cache
 description: >-
@@ -26,7 +26,7 @@ runs:
         echo "UV_CACHE_DIR=${{ github.workspace }}/.uv-cache" >> "$GITHUB_ENV"
         mkdir -p "${{ github.workspace }}/.uv-cache"
 
-    # Prefix fallback is fine for a download cache; a venv cache must never have restore-keys.
+    # Prefix fallback is fine for a download cache, never for a venv cache.
     - name: Restore the uv download cache
       id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

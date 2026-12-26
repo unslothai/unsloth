@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unfolded LoRA adapters add their delta in the B GEMM's epilogue; every other case keeps PEFT's own forward."""
-
 from __future__ import annotations
 
 import os
@@ -57,7 +55,7 @@ def _installed(monkeypatch):
 
     monkeypatch.delenv(la.LORA_ADDMM_ENV, raising = False)
     torch._dynamo.reset()  # past the recompile limit a compiled test silently runs eager
-    # install() patches the PEFT class for the process; undo it so later files in this worker get PEFT's forward.
+    # install() patches the PEFT class process-wide; monkeypatch undoes it.
     monkeypatch.setattr(lora_layer.Linear, "forward", lora_layer.Linear.forward)
     assert la.install()
     la.CALLS[:] = [0, 0]
@@ -82,7 +80,7 @@ def test_epilogue_bf16_within_one_rounding():
     with torch.no_grad():
         out = m(x)
     assert la.CALLS[0] == 1 and out.dtype == torch.bfloat16
-    # one fp32 sum rounded once vs PEFT's three bf16 roundings: within a bf16 ulp of each other
+    # One fp32 rounding vs PEFT's three bf16 roundings.
     torch.testing.assert_close(out.float(), ref.float(), rtol = 2**-7, atol = 2**-6)
 
 
@@ -130,7 +128,7 @@ def test_other_cases_run_peft(case, monkeypatch):
 
 @pytest.mark.parametrize("where", ["pre_hook", "hf_hook", "diffusers_hook"])
 def test_offloaded_adapters_run_peft(where):
-    # Offload hooks onload adapter weights inside their forward, so PEFT's forward must run.
+    # Offload hooks onload adapter weights in their forward, so PEFT's forward must run.
     m = _model()
     x = torch.randn(4, 64)
     ref = _stock(m, x)
@@ -148,7 +146,6 @@ def test_offloaded_adapters_run_peft(where):
 
 
 def test_adapter_weights_off_the_input_device_run_peft():
-    # Weights left on another device (an offloaded leaf that has not been onloaded yet) never reach the epilogue.
     m = _model()
     assert la._plain_adapters(m[0], torch.randn(4, 64)) == ["a"]
     assert la._plain_adapters(m[0], torch.empty(4, 64, device = "meta")) is None
@@ -164,7 +161,6 @@ def test_install_idempotent():
 
 @pytest.mark.parametrize("scale_as_tensor", [False, True])
 def test_compiled_forward_compiles_once(scale_as_tensor):
-    # Float and pinned (0-d tensor) scales must not recompile on every call.
     from torch._dynamo.testing import CompileCounter
 
     m = _model(adapters = ("a", "b"))
@@ -182,7 +178,7 @@ def test_compiled_forward_compiles_once(scale_as_tensor):
 
 
 def test_compiled_forward_reads_no_environment(monkeypatch):
-    # Make any traced env read graph-break on every torch (as on 2.4), so fullgraph proves none runs.
+    # A traced env read graph-breaks here, so fullgraph proves none happens.
     m = _model()
     x = torch.randn(4, 64)
     real = la.enabled
@@ -198,7 +194,6 @@ def test_compiled_forward_reads_no_environment(monkeypatch):
     with torch.no_grad():
         torch.testing.assert_close(compiled(x), _stock(m, x))
     torch._dynamo.reset()
-    # the kill switch still applies to eager calls, and to graphs traced after it is set
     monkeypatch.setenv(la.LORA_ADDMM_ENV, "0")
     la.CALLS[:] = [0, 0]
     with torch.no_grad():
@@ -219,7 +214,7 @@ def _fixed_base(base_cls, dtype):
 
 
 def test_autocast_to_another_dtype_keeps_the_base_output_dtype():
-    # a base pinned to bf16 under fp16 autocast: addmm would autocast the base output to fp16 and overflow 70000
+    # Under fp16 autocast, addmm would cast the bf16 base output to fp16 and overflow 70000.
     class NoAutocastLinear(torch.nn.Linear):
         def forward(self, x):
             with torch.autocast(x.device.type, enabled = False):
@@ -240,7 +235,6 @@ def test_autocast_to_another_dtype_keeps_the_base_output_dtype():
 
 
 def test_narrower_base_output_keeps_its_dtype():
-    # a base returning bf16 from fp32 input: PEFT's sum is cast back to bf16
     class NarrowLinear(torch.nn.Linear):
         def forward(self, x):
             return super().forward(x).bfloat16()
@@ -255,7 +249,7 @@ def test_narrower_base_output_keeps_its_dtype():
 
 
 def _pin(m):
-    # what diffusion._pin_baked_lora_scales does on a resident denoiser
+    # Mirrors diffusion._pin_baked_lora_scales.
     m[0].scaling = {k: torch.tensor(float(v)) for k, v in m[0].scaling.items()}
     return m
 
@@ -314,7 +308,6 @@ def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
     assert len(calls) == 1
     err = float((out.float() - exact).norm() / exact.norm())
     peft_err = float((ref.float() - exact).norm() / exact.norm())
-    # bf16 intermediates, one rounding of the summed delta: no further from the fp32 sum than PEFT's per-adapter adds
     assert err < 2**-8 and err <= peft_err, (err, peft_err)
 
 
@@ -333,7 +326,7 @@ def test_other_tensor_scales_run_peft(case):
 
 @pytest.mark.parametrize("pinned", [False, True])
 def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
-    # x @ A^T fits fp16 and so does the scaled delta, but x @ A^T times the scale does not
+    # x @ A^T and the scaled delta fit fp16, but x @ A^T times the scale does not.
     m = _model(dtype = torch.float16, adapters = ("a", "b"))
     with torch.no_grad():
         for name in ("a", "b"):
@@ -352,7 +345,7 @@ def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
 
 
 def test_meta_tensors_run_peft_not_an_autocast_error():
-    """meta has no autocast dispatch key: asking whether autocast is on for it raises, and the patch is global."""
+    """Asking for autocast state on meta raises, and the patch is global."""
     m = _model().to("meta")
     x = torch.empty(2, 64, device = "meta")
     with torch.no_grad():
@@ -360,12 +353,11 @@ def test_meta_tensors_run_peft_not_an_autocast_error():
     assert y.shape == (2, 96) and y.device.type == "meta"
 
 
-# Inductor's CPU code needs a C++ compiler, which Windows runners lack; the functionalised graph runs either way
+# Windows runners lack the C++ compiler Inductor's CPU code needs.
 _BACKEND = "aot_eager" if os.name == "nt" else "inductor"
 
 
 def _radeon(monkeypatch):
-    """The in-place sum as on Radeon, on this machine's CPU."""
     monkeypatch.setattr(la, "is_rocm_torch", lambda _torch: True)
     monkeypatch.setattr(la, "_OP", [None])
     assert la.install() and la._OP[0] is not None
@@ -374,7 +366,6 @@ def _radeon(monkeypatch):
 
 
 def _keeps(monkeypatch, base, kind):
-    """Make ``base`` hand out a tensor something else still reads; what it reads."""
     kept = []
     if kind == "hook":
         base.register_forward_hook(lambda _m, _a, out: kept.append(out))

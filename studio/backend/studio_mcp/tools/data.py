@@ -29,16 +29,13 @@ from studio_mcp.outputs import (
 from studio_mcp.tools import WRITES, as_dict, leaf_name, opt_text, route_json
 
 HUB_DATASETS = "/api/hub/datasets"
-# The training upload route's own list; anything else it answers with a 400.
 UPLOAD_EXTS = (".csv", ".json", ".jsonl", ".parquet")
 IMAGE_EXTS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 STALE_REF = (
     "Unsloth Studio does not know the dataset {ref}. A ref lasts until Unsloth Studio restarts: "
     'call datasets(action="list") for a current one.'
 )
-# The caption route's limit, which sidecars sent with an upload would skip.
 MAX_CAPTION_CHARS = 2000
-# What one upload_images call holds in memory before it sends; the route's own limit can be gigabytes.
 MAX_IMAGE_UPLOAD_BYTES = 64 * 1024 * 1024
 
 
@@ -222,11 +219,9 @@ async def _upload_images(
     from utils.upload_limits import get_upload_limit_bytes
 
     budget = min(MAX_IMAGE_UPLOAD_BYTES, get_upload_limit_bytes())
-    # Fresh stems each call: a same-named file in a later upload would replace the earlier one.
     batch, files, total = secrets.token_hex(4), [], 0
     for i, image in enumerate(images):
         data, mime = await resolve_image(caller, image)
-        # Stop before holding more than one call may send, captions included.
         total += len(data) + len(captions[i].encode() if captions else b"")
         if total > budget:
             raise ToolError(

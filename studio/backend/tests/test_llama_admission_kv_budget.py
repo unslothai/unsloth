@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Admission must count KV tokens, since --kv-unified reports the full n_ctx to every slot."""
-
 import asyncio
 
 import pytest
@@ -40,8 +38,6 @@ def _run(coro):
 
 class TestTheBudgetIsEnforced:
     def test_two_requests_that_together_overflow_the_cache_do_not_both_run(self):
-        """The live failure, in miniature. 1500 + 1500 against 2048."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             first = await _reserve(queue, capacity = 4, tokens = 1500, budget = 2048)
@@ -55,8 +51,6 @@ class TestTheBudgetIsEnforced:
         assert queue.snapshot().committed == 1500
 
     def test_small_requests_still_run_concurrently(self):
-        """The regression guard: this must not become "one request at a time"."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             leases = []
@@ -69,8 +63,7 @@ class TestTheBudgetIsEnforced:
         assert all(lease is not None for lease in leases), "4 x 400 fits in 2048"
 
     def test_a_lone_oversized_request_is_admitted_rather_than_stranded(self):
-        """It will be refused by llama-server, with a message naming both counts.
-        Refusing it here would strand it forever, since nothing else is running."""
+        """Refusing a lone oversized request would strand it forever; llama-server rejects it instead."""
 
         async def scenario():
             queue = LlamaAdmissionQueue("test")
@@ -93,8 +86,6 @@ class TestTheBudgetIsEnforced:
         assert _run(scenario()) is not None
 
     def test_a_double_release_returns_the_tokens_only_once(self):
-        """A second subtraction drives the pool negative and admits callers the cache lacks."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             first = await _reserve(queue, capacity = 4, tokens = 1000, budget = 2048)
@@ -108,8 +99,6 @@ class TestTheBudgetIsEnforced:
 
 class TestBackwardsCompatibility:
     def test_no_budget_reproduces_slot_only_admission(self):
-        """Every caller that does not pass a budget must behave exactly as before."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             leases = []
@@ -233,7 +222,7 @@ class TestTheRouteHelpers:
 
 
 class TestParkedLeasesStillHoldTheirKV:
-    """A parked lease gives back its slot but keeps its KV, so parking must not reopen the whole cache."""
+    """A parked lease gives back its slot but keeps its KV."""
 
     def test_parking_does_not_reopen_the_whole_cache(self):
         async def scenario():
@@ -251,8 +240,6 @@ class TestParkedLeasesStillHoldTheirKV:
         assert queue.snapshot().committed == 1500
 
     def test_a_caller_is_still_admitted_when_nothing_is_committed(self):
-        """The escape must survive the fix, or a large lone request deadlocks."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             reservation = await _reserve(queue, capacity = 4, tokens = 9999, budget = 2048)
@@ -263,7 +250,6 @@ class TestParkedLeasesStillHoldTheirKV:
 
 class TestTheOutputAllowanceIsCounted:
     def test_max_completion_tokens_is_reserved_like_max_tokens(self):
-        """Generation honours max_completion_tokens; admission must reserve the same allowance."""
         from types import SimpleNamespace
         import routes.inference as routes_inference
 
@@ -281,8 +267,7 @@ class TestTheOutputAllowanceIsCounted:
         assert with_supported == with_deprecated
 
     def test_a_responses_shape_would_have_fallen_back_to_a_fair_share(self):
-        """Why the /v1/responses site now reserves against the translated chat_req: the
-        raw model has `input` and `max_output_tokens`, so nothing here can size it."""
+        """The raw /v1/responses model has `input` and `max_output_tokens`, which admission cannot size."""
         from types import SimpleNamespace
         import routes.inference as routes_inference
 
@@ -298,8 +283,6 @@ class TestTheOutputAllowanceIsCounted:
 
 
 class TestTheWholeRenderedPromptIsCounted:
-    """Price the whole rendered prompt including tools and system, plus a bounded output allowance."""
-
     @staticmethod
     def _cost(
         payload,
@@ -329,9 +312,7 @@ class TestTheWholeRenderedPromptIsCounted:
         assert cost <= _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS + 64
 
     def test_uncapped_short_prompts_fill_the_slots_and_no_more(self):
-        """Uncapped short prompts must be charged for their output, or any number is admitted."""
         from types import SimpleNamespace
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             payload = SimpleNamespace(
@@ -405,8 +386,6 @@ class TestTheWholeRenderedPromptIsCounted:
 
 
 class TestToolLoopsOpenAtAShareAndGrow:
-    """Tool loops open at an equal share and re-cost as they grow, instead of reserving the whole cache."""
-
     @staticmethod
     def _cost(
         payload,
@@ -435,9 +414,7 @@ class TestToolLoopsOpenAtAShareAndGrow:
         assert self._cost(payload, tool_loop = True) == 2048 // 4
 
     def test_four_tool_requests_run_together(self):
-        """The behaviour this change exists for. Under #9392 the second one waited."""
         from types import SimpleNamespace
-
         async def scenario():
             queue = LlamaAdmissionQueue("test")
             payload = SimpleNamespace(
@@ -456,8 +433,6 @@ class TestToolLoopsOpenAtAShareAndGrow:
         assert all(lease is not None for lease in _run(scenario()))
 
     def test_growth_past_the_share_is_still_accounted(self):
-        """The overcommit #9392 fixed stays fixed: loops holding a share each cannot all
-        grow into the same cache, and a refused growth leaves the pool as it was."""
         from types import SimpleNamespace
 
         async def scenario():
@@ -481,9 +456,7 @@ class TestToolLoopsOpenAtAShareAndGrow:
         assert queue.snapshot().committed == 2048
 
     def test_a_request_without_tools_is_unaffected(self):
-        """The serialisation is the price of a tool loop, not of every request."""
         from types import SimpleNamespace
-
         payload = SimpleNamespace(
             messages = [{"role": "user", "content": "hi"}],
             max_tokens = 16,
@@ -501,8 +474,7 @@ class TestToolLoopsOpenAtAShareAndGrow:
         assert self._cost(payload) < 2048
 
     def test_a_forwarded_catalogue_is_not_a_tool_loop(self):
-        """The passthrough and streaming /v1/responses run ONE generation per HTTP
-        call; the client sends the next round itself, with its own reservation."""
+        """Passthrough and streaming /v1/responses run one generation per HTTP call."""
         from types import SimpleNamespace
 
         payload = SimpleNamespace(
@@ -514,7 +486,7 @@ class TestToolLoopsOpenAtAShareAndGrow:
 
 
 class TestCancellingTheBlockingHeadReopensTheLine:
-    """A cancel frees no slot and triggers no re-admission, so waiters behind it sat on a free budget."""
+    """A cancel frees no slot, so it must itself re-admit the waiters behind it."""
 
     def test_a_smaller_waiter_runs_once_the_oversized_head_is_cancelled(self):
         async def scenario():
@@ -541,8 +513,6 @@ class TestCancellingTheBlockingHeadReopensTheLine:
         _run(scenario())
 
     def test_cancelling_a_waiter_that_is_not_the_head_admits_nobody_early(self):
-        """The line is still FIFO: losing a tail waiter must not skip the head."""
-
         async def scenario():
             queue = LlamaAdmissionQueue("cancel-tail")
             active = await _reserve(queue, capacity = 4, tokens = 1000, budget = 2048)

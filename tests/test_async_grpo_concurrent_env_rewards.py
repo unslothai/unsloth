@@ -1,27 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""CPU checks: environment rewards are graded concurrently in TRL's real AsyncGRPO rollout loop.
-
-TRL's own `AsyncRolloutLoop._generate_loop` runs here against a fake generator, with environments whose
-`get_reward` sleeps an uneven, per-rollout delay. Stock TRL grades them one at a time and admits nothing new
-meanwhile; the patched loop grades inside each rollout task. Every reward must land on the rollout that produced
-it, every environment must go back to the pool once per rollout, and none may be leased twice. The spawn tests
-start real child processes the way TRL's worker does, from three kinds of main module.
-"""
 
 import asyncio
 import collections
@@ -89,9 +67,7 @@ def _run(
             stats["created"] += 1
             self.busy = False
             self.rid = None
-            if (
-                scale != 1.0
-            ):  # an instance-level override of the class's get_reward, kept across reuse
+            if scale != 1.0:
                 plain = self.get_reward
                 self.get_reward = lambda: scale * plain()
 
@@ -239,8 +215,6 @@ def test_patched_loop_grades_concurrently(monkeypatch):
 
 
 def test_instance_override_and_tool_reads(monkeypatch):
-    # An environment that overrides get_reward on the instance keeps that override on every reuse, and a tool
-    # calling self.get_reward() during generation gets the real reward, not the shadow.
     monkeypatch.delenv(rollout.SWITCH, raising = False)
     patched = _run(rollout.wrap_generate_loop(_stock_generate_loop()), scale = 10.0, tool_peeks = True)
     _check_bookkeeping(patched)
@@ -265,7 +239,6 @@ def test_async_grader_bound(monkeypatch):
 
 
 def test_rl_wires_the_worker():
-    # The trainer process's AsyncRolloutWorker subclass installs the spawn entry after TRL's __init__.
     src = open(os.path.join(ROLLOUT_DIR, os.pardir, "rl.py"), encoding = "utf-8").read()
     worker = src[src.index("class AsyncRolloutWorker(async_module.AsyncRolloutWorker):") :]
     worker = worker[: worker.index("async_module.AsyncRolloutWorker = AsyncRolloutWorker")]
@@ -318,4 +291,4 @@ def test_spawn_context_kill_switch(monkeypatch):
     monkeypatch.delenv(rollout.SWITCH)
     assert rollout.install(worker, async_module) is True
     assert isinstance(worker._mp_ctx, rollout.SpawnContext)
-    assert rollout.install(worker, async_module) is False  # once
+    assert rollout.install(worker, async_module) is False

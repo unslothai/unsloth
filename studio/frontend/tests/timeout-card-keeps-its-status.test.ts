@@ -12,8 +12,7 @@ const { preferFullToolOutput, preferSanitizedFullToolOutput, toolResultText } = 
   "../src/features/chat/tool-output-result.ts"
 );
 
-// A timed-out call's result ends with a backend-only status sentence that the live stream lacks,
-// so substituting the stream for a truncated result must re-attach it.
+// A truncated result replaced by the live stream must re-attach the backend's timeout sentence.
 const SENTENCE = "Execution timed out after 300 seconds.";
 const HEAD = "x".repeat(40);
 const STREAM = `${"x".repeat(200)}\n`;
@@ -44,6 +43,38 @@ test("a failed call still re-attaches its exit prefix rather than the timeout on
   assert.equal(preferFullToolOutput("boom\n", "Exit code 1:\nboom\n"), "Exit code 1:\nboom\n");
 });
 
+test("a truncated failed card keeps the reason and shows the output once", () => {
+  for (const reason of [
+    "[The program was killed, most often because it used too much memory.]\n",
+    "Stopped: this call used more than the 4 GB sandbox memory limit (Settings > Security > Memory limit).\n",
+  ]) {
+    const prefix = `Exit code -9:\n${reason}`;
+    assert.equal(preferFullToolOutput(STREAM, `${prefix}${HEAD}${NOTICE}`), `${prefix}${STREAM}`);
+  }
+});
+
+test("a failed card cut in the middle keeps its status first and shows the output once", () => {
+  const stream = Array.from({ length: 90 }, (_, i) => `row ${i}\n`).join("");
+  const gap = "\n... [output omitted] ...\n";
+  for (const reason of [
+    "",
+    "[The program was killed, most often because it used too much memory.]\n",
+  ]) {
+    const prefix = `Exit code -9:\n${reason}`;
+    for (const middle of [gap, `${gap}row 40${gap}`]) {
+      const result = `${prefix}${stream.slice(0, 60)}${middle}${stream.slice(-60)}${NOTICE}`;
+      assert.equal(preferFullToolOutput(stream, result), `${prefix}${stream}`);
+    }
+    for (const kept of [
+      `another start${gap}${stream.slice(-60)}`,
+      `${stream.slice(0, 60)}${gap}an end past the stream's cap\n`,
+    ]) {
+      const other = `${prefix}${kept}${NOTICE}`;
+      assert.equal(preferFullToolOutput(stream, other), `${stream.trimEnd()}\n\n${other}`);
+    }
+  }
+});
+
 test("a stream whose marker line the backend indented is shown once", () => {
   const timedOut = "progress\n__RAG_SOURCES__:[]\nfinished step\n";
   const timedOutCard = preferFullToolOutput(
@@ -61,7 +92,7 @@ test("a stream whose marker line the backend indented is shown once", () => {
 });
 
 test("a colored marker line is shown once whether or not the result was truncated", () => {
-  // The backend indents only a line-start marker; a colored one moves there after ANSI stripping.
+  // The backend indents only a line-start marker; ANSI stripping moves a colored one there.
   const esc = String.fromCharCode(27);
   const line = `${esc}[31m__FILES__:[]${esc}[0m`;
 

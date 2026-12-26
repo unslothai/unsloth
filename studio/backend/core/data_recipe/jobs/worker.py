@@ -228,8 +228,6 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
 
 def _unify_batch_schemas(base_dataset_path: Path) -> None:
-    """Unify all batch files to one schema; per-batch inference made mixed types (JSON text vs
-    object) unloadable."""
     parquet_dir = base_dataset_path / "parquet-files"
     parquet_files = drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
     if len(parquet_files) <= 1:
@@ -245,8 +243,7 @@ def _unify_batch_schemas(base_dataset_path: Path) -> None:
     staged = [path.with_name(path.name + ".unifying") for path in parquet_files]
     try:
         names = list(dict.fromkeys(name for schema in schemas for name in schema.names))
-        # Only differing columns change. Arrow-promotable ones are cast per file while writing; struct vs text
-        # needs every row at once (which fields turn into JSON text depends on all of them), so only those are held.
+        # Struct vs text needs every row at once, so only those columns are held in memory.
         targets: dict[str, Any] = {}
         rebuilt: dict[str, list[Any]] = {}
         for name in names:

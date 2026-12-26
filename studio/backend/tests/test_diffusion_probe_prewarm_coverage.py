@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The int8 GEMM probe warm-up covers what the load's serial probes compile, and starts with the load.
-
-A fresh card compiles the probe kernels on a thread pool beside the weight reads (``start_early_probe_prewarm``); the
-load thread joins it before any timed probe, then ``device_config`` / ``unlisted_config`` decide serially. Whatever the
-warm-up leaves out compiles one kernel at a time on the load thread. These pin the warm-up's job list to the serial
-path's probes, race and latency launches (and nothing it never probes), and the load's kick to its start. CPU only:
-capability, probes, races and the verdict store are faked."""
-
 from __future__ import annotations
 
 import ast
@@ -41,8 +33,6 @@ def _reset():
 
 
 class _Store:
-    """In-memory stand-in for the per-card verdict store (``_cfg_store``), shared across simulated processes."""
-
     def __init__(self):
         self.slots: dict = {}
 
@@ -55,8 +45,6 @@ class _Store:
 
 
 class _Card:
-    """A faked card: records every serial probe, race and latency check, and every warm-up job's target."""
-
     def __init__(
         self,
         monkeypatch,
@@ -115,7 +103,6 @@ class _Card:
 
     @staticmethod
     def warm(jobs):
-        """The probe targets of a warm-up job list (every job is a probe)."""
         assert all(j.func is g8._probe for j in jobs)
         probes = {(j.args[1], bool(j.keywords.get("tma", False))) for j in jobs}
         assert len(probes) == len(jobs), "a warm-up job compiles the same probe twice"
@@ -133,13 +120,10 @@ def _clean():
 def test_an_unlisted_card_compiles_every_cold_probe_and_race_kernel_ahead(
     monkeypatch, tmp_path, winner
 ):
-    # RTX 3090 (sm_86): the fallback probe, each race tile's probe, the race and the latency check all ran one compile
-    # at a time on the load thread; the warm-up had no jobs for an unlisted arch.
     card = _Card(monkeypatch, tmp_path, (8, 6), race_winner = winner)
     probes = card.warm(g8._gemm_probe_jobs(0))
     assert g8.device_config(0) is not None
     assert set(card.probes) == probes
-    # the race and the latency check launch the variant each tile's probe compiled
     assert set(card.timed) == {g8._FALLBACK_CONFIG, *g8._UNLISTED_RACE_TILES}
     assert {(t, False) for t in card.timed} <= probes
 
@@ -150,14 +134,14 @@ def test_a_returning_unlisted_card_compiles_only_what_it_probes_again(
 ):
     card = _Card(monkeypatch, tmp_path, (8, 6), race_winner = winner)
     g8.device_config(0)
-    _reset()  # a new process: the verdicts and the race winner come back from disk
+    _reset()
     card.probes.clear()
     card.timed.clear()
     probes = card.warm(g8._gemm_probe_jobs(0))
     assert g8.device_config(0) is not None
     assert (
         set(card.probes) == probes
-    )  # a stored race winner is probed again each process; the fallback is not
+    )  # A stored race winner is re-probed each process; the fallback is not.
     assert card.timed == []
     assert probes == (set() if winner is None else {(winner, False)})
 
@@ -182,8 +166,7 @@ def test_forced_and_skipped_unlisted_cards(monkeypatch, tmp_path):
 def test_a_listed_card_compiles_what_device_config_probes_and_no_unused_fallback(
     monkeypatch, tmp_path, cap, tma
 ):
-    # The fallback tile is probed only when the arch tile fails: compiling it up front cost every passing card a
-    # kernel. sm_120's TMA probe ran serially after the warm-up.
+    # The fallback is probed only when the arch tile fails, so isn't precompiled.
     card = _Card(monkeypatch, tmp_path, cap, tma = tma)
     probes = card.warm(g8._gemm_probe_jobs(0))
     assert g8.device_config(0) == g8.arch_config(cap)
@@ -204,8 +187,7 @@ def test_a_failing_arch_tile_still_probes_the_fallback_serially(monkeypatch, tmp
 
 
 def test_the_load_starts_the_warm_up_before_its_downloads():
-    # The early kick sat at the denoiser read, after the downloads, the text-encoder read and the pipeline imports:
-    # on a Colab L4 the load thread then waited about 10 s for the compiles to finish.
+    # The kick must precede downloads, or the load thread later waits on compiles.
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     run_load = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
@@ -226,7 +208,7 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
     assert "== 'int8'" in _kick_guards(kick_if) and "kind == 'pipeline'" in ast.unparse(
         kick_if.test
     )
-    # After every pre-download refusal (gated repo, incompatible pick, footprint): a refused load compiles nothing.
+    # The kick follows every pre-download refusal, so refused loads compile nothing.
     refusals = [
         c.lineno
         for c in calls
@@ -245,7 +227,6 @@ def test_the_load_starts_the_warm_up_before_its_downloads():
         and "UnifiedMemoryShortfallError" in ast.unparse(n.exc)
     ]
     assert refusals and raises and min(kicks) > max(refusals + raises)
-    # Only for a live load: a load unload() cancelled during the Hub calls starts nothing afterwards.
     test = _kick_guards(kick_if)
     assert "self._load_token == token" in test and "cancel_event.is_set()" in test
 
@@ -266,7 +247,7 @@ def test_unload_stops_and_joins_the_early_warm_up():
     teardown = [c.lineno for c in calls if ast.unparse(c.func) == "self._unload_locked"]
     joins = [c.lineno for c in calls if ast.unparse(c.func).endswith("stop_early_probe_prewarm")]
     assert teardown and joins and min(joins) > max(teardown)
-    # Not in _unload_locked: load_pipeline calls it too, and a join there would end the overlap with the weight read.
+    # No join in _unload_locked: load_pipeline calls it, ending the weight-read overlap.
     locked = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_unload_locked"
     )
@@ -330,9 +311,7 @@ def test_only_the_restart_skips_the_join(monkeypatch):
 
 
 def test_the_probe_compiles_the_variant_the_race_and_latency_check_time():
-    # i8mm_dq does not specialize M; Triton specializes the other ints on ``% 16 == 0`` / ``== 1``, and EVEN_K is
-    # K % BLOCK_K == 0. The race and the latency check launch the probe's first signature (no bias, bf16 scales), so
-    # the warm-up's probe jobs already compile what they time.
+    # The race and latency check time the probe's first signature.
     _m, n, k, bias, xs32 = g8._PROBE_SHAPES[0]
     assert not bias and not xs32
 
@@ -399,13 +378,11 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
             isinstance(c, ast.Call) and ast.unparse(c.func) == "logger.error" for c in ast.walk(h)
         )
     )
-    # The handler flags the failure and stamps the error without waiting on the compiles.
     assert ast.unparse(handler.body[0]) == "load_failed = True"
     assert not any(
         isinstance(c, ast.Call) and ast.unparse(c.func).endswith("join_early_probe_prewarm")
         for c in ast.walk(handler)
     )
-    # The join runs afterwards in finally (also after a superseded load's early return), only for a failed load.
     joins = [
         n
         for n in outer.finalbody
@@ -420,7 +397,7 @@ def test_the_early_kick_waits_for_an_idle_engine_and_a_failed_load_joins_it():
 
 
 def test_every_other_load_joins_a_leftover_warm_up_before_its_teardown():
-    # A failed int8 load stamps its error first, so the next load may start while its warm-up still compiles.
+    # A failed int8 load errors first, so the next may start while its warm-up compiles.
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     load = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_pipeline"
@@ -447,7 +424,6 @@ def test_every_other_load_joins_a_leftover_warm_up_before_its_teardown():
 
 
 def _kick_guards(kick_if) -> str:
-    """Every condition between the load and the early kick (the cheap pre-check and the locked liveness re-check)."""
     return " and ".join(
         ast.unparse(n.test)
         for n in ast.walk(kick_if)
@@ -460,7 +436,7 @@ def _kick_guards(kick_if) -> str:
 
 
 def test_the_kick_rechecks_the_load_under_the_cancel_lock():
-    # unload() bumps the token under _load_cancel_lock, then joins: the kick must not slip in between.
+    # unload() bumps the token under _load_cancel_lock, then joins.
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     run_load = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
@@ -488,7 +464,7 @@ def test_the_kick_rechecks_the_load_under_the_cancel_lock():
 
 
 def test_join_with_nothing_started_touches_no_cuda(monkeypatch):
-    # join never raises, so record instead: an idle unload() must not probe CUDA (or import torch) for nothing.
+    # join never raises, so record calls.
     seen = []
     monkeypatch.setattr(g8, "_EARLY_PREWARM", {})
     monkeypatch.setattr(

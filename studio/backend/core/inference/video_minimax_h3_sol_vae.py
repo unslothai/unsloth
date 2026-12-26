@@ -1,20 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The decoder geometry (windows, shifts, global tokens, rope ids, frame trim) follows NVIDIA's Apache-2.0 reference code
-# in Efficient-Large-Model/Sol-H3-VAE (code/sol_h3_vae/model.py, decoder.py, template.py).
+# Decoder geometry follows NVIDIA's Apache-2.0 code in Efficient-Large-Model/Sol-H3-VAE (code/sol_h3_vae).
 
-"""Opt-in Sol-H3-VAE video decoder for MiniMax-H3 (UNSLOTH_H3_SOL_VAE=1).
-
-Sol-H3-VAE is a 24-layer non-causal decoder distilled from H3's 36-layer causal one. It decodes a whole clip at once:
-16x16-token spatial windows over 5-latent temporal windows, both shifted by half a window on odd layers (time by 2),
-plus 5 global tokens per native 5-latent block that see their whole block and are seen by every window overlapping
-it. Rope ids are window-local. Frames = 4t - 3*ceil(t/5), the same lattice as the stock decoder.
-
-Here it is block-streamed: only the float32 residual stream spans the clip. Q/K/V live in a ring of block slots, the
-attention and FFN run one temporal window at a time, and the pixel projection one block at a time. Attention is SDPA
-only. The checkpoint's float32 weights are cast to the pipeline dtype at load (the small embed / norm / head layers
-stay float32, as in the reference's autocast). The decoder replaces the H3 video VAE's ``_decode`` only; the audio VAE
-and the encoder are untouched, and any failure falls back to the stock decoder with the reason logged."""
+"""Opt-in Sol-H3-VAE video decoder for MiniMax-H3 (UNSLOTH_H3_SOL_VAE=1); any failure falls back to stock."""
 
 from __future__ import annotations
 
@@ -39,9 +27,9 @@ PATCH, PATCH_T, OUT_CH = 16, 4, 3
 # Released checkpoint: 1.62B parameters, ~3.24 GB with the GEMM weights in a 2-byte dtype.
 SOL_WEIGHTS_GB = 3.24
 _DIM, _FFN = 2048, 8192
-# FFN rows per GEMM chunk: bounds the 2 x 8192-wide hidden activation to ~0.4 GB in bf16.
+# FFN rows per GEMM chunk: bounds the 2 x 8192-wide hidden activation.
 _FFN_ROWS = 8192
-# Device headroom kept beyond the weights and one decode's peak before the weights stay resident on the card.
+# Device GB required beyond the weights and a decode's peak to keep the weights resident on the card.
 _RESIDENT_MARGIN_GB = 4.0
 
 _TRUE = ("1", "true", "yes", "on")
@@ -61,7 +49,7 @@ def _lean_windows() -> bool:
 
 
 def sol_num_frames(latents: int) -> int:
-    """Frames Sol (and the stock H3 decoder) returns for ``latents`` latent frames: 4t - 3*ceil(t/5)."""
+    """Frames Sol and the stock H3 decoder return for this many latent frames."""
     t = int(latents)
     if t < 1:
         raise ValueError(f"latent frames must be positive, got {t}")
@@ -69,7 +57,7 @@ def sol_num_frames(latents: int) -> int:
 
 
 def sol_latents_for_frames(frames: int) -> Optional[int]:
-    """Inverse of ``sol_num_frames``; None when no latent count decodes to exactly ``frames``."""
+    """None when no latent count decodes to exactly this many frames."""
     f = int(frames)
     if f < 1:
         return None
@@ -84,8 +72,7 @@ def sol_latents_for_frames(frames: int) -> Optional[int]:
 
 
 def sol_decode_activation_gb(width: int, height: int, frames: int) -> float:
-    """Peak device GB of one streamed Sol decode beyond its weights: the float32 residual stream and pixel output (clip
-    wide), plus one temporal window's ring slots, padded window buffers, FFN chunk and block projection."""
+    """Peak device GB of one streamed Sol decode beyond its weights."""
     h = max(1, math.ceil(int(height) / PATCH))
     w = max(1, math.ceil(int(width) / PATCH))
     t = sol_latents_for_frames(frames) or max(1, math.ceil(int(frames) * SOL_BLOCK / 17) + 1)
@@ -105,7 +92,6 @@ def sol_decode_activation_gb(width: int, height: int, frames: int) -> float:
 
 
 def sol_decode_need_gb(width: int, height: int, frames: int) -> float:
-    """Decode-phase device GB with Sol requested (weights + activation peak), 0.0 when the switch is off."""
     if not h3_sol_vae_requested():
         return 0.0
     try:
@@ -149,8 +135,7 @@ def _build_module_classes():
             self.w2 = nn.Linear(ffn, dim, dtype = dtype)
 
     class SolH3Decoder(nn.Module):
-        """Sol-H3-VAE decoder over raw (denormalized) H3 latents (B, C, T, H, W) -> (B, 3, F, 16H, 16W) float32 in the
-        H3 VAE's ImageNet-normalized pixel space, the same contract as ``AutoencoderKLMiniMaxH3._decode``."""
+        """Raw (denormalized) H3 latents (B, C, T, H, W) -> float32 (B, 3, F, 16H, 16W), ImageNet-normalized pixels."""
 
         def __init__(
             self,
@@ -192,7 +177,6 @@ def _build_module_classes():
             self.norm_out = nn.LayerNorm(dim, eps = eps)
             self.proj_out = nn.Linear(dim, OUT_CH * PATCH_T * PATCH * PATCH)
 
-        # ------------------------------------------------------------------------------------------------ geometry
         def _shifts(self, li: int) -> tuple[int, int]:
             odd = li % 2 == 1
             return (self.window // 2 if odd else 0), (self.t_shift if odd else 0)
@@ -234,9 +218,8 @@ def _build_module_classes():
             y = torch.nn.functional.rms_norm(y.float(), (self.dh,), None, self.eps).to(x.dtype)
             return y.reshape(shape)
 
-        # ------------------------------------------------------------------------------------------------ streamed
         def _slot(self, blk: Any, x: Any, b: int, s: int, st: int) -> tuple:
-            """Q / K / V (roped, head-normed) of native block ``b`` from the layer's input residual."""
+            """Roped, head-normed Q / K / V of native block b from the layer's input residual."""
             fused = _kernels_module()
             T, H, W, D = x.shape
             t0, t1 = b * self.block, min(T, (b + 1) * self.block)
@@ -252,7 +235,7 @@ def _build_module_classes():
         def _slot_rope(
             self, t0: int, n: int, H: int, W: int, s: int, st: int, device: Any
         ) -> tuple:
-            """``_rope`` in the compute dtype, cached per decode: with t0 a multiple of block it does not depend on t0."""
+            """Cached per decode: with t0 a multiple of block the rope does not depend on t0."""
             cache = getattr(self, "_rope_tables", None)
             key = (n, H, W, s, st, str(device))
             if cache is not None and key in cache:
@@ -382,7 +365,7 @@ def _build_module_classes():
             self._ffn_(blk, gf, normed)
 
         def _project_(self, x: Any, out: Any) -> None:
-            """Per block: norm_out + proj_out (float32) -> pixels, the first latent of each block keeping its last frame."""
+            """The first latent of each block keeps only its last frame; norm_out and proj_out run in float32."""
             T, H, W, D = x.shape
             tb = self.block
             f0 = 0
@@ -402,7 +385,7 @@ def _build_module_classes():
             """z (C, T, H, W) raw latents -> (3, F, 16H, 16W) float32."""
             C, T, H, W = z.shape
             if T == 1:
-                # a still is decoded as a block of copies, keeping the first frame (the released decoder's behaviour)
+                # A still is decoded as a block of copies, keeping the first frame, as the released decoder does.
                 return self._decode_one(z.expand(C, self.block, H, W))[:, :1]
             x = self._embed(z)
             g = self._globals(-(-T // self.block), x.device)
@@ -434,11 +417,9 @@ def _build_module_classes():
                 outs = [self._decode_one(z[i].to(device)) for i in range(z.shape[0])]
             return torch.stack(outs).to(z.device)
 
-        # ------------------------------------------------------------------------------------------------ reference
         @torch.no_grad()
         def reference_decode_raw(self, z: Any) -> Any:
-            """Unstreamed decode in plain torch, laid out as the vendor's reference engine: every layer's Q/K/V over the
-            whole clip, the clip partitioned into padded windows with masks. The streamed path must match it."""
+            """Unstreamed plain-torch decode laid out as the vendor's reference; the streamed path must match it."""
             outs = []
             for i in range(z.shape[0]):
                 zi = z[i]
@@ -573,15 +554,12 @@ def sol_decoder_class():
     return _CLASS
 
 
-# ---------------------------------------------------------------------------------------------------- checkpoint
 def _is_gemm_key(key: str) -> bool:
     return any(f".{n}." in key for n in ("to_q", "to_k", "to_v", "to_out", "w1", "w2"))
 
 
 def convert_sol_state_dict(sd: dict, *, heads: int, dtype: Any) -> dict:
-    """Vendor checkpoint keys -> this module's: the fused per-head [q | k | v] projection split into to_q / to_k / to_v,
-    SwiGLU w1 rows [gate | up] swapped to [up | gate], post_quant_conv's 1x1x1 kernel flattened; GEMM weights and biases
-    in ``dtype``, everything else float32."""
+    """Vendor keys to ours: split fused [q | k | v] projection; swap SwiGLU w1 rows [gate | up] to [up | gate]."""
     import torch
 
     out: dict = {}
@@ -612,7 +590,7 @@ def convert_sol_state_dict(sd: dict, *, heads: int, dtype: Any) -> dict:
 
 
 def sol_config_from_state_dict(sd: dict, vae_config: Any = None) -> dict:
-    """Module sizes from the checkpoint shapes; heads / rope / eps from the H3 VAE config (released defaults)."""
+    """Heads, rope and eps come from the H3 VAE config, the sizes from the checkpoint shapes."""
 
     def cfg(name: str, default: Any) -> Any:
         if vae_config is None:
@@ -656,7 +634,6 @@ def build_sol_decoder(
     device: Any = "cpu",
     **overrides: Any,
 ) -> Any:
-    """SolH3Decoder from a vendor state dict; overrides replace sizes (tests shrink window)."""
     import torch
 
     dtype = dtype or torch.float32
@@ -683,7 +660,7 @@ def load_sol_decoder(
     dtype: Any = None,
     device: Any = "cpu",
 ) -> Any:
-    """Read the float32 safetensors one tensor at a time, casting each straight onto ``device`` (host RAM stays small)."""
+    """Casts one tensor at a time straight onto the device so host RAM stays small."""
     from safetensors import safe_open
 
     sd: dict = {}
@@ -703,7 +680,6 @@ def _is_vendor_gemm_key(key: str) -> bool:
     return any(f".{n}." in key for n in ("to_qkv", "to_out", "w1", "w2"))
 
 
-# ---------------------------------------------------------------------------------------------------- install
 def _free_device_gb(device: Any) -> Optional[float]:
     try:
         import torch
@@ -741,8 +717,7 @@ def install_h3_sol_vae(
     logger: Any = None,
     weights_path: Optional[str] = None,
 ) -> bool:
-    """Route the H3 video VAE's ``_decode`` through Sol when UNSLOTH_H3_SOL_VAE=1. Never raises: a missing download, a
-    load error or no room keeps the stock decoder with the reason logged. True when engaged."""
+    """Only with UNSLOTH_H3_SOL_VAE=1. Never raises: on failure the stock decoder stays, logged. True when engaged."""
     if vae is None or not h3_sol_vae_requested():
         return False
     try:
@@ -808,10 +783,9 @@ def install_h3_sol_vae(
             finally:
                 if parked:
                     model.to("cpu")
-            # outside the handler: the failed decode's frames (and its activations) are gone before the retry
+            # Outside the handler so the failed decode's frames and activations are freed before the retry.
             if exec_device.type != "cpu" and not _on_host(model):
-                # a resident decoder leaves the card before the stock fallback; after an OOM it stays parked on the
-                # host, so later decodes move it on and back off
+                # A resident decoder leaves the card before the stock fallback; after an OOM it stays parked on the host.
                 try:
                     model.to("cpu")
                 except Exception:  # noqa: BLE001

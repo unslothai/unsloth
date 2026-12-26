@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Radeon: causal attention through Unsloth's tiled kernels (unsloth/kernels/rocm_attention.py)."""
-
 import importlib.util
 import sys
 import types
@@ -63,7 +61,6 @@ def test_dense_intervals_are_the_causal_mask(window):
 
 
 def _padding(kinds, total = 40):
-    """Rows of a 2D padding mask: (left pads, right pads)."""
     mask = torch.ones(len(kinds), total, dtype = torch.long)
     for row, (left, right) in enumerate(kinds):
         mask[row, :left] = 0
@@ -72,7 +69,7 @@ def _padding(kinds, total = 40):
 
 
 def _padded_keep(mask, window = None):
-    """What the SDPA route builds: causal, real keys only, and a row that would see nothing sees itself."""
+    """Mirrors the SDPA route: a row that would see no key sees itself."""
     total = mask.shape[-1]
     keep = _keep((total,), window)[None] & (mask != 0)[:, None, :]
     return keep | (~keep.any(-1, keepdim = True) & torch.eye(total, dtype = torch.bool))
@@ -199,8 +196,6 @@ def test_arch_gate(monkeypatch, setting, arch, want):
 
 
 class _CardTensor:
-    """What the gates read of a query on a card."""
-
     is_cuda, device, dtype = True, torch.device("cuda", 0), torch.bfloat16
     shape = torch.Size((1, 4, 40, 64))
 
@@ -235,7 +230,6 @@ def test_without_triton_torch_serves_the_call(monkeypatch, triton_works):
 
 
 def _attend(q, k, v, cu, window):
-    """What a compiled block does: the ranges from the document offsets, then the kernel's op."""
     from unsloth.kernels.large_head_attention import large_head_attention
 
     rows = torch.arange(q.shape[2], device = q.device, dtype = torch.int32)
@@ -244,7 +238,7 @@ def _attend(q, k, v, cu, window):
     return large_head_attention(q, k, v, lo[None], rows[None])
 
 
-# First row: no size in it equals another one, or torch assumes the two stay equal (one more graph).
+# No size in the first row may equal another, or torch assumes they stay equal (one more graph).
 _LAYOUTS = ((3, 4, 5, 6, 7, 8), (20, 21), (5, 6, 7, 8), (33, 4), (50, 9), (77, 5))
 
 
@@ -267,9 +261,8 @@ def _check_one_graph(backend, device, dtype, tolerance):
 
 
 def test_one_graph_serves_every_row_length(monkeypatch):
-    """The op traces without a graph break and with symbolic lengths (a CPU stand-in for the kernels)."""
     name = "unsloth.kernels.large_head_attention"
-    # Torch runs an op from the copy of the file loaded last, and other tests load copies: be the last.
+    # Torch runs an op from the file copy loaded last, and other tests load copies.
     spec = importlib.util.spec_from_file_location(name, pytest.importorskip(name).__file__)
     lh = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, lh)

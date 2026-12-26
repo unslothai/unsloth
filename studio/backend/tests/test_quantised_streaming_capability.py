@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The streamed MiniMax tier is offered only when torchao group offload works, else GGUF is used."""
-
 import ast
 import sys
 import types
@@ -58,7 +56,6 @@ def test_a_default_is_marked_until_the_probe_has_answered(dense, streaming, fail
 
 @pytest.mark.parametrize("cached, expected", [(None, False), (False, False), (True, True)])
 def test_the_polled_reader_answers_from_the_cache_without_importing(monkeypatch, cached, expected):
-    """A poll never imports diffusers: with every import poisoned it still answers the cached bit."""
     for name in ("diffusers", "diffusers.hooks", "torch", "core.inference.diffusion_prequant"):
         monkeypatch.setitem(sys.modules, name, None)
     reader = _src("_quantised_streaming")
@@ -99,7 +96,7 @@ def test_the_refresh_caches_the_prequant_verdict(monkeypatch, supported):
 
 @pytest.mark.parametrize("loaded", [True, False])
 def test_a_cold_warm_resolves_it_once_a_load_has_loaded_the_stack(monkeypatch, loaded):
-    """UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1 skips the warm refresh; a later load must still publish the bit."""
+    """UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1 skips the warm refresh."""
     for name in _STREAMING_MODULES:
         if loaded:
             monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
@@ -114,8 +111,7 @@ def test_a_cold_warm_resolves_it_once_a_load_has_loaded_the_stack(monkeypatch, l
 
 
 def test_an_image_load_alone_resolves_it(monkeypatch):
-    """An early image load makes the post-warm probe stand down and never loads core.inference.video,
-    so requiring it kept the streamed tier hidden for the rest of the process."""
+    """An early image load never loads core.inference.video."""
     for name in _STREAMING_MODULES:
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.delitem(sys.modules, "core.inference.video", raising = False)
@@ -136,8 +132,7 @@ _STREAMING_MODULES = (
 
 @pytest.mark.parametrize("half_built", _STREAMING_MODULES)
 def test_the_poll_waits_until_a_loads_import_has_finished(monkeypatch, half_built):
-    """Probing while a load still imports diffusers failed that load ("Failed to import
-    diffusers.loaders.peft"), so a module still initialising defers the refresh."""
+    """Probing while a load still imports diffusers failed that load."""
     for name in _STREAMING_MODULES:
         module = types.ModuleType(name)
         module.__spec__ = types.SimpleNamespace(_initializing = name == half_built)
@@ -154,7 +149,6 @@ def test_the_poll_waits_until_a_loads_import_has_finished(monkeypatch, half_buil
 
 
 def test_a_mixed_host_offers_the_tier_only_when_every_card_qualifies(monkeypatch):
-    """A load can be pinned to any card; one resolving to float16 would keep the bf16 denoiser."""
     namespace = _exec_refresh(monkeypatch, lambda target = None: target != 1, device_count = 2)
     assert namespace["_refresh_quantised_streaming_capability"]() is False
     namespace = _exec_refresh(monkeypatch, lambda target = None: True, device_count = 2)
@@ -201,10 +195,10 @@ def test_the_probe_follows_diffusers_group_offload(monkeypatch, attrs, expected)
     "device, dtype_name, streaming, readable, expected",
     [
         ("cuda", "bfloat16", True, True, True),
-        # Pre-Ampere NVIDIA resolves to float16, and its INT8 path is not supported.
+        # Pre-Ampere NVIDIA resolves to float16; its INT8 path is unsupported.
         ("cuda", "float16", True, True, False),
         ("cuda", "bfloat16", False, True, False),
-        # An unreadable hosted INT8 keeps auto on bf16, whose load the tier cannot hold.
+        # Unreadable hosted INT8 keeps auto on bf16, whose load the tier cannot hold.
         ("cuda", "bfloat16", True, False, False),
         ("mps", "bfloat16", True, True, False),
         ("cpu", "float32", True, True, False),

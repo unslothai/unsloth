@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 family registration, the HunyuanImage structured exclusion, and the
-curated krea/Krea-2-LoRA-* catalog entries. Pure-module tests: no torch, no network."""
-
 import pytest
 
 from core.inference.diffusion import _is_trusted_diffusion_repo
@@ -35,7 +32,7 @@ def test_detect_family_ideogram4_repos(repo_id):
     assert fam is not None and fam.name == IDEOGRAM4_FAMILY_NAME
     assert fam.pipeline_class == "Ideogram4Pipeline"
     assert fam.transformer_class == "Ideogram4Transformer2DModel"
-    # The vendor ships no bf16 repo: the raw-float8 export is the family base.
+    # The vendor ships no bf16 repo, so the fp8 export is the family base.
     assert fam.base_repo == "ideogram-ai/ideogram-4-fp8"
 
 
@@ -75,7 +72,7 @@ def test_flux1_krea_dev_is_trusted_non_gguf():
 
 
 def test_flux1_krea_dev_generation_defaults():
-    # The generic "krea" key (Turbo's 8-step no-CFG recipe) must not swallow this repo.
+    # The generic "krea" key (Turbo's recipe) must not swallow this repo.
     assert default_generation_params("black-forest-labs/FLUX.1-Krea-dev") == (20, 3.5)
     assert default_generation_params("QuantStack/FLUX.1-Krea-dev-GGUF") == (20, 3.5)
     assert default_generation_params("krea/Krea-2-Turbo") == (8, 0.0)
@@ -83,7 +80,6 @@ def test_flux1_krea_dev_generation_defaults():
 
 
 def test_flux_dev_and_krea_do_not_inherit_the_schnell_nvfp4_checkpoint():
-    # The NVFP4 artifact is schnell-only; dev variants inheriting it had no dense fallback.
     from core.inference.diffusion_families import family_prequant_repo
 
     fam = detect_family("black-forest-labs/FLUX.1-schnell")
@@ -108,14 +104,13 @@ def test_flux2_klein_generation_defaults_distinguish_base_from_distilled():
 
 
 def test_zimage_base_is_trusted_so_the_gguf_keeps_its_companion_base():
-    # unsloth/Z-Image-GGUF's base_model must pass this gate, else it gets Turbo companions (wrong shift).
+    # Z-Image-GGUF's base_model must pass this gate, else it gets Turbo companions (wrong shift).
     assert _is_trusted_diffusion_repo("Tongyi-MAI/Z-Image")
     assert _is_trusted_diffusion_repo("Tongyi-MAI/Z-Image-Turbo")
     assert not _is_trusted_diffusion_repo("someone/Z-Image-finetune")
 
 
 def test_zimage_base_has_no_hosted_prequant_to_inherit():
-    # Both hosted checkpoints are baked from Turbo; the undistilled base must not fall back to them.
     from core.inference.diffusion_families import family_prequant_repo
 
     fam = detect_family("Tongyi-MAI/Z-Image-Turbo")
@@ -131,8 +126,7 @@ def test_zimage_base_has_no_hosted_prequant_to_inherit():
 
 
 def test_prequant_exclusion_does_not_break_a_family_type_that_lacks_the_field():
-    # Shared with the video loader, whose VideoFamily carries prequant_excluded_bases empty by default (only a
-    # distilled student is excluded); a bare except upstream would turn a bad read into a silent dense fallback.
+    # VideoFamily's exclusion list is empty by default; a bad read would silently fall back to dense.
     from core.inference.diffusion_families import family_prequant_repo
     from core.inference.diffusion_prequant import resolve_prequant_source
     from core.inference.video_families import detect_video_family
@@ -150,7 +144,6 @@ def test_prequant_exclusion_does_not_break_a_family_type_that_lacks_the_field():
 
 
 def test_zimage_base_generation_defaults_are_not_the_distilled_recipe():
-    # The undistilled base gets the generic "z-image" recipe, not the CFG-free Turbo one.
     assert default_generation_params("Tongyi-MAI/Z-Image") == (25, 3.0)
     assert default_generation_params("unsloth/Z-Image-GGUF") == (25, 3.0)
     assert default_generation_params("Tongyi-MAI/Z-Image-Turbo") == (8, 0.0)
@@ -176,7 +169,6 @@ def test_detect_family_lumina2_repos(repo_id):
 def test_detect_family_lumina2_override_and_next_rejected():
     assert detect_family("x", override = "lumina-2").name == "lumina-2"
     assert detect_family("x", override = "lumina2").name == "lumina-2"
-    # Lumina-Next is a different arch (LuminaText2ImgPipeline): it must stay unknown.
     assert detect_family("Alpha-VLLM/Lumina-Next-SFT-diffusers") is None
 
 
@@ -186,7 +178,6 @@ def test_lumina2_is_trusted_non_gguf():
 
 
 def test_lumina2_generation_defaults():
-    # cfg_trunc_ratio is added by the backend generate call itself.
     assert default_generation_params("Alpha-VLLM/Lumina-Image-2.0") == (50, 4.0)
 
 
@@ -202,7 +193,7 @@ def test_lumina2_bf16_component_table_present():
     sizes = family_bf16_components_gb(fam)
     assert sizes is not None
     transformer_gb, encoders_gb, vae_gb = sizes
-    # 2.6B DiT + Gemma2-2B, both fp32 on disk -> ~5.2 GB each bf16-resident.
+    # Both are fp32 on disk, so bf16-resident sizes are about half.
     assert 4.0 <= transformer_gb <= 7.0
     assert 4.0 <= encoders_gb <= 7.0
     assert vae_gb <= 0.5
@@ -213,7 +204,7 @@ def test_lumina2_bf16_component_table_present():
     [
         "hunyuanvideo-community/HunyuanImage-2.1-Diffusers",
         "QuantStack/HunyuanImage-2.1-GGUF",
-        # QuantStack drops the dash; covered by the hunyuanimage2.1 alias.
+        # QuantStack drops the dash; the hunyuanimage2.1 alias covers it.
         "QuantStack/HunyuanImage-2.1-GGUF/HunyuanImage2.1-Q4_K_M.gguf",
     ],
 )
@@ -230,7 +221,6 @@ def test_detect_family_hunyuanimage21_repos(repo_id):
 def test_detect_family_hunyuanimage21_override_and_30_still_excluded():
     assert detect_family("x", override = "hunyuanimage-2.1").name == "hunyuanimage-2.1"
     assert detect_family("x", override = "hunyuanimage2.1").name == "hunyuanimage-2.1"
-    # HunyuanImage-3.0 has no diffusers pipeline, so its exclusion must survive the 2.1 family.
     assert detect_family("tencent/HunyuanImage-3.0") is None
     assert excluded_model_reason("tencent/HunyuanImage-3.0") is not None
     assert excluded_model_reason("hunyuanvideo-community/HunyuanImage-2.1-Diffusers") is None
@@ -242,7 +232,6 @@ def test_hunyuanimage21_is_trusted_non_gguf():
 
 
 def test_hunyuanimage21_generation_defaults():
-    # Guidance feeds distilled_guidance_scale; CFG runs inside the repo's guider components.
     assert default_generation_params("hunyuanvideo-community/HunyuanImage-2.1-Diffusers") == (
         50,
         3.25,
@@ -261,7 +250,6 @@ def test_hunyuanimage21_bf16_component_table_present():
     sizes = family_bf16_components_gb(fam)
     assert sizes is not None
     transformer_gb, encoders_gb, vae_gb = sizes
-    # 17B DiT (32.5 GB bf16 on disk) + Qwen2.5-VL 15.5 GB + ByT5 0.8 GB.
     assert 30.0 <= transformer_gb <= 35.0
     assert 15.0 <= encoders_gb <= 18.0
     assert vae_gb <= 1.0
@@ -298,7 +286,6 @@ def test_hidream_override_and_trust():
 
 
 def test_hidream_generation_defaults():
-    # The specific Full / Dev / Fast keys must beat the generic "hidream".
     assert default_generation_params("HiDream-ai/HiDream-I1-Full") == (50, 5.0)
     assert default_generation_params("HiDream-ai/HiDream-I1-Dev") == (28, 0.0)
     assert default_generation_params("HiDream-ai/HiDream-I1-Fast") == (16, 0.0)
@@ -309,7 +296,6 @@ def test_hidream_bf16_component_table_present():
     sizes = family_bf16_components_gb(fam)
     assert sizes is not None
     transformer_gb, encoders_gb, vae_gb = sizes
-    # 17B MoE DiT 34.2 GB; TEs CLIP-L 0.5 + CLIP-G 2.8 + T5-XXL 9.5 + ~16 GB Llama TE4.
     assert 32.0 <= transformer_gb <= 37.0
     assert 26.0 <= encoders_gb <= 32.0
     assert vae_gb <= 0.5
@@ -320,11 +306,10 @@ def test_ideogram4_generation_defaults():
 
 
 def test_ideogram4_bf16_reservation_table_present():
-    # With no cache estimate, this bf16 table keeps the ~54 GB pipeline off unfittable plans.
     fam = detect_family("ideogram-ai/ideogram-4-fp8")
     table = family_bf16_components_gb(fam, fam.base_repo)
     assert table is not None
-    assert sum(table) > 50.0  # transformer (37.2) + bf16 text encoder (16.3) + VAE (0.2)
+    assert sum(table) > 50.0
 
 
 def test_ideogram4_memory_table_counts_both_dits():
@@ -332,7 +317,7 @@ def test_ideogram4_memory_table_counts_both_dits():
     components = family_bf16_components_gb(fam)
     assert components is not None
     transformer_gb, text_encoders_gb, _vae_gb = components
-    # Two ~9.3B bf16 DiTs: a single-DiT entry would under-reserve and OOM.
+    # Two bf16 DiTs: a single-DiT entry would under-reserve and OOM.
     assert transformer_gb > 30.0
     assert text_encoders_gb > 5.0
 
@@ -345,7 +330,6 @@ def test_hidream_prequant_wiring():
 
 
 def test_hidream_distilled_variants_have_no_hosted_prequant_to_inherit():
-    # Dev and Fast are distillations of Full, so the hosted Full checkpoint must not be inherited.
     from core.inference.diffusion_families import family_prequant_repo
     for repo_id in ("HiDream-ai/HiDream-I1-Dev", "HiDream-ai/HiDream-I1-Fast"):
         fam = detect_family(repo_id)
@@ -361,7 +345,6 @@ def test_hidream_distilled_variants_have_no_hosted_prequant_to_inherit():
 
 
 def test_qwen_image_2512_routes_to_its_own_hosted_prequant():
-    # 2512 is a different checkpoint; Qwen-Image artifacts would be refused by base_model_id.
     from core.inference.diffusion_families import family_prequant_repo
 
     fam = detect_family("Qwen/Qwen-Image-2512")
@@ -384,7 +367,7 @@ def test_qwen_image_2512_routes_to_its_own_hosted_prequant():
 
 
 def test_qwen_image_2512_prequant_filenames_match_its_repo():
-    # The .pt the repo serves today must stay in the chain; safetensors may only be added in front.
+    # The .pt the repo serves today must stay in the chain.
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
     fam = detect_family("Qwen/Qwen-Image-2512")
     for scheme, safetensors_name, pickle_name in (
@@ -395,7 +378,6 @@ def test_qwen_image_2512_prequant_filenames_match_its_repo():
         assert source is not None
         assert source.location == "unsloth/Qwen-Image-2512-FP8"
         names = list(candidate_filenames_of(source))
-        # the int8 ComfyUI twin (Studio's int8 codes bit for bit) leads; Studio's own containers follow unchanged
         own = [n for n in names if not n.endswith("-ComfyUI.safetensors")]
         assert own[0] == safetensors_name, names
         assert names[0] == (
@@ -409,7 +391,7 @@ def test_qwen_image_2512_prequant_filenames_match_its_repo():
 
 
 def test_hidream_quant_schemes_not_denied_and_no_extra_excludes():
-    # Routed MoE expert Linears see the image+text stream (M >> 16), so _int_mm's floor never binds.
+    # Routed MoE expert Linears see image+text (M >> 16), so _int_mm's floor never binds.
     from core.inference.diffusion_transformer_quant import (
         _FAMILY_SCHEME_DENY,
         _INT8_EXCLUDE_NAME_TOKENS,
@@ -424,7 +406,6 @@ def test_hidream_quant_schemes_not_denied_and_no_extra_excludes():
 def test_hunyuanimage_is_excluded_with_reason():
     reason = excluded_model_reason("tencent/HunyuanImage-3.0")
     assert reason is not None and "diffusers" in reason
-    # Not detectable as any family: the exclusion reason is the load error surface.
     assert detect_family("tencent/HunyuanImage-3.0") is None
 
 
@@ -446,7 +427,6 @@ def test_curated_krea2_loras_present_and_well_formed():
     for entry in krea:
         assert entry.source == "hub" and entry.fmt == "safetensors"
         assert entry.families == ("krea-2",)
-        # Every official style repo carries a single "{style}.safetensors" at the root.
         style = entry.repo_id.split("Krea-2-LoRA-")[-1]
         assert entry.weight_name == f"{style}.safetensors"
 
@@ -461,13 +441,11 @@ def test_list_loras_family_filter_gates_krea_entries():
 
 
 def test_convert_fp8_state_dict_dequantizes_and_splits_qkv():
-    # Vendor fp8 stores fused qkv + o with per-channel weight_scale; diffusers wants split, scaled.
     torch = pytest.importorskip("torch")
 
     from core.inference.diffusion_ideogram4 import _convert_fp8_state_dict
 
     hidden = 4
-    # Reference (real) weights, then a fake per-channel fp8 encoding: value / scale.
     q = torch.randn(hidden, hidden)
     k = torch.randn(hidden, hidden)
     v = torch.randn(hidden, hidden)
@@ -489,7 +467,7 @@ def test_convert_fp8_state_dict_dequantizes_and_splits_qkv():
     }
     out = _convert_fp8_state_dict(raw, hidden, torch.bfloat16)
 
-    # Cast to the requested dtype here; the load_state_dict copy would silently re-cast.
+    # The converter must cast to this dtype, or load_state_dict would silently re-cast.
     assert all(t.dtype == torch.bfloat16 for t in out.values())
     out = _convert_fp8_state_dict(raw, hidden, torch.float32)
 
@@ -505,7 +483,6 @@ def test_convert_fp8_state_dict_dequantizes_and_splits_qkv():
 
 
 def test_ideogram4_repo_is_fp8_detects_local_layout(tmp_path):
-    # A local fp8 mirror never matches base_repo, so planning relies on this header probe;
     # fp8 is marked by a companion *.weight_scale, which the bnb-4bit mirror lacks.
     torch = pytest.importorskip("torch")
     st = pytest.importorskip("safetensors.torch")
@@ -535,7 +512,6 @@ def test_ideogram4_repo_is_fp8_detects_local_layout(tmp_path):
 
 
 def test_create_causal_mask_patch_is_self_disabling_and_idempotent():
-    # Adapts inputs_embeds to the installed create_causal_mask signature; must not double-wrap.
     pytest.importorskip("torch")
     pytest.importorskip("diffusers")
 
@@ -556,7 +532,6 @@ def test_create_causal_mask_patch_is_self_disabling_and_idempotent():
 
 
 def test_flux2_klein_9b_resolves_its_own_base_and_text_encoder():
-    """A klein-9B GGUF must resolve its own 9B base and text encoder, not inherit the 4B default."""
     for repo in (
         "black-forest-labs/FLUX.2-klein-9B",
         "black-forest-labs/FLUX.2-klein-base-9B",
@@ -575,7 +550,6 @@ def test_flux2_klein_9b_resolves_its_own_base_and_text_encoder():
 
 
 def test_flux2_gguf_base_mismatch_check_fails_open(tmp_path):
-    """The size check never turns a working load into a failing one."""
     fam = detect_family("unsloth/FLUX.2-klein-9B-GGUF")
     empty = tmp_path / "not-a-gguf.gguf"
     empty.write_bytes(b"")
@@ -588,7 +562,6 @@ def test_flux2_gguf_base_mismatch_check_fails_open(tmp_path):
 
 
 def test_qwen_image_21_is_reachable_end_to_end_not_just_detectable():
-    """A family with an untrusted base repo is not usable: the load is refused several layers later."""
     from core.inference.diffusion_families import (
         _PIPELINE_MIN_DIFFUSERS,
         detect_family,
@@ -604,7 +577,6 @@ def test_qwen_image_21_is_reachable_end_to_end_not_just_detectable():
     assert detect_family_by_pipeline_class("QwenImage21Pipeline") is fam
     assert fam.pipeline_class in _PIPELINE_MIN_DIFFUSERS
 
-    # validate_load_request checks the base repo before building: an untrusted base is unloadable.
     assert _is_trusted_diffusion_repo(fam.base_repo), (
         f"{fam.base_repo} is the family's own base and is not in _TRUSTED_NON_GGUF_REPOS, so "
         "every non-GGUF pick of this family is refused before the pipeline is built"
@@ -612,8 +584,6 @@ def test_qwen_image_21_is_reachable_end_to_end_not_just_detectable():
 
 
 def test_qwen_image_21_turbo_loads_as_its_own_checkpoint_of_the_family():
-    """The official 8-step distill is trusted, gets its card's defaults, loads its own hosted denoisers (never 2.1's),
-    and shares 2.1's text encoder."""
     from core.inference.diffusion_families import (
         default_generation_params,
         detect_family,
@@ -625,7 +595,6 @@ def test_qwen_image_21_turbo_loads_as_its_own_checkpoint_of_the_family():
     fam = detect_family(turbo)
     assert fam is not None and fam.name == "qwen-image-2.1"
     assert _is_trusted_diffusion_repo(turbo)
-    # The card's recipe, for the repo, its GGUFs and a renamed local copy alike; the base keeps its own.
     for identifier in (
         turbo,
         "qwen_image_2.1_turbo_Q4_K_M.gguf",
@@ -640,7 +609,6 @@ def test_qwen_image_21_turbo_loads_as_its_own_checkpoint_of_the_family():
         assert default_generation_params(identifier) == (8, 1.0), identifier
     for identifier in ("Qwen/Qwen-Image-2.1", "/models/qwen_image_21", "/models/qwenimage21"):
         assert default_generation_params(identifier) == (25, 1.0), identifier
-    # Turbo's own int8 / fp8 denoisers, never 2.1's; nvfp4 (not hosted for Turbo) quantizes at load.
     for scheme in ("int8", "fp8"):
         assert (
             family_prequant_repo(fam, scheme, base_repo = turbo) == "unsloth/Qwen-Image-2.1-Turbo-FP8"
@@ -650,14 +618,12 @@ def test_qwen_image_21_turbo_loads_as_its_own_checkpoint_of_the_family():
             == "unsloth/Qwen-Image-2.1-FP8"
         )
     assert family_prequant_repo(fam, "nvfp4", base_repo = turbo) is None
-    # Its Qwen3-VL encoder is byte-identical to 2.1's, so the hosted int8 ConvRot encoder serves both.
+    # Turbo's Qwen3-VL encoder is byte-identical to 2.1's.
     assert te_base_equivalent("Qwen/Qwen-Image-2.1", turbo)
     assert not te_base_equivalent("Qwen/Qwen-Image", turbo)
 
 
 def test_qwen_image_21_turbo_resolves_its_own_artifact_names(monkeypatch):
-    """Turbo's repo is asked for Turbo's files, in the same order 2.1's repo is asked for 2.1's, and declares only
-    files it hosts. 2.1's chain is unchanged."""
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_prequant import resolve_prequant_source
 
@@ -696,7 +662,6 @@ def test_qwen_image_21_turbo_resolves_its_own_artifact_names(monkeypatch):
             if not n.startswith("transformer_")
         ]
         assert all(("-Turbo-" in n) == ("Turbo" in base) for n in names), names
-    # The ConvRot kill switch drops the rotated name for both repos alike.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CONVROT", "0")
     for base in ("Qwen/Qwen-Image-2.1", "Qwen/Qwen-Image-2.1-Turbo"):
         source = resolve_prequant_source(fam, "int8", base_repo = base)
@@ -704,9 +669,7 @@ def test_qwen_image_21_turbo_resolves_its_own_artifact_names(monkeypatch):
 
 
 def test_every_image_family_base_repo_is_loadable():
-    """The general form of the above, so the next family cannot ship inert the same way."""
     from core.inference.diffusion_families import _FAMILIES
-
     unreachable = [
         f.name for f in _FAMILIES if f.base_repo and not _is_trusted_diffusion_repo(f.base_repo)
     ]
@@ -716,7 +679,6 @@ def test_every_image_family_base_repo_is_loadable():
 
 
 def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encoder():
-    """Qwen-Image-2.1 GGUF must reach sd.cpp with its own VAE and encoder; each gap fails quietly."""
     fam = detect_family("unsloth/Qwen-Image-2.1-GGUF")
     assert fam is not None and fam.name == "qwen-image-2.1"
     assert family_sd_cpp_supported(fam)
@@ -733,8 +695,6 @@ def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encode
     assert encoders[1] == ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "mmproj-F16.gguf", "llm_vision")
     repo, filename, kind = encoders[0]
     assert repo == "unsloth/Qwen3-VL-8B-Instruct-GGUF"
-    # The exact rung is pinned in test_diffusion_compat_preflight.py; here only require the declared
-    # file reaches sd.cpp and stays a 4-bit GGUF (bf16 is 16.4 GB on the CPU route).
     assert filename == fam.sd_cpp_text_encoders[0][1]
     assert filename.endswith(".gguf") and "Q4_K" in filename, filename
     assert kind == "llm"
@@ -743,16 +703,15 @@ def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encode
     assert fam.sd_cpp_sampling_method == "euler"
     assert fam.sd_cpp_flow_shift is None
 
-    # The encoder repo is fetch-only; the VAE repo is the base itself, so it must not be.
     companions = sd_cpp_companion_only_repo_ids()
     assert "unsloth/qwen3-vl-8b-instruct-gguf" in companions
-    # The GGUF repo appears in no family field, so moving the VAE there would hide every denoiser.
+    # The GGUF repo is in no family field, so moving the VAE there would hide every denoiser.
     assert "unsloth/qwen-image-2.1-fp8" not in companions
     assert "qwen/qwen-image-2.1" not in companions
 
 
 def test_the_pinned_prebuilt_is_one_that_can_load_qwen_image_21():
-    """Tag names cannot show the pinned prebuilt loads Qwen-Image-2.1; bump cuda12 and cuda13 together."""
+    """Tag names cannot show Qwen-Image-2.1 support; bump cuda12 and cuda13 together."""
     import importlib.util
     from pathlib import Path
 
@@ -761,19 +720,17 @@ def test_the_pinned_prebuilt_is_one_that_can_load_qwen_image_21():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert module.DEFAULT_TAG == "master-982-0518b34-ube8c516", (
+    assert module.DEFAULT_TAG == "master-982-0518b34-u9a9d80d", (
         "the pinned prebuilt must be one built from a tree carrying Qwen-Image-2.1, FLUX.3 and MOSS-Image; "
         f"{module.DEFAULT_TAG} is not"
     )
-    # FLUX.3 Image Klein landed upstream in master-968, MOSS-Image in master-975; the upstream fallback installs the
-    # pin's base.
+    # FLUX.3 Image Klein landed upstream in master-968, MOSS-Image in master-975.
     assert int(module.DEFAULT_TAG.split("-")[1]) >= 975
 
 
 def test_a_minimum_that_has_not_shipped_does_not_prescribe_an_impossible_upgrade(
     monkeypatch, tmp_path
 ):
-    """A diffusers minimum that has not shipped must not prescribe an upgrade that cannot be installed."""
     import pathlib
     import re as _re
 
@@ -803,7 +760,6 @@ def test_a_minimum_that_has_not_shipped_does_not_prescribe_an_impossible_upgrade
     released = _too_old_message("Krea2Pipeline", "krea-2", "0.38.0")
     assert "pip install -U 'diffusers>=0.39.0'" in released
 
-    # Every unreleased entry must be a minimum some class declares, so stale ones are caught.
     declared = set(_PIPELINE_MIN_DIFFUSERS.values())
     monkeypatch.undo()
     unreleased = families._UNRELEASED_MIN_DIFFUSERS
@@ -811,7 +767,6 @@ def test_a_minimum_that_has_not_shipped_does_not_prescribe_an_impossible_upgrade
 
 
 def test_qwen_image_21_on_0_40_points_at_the_released_0_41():
-    """0.41.0 is on PyPI: a 0.40.0 install is told to update, not sent to a git build."""
     from core.inference.diffusion_families import _UNRELEASED_MIN_DIFFUSERS, _too_old_message
 
     assert "0.41.0" not in _UNRELEASED_MIN_DIFFUSERS
@@ -822,7 +777,6 @@ def test_qwen_image_21_on_0_40_points_at_the_released_0_41():
 
 
 def test_qwen_image_21_takes_reference_images_but_is_not_an_edit_only_family():
-    """Qwen-Image-2.1 is unified, not edit-only: it takes reference images but is not Qwen-Image-Edit."""
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Qwen/Qwen-Image-2.1")
@@ -900,7 +854,7 @@ def test_a_local_klein_file_resolves_its_variant_base_by_name(
             "Qwen/Qwen-Image-2.1-Turbo",
         ),
         ("someone/Qwen-Image-2.1-Turbo-GGUF", "model-Q4_K_M.gguf", "Qwen/Qwen-Image-2.1-Turbo"),
-        # The selected file decides: a plain 2.1 file in a Turbo-named repo or folder keeps 2.1.
+        # The selected file decides, not a Turbo-named repo or folder.
         ("someone/Qwen-Image-2.1-Turbo-GGUF", "qwen_image_2.1_Q4_K_M.gguf", None),
         ("/models/qwen-image-2.1-turbo", "qwenimage21-Q8_0.gguf", None),
         ("someone/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", None),
@@ -915,7 +869,7 @@ def test_the_selected_file_decides_the_named_variant(repo, gguf, expected):
     "base, expected",
     [
         ("Qwen/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"),
-        # A local Turbo pipeline: the Turbo artifact when the loader's tail compare accepts it, else none at all.
+        # A local Turbo path gets the Turbo artifact only if the loader's tail compare accepts it.
         ("/models/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"),
         ("/models/qwen_image_21_turbo", None),
         ("/models/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1-FP8"),
@@ -934,13 +888,12 @@ def test_an_opaque_local_load_with_a_shipped_grid_runs_its_step_count():
     from core.inference.diffusion_families import generation_params_with_grid
 
     grid = (1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568)
-    # No name matches: the grid's own count, not the fallback's 9 (which would resample it).
+    # No name matches, so the grid's own count applies.
     assert generation_params_with_grid(grid, "/models/opaque", "/models/opaque") == (8, 0.0)
     assert _generation_defaults_for("/models/opaque", None, "/models/opaque", grid) == {
         "steps": 8,
         "guidance": 0.0,
     }
-    # A name still decides first, and no grid keeps the fallback.
     assert generation_params_with_grid(grid, "Qwen/Qwen-Image-2.1-Turbo") == (8, 1.0)
     assert generation_params_with_grid(None, "/models/opaque") == (9, 0.0)
 

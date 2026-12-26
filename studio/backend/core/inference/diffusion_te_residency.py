@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-render residency on a discrete CUDA card: encoders stream from host when priced peak plus
-slack won't fit; outputs bit-identical; UNSLOTH_DIFFUSION_TE_RESIDENCY=0 keeps load placement."""
+"""Encoders stream from host on discrete CUDA if priced peak+slack won't fit; UNSLOTH_DIFFUSION_TE_RESIDENCY=0 off"""
 
 from __future__ import annotations
 
@@ -61,8 +60,7 @@ def slack_mib(total_mib: int) -> int:
 
 
 def live_free_mib(device: Any) -> Optional[tuple[int, int]]:
-    """(free MiB, total MiB) on device: driver free plus reusable allocator cache, less the VRAM
-    Budget reserve; None if unreadable; trusted_mem_get_info (Windows ROCm over-reports free)."""
+    """Driver free plus reusable allocator cache, less the VRAM Budget reserve; None if unreadable."""
     try:
         import torch
 
@@ -126,8 +124,7 @@ def render_need_mib(
         )
         lend = getattr(pipe, DECODE_LEND_ATTR, None)
         if reserved is not None and lend:
-            # The decode lend streams these groups again when the decode is short, so price the denoise here: the
-            # phase the placement was sized from, else the whole-render reserve less what it lent to the decode.
+            # The decode lend streams these groups again when the decode is short, so price the denoise here.
             try:
                 denoise = int(phase) if phase else int(reserve[0]) - int(lend[0])
                 return max(0, denoise) + max(0, int(extra_mib or 0))
@@ -215,7 +212,7 @@ def _batch_from_measured_rows(
     cfg: Optional[bool],
     workflow: Optional[str],
 ) -> int:
-    """This card's learned peak, clamped to [one-image, seeded batch]: the static seed times the batch overprices it."""
+    """This card's learned peak, clamped to [one-image, seeded batch]: static seed times batch overprices it."""
     if os.environ.get(MEASURED_ROWS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return seeded
     try:
@@ -252,8 +249,6 @@ def _batch_from_measured_rows(
 
 
 class EncoderResidency:
-    """Keeps a pipeline's text encoders on the card while the render fits, streams them from the host when not."""
-
     def __init__(
         self,
         pipe: Any,
@@ -302,7 +297,6 @@ class EncoderResidency:
         return {n: found[n] for n in self.names if n in found}
 
     def resident_mib(self) -> int:
-        """MiB of the encoders on the card now: whole (``plain``), or their groups pinned resident (``groups``)."""
         if self.kind != KIND_GROUPS:
             return 0 if self.streamed else int(self.mib)
         from .diffusion_memory import _offload_groups
@@ -326,7 +320,6 @@ class EncoderResidency:
         reason: str,
         short_mib: Optional[int] = None,
     ) -> int:
-        """Stream the encoders from the host; MiB freed on the card (0 when nothing moved)."""
         with self._lock:
             if self.kind == KIND_GROUPS:
                 return self._release_groups(reason, short_mib)
@@ -472,8 +465,7 @@ class EncoderResidency:
             return True
 
     def restore_slack_mib(self, total_mib: int) -> int:
-        """Kept free beside the encoders and the render's priced peak before streamed encoders come back: the release
-        slack plus the decode lend's slack again, so a render at the edge does not move them every prompt."""
+        """Slack to keep free before streamed encoders return; groups add the decode slack to avoid per-prompt moves."""
         from .diffusion_memory import _DECODE_SLACK_MIB
 
         if self.kind == KIND_GROUPS:
@@ -481,19 +473,23 @@ class EncoderResidency:
         return slack_mib(total_mib)
 
     def release_slack_mib(self, total_mib: int) -> int:
-        """Whole-resident encoders keep the planner's residency slack; resident groups keep the
-        decode lend's slack (release_for_decode), else a steady render would stream them."""
+        """Resident groups keep the decode lend's slack, else a steady render would stream them."""
         if self.kind == KIND_GROUPS:
             from .diffusion_memory import _DECODE_SLACK_MIB
             return int(_DECODE_SLACK_MIB)
         return slack_mib(total_mib)
 
     def before_encode(self, need_mib: Optional[int]) -> Optional[dict]:
-        """Before a prompt encode: streamed encoders come back when they, this render's peak and the slack fit."""
         with self._lock:
-            if not self.streamed:
+            if not self.streamed and self.kind != KIND_GROUPS:
                 return None
             live = live_free_mib(self.device)
+            if not self.streamed:
+                from .diffusion_memory import _ENCODE_SLACK_MIB
+                if live is not None and live[0] < _ENCODE_SLACK_MIB:
+                    # too little even for the encode itself: what the render needs leaves now, not after it
+                    return self.after_encode(need_mib)
+                return None
             if live is None or need_mib is None:
                 return self._record(
                     action = "stay_streamed", why = "free memory or render peak unknown"
@@ -509,7 +505,6 @@ class EncoderResidency:
             return self.last
 
     def after_encode(self, need_mib: Optional[int]) -> Optional[dict]:
-        """Keep resident encoders if rest fits with slack; else stream shortfall pre-denoise."""
         with self._lock:
             if self.streamed and (self.kind != KIND_GROUPS or self.resident_mib() <= 0):
                 return None
@@ -536,8 +531,7 @@ class EncoderResidency:
         at_least_mib: int = 0,
         need_mib: Optional[int] = None,
     ) -> int:
-        """Stream the encoders now for another load; skipped when under at_least_mib (caller would
-        free the whole model) or if need_mib plus slack already fit live free memory."""
+        """Stream encoders for another load; skipped if under at_least_mib or need_mib plus slack already fits."""
         with self._lock:
             resident = self.resident_mib()
             if resident <= 0 or resident < int(at_least_mib or 0):
@@ -633,7 +627,6 @@ def maybe_install(
     *,
     logger: Any = None,
 ) -> Optional[EncoderResidency]:
-    """Per-render residency check for encoders on one discrete CUDA card; never raises."""
     try:
         if pipe is None or not enabled():
             return None
@@ -718,8 +711,7 @@ def lend_from_loaded_engine(
     at_least_mib: int = 0,
     need_mib: Optional[int] = None,
 ) -> int:
-    """For a load outside the image engine: an idle loaded engine streams its resident encoders
-    first, unless need_mib already fits; never imports the engine; never raises; MiB freed."""
+    """Never imports the engine and never raises."""
     import sys
     try:
         module = sys.modules.get("core.inference.diffusion")

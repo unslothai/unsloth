@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""How much of a LoRA update survives FP8 / FP4 re-quantization after the 16-bit merge (arXiv 2611.32064).
-
-Survival = cos(D, dW) with D = Q(W + dW) - Q(W) on a few sampled layers. Not ||D|| / ||dW||: below the
-rounding step D is whole-step flips whose norm is several times ||dW||. Read-only."""
+"""Survival = cos(Q(W + dW) - Q(W), dW) on a few sampled layers (arXiv 2611.32064). Read-only."""
 
 import math
 
@@ -75,7 +72,7 @@ def _pow2_scale(amax, emax):
 
 
 def _quantize(w, fmt, global_amax):
-    """Fake-quantize a [rows, cols] fp32 tensor; scales only from w itself, except the NVFP4 global scale."""
+    """Fake-quantize a [rows, cols] fp32 tensor; fp8_tensor and nvfp4 also scale from global_amax."""
     if fmt == "fp8_tensor":
         scale = (global_amax / _FP8_MAX).clamp(min = 1e-12)
         return _fp8(w / scale) * scale
@@ -140,10 +137,50 @@ def _lora_layers(model, packed = False):
         yield name, module, base, adapter
 
 
+# llm-compressor's names for the splits of a fused expert stack, in stack order, even where checkpoints differ.
+_EXPERT_PROJECTIONS = {
+    "gate_up_proj": ("gate_proj", "up_proj"),
+    "up_proj": ("up_proj",),
+    "down_proj": ("down_proj",),
+}
+
+
+def _expert_factors(name, module, adapter, A, B, scaling):
+    """Yields each expert's (name, A, B) for a LoRA on a fused expert stack; nothing for other stacks."""
+    projections = _EXPERT_PROJECTIONS.get(module.parameter_name)
+    try:
+        from unsloth_zoo.packed_experts import stack_rows_are_transposed
+        from unsloth_zoo.temporary_patches.moe_utils import moe_lora_b_layout_for_wrapper
+
+        rank_major = moe_lora_b_layout_for_wrapper(module, adapter) == "rank_major"
+        role = "down" if module.parameter_name == "down_proj" else "gate_up"
+        experts = module.get_base_layer()
+        transposed = stack_rows_are_transposed(experts, module.parameter_name, role)
+    except Exception:
+        return
+    if not projections or not isinstance(transposed, bool):
+        return
+    # As in PEFT, A is (experts, rank) x in, B out x (rank, experts); UNSLOTH_MOE_LORA_B_LAYOUT can swap B's.
+    E = module.num_experts
+    A = A.detach().float().reshape(E, -1, A.shape[-1])
+    B = B.detach().float() * scaling
+    if rank_major:
+        B = B.reshape(B.shape[0], -1, E).permute(2, 0, 1)
+    else:
+        B = B.reshape(B.shape[0], E, -1).permute(1, 0, 2)
+    if getattr(module, "_did_swap_in_out_features", False) == transposed:
+        A, B = B.transpose(1, 2), A.transpose(1, 2)  # now B @ A is the weight as a Linear holds it
+    rows = B.shape[1] // len(projections)
+    # Wrappers nest when several stacks of one module carry LoRA.
+    path = ".".join(part for part in name.split(".") if part != "base_layer")
+    for e in range(E):
+        for i, projection in enumerate(projections):
+            yield f"{path}.{e}.{projection}", A[e], B[e, i * rows : (i + 1) * rows]
+
+
 @torch.no_grad()
 def write_lora_factors(model, path):
-    """Save each plain LoRA layer's factors (`<merged model's name>.lora_A` / `.lora_B`, scaling included) as safetensors
-    for a quantizer that rounds after the merge. Returns how many layers were written."""
+    """Save plain LoRA layers' factors, scaling folded into lora_B, as safetensors; returns the layer count."""
     tensors = {}
     for name, module, _, adapter in _lora_layers(model, packed = True):
         A, B = module.lora_A[adapter].weight, module.lora_B[adapter].weight
@@ -151,6 +188,11 @@ def write_lora_factors(model, path):
             continue
         name = name.removeprefix("base_model.model.")
         scaling = float(module.scaling[adapter])
+        if getattr(module, "num_experts", 1) > 1 and hasattr(module, "parameter_name"):
+            for key, a, b in _expert_factors(name, module, adapter, A, B, scaling):
+                tensors[f"{key}.lora_A"] = a.cpu().contiguous().clone()
+                tensors[f"{key}.lora_B"] = b.cpu().contiguous().clone()
+            continue
         tensors[f"{name}.lora_A"] = A.detach().float().cpu().contiguous().clone()
         tensors[f"{name}.lora_B"] = (B.detach().float() * scaling).cpu().contiguous()
     if tensors:
@@ -160,17 +202,20 @@ def write_lora_factors(model, path):
 
 
 def _already_on_grid(before, quantized):
-    """The unmerged weight is what the format decodes to, up to 16-bit rounding: a base trained in this very format."""
+    """True when the unmerged weight is already what the format decodes to, up to 16-bit rounding."""
     near = (before - quantized).abs() <= before.abs() * 2.0**-7
     return bool(near.float().mean() > 0.9)
 
 
 def _base_weight(base):
-    # QLoRA exports merge into the original weights; the NF4 dequant is a stand-in (within 0.03 measured).
+    # QLoRA exports merge into the original weights; the NF4 dequant is a stand-in.
     weight = base.weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is not None:
+        if not hasattr(quant_state, "absmax"):
+            return None  # packed NVFP4, not a bitsandbytes weight
         from bitsandbytes.functional import dequantize_4bit
+
         dtype = getattr(quant_state, "dtype", torch.bfloat16)
         return dequantize_4bit(weight.data, quant_state).to(dtype)
     if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
@@ -187,10 +232,7 @@ def lora_quant_survival(
     skip = None,
     keeps_on_grid = False,
 ):
-    """[(layer name, cos(D, dW), ||D|| / ||dW||)] for up to `max_layers` evenly spaced LoRA layers, or None
-    when the format is not modelled or no plain 2-D LoRA layer is found. `skip(name, module)` drops
-    layers the export leaves unquantized; names are the merged model's. `keeps_on_grid`: leave out layers whose base
-    already is in this format, as the export rounds those so that the LoRA is kept."""
+    """[(layer name, cos(D, dW), ||D|| / ||dW||)], or None; `skip(name, module)` gets the merged model's names."""
     fmt = _SCHEME_FORMATS.get(scheme)
     if fmt is None:
         return None
@@ -269,8 +311,7 @@ def report_lora_quant_survival(
     skip = None,
     keeps_on_grid = False,
 ):
-    """Log the median survival of the sampled layers and warn below SURVIVAL_WARN_BELOW. Never raises;
-    returns the median, or None when nothing was measured."""
+    """Log the median survival and warn when low. Never raises; returns None when nothing was measured."""
     warn = warn or log
     try:
         ratios = lora_quant_survival(model, scheme, skip = skip, keeps_on_grid = keeps_on_grid)

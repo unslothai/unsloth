@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The action bar is waited for, since hideWhenRunning hides it while a reply streams."""
-
 from __future__ import annotations
 
 import json
@@ -20,10 +18,10 @@ from studiobench.scene.actions import ACTION_BAR_WAIT_MS, MENU_JS  # noqa: E402
 
 DOM_JS = Path(__file__).resolve().parents[1] / "dom.js"
 
-# Mount delay: inside ACTION_BAR_WAIT_MS but beyond what a single sample could catch.
+# Inside ACTION_BAR_WAIT_MS but beyond what a single sample could catch.
 LATE_MOUNT_MS = 400
 
-# Only dom.js rounding waitedMs to a tenth: clock granularity, not a load tolerance.
+# Covers only dom.js rounding waitedMs to a tenth; it is not a load tolerance.
 MOUNT_CLOCK_SLACK_MS = 1
 
 HARNESS_JS = r"""
@@ -176,7 +174,6 @@ def _node() -> str:
 
 
 def run_menu(mount_after_ms: float, wait_ms: int = ACTION_BAR_WAIT_MS) -> dict:
-    """Run the shipped `MENU_JS` against the shipped `dom.js` with the bar mounting late."""
     exe = _node()
     with tempfile.TemporaryDirectory() as tmp:
         harness = Path(tmp) / "harness.js"
@@ -195,10 +192,9 @@ def run_menu(mount_after_ms: float, wait_ms: int = ACTION_BAR_WAIT_MS) -> dict:
 
 
 def test_a_control_that_arrives_late_is_waited_for_rather_than_reported_missing():
-    """A control that mounts after the slot opens is waited for, not reported NOT RUN as missing."""
     out = run_menu(LATE_MOUNT_MS)
     assert out["ran"] is True, out
-    # Tight bound: the harness arms the mount deadline off the same clock and instant.
+    # The harness arms the mount deadline off the same clock, so the bound is tight.
     assert out["waitedMs"] >= LATE_MOUNT_MS - MOUNT_CLOCK_SLACK_MS, out
     assert out["waitedMs"] < ACTION_BAR_WAIT_MS, out
     assert out["openMs"] is not None and out["closeMs"] is not None, out
@@ -206,7 +202,6 @@ def test_a_control_that_arrives_late_is_waited_for_rather_than_reported_missing(
 
 
 def test_the_wait_is_bounded_and_a_control_that_never_appears_still_reports_not_run():
-    """The gate keeps its teeth. Waiting must not turn a genuinely absent control into a pass."""
     out = run_menu(float("inf"), wait_ms = 300)
     assert out["ran"] is False, out
     assert out["waitedMs"] >= 250, out
@@ -215,7 +210,6 @@ def test_the_wait_is_bounded_and_a_control_that_never_appears_still_reports_not_
 
 
 def test_a_settled_reply_costs_the_action_nothing():
-    """The normal case pays no wait at all, so the fix cannot show up in the measured latency."""
     out = run_menu(0)
     assert out["ran"] is True, out
     assert out["waitedMs"] < 50, out

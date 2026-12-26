@@ -31,7 +31,7 @@ grep -q '_amd_smi_gpu_records' "$WORK/block.sh" || {
 grep -q '_amd_smi_hip_order' "$WORK/block.sh" || {
     echo "FATAL: the amd-smi HIP reorder is not wired into the block" >&2; exit 1; }
 
-# Build PATH from scratch so host AMD tools cannot leak into the test.
+# PATH is built from scratch so host AMD tools cannot leak in.
 mkdir -p "$WORK/base" "$WORK/roc" "$WORK/smi"
 for _tool in awk grep sed cat tr sort wc head tail; do
     _p=$(command -v "$_tool") || { echo "FATAL: $_tool not found" >&2; exit 1; }
@@ -57,8 +57,7 @@ esac
 STUB
 chmod +x "$WORK/roc/rocminfo" "$WORK/smi/amd-smi"
 
-# $1 rocminfo fixture ("-" = not installed, empty = silent), $2 amd-smi fixture, $3 mask.
-# Prints "gfx|name".
+# $1 rocminfo fixture ("-" = not installed), $2 amd-smi fixture, $3 mask; prints "gfx|name".
 summary() {
     _path="$WORK/base"
     [ "$1" != "-" ] && _path="$WORK/roc:$_path"
@@ -125,7 +124,6 @@ Agent 3
   Marketing Name:          AMD Radeon RX 7900 XTX
   Device Type:             GPU
 EOF
-# MARKET_NAME is what a real host prints.
 cat > "$WORK/smi_fixture" <<'EOF'
 GPU: 0
     ASIC:
@@ -162,7 +160,7 @@ GPU: 2
         VENDOR_ID: 0x1002
         TARGET_GRAPHICS_VERSION: gfx1201
 EOF
-# amd-smi 6.1.1 has MARKET_NAME and no TARGET_GRAPHICS_VERSION, so the name picks the wheel.
+# amd-smi 6.1.1 has no TARGET_GRAPHICS_VERSION, so the name picks the wheel.
 cat > "$WORK/smi_e_two_identity" <<'EOF'
 GPU: 0
     HIP_ID: 0
@@ -187,7 +185,7 @@ GPU: 1
         MARKET_NAME: AMD Radeon AI PRO R9700
         VENDOR_ID: 0x1002
 EOF
-# Ryzen iGPU plus two byte-identical R9700s: a selector folding duplicates maps device 2 to the iGPU.
+# A selector folding the identical R9700s would map device 2 to the iGPU.
 cat > "$WORK/roc_twins" <<'EOF'
 Agent 1
 *******
@@ -256,7 +254,7 @@ echo "=== a device that reported no name of its own ==="
 assert_eq "keeps its arch and stays unnamed" \
     "gfx1030|" "$(summary "$WORK/roc_blank_name" "$WORK/smi_fixture")"
 
-# amd-smi discovery order is not HIP order; `amd-smi list -e` publishes HIP_ID as the map.
+# amd-smi discovery order is not HIP order; `list -e` publishes HIP_ID as the map.
 cat > "$WORK/smi_e_reversed" <<'EOF'
 GPU: 0
     HIP_ID: 2
@@ -265,7 +263,7 @@ GPU: 1
 GPU: 2
     HIP_ID: 0
 EOF
-# hip_id reads N/A when a KFD node is unreachable; a partial map is not a mapping.
+# hip_id reads N/A for an unreachable KFD node; a partial map is not a mapping.
 cat > "$WORK/smi_e_partial" <<'EOF'
 GPU: 0
     HIP_ID: 2
@@ -338,7 +336,6 @@ assert_eq "HIP 0 is discovery 2" "gfx1201|AMD Radeon AI PRO R9700" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_reversed" summary "$WORK/empty" "$WORK/smi_three" 0)"
 assert_eq "HIP 2 is discovery 0" "gfx90a|AMD Instinct MI210" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_reversed" summary "$WORK/empty" "$WORK/smi_three" 2)"
-# No usable map and adapters disagree on arch: report nothing rather than the wrong card.
 assert_eq "an older CLI that rejects -e declines on unlike adapters" "|" \
     "$(summary "$WORK/empty" "$WORK/smi_three" 0)"
 assert_eq "a partial map is declined, not half-applied" "|" \
@@ -369,7 +366,6 @@ Agent 3
 EOF
 
 echo "=== an unmasked iGPU listed first does not name the card ==="
-# The routing block installs for the discrete card here (#7776); the banner must agree.
 assert_eq "the discrete card and its own name are announced" \
     "gfx1201|AMD Radeon AI PRO R9700" "$(summary "$WORK/roc_twins" "$WORK/empty")"
 assert_eq "a mask naming the iGPU is honoured" \
@@ -379,12 +375,10 @@ echo "=== the banner reads the routing block's masks ==="
 assert_eq "CUDA_VISIBLE_DEVICES selects like HIP_VISIBLE_DEVICES" \
     "gfx1100|AMD Radeon RX 7900 XTX" \
     "$(SUMMARY_ENV=CUDA_VISIBLE_DEVICES=1 summary "$WORK/roc_two_gpus" "$WORK/empty")"
-# rocminfo already lists ROCr's survivors in mask order; indexing them by ROCr again
-# named the second survivor.
+# rocminfo output is already ROCr-filtered, so the ROCr mask must not be applied again.
 assert_eq "an ROCr mask is not applied twice to rocminfo output" \
     "gfx1100|AMD Radeon RX 7900 XTX" \
     "$(SUMMARY_ENV=ROCR_VISIBLE_DEVICES=1,0 summary "$WORK/roc_two_rev" "$WORK/empty")"
-# amd-smi is not ROCr-filtered, so ROCr picks survivors and HIP indexes them.
 assert_eq "amd-smi: ROCr survivors, then HIP" "gfx90a|AMD Instinct MI210" \
     "$(STUB_AMDSMI_E="$WORK/smi_e_identity" SUMMARY_ENV=ROCR_VISIBLE_DEVICES=2,0 \
         summary "$WORK/empty" "$WORK/smi_three" 1)"
@@ -392,7 +386,6 @@ assert_eq "amd-smi: an ROCr mask alone still selects its card" "gfx1201|AMD Rade
     "$(STUB_AMDSMI_E="$WORK/smi_e_identity" SUMMARY_ENV=ROCR_VISIBLE_DEVICES=2 \
         summary "$WORK/empty" "$WORK/smi_three")"
 
-# Older amd-smi: `static --asic` names no arch, `list` prints `GPU[N] : gfx...`.
 printf 'GPU: 0\n' > "$WORK/smi_no_asic"
 printf 'GPU[0] : gfx1036\nGPU[1] : gfx1201\n' > "$WORK/smi_list_gfx"
 assert_eq "amd-smi list-only arches: ROCr survivors, then HIP" "gfx1201|" \

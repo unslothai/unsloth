@@ -38,12 +38,10 @@ import zipfile
 from pathlib import Path
 
 MACHINE_ARM64 = 0xAA64
-# A non-zero Certificate Table size means already signed.
 CERTIFICATE_TABLE_INDEX = 4
 
 
 def _pe_header_offset(blob: bytes) -> "int | None":
-    """Offset of the PE signature, or None when this is not a PE image at all."""
     if len(blob) < 0x40 or blob[:2] != b"MZ":
         return None
     try:
@@ -56,7 +54,6 @@ def _pe_header_offset(blob: bytes) -> "int | None":
 
 
 def pe_machine(blob: bytes) -> "int | None":
-    """The COFF machine type, or None when the bytes are not a PE image."""
     offset = _pe_header_offset(blob)
     if offset is None:
         return None
@@ -64,11 +61,6 @@ def pe_machine(blob: bytes) -> "int | None":
 
 
 def is_signed(blob: bytes) -> bool:
-    """Does this PE image already carry a certificate table?
-
-    Read from the optional header's data directory rather than by running a tool, so the
-    answer does not depend on a Windows host or on the file being unpacked first.
-    """
     offset = _pe_header_offset(blob)
     if offset is None:
         return False
@@ -76,7 +68,6 @@ def is_signed(blob: bytes) -> bool:
     if magic_at + 2 > len(blob):
         return False
     magic = struct.unpack_from("<H", blob, magic_at)[0]
-    # PE32+ has 8 more bytes of fixed fields before the data directory than PE32.
     directory_at = magic_at + (112 if magic == 0x20B else 96) + CERTIFICATE_TABLE_INDEX * 8
     if directory_at + 8 > len(blob):
         return False
@@ -85,13 +76,11 @@ def is_signed(blob: bytes) -> bool:
 
 
 def record_line(name: str, blob: bytes) -> str:
-    """One RECORD row: urlsafe base64 sha256 with the padding stripped, per PEP 376."""
     digest = base64.urlsafe_b64encode(hashlib.sha256(blob).digest()).rstrip(b"=").decode()
     return f"{name},sha256={digest},{len(blob)}"
 
 
 def sign_file(path: Path, signer: "list[str]") -> None:
-    """Run the signing command over one file, failing the build if it cannot sign."""
     result = subprocess.run([*signer, str(path)], text = True)
     if result.returncode != 0:
         raise SystemExit(f"signing failed for {path.name} (exit {result.returncode})")
@@ -104,10 +93,6 @@ def sign_wheel(
     *,
     require_machine: "int | None" = MACHINE_ARM64,
 ) -> "tuple[Path, list[str], list[str]]":
-    """Sign every unsigned PE inside `wheel` and write the result into `out_dir`.
-
-    Returns (written wheel, names signed, names skipped as already signed).
-    """
     out_dir.mkdir(parents = True, exist_ok = True)
     destination = out_dir / wheel.name
     signed: list[str] = []
@@ -131,7 +116,6 @@ def sign_wheel(
             if is_signed(blob):
                 skipped.append(name)
                 continue
-            # The file suffix decides which subject interface package the signer uses.
             staged = work / Path(name).name
             staged.write_bytes(blob)
             sign_file(staged, signer)
