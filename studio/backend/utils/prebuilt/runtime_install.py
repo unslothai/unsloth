@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
 import uuid
@@ -635,3 +636,77 @@ def recover_abandoned_jobs(root):
 def expire_waiting_jobs(root):
     """Explicit maintenance, not a side effect of a GET or polling."""
     return _recover_jobs(root, expired_only = True)
+
+
+def _strict_stock_override():
+    """Unlike the stock fallback, unreadable/malformed settings deny new writes."""
+    from utils.llama_cpp_path_settings import CUSTOM_LLAMA_CPP_PATH_SETTING_KEY
+    conn = studio_db.get_connection()
+    try:
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?",
+                           (CUSTOM_LLAMA_CPP_PATH_SETTING_KEY,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    try:
+        value = json.loads(row["value_json"])
+    except (ValueError, TypeError):
+        raise ValueError("Default runtime path setting cannot be verified") from None
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError("Default runtime path setting cannot be verified")
+    return value
+
+
+def prepare_studio_managed_root():
+    """Resolve only server-owned paths; never run a runtime discovery probe.
+
+    Call before managed mutations, not from polling. All owner registrations,
+    stock discovery and backend cache roots, and known cache/model roots are
+    protected; a changed configuration is rechecked by the worker coordinator.
+    """
+    from utils import hf_cache_settings as hf
+    from utils.paths import storage_roots as roots
+    from utils.paths.path_utils import host_normalize_path
+    from utils.prebuilt.llama_backend import BACKEND_CACHE_DIR_NAME
+
+    studio = roots.studio_root()
+    project = Path(__file__).resolve().parents[4]
+    protected = [studio / name for name in ("cache", "bin", "accounts", "models", "outputs", "exports", "auth", "rag")]
+    stock_roots = [studio / "llama.cpp", Path.home() / ".unsloth" / "llama.cpp", project / "llama.cpp", project / "bin"]
+    master = roots.unsloth_home()
+    if master is not None:
+        stock_roots.append(master / "llama.cpp")
+
+    def normalized(value):
+        if not isinstance(value, (str, Path)) or not str(value).strip():
+            raise ValueError("Protected runtime destination cannot be verified")
+        return Path(os.path.abspath(os.path.expanduser(host_normalize_path(str(value).strip()))))
+
+    configured = run_as(OWNER, _strict_stock_override)
+    if configured is not None:
+        stock_roots.append(normalized(configured))
+    if os.environ.get("UNSLOTH_LLAMA_CPP_PATH", "").strip():
+        stock_roots.append(normalized(os.environ["UNSLOTH_LLAMA_CPP_PATH"]))
+    if os.environ.get("LLAMA_SERVER_PATH", "").strip():
+        stock_roots.append(normalized(os.environ["LLAMA_SERVER_PATH"]).parent)
+    system = shutil.which("llama-server")
+    if system:
+        stock_roots.append(normalized(system).parent)
+    for directory in stock_roots:
+        protected.extend((directory, directory / BACKEND_CACHE_DIR_NAME, directory.parent / BACKEND_CACHE_DIR_NAME))
+    # A PATH entry inside/above the managed namespace could make a newly
+    # staged runtime an implicit stock candidate; protect it as well.
+    protected.extend(normalized(path) for path in os.environ.get("PATH", "").split(os.pathsep) if path.strip())
+    protected.extend((hf.effective_cache_home(), roots.hf_default_cache_dir()))
+    protected.extend(hf.known_hf_hub_cache_candidates())
+    for env in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE", "TRANSFORMERS_CACHE"):
+        if os.environ.get(env, "").strip():
+            protected.append(normalized(os.environ[env]))
+    protected.extend(roots.well_known_model_dirs())
+    for folder in run_as(OWNER, studio_db.list_scan_folders):
+        protected.append(normalized(folder["path"]))
+    for instance in profiles.read_registry()["instances"].values():
+        if instance["kind"] == "local":
+            protected.append(normalized(instance["canonical_root"]))
+    return prepare_managed_root(studio, protected)

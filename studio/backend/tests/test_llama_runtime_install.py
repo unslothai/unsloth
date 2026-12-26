@@ -355,3 +355,42 @@ def test_expired_confirmation_is_not_resumed_and_cancelled_job_releases_reservat
     assert cancelled["cancel_requested"]
     assert jobs.recover_abandoned_jobs(dest)[new["job_id"]] == "cancelled"
     assert jobs.get_job(new["job_id"])["phase"] == "cancelled"
+
+
+def test_production_managed_root_derives_only_studio_child_and_protects_configured_paths(tmp_path, monkeypatch, registry_db):
+    from utils.prebuilt import runtime_install as jobs
+    from utils.paths import storage_roots as roots
+    from utils import hf_cache_settings as hf
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    monkeypatch.setattr(roots, "studio_root", lambda: studio)
+    monkeypatch.setattr(roots, "unsloth_home", lambda: tmp_path / "master")
+    monkeypatch.setattr(roots, "well_known_model_dirs", lambda: [])
+    monkeypatch.setattr(hf, "effective_cache_home", lambda: tmp_path / "hf")
+    monkeypatch.setattr(hf, "known_hf_hub_cache_candidates", lambda: [])
+    monkeypatch.setattr(jobs.shutil, "which", lambda _: None)
+    monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
+    monkeypatch.delenv("UNSLOTH_LLAMA_CPP_PATH", raising = False)
+    def scans():
+        return [{"path": str(studio / "llama-runtime-profiles" / "models")}]
+    monkeypatch.setattr(studio_db, "list_scan_folders", scans)
+    with pytest.raises(ValueError, match = "overlap"):
+        jobs.prepare_studio_managed_root()
+    assert not (studio / "llama-runtime-profiles").exists()
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    # Explicit custom Default selection must not redirect writes to that folder.
+    assert jobs.prepare_studio_managed_root() == studio / "llama-runtime-profiles"
+
+
+def test_production_managed_root_fails_closed_on_corrupt_default_path(tmp_path, monkeypatch, registry_db):
+    from utils.prebuilt import runtime_install as jobs
+    from utils.paths import storage_roots as roots
+    from utils import llama_cpp_path_settings as stock
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    monkeypatch.setattr(roots, "studio_root", lambda: studio)
+    with registry_db() as conn:
+        conn.execute("INSERT INTO app_settings VALUES (?, ?, ?)", (stock.CUSTOM_LLAMA_CPP_PATH_SETTING_KEY, "invalid", "old"))
+    with pytest.raises(ValueError, match = "Default"):
+        jobs.prepare_studio_managed_root()
+    assert not (studio / "llama-runtime-profiles").exists()
