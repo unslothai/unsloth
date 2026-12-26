@@ -1,17 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """flash-attn 2 varlen backward indexes dq_accum with int32 and faults at 2**31 elements."""
 
@@ -32,8 +20,6 @@ _MEASURED = [
 
 @pytest.mark.parametrize("n_heads, head_dim, doc_len, last_ok", _MEASURED)
 def test_guard_matches_the_measured_crash_threshold(n_heads, head_dim, doc_len, last_ok):
-    """Predicted limit must sit within one document of the observed one, never above it."""
-
     def trips(n_docs):
         return ad._varlen_backward_overflows_int32(n_docs, n_docs * doc_len, n_heads, head_dim)
 
@@ -44,7 +30,7 @@ def test_guard_matches_the_measured_crash_threshold(n_heads, head_dim, doc_len, 
 
 
 def test_head_dim_is_rounded_up_to_a_multiple_of_32():
-    # head_dim 96 rounds to 96, not 128, which is why that case lands at 10838 not 8129.
+    # head_dim is rounded up to a multiple of 32.
     assert ad._varlen_backward_dq_accum_elements(1, 0, 1, 96) == 128 * 96
     assert ad._varlen_backward_dq_accum_elements(1, 0, 1, 100) == 128 * 128
     assert ad._varlen_backward_dq_accum_elements(1, 0, 1, 64) == 128 * 64
@@ -83,7 +69,6 @@ def _run(
     guard_disabled = False,
     softcap = None,
 ):
-    """Drive run_attention with every real kernel stubbed, and report which branch it took."""
     taken = {}
 
     def _fake_xformers(*args, **kwargs):
@@ -123,15 +108,14 @@ def _run(
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_oversized_partition_falls_back_to_sdpa(monkeypatch, backend):
-    # Flash varlen normally splits the row first (test_varlen_int32_split.py); without the split it falls back too.
+    # Flash varlen normally splits the row first; disable that to test the fallback.
     monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True) == ad.SDPA
 
 
-# 8129 documents at 16 heads / head_dim 128 is the last count that ran.
 @pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkeypatch, backend):
-    """Softcapped models must raise, not fall back to SDPA, which has no softcap and gives wrong logits."""
+    """SDPA has no softcap and gives wrong logits."""
     with pytest.raises(RuntimeError) as excinfo:
         _run(monkeypatch, backend, n_docs = 20000, requires_grad = True, softcap = 50.0)
     message = str(excinfo.value)
@@ -140,7 +124,6 @@ def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkey
 
 
 def test_softcapped_flash_varlen_splits_instead_of_raising(monkeypatch):
-    """Flash varlen runs whole-document groups under the limit (test_varlen_int32_split.py)."""
     assert (
         _run(monkeypatch, ad.FLASH_VARLEN, n_docs = 20000, requires_grad = True, softcap = 50.0)
         == ad.FLASH_VARLEN
@@ -149,13 +132,11 @@ def test_softcapped_flash_varlen_splits_instead_of_raising(monkeypatch):
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcap_of_none_or_zero_still_falls_back(monkeypatch, backend):
-    """Only a real softcap blocks the fallback; every other model keeps the rescue."""
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True, softcap = 0.0) == ad.SDPA
 
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_softcapped_model_under_the_bound_is_untouched(monkeypatch, backend):
-    """A softcapped model that does not overflow must keep its fast kernel, not raise."""
     assert _run(monkeypatch, backend, n_docs = 64, requires_grad = True, softcap = 50.0) == backend
 
 
@@ -197,7 +178,6 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
     q = torch.zeros((1, 16, total, 128), dtype = torch.bfloat16, requires_grad = True)
     config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1)
     ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
-    # Per segment SDPA (#12740): 8127 one-token docs and padded tail, two calls, never varlen.
     assert taken and set(taken) == {ad.SDPA}
 
 
@@ -208,15 +188,12 @@ def test_normal_partition_keeps_the_fast_backend(monkeypatch, backend):
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_forward_only_is_never_downgraded(monkeypatch, backend):
-    """Inference allocates no dq_accum and never faulted (20000 documents ran clean), so the
-    guard must not cost generation anything."""
+    """Inference allocates no dq_accum."""
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = False) == backend
 
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_gradient_checkpointing_picks_the_same_backend_in_both_passes(monkeypatch, backend):
-    """Forward and recompute must pick the same backend; tensor-only keys let them differ."""
-
     def go(grad_enabled):
         with torch.set_grad_enabled(grad_enabled):
             taken = {}

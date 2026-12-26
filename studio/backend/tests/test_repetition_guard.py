@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse to continue only echo-dominated fragments; a false positive abandons a real answer."""
-
 from __future__ import annotations
 
 import sys
@@ -22,7 +20,6 @@ def test_one_line_echoed_until_it_owns_the_fragment():
 
 
 def test_an_echo_that_ignores_line_boundaries():
-    """The sliding-window pass exists for repeats that do not align to newlines."""
     assert is_repetition_dominated("the same sixty characters over and over again, yes " * 30)
 
 
@@ -49,7 +46,6 @@ def test_ordinary_text_is_still_continued(text):
 
 @pytest.mark.parametrize("text", ["", "short", "a" * (MIN_FRAGMENT_LENGTH - 1)])
 def test_short_fragments_are_never_judged(text):
-    """A sentence cut mid-word can trivially repeat tokens and deserves its continuation."""
     assert is_repetition_dominated(text) is False
 
 
@@ -66,7 +62,7 @@ _A_RULE = "-" * 80
 
 
 def test_a_horizontal_rule_does_not_condemn_the_answer_around_it():
-    """Repeat counts must not overlap, or one horizontal rule's windows clear the repeat threshold alone."""
+    """Repeat counts must not overlap, or one horizontal rule alone trips the threshold."""
     text = (
         "Here is the plan for the game loop, written out before any code so the shape is "
         "clear.\n" + _A_RULE + "\nThe bird accelerates downward each frame and the pipes "
@@ -81,14 +77,12 @@ def test_a_horizontal_rule_does_not_condemn_the_answer_around_it():
 
 
 def test_a_genuine_echo_of_the_same_window_is_still_caught():
-    """The non-overlap rule must not cost the guard the case it was ported for."""
     text = "Let me check the file once more to be sure of its contents.\n" * 40
 
     assert is_repetition_dominated(text) is True
 
 
 def test_the_scan_does_not_grow_with_the_length_of_the_fragment():
-    """Repetition scan must not hold a slice per offset; memory cannot grow with fragment length."""
     import tracemalloc
 
     from core.inference import repetition_guard
@@ -109,7 +103,7 @@ def test_the_scan_does_not_grow_with_the_length_of_the_fragment():
 
 
 def test_the_window_cap_cannot_turn_a_clean_fragment_into_a_refusal():
-    """Past the cap new windows are ignored, which can only fail OPEN. Proven, not assumed."""
+    """Past the cap new windows are ignored, which can only fail open."""
     from core.inference import repetition_guard
 
     text = "".join(f"unique line number {index:07d} of prose\n" for index in range(20_000))
@@ -119,7 +113,6 @@ def test_the_window_cap_cannot_turn_a_clean_fragment_into_a_refusal():
 
 
 def test_two_different_windows_sharing_a_hash_are_not_counted_as_a_repeat():
-    """Counting by hash is only safe if a collision cannot stand in for a repeat."""
     from core.inference import repetition_guard
 
     collide = {}

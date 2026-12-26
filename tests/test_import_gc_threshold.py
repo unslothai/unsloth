@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""`import unsloth` raises the GC threshold for its own imports and hands the caller's back."""
 
 import ast
 import gc
@@ -47,7 +33,7 @@ def import_gc():
 
 
 def _stored(*thresholds):
-    """What gc.get_threshold() reports for these: Python 3.14's incremental GC keeps no threshold2."""
+    """Python 3.14's incremental GC keeps no threshold2."""
     before = gc.get_threshold()
     gc.set_threshold(*thresholds)
     try:
@@ -69,7 +55,6 @@ def test_raise_then_restore_returns_the_callers_thresholds(import_gc):
 def test_a_failed_import_retry_still_restores_the_first_thresholds(import_gc):
     gc.set_threshold(700, 11, 12)
     import_gc.raise_gc_threshold()
-    # The first `import unsloth` raised before its restore; the retry raises again.
     import_gc.raise_gc_threshold()
     import_gc.restore_gc_threshold()
     assert gc.get_threshold() == _stored(700, 11, 12)
@@ -122,17 +107,16 @@ def test_a_failed_import_is_restored_by_the_next_import(import_gc):
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("_unsloth_gc_missing_one")
     assert gc.get_threshold()[0] == import_gc.IMPORT_THRESHOLD
-    # The import raised: the package left sys.modules; the next import gives the threshold back.
+    # A failed import leaves sys.modules; the next import restores the threshold.
     del sys.modules["_unsloth_gc_probe_pkg"]
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("_unsloth_gc_missing_two")
     assert gc.get_threshold() == _stored(700, 11, 12)
-    # Inert until the next raise / restore removes it outside finder iteration.
     assert import_gc._hook.module is None
 
 
 def test_the_restoring_import_still_reaches_the_next_finder(import_gc):
-    # sys.meta_path is iterated live: a hook removing itself would skip BuiltinImporter here.
+    # sys.meta_path is iterated live: a self-removing hook would skip BuiltinImporter.
     gc.set_threshold(700, 11, 12)
     module = _in_flight("_unsloth_gc_probe_builtin")
     import_gc.raise_gc_threshold(module)

@@ -7,7 +7,7 @@ type HubModelTaskMetadata = {
   tags?: readonly string[] | null;
 };
 
-// Admit only conversational pipelines; a missing pipeline stays eligible since many GGUF repos omit it.
+// A missing pipeline stays eligible: many GGUF repos omit it.
 const CHAT_GENERATION_TASKS: ReadonlySet<string> = new Set([
   "text-generation",
   "conversational",
@@ -16,7 +16,7 @@ const CHAT_GENERATION_TASKS: ReadonlySet<string> = new Set([
   "any-to-any",
 ]);
 
-// Narrower than generic audio tags so audio-capable chat and VLM models stay available.
+// Generic audio tags would also hide chat models.
 const SPEECH_ONLY_TAGS: ReadonlySet<string> = new Set([
   "text-to-speech",
   "automatic-speech-recognition",

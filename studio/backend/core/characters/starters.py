@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundled starter cards (``<id>.json`` + ``<id>.webp``): each reaches an account once, even one added in a later release."""
-
 from __future__ import annotations
 
 import functools
@@ -34,7 +32,6 @@ RETIRED_STARTERS = {
     "kip": "Kip",
     "rin-takeda": "Rin Takeda",
 }
-# Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()
 
 
@@ -50,7 +47,7 @@ def is_downloaded(character: dict) -> bool:
 
 
 def seed_starters() -> None:
-    """Adds any starter this account has not received yet. Never raises: the library must still list."""
+    """Never raises: the library must still list."""
     db_path = studio_db_path()
     if db_path in _fully_seeded_db_paths:
         return
@@ -72,7 +69,7 @@ def seed_starters() -> None:
         _fully_seeded_db_paths.add(db_path)
         return
     for starter, path in ((s, p) for s, p in queue if s not in seeded):
-        # A fresh millisecond each, or same-timestamp starters fall back to name order in the library.
+        # Distinct milliseconds, or starters fall back to name order in the library.
         time.sleep(0.002)
         try:
             source = path.with_suffix(".json")

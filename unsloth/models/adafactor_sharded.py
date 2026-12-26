@@ -74,10 +74,20 @@ class _Part:
         return [g for g, _ in self.axes.cuts]
 
 
-def _state_like(part, local, dims):
-    """`local`, laid out over the weight's dimensions `dims`, as a DTensor when the weight is one."""
+# The weight's dimensions each state keeps.
+_STATE_DIMS = {
+    "exp_avg": lambda dims: dims,
+    "exp_avg_sq": lambda dims: dims,
+    "exp_avg_sq_row": lambda dims: dims[:-1],
+    "exp_avg_sq_col": lambda dims: dims[:-2] + dims[-1:],
+}
+
+
+def _state_like(part, local, key):
+    """`local`, the state `key` of this weight, as a DTensor laid out like the weight when the weight is one."""
     if not part.axes.dtensor:
         return local
+    dims = _STATE_DIMS[key](tuple(range(len(part.axes.shape))))
     from torch.distributed.tensor import DTensor, Replicate, Shard
 
     nd = part.p.ndim
@@ -91,9 +101,12 @@ def _state_like(part, local, dims):
     for size in reversed(shape):
         stride.insert(0, n)
         n *= size
-    return DTensor.from_local(
+    out = DTensor.from_local(
         local, part.p.device_mesh, placements, shape = shape, stride = tuple(stride)
     )
+    # from_local moves the tensor to the mesh's GPU; with FSDP2's CPU offload the weights, and so their state, stay in RAM.
+    out._local_tensor = local
+    return out
 
 
 def _local(t):
@@ -113,21 +126,26 @@ def _begin(optimizer, group, p, axes):
     state = optimizer.state[p]
     if len(state) == 0:
         state["step"] = 0
-        g, dims = part.grad, tuple(range(nd))
+        g = part.grad
         if momentum:
-            state["exp_avg"] = _state_like(part, torch.zeros_like(g), dims)
+            state["exp_avg"] = _state_like(part, torch.zeros_like(g), "exp_avg")
         if factored:
-            state["exp_avg_sq_row"] = _state_like(part, g.new_zeros(g.shape[:-1]), dims[:-1])
+            state["exp_avg_sq_row"] = _state_like(part, g.new_zeros(g.shape[:-1]), "exp_avg_sq_row")
             state["exp_avg_sq_col"] = _state_like(
-                part, g.new_zeros(g.shape[:-2] + g.shape[-1:]), dims[:-2] + dims[-1:]
+                part, g.new_zeros(g.shape[:-2] + g.shape[-1:]), "exp_avg_sq_col"
             )
         else:
-            state["exp_avg_sq"] = _state_like(part, torch.zeros_like(g), dims)
+            state["exp_avg_sq"] = _state_like(part, torch.zeros_like(g), "exp_avg_sq")
         state["RMS"] = 0
     else:
         for key in ("exp_avg", "exp_avg_sq_row", "exp_avg_sq_col", "exp_avg_sq"):
-            if key in state and (state[key].dtype != wide or state[key].device != part.grad.device):
-                state[key] = state[key].to(device = part.grad.device, dtype = wide)
+            if key not in state:
+                continue
+            # A DTensor's own `device` is the mesh's, also when its local tensor is in RAM.
+            local = _local(state[key])
+            if local.dtype != wide or local.device != part.grad.device:
+                moved = local.to(device = part.grad.device, dtype = wide)
+                state[key] = _state_like(part, moved, key)
     part.state = state
     state["step"] += 1
     part.sq = part.w.to(wide).square().sum()
@@ -220,8 +238,6 @@ def _cut(optimizer):
 
 
 def install_sharded_adafactor():
-    """transformers' Adafactor steps cut weights as above, and a resume keeps their float32 means; every other optimizer
-    as before. Called when a layout cuts the model; idempotent."""
     module = sys.modules.get("transformers.optimization")
     if module is None:
         try:
@@ -321,9 +337,7 @@ def _live_layout(trainer):
 
 
 def refuse_adafactor_on_another_layout(trainer, checkpoint):
-    """Before anything of `checkpoint` loads: Adafactor's row and column means belong to the parts the weights were
-    cut into, and nothing converts them. A checkpoint of whole weights still resumes under native FSDP2, and FSDP2's
-    on another number of GPUs."""
+    """Nothing converts Adafactor's row/column means between layouts; native FSDP2 also resumes whole weights."""
     if not checkpoint or not os.path.isdir(str(checkpoint)):
         return
     optimizer = getattr(trainer, "optimizer", None)

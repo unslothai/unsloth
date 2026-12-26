@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Loading an image or video model evicts the chat model without changing the selection.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -115,8 +113,7 @@ test("the picker's Loaded badge asks residency, not the selection", () => {
   );
 });
 
-// Nothing polls /status, and the arbiter evicts chat at the start of another runtime's load,
-// so the re-read must be driven by that load starting.
+// Nothing polls /status, and another load's start evicts chat, so re-read then.
 test("another runtime loading re-reads the chat status", () => {
   assert.match(USE_CHAT_MODEL_RUNTIME, /subscribeModelLifecycle\(\(\{ runtime \}\) => \{/);
   assert.match(USE_CHAT_MODEL_RUNTIME, /if \(runtime === "chat" \|\| runtime === "stt"\) return;/);
@@ -133,7 +130,7 @@ test("another runtime loading re-reads the chat status", () => {
 });
 
 test("an eviction drops the pick, not just the loaded marks", () => {
-  // Anchored on the branch and matched loosely, since the guard has been reflowed before.
+  // Matched loosely because this guard has been reflowed before.
   const branchStart = USE_CHAT_MODEL_RUNTIME.search(/\} else if \(\s*!chatActiveModel/);
   assert.notEqual(branchStart, -1, "the eviction branch anchor no longer matches");
   const branch = USE_CHAT_MODEL_RUNTIME.slice(

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Batches are serial, so stalls can outlive the workflow timeout; this pins the budget.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -22,7 +20,7 @@ function constant(name: string): number {
   const source = readFileSync(CHECK, "utf8");
   const match = source.match(new RegExp(`const ${name} = ([^;]+);`));
   assert.ok(match, `model-catalog.check.ts no longer defines ${name}`);
-  // The literals are written for readers (7 * 60 * 1000, 20_000), so evaluate rather than parse.
+  // Literals like 7 * 60 * 1000 and 20_000 need evaluating, not parsing.
   return Number(new Function(`return (${match[1].replaceAll("_", "")})`)());
 }
 
@@ -46,7 +44,6 @@ test("the overall budget leaves room inside the workflow timeout", () => {
   assert.ok(timeout, "the network-check workflow no longer declares timeout-minutes");
   const jobBudgetMs = Number(timeout[1]) * 60 * 1000;
 
-  // Worst case after the deadline fires: the batch already in flight still has to unwind.
   const perBatchMs =
     constant("NETWORK_ATTEMPTS") * constant("NETWORK_TIMEOUT_MS") + 500 + 1000;
   const worstCaseMs = constant("NETWORK_DEADLINE_MS") + perBatchMs;
