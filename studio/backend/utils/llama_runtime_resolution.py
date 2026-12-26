@@ -128,3 +128,17 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
     result = ResolvedRuntime(key, libraries)
     assert_current_authority(result)
     return result
+
+
+def resident_runtime_metadata(runtime: ResolvedRuntime | None, *, loaded: bool) -> dict:
+    """Sanitized successful identity; authority check is cheap and never probes."""
+    if not loaded:
+        return dict(llama_runtime_id = None, llama_runtime_revision = None, llama_runtime_stale = None)
+    if runtime is None:
+        return dict(llama_runtime_id = "default", llama_runtime_revision = None, llama_runtime_stale = None)
+    stale = False
+    try:
+        assert_current_authority(runtime)
+    except (ValueError, OSError, RuntimeError):
+        stale = True
+    return dict(llama_runtime_id = runtime.key.profile_id, llama_runtime_revision = runtime.public_revision, llama_runtime_stale = stale)

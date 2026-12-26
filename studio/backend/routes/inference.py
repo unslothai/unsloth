@@ -4032,6 +4032,7 @@ from models.inference import (
     UnloadResponse,
     InferenceStatusResponse,
     LlamaFlagCatalogResponse,
+    LlamaRuntimeInfoResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
     ChatCompletionChunk,
@@ -10443,6 +10444,12 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
+def _resident_runtime_identity_fields(llama_backend) -> dict:
+    """Report successful captured identity, never the current preference or a new probe."""
+    from utils.llama_runtime_resolution import resident_runtime_metadata
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    return resident_runtime_metadata(runtime, loaded = bool(getattr(llama_backend, "is_loaded", False)))
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     """Runtime state shared by load, dedupe, and status; duplicates echo active settings."""
     from core.inference.chat_template_helpers import tts_voice_options
@@ -10531,6 +10538,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
             )
         ),
     )
+    fields.update(_resident_runtime_identity_fields(llama_backend))
     unresolved = (
         set(_InferenceRuntimeFields.model_fields) - fields.keys() - {"requires_trust_remote_code"}
     )
@@ -13394,7 +13402,15 @@ def _validated_target_is_resident(
     is_gguf: bool,
     native_grant_backed: bool,
 ) -> bool:
-    """Judges the artifact validation resolved, not the spelling asked; a lease picks file and variant."""
+    """Judges the artifact validation resolved, including the selected runtime identity."""
+    if is_gguf:
+        from utils.llama_runtime_resolution import runtime_matches
+        desired = getattr(request, "_resolved_llama_runtime", None)
+        resident = getattr(getattr(get_llama_cpp_backend(), "last_load_intent", None), "runtime", None)
+        if getattr(request, "llama_runtime_id", None) not in (None, "default") and desired is None:
+            return False
+        if not runtime_matches(resident, desired):
+            return False
     if is_ollama_manifest_ref(request.model_path):
         return _resolves_to_resident(request.model_path, llama_only = is_gguf)
     if native_grant_backed or not is_gguf:
@@ -20041,6 +20057,9 @@ def _spec_fallback_binary_changed(llama_backend) -> Optional[bool]:
 
 def _spec_probe_retry_pending(llama_backend) -> Optional[bool]:
     """Mirrors the inconclusive-probe arm of _runtime_matches_intent; reloads once the probe is decisive."""
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    if runtime is not None and not runtime.allows_stock_recovery:
+        return False  # status is not an explicit named-runtime capability probe
     if not getattr(llama_backend, "_capability_probe_inconclusive", False):
         return False
     if getattr(llama_backend, "_is_diffusion", False):
@@ -25596,6 +25615,8 @@ async def validate_model(
                     ["Model identifier is valid."] + _hub_access_warnings(token_rejections)
                 ),
                 identifier = model_log_label if native_grant_backed else config.identifier,
+                llama_runtime_id = (request._resolved_llama_runtime.key.profile_id if is_gguf and request._resolved_llama_runtime is not None else None),
+                llama_runtime_revision = (request._resolved_llama_runtime.public_revision if is_gguf and request._resolved_llama_runtime is not None else None),
                 resident = await asyncio.to_thread(
                     _validated_target_is_resident,
                     request,
@@ -27423,7 +27444,11 @@ async def generate_stream(
 
 
 def _probe_llama_cpp_status(llama_backend) -> tuple[bool, dict]:
-    """Read llama.cpp capabilities and release freshness without raising."""
+    """Read Default capabilities/freshness or the named resident's captured evidence."""
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    if getattr(llama_backend, "is_loaded", False) and runtime is not None and not runtime.allows_stock_recovery:
+        captured = getattr(llama_backend, "_runtime_launch_capabilities", None) or {}
+        return bool(captured.get("supports_mtp", False)), {}
     try:
         binary = type(llama_backend)._find_llama_server_binary()
         capabilities = type(llama_backend).probe_server_capabilities(binary)
@@ -27461,11 +27486,58 @@ async def _effective_default_slots(fastapi_request) -> tuple[int, bool]:
     return effective, effective == 1
 
 
+def _parse_runtime_info_id(llama_runtime_id):
+    from utils.llama_runtime_profiles import validate_runtime_id
+    if llama_runtime_id is None:
+        return None
+    try:
+        return validate_runtime_id(llama_runtime_id)
+    except ValueError:
+        raise HTTPException(status_code = 422, detail = "Invalid llama.cpp runtime ID") from None
+
+
+async def _resolve_runtime_for_info(selected):
+    from routes.llama_runtime_profiles import _enabled
+    if selected != "default":
+        _enabled()
+    try:
+        return await asyncio.to_thread(LlamaCppBackend.resolve_selected_runtime, selected)
+    except (ValueError, OSError, RuntimeError):
+        raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable") from None
+
+
+@router.get("/llama-runtime-info", response_model = LlamaRuntimeInfoResponse)
+async def get_llama_runtime_info(
+    llama_runtime_id: str = "default",
+    current_subject: str = Depends(get_current_subject),
+):
+    from utils import llama_runtime_profiles as profiles
+    from utils.llama_runtime_resolution import assert_current_authority
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    runtime = await _resolve_runtime_for_info(selected)
+    result = dict(llama_runtime_id = selected, llama_runtime_revision = runtime.public_revision,
+                  availability = "default" if runtime.executable else "missing", build = None, device_count = None)
+    if selected != "default":
+        try:
+            registry = await asyncio.to_thread(profiles.read_registry)
+            entry = registry["entries"][selected]
+            evidence = registry["instances"][entry["active_instance_id"]].get("last_probe", {})
+            await asyncio.to_thread(assert_current_authority, runtime)
+        except (KeyError, ValueError, OSError, RuntimeError):
+            raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable") from None
+        build, count = evidence.get("build"), evidence.get("device_count")
+        result.update(availability = "registered",
+                      build = build if type(build) is int and build > 0 else None,
+                      device_count = count if type(count) is int and 0 <= count <= 256 else None)
+    return result
+
+
 @router.get("/llama-flags", response_model = LlamaFlagCatalogResponse)
 async def get_llama_flags(
     fastapi_request: Request = None,
     managed_only: bool = False,
     current_subject: str = Depends(get_current_subject),
+    llama_runtime_id: Optional[str] = None,
 ):
     """Flags the installed llama-server accepts, for the extra-arguments editor.
 
@@ -27486,7 +27558,16 @@ async def get_llama_flags(
         sorted_managed_flags,
     )
 
-    _default_slots, _slots_clamped = await _effective_default_slots(fastapi_request)
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    runtime = None
+    if managed_only:
+        # A shared denylist never needs native execution or a runtime lookup.
+        _default_slots, _slots_clamped = _resolve_parallel_slots(_NoParallelRequest(), fastapi_request), False
+    elif selected is not None:
+        runtime = await _resolve_runtime_for_info(selected)
+        _default_slots, _slots_clamped = _resolve_parallel_slots(_NoParallelRequest(), fastapi_request), False
+    else:
+        _default_slots, _slots_clamped = await _effective_default_slots(fastapi_request)
     # Size limits this host enforces, so editors reject what the server would reject with a 400.
     limits = {
         "max_bytes": max_extra_args_bytes(),
@@ -27507,9 +27588,15 @@ async def get_llama_flags(
             **limits,
         )
     try:
-        backend = get_llama_cpp_backend()
         # Off-loop: a cold cache runs `llama-server --help` with a 10s timeout.
-        capabilities = await asyncio.to_thread(type(backend).probe_server_capabilities)
+        # Explicit named queries do not create or touch a resident backend.
+        if runtime is not None:
+            capabilities = await asyncio.to_thread(LlamaCppBackend.probe_server_capabilities, runtime = runtime)
+            if capabilities.get("found") and not capabilities.get("supports_kv_unified"):
+                limits.update(default_parallel_slots = 1, parallel_slots_clamped = True)
+        else:
+            backend = get_llama_cpp_backend()
+            capabilities = await asyncio.to_thread(type(backend).probe_server_capabilities)
         flags = capabilities.get("flags") or {}
         switch_flags = list(capabilities.get("switch_flags") or ())
         # Read the probe's own result: a partial --help catalogue would mark later flags as typos.
@@ -27519,11 +27606,23 @@ async def get_llama_flags(
             and bool(capabilities.get("help_probe_ok", True))
         )
     except Exception as exc:  # noqa: BLE001 -- an unverifiable flag is not a failed request
-        logger.debug(f"llama-server flag catalogue unavailable: {exc}")
+        if runtime is None:
+            logger.debug(f"llama-server flag catalogue unavailable: {exc}")
+        else:
+            logger.debug("Selected llama.cpp flag catalogue unavailable")
         flags = {}
         switch_flags = []
         probe_ok = False
+    if runtime is not None and not runtime.allows_stock_recovery:
+        # Native help can contain arbitrary paths or text. Publish only safe
+        # parsed flag names and a generic support label for a foreign build.
+        flags = {flag: "Supported by selected runtime" for flag in flags
+                 if isinstance(flag, str) and _re.fullmatch(r"--?[A-Za-z0-9][A-Za-z0-9_-]{0,78}", flag)}
+        switch_flags = [flag for flag in switch_flags if flag in flags]
+        probe_ok = probe_ok and bool(flags)
     return LlamaFlagCatalogResponse(
+        llama_runtime_id = runtime.key.profile_id if runtime is not None else None,
+        llama_runtime_revision = runtime.public_revision if runtime is not None else None,
         flags = {str(k): str(v) for k, v in flags.items()},
         managed = sorted_managed_flags(),
         switch_flags = [str(flag) for flag in switch_flags],

@@ -1148,6 +1148,8 @@ class ValidateModelResponse(BaseModel):
     valid == True means from_identifier() succeeded and GGUF/LoRA/vision flags are available.
     """
 
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
     valid: bool = Field(..., description = "Whether the model identifier looks valid")
     message: str = Field(..., description = "Human-readable validation message")
     identifier: Optional[str] = Field(None, description = "Resolved model identifier")
@@ -1863,6 +1865,10 @@ class MlxOffloadStatus(BaseModel):
 
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
+
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
+    llama_runtime_stale: Optional[bool] = None
 
     gguf_lora: Optional[str] = Field(
         None,
@@ -2644,6 +2650,15 @@ class LoadProgressResponse(BaseModel):
     )
 
 
+class LlamaRuntimeInfoResponse(BaseModel):
+    """Nonexecuting selected runtime lookup, with no native filesystem paths."""
+    llama_runtime_id: str
+    llama_runtime_revision: Optional[str] = None
+    availability: Literal["default", "missing", "registered"]
+    build: Optional[int] = None
+    device_count: Optional[int] = None
+
+
 class LlamaFlagCatalogResponse(BaseModel):
     """Every llama-server flag THIS build documents, for validating pass-through args.
 
@@ -2652,9 +2667,11 @@ class LlamaFlagCatalogResponse(BaseModel):
     would reject a flag that works, or accept one that does not exist.
     """
 
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
     flags: dict[str, str] = Field(
         default_factory = dict,
-        description = "Flag name -> its help text, e.g. {'--top-k': 'top-k sampling ...'}",
+        description = "Flag name -> safe help or selected-runtime support description",
     )
     managed: list[str] = Field(
         default_factory = list,

@@ -556,3 +556,71 @@ def test_catalog_admission_uses_stock_maintenance_exclusion_without_mutating_sto
         with route._managed_admission_guard():
             pytest.fail("admitted with active stock job")
     assert not lock.locked() and job["marker"] == "unchanged"
+
+
+def test_selected_runtime_info_is_nonexecuting_and_flags_are_selected_only(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from routes import inference as ri, llama_runtime_profiles as rr
+    pid, binary = _register(tmp_path)
+    expected = cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(rr,"RUNTIME_PROFILES_ENABLED",True)
+    monkeypatch.setattr(ri,"get_llama_cpp_backend",lambda:pytest.fail("named detail initialized resident backend"))
+    monkeypatch.setattr(cls,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock finder")))
+    seen = []
+    def caps(cls,*args,**kw):
+        selected=kw.get("runtime")
+        assert selected is not None and selected.key == expected.key
+        seen.append(selected.public_revision)
+        return {"found":True,"help_probe_ok":True,"flags":{"--top-k":str(binary),"bad flag":"secret"},"switch_flags":["--top-k","bad flag"],"supports_kv_unified":False}
+    monkeypatch.setattr(cls,"probe_server_capabilities",classmethod(caps))
+    monkeypatch.setattr(ri,"_resolve_parallel_slots",lambda *a,**kw:4)
+    info = asyncio.run(ri.get_llama_runtime_info(llama_runtime_id=pid,current_subject="test"))
+    assert info["llama_runtime_id"] == pid and info["llama_runtime_revision"] == expected.public_revision
+    assert str(binary) not in str(info) and seen == []
+    managed = asyncio.run(ri.get_llama_flags(managed_only=True,llama_runtime_id=pid,current_subject="test"))
+    assert not managed.probe_ok and seen == []
+    result = asyncio.run(ri.get_llama_flags(llama_runtime_id=pid,current_subject="test"))
+    assert result.llama_runtime_revision == expected.public_revision and result.llama_runtime_id == pid
+    assert result.default_parallel_slots == 1 and result.parallel_slots_clamped and result.probe_ok
+    assert set(result.flags) == {"--top-k"} and str(binary) not in result.model_dump_json()
+    assert seen == [expected.public_revision]
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri.get_llama_runtime_info(llama_runtime_id=str(binary),current_subject="test"))
+    assert exc.value.status_code == 422
+
+
+def test_named_resident_public_identity_and_status_do_not_probe_default(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import LlamaCppBackend, GgufLoadIntent
+    from routes import inference as ri
+    pid,binary=_register(tmp_path)
+    runtime=LlamaCppBackend.resolve_selected_runtime(pid)
+    backend=SimpleNamespace(last_load_intent=GgufLoadIntent(model_identifier="org/model",runtime=runtime),is_loaded=True,_runtime_launch_capabilities={"supports_mtp":True})
+    monkeypatch.setattr(LlamaCppBackend,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock finder")))
+    monkeypatch.setattr(LlamaCppBackend,"probe_server_capabilities",classmethod(lambda cls,*a,**kw:pytest.fail("status executed native probe")))
+    fields=ri._resident_runtime_identity_fields(backend)
+    assert fields == {"llama_runtime_id":pid,"llama_runtime_revision":runtime.public_revision,"llama_runtime_stale":False}
+    assert str(binary) not in str(fields)
+    assert ri._probe_llama_cpp_status(backend) == (True,{})
+    profiles.LocalRuntimeApprovals().unregister(pid,profiles.read_registry()["revision"])
+    assert ri._resident_runtime_identity_fields(backend) == {**fields,"llama_runtime_stale":True}
+    assert ri._probe_llama_cpp_status(backend) == (True,{})
+
+
+def test_validate_resident_hint_rejects_same_weights_different_runtime(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+    from routes import inference as ri
+    from models.inference import ValidateModelRequest
+    a,_=_register(tmp_path,"A");b,_=_register(tmp_path,"B")
+    ra,rb=LlamaCppBackend.resolve_selected_runtime(a),LlamaCppBackend.resolve_selected_runtime(b)
+    backend=SimpleNamespace(last_load_intent=GgufLoadIntent(model_identifier="org/model",runtime=ra),is_loaded=True)
+    monkeypatch.setattr(ri,"get_llama_cpp_backend",lambda:backend)
+    monkeypatch.setattr(ri,"_resolves_to_resident",lambda *a,**kw:True)
+    opts=dict(model_identifier="org/model",config=SimpleNamespace(gguf_file="model.gguf"),is_gguf=True,native_grant_backed=False)
+    request=ValidateModelRequest(model_path="org/model",llama_runtime_id=b);request._resolved_llama_runtime=rb
+    assert not ri._validated_target_is_resident(request,**opts)
+    request=ValidateModelRequest(model_path="org/model",llama_runtime_id=a);request._resolved_llama_runtime=ra
+    assert ri._validated_target_is_resident(request,**opts)

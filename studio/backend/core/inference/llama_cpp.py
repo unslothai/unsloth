@@ -21933,6 +21933,24 @@ class LlamaCppBackend:
     def last_load_intent(self) -> Optional[GgufLoadIntent]:
         return self._last_load_intent
 
+    @property
+    def llama_runtime_id(self) -> Optional[str]:
+        if not self.is_loaded:
+            return None
+        runtime = getattr(self._last_load_intent, "runtime", None)
+        return runtime.key.profile_id if runtime is not None else "default"
+
+    @property
+    def llama_runtime_revision(self) -> Optional[str]:
+        runtime = getattr(self._last_load_intent, "runtime", None)
+        return runtime.public_revision if self.is_loaded and runtime is not None else None
+
+    @property
+    def llama_runtime_stale(self) -> Optional[bool]:
+        from utils.llama_runtime_resolution import resident_runtime_metadata
+        runtime = getattr(self._last_load_intent, "runtime", None)
+        return resident_runtime_metadata(runtime, loaded = self.is_loaded)["llama_runtime_stale"]
+
     def _runtime_matches_intent(
         self, intent: GgufLoadIntent, effective_extra_args: Optional[list[str]]
     ) -> bool:
