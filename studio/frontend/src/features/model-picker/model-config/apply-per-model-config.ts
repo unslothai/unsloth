@@ -259,6 +259,7 @@ export function perModelConfigsEqual(
     sameEngramPrecision(a.engramPrecision, b.engramPrecision) &&
     cleanTemplate(a.chatTemplateOverride) ===
       cleanTemplate(b.chatTemplateOverride) &&
+    a.llamaRuntimeId === b.llamaRuntimeId &&
     extraArgsSignature(a.llamaExtraArgs) === extraArgsSignature(b.llamaExtraArgs) &&
     gpuFieldsEqual(a, b)
   );

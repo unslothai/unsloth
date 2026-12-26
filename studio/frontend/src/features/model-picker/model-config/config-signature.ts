@@ -43,6 +43,7 @@ export function loadedConfigSignature(
     return "none";
   }
   return [
+    config.llamaRuntimeId ?? "",
     config.engine ?? "auto",
     config.enginePrecision ?? "auto",
     config.engineParallelism ?? "tensor",

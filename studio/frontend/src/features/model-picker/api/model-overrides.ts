@@ -24,9 +24,13 @@ import {
 } from "../model-config/per-model-config";
 import { forgetPerModelConfigsForOverrideKeys } from "../model-config/saved-run-settings";
 
+import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
+
 const OVERRIDES_URL = "/api/settings/openai-auto-switch/overrides";
 
 export interface ApiModelOverride {
+  // biome-ignore lint/style/useNamingConvention: API schema
+  llama_runtime_id?: string;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine?: InferenceEngineId;
@@ -328,6 +332,7 @@ export async function resolvePickConfig(
   const config = fromApiOverride(tuning, {
     ...DEFAULT_PER_MODEL_CONFIG,
     llamaExtraArgs: local?.llamaExtraArgs,
+    llamaRuntimeId: local?.llamaRuntimeId,
   });
   if (config.llamaExtraArgs) {
     config.llamaExtraArgs = dropShadowedExtraArgs(config.llamaExtraArgs, config);
@@ -437,6 +442,7 @@ export function fromApiOverride(
     chatTemplateOverride:
       override.chat_template_override ?? local.chatTemplateOverride,
     llamaExtraArgs: extraArgs,
+    llamaRuntimeId: isRuntimeId(override.llama_runtime_id) ? override.llama_runtime_id : local.llamaRuntimeId,
     gpuMemoryMode: override.gpu_memory_mode ?? local.gpuMemoryMode,
     gpuLayers: override.gpu_layers ?? local.gpuLayers,
     nCpuMoe: override.n_cpu_moe ?? local.nCpuMoe,
@@ -557,6 +563,9 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
   // Here absent means preserve, not default: omit undefined, send [] for a cleared box.
   if (config.llamaExtraArgs !== undefined) {
     payload.llama_extra_args = config.llamaExtraArgs ?? [];
+  }
+  if (isRuntimeId(config.llamaRuntimeId)) {
+    payload.llama_runtime_id = config.llamaRuntimeId;
   }
   if (config.gpuMemoryMode === "manual") {
     payload.gpu_memory_mode = "manual";

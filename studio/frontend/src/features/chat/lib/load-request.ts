@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ggufOnManagedEngine } from "../../../lib/managed-engine.ts";
+import { isRuntimeId } from "../../settings/api/llama-runtime-payload.ts";
 import type { LoadModelRequest } from "../types/api";
 import {
   type ServerTuningValues,
@@ -9,6 +10,9 @@ import {
 } from "./server-tuning-fields";
 
 export interface LlamaServerLoadSettings extends ServerTuningValues {
+  llamaRuntimeId?: string;
+  /** A load/validate constraint, never saved in per-model or portable settings. */
+  expectedLlamaRuntimeRevision?: string;
   reasoningBudget?: number | null;
   reasoningBudgetMessage?: string | null;
   nBatch?: number | null;
@@ -31,10 +35,18 @@ export function llamaServerLoadFields(
   const llamaServer = target.isGguf && !target.isDiffusion;
   // Only llama.cpp reads a standalone Engram table; the saved pick stays for a switch back.
   const engramTable = llamaServer && !ggufOnManagedEngine(true, target.engine);
+  const namedRuntimeScope = llamaServer && (target.engine == null || target.engine === "auto");
+  if (namedRuntimeScope && settings.llamaRuntimeId !== undefined && !isRuntimeId(settings.llamaRuntimeId)) {
+    throw new Error("Invalid selected llama.cpp runtime");
+  }
   // MLX enforces the budget itself, per reply.
   const budgeted = llamaServer || (target.isMlx === true && !target.isDiffusion);
   const mlx = target.isMlx === true && !target.isDiffusion;
   return {
+    ...(namedRuntimeScope && settings.llamaRuntimeId !== undefined
+      ? { llama_runtime_id: settings.llamaRuntimeId,
+          ...(settings.expectedLlamaRuntimeRevision ? { expected_llama_runtime_revision: settings.expectedLlamaRuntimeRevision } : {}) }
+      : {}),
     reasoning_budget: budgeted ? (settings.reasoningBudget ?? -1) : -1,
     reasoning_budget_message: budgeted
       ? (settings.reasoningBudgetMessage ?? "")

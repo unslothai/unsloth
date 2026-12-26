@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  installLocalStorageFake,
+  registerStoreStubResolver,
+} from "./helpers/kit.ts";
+registerStoreStubResolver();
+const { store } = installLocalStorageFake();
+const {
+  DEFAULT_PER_MODEL_CONFIG,
+  normalizePerModelConfig,
+  isDefaultConfig,
+  savePerModelConfig,
+  resolveInitialConfig,
+  toStoredPerModelConfig,
+} = await import(
+  "../src/features/model-picker/model-config/per-model-config.ts"
+);
+const { fromApiOverride, toApiOverride } = await import(
+  "../src/features/model-picker/api/model-overrides.ts"
+);
+const { perModelConfigsEqual } = await import(
+  "../src/features/model-picker/model-config/apply-per-model-config.ts"
+);
+const { loadedConfigSignature } = await import(
+  "../src/features/model-picker/model-config/config-signature.ts"
+);
+const { llamaServerLoadFields, validateRequestBody } = await import(
+  "../src/features/chat/lib/load-request.ts"
+);
+const profile = "00000000-0000-4000-8000-000000000001";
+const model = "org/test-GGUF";
+const cfg = { ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: profile };
+test("runtime-only per-quant config persists and older field-only configs retain their schema", () => {
+  store.clear();
+  assert.equal(
+    normalizePerModelConfig({ llamaRuntimeId: profile }).llamaRuntimeId,
+    profile,
+  );
+  assert.equal(
+    normalizePerModelConfig({ llamaRuntimeId: "C:/untrusted.exe" })
+      .llamaRuntimeId,
+    undefined,
+  );
+  assert.equal(isDefaultConfig(cfg), false);
+  assert.equal(
+    isDefaultConfig({ ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default" }),
+    false,
+  );
+  assert.equal(toStoredPerModelConfig(cfg).version, 19);
+  assert.equal(
+    toStoredPerModelConfig({ ...DEFAULT_PER_MODEL_CONFIG, kvCacheDtype: "f16" })
+      .version,
+    18,
+  );
+  assert.equal(savePerModelConfig(model, "Q4_K_M", cfg), true);
+  assert.equal(
+    resolveInitialConfig(model, "Q4_K_M").config.llamaRuntimeId,
+    profile,
+  );
+  assert.equal(
+    resolveInitialConfig(model, "Q8_0").config.llamaRuntimeId,
+    undefined,
+  );
+});
+test("API omission preserves a local choice and explicit Default replaces a named choice", () => {
+  assert.equal(toApiOverride(cfg).llama_runtime_id, profile);
+  assert.equal(
+    toApiOverride(DEFAULT_PER_MODEL_CONFIG).llama_runtime_id,
+    undefined,
+  );
+  assert.equal(
+    toApiOverride({ ...cfg, llamaRuntimeId: "default" }).llama_runtime_id,
+    "default",
+  );
+  assert.equal(fromApiOverride({}, cfg).llamaRuntimeId, profile);
+  assert.equal(
+    fromApiOverride({ llama_runtime_id: "default" }, cfg).llamaRuntimeId,
+    "default",
+  );
+  assert.equal(perModelConfigsEqual(cfg, DEFAULT_PER_MODEL_CONFIG), false);
+  assert.notEqual(
+    loadedConfigSignature(cfg),
+    loadedConfigSignature(DEFAULT_PER_MODEL_CONFIG),
+  );
+});
+test("only stock or alternate llama.cpp chat receives the exact selection and transient revision", () => {
+  const settings = { ...cfg, expectedLlamaRuntimeRevision: "a".repeat(64) };
+  const fields = llamaServerLoadFields(settings, {
+    isGguf: true,
+    isDiffusion: false,
+    engine: "auto",
+  });
+  assert.equal(fields.llama_runtime_id, profile);
+  assert.equal(
+    fields.expected_llama_runtime_revision,
+    settings.expectedLlamaRuntimeRevision,
+  );
+  for (const target of [
+    { isGguf: false, isDiffusion: false },
+    { isGguf: true, isDiffusion: true },
+    { isGguf: true, isDiffusion: false, engine: "vllm" },
+  ]) {
+    assert.equal(
+      llamaServerLoadFields(settings, target).llama_runtime_id,
+      undefined,
+    );
+  }
+  assert.equal(
+    llamaServerLoadFields(DEFAULT_PER_MODEL_CONFIG, {
+      isGguf: true,
+      isDiffusion: false,
+    }).llama_runtime_id,
+    undefined,
+  );
+  assert.equal(
+    llamaServerLoadFields(
+      { ...cfg, llamaRuntimeId: "default" },
+      { isGguf: true, isDiffusion: false },
+    ).llama_runtime_id,
+    "default",
+  );
+  const body = validateRequestBody(
+    {
+      model_path: model,
+      hf_token: null,
+      max_seq_length: 0,
+      load_in_4bit: true,
+      is_lora: false,
+      ...fields,
+    },
+    null,
+  );
+  assert.equal(body.llama_runtime_id, profile);
+  assert.equal(
+    body.expected_llama_runtime_revision,
+    settings.expectedLlamaRuntimeRevision,
+  );
+  assert.equal(
+    "expectedLlamaRuntimeRevision" in normalizePerModelConfig(settings),
+    false,
+  );
+});
+
+test("portable links never export or apply a machine-local runtime identifier", async () => {
+  const { createRunConfigLink, parseRunConfigLink } = await import(
+    "./helpers/sharing-links.ts"
+  );
+  const { mergeSharedRunConfig } = await import(
+    "../src/features/model-picker/sharing/fields.ts"
+  );
+  const url = createRunConfigLink({
+    config: { ...cfg, customContextLength: 8192 },
+  } as never);
+  assert.equal(url.includes(profile), false);
+  const imported = parseRunConfigLink(`${url}&llamaRuntimeId=default`);
+  assert.equal(imported.kind, "valid");
+  if (imported.kind === "valid") {
+    assert.equal("llamaRuntimeId" in imported.value.config, false);
+    assert.equal(
+      mergeSharedRunConfig(cfg, imported.value.config).llamaRuntimeId,
+      profile,
+    );
+  }
+});

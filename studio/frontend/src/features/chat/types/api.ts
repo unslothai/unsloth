@@ -64,6 +64,8 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  llama_runtime_id?: string;
+  expected_llama_runtime_revision?: string;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -140,6 +142,9 @@ export interface LoadModelRequest {
 }
 
 export interface ValidateModelResponse {
+  llama_runtime_id?: string | null;
+  llama_runtime_revision?: string | null;
+  llama_runtime_stale?: boolean | null;
   valid: boolean;
   message: string;
   identifier?: string | null;
@@ -236,6 +241,9 @@ export function isMultimodalResponse(
 }
 
 export interface LoadModelResponse {
+  llama_runtime_id?: string | null;
+  llama_runtime_revision?: string | null;
+  llama_runtime_stale?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -373,6 +381,9 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  llama_runtime_id?: string | null;
+  llama_runtime_revision?: string | null;
+  llama_runtime_stale?: boolean | null;
   /** The 4-bit setting the resident non-GGUF load was requested with; null for GGUF. */
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";

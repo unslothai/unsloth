@@ -68,6 +68,8 @@ export type SharedConfigKey = Exclude<
   | "npuPrefillChunkLen"
   | "npuImgPreResize"
   | "engine"
+  // Approved runtime profile IDs belong to one Studio registry, not to a portable link.
+  | "llamaRuntimeId"
   | "enginePrecision"
   | "engineParallelism"
   | "engineKvCacheDtype"

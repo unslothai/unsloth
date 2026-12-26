@@ -27,7 +27,11 @@ import {
   SEPARATE_DRAFT_MODEL_SPEC_TYPES,
 } from "@/lib/speculative-modes";
 
+import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
+
 export interface PerModelConfig {
+  /** Undefined preserves an unread server choice; explicit Default clears a named selection. */
+  llamaRuntimeId?: string;
   engineParallelism?: "tensor" | "pipeline" | "data";
   enginePrecision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engineKvCacheDtype?: "auto" | "fp8";
@@ -531,7 +535,9 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
 // v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto). v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
-const STORAGE_SCHEMA_VERSION = 18;
+// v19 adds the machine-local approved runtime identifier.
+const STORAGE_SCHEMA_VERSION = 19;
+const PRE_RUNTIME_SCHEMA_VERSION = 18;
 const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
@@ -611,6 +617,7 @@ const STORED_CONFIG_FIELDS = new Set([
   "engramPrecision",
   "chatTemplateOverride",
   "llamaExtraArgs",
+  "llamaRuntimeId",
   "gpuMemoryMode",
   "gpuLayers",
   "nCpuMoe",
@@ -1297,6 +1304,7 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
         ? partial.chatTemplateOverride
         : null,
     llamaExtraArgs: normalizeLlamaExtraArgs(partial.llamaExtraArgs),
+    ...(isRuntimeId(partial.llamaRuntimeId) ? { llamaRuntimeId: partial.llamaRuntimeId } : {}),
     ...normalizeGpuFields(partial),
     tensorSplit: normalizeTensorSplit(partial.tensorSplit, partial.selectedGpuIds),
   };
@@ -1323,11 +1331,14 @@ function normalize(raw: unknown): PerModelConfig {
 /** Oldest version that understands every present field, so older clients can still rewrite it.
   Only a TRUE disableVision needs v4; same for the tuning group and reasoning pair. */
 function storedSchemaVersion(normalized: PerModelConfig): number {
+  if (normalized.llamaRuntimeId !== undefined) {
+    return STORAGE_SCHEMA_VERSION;
+  }
   const mode = normalized.speculativeType;
   // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
   if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
-    return STORAGE_SCHEMA_VERSION;
+    return PRE_RUNTIME_SCHEMA_VERSION;
   }
   if (normalized.mlxPreserveDtype) {
     return PRE_KV_F16_PIN_SCHEMA_VERSION;
@@ -1530,6 +1541,7 @@ export function resolveOnlyRememberedGgufVariant(
 
 export function isDefaultConfig(config: PerModelConfig): boolean {
   return (
+    config.llamaRuntimeId === undefined &&
     (config.engine ?? "auto") === "auto" &&
     (config.enginePrecision ?? "auto") === "auto" &&
     (config.engineParallelism ?? "tensor") === "tensor" &&
