@@ -8870,7 +8870,16 @@ def _pipeline_parallel_env_refusals(
             "parameters the tensor parallel split replaces, so it would never update the model. Let the Trainer "
             "build the optimizer (TrainingArguments optim / learning_rate), or override create_optimizer."
         )
+    from .ep_native import ep_refuse_prebuilt_optimizer
     from .pp_env import pp_trainer_refusals
+    from .pp_native import pipeline_stage_of
+
+    if pipeline_stage_of(model) is None:  # the split below also cuts each stage's experts
+        ep_refuse_prebuilt_optimizer(
+            model,
+            _prebuilt_optimizer(trainer, init, args, kwargs),
+            _optimizer_kwargs_hold_params(trainer, init, args, kwargs),
+        )
 
     pp_trainer_refusals(
         type(trainer),

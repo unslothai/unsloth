@@ -454,3 +454,36 @@ def test_refused_at_launch(spec, world, match):
     from unsloth import parallel_env as pe
     with pytest.raises(ValueError, match = match):
         pe.translate(pe.parse_parallel_spec(spec), {"WORLD_SIZE": world})
+
+
+def test_an_optimizer_that_holds_the_experts_is_refused(monkeypatch, tmp_path):
+    """The split replaces the experts' parameters: such an optimizer would never train them."""
+    import torch
+    import transformers
+
+    from unsloth.models import _utils, pp_env, tp_env
+
+    for name, value in dict(WORLD_SIZE = "4", UNSLOTH_EP_SIZE = "2", UNSLOTH_PP_SIZE = "2").items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(tp_env, "_LAYOUT", tp_env._UNSET)
+    monkeypatch.setattr(tp_env, "_LAYOUT_SIGNATURE", None)
+    monkeypatch.setattr(pp_env, "pp_trainer_refusals", lambda *args, **kwargs: None)
+    _qwen3_moe(tmp_path)
+    model = transformers.Qwen3MoeForCausalLM.from_pretrained(tmp_path)
+    trainer = object.__new__(transformers.Trainer)
+    init = transformers.Trainer.__init__
+
+    def check(**given):
+        _utils._pipeline_parallel_env_refusals(trainer, init, (), dict(args = None, **given), model)
+
+    experts = [p for n, p in model.named_parameters() if ".experts." in n]
+    others = [p for n, p in model.named_parameters() if ".experts." not in n]
+    sgd = torch.optim.SGD
+    for given in (
+        dict(optimizers = (sgd(experts, 0.1), None)),
+        dict(optimizer_cls_and_kwargs = (sgd, dict(params = others))),
+    ):
+        with pytest.raises(NotImplementedError, match = "experts would never update"):
+            check(**given)
+    check()
+    check(optimizers = (sgd(others, 0.1), None))
