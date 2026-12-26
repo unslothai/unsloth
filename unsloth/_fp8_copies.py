@@ -35,9 +35,7 @@ def _lock(handle, exclusive):
     try:
         import fcntl
     except ImportError:
-        return (
-            True  # Windows: a folder with an open file cannot be renamed, which `remove` relies on
-        )
+        return True  # Windows cannot rename a folder with an open file: `remove` relies on it
     try:
         fcntl.flock(handle, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
     except (BlockingIOError, PermissionError):
@@ -48,7 +46,7 @@ def _lock(handle, exclusive):
 
 
 def hold(folder):
-    """Mark `folder` as used by this process until it ends; False when another process is removing it."""
+    """Mark `folder` as in use until this process ends; False when another process is removing it."""
     path = os.path.join(folder, IN_USE_FILE)
     if folder in _HELD:
         try:
@@ -60,7 +58,7 @@ def hold(folder):
     try:
         handle = open(path, "a+b")  # NFS shares a lock only on a file open for reading
     except OSError:
-        return os.path.isdir(folder)  # a read-only copy: nobody can remove it either
+        return os.path.isdir(folder)
     try:
         kept = _lock(handle, False) and os.path.samestat(os.fstat(handle.fileno()), os.stat(path))
     except OSError:
@@ -73,7 +71,6 @@ def hold(folder):
 
 
 def publish(partial, folder):
-    """Give a finished conversion its name, in use from the first moment; a copy that is already there stays."""
     if os.name != "nt":  # there an open file blocks the rename
         hold(partial)
     lock = _HELD.pop(partial, None)
@@ -93,7 +90,7 @@ def _last_used(folder):
     newest = 0
     for entry in os.scandir(folder):
         if not entry.name.endswith((".bin", ".safetensors")):
-            continue  # reading the record to find old copies is no use of them
+            continue
         info = entry.stat(follow_symlinks = False)
         newest = max(newest, info.st_mtime, info.st_atime)
     return newest
@@ -132,7 +129,7 @@ def remove(folder, even_unmarked = False):
 
 
 def _is_partial(name):
-    return re.search(r"\.partial-[^.-]*$", name) is not None  # a model may be named so too
+    return re.search(r"\.partial-[^.-]*$", name) is not None
 
 
 def _folders(root):
@@ -180,7 +177,6 @@ def _source(folder):
 
 
 def remove_replaced(folder, prefix):
-    """`prefix`: the names of the model's copies up to the digest of the weights."""
     if os.environ.get("UNSLOTH_FP8_KEEP_OLD_COPIES", "0") == "1":
         return []
     parent, source, gone = os.path.dirname(folder), _source(folder), []
