@@ -154,7 +154,6 @@ def test_python_children_are_told_to_emit_utf8() -> None:
             continue
         source = path.read_text(encoding = "utf-8")
         tree = ast.parse(source, filename = str(path))
-        # A file may build the environment in a function of its own.
         told = ["utf8_child_env", "PYTHONIOENCODING"]
         if "utf8_child_env(" in source and "sys.executable" in source:
             lines = source.splitlines()

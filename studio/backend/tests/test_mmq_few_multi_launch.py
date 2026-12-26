@@ -99,7 +99,6 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    # Other switches of the pinned build have tests of their own, and new ones join them.
     pinned = {KEY, "LLAMA_DEV_TOPK_NUCLEUS"} | {row.env for row in lc._PIN_OPT_INS}
     on = {k: v for k, v in (plans["m32"]["env_added"] or {}).items() if k not in pinned}
     assert on == dict(plans["m32_stock"]["env_added"] or {})
