@@ -3555,7 +3555,7 @@ def _single_text(content: Any) -> Optional[str]:
 def _template_shows_thoughts(
     template: str, preserve_thinking: Optional[bool]
 ) -> tuple[Optional[bool], Optional[bool]]:
-    """Whether the past thoughts of an answer and of a tool call (all Gemma 4 keeps) reach the render; None if unrenderable."""
+    """Whether the past thoughts of an answer and of a tool call reach the render; None if unrenderable."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
@@ -3611,8 +3611,6 @@ def _template_keeps_thoughts(template: str) -> tuple[bool, bool]:
 def _switch_for_thoughts_that_fit(
     backend, messages, tools, kwargs: Optional[dict]
 ) -> Optional[dict]:
-    """``kwargs`` of a request without a fit as it is sent: thoughts Studio adds stay while half of the
-    window is left."""
     if (
         not getattr(backend, "_adds_earlier_thoughts", False)
         or "preserve_thinking" in (kwargs or {})

@@ -880,7 +880,6 @@ def fit_old_thoughts_first(
     whole = lambda row: getattr(row, "whole", row)
 
     def leaving_out(given: list[dict], upto: int) -> list[dict]:
-        """``given`` with the thoughts of the turns up to that end left out and the later ones in."""
         return [
             whole(row)
             if ends.get(id(source_of(row)), upto + 1) > upto

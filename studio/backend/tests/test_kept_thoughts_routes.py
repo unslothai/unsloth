@@ -236,7 +236,6 @@ PICTURE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBO
     [
         ("short", None, 100_000, True, 0),
         ("short", None, 2, False, 1),
-        # A picture costs its tokens, not its text.
         ([PICTURE], 100, 32_000, True, 0),
         ([PICTURE] * 8, 100, 32_000, False, 1),
         # Many tokenizers give each digit its own token.
