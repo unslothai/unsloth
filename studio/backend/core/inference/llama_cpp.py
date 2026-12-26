@@ -6960,6 +6960,8 @@ _QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
 _QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
+# Memory of other programs shortens that context only where the cache would fall under this share.
+_QWEN4_COUNTED_OTHERS_MIN_CACHE_SHARE = 0.25
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
 # A cache miss uploads the expert over the host link, so a slow link wants a larger cache.
@@ -6967,6 +6969,13 @@ _QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK = 0.875
 # PCIe 3 x4 and its bandwidth twin PCIe 4 x2; PCIe 3 x8 and 4 x4 are unmeasured.
 _QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
+
+
+def _cache_share_beside_others(min_share: float, others_mib: int, expert_bytes: int) -> float:
+    if others_mib <= 0 or expert_bytes <= 0:
+        return min_share
+    held = others_mib * 1024 * 1024 / expert_bytes
+    return max(min_share - held, min(min_share, _QWEN4_COUNTED_OTHERS_MIN_CACHE_SHARE))
 
 
 def _weak_link_cache_cap(
@@ -30865,7 +30874,8 @@ class LlamaCppBackend:
             0 < held_mib
             and not beside
             and not reserve_mib
-            and moe_gpu_bytes // (1024 * 1024) + _LLAMA_FIT_TARGET_DEFAULT_MIB > total_mib - held_mib
+            and moe_gpu_bytes // (1024 * 1024) + _LLAMA_FIT_TARGET_DEFAULT_MIB
+            > total_mib - held_mib
         )
         own_mib, pool_mib = 0, total_mib
         own, ram_binds = None, False
@@ -33804,6 +33814,7 @@ class LlamaCppBackend:
         unloaded_expert_bytes: int = 0,
         launch_holds: Optional[Callable[[int], bool]] = None,
         lazy_bytes: int = 0,
+        others_mib: int = 0,
     ) -> int:
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
@@ -33830,6 +33841,7 @@ class LlamaCppBackend:
                 lambda c, n = n_gpus, base = base: kv_bytes(c)
                 + max(0, mtp_bytes(c) - base)
                 + cc_bytes(c, n),
+                share = _SPILLED_MOE_CTX_SHARE * (1 + others_mib * 1024 * 1024 / budget),
                 holds = launch_holds,
             )
             if ctx > floor:
@@ -33851,9 +33863,12 @@ class LlamaCppBackend:
         mtp_bytes: Callable[[int], float],
         cc_bytes: Callable[..., float],
         unloaded_expert_bytes: int = 0,
+        others_mib: int = 0,
         step: int = 256,
     ) -> tuple[int, Optional[float]]:
-        """Largest context whose projected expert cache holds min_share, else the lower bound; with its share."""
+        """Largest context whose projected expert cache holds min_share, else the lower bound; with its share.
+
+        others_mib, held by other programs, is not charged to the context while the cache keeps its smaller share."""
         try:
             scan = self._gguf_tensor_scan(model_path)
         except Exception:
@@ -33863,6 +33878,7 @@ class LlamaCppBackend:
         budget = budget_mib(subset) * 1024 * 1024
         if ctx <= 0 or experts <= 0 or dense <= 0 or budget <= 0:
             return ctx, None
+        min_share = _cache_share_beside_others(min_share, others_mib, experts)
 
         def _share(c: int) -> float:
             cache = budget - dense - kv_bytes(c) - mtp_bytes(c) - cc_bytes(c, n_gpus)
@@ -41990,6 +42006,36 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _rocm_qwen4_lends(self, binary: Optional[str], model_path: Optional[str], ctx: int) -> bool:
+        """Whether the launch will lend unused KV to the expert cache (the ROCm LLAMA_KV_LEND row)."""
+        free = self._card_class_free_mib()
+        if (
+            not binary
+            or getattr(self, "_architecture", None) not in _QWEN4_ARCHS
+            or not free
+            or len(free) != 1
+            or not _KV_LEND_FREE_MIB_16[0] < free[0] <= _KV_LEND_FREE_MIB_16[1]
+            or _moe_switch("UNSLOTH_KV_LEND") == "off"
+            or "LLAMA_KV_LEND" in os.environ
+            or self._mtp_draft_gpu_backend(binary) != "rocm"
+        ):
+            return False
+        cmd = ["-m", str(model_path or ""), "-c", str(ctx), "--moe-cache-mib", "auto"]
+        libs = _llama_lib_dir(binary)
+        return (
+            _kv_lend_q4_k_xl_launch(cmd, {})
+            and _lib_reads_env(libs, _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND")
+            and _lib_has_bytes(libs, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
+        )
+
+    def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
+        """Free memory that picks a card's measured switches: programs beside it do not make it a smaller card."""
+        free = getattr(self, "_detected_gpu_free_mib", None)
+        others = getattr(self, "_amd_others_fit_mib", 0)
+        if not free or len(free) != 1 or not 0 < others < _WINDOWS_AMD_OTHERS_MIN_MIB:
+            return free
+        return (free[0] + others,)
+
     def _pin_opt_in_spawn_env(
         self,
         cmd: Sequence[str],
@@ -42061,7 +42107,7 @@ class LlamaCppBackend:
             backend = _pin_backend,
             n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
             weights_on_cpu = _pin_weights_on_cpu,
-            gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
+            gpu_free_mib = self._card_class_free_mib(),
             hip_arch = _pin_hip_arch,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
@@ -42572,6 +42618,7 @@ class LlamaCppBackend:
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
             _spill_mtp_share: Optional[float] = None
+            _spill_mtp_lent_share: Optional[float] = None
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
             _spill_cache_floor_kv: dict[str, bool] = {}
@@ -44025,6 +44072,7 @@ class LlamaCppBackend:
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = self._amd_others_fit_mib = 0
+                _ctx_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -44204,6 +44252,12 @@ class LlamaCppBackend:
                         (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                         self._moe_gpu_weight_bytes(model_path, gguf_size, extra_args),
                     )
+                    if (
+                        0 < _amd_others_mib < _WINDOWS_AMD_OTHERS_MIN_MIB
+                        and _gpu_mem[0][2] > 0
+                        and not self._rocm_plans_as_apu(binary)
+                    ):
+                        _ctx_others_mib = _amd_others_mib
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -48241,6 +48295,7 @@ class LlamaCppBackend:
                                                 else 0
                                             ),
                                             lazy_bytes = _auto_ctx_lazy_bytes(),
+                                            others_mib = _ctx_others_mib,
                                             # The launch keeps every GPU, so each must hold its compute reserve.
                                             launch_holds = lambda c, _g = tuple(ranked): (
                                                 self._every_gpu_holds_reserve(
@@ -48281,11 +48336,9 @@ class LlamaCppBackend:
                                                 * 1024
                                                 * 1024,
                                                 model_size,
-                                                # ROCm keeps the whole-GGUF gate (the mapped-load trade is measured on CUDA only),
-                                                # unless hidden memory shrank the budget: the long context would cost MTP there.
+                                                # ROCm keeps the whole-GGUF gate: the mapped-load trade is measured on CUDA only.
                                                 (lambda: 0)
-                                                if not _amd_others_mib
-                                                and self._llama_server_runs_on_rocm(binary)
+                                                if self._llama_server_runs_on_rocm(binary)
                                                 else lambda: self._lazy_read_host_bytes(
                                                     model_path,
                                                     caps = server_caps,
@@ -48319,6 +48372,21 @@ class LlamaCppBackend:
                                                     [g[0] for g in ranked]
                                                 )
                                             )
+                                            _unloaded_experts = (
+                                                self._unloaded_nextn_bytes(
+                                                    model_path, experts_only = True
+                                                )
+                                                if _nextn_unloaded
+                                                else 0
+                                            )
+                                            _cache_need = _cache_share_beside_others(
+                                                _QWEN4_SPILL_MIN_CACHE_SHARE,
+                                                _ctx_others_mib,
+                                                (self._gguf_tensor_scan(model_path) or (0, 0, 0))[2]
+                                                - _unloaded_experts
+                                                if _ctx_others_mib
+                                                else 0,
+                                            )
                                             _cache_cap_of = functools.partial(
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
@@ -48335,13 +48403,8 @@ class LlamaCppBackend:
                                                 kv_bytes = _kv_bytes,
                                                 mtp_bytes = _mtp_bytes,
                                                 cc_bytes = _cc_bytes,
-                                                unloaded_expert_bytes = (
-                                                    self._unloaded_nextn_bytes(
-                                                        model_path, experts_only = True
-                                                    )
-                                                    if _nextn_unloaded
-                                                    else 0
-                                                ),
+                                                unloaded_expert_bytes = _unloaded_experts,
+                                                others_mib = _ctx_others_mib,
                                             )
 
                                             if _cache_share > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
@@ -48426,12 +48489,15 @@ class LlamaCppBackend:
                                                     bool(
                                                         _got < _want
                                                         and _share is not None
-                                                        and _share < _QWEN4_SPILL_MIN_CACHE_SHARE
+                                                        and _share < _cache_need
                                                     )
                                                 )
                                                 if _got < _want:
                                                     _spill_cache_cap.update(
-                                                        uncapped = _want, ctx = _got, share = _share
+                                                        uncapped = _want,
+                                                        ctx = _got,
+                                                        share = _share,
+                                                        need = _cache_need,
                                                     )
                                                 return _got
 
@@ -48749,6 +48815,25 @@ class LlamaCppBackend:
                                         _notes.clear()
                                         _notes.update(_kept)
                             _cache_kv_stepped = False
+                            if (
+                                _ctx_others_mib
+                                and _kv_step_chosen is None
+                                and not _qwen4_ctx_policy
+                                and "q8_0" in _kv_step_types
+                                and _kv_step_spilled.get(None)
+                            ):
+                                # With their memory charged to the context, q8_0 may hold today's tokens in less.
+                                _others_mib, _ctx_others_mib = _ctx_others_mib, 0
+                                _q8_reach = (
+                                    _kv_step_reach("q8_0")
+                                    if _kv_step_reach(None) < _kv_step_target
+                                    else 0
+                                )
+                                if _q8_reach >= _kv_step_reaches[0][1]:
+                                    _kv_step_chosen = "q8_0"
+                                    _kv_step_reaches.append(("q8_0", _q8_reach))
+                                else:
+                                    _ctx_others_mib = _others_mib
                             if (
                                 _kv_step_chosen is None
                                 and "q8_0" in _kv_step_types
@@ -50482,7 +50567,9 @@ class LlamaCppBackend:
                         )
                         return _need - _free * 1024 * 1024
 
-                    def _moe_resident_share_now(lent_cells: int = 0) -> Optional[float]:
+                    def _moe_resident_share_now(
+                        lent_cells: int = 0, others_mib: int = 0
+                    ) -> Optional[float]:
                         if self.n_moe_layers <= 0:
                             return None
                         try:
@@ -50497,6 +50584,7 @@ class LlamaCppBackend:
                                 _short -= _QWEN4_WINDOW_HOST_BYTES - _QWEN4_WINDOW_PLAN_DEVICE_BYTES
                             if 0 < lent_cells < effective_ctx:
                                 _short -= _kv_bytes(effective_ctx) - _kv_bytes(lent_cells)
+                            _short -= others_mib * 1024 * 1024
                             return _moe_resident_expert_share(_short, _scan[2])
                         except Exception as e:
                             logger.debug(f"MoE resident share unpriceable ({e})")
@@ -51296,6 +51384,8 @@ class LlamaCppBackend:
                             and (_kv_step_chosen is None or _flashnext_kv_stepped)
                             # The cache serves the experts: a context cap buys no decode back.
                             and not _cache_room_rule
+                            # Memory of other programs costs the larger batch, not the context.
+                            and not _ctx_others_mib
                         ):
                             _raised = (
                                 n_batch,
@@ -53177,6 +53267,10 @@ class LlamaCppBackend:
                         _rocm_pin_for_cache_only = self._rocm_pin_past_share
                     if self._moe_cache_on_any_spill(model_path):
                         _spill_mtp_share = _moe_resident_share_now()
+                        if _ctx_others_mib and self._rocm_qwen4_lends(
+                            binary, model_path, effective_ctx
+                        ):
+                            _spill_mtp_lent_share = _moe_resident_share_now(_KV_LEND_CELLS)
                     if _moe_cache_candidate:
                         _moe_cache_switch = _moe_switch(_MOE_CACHE_ENV)
                         _moe_share = (
@@ -53941,6 +54035,7 @@ class LlamaCppBackend:
                             )
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
+                            _spill_mtp_lent_share = None
                         _raise_rides_cache = False
 
                     def _all_moe_raise_admits() -> bool:
@@ -54929,7 +55024,8 @@ class LlamaCppBackend:
                 )
                 _cache_floor_live = bool(
                     _cache_capped_live
-                    and (_spill_cache_cap.get("share") or 0.0) < _QWEN4_SPILL_MIN_CACHE_SHARE
+                    and (_spill_cache_cap.get("share") or 0.0)
+                    < _spill_cache_cap.get("need", _QWEN4_SPILL_MIN_CACHE_SHARE)
                 )
                 _spill_mtp_paging_avail = (
                     self._host_ram_budget_mib() if _moe_cache_refused_need is not None else None
@@ -54947,8 +55043,14 @@ class LlamaCppBackend:
                 _spill_mtp_cached = bool(
                     _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                 )
+                _spill_mtp_floor_share = _spill_mtp_share
+                if _spill_mtp_cached:
+                    _spill_mtp_floor_share = _spill_mtp_lent_share or _spill_mtp_share
+                elif _ctx_others_mib and _spill_mtp_share is not None:
+                    # An RX 9070 XT with 32 GB of RAM and no expert cache wrote half as fast without MTP (#23388).
+                    _spill_mtp_floor_share = _moe_resident_share_now(others_mib = _ctx_others_mib)
                 _spill_mtp_under_floor = _spill_mtp_below_floor(
-                    _spill_mtp_share,
+                    _spill_mtp_floor_share,
                     cached = _spill_mtp_cached,
                     counted_others = _amd_others_mib > 0,
                 )
@@ -54970,7 +55072,7 @@ class LlamaCppBackend:
                         "Auto: the routed experts keep a %.3f resident share on the GPU, under the %.2f "
                         "spilled MTP floor (%s the expert cache); standing the MTP head down. "
                         "Choose MTP explicitly, or set a draft depth, to force it.",
-                        _spill_mtp_share or 0.0,
+                        _spill_mtp_floor_share or 0.0,
                         _spill_mtp_floor(
                             cached = _spill_mtp_cached, counted_others = _amd_others_mib > 0
                         ),

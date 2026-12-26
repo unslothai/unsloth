@@ -3,70 +3,105 @@
 
 import _launch_plan_harness as H
 import pytest
+from core.inference import llama_cpp as L
 
 pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
-HELD = (0, 1638, 2560)
+SPILLS = (QWEN, GEMMA, "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
+HELD = (0, 717, 1638, 2560)
+LOW_RAM_MIB = 18 * 1024
 
 
 def _cid(
     model,
     held,
     ram = 64,
+    low = "",
 ):
-    return f"rocm-win|{model}|v16|g4|r{ram}|held{held}"
+    return f"rocm-win|{model}|v16|g4|r{ram}|held{held}{low}"
 
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     H.needs_fork()
-    profiles = {
-        f"held{held}": {
-            "wddm": {
-                "own": TOTAL,
-                "Dedicated Usage": held,
-                "Shared Usage": 0,
-                "Total Committed": held,
-            }
+    profiles = {}
+    for held in HELD:
+        counters = {
+            "own": TOTAL,
+            "Dedicated Usage": held,
+            "Shared Usage": 0,
+            "Total Committed": held,
         }
-        for held in HELD
-    }
-    cids = [_cid(m, held) for m in (QWEN, GEMMA, DENSE) for held in HELD]
-    cids += [_cid(QWEN, 1638, ram = 32)]
-    rows = H.plan_variants(tmp_path_factory.mktemp("plans"), [(cids, {})], profiles)[0]
-    return {cid: (row[0]["argv"], row[1]) for cid, row in rows.items()}
+        profiles[f"held{held}"] = {"wddm": counters}
+        profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB}
+    cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
+    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low")]
+    # The names of the llama.cpp release decide which switches a launch gets.
+    rows = H.plan_variants(
+        tmp_path_factory.mktemp("plans"), [(cids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
+    )[0]
+    return {cid: (row[0], row[1]) for cid, row in rows.items()}
 
 
-def _flag(argv, name):
-    return int(argv[argv.index(name) + 1])
+def _flag(row, name):
+    argv = row[0]["argv"]
+    return argv[argv.index(name) + 1] if name in argv else None
 
 
-@pytest.mark.parametrize("model", [QWEN, GEMMA])
+def _drafts(row):
+    return _flag(row, "--spec-type"), _flag(row, "--spec-draft-n-max")
+
+
+@pytest.mark.parametrize("model", SPILLS)
 @pytest.mark.parametrize("held", HELD[1:])
 def test_a_spilling_moe_stays_inside_the_memory_that_is_left(plans, model, held):
-    argv = plans[_cid(model, held)][0]
     _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
-    assert free - _flag(argv, "--fit-target") + held <= total - 512
-    assert _flag(argv, "-c") >= 65536
+    target = int(_flag(plans[_cid(model, held)], "--fit-target"))
+    assert free - target + held <= total - 512
 
 
-def test_qwen4_trades_context_for_the_expert_cache(plans):
-    ctx = [_flag(plans[_cid(QWEN, held)][0], "-c") for held in HELD]
-    assert ctx == sorted(ctx, reverse = True) and len(set(ctx)) == 3
+@pytest.mark.parametrize("model", SPILLS)
+@pytest.mark.parametrize("held", HELD[1:])
+def test_programs_beside_a_moe_cost_no_context_slot_or_drafter(plans, model, held):
+    empty, beside = plans[_cid(model, 0)], plans[_cid(model, held)]
+    assert int(_flag(beside, "-c")) >= int(_flag(empty, "-c")) >= 65536
+    assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
+    assert _drafts(beside) == _drafts(empty)
 
 
 @pytest.mark.parametrize("held", HELD)
-def test_qwen4_keeps_its_drafter(plans, held):
-    assert "draft-mtp" in plans[_cid(QWEN, held)][0]
+@pytest.mark.parametrize("ram", [32, 64])
+def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
+    assert plans[_cid(QWEN, held, ram)][0]["env_added"].get("LLAMA_KV_LEND") == "20480"
 
 
-def test_32_gb_of_ram_gives_up_context_before_the_drafter(plans):
-    small, large = plans[_cid(QWEN, 1638, ram = 32)][0], plans[_cid(QWEN, 1638)][0]
-    assert "draft-mtp" in small
-    assert _flag(small, "-c") == _flag(large, "-c")
+@pytest.mark.parametrize("held", HELD)
+def test_qwen4_drafts_without_the_expert_cache_too(plans, held):
+    row = plans[_cid(QWEN, held, 32, "low")]
+    assert _flag(row, "--moe-cache-mib") is None
+    assert _drafts(row) == ("draft-mtp", "2")
+    assert _flag(row, "-c") == _flag(plans[_cid(QWEN, 0, 32, "low")], "-c")
 
 
 def test_a_dense_model_keeps_its_layers(plans):
     assert len({plans[_cid(DENSE, held)][1] for held in HELD}) == 1
+
+
+def test_the_context_gives_way_where_the_expert_cache_would_be_too_small():
+    share = L._cache_share_beside_others
+    assert share(0.4, 0, 20 << 30) == 0.4
+    assert share(0.4, 1024, 20 << 30) == pytest.approx(0.35)
+    assert share(0.4, 2900, 12 << 30) == 0.25
+    assert share(0.2, 2900, 12 << 30) == 0.2
+
+
+@pytest.mark.parametrize(
+    "free, others, seen",
+    [((13808,), 2431, (16239,)), ((12000,), 3072, (12000,)), ((8000, 8000), 1024, (8000, 8000))],
+)
+def test_programs_beside_a_model_do_not_make_a_smaller_card(free, others, seen):
+    backend = L.LlamaCppBackend.__new__(L.LlamaCppBackend)
+    backend._detected_gpu_free_mib, backend._amd_others_fit_mib = free, others
+    assert backend._card_class_free_mib() == seen
