@@ -1,4 +1,4 @@
-# scripts/lint_workflow_triggers.py bans pull_request paths.
+# Refuses pull_request_target and cache keys shared by PR and publish workflows (fork poisoning); never add a paths filter.
 
 name: Workflow trigger lint
 

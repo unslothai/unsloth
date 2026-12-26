@@ -76,7 +76,7 @@ def find_ours(
     horizon_hours: float = LISTING_HORIZON_HOURS,
     deadline: float | None = None,
 ) -> list[dict]:
-    """max_age_hours is the reap ceiling applied later, not a listing cutoff; overdue kernels must be listed."""
+    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours is applied later, not here."""
     now = now or datetime.now(timezone.utc).replace(tzinfo = None)
     found: list[dict] = []
     for page in range(1, max_pages + 1):

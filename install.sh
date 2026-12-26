@@ -759,7 +759,7 @@ _absolutize_uv_cache_dir() {
     printf '%s\n' "$_uv_cache_path"
 }
 
-# Real create: mkdir -p passes an # unwritable dir and -w lies; mktemp avoids planted symlinks.
+# Real create: mkdir -p passes an unwritable dir and -w lies; mktemp avoids planted symlinks.
 _uv_cache_root_is_writable() {
     mkdir -p "$1" 2>/dev/null || return 1
     _uv_root_probe=$(mktemp "$1/.unsloth-write-probe.XXXXXX" 2>/dev/null) || return 1
@@ -1626,7 +1626,7 @@ _css_read_valid_install_id() (
     fi
 )
 
-# ── Helper: create desktop shortcuts
+# ── Helper: create desktop shortcuts and launcher script ──
 create_studio_shortcuts() {
     _css_exe="$1"
     _css_os="$2"
@@ -4073,7 +4073,7 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
         fi
         exit 1
     fi
-    # A kept old uv still trusts the emSign CA, so use the OS store; UV_SYSTEM_CERTS=0 opts out.
+    # A kept old uv still trusts the emSign CA, so use the OS store (before 0.11 only UV_NATIVE_TLS); UV_SYSTEM_CERTS=0 opts out.
     if [ "$_uv_refreshed" = false ] && [ "${UV_SYSTEM_CERTS:-1}" != 0 ] \
        && { [ "$(uname -s)" = Darwin ] || [ -r /etc/ssl/certs/ca-certificates.crt ] || [ -r /etc/pki/tls/certs/ca-bundle.crt ]; }; then
         export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-1}" UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
@@ -7274,7 +7274,7 @@ _TAURI_GPU_BRANCH=$(_tauri_gpu_branch "$_TAURI_TORCH_INDEX_FAMILY" "$_amd_gpu_ra
 tauri_diag_marker "$_TAURI_GPU_BRANCH" "$_TAURI_TORCH_INDEX_FAMILY"
 
 
-# ── GPU detection: ask the resolved index, as a pin names a wheel family, not a card.
+# ── GPU detection summary: asks the resolved index, as a pin names a wheel family, not a card ──
 if _has_usable_nvidia_gpu && \
    { [ "$_torch_index_pinned" = true ] || ! _torch_index_url_is_rocm "$TORCH_INDEX_URL"; }; then
     _nv_banner_fields

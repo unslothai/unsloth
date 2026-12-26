@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Caps fit the real frontend closure. # ─────────────────────────────────────────────────────────────
+# Caps fit the real frontend closure.
 HARD_MAX_TARBALL_BYTES = 256 * 1024 * 1024
 HARD_MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
 HARD_MAX_BINARY_FILE_BYTES = 256 * 1024 * 1024
@@ -118,7 +118,7 @@ def _looks_binary(name: str, header: bytes) -> bool:
 
 ALLOWED_DOWNLOAD_HOST = "registry.npmjs.org"
 
-# Mirrors scripts/scan_packages.py. # ─────────────────────────────────────────────────────────────
+# Mirrors scripts/scan_packages.py.
 
 CRITICAL = "CRITICAL"
 HIGH = "HIGH"
@@ -162,7 +162,7 @@ class PackageEntry:
         return f"{self.name}@{self.version}"
 
 
-# Keep IOC patterns short and factual. # ─────────────────────────────────────────────────────────────
+# Keep IOC patterns short and factual.
 KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
     "router_init.js": (HIGH, "filename associated with TanStack worm"),
     "tanstack_runner.js": (HIGH, "filename associated with TanStack worm"),
@@ -1007,7 +1007,7 @@ def _ioc_evidence(text: str, needle: str) -> str:
 LIFECYCLE_HOOKS = ("preinstall", "install", "postinstall", "prepare")
 
 
-# Strings stay: droppers hide payloads there. # ─────────────────────────────────────────────────────────────
+# Strings stay: droppers hide payloads there.
 
 _JS_FAMILY_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
 
@@ -1526,7 +1526,7 @@ def scan_one(pkg: PackageEntry, workspace: Path) -> tuple[list[Finding], str | N
             pass
 
 
-# Baseline keys include an evidence hash. # ─────────────────────────────────────────────────────────────
+# Baseline keys include an evidence hash.
 
 _DEFAULT_BASELINE_PATH = str(Path(__file__).resolve().parent / "scan_npm_packages_baseline.json")
 

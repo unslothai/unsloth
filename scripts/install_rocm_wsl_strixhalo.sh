@@ -169,7 +169,7 @@ fi
 echo "${ROCM_DIR}/lib" | $SUDO tee /etc/ld.so.conf.d/rocm.conf >/dev/null
 $SUDO ldconfig
 
-# ── Step 4: persist environment
+# ── Step 4: persist environment system-wide ──
 say "Persisting ROCm-on-WSL environment"
 _envfile="/etc/profile.d/unsloth-rocm-wsl.sh"
 $SUDO tee "$_envfile" >/dev/null <<EOF
@@ -192,7 +192,7 @@ export HSA_ENABLE_DXG_DETECTION=1
 export PATH="${ROCM_DIR}/bin:${PATH}"
 export LD_LIBRARY_PATH="${ROCM_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
-# ── Step 5:
+# ── Step 5: verify the runtime enumerates the GPU ──
 say "Verifying rocminfo enumerates the GPU over DXG"
 # `grep -q` would SIGPIPE rocminfo, which pipefail reports as a failure.
 _rocminfo_out="$(rocminfo 2>/dev/null || true)"

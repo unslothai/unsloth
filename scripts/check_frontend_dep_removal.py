@@ -259,7 +259,7 @@ def classify(pkg: str, file: str, content: str) -> str | None:
 
 
 def lockfile_root_sync(head_pkg: dict, head_lock: dict) -> list[str]:
-    """Warns when package.json changed but npm install was not re-run."""
+    """Warns when the lockfile's root dep map disagrees with package.json (npm install was not re-run)."""
     warnings = []
     if not head_lock:
         return warnings

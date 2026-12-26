@@ -418,7 +418,7 @@ while IFS= read -r -d '' f; do
         continue
     fi
     mkdir_keep_owner "$(dirname "$dst")"
-    # JupyterLab serves $DEST; an in-place copy exposes half-written JSON.
+    # JupyterLab serves $DEST: an in-place copy exposes half-written JSON and overwrites a save made since the hash check.
     new="$(dirname "$dst")/.unsloth_nb_new.$$"
     if cp -a "$f" "$new" 2>/dev/null; then
         # Hash the staged copy: a save landing meanwhile must not be recorded as pristine.

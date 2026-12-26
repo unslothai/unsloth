@@ -211,7 +211,7 @@ def _cache_withs(node):
 
 
 def _scoped_cache_keys(path: Path) -> list:
-    """Returns (job id, key): step ids, as in `${{ steps.probe.outputs.key }}`, are unique only within a job."""
+    """Returns (job id, key) pairs: step ids, as in `${{ steps.probe.outputs.key }}`, are unique only within a job."""
     doc = _parse(path)
     out = []
     jobs = doc.get("jobs") if isinstance(doc, dict) else None

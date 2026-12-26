@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Cells must materialise before installing: the control leg installs from a pin file the notebook carries."""
+"""Per-leg venvs need --seed and UV_SYSTEM_PYTHON=0, or installs land in one shared tree; materialise cells before installing."""
 
 from __future__ import annotations
 

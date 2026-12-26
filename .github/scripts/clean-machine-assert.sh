@@ -49,7 +49,7 @@ _git_line_remotes() {
     | sed 's/\.git$//'
 }
 
-# This fetches what the checkout's .gitmodules names, which is the pinned requirement's only under uv.
+# `submodule update` fetches what .gitmodules names, which is the pinned requirement's own only in uv's checkouts.
 _ran_in_uv_checkout() {
   # git-v0 up to uv 0.12, git-v1 from 0.13.
   _ran_under "$1" "${UV_CACHE_DIR%/}/git-v1/checkouts/" \

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Uses /cancel, never /force-cancel, which would skip always() cleanup.
+# Untrusted branch names reach the shell only via env; /cancel, never /force-cancel, which skips always() cleanup.
 
 name: Cancel closed PR runs
 

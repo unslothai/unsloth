@@ -1776,7 +1776,7 @@ def _pypi_json(name: str, version: str | None = None) -> dict | None:
 
 
 def _release_files(meta: dict, version: str | None) -> list[dict]:
-    """A missing or empty pin returns [], never the latest, so a yanked or bad pin fails closed."""
+    """A pin with no release files returns [], never the latest, so a yanked or bad pin fails closed."""
     if version is not None:
         return meta.get("releases", {}).get(version) or []
     return meta.get("urls", []) or []

@@ -39,7 +39,7 @@ concurrency:
 permissions:
   contents: read
 
-# Retries only; no integrity check is relaxed. # ─────────────────────────────────────────────────────────────
+# Retries only; no integrity check is relaxed.
 env:
   PIP_RETRIES: "10"
   PIP_DEFAULT_TIMEOUT: "60"
@@ -52,7 +52,7 @@ env:
   NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "60000"
 
 jobs:
-  # Each audit step runs even if another fails. # ─────────────────────────────────────────────────────────────
+  # Each audit step runs even if another fails.
   advisory-audit:
     name: advisory audit (pip + npm + cargo)
     runs-on: ubuntu-latest
@@ -230,7 +230,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Catches attacks before an advisory exists. # ─────────────────────────────────────────────────────────────
+      # Catches attacks before an advisory exists.
       - name: Lockfile supply-chain audit (pre-install scan)
         run: |
           python3 scripts/lockfile_supply_chain_audit.py
@@ -349,7 +349,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Finds logic bugs that pattern scans miss. # ─────────────────────────────────────────────────────────────
+      # Finds logic bugs that pattern scans miss.
       - name: Semgrep (supply-chain + python rule packs)
         continue-on-error: true
         run: |
@@ -422,9 +422,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # No Trivy: its action tags were hijacked. # ─────────────────────────────────────────────────────────────
+      # No Trivy: its action tags were hijacked.
 
-      # Verified secrets only; PRs scan base..head. # ─────────────────────────────────────────────────────────────
+      # Verified secrets only; PRs scan base..head.
       - name: TruffleHog (secrets in diff)
         continue-on-error: true
         uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
@@ -465,7 +465,7 @@ jobs:
             ls sbom/ | sed 's/^/- sbom\//'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Mutable tags enabled the tj-actions attack. # ─────────────────────────────────────────────────────────────
+      # Mutable tags enabled the tj-actions attack.
       - name: GitHub Actions pinning verifier
         continue-on-error: true
         run: |
@@ -513,7 +513,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Advisory: requirements may lack hash pins. # ─────────────────────────────────────────────────────────────
+      # Advisory: requirements may lack hash pins.
       - name: Hash-pin verifier (Python requirements)
         continue-on-error: true
         run: |
@@ -821,7 +821,7 @@ jobs:
           path: logs-scan-npm.txt
           retention-days: 30
 
-  # npm audit signatures is advisory. # ─────────────────────────────────────────────────────────────
+  # npm audit signatures is advisory.
   npm-provenance-and-install-scripts:
     name: npm provenance + new install-script diff
     runs-on: ubuntu-latest

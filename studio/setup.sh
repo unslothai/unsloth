@@ -3425,7 +3425,7 @@ else
 fi
 _frontend_bg_reap
 
-# ── 6b. Pre-install transformers 5.x sidecars
+# ── 6b. Pre-install transformers 5.x sidecars ──
 _target_has_pkg_version() {
     _thpv_dir="$1"
     _thpv_pkg="$2"

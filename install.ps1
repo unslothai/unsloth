@@ -713,7 +713,7 @@ function Install-UnslothStudio {
         return ($u.Host.ToLowerInvariant() -eq "pypi.org")
     }
 
-    # uv's policy is the one that counts: the UV_* variables uv actually defines, and its configuration files. pip's
+    # Only uv's own UV_* variables and configuration files count; uv never reads pip's PIP_* variables.
     function Test-WoaResolveReachesPyPI {
         if (Test-UvEnvFlag "UV_OFFLINE") { return $false }
         if (Test-NoIndexRequested) { return $false }
@@ -745,7 +745,7 @@ function Install-UnslothStudio {
         return [bool](Get-WoaUvConfigIndexPolicy).Unreadable
     }
 
-    # Index for torch's shared deps; restates caller's policy, as --default-index clears inherited index settings.
+    # Index for torch's shared deps; restates the caller's policy, which Invoke-InstallCommand clears on --default-index.
     function Get-WoaDependencyIndexArgs {
         param([string]$Resolver = "uv")
         $pip = ($Resolver -eq "pip")
@@ -7018,6 +7018,7 @@ exit 0
         $script:StudioVenvRollbackTarget = $ExistingDir
         $script:StudioVenvRollbackActive = $true
         $script:StudioVenvRollbackPartial = $false
+        # Rollback state is set before the rename so an interruption cannot lose the old venv.
         try {
             Move-Item -LiteralPath $ExistingDir -Destination $candidate -ErrorAction Stop
         } catch {
@@ -7621,7 +7622,7 @@ exit 0
             New-Item -ItemType Directory -Force -Path $WoaWheelDir -ErrorAction Stop | Out-Null
             if (-not (Test-Path -LiteralPath $WoaWheelDir -PathType Container)) { throw "$WoaWheelDir was not created; a file may occupy part of the path" }
         } catch {
-            # The venv is already native ARM64, and the torch index has no win_arm64 wheel, so stop here.
+            # The venv is already native ARM64 and the fallback index has no win_arm64 wheel, so stop here.
             Write-StudioLine "[ERROR] windows on arm: could not create $WoaWheelDir ($($_.Exception.Message)), and the native ARM64 environment cannot resolve without it." -ForegroundColor Red
             Write-StudioLine "        Move aside whatever occupies that path, or set UNSLOTH_WOA_NATIVE=0 for the x64 stack." -ForegroundColor Yellow
             return (Exit-InstallFailure "windows on arm: could not create $WoaWheelDir")
@@ -10837,7 +10838,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
         # Always set: its absence means a standalone update.
         $env:_UNSLOTH_PS_PROXY_DEFAULTS =
             if ($UnslothProxyHandoffJson) { $UnslothProxyHandoffJson } else { '{}' }
-        # Not UNSLOTH_ROCM_GFX_ARCH, which install_llama_prebuilt.py reads as a manual override.
+        # Without it setup expects cpu torch and rolls back forever. Not UNSLOTH_ROCM_GFX_ARCH, a manual override.
         if ($ROCmGfxArch) {
             $env:_UNSLOTH_ROCM_GFX_ARCH_HANDOFF = $ROCmGfxArch
         } else {

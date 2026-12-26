@@ -195,7 +195,7 @@ jobs:
 
       - name: Install Playwright browsers
         id: pw-install
-        # Runs beside Install Unsloth; `wait: pw-install` settles the outcome the cache saves read.
+        # Runs beside Install Unsloth until `wait: pw-install`; keep --with-deps, as the cache holds no apt libraries.
         background: true
         timeout-minutes: 25
         env:
@@ -267,6 +267,7 @@ jobs:
           path: ${{ github.workspace }}/.apt-archives
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
 
+      # Only after a successful install: the key is immutable, so a partial save would break every later UI job.
       - name: Save the Playwright browser cache
         if: >-
           always() && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/upstream-main' && github.repository != 'unslothai/unsloth'))

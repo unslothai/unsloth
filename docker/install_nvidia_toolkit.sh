@@ -92,7 +92,7 @@ case "$endpoint" in
     *) fail "the Docker CLI talks to a remote daemon (${endpoint}); run this script on that host, it configures the local Docker only." 2 ;;
 esac
 
-# Under `curl | sudo bash` root has DOCKER_HOST stripped, so probe SUDO_UID's socket too.
+# sudo strips DOCKER_HOST, so probe SUDO_UID's socket too.
 rootless_daemon() {
     local opts
     opts="$(docker info --format '{{join .SecurityOptions ","}}' 2>/dev/null || true)"

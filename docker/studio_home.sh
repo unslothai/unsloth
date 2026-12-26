@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# App code is linked into the home; the venv's baked absolute paths resolve via links.
+# Links app code into the home; entries in the way move to .unsloth-studio-legacy (UNSLOTH_STUDIO_KEEP_LEGACY=0 deletes them).
 set -euo pipefail
 
 APP="${UNSLOTH_STUDIO_APP:-/opt/unsloth-studio-app}"

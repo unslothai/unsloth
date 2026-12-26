@@ -1328,7 +1328,7 @@ jobs:
           name: prebuilt-cuda-wheels-signed
           path: wheels
 
-      # This run's SHA256SUMS is the attestation subject only; the release's is rebuilt below.
+      # --latest=false: installers resolve the repo's latest release. This run's SHA256SUMS is only the attestation subject.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}

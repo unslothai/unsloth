@@ -68,7 +68,7 @@ def _code_cell(source: str) -> dict:
 
 
 def _prefetch_builder():
-    """Loaded by path: sibling script directories share module names, so sys.path order would decide."""
+    """Loaded by path: sibling script directories share module names, so a plain import could return the other one."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "kaggle_prefetch.py"

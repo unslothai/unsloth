@@ -342,8 +342,7 @@ function Restore-SetupStartEnvironment {
     }
 }
 
-# then fails on Scripts\python.exe: callers repair such an environment in place instead.
-# Windows cannot delete a running image, so callers must repair a venv hosting setup in place.
+# Windows cannot delete a running image: wiping the venv that hosts setup guts Lib\, so callers repair it in place.
 function Get-SetupHostInterpreterInVenv {
     param([Parameter(Mandatory = $true)][string]$VenvDir)
     $root = $null
@@ -5552,7 +5551,7 @@ if (-not $StageRoot -and (Test-Path -LiteralPath (Join-Path $VenvDir "Scripts\py
     Clear-WebViewCaches
 }
 
-# Directory-local evidence of an Unsloth install: Yes/No/Denied; a denied marker is not evidence of absence.
+# Directory-local evidence of an Unsloth install: Yes/No/Denied. A source build may be a user's clone, so it never counts.
 function Get-StudioAdoptableState {
     param([Parameter(Mandatory = $true)][string]$Path)
     $denied = $false
@@ -6720,7 +6719,7 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
         $script:PreservedInstallerTorchTag = $installedTorchTag
     }
 
-    # Must stay last of the direct-update escapes: it matches every stale direct update.
+    # Wiping the venv a direct update runs from breaks the CLI; must stay last, as it matches every stale direct update.
     if ($shouldRebuild -and -not $InstallerManagedSetup) {
         $_hostPy = Get-SetupHostInterpreterInVenv -VenvDir $VenvDir
         if ($_hostPy) {
@@ -6831,7 +6830,7 @@ if (-not (Test-Path -LiteralPath $VenvDir)) {
 $prevEAP = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 
-# A broken Activate.ps1 silently leaves ambient python first; assert that, not VIRTUAL_ENV.
+# A broken Activate.ps1 silently leaves ambient python first; assert the venv python wins, not VIRTUAL_ENV.
 function Assert-VenvActivated {
     param([Parameter(Mandatory = $true)][string]$VenvDir)
 
@@ -8565,7 +8564,7 @@ python "$PSScriptRoot\install_python_stack.py"
 $stackExit = $LASTEXITCODE
 $script:SetupVenvChanged = $true
 
-# AMD ROCm: pair triton-windows with torch (Get-RocmTritonPairing
+# AMD ROCm: pair triton-windows with torch (Get-RocmTritonPairing)
 if ($stackExit -eq 0 -and -not $NoTorchMode) {
     $_rocmPair = Get-RocmTritonPairing
     $_rocmTritonFrom = if ($_rocmPair.Triton) { "triton-windows $($_rocmPair.Triton)" } else { "no triton-windows" }
@@ -8651,7 +8650,7 @@ if ($stackExit -eq 0 -and $XpuIndexUrl) {
     }
 }
 
-# Both own the `triton` package. Run after the stack, which reinstalls triton-windows.
+# Both own the `triton` package. Run after the stack, which reinstalls triton-windows over torch's XPU triton.
 if ($stackExit -eq 0 -and $XpuIndexUrl) {
     $_tritonProbe = Get-XpuTritonState
     $_tritonWinVer = $_tritonProbe.TritonWin
@@ -9578,7 +9577,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     try { Set-Content -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Value "skipped" -Encoding ascii -ErrorAction Stop } catch {}
 } elseif ($RuntimeRootIsCustom -and (Test-Path -LiteralPath $WhisperInstaller) -and
         (Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -NonFatal -IsCustom $RuntimeRootIsCustom) -eq "Denied") {
-    # Only the denial is non-fatal; an unowned tree still stops.
+    # Only the denial is non-fatal; an unowned tree still stops, as the installer replaces the whole directory.
     step "whisper.cpp" "install directory cannot be read: access is denied; curated whisper.cpp dictation is unavailable; restore access to $WhisperCppDir or move it aside, then re-run setup; browser and Transformers dictation remain available" "Yellow"
 } elseif (Test-Path -LiteralPath $WhisperInstaller) {
     if ($RuntimeRootIsCustom) {

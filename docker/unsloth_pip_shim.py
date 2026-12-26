@@ -212,7 +212,7 @@ def _installed_names():
 
 
 def _is_protected(name):
-    """Protected only if really installed: dropping an absent package would report a false success."""
+    """Protected if installed or if metadata is unreadable; dropping an absent package would report a false success."""
     if name is None:
         return False
     if not (name in _KEEP or name.startswith(_KEEP_PREFIX)):
