@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.metadata
 import multiprocessing
 import os
 
@@ -301,6 +302,13 @@ def test_sharded_moe_load_refuses_a_schedule_without_the_aux_carry_before_readin
 @pytest.mark.parametrize("compiled", (False, True))
 def test_nemochonk_stages_load_their_own_layers(tmp_path, compiled):
     pytest.importorskip("transformers.models.nemotron_h")
+    if compiled:
+        try:
+            importlib.metadata.version(
+                "triton"
+            )  # conftest.py may have put a stand-in into sys.modules
+        except importlib.metadata.PackageNotFoundError:
+            pytest.skip("the compiler needs triton")
     import _nemochonk_reference
     from unsloth.models.nemochonk.convert import convert_checkpoint
 
