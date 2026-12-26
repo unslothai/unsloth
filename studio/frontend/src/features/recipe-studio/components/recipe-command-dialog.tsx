@@ -32,8 +32,8 @@ export function RecipeCommandDialog(): ReactElement {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("recipeCommand.title")}</AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogTitle dir="auto">{t("recipeCommand.title")}</AlertDialogTitle>
+          <AlertDialogDescription dir="auto">
             {t("recipeCommand.body")}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -51,7 +51,7 @@ export function RecipeCommandDialog(): ReactElement {
                 {formatCommand(item)}
               </code>
               {item.env.length > 0 && (
-                <p className="wrap-anywhere text-xs text-muted-foreground">
+                <p dir="auto" className="wrap-anywhere text-left text-xs text-muted-foreground">
                   {t("recipeCommand.env", { names: item.env.join(", ") })}
                 </p>
               )}
