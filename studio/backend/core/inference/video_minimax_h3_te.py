@@ -1522,6 +1522,102 @@ def yield_h3_te_resident(
         return 0
 
 
+# "0" streams the mapped decoder layers one page fault after the other.
+H3_TE_READ_AHEAD_ENV = "UNSLOTH_H3_TE_READ_AHEAD"
+_TE_READ_AHEAD_ATTR = "_unsloth_te_read_ahead"
+
+
+class _MappedLayerReadAhead:
+    """MiniMax-H3-Image's ``EncoderReadAhead`` for the decoder layers ``keep_h3_te_resident`` left on their mapping,
+    past the page cache: there each prompt pushes out its own first layers and the denoiser's unpinned blocks. A
+    forward pre-hook, as ``yield_h3_te_resident`` and ``top_up_h3_te_resident`` move layers between two prompts."""
+
+    def __init__(self, logger: Any = None) -> None:
+        self.reader: Any = None
+        self._logger = logger
+        self._outgrows: Optional[bool] = None
+        self._copied: Any = None
+
+    def __call__(self, target: Any, _args: Any) -> None:
+        # which layers, not how many: a share can shrink and grow by other ones
+        copied = [id(entry[1]) for entry in getattr(target, _TE_RESIDENT_UNDO_ATTR, None) or ()]
+        if copied == self._copied or self._outgrows is False:
+            return
+        self._copied = copied
+        self.close()
+        try:
+            self._open(target)
+        except Exception as exc:  # noqa: BLE001 -- the mapping still works
+            if self._logger is not None:
+                self._logger.warning("video.h3_te_read_ahead: skipped: %r", exc)
+
+    def _open(self, target: Any) -> None:
+        from .diffusion_memory import _offload_groups
+        from .diffusion_minimax_h3_image import TE_PAGE_KEEP_MARGIN_GB, install_te_page_drop
+        from .diffusion_minimax_h3_image_te_read import read_ahead, wanted
+        from .diffusion_small_host import host_ram_mib
+        from .pinned_file_read import pinned_file_reader
+
+        layers = list(target.language_model.layers)
+        groups = [_offload_groups(layer) for layer in layers]
+        device = groups[0][0].onload_device
+        if not wanted(device):
+            return
+        # a layer's weights in this order are the order they run in (its norms are too small to be read ahead)
+        hosts = [[host for g in row for host in g.cpu_param_dict.values()] for row in groups]
+        sizes = None
+        if self._outgrows is None:
+            files = pinned_file_reader(host for row in hosts for host in row)
+            available = host_ram_mib()[1]
+            if files is None or available is None:
+                return
+            sizes = [sum(host.nbytes for host in row if files.mapped(host)) for row in hosts]
+            files.close()
+            room = (available << 20) - int(TE_PAGE_KEEP_MARGIN_GB * 1e9)
+            self._outgrows = sum(sizes) > max(0, room)
+            if not self._outgrows:
+                return  # the page cache holds them all, or none is mapped
+        # No pin budget is asked: the ring takes the place of the 128 MiB pin each large weight gets without it.
+        self.reader = read_ahead(self, [(host, True) for row in hosts for host in row], device)
+        for row in groups:
+            for group in row:
+                group._unsloth_read_ahead = self.reader
+        # Without direct reads (network disk, encrypted folder) the page cache works as before.
+        if self.reader is not None and sizes is not None:
+            # a layer in RAM may be back on its mapping later, so each one gets the hook
+            install_te_page_drop(layers, 0, [max(1, size) for size in sizes])
+
+    def close(self) -> None:
+        if self.reader is not None:
+            self.reader.close()
+        self.reader = None
+
+
+def install_h3_te_read_ahead(text_encoder: Any, *, logger: Any = None) -> None:
+    """For a ``"stream_lazy"`` conditioner: Linux with an NVIDIA card, where its mapped layers outgrow the page cache."""
+    import os
+
+    target = getattr(text_encoder, "model", None)
+    if target is None or os.environ.get(H3_TE_READ_AHEAD_ENV, "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return
+    ahead = _MappedLayerReadAhead(logger)
+    target.register_forward_pre_hook(ahead)
+    setattr(target, _TE_READ_AHEAD_ATTR, ahead)
+
+
+def close_h3_te_read_ahead(pipe: Any) -> None:
+    """Before an unload: no thread, page-locked memory or view of the mapping stays."""
+    target = getattr(getattr(pipe, "text_encoder", None), "model", None)
+    ahead = getattr(target, _TE_READ_AHEAD_ATTR, None)
+    if ahead is not None:
+        ahead.close()
+
+
 def _copy_host_tensors_(
     entries: list,
     undo: Optional[list] = None,

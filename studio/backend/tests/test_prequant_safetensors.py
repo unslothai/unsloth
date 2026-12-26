@@ -357,11 +357,15 @@ def test_quantized_round_trip_is_exact(tmp_path, scheme):
 def test_the_windows_rocm_torchao_stub_is_not_safetensors_support(monkeypatch):
     """The Windows ROCm torchao stub binds fake callables, so a successful import proves nothing."""
     import core._torchao_stub as stub
+    from core.inference import diffusion_prequant as pq
     from core.inference import prequant_safetensors as ps
     from core.inference.diffusion_prequant import restricted_prequant_load_supported
 
     for name in [k for k in list(sys.modules) if k == "torchao" or k.startswith("torchao.")]:
         monkeypatch.delitem(sys.modules, name, raising = False)
+    # Cached once per process: with the real torchao already seen, the stub would not be asked.
+    monkeypatch.setattr(pq, "_SAFE_GLOBALS_REGISTERED", None)
+    monkeypatch.setattr(pq, "_RESOLVED_SAFE_GLOBALS", set())
     monkeypatch.setattr(stub, "_is_windows_rocm", lambda: True)
     stub.install_torchao_windows_rocm_stub()
     assert stub.is_stubbed("torchao"), "the stub did not install, so this proves nothing"
