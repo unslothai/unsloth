@@ -445,6 +445,11 @@ from utils.hub_settings import apply_hub_settings as _apply_hub_settings
 _apply_hub_settings()
 del _apply_hub_settings
 
+from utils.hub_http_timeout import install as _bound_hub_reads
+
+_bound_hub_reads()
+del _bound_hub_reads
+
 from utils.security.hub_data_files import install as _guard_hub_data_files
 
 _guard_hub_data_files()

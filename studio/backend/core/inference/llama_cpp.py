@@ -12680,6 +12680,13 @@ _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNO
 _VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
 _VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
 _GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+# ggml-vulkan.dll reads it with _wgetenv, for folders outside the code page, so its name is there in UTF-16 only.
+_VULKAN_KERNEL_CACHE_DIR_RE = re.compile(
+    b"|".join(
+        re.escape((_VULKAN_KERNEL_CACHE_DIR_ENV + "\0").encode(code))
+        for code in ("ascii", "utf-16-le")
+    )
+)
 
 
 def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
@@ -12689,8 +12696,8 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
             not binary
             or _VULKAN_KERNEL_CACHE_DIR_ENV in env
             or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
-            or not _lib_reads_env(
-                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            or not _lib_dir_matches(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE
             )
         ):
             return None
@@ -12698,6 +12705,24 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
         return str(vulkan_kernel_cache_root())
     except Exception:
         return None
+
+
+def _vulkan_picked_devices(argv: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    main = _extra_args_main_device(argv)
+    main = env.get("LLAMA_ARG_DEVICE") if main is None else main
+    return [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+
+
+def _vulkan_launch_is_nvidia_only(
+    cmd: Sequence[str], env: Mapping[str, str], devices: Iterable[Mapping[str, object]]
+) -> bool:
+    devices = list(devices)
+    picked = _vulkan_picked_devices([str(a) for a in cmd], env)
+    if picked:
+        used = [d for d in devices if f"vulkan{d.get('index')}" in picked]
+    else:
+        used = [d for d in devices if not d.get("is_igpu")] or devices
+    return bool(used) and all(_NVIDIA_GPU_NAME_RE.search(str(d.get("name") or "")) for d in used)
 
 
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
@@ -18849,15 +18874,72 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
-    """One load's companion lookups share a listing until a download; failures are never kept."""
+# Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
+_COMPANION_LISTING_DEADLINE_S = 60.0
+_COMPANION_SIZE_TIMEOUT_S = 15.0
+
+
+class _HubSilent(TimeoutError):
+    """The Hub gave no answer in the time a load waits for one."""
+
+
+def _hub_read_with_deadline(
+    read: Callable[[], Any],
+    seconds: float,
+    cancel_event: Optional[threading.Event] = None,
+) -> Any:
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = read()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(
+        target = contextvars.copy_context().run,
+        args = (run,),
+        name = "hub-read",
+        daemon = True,
+    ).start()
+    deadline = time.monotonic() + seconds
+    while not done.wait(max(0.0, min(0.25, deadline - time.monotonic()))):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _HubSilent("cancelled")
+        if time.monotonic() >= deadline:
+            raise _HubSilent(f"no answer from the Hub within {seconds:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _companion_repo_files(
+    hf_repo: str,
+    hf_token: Optional[str],
+    seconds: float = _COMPANION_LISTING_DEADLINE_S,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[str]:
     from huggingface_hub import list_repo_files
 
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
     key = (hf_repo, hf_token)
     if store is not None and key in store:
+        if store[key] is None:
+            raise _HubSilent("the Hub gave no answer earlier in this load")
         return list(store[key])
-    files = list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo))
+    try:
+        files = _hub_read_with_deadline(
+            lambda: list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo)),
+            seconds,
+            cancel_event,
+        )
+    except _HubSilent:
+        if store is not None:
+            store[key] = None
+        raise
     if store is not None:
         store[key] = tuple(files)
     return files
@@ -18897,8 +18979,11 @@ class _CompanionDownload:
             self._blobs /= "blobs"
             infos = {
                 info.path: info
-                for info in call_hub_with_anonymous_retry(
-                    HfApi().get_paths_info, hf_token, hf_repo, names
+                for info in _hub_read_with_deadline(
+                    lambda: call_hub_with_anonymous_retry(
+                        HfApi().get_paths_info, hf_token, hf_repo, names
+                    ),
+                    _COMPANION_SIZE_TIMEOUT_S,
                 )
             }
             # The blob is named after the LFS sha256, else the git blob id.
@@ -19640,6 +19725,7 @@ class LlamaCppBackend:
         self._spec_drafter_kind: Optional[str] = None
         self._dspark_sidecar_absent: bool = False
         self._dflash_sidecar_absent: bool = False
+        self._mtp_absence_unproven: bool = False
         # Sidecar fetch failed transiently, so one more Apply is worth it.
         self._dflash_retry_needed: bool = False
         # Studio update replaces the binary in place; this lets a stand-down spot a real update.
@@ -29996,9 +30082,7 @@ class LlamaCppBackend:
         names = {d.get("index"): str(d.get("name") or "") for d in devices if not d.get("is_igpu")}
         argv = [str(a) for a in cmd]
         free = {g[0]: g[1] for g in gpus if g[0] in names}
-        main = _extra_args_main_device(argv)
-        main = env.get("LLAMA_ARG_DEVICE") if main is None else main
-        picked = [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+        picked = _vulkan_picked_devices(argv, env)
         # In the child's device order, which is what --tensor-split counts in.
         order = {f"vulkan{i}": i for i in free}
         used = [order[d] for d in picked if d in order] if picked else list(free)
@@ -37486,6 +37570,7 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
+        self._companion_absence_unproven = True
         available: list[str] = []
 
         def _pick_from(names: list[str]) -> Optional[str]:
@@ -37513,12 +37598,20 @@ class LlamaCppBackend:
         # A listing that never completed says nothing about the repo's contents.
         listing_answered = False
         listing_failed = False
+        listing_deadline = time.monotonic() + _COMPANION_LISTING_DEADLINE_S
         # Retry transient listing errors only; offline raises at once and falls through to cache.
         for attempt in range(3):
             if cancel_event.is_set():
                 return None
             try:
-                target = _pick_from(_companion_repo_files(hf_repo, hf_token))
+                target = _pick_from(
+                    _companion_repo_files(
+                        hf_repo,
+                        hf_token,
+                        max(0.0, listing_deadline - time.monotonic()),
+                        cancel_event,
+                    )
+                )
                 listing_answered = True
                 listing_failed = False
                 break
@@ -37527,6 +37620,10 @@ class LlamaCppBackend:
                     logger.debug(f"Could not list repo files for {label}: {e}")
                     break
                 listing_failed = True
+                if isinstance(e, _HubSilent):
+                    if not cancel_event.is_set():
+                        logger.warning("Skipping the %s lookup in %s: %s.", label, hf_repo, e)
+                    break
                 logger.debug(
                     f"Could not list repo files for {label} (attempt {attempt + 1}/3): {e}"
                 )
@@ -37548,6 +37645,7 @@ class LlamaCppBackend:
             except Exception as e:
                 logger.debug(f"Offline cache lookup for {label} failed: {e}")
 
+        self._companion_absence_unproven = not (listing_answered and target is None)
         # Record absence only when really answered, so an unreachable Hub is retried on next Apply.
         if (
             outcome is not None
@@ -37813,6 +37911,7 @@ class LlamaCppBackend:
                 logger.info(f"Reusing cached MTP drafter (offline): {cached}")
                 return cached
 
+        self._companion_absence_unproven = False
         fetched = self._download_companion_gguf(
             hf_repo = hf_repo,
             hf_token = hf_token,
@@ -37822,6 +37921,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = borrowed_cached is None,
         )
+        self._mtp_absence_unproven = fetched is None and self._companion_absence_unproven
         if fetched is None and borrowed_cached is not None:
             # An unmeasurable drafter still drafts; no drafter at all is the bigger loss.
             logger.info("Keeping the cached borrowing MTP drafter: %s", borrowed_cached)
@@ -38215,7 +38315,12 @@ class LlamaCppBackend:
         """Empty means no size bound; this lookup must not decide the family, the caller's pick does."""
         try:
             from huggingface_hub import model_info
-            info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
+            info = _hub_read_with_deadline(
+                lambda: call_hub_with_anonymous_retry(
+                    model_info, hf_token, hf_repo, files_metadata = True
+                ),
+                _COMPANION_LISTING_DEADLINE_S,
+            )
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
@@ -42449,6 +42554,7 @@ class LlamaCppBackend:
                 self._dflash_retry_needed,
             )
             self._dflash_retry_needed = False
+            self._mtp_absence_unproven = False
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
@@ -57518,7 +57624,12 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
-                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                # Not for NVIDIA: with the folder the first prompt took 290 ms instead of 222 (RTX 5090, Windows).
+                if (
+                    is_vulkan_backend
+                    and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary))
+                    and not _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
+                ):
                     env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
                     logger.info(
                         "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
@@ -57726,6 +57837,17 @@ class LlamaCppBackend:
                 _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
                 _spill_chain_batch_pair: list = []
+
+                def _tensor_crash_loads_layer() -> bool:
+                    # A crash reload calls load_model without the route's layer fallback; Auto brings its own.
+                    return (
+                        self._tensor_parallel
+                        and tensor_split_fallback_enabled()
+                        and (
+                            self._auto_tensor_parallel
+                            or not getattr(_AUTO_RECOVERY_LOAD, "active", False)
+                        )
+                    )
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to five launches; separate flags keep a library mix from spending the fit retry."""
@@ -59255,6 +59377,7 @@ class LlamaCppBackend:
                         if (
                             not _did_fit_retry
                             and fully_gpu_offloaded
+                            and not self._tensor_parallel  # llama.cpp has no fit for a tensor split
                             and _startup_crashed
                             and not _capability_crash
                             and not _hip_rocr_mismatch
@@ -59403,6 +59526,7 @@ class LlamaCppBackend:
                             )
                             if (
                                 _studio_chose_ctx
+                                and not _tensor_crash_loads_layer()  # it keeps the context
                                 and _startup_crashed
                                 and not _capability_crash
                                 and _ctx_halvings < _CTX_HALVE_MAX
@@ -60400,6 +60524,33 @@ class LlamaCppBackend:
                     kv_cache_unified = _kv_unified_from_args(cmd)
                     healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
+                # A layer split keeps the drafter, which the retries below drop. Not latched: the cause is unknown.
+                def _raise_tensor_crash(what: str) -> NoReturn:
+                    self._kill_process()
+                    raise RuntimeError(
+                        f"llama-server {what} with --split-mode tensor; retrying with layer split."
+                    )
+
+                if not healthy and _tensor_crash_loads_layer() and not _load_cancelled():
+                    _proc_ts = self._process  # snapshot: re-reading races the teardown
+                    _ts_crash_rc = _proc_ts.poll() if _proc_ts is not None else None
+                    _ts_crash_out = "\n".join(self._stdout_lines)
+                    _ts_no_memory = self._is_gpu_memory_start_failure(_ts_crash_out)
+                    _ts_bad_projector = (
+                        launched_with_mmproj
+                        and "--mmproj" in _last_spawn_cmd
+                        and self._is_projector_incompatibility(_ts_crash_out)
+                        and not _ts_no_memory
+                    )
+                    if not _ts_bad_projector and (
+                        self._is_signal_crash(_ts_crash_rc)
+                        or self._is_abort_exit(_ts_crash_rc)
+                        or (_ts_no_memory and _ts_crash_rc)
+                    ):
+                        _raise_tensor_crash(
+                            "ran out of GPU memory" if _ts_no_memory else "crashed at startup"
+                        )
+
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 _projector_oom = False
                 # An unreadable projector skips to the text-only retry, keeping the drafter and fit.
@@ -60422,6 +60573,7 @@ class LlamaCppBackend:
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
                         if self._is_signal_crash(_fa_rc)
+                        and not self._tensor_parallel  # needs flash attention
                         and not self._is_gpu_memory_start_failure(_crash_out)
                         and not _projector_refused
                         else None
@@ -60495,54 +60647,17 @@ class LlamaCppBackend:
                     and not _load_cancelled()
                     and not self._probe_mtp_decode()
                 ):
-                    # A first-decode hard fault is usually the flash-attention kernel: retry with it off before dropping MTP.
                     _proc_snap4 = self._process  # snapshot: re-reading races the teardown
                     _probe_rc = _proc_snap4.poll() if _proc_snap4 is not None else None
-                    _fa_cmd = (
-                        self._with_flash_attn_off(
-                            _last_spawn_cmd,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        )
-                        if self._is_signal_crash(_probe_rc)
-                        else None
-                    )
+                    if _tensor_crash_loads_layer() and (
+                        self._is_signal_crash(_probe_rc) or self._is_abort_exit(_probe_rc)
+                    ):
+                        _raise_tensor_crash("crashed on the first MTP decode")
                     healthy = False
-                    if _fa_cmd is not None:
-                        logger.warning(
-                            "MTP first-decode hard-crashed (exit %s) with flash "
-                            "attention on; retrying with --flash-attn off.",
-                            _probe_rc,
-                        )
-                        self._kill_process()
-                        if self._drop_env_quantized_v_cache(
-                            env,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        ):
-                            logger.info(
-                                "Dropped inherited quantized V-cache env for the "
-                                "--flash-attn off retry (requires flash attention)."
-                            )
-                        # Argv can drop only bare --flash-attn; the env var still enables it.
-                        if self._drop_env_flash_attn(env):
-                            logger.info(
-                                "Dropped inherited LLAMA_ARG_FLASH_ATTN for the "
-                                "--flash-attn off retry."
-                            )
-                        _fa_cmd = _drop_fit_load_mode_for_no_flash(_fa_cmd)
-                        _fa_cmd = _enable_managed_fit_for_no_flash(_fa_cmd)
-                        _flash_attn_known_off = True
-                        cmd = _fa_cmd
-                        healthy = (
-                            _spawn_and_wait(_fa_cmd, label = "-noflash-mtp")
-                            and self._probe_mtp_decode()
-                        )
-                    if not healthy:
-                        logger.warning(
-                            "MTP speculative decoding crashed on the first decode "
-                            "under tensor parallelism; retrying without it."
-                        )
+                    logger.warning(
+                        "MTP speculative decoding failed on the first decode "
+                        "under tensor parallelism; retrying without it."
+                    )
                 if (
                     not healthy
                     and _sidecar_fit_reserve_mib
@@ -62043,6 +62158,11 @@ class LlamaCppBackend:
                     )
                     flags.append("--spec-default")
                     self._speculative_type = "default"
+                # "binary_outdated" from the ngram fallback stays: an update repairs that one.
+                if self._spec_fallback_reason is None and not getattr(
+                    self, "_mtp_absence_unproven", False
+                ):
+                    self._spec_fallback_reason = "mtp_not_in_model"
                 return flags
             if _mtp_drafter_missing:
                 _fallback_drafter_not_found()
@@ -73486,7 +73606,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
-_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
