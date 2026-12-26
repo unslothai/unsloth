@@ -47,10 +47,17 @@ def base_weights_unused(checkpoint_path) -> bool:
         return False
 
 
-def saves_only_lora(model) -> bool:
-    """False when PEFT also writes the base embeddings: it does for a LoRA on them, or when their size changed."""
+def export_reads_base(model) -> bool:
+    """True when PEFT also saves the base embeddings (a LoRA on them, or their size changed), or when a GGUF LoRA
+    multiplies Gemma 4's per-expert scales into the experts' LoRA."""
     from peft.utils.save_and_load import get_peft_model_state_dict
-    return all(name.endswith(_ADAPTER_TENSORS) for name in get_peft_model_state_dict(model))
+
+    names = list(get_peft_model_state_dict(model))
+    if not all(name.endswith(_ADAPTER_TENSORS) for name in names):
+        return True
+    return any(".experts." in name for name in names) and any(
+        name.endswith(".router.per_expert_scale") for name, _ in model.named_parameters()
+    )
 
 
 def _is_expanded(tensor) -> bool:

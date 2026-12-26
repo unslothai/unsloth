@@ -175,14 +175,14 @@ def test_a_half_precision_or_unreadable_adapter_or_one_with_an_mtp_head_loads_th
     assert base_weights_unused(tmp_path / "missing") is False
 
 
-@pytest.mark.parametrize("target, alone", [("v_proj", True), ("lm_head", False)])
+@pytest.mark.parametrize("target, reads_base", [("v_proj", False), ("lm_head", True)])
 def test_a_lora_that_peft_saves_with_base_embeddings_is_told_apart(
-    hf_stack, tmp_path, monkeypatch, target, alone
+    hf_stack, tmp_path, monkeypatch, target, reads_base
 ):
     from core.export.adapter_only import (
         base_weights_unused,
         base_without_weights,
-        saves_only_lora,
+        export_reads_base,
     )
     from peft import PeftModel
     from safetensors.torch import load_file, save_file
@@ -198,7 +198,35 @@ def test_a_lora_that_peft_saves_with_base_embeddings_is_told_apart(
     with base_without_weights():
         model = AutoModelForCausalLM.from_pretrained(base)
         model = PeftModel.from_pretrained(model, str(adapter), is_trainable = True)
-    assert saves_only_lora(model) is alone
+    assert export_reads_base(model) is reads_base
+
+
+@pytest.mark.parametrize("target, reads_base", [("experts.down_proj", True), ("q_proj", False)])
+def test_a_lora_on_gemma4_experts_needs_their_scales(hf_stack, target, reads_base):
+    """Its GGUF LoRA multiplies router.per_expert_scale into lora_B: zeros there would silence it."""
+    from core.export.adapter_only import export_reads_base
+    from peft import LoraConfig, get_peft_model
+
+    nn = hf_stack.nn
+
+    class Experts(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.down_proj = nn.Parameter(hf_stack.zeros(2, 4, 8))
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = nn.Linear(4, 4)
+            self.router = nn.Module()
+            self.router.per_expert_scale = nn.Parameter(hf_stack.ones(2))
+            self.experts = Experts()
+
+    model = nn.Module()
+    model.mlp = Block()
+    where = "target_parameters" if "." in target else "target_modules"
+    config = LoraConfig(r = 2, **{"target_modules": [], where: [target]})
+    assert export_reads_base(get_peft_model(model, config)) is reads_base
 
 
 def _stub_downloads(monkeypatch):
@@ -309,20 +337,20 @@ def _backend(
 
 
 @pytest.mark.parametrize(
-    "adapter_only, unused, alone, fails, loads, without_base",
+    "adapter_only, unused, reads_base, fails, loads, without_base",
     [
-        (True, True, True, None, [True], True),
-        # PEFT saves the base embeddings with this one.
-        (True, True, False, None, [True, False], False),
-        (True, True, True, RuntimeError("needs its weights"), [True, False], False),
+        (True, True, False, None, [True], True),
+        # This one's export needs base weights.
+        (True, True, True, None, [True, False], False),
+        (True, True, False, RuntimeError("needs its weights"), [True, False], False),
         # No such base, or a gated one: the full load would only ask again and say the same.
-        (True, True, True, PermissionError("org/base is gated"), [True], None),
-        (True, False, True, None, [False], False),
-        (False, True, True, None, [False], False),
+        (True, True, False, PermissionError("org/base is gated"), [True], None),
+        (True, False, False, None, [False], False),
+        (False, True, False, None, [False], False),
     ],
 )
 def test_the_full_load_stays_for_every_other_case(
-    monkeypatch, tmp_path, adapter_only, unused, alone, fails, loads, without_base
+    monkeypatch, tmp_path, adapter_only, unused, reads_base, fails, loads, without_base
 ):
     seen, state = [], {"inside": False}
 
@@ -337,7 +365,7 @@ def test_the_full_load_stays_for_every_other_case(
     module = types.ModuleType("core.export.adapter_only")
     module.base_weights_unused = lambda path: unused
     module.base_without_weights = base_without_weights
-    module.saves_only_lora = lambda model: alone
+    module.export_reads_base = lambda model: reads_base
     module.base_is_out_of_reach = lambda error: isinstance(error, PermissionError)
 
     class Loader:
