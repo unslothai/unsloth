@@ -35,7 +35,7 @@ def _model(
 
 
 @pytest.mark.parametrize("mixes", [False, True])
-@pytest.mark.parametrize("name", ["gpt_oss", "mistral"])
+@pytest.mark.parametrize("name", ["gpt_oss", "gemma3"])
 def test_gradients_tell_whether_texts_see_each_other(name, mixes, packing_module, monkeypatch):
     model = _model(name, monkeypatch, mixes)
     kept = {n: torch.full_like(p, 2.0) for n, p in model.named_parameters()}

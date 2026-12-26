@@ -363,6 +363,7 @@ def test_the_uncompiled_check_packs_two_short_rows_when_its_scores_are_dense(
     impl, longest, packing_module, monkeypatch
 ):
     """Uncompiled flex attention holds tokens x tokens scores: four long rows in one took more memory than training."""
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     packing, model = _packing(), _tiny("mistral")
     model.config._attn_implementation = impl
     monkeypatch.setitem(
