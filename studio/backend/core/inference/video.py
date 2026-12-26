@@ -1766,8 +1766,7 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
 
 
 def _h3_radeon_maps_from_disk() -> bool:
-    """A Radeon with memory of its own: our engine leaves the weights in their files there. Asks our installed
-    Vulkan engine, else the chat engine; never waits for an install."""
+    """Whether a discrete AMD card maps the weights from their files; never waits for an install."""
     try:
         from . import sd_cpp_backend as sd
         from .llama_cpp import LlamaCppBackend

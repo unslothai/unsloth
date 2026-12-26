@@ -354,7 +354,6 @@ DEFAULT = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
 
 @pytest.fixture
 def pc_32gb(pc, tmp_path):
-    """32 GB of RAM, less than the four files (31.3 GiB) and 3 GiB for the render."""
     import psutil
 
     from core.inference import gpu_residency, sd_cpp_args
