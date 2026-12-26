@@ -4367,6 +4367,7 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             };
             window[stop] = (id) => { due.delete(kind + id); clear(id); };
           }
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state === "closed") playing.delete(item); };
           const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
           const hold = (item) => {
             if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
@@ -4382,7 +4383,7 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
                 wait(this);
                 return Promise.resolve();
               }
-              for (const item of playing) if (item.paused) playing.delete(item);
+              forget();
               playing.add(this);
               // The wait itself is no error for the page.
               return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
@@ -4398,6 +4399,7 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           // Autoplay starts without play(), and a new context starts late: only they themselves tell.
           const started = ({ target }) => {
             playing.add(target);
+            forget();
             if (paused) hold(target);
           };
           const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};

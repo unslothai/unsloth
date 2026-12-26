@@ -339,7 +339,10 @@ function shell(now: () => number) {
       this.state = "running";
       this.dispatchEvent(new Event("statechange"));
     }
-    async close() {}
+    async close() {
+      this.state = "closed";
+      this.dispatchEvent(new Event("statechange"));
+    }
   }
   class AudioNode {
     context: AudioContext;
@@ -571,6 +574,28 @@ test("what a page starts or stops while it waits counts on return, and waits aga
     await settled();
     assert.deepEqual(state(), silent, `away after the ${round} return`);
   }
+});
+
+test("a page that makes a new sound each time does not pile them up", () => {
+  const page = shell(() => 0);
+  const { HTMLMediaElement, AudioContext, AudioNode } = page.context;
+  const closed = new AudioContext();
+  new AudioNode(closed).connect("speakers");
+  closed.close();
+  const over = new HTMLMediaElement();
+  over.autoplay = true;
+  over.loaded();
+  over.paused = true;
+  const next = new HTMLMediaElement();
+  next.autoplay = true;
+  next.loaded();
+  const asked: string[] = [];
+  for (const [item, name] of [[closed, "state"], [over, "paused"]] as const) {
+    const value = item[name as keyof typeof item];
+    Object.defineProperty(item, name, { get: () => (asked.push(name), value) });
+  }
+  page.pause(true);
+  assert.deepEqual([asked, next.paused], [[], true]);
 });
 
 test("the panel tells a page to wait while its chat is away, and to go on once it is in front", async () => {
