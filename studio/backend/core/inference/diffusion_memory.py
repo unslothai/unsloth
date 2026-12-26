@@ -3851,9 +3851,13 @@ def apu_pool_offload_fits(
         if needed + system_ram_reserve_mib(ram) > int(ram):
             return False
         if before_download and ram_mib is None and not on_windows:
-            lightest = needed - int(weights) + int(plan.estimates.get("lightest_mib") or weights)
+            lightest = int(plan.estimates.get("lightest_mib") or weights)
+            floor = int(plan.estimates.get("base_overhead_mib") or 0)
+            share = int(memory.total_mib) - discrete_reserve_mib(memory.total_mib)
             free = _linux_ram_for_download_mib(plan)
-            return free is None or lightest + system_ram_reserve_mib(free) <= free
+            # The load does not ask for free RAM when its weights fit the GPU's share after all.
+            if free is not None and lightest + floor > share:
+                return needed - int(weights) + lightest + system_ram_reserve_mib(free) <= free
         return True
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False

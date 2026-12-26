@@ -294,10 +294,14 @@ def test_a_linux_pc_with_little_free_ram_hears_before_the_download(
     assert (message is not None) is refused
 
 
-@pytest.mark.parametrize("free_gib, refused", [(28, False), (16, True)])
-def test_auto_is_judged_by_the_lighter_file_it_can_take(monkeypatch, sizes, free_gib, refused):
-    """Wan 2.2 5B is 19 GB in bf16; its second plan takes the denoiser in int8, 15 GB."""
-    _pc(monkeypatch, ram_gib = 48, pool_gib = 20, ram_free_gib = free_gib)
+@pytest.mark.parametrize(
+    "ram_gib, free_gib, refused", [(48, 16, False), (32, 28, False), (32, 16, True)]
+)
+def test_auto_is_judged_by_the_lighter_file_it_can_take(
+    monkeypatch, sizes, ram_gib, free_gib, refused
+):
+    """Wan 2.2 5B is 19 GB in bf16, 15 GB with an int8 denoiser: that fits half of 48 GB, not of 32 GB."""
+    _pc(monkeypatch, ram_gib = ram_gib, pool_gib = ram_gib * 5 / 12, ram_free_gib = free_gib)
     _target(monkeypatch)
     monkeypatch.setattr(V.VideoBackend, "_a_model_is_loaded", lambda _self: False)
     message = _before_download("wan2.2-ti2v-5b", WAN_5B, hub_gb = 20.0)
