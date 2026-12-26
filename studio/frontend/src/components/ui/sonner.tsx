@@ -29,6 +29,25 @@ function isPhoneWidth(): boolean {
   return window.matchMedia(PHONE_QUERY).matches;
 }
 
+// On a phone a description is cut to two lines (index.css); a tap on the
+// toast shows the whole text, and a second tap cuts it again.
+function toggleFullTextOnTap(scope: HTMLElement): () => void {
+  const onClick = (event: MouseEvent) => {
+    const target = event.target as Element | null;
+    if (typeof target?.closest !== "function") return;
+    const toast = target.closest("[data-sonner-toast]");
+    if (!toast || !scope.contains(toast)) return;
+    if (target.closest("a,button,[data-button],[data-close-button],[data-cancel]")) {
+      return;
+    }
+    if (!window.matchMedia(PHONE_QUERY).matches) return;
+    if (window.getSelection()?.toString()) return;
+    toast.toggleAttribute("data-full-text");
+  };
+  scope.addEventListener("click", onClick);
+  return () => scope.removeEventListener("click", onClick);
+}
+
 // Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
   event: React.PointerEvent<HTMLDivElement>,
@@ -86,9 +105,11 @@ function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
   const releaseLines = markMultilineToasts(element);
+  const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
     releaseLines();
+    releaseTap();
   };
 }
 
