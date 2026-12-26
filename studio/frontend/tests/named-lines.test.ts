@@ -260,9 +260,9 @@ test("long pastes are read in linear time", () => {
   const frames = (name: string) => Array.from({ length: 2000 }, (_, i) => `  File "${name}", line ${i + 1}, in f${i}`).join("\n");
   const took = (...asked: string[]) => {
     const messages = [user("What is this?", big), ...asked.map((text) => user(text))];
-    const start = performance.now();
+    const start = process.cpuUsage();
     addNamedLines(messages);
-    return performance.now() - start;
+    return process.cpuUsage(start).user / 1000;
   };
   took("What does line 90 do?");
   for (const text of [
