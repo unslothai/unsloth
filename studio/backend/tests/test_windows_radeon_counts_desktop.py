@@ -6,6 +6,8 @@
 import _launch_plan_harness as H
 import pytest
 
+pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
+
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
 HELD = (0, 1638, 2560)
