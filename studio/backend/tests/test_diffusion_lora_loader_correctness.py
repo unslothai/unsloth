@@ -249,6 +249,34 @@ def test_a_diffusers_file_loads_as_diffusers_loads_it(tmp_path, family):
     assert len(_adapters(got)) == len(modules)
 
 
+@pytest.mark.parametrize("scale", [1.0, 0.5])
+@pytest.mark.parametrize("spelling", ["dotted_lora_down", "mixed"])
+@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-2.1", "z-image"])
+def test_other_spellings_of_diffusers_layer_names_load_every_layer(
+    tmp_path, family, spelling, scale
+):
+    factory, modules = _diffusers_file(family)
+    probe = factory().transformer
+    state, want = {}, {}
+    for i, (stem, (in_f, out_f)) in enumerate(sorted(modules.items())):
+        module = stem[len("transformer.") :]
+        out_f = out_f or int(probe.get_submodule(module).weight.shape[0])
+        a, b = _pair(in_f, out_f, 10 + i)
+        down, up = ("lora_A", "lora_B") if i == 0 else ("lora.down", "lora.up")
+        if spelling == "dotted_lora_down":
+            down, up = "lora_down", "lora_up"
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = a, b
+        if spelling == "dotted_lora_down" or scale != 1.0:
+            state[f"{stem}.alpha"] = torch.tensor(scale * RANK)
+        want[module] = scale * (b @ a)
+    pipe = factory()
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    got = {name: s * (b @ a) for name, (a, b, s) in _adapters(pipe).items()}
+    assert sorted(got) == sorted(want)
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
 _KOHYA_Q = {
     "z-image": (zimage, "lora_unet_layers_0_attention_to_q", 32),
     "qwen-image": (qwen, "lora_unet_transformer_blocks_0_attn_to_q", 16),

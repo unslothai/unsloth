@@ -618,7 +618,9 @@ def _load_qwen21(pipe: Any, path: str, name: str) -> None:
     raw = read_lora_file(path)
     if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
         # A zero alpha is kohya's alpha = rank; diffusers would scale by 0.
-        filled = _fill_missing_alphas(path)
+        filled = _one_spelling(path, QWEN21_FAMILY)
+        if filled is None:
+            filled = _fill_missing_alphas(path)
         if filled is not None:
             raw = filled
         renamed = _qwen21_kohya_rename(pipe, raw)
@@ -1185,6 +1187,27 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
     return state
 
 
+def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
+    """The weights under ``.lora_A`` / ``.lora_B`` names with alpha folded in; None when diffusers reads the file.
+
+    diffusers refuses ``transformer.<layer>.lora_down.weight``, and in a file that mixes ``.lora_A`` with
+    ``.lora.down`` it silently drops the layers spelled unlike the first key.
+    """
+    try:
+        keys = _lora_keys(path)
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+        return None
+    named = any(k.startswith("transformer.") and ".lora_down." in k for k in keys)
+    mixed = any(".lora.down." in k for k in keys) and any(".lora_A." in k for k in keys)
+    if not (named or mixed):
+        return None
+    state = {
+        k.replace(".lora.down.", ".lora_down.").replace(".lora.up.", ".lora_up."): v
+        for k, v in read_lora_file(path).items()
+    }
+    return normalize_lora(state, family, _rewrite_metadata(path))
+
+
 FLUX3_FAMILIES = ("flux.3-klein", "flux.3-klein-base")
 # Mirrors diffusers' single-file converter; its LoRA converter renames only the block projections.
 _FLUX3_EXACT = {
@@ -1382,8 +1405,10 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
     if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
-        filled = _fill_missing_alphas(path)
-        _load_lora_weights(pipe, path if filled is None else filled, name)
+        state = _one_spelling(path, family)
+        if state is None:
+            state = _fill_missing_alphas(path)
+        _load_lora_weights(pipe, path if state is None else state, name)
         _require_loaded(pipe, name)
         return
     raw = read_lora_file(path)
