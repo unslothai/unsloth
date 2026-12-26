@@ -7083,12 +7083,13 @@ def _refine_plan_from_loaded_weights(
                     measured_reference_reserve_mib = int(basis) + spare + reference_cut,
                     measured_reference_te_cut_mib = reference_cut,
                 )
+        # The transformer is held whole: unhooked by the group plan, or every streamed group pinned, in the flat room or
+        # past it, on either tier.
         whole_beside = (
-            # the transformer is held whole: unhooked by the group plan, or pinned whole on the streaming tier
-            (policy == OFFLOAD_GROUP and stream_te and not wide_dit and not whole_dit
-             and (not bool(getattr(plan, "stream_transformer", True)) or dit_room >= dit))
-            or (policy == OFFLOAD_STREAMING and whole_dit)
-        )  # fmt: skip
+            (stream_te or policy == OFFLOAD_STREAMING)
+            and not wide_dit
+            and (dit_room >= dit or not bool(getattr(plan, "stream_transformer", True)))
+        )
         if (
             whole_beside
             and te_room < encoders
