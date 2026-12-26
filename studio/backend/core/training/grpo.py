@@ -251,25 +251,25 @@ def _fraction_value(match) -> tuple[int, Fraction]:
     return start, -value if sign == "-" else value
 
 
-def _power_of_ten_value(match) -> Optional[float]:
+def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
+    start = match.start()
     exponent = match["braced"] or match["bare"]
-    mantissa = match["mantissa"] or f"{match['sign']}1"
-    fraction = _FRACTION.fullmatch(mantissa)
+    fraction = match["mantissa"] and _FRACTION.fullmatch(match.string, *match.span("mantissa"))
     try:
-        if fraction is None:
-            return float(f"{mantissa.replace(',', '')}e{exponent}")
-        _, value = _fraction_value(fraction)
+        if not fraction:
+            mantissa = match["mantissa"] or f"{match['sign']}1"
+            return start, float(f"{mantissa.replace(',', '')}e{exponent}")
+        start, value = _fraction_value(fraction)
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
-            return 0.0 if power < 0 or not value else None
-        return float(value * Fraction(10) ** power)
+            return start, 0.0 if power < 0 or not value else None
+        return start, float(value * Fraction(10) ** power)
     except (ValueError, OverflowError, ZeroDivisionError):
-        return None
+        return start, None
 
 
-def _trailing_power_of_ten(text: str):
-    """The match whose exponent is the last number, else None."""
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
     text = text.replace("\N{MINUS SIGN}", "-")
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
@@ -277,8 +277,11 @@ def _trailing_power_of_ten(text: str):
         number_end = last.start() + len(last.group().rstrip(","))
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
-            digits = match.start() + (match.group()[0] in "+-")
-            return None if _INSIDE_EXPRESSION.search(text[:digits]) else match
+            start, value = _power_of_ten_value(match)
+            if start != match.start() and not _POWER_OF_TEN.match(text, start):
+                return None
+            digits = start + (text[start] in "+-")
+            return None if _INSIDE_EXPRESSION.search(text[:digits]) else (start, value)
     return None
 
 
@@ -388,7 +391,7 @@ def parse_number(value: Any) -> Optional[float]:
     if "^" in text or "**" in text:
         power = _trailing_power_of_ten(text)
         if power is not None:
-            start, number = power.start(), _power_of_ten_value(power)
+            start, number = power
             if number is None:
                 return None
     # Only a number right after "/" or "{" can be a denominator; skip the scan for the rest.
