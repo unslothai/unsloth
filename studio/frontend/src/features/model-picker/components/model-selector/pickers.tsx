@@ -243,6 +243,7 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  ggufFirst,
   isSmallSharedGpu,
   pinnedGroupsFor,
   videoRecommendedTierFor,
@@ -4871,7 +4872,7 @@ export function HubModelPicker({
     };
     const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
     const unslothRows = orderRecommendedRows({
-      seeds: catalogSeedRows,
+      seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
       results: recommendedSearch.results,
       keep,
       deviceFiltered,

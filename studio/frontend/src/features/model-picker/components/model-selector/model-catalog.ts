@@ -1172,6 +1172,11 @@ export function isSmallSharedGpu(gpu: {
   );
 }
 
+/** There the 16-bit and INT8 rows do not fit, so each model's GGUF leads. */
+export function ggufFirst<T>(rows: readonly T[], isGguf: (row: T) => boolean): T[] {
+  return [...rows.filter(isGguf), ...rows.filter((row) => !isGguf(row))];
+}
+
 export function pinnedGroupsFor(
   catalog: readonly CatalogGroup[],
   host: HostClass,

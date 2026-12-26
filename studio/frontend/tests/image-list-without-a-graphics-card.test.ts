@@ -10,6 +10,7 @@ import {
   IMAGE_CATALOG,
   VIDEO_CATALOG,
   catalogToModelOptions,
+  ggufFirst,
   groupForRepoId,
   isSmallSharedGpu,
   pinnedGroupsFor,
@@ -26,7 +27,8 @@ const CPU_FIRST = [
 const OTHER_HOSTS: HostClass[] = ["unknown", "gguf-only", "accelerated", "dense-quant"];
 
 function listedFor(host: HostClass, smallSharedGpu = false): string[] {
-  const seeds = catalogToModelOptions(IMAGE_CATALOG, host).map((o) => ({ id: o.id, isGguf: /-gguf$/i.test(o.id) }));
+  const options = catalogToModelOptions(IMAGE_CATALOG, host).map((o) => ({ id: o.id, isGguf: /-gguf$/i.test(o.id) }));
+  const seeds = smallSharedGpu ? ggufFirst(options, (r) => r.isGguf) : options;
   const pinned = pinnedGroupsFor(IMAGE_CATALOG, host, smallSharedGpu);
   return orderRecommendedRows({
     seeds,
@@ -61,6 +63,7 @@ test("a PC whose GPU shares 16 GB of RAM starts with the same models", () => {
   assert.deepEqual(listedFor("accelerated", true).slice(0, CPU_FIRST.length), CPU_FIRST);
   const offerable = new Set(catalogToModelOptions(IMAGE_CATALOG, "accelerated").map((o) => o.id));
   const chat = imageModelChoices(IMAGE_CATALOG, offerable, () => null, "accelerated", true).map((c) => c.repoId);
+  assert.deepEqual(chat.filter((id) => /gguf/i.test(id)).slice(0, CPU_FIRST.length), CPU_FIRST);
   assert.equal(chat[0], CPU_FIRST[0]);
 });
 
