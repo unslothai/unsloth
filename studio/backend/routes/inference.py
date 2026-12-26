@@ -58977,6 +58977,7 @@ async def _remote_unsloth_image_generation(
             image = Image.open(io.BytesIO(picture.data))
             image.load()
             image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
+            drawn = str(picture.recipe.get("prompt") or body.prompt)
             items.append(
                 (
                     image,
@@ -58984,9 +58985,9 @@ async def _remote_unsloth_image_generation(
                         "steps": body.steps,
                         "guidance": body.guidance,
                         "seed": 0,
+                        **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
                         **recipe,
-                        "prompt": body.saved_prompt
-                        or str(picture.recipe.get("prompt") or body.prompt),
+                        "prompt": body.saved_prompt or drawn,
                         "width": image.width,
                         "height": image.height,
                         "model": model,
