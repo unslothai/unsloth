@@ -93,7 +93,6 @@ def speed_chosen(mode: Optional[str]) -> None:
 
 
 def needed_no_checks() -> None:
-    """The model runs in 16 bits and is compiled later: it asked for no INT8 and no compile check."""
     load = _mine.get()
     if load is not None:
         load.no_checks = True
@@ -108,7 +107,7 @@ def last_needed_no_checks(account: Optional[str] = None) -> bool:
             said.append(record.get("no_checks") is True)
         except FileNotFoundError:
             continue
-        except Exception:  # noqa: BLE001 - unreadable: run the checks
+        except Exception:  # noqa: BLE001
             said.append(False)
     return bool(said) and all(said)
 

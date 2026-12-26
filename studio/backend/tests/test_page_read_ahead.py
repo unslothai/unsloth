@@ -491,7 +491,7 @@ def test_the_page_knows_that_the_last_models_needed_no_checks(studio, monkeypatc
             pra.needed_no_checks()
         pra.loaded(kind)
 
-    assert not pra.last_needed_no_checks()  # new installation
+    assert not pra.last_needed_no_checks()
     load("images", True)
     assert pra.last_needed_no_checks()
     load("video", False)
@@ -502,7 +502,7 @@ def test_the_page_knows_that_the_last_models_needed_no_checks(studio, monkeypatc
     assert not pra.last_needed_no_checks()
     load("images", True)
     record = next((tmp_path / "cache").glob("images-*.json"))
-    record.write_text('{"format": 2, "files": []}', encoding = "utf-8")  # of an older Studio
+    record.write_text('{"format": 2, "files": []}', encoding = "utf-8")
     assert not pra.last_needed_no_checks()
     record.write_text("broken", encoding = "utf-8")
     assert not pra.last_needed_no_checks()
