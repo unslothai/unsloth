@@ -4786,22 +4786,6 @@ export const fa = {
       deleteSandboxFilesDescription:
         "پوشهٔ سندباکس هر گفتگو و فایل‌های داخل آن نیز حذف شوند. فایل‌های موجود در فضاهای کار پروژه نگه داشته می‌شوند.",
       filesSection: "فایل‌ها",
-      uploadedFiles: "فایل‌های آپلودشده",
-      uploadedFilesDescription:
-        "فایل‌هایی را که در گفتگوها، پروژه‌ها و پایگاه‌های دانش آپلود شده‌اند مشاهده و مدیریت کنید.",
-      fineTuneExport: "استفاده از گفتگوها به‌عنوان دادهٔ آموزشی",
-      fineTuneExportDescription:
-        "از گفتگوهای خود یک مجموعه‌دادهٔ JSONL برای تنظیم دقیق بسازید. آن را در «آموزش» بارگذاری کنید، در «دستورالعمل‌ها» اصلاح کنید یا از آن خروجی بگیرید.",
-      fineTuneExportAction: "خروجی JSONL",
-      fineTuneRunAction: "اجرا",
-      fineTuneExportingAction: "در حال خروجی گرفتن...",
-      fineTuneOpenRecipesAction: "باز کردن در «دستورالعمل‌ها»",
-      fineTuneOpeningRecipesAction: "در حال باز کردن...",
-      fineTuneTrainAction: "بارگذاری در زبانهٔ «آموزش»",
-      fineTuneTrainingAction: "در حال بارگذاری...",
-      fineTuneExportFailed: "خروجی گرفتن از دادهٔ آموزشی انجام نشد",
-      fineTuneRecipeFailed: "باز کردن گفتگوها در «دستورالعمل‌ها» انجام نشد",
-      fineTuneTrainFailed: "بارگذاری مجموعه‌داده در زبانهٔ «آموزش» انجام نشد",
       backup: {
         sectionTitle: "پشتیبان‌گیری و بازیابی",
         make: "همین حالا پشتیبان بگیر",
@@ -4836,6 +4820,22 @@ export const fa = {
         deleteDescription: "این کار قابل بازگشت نیست.",
         actionError: "انجام نشد",
       },
+      uploadedFiles: "فایل‌های آپلودشده",
+      uploadedFilesDescription:
+        "فایل‌هایی را که در گفتگوها، پروژه‌ها و پایگاه‌های دانش آپلود شده‌اند مشاهده و مدیریت کنید.",
+      fineTuneExport: "استفاده از گفتگوها به‌عنوان دادهٔ آموزشی",
+      fineTuneExportDescription:
+        "از گفتگوهای خود یک مجموعه‌دادهٔ JSONL برای تنظیم دقیق بسازید. آن را در «آموزش» بارگذاری کنید، در «دستورالعمل‌ها» اصلاح کنید یا از آن خروجی بگیرید.",
+      fineTuneExportAction: "خروجی JSONL",
+      fineTuneRunAction: "اجرا",
+      fineTuneExportingAction: "در حال خروجی گرفتن...",
+      fineTuneOpenRecipesAction: "باز کردن در «دستورالعمل‌ها»",
+      fineTuneOpeningRecipesAction: "در حال باز کردن...",
+      fineTuneTrainAction: "بارگذاری در زبانهٔ «آموزش»",
+      fineTuneTrainingAction: "در حال بارگذاری...",
+      fineTuneExportFailed: "خروجی گرفتن از دادهٔ آموزشی انجام نشد",
+      fineTuneRecipeFailed: "باز کردن گفتگوها در «دستورالعمل‌ها» انجام نشد",
+      fineTuneTrainFailed: "بارگذاری مجموعه‌داده در زبانهٔ «آموزش» انجام نشد",
     },
     connections: {
       title: "ارائه‌دهندگان مدل",

@@ -4583,24 +4583,6 @@ export const fr = {
       deleteSandboxFilesDescription:
         "Supprime aussi le dossier du bac à sable de chaque discussion et son contenu. Les fichiers des espaces de travail des projets sont conservés.",
       filesSection: "Fichiers",
-      uploadedFiles: "Fichiers importés",
-      uploadedFilesDescription:
-        "Consultez et gérez les fichiers importés dans les discussions, les projets et les bases de connaissances.",
-      fineTuneExport: "Utiliser les discussions comme données d'entraînement",
-      fineTuneExportDescription:
-        "Créez un jeu de données JSONL de fine-tuning à partir de vos discussions. Chargez-le dans Entraîner, affinez-le dans Recettes ou exportez-le.",
-      fineTuneExportAction: "Exporter en JSONL",
-      fineTuneRunAction: "Exécuter",
-      fineTuneExportingAction: "Exportation...",
-      fineTuneOpenRecipesAction: "Ouvrir dans Recettes",
-      fineTuneOpeningRecipesAction: "Ouverture...",
-      fineTuneTrainAction: "Charger dans l'onglet Entraîner",
-      fineTuneTrainingAction: "Chargement...",
-      fineTuneExportFailed: "Échec de l'exportation des données d'entraînement",
-      fineTuneRecipeFailed:
-        "Échec de l'ouverture des discussions dans Recettes",
-      fineTuneTrainFailed:
-        "Échec du chargement du jeu de données dans l'onglet Entraîner",
       backup: {
         sectionTitle: "Sauvegarde et restauration",
         make: "Sauvegarder maintenant",
@@ -4635,6 +4617,24 @@ export const fr = {
         deleteDescription: "Cette action est irréversible.",
         actionError: "L'opération a échoué",
       },
+      uploadedFiles: "Fichiers importés",
+      uploadedFilesDescription:
+        "Consultez et gérez les fichiers importés dans les discussions, les projets et les bases de connaissances.",
+      fineTuneExport: "Utiliser les discussions comme données d'entraînement",
+      fineTuneExportDescription:
+        "Créez un jeu de données JSONL de fine-tuning à partir de vos discussions. Chargez-le dans Entraîner, affinez-le dans Recettes ou exportez-le.",
+      fineTuneExportAction: "Exporter en JSONL",
+      fineTuneRunAction: "Exécuter",
+      fineTuneExportingAction: "Exportation...",
+      fineTuneOpenRecipesAction: "Ouvrir dans Recettes",
+      fineTuneOpeningRecipesAction: "Ouverture...",
+      fineTuneTrainAction: "Charger dans l'onglet Entraîner",
+      fineTuneTrainingAction: "Chargement...",
+      fineTuneExportFailed: "Échec de l'exportation des données d'entraînement",
+      fineTuneRecipeFailed:
+        "Échec de l'ouverture des discussions dans Recettes",
+      fineTuneTrainFailed:
+        "Échec du chargement du jeu de données dans l'onglet Entraîner",
     },
     connections: {
       title: "Fournisseurs de modèles",

@@ -4848,23 +4848,6 @@ export const pl = {
       deleteSandboxFilesDescription:
         "Usuń także folder piaskownicy każdego czatu wraz z plikami w nim. Pliki w obszarach roboczych projektów są zachowywane.",
       filesSection: "Pliki",
-      uploadedFiles: "Przesłane pliki",
-      uploadedFilesDescription:
-        "Przeglądaj pliki przesłane do czatów, projektów i baz wiedzy oraz zarządzaj nimi.",
-      fineTuneExport: "Użyj czatów jako danych treningowych",
-      fineTuneExportDescription:
-        "Utwórz z czatów zbiór danych JSONL do dostrajania. Wczytaj go w Trenowaniu, dopracuj w Przepisach lub wyeksportuj.",
-      fineTuneExportAction: "Eksportuj JSONL",
-      fineTuneRunAction: "Uruchom",
-      fineTuneExportingAction: "Eksportowanie...",
-      fineTuneOpenRecipesAction: "Otwórz w Przepisach",
-      fineTuneOpeningRecipesAction: "Otwieranie...",
-      fineTuneTrainAction: "Wczytaj na karcie Trenowanie",
-      fineTuneTrainingAction: "Wczytywanie...",
-      fineTuneExportFailed: "Nie udało się wyeksportować danych treningowych",
-      fineTuneRecipeFailed: "Nie udało się otworzyć czatów w Przepisach",
-      fineTuneTrainFailed:
-        "Nie udało się wczytać zbioru danych na karcie Trenowanie",
       backup: {
         sectionTitle: "Kopia zapasowa i przywracanie",
         make: "Utwórz kopię teraz",
@@ -4899,6 +4882,23 @@ export const pl = {
         deleteDescription: "Tej operacji nie można cofnąć.",
         actionError: "Coś poszło nie tak",
       },
+      uploadedFiles: "Przesłane pliki",
+      uploadedFilesDescription:
+        "Przeglądaj pliki przesłane do czatów, projektów i baz wiedzy oraz zarządzaj nimi.",
+      fineTuneExport: "Użyj czatów jako danych treningowych",
+      fineTuneExportDescription:
+        "Utwórz z czatów zbiór danych JSONL do dostrajania. Wczytaj go w Trenowaniu, dopracuj w Przepisach lub wyeksportuj.",
+      fineTuneExportAction: "Eksportuj JSONL",
+      fineTuneRunAction: "Uruchom",
+      fineTuneExportingAction: "Eksportowanie...",
+      fineTuneOpenRecipesAction: "Otwórz w Przepisach",
+      fineTuneOpeningRecipesAction: "Otwieranie...",
+      fineTuneTrainAction: "Wczytaj na karcie Trenowanie",
+      fineTuneTrainingAction: "Wczytywanie...",
+      fineTuneExportFailed: "Nie udało się wyeksportować danych treningowych",
+      fineTuneRecipeFailed: "Nie udało się otworzyć czatów w Przepisach",
+      fineTuneTrainFailed:
+        "Nie udało się wczytać zbioru danych na karcie Trenowanie",
     },
     connections: {
       title: "Dostawcy modeli",

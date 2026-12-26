@@ -4846,22 +4846,6 @@ export const nl = {
       deleteSandboxFilesDescription:
         "Ook de sandboxmap van elke chat en de bestanden daarin verwijderen. Bestanden in projectwerkruimten blijven behouden.",
       filesSection: "Bestanden",
-      uploadedFiles: "Geüploade bestanden",
-      uploadedFilesDescription:
-        "Bekijk en beheer bestanden die zijn geüpload naar chats, projecten en kennisbanken.",
-      fineTuneExport: "Chats gebruiken als trainingsgegevens",
-      fineTuneExportDescription:
-        "Maak een JSONL-dataset voor finetuning van je chats. Laad deze in Trainen, verfijn in Recepten of exporteer.",
-      fineTuneExportAction: "JSONL exporteren",
-      fineTuneRunAction: "Uitvoeren",
-      fineTuneExportingAction: "Exporteren...",
-      fineTuneOpenRecipesAction: "Openen in Recepten",
-      fineTuneOpeningRecipesAction: "Openen...",
-      fineTuneTrainAction: "Laden in tabblad Trainen",
-      fineTuneTrainingAction: "Laden...",
-      fineTuneExportFailed: "Kan trainingsgegevens niet exporteren",
-      fineTuneRecipeFailed: "Kan chats niet openen in Recepten",
-      fineTuneTrainFailed: "Kan dataset niet laden in het tabblad Trainen",
       backup: {
         sectionTitle: "Back-up en herstel",
         make: "Nu back-up maken",
@@ -4896,6 +4880,22 @@ export const nl = {
         deleteDescription: "Dit kan niet ongedaan worden gemaakt.",
         actionError: "Dat is niet gelukt",
       },
+      uploadedFiles: "Geüploade bestanden",
+      uploadedFilesDescription:
+        "Bekijk en beheer bestanden die zijn geüpload naar chats, projecten en kennisbanken.",
+      fineTuneExport: "Chats gebruiken als trainingsgegevens",
+      fineTuneExportDescription:
+        "Maak een JSONL-dataset voor finetuning van je chats. Laad deze in Trainen, verfijn in Recepten of exporteer.",
+      fineTuneExportAction: "JSONL exporteren",
+      fineTuneRunAction: "Uitvoeren",
+      fineTuneExportingAction: "Exporteren...",
+      fineTuneOpenRecipesAction: "Openen in Recepten",
+      fineTuneOpeningRecipesAction: "Openen...",
+      fineTuneTrainAction: "Laden in tabblad Trainen",
+      fineTuneTrainingAction: "Laden...",
+      fineTuneExportFailed: "Kan trainingsgegevens niet exporteren",
+      fineTuneRecipeFailed: "Kan chats niet openen in Recepten",
+      fineTuneTrainFailed: "Kan dataset niet laden in het tabblad Trainen",
     },
     connections: {
       title: "Modelaanbieders",

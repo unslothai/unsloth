@@ -4832,23 +4832,6 @@ export const uk = {
       deleteSandboxFilesDescription:
         "Також видалити папку пісочниці кожного чату та файли в ній. Файли в робочих областях проєктів залишаються.",
       filesSection: "Файли",
-      uploadedFiles: "Вивантажені файли",
-      uploadedFilesDescription:
-        "Переглядайте файли, вивантажені в чати, проєкти та бази знань, і керуйте ними.",
-      fineTuneExport: "Використати чати як дані для навчання",
-      fineTuneExportDescription:
-        "Створіть набір даних JSONL для донавчання зі своїх чатів. Завантажте його на вкладці «Навчання», доопрацюйте в «Рецептах» або експортуйте.",
-      fineTuneExportAction: "Експортувати JSONL",
-      fineTuneRunAction: "Запустити",
-      fineTuneExportingAction: "Експортування...",
-      fineTuneOpenRecipesAction: "Відкрити в «Рецептах»",
-      fineTuneOpeningRecipesAction: "Відкриття...",
-      fineTuneTrainAction: "Завантажити на вкладці «Навчання»",
-      fineTuneTrainingAction: "Завантаження...",
-      fineTuneExportFailed: "Не вдалося експортувати дані для навчання",
-      fineTuneRecipeFailed: "Не вдалося відкрити чати в «Рецептах»",
-      fineTuneTrainFailed:
-        "Не вдалося завантажити набір даних на вкладці «Навчання»",
       backup: {
         sectionTitle: "Резервне копіювання та відновлення",
         make: "Створити копію зараз",
@@ -4883,6 +4866,23 @@ export const uk = {
         deleteDescription: "Цю дію не можна скасувати.",
         actionError: "Не вдалося виконати дію",
       },
+      uploadedFiles: "Вивантажені файли",
+      uploadedFilesDescription:
+        "Переглядайте файли, вивантажені в чати, проєкти та бази знань, і керуйте ними.",
+      fineTuneExport: "Використати чати як дані для навчання",
+      fineTuneExportDescription:
+        "Створіть набір даних JSONL для донавчання зі своїх чатів. Завантажте його на вкладці «Навчання», доопрацюйте в «Рецептах» або експортуйте.",
+      fineTuneExportAction: "Експортувати JSONL",
+      fineTuneRunAction: "Запустити",
+      fineTuneExportingAction: "Експортування...",
+      fineTuneOpenRecipesAction: "Відкрити в «Рецептах»",
+      fineTuneOpeningRecipesAction: "Відкриття...",
+      fineTuneTrainAction: "Завантажити на вкладці «Навчання»",
+      fineTuneTrainingAction: "Завантаження...",
+      fineTuneExportFailed: "Не вдалося експортувати дані для навчання",
+      fineTuneRecipeFailed: "Не вдалося відкрити чати в «Рецептах»",
+      fineTuneTrainFailed:
+        "Не вдалося завантажити набір даних на вкладці «Навчання»",
     },
     connections: {
       title: "Постачальники моделей",

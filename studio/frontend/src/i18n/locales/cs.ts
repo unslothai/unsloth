@@ -4819,23 +4819,6 @@ export const cs = {
       deleteSandboxFilesDescription:
         "Smazat také složku sandboxu každého chatu a soubory v ní. Soubory v pracovních prostorech projektů zůstanou zachovány.",
       filesSection: "Soubory",
-      uploadedFiles: "Nahrané soubory",
-      uploadedFilesDescription:
-        "Zobrazte a spravujte soubory nahrané do chatů, projektů a znalostních bází.",
-      fineTuneExport: "Použít chaty jako trénovací data",
-      fineTuneExportDescription:
-        "Vytvořte z chatů datovou sadu JSONL pro doladění. Načtěte ji v části Trénování, upravte v Receptech nebo ji exportujte.",
-      fineTuneExportAction: "Exportovat JSONL",
-      fineTuneRunAction: "Spustit",
-      fineTuneExportingAction: "Exportování...",
-      fineTuneOpenRecipesAction: "Otevřít v Receptech",
-      fineTuneOpeningRecipesAction: "Otevírání...",
-      fineTuneTrainAction: "Načíst na kartě Trénování",
-      fineTuneTrainingAction: "Načítání...",
-      fineTuneExportFailed: "Trénovací data se nepodařilo exportovat",
-      fineTuneRecipeFailed: "Chaty se nepodařilo otevřít v Receptech",
-      fineTuneTrainFailed:
-        "Datovou sadu se nepodařilo načíst na kartě Trénování",
       backup: {
         sectionTitle: "Záloha a obnovení",
         make: "Zálohovat teď",
@@ -4870,6 +4853,23 @@ export const cs = {
         deleteDescription: "Nelze to vrátit zpět.",
         actionError: "Nepovedlo se",
       },
+      uploadedFiles: "Nahrané soubory",
+      uploadedFilesDescription:
+        "Zobrazte a spravujte soubory nahrané do chatů, projektů a znalostních bází.",
+      fineTuneExport: "Použít chaty jako trénovací data",
+      fineTuneExportDescription:
+        "Vytvořte z chatů datovou sadu JSONL pro doladění. Načtěte ji v části Trénování, upravte v Receptech nebo ji exportujte.",
+      fineTuneExportAction: "Exportovat JSONL",
+      fineTuneRunAction: "Spustit",
+      fineTuneExportingAction: "Exportování...",
+      fineTuneOpenRecipesAction: "Otevřít v Receptech",
+      fineTuneOpeningRecipesAction: "Otevírání...",
+      fineTuneTrainAction: "Načíst na kartě Trénování",
+      fineTuneTrainingAction: "Načítání...",
+      fineTuneExportFailed: "Trénovací data se nepodařilo exportovat",
+      fineTuneRecipeFailed: "Chaty se nepodařilo otevřít v Receptech",
+      fineTuneTrainFailed:
+        "Datovou sadu se nepodařilo načíst na kartě Trénování",
     },
     connections: {
       title: "Poskytovatelé modelů",

@@ -4494,22 +4494,6 @@ export const ko = {
       deleteSandboxFilesDescription:
         "각 채팅의 샌드박스 폴더와 그 안의 파일도 삭제합니다. 프로젝트 작업 공간의 파일은 유지됩니다.",
       filesSection: "파일",
-      uploadedFiles: "업로드한 파일",
-      uploadedFilesDescription:
-        "채팅, 프로젝트, 지식 베이스에 업로드한 파일을 확인하고 관리합니다.",
-      fineTuneExport: "채팅을 학습 데이터로 사용",
-      fineTuneExportDescription:
-        "채팅으로 파인튜닝용 JSONL 데이터셋을 만듭니다. 학습에서 불러오거나, 레시피에서 다듬거나, 그대로 내보낼 수 있습니다.",
-      fineTuneExportAction: "JSONL 내보내기",
-      fineTuneRunAction: "실행",
-      fineTuneExportingAction: "내보내는 중...",
-      fineTuneOpenRecipesAction: "레시피에서 열기",
-      fineTuneOpeningRecipesAction: "여는 중...",
-      fineTuneTrainAction: "학습 탭으로 불러오기",
-      fineTuneTrainingAction: "불러오는 중...",
-      fineTuneExportFailed: "학습 데이터를 내보내지 못했습니다",
-      fineTuneRecipeFailed: "레시피에서 채팅을 열지 못했습니다",
-      fineTuneTrainFailed: "학습 탭에 데이터셋을 불러오지 못했습니다",
       backup: {
         sectionTitle: "백업 및 복원",
         make: "지금 백업",
@@ -4544,6 +4528,22 @@ export const ko = {
         deleteDescription: "되돌릴 수 없습니다.",
         actionError: "작업에 실패했습니다",
       },
+      uploadedFiles: "업로드한 파일",
+      uploadedFilesDescription:
+        "채팅, 프로젝트, 지식 베이스에 업로드한 파일을 확인하고 관리합니다.",
+      fineTuneExport: "채팅을 학습 데이터로 사용",
+      fineTuneExportDescription:
+        "채팅으로 파인튜닝용 JSONL 데이터셋을 만듭니다. 학습에서 불러오거나, 레시피에서 다듬거나, 그대로 내보낼 수 있습니다.",
+      fineTuneExportAction: "JSONL 내보내기",
+      fineTuneRunAction: "실행",
+      fineTuneExportingAction: "내보내는 중...",
+      fineTuneOpenRecipesAction: "레시피에서 열기",
+      fineTuneOpeningRecipesAction: "여는 중...",
+      fineTuneTrainAction: "학습 탭으로 불러오기",
+      fineTuneTrainingAction: "불러오는 중...",
+      fineTuneExportFailed: "학습 데이터를 내보내지 못했습니다",
+      fineTuneRecipeFailed: "레시피에서 채팅을 열지 못했습니다",
+      fineTuneTrainFailed: "학습 탭에 데이터셋을 불러오지 못했습니다",
     },
     connections: {
       title: "모델 제공업체",

@@ -16,7 +16,6 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# An allowlist, so auth/ or a file added later never gets in by accident.
 FILES = ("studio.db", "AGENTS.md", "skill-overrides.json")
 FOLDERS = (
     "rag",
@@ -164,7 +163,6 @@ def _is_clutter(name: str) -> bool:
 
 
 def _walk(folder: Path, name: str) -> Iterator[Source]:
-    """Regular files only; a link could point anywhere, so it is not followed."""
     try:
         entries = sorted(os.scandir(folder), key = lambda entry: entry.name)
     except (FileNotFoundError, NotADirectoryError):
@@ -200,14 +198,20 @@ def _inside(path: Path, folder: Path) -> bool:
     return is_path_within(path, folder)
 
 
-def collect(root: Path, account_ids: list[str], include_media: bool) -> list[Source]:
-    """Databases first: a file added after its database was copied is only an extra."""
+def collect(
+    root: Path,
+    account_ids: list[str],
+    include_media: bool,
+    *,
+    library_only: bool = False,
+) -> list[Source]:
     moved = owner_folders(include_media)
+    names = ("library",) if library_only else item_names(include_media)
     found: list[Source] = []
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
         workspace = root / prefix if prefix else root
-        for name in item_names(include_media):
+        for name in names:
             path = workspace / name
             if account_id is None:
                 path = moved.get(name, path)
@@ -224,4 +228,6 @@ def collect(root: Path, account_ids: list[str], include_media: bool) -> list[Sou
                 found.append(
                     Source(prefix + name, path, info.st_size, info.st_mtime_ns, name in DATABASES)
                 )
-    return sorted(found, key = lambda source: not source.database)
+    if not library_only:
+        found.sort(key = lambda source: not source.database)
+    return found

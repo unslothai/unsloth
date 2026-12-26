@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -61,7 +62,7 @@ def _set_progress(fraction: float) -> None:
 def _acquire_file_lock():
     from filelock import FileLock, Timeout
 
-    # Two servers can share one studio root. Released from another thread than this one.
+    # A different thread releases this lock.
     lock = FileLock(str(studio_root() / _LOCK_NAME), timeout = 0, thread_local = False)
     try:
         lock.acquire()
@@ -133,7 +134,7 @@ def _run_backup(automatic: bool) -> None:
         backup_settings.update(**done)
         logger.info("backup.finished", name = made.name, automatic = automatic)
         if automatic:
-            prune(folder, settings["keep"], install_id)
+            prune(folder, settings["keep"], install_id, newest = made)
     except BackupCancelled:
         logger.info("backup.cancelled")
     except Exception as exc:  # noqa: BLE001
@@ -169,7 +170,7 @@ def run_if_due() -> bool:
     except BackupBusy:
         return False
     try:
-        # Asked again under the lock: another server on this folder may have just made it.
+        # A second server can finish a backup before we acquire the lock.
         due = backup_settings.is_due(backup_settings.load())
     except BaseException:
         _release()
@@ -185,7 +186,7 @@ def _inspect(path: Path, info: os.stat_result) -> "archive.Manifest | str":
     key = (str(path), info.st_size, info.st_mtime_ns)
     if key not in _inspected:
         try:
-            found = archive.inspect(path)
+            found = replace(archive.inspect(path), entries = (), accounts = ())
         except BackupError as exc:
             found = str(exc)
         except OSError:
@@ -241,8 +242,13 @@ def list_backups() -> list[dict]:
     return rows
 
 
-def prune(folder: Path, keep: int, install_id: str) -> list[str]:
-    """Only automatic backups this install made and nobody renamed; never the last word on others."""
+def prune(
+    folder: Path,
+    keep: int,
+    install_id: str,
+    *,
+    newest: Optional[Path] = None,
+) -> list[str]:
     mine = []
     for path, info in _files(folder):
         found = _inspect(path, info) if archive.is_generated_name(path.name) else None
@@ -251,9 +257,9 @@ def prune(folder: Path, keep: int, install_id: str) -> list[str]:
             and found.automatic
             and found.install_id == install_id
         ):
-            mine.append((_age(found), path))
+            mine.append((path == newest, _age(found), path))
     removed = []
-    for _moment, path in sorted(mine, reverse = True)[max(1, keep) :]:
+    for _, _, path in sorted(mine, reverse = True)[max(1, keep) :]:
         try:
             path.unlink()
             removed.append(path.name)
@@ -293,7 +299,6 @@ def cancel_restore() -> bool:
     with _lock:
         if _state["state"] == "checking":
             raise BackupBusy("A restore is being prepared. Try again when it is done.")
-        # A backup of this server already holds the file lock.
         lock = _acquire_file_lock() if _idle.is_set() else None
         try:
             return restore.cancel_pending_restore()
@@ -320,5 +325,4 @@ async def backup_loop() -> None:
                 logger.warning("backup.schedule_failed", error = str(exc))
             await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
     finally:
-        # The process joins worker threads before it exits, so one still copying would hold it up.
         _cancelled.set()

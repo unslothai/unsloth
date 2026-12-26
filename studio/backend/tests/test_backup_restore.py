@@ -184,6 +184,30 @@ def test_nothing_that_signs_in_is_in_a_backup(root):
     assert not set(contents.EXCLUDED) & set(contents.item_names(True))
 
 
+@pytest.mark.parametrize("action", ["upload", "edit", "remove"])
+def test_library_changes_during_backup_do_not_publish_an_inconsistent_copy(root, action):
+    from core import library
+
+    upload = library.save_upload("before.txt", "text/plain", [b"hello"])
+    changed = False
+
+    def change(progress):
+        nonlocal changed
+        if changed or (action != "upload" and not progress):
+            return
+        changed = True
+        if action == "upload":
+            library.save_upload("another.txt", "text/plain", [b"second"])
+        elif action == "edit":
+            library.write_upload_text(upload["id"], "new text is longer")
+        else:
+            library.upload_path(upload["id"]).unlink()
+
+    with pytest.raises(BackupError, match = "Library"):
+        _back_up(root, progress = change)
+    assert changed and not list((root / "backups").iterdir())
+
+
 def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
     conn = studio_db.get_connection()
     try:

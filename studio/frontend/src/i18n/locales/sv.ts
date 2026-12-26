@@ -4707,23 +4707,6 @@ export const sv = {
       deleteSandboxFilesDescription:
         "Ta även bort varje chatts sandlådemapp och filerna i den. Filer i projektens arbetsytor behålls.",
       filesSection: "Filer",
-      uploadedFiles: "Uppladdade filer",
-      uploadedFilesDescription:
-        "Visa och hantera filer som har laddats upp till chattar, projekt och kunskapsbaser.",
-      fineTuneExport: "Använd chattar som träningsdata",
-      fineTuneExportDescription:
-        "Skapa en JSONL-datauppsättning för finjustering från dina chattar. Läs in den i Träna, förfina den i Recept eller exportera den.",
-      fineTuneExportAction: "Exportera JSONL",
-      fineTuneRunAction: "Kör",
-      fineTuneExportingAction: "Exporterar ...",
-      fineTuneOpenRecipesAction: "Öppna i Recept",
-      fineTuneOpeningRecipesAction: "Öppnar ...",
-      fineTuneTrainAction: "Läs in på fliken Träna",
-      fineTuneTrainingAction: "Läser in ...",
-      fineTuneExportFailed: "Det gick inte att exportera träningsdata",
-      fineTuneRecipeFailed: "Det gick inte att öppna chattarna i Recept",
-      fineTuneTrainFailed:
-        "Det gick inte att läsa in datauppsättningen på fliken Träna",
       backup: {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
@@ -4758,6 +4741,23 @@ export const sv = {
         deleteDescription: "Det går inte att ångra.",
         actionError: "Det fungerade inte",
       },
+      uploadedFiles: "Uppladdade filer",
+      uploadedFilesDescription:
+        "Visa och hantera filer som har laddats upp till chattar, projekt och kunskapsbaser.",
+      fineTuneExport: "Använd chattar som träningsdata",
+      fineTuneExportDescription:
+        "Skapa en JSONL-datauppsättning för finjustering från dina chattar. Läs in den i Träna, förfina den i Recept eller exportera den.",
+      fineTuneExportAction: "Exportera JSONL",
+      fineTuneRunAction: "Kör",
+      fineTuneExportingAction: "Exporterar ...",
+      fineTuneOpenRecipesAction: "Öppna i Recept",
+      fineTuneOpeningRecipesAction: "Öppnar ...",
+      fineTuneTrainAction: "Läs in på fliken Träna",
+      fineTuneTrainingAction: "Läser in ...",
+      fineTuneExportFailed: "Det gick inte att exportera träningsdata",
+      fineTuneRecipeFailed: "Det gick inte att öppna chattarna i Recept",
+      fineTuneTrainFailed:
+        "Det gick inte att läsa in datauppsättningen på fliken Träna",
     },
     connections: {
       title: "Modelleverantörer",

@@ -4800,22 +4800,6 @@ export const tr = {
       deleteSandboxFilesDescription:
         "Her sohbetin korumalı alan klasörünü ve içindeki dosyaları da silin. Proje çalışma alanlarındaki dosyalar saklanır.",
       filesSection: "Dosyalar",
-      uploadedFiles: "Karşıya yüklenen dosyalar",
-      uploadedFilesDescription:
-        "Sohbetlere, projelere ve bilgi tabanlarına yüklenen dosyaları görüntüleyin ve yönetin.",
-      fineTuneExport: "Sohbetleri eğitim verisi olarak kullan",
-      fineTuneExportDescription:
-        "Sohbetlerinizden bir ince ayar JSONL veri kümesi oluşturun. Eğit sekmesinde yükleyin, Tarifler'de iyileştirin veya dışa aktarın.",
-      fineTuneExportAction: "JSONL olarak dışa aktar",
-      fineTuneRunAction: "Çalıştır",
-      fineTuneExportingAction: "Dışa aktarılıyor...",
-      fineTuneOpenRecipesAction: "Tarifler'de aç",
-      fineTuneOpeningRecipesAction: "Açılıyor...",
-      fineTuneTrainAction: "Eğit sekmesinde yükle",
-      fineTuneTrainingAction: "Yükleniyor...",
-      fineTuneExportFailed: "Eğitim verileri dışa aktarılamadı",
-      fineTuneRecipeFailed: "Sohbetler Tarifler'de açılamadı",
-      fineTuneTrainFailed: "Veri kümesi Eğit sekmesinde yüklenemedi",
       backup: {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
@@ -4850,6 +4834,22 @@ export const tr = {
         deleteDescription: "Bu işlem geri alınamaz.",
         actionError: "İşlem başarısız oldu",
       },
+      uploadedFiles: "Karşıya yüklenen dosyalar",
+      uploadedFilesDescription:
+        "Sohbetlere, projelere ve bilgi tabanlarına yüklenen dosyaları görüntüleyin ve yönetin.",
+      fineTuneExport: "Sohbetleri eğitim verisi olarak kullan",
+      fineTuneExportDescription:
+        "Sohbetlerinizden bir ince ayar JSONL veri kümesi oluşturun. Eğit sekmesinde yükleyin, Tarifler'de iyileştirin veya dışa aktarın.",
+      fineTuneExportAction: "JSONL olarak dışa aktar",
+      fineTuneRunAction: "Çalıştır",
+      fineTuneExportingAction: "Dışa aktarılıyor...",
+      fineTuneOpenRecipesAction: "Tarifler'de aç",
+      fineTuneOpeningRecipesAction: "Açılıyor...",
+      fineTuneTrainAction: "Eğit sekmesinde yükle",
+      fineTuneTrainingAction: "Yükleniyor...",
+      fineTuneExportFailed: "Eğitim verileri dışa aktarılamadı",
+      fineTuneRecipeFailed: "Sohbetler Tarifler'de açılamadı",
+      fineTuneTrainFailed: "Veri kümesi Eğit sekmesinde yüklenemedi",
     },
     connections: {
       title: "Model sağlayıcıları",

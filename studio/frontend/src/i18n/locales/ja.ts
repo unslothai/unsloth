@@ -4481,23 +4481,6 @@ export const ja = {
       deleteSandboxFilesDescription:
         "各チャットのサンドボックスフォルダーとその中のファイルも削除します。プロジェクトのワークスペース内のファイルは保持されます。",
       filesSection: "ファイル",
-      uploadedFiles: "アップロード済みファイル",
-      uploadedFilesDescription:
-        "チャット、プロジェクト、ナレッジベースにアップロードしたファイルを表示・管理します。",
-      fineTuneExport: "チャットを学習データとして使う",
-      fineTuneExportDescription:
-        "チャットからファインチューニング用の JSONL データセットを作成します。トレーニングで読み込む、レシピで調整する、そのままエクスポートする、のいずれも可能です。",
-      fineTuneExportAction: "JSONL をエクスポート",
-      fineTuneRunAction: "実行",
-      fineTuneExportingAction: "エクスポート中...",
-      fineTuneOpenRecipesAction: "レシピで開く",
-      fineTuneOpeningRecipesAction: "レシピを開いています...",
-      fineTuneTrainAction: "トレーニングタブに読み込む",
-      fineTuneTrainingAction: "読み込み中...",
-      fineTuneExportFailed: "学習データをエクスポートできませんでした",
-      fineTuneRecipeFailed: "チャットをレシピで開けませんでした",
-      fineTuneTrainFailed:
-        "トレーニングタブにデータセットを読み込めませんでした",
       backup: {
         sectionTitle: "バックアップと復元",
         make: "今すぐバックアップ",
@@ -4532,6 +4515,23 @@ export const ja = {
         deleteDescription: "元に戻すことはできません。",
         actionError: "操作を完了できませんでした",
       },
+      uploadedFiles: "アップロード済みファイル",
+      uploadedFilesDescription:
+        "チャット、プロジェクト、ナレッジベースにアップロードしたファイルを表示・管理します。",
+      fineTuneExport: "チャットを学習データとして使う",
+      fineTuneExportDescription:
+        "チャットからファインチューニング用の JSONL データセットを作成します。トレーニングで読み込む、レシピで調整する、そのままエクスポートする、のいずれも可能です。",
+      fineTuneExportAction: "JSONL をエクスポート",
+      fineTuneRunAction: "実行",
+      fineTuneExportingAction: "エクスポート中...",
+      fineTuneOpenRecipesAction: "レシピで開く",
+      fineTuneOpeningRecipesAction: "レシピを開いています...",
+      fineTuneTrainAction: "トレーニングタブに読み込む",
+      fineTuneTrainingAction: "読み込み中...",
+      fineTuneExportFailed: "学習データをエクスポートできませんでした",
+      fineTuneRecipeFailed: "チャットをレシピで開けませんでした",
+      fineTuneTrainFailed:
+        "トレーニングタブにデータセットを読み込めませんでした",
     },
     connections: {
       title: "モデルプロバイダー",

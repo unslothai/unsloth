@@ -4801,22 +4801,6 @@ export const vi = {
       deleteSandboxFilesDescription:
         "Đồng thời xóa thư mục sandbox của từng cuộc trò chuyện và các tệp bên trong. Các tệp trong không gian làm việc của dự án sẽ được giữ lại.",
       filesSection: "Tệp",
-      uploadedFiles: "Tệp đã tải lên",
-      uploadedFilesDescription:
-        "Xem và quản lý các tệp đã tải lên cuộc trò chuyện, dự án và cơ sở kiến thức.",
-      fineTuneExport: "Dùng cuộc trò chuyện làm dữ liệu huấn luyện",
-      fineTuneExportDescription:
-        "Tạo tập dữ liệu tinh chỉnh JSONL từ các cuộc trò chuyện của bạn. Nạp vào Huấn luyện, tinh chỉnh thêm trong Công thức hoặc xuất ra.",
-      fineTuneExportAction: "Xuất JSONL",
-      fineTuneRunAction: "Chạy",
-      fineTuneExportingAction: "Đang xuất...",
-      fineTuneOpenRecipesAction: "Mở trong Công thức",
-      fineTuneOpeningRecipesAction: "Đang mở...",
-      fineTuneTrainAction: "Nạp vào thẻ Huấn luyện",
-      fineTuneTrainingAction: "Đang nạp...",
-      fineTuneExportFailed: "Không thể xuất dữ liệu huấn luyện",
-      fineTuneRecipeFailed: "Không thể mở cuộc trò chuyện trong Công thức",
-      fineTuneTrainFailed: "Không thể nạp tập dữ liệu vào thẻ Huấn luyện",
       backup: {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
@@ -4851,6 +4835,22 @@ export const vi = {
         deleteDescription: "Không thể hoàn tác.",
         actionError: "Thao tác không thành công",
       },
+      uploadedFiles: "Tệp đã tải lên",
+      uploadedFilesDescription:
+        "Xem và quản lý các tệp đã tải lên cuộc trò chuyện, dự án và cơ sở kiến thức.",
+      fineTuneExport: "Dùng cuộc trò chuyện làm dữ liệu huấn luyện",
+      fineTuneExportDescription:
+        "Tạo tập dữ liệu tinh chỉnh JSONL từ các cuộc trò chuyện của bạn. Nạp vào Huấn luyện, tinh chỉnh thêm trong Công thức hoặc xuất ra.",
+      fineTuneExportAction: "Xuất JSONL",
+      fineTuneRunAction: "Chạy",
+      fineTuneExportingAction: "Đang xuất...",
+      fineTuneOpenRecipesAction: "Mở trong Công thức",
+      fineTuneOpeningRecipesAction: "Đang mở...",
+      fineTuneTrainAction: "Nạp vào thẻ Huấn luyện",
+      fineTuneTrainingAction: "Đang nạp...",
+      fineTuneExportFailed: "Không thể xuất dữ liệu huấn luyện",
+      fineTuneRecipeFailed: "Không thể mở cuộc trò chuyện trong Công thức",
+      fineTuneTrainFailed: "Không thể nạp tập dữ liệu vào thẻ Huấn luyện",
     },
     connections: {
       title: "Nhà cung cấp mô hình",

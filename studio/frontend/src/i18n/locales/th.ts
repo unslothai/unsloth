@@ -4635,22 +4635,6 @@ export const th = {
       deleteSandboxFilesDescription:
         "ลบโฟลเดอร์แซนด์บ็อกซ์ของแต่ละแชทและไฟล์ภายในด้วย ไฟล์ในพื้นที่ทำงานของโปรเจกต์จะยังคงอยู่",
       filesSection: "ไฟล์",
-      uploadedFiles: "ไฟล์ที่อัปโหลด",
-      uploadedFilesDescription:
-        "ดูและจัดการไฟล์ที่อัปโหลดไปยังแชท โปรเจกต์ และฐานความรู้",
-      fineTuneExport: "ใช้แชทเป็นข้อมูลการเทรน",
-      fineTuneExportDescription:
-        "สร้างชุดข้อมูล JSONL สำหรับปรับแต่งโมเดลจากแชทของคุณ โหลดในเทรน ปรับปรุงในสูตร หรือส่งออก",
-      fineTuneExportAction: "ส่งออก JSONL",
-      fineTuneRunAction: "รัน",
-      fineTuneExportingAction: "กำลังส่งออก...",
-      fineTuneOpenRecipesAction: "เปิดในสูตร",
-      fineTuneOpeningRecipesAction: "กำลังเปิด...",
-      fineTuneTrainAction: "โหลดในแท็บเทรน",
-      fineTuneTrainingAction: "กำลังโหลด...",
-      fineTuneExportFailed: "ส่งออกข้อมูลการเทรนไม่สำเร็จ",
-      fineTuneRecipeFailed: "เปิดแชทในสูตรไม่สำเร็จ",
-      fineTuneTrainFailed: "โหลดชุดข้อมูลในแท็บเทรนไม่สำเร็จ",
       backup: {
         sectionTitle: "สำรองและกู้คืน",
         make: "สำรองข้อมูลเดี๋ยวนี้",
@@ -4685,6 +4669,22 @@ export const th = {
         deleteDescription: "ไม่สามารถย้อนกลับได้",
         actionError: "ดำเนินการไม่สำเร็จ",
       },
+      uploadedFiles: "ไฟล์ที่อัปโหลด",
+      uploadedFilesDescription:
+        "ดูและจัดการไฟล์ที่อัปโหลดไปยังแชท โปรเจกต์ และฐานความรู้",
+      fineTuneExport: "ใช้แชทเป็นข้อมูลการเทรน",
+      fineTuneExportDescription:
+        "สร้างชุดข้อมูล JSONL สำหรับปรับแต่งโมเดลจากแชทของคุณ โหลดในเทรน ปรับปรุงในสูตร หรือส่งออก",
+      fineTuneExportAction: "ส่งออก JSONL",
+      fineTuneRunAction: "รัน",
+      fineTuneExportingAction: "กำลังส่งออก...",
+      fineTuneOpenRecipesAction: "เปิดในสูตร",
+      fineTuneOpeningRecipesAction: "กำลังเปิด...",
+      fineTuneTrainAction: "โหลดในแท็บเทรน",
+      fineTuneTrainingAction: "กำลังโหลด...",
+      fineTuneExportFailed: "ส่งออกข้อมูลการเทรนไม่สำเร็จ",
+      fineTuneRecipeFailed: "เปิดแชทในสูตรไม่สำเร็จ",
+      fineTuneTrainFailed: "โหลดชุดข้อมูลในแท็บเทรนไม่สำเร็จ",
     },
     connections: {
       title: "ผู้ให้บริการโมเดล",

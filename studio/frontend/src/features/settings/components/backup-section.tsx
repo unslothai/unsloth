@@ -63,11 +63,11 @@ export function BackupSection(): ReactElement | null {
   const [choosingFolder, setChoosingFolder] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(async () => {
-    const [nextSettings, nextList, nextStatus] = await Promise.all([
+  const refresh = useCallback(async (snapshot?: BackupStatus) => {
+    const nextStatus = snapshot ?? await backupStatus("");
+    const [nextSettings, nextList] = await Promise.all([
       loadBackupSettings(""),
       listBackups(""),
-      backupStatus(""),
     ]);
     setSettings(nextSettings);
     setList(nextList);
@@ -86,7 +86,7 @@ export function BackupSection(): ReactElement | null {
         (next) => {
           setStatus(next);
           if (next.state === "idle" || next.state === "error") {
-            refresh().catch(() => undefined);
+            refresh(next).catch(() => undefined);
           }
         },
         () => undefined,
@@ -97,16 +97,16 @@ export function BackupSection(): ReactElement | null {
 
   if (!settings || !list || !status) return null;
 
-  const attempt = async (action: () => Promise<unknown>) => {
+  const attempt = async (action?: () => Promise<unknown>) => {
     setBusy(true);
     try {
-      await action();
+      await (action ? action() : refresh());
     } catch (error) {
       toast.error(t("settings.data.backup.actionError"), {
         description: error instanceof Error ? error.message : undefined,
       });
     } finally {
-      await refresh().catch(() => undefined);
+      if (action) await refresh().catch(() => undefined);
       setBusy(false);
     }
   };
@@ -289,7 +289,11 @@ export function BackupSection(): ReactElement | null {
       <SettingsRow
         label={t("settings.data.backup.list")}
         description={t("settings.data.backup.listDescription")}
-      />
+      >
+        <Button variant="outline" size="sm" disabled={locked} onClick={() => void attempt()}>
+          {t("settings.resources.storage.refreshAction")}
+        </Button>
+      </SettingsRow>
       {list.backups.length === 0 ? (
         <p className="pb-3 text-xs text-muted-foreground">{t("settings.data.backup.empty")}</p>
       ) : (
@@ -297,7 +301,7 @@ export function BackupSection(): ReactElement | null {
           {list.backups.map((backup) => {
             const made = new Date(backup.created_at).toLocaleString(locale, {
               dateStyle: "medium",
-              timeStyle: "short",
+              timeStyle: "medium",
             });
             return (
               <li
@@ -373,6 +377,7 @@ export function BackupSection(): ReactElement | null {
                   ? "settings.data.backup.deleteDescription"
                   : "settings.data.backup.restoreDescription",
               )}
+              <span className="mt-2 block break-all">{pending?.name}</span>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -581,9 +581,9 @@ from hub.utils.download_registry import (
     reap_orphan_workers as reap_hub_orphan_workers,
     terminate_active_downloads as terminate_hub_downloads,
 )
-from routes.backup import router as backup_router
 from routes.settings import router as settings_router
 from routes.claude_desktop import router as claude_desktop_router
+from routes.backup import router as backup_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router

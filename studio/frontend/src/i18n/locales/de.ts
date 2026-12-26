@@ -4582,23 +4582,6 @@ export const de = {
       deleteSandboxFilesDescription:
         "Auch den Sandbox-Ordner jedes Chats samt Dateien löschen. Dateien in Projektarbeitsbereichen bleiben erhalten.",
       filesSection: "Dateien",
-      uploadedFiles: "Hochgeladene Dateien",
-      uploadedFilesDescription:
-        "Zeigen Sie Dateien an, die in Chats, Projekte und Wissensdatenbanken hochgeladen wurden, und verwalten Sie sie.",
-      fineTuneExport: "Chats als Trainingsdaten verwenden",
-      fineTuneExportDescription:
-        "Erstellen Sie aus Ihren Chats einen JSONL-Datensatz für das Fine-Tuning. Laden Sie ihn in „Trainieren“, verfeinern Sie ihn in „Rezepte“ oder exportieren Sie ihn.",
-      fineTuneExportAction: "JSONL exportieren",
-      fineTuneRunAction: "Ausführen",
-      fineTuneExportingAction: "Wird exportiert...",
-      fineTuneOpenRecipesAction: "In „Rezepte“ öffnen",
-      fineTuneOpeningRecipesAction: "Wird geöffnet...",
-      fineTuneTrainAction: "In den Tab „Trainieren“ laden",
-      fineTuneTrainingAction: "Wird geladen...",
-      fineTuneExportFailed: "Trainingsdaten konnten nicht exportiert werden",
-      fineTuneRecipeFailed: "Chats konnten nicht in „Rezepte“ geöffnet werden",
-      fineTuneTrainFailed:
-        "Datensatz konnte nicht in den Tab „Trainieren“ geladen werden",
       backup: {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
@@ -4633,6 +4616,23 @@ export const de = {
         deleteDescription: "Das lässt sich nicht rückgängig machen.",
         actionError: "Das hat nicht geklappt",
       },
+      uploadedFiles: "Hochgeladene Dateien",
+      uploadedFilesDescription:
+        "Zeigen Sie Dateien an, die in Chats, Projekte und Wissensdatenbanken hochgeladen wurden, und verwalten Sie sie.",
+      fineTuneExport: "Chats als Trainingsdaten verwenden",
+      fineTuneExportDescription:
+        "Erstellen Sie aus Ihren Chats einen JSONL-Datensatz für das Fine-Tuning. Laden Sie ihn in „Trainieren“, verfeinern Sie ihn in „Rezepte“ oder exportieren Sie ihn.",
+      fineTuneExportAction: "JSONL exportieren",
+      fineTuneRunAction: "Ausführen",
+      fineTuneExportingAction: "Wird exportiert...",
+      fineTuneOpenRecipesAction: "In „Rezepte“ öffnen",
+      fineTuneOpeningRecipesAction: "Wird geöffnet...",
+      fineTuneTrainAction: "In den Tab „Trainieren“ laden",
+      fineTuneTrainingAction: "Wird geladen...",
+      fineTuneExportFailed: "Trainingsdaten konnten nicht exportiert werden",
+      fineTuneRecipeFailed: "Chats konnten nicht in „Rezepte“ geöffnet werden",
+      fineTuneTrainFailed:
+        "Datensatz konnte nicht in den Tab „Trainieren“ geladen werden",
     },
     connections: {
       title: "Modellanbieter",

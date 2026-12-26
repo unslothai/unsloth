@@ -4600,22 +4600,6 @@ export const he = {
       deleteSandboxFilesDescription:
         "מחק גם את תיקיית ארגז החול של כל צ'אט ואת הקבצים שבתוכה. קבצים בסביבות העבודה של פרויקטים נשמרים.",
       filesSection: "קבצים",
-      uploadedFiles: "קבצים שהועלו",
-      uploadedFilesDescription:
-        "הצג ונהל קבצים שהועלו לצ'אטים, פרויקטים ומאגרי ידע.",
-      fineTuneExport: "השתמש בצ'אטים כנתוני אימון",
-      fineTuneExportDescription:
-        "צור מערך נתוני כוונון עדין בפורמט JSONL מתוך הצ'אטים שלך. טען אותו באימון, שפר במתכונים או ייצא אותו.",
-      fineTuneExportAction: "ייצא ל-JSONL",
-      fineTuneRunAction: "הרץ",
-      fineTuneExportingAction: "מייצא...",
-      fineTuneOpenRecipesAction: "פתח במתכונים",
-      fineTuneOpeningRecipesAction: "פותח...",
-      fineTuneTrainAction: "טען בלשונית אימון",
-      fineTuneTrainingAction: "טוען...",
-      fineTuneExportFailed: "ייצוא נתוני האימון נכשל",
-      fineTuneRecipeFailed: "פתיחת הצ'אטים במתכונים נכשלה",
-      fineTuneTrainFailed: "טעינת מערך הנתונים בלשונית האימון נכשלה",
       backup: {
         sectionTitle: "גיבוי ושחזור",
         make: "גיבוי עכשיו",
@@ -4650,6 +4634,22 @@ export const he = {
         deleteDescription: "לא ניתן לבטל את הפעולה.",
         actionError: "הפעולה לא הצליחה",
       },
+      uploadedFiles: "קבצים שהועלו",
+      uploadedFilesDescription:
+        "הצג ונהל קבצים שהועלו לצ'אטים, פרויקטים ומאגרי ידע.",
+      fineTuneExport: "השתמש בצ'אטים כנתוני אימון",
+      fineTuneExportDescription:
+        "צור מערך נתוני כוונון עדין בפורמט JSONL מתוך הצ'אטים שלך. טען אותו באימון, שפר במתכונים או ייצא אותו.",
+      fineTuneExportAction: "ייצא ל-JSONL",
+      fineTuneRunAction: "הרץ",
+      fineTuneExportingAction: "מייצא...",
+      fineTuneOpenRecipesAction: "פתח במתכונים",
+      fineTuneOpeningRecipesAction: "פותח...",
+      fineTuneTrainAction: "טען בלשונית אימון",
+      fineTuneTrainingAction: "טוען...",
+      fineTuneExportFailed: "ייצוא נתוני האימון נכשל",
+      fineTuneRecipeFailed: "פתיחת הצ'אטים במתכונים נכשלה",
+      fineTuneTrainFailed: "טעינת מערך הנתונים בלשונית האימון נכשלה",
     },
     connections: {
       title: "ספקי מודלים",

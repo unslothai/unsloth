@@ -261,6 +261,14 @@ def _make(root, monkeypatch, days, **kwargs):
     return made.name
 
 
+def test_pruning_keeps_the_fresh_backup_after_clock_correction(root, monkeypatch):
+    backup_settings.save({"enabled": True, "keep": 3})
+    previous = {_make(root, monkeypatch, days) for days in (-3, -4, -5)}
+    assert jobs.run_if_due()
+    remaining = {row["name"] for row in jobs.list_backups()}
+    assert len(remaining) == 3 and len(remaining - previous) == 1
+
+
 def test_pruning_deletes_only_old_automatic_backups_of_this_install(root, monkeypatch):
     studio_db.upsert_app_settings({"personalization": "x"}, read_back = False)
     manual = _make(root, monkeypatch, 90, automatic = False)

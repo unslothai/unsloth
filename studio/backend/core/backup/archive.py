@@ -102,7 +102,6 @@ def require_free_space(needs: Iterable[tuple[Path, int]]) -> None:
 
 
 def copy_database(source: Path, target: Path) -> None:
-    """One step, so the copy is a single moment in time while other connections keep writing."""
     uri = f"{source.resolve().as_uri()}?mode=rw"
     with closing(sqlite_gate.connect(uri, uri = True, timeout = 30.0)) as live:
         with closing(sqlite_gate.connect(target)) as copy:
@@ -115,7 +114,6 @@ def _partial_name(name: str, install_id: str) -> str:
 
 
 def sweep_leftovers(root: Path, folder: Path, install_id: str) -> None:
-    """What a killed run left. Only this install's: another one may be writing to a shared folder."""
     shutil.rmtree(root / WORK_FOLDER, ignore_errors = True)
     try:
         for path in folder.glob(f".unsloth-backup-*.{install_id[:12]}.partial"):
@@ -159,8 +157,8 @@ def create(
 ) -> Path:
     sources = contents.collect(root, account_ids, include_media)
     total = sum(source.size for source in sources) or 1
-    copies = sum(source.size for source in sources if source.database)
-    require_free_space([(folder, total), (root, copies)])
+    largest_copy = max((s.size for s in sources if s.database), default = 0)
+    require_free_space([(folder, total), (root, largest_copy)])
 
     name = _free_name(folder)
     partial = folder / _partial_name(name, install_id)
@@ -177,7 +175,6 @@ def create(
 
     try:
         work.mkdir(parents = True, mode = 0o700)
-        # O_EXCL and 0600: a backup holds private chats of every account.
         handle = os.open(
             partial, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600
         )
@@ -210,6 +207,14 @@ def create(
                     )
                     if source.database:
                         path.unlink()
+                # The SQLite snapshot and Library files are copied at different times.
+                library = [
+                    s for s in sources if contents.split_account(s.name)[1].startswith("library/")
+                ]
+                if library != contents.collect(root, account_ids, False, library_only = True):
+                    raise BackupError(
+                        "The Library changed during backup. Try again when it is idle."
+                    )
                 manifest = {
                     "format": FORMAT,
                     "format_version": FORMAT_VERSION,

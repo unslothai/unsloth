@@ -4526,22 +4526,6 @@ export const ar = {
       deleteSandboxFilesDescription:
         "حذف مجلد البيئة المعزولة لكل محادثة والملفات الموجودة فيه أيضًا. تُحفظ الملفات الموجودة في مساحات عمل المشاريع.",
       filesSection: "الملفات",
-      uploadedFiles: "الملفات المرفوعة",
-      uploadedFilesDescription:
-        "اعرض الملفات المرفوعة إلى المحادثات والمشاريع وقواعد المعرفة وأدرها.",
-      fineTuneExport: "استخدام المحادثات كبيانات تدريب",
-      fineTuneExportDescription:
-        "أنشئ مجموعة بيانات JSONL للضبط الدقيق من محادثاتك. حمّلها في تبويب التدريب، أو حسّنها في الوصفات، أو صدّرها.",
-      fineTuneExportAction: "تصدير JSONL",
-      fineTuneRunAction: "تشغيل",
-      fineTuneExportingAction: "جارٍ التصدير...",
-      fineTuneOpenRecipesAction: "فتح في الوصفات",
-      fineTuneOpeningRecipesAction: "جارٍ الفتح...",
-      fineTuneTrainAction: "تحميل في تبويب التدريب",
-      fineTuneTrainingAction: "جارٍ التحميل...",
-      fineTuneExportFailed: "تعذّر تصدير بيانات التدريب",
-      fineTuneRecipeFailed: "تعذّر فتح المحادثات في الوصفات",
-      fineTuneTrainFailed: "تعذّر تحميل مجموعة البيانات في تبويب التدريب",
       backup: {
         sectionTitle: "النسخ الاحتياطي والاستعادة",
         make: "إنشاء نسخة احتياطية الآن",
@@ -4576,6 +4560,22 @@ export const ar = {
         deleteDescription: "لا يمكن التراجع عن ذلك.",
         actionError: "لم تنجح العملية",
       },
+      uploadedFiles: "الملفات المرفوعة",
+      uploadedFilesDescription:
+        "اعرض الملفات المرفوعة إلى المحادثات والمشاريع وقواعد المعرفة وأدرها.",
+      fineTuneExport: "استخدام المحادثات كبيانات تدريب",
+      fineTuneExportDescription:
+        "أنشئ مجموعة بيانات JSONL للضبط الدقيق من محادثاتك. حمّلها في تبويب التدريب، أو حسّنها في الوصفات، أو صدّرها.",
+      fineTuneExportAction: "تصدير JSONL",
+      fineTuneRunAction: "تشغيل",
+      fineTuneExportingAction: "جارٍ التصدير...",
+      fineTuneOpenRecipesAction: "فتح في الوصفات",
+      fineTuneOpeningRecipesAction: "جارٍ الفتح...",
+      fineTuneTrainAction: "تحميل في تبويب التدريب",
+      fineTuneTrainingAction: "جارٍ التحميل...",
+      fineTuneExportFailed: "تعذّر تصدير بيانات التدريب",
+      fineTuneRecipeFailed: "تعذّر فتح المحادثات في الوصفات",
+      fineTuneTrainFailed: "تعذّر تحميل مجموعة البيانات في تبويب التدريب",
     },
     connections: {
       title: "مزودو النماذج",

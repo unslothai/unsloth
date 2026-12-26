@@ -4331,24 +4331,6 @@ export const it = {
       deleteSandboxFilesDescription:
         "Elimina anche la cartella sandbox di ogni chat e i file al suo interno. I file negli spazi di lavoro dei progetti vengono conservati.",
       filesSection: "File",
-      uploadedFiles: "File caricati",
-      uploadedFilesDescription:
-        "Visualizza e gestisci i file caricati in chat, progetti e basi di conoscenza.",
-      fineTuneExport: "Usa le chat come dati di addestramento",
-      fineTuneExportDescription:
-        "Crea un dataset JSONL di fine-tuning dalle tue chat. Caricalo in Addestra, perfezionalo in Ricette oppure esportalo.",
-      fineTuneExportAction: "Esporta JSONL",
-      fineTuneRunAction: "Esegui",
-      fineTuneExportingAction: "Esportazione...",
-      fineTuneOpenRecipesAction: "Apri in Ricette",
-      fineTuneOpeningRecipesAction: "Apertura...",
-      fineTuneTrainAction: "Carica nella scheda Addestra",
-      fineTuneTrainingAction: "Caricamento...",
-      fineTuneExportFailed:
-        "Esportazione dei dati di addestramento non riuscita",
-      fineTuneRecipeFailed: "Apertura delle chat in Ricette non riuscita",
-      fineTuneTrainFailed:
-        "Caricamento del dataset nella scheda Addestra non riuscito",
       backup: {
         sectionTitle: "Backup e ripristino",
         make: "Esegui il backup ora",
@@ -4383,6 +4365,24 @@ export const it = {
         deleteDescription: "L'operazione non può essere annullata.",
         actionError: "Operazione non riuscita",
       },
+      uploadedFiles: "File caricati",
+      uploadedFilesDescription:
+        "Visualizza e gestisci i file caricati in chat, progetti e basi di conoscenza.",
+      fineTuneExport: "Usa le chat come dati di addestramento",
+      fineTuneExportDescription:
+        "Crea un dataset JSONL di fine-tuning dalle tue chat. Caricalo in Addestra, perfezionalo in Ricette oppure esportalo.",
+      fineTuneExportAction: "Esporta JSONL",
+      fineTuneRunAction: "Esegui",
+      fineTuneExportingAction: "Esportazione...",
+      fineTuneOpenRecipesAction: "Apri in Ricette",
+      fineTuneOpeningRecipesAction: "Apertura...",
+      fineTuneTrainAction: "Carica nella scheda Addestra",
+      fineTuneTrainingAction: "Caricamento...",
+      fineTuneExportFailed:
+        "Esportazione dei dati di addestramento non riuscita",
+      fineTuneRecipeFailed: "Apertura delle chat in Ricette non riuscita",
+      fineTuneTrainFailed:
+        "Caricamento del dataset nella scheda Addestra non riuscito",
     },
     connections: {
       title: "Fornitori di modelli",

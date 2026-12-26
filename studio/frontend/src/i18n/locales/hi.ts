@@ -4539,22 +4539,6 @@ export const hi = {
       deleteSandboxFilesDescription:
         "हर चैट का सैंडबॉक्स फ़ोल्डर और उसके अंदर की फ़ाइलें भी हटाएँ। प्रोजेक्ट के कार्यक्षेत्रों की फ़ाइलें रखी जाती हैं।",
       filesSection: "फ़ाइलें",
-      uploadedFiles: "अपलोड की गई फ़ाइलें",
-      uploadedFilesDescription:
-        "चैट, प्रोजेक्ट और नॉलेज बेस में अपलोड की गई फ़ाइलें देखें और प्रबंधित करें।",
-      fineTuneExport: "चैट को ट्रेनिंग डेटा के रूप में उपयोग करें",
-      fineTuneExportDescription:
-        "अपनी चैट से फाइन-ट्यूनिंग के लिए JSONL डेटासेट बनाएं। इसे ट्रेनिंग में लोड करें, रेसिपी में सुधारें, या एक्सपोर्ट करें।",
-      fineTuneExportAction: "JSONL एक्सपोर्ट करें",
-      fineTuneRunAction: "चलाएं",
-      fineTuneExportingAction: "एक्सपोर्ट हो रहा है...",
-      fineTuneOpenRecipesAction: "रेसिपी में खोलें",
-      fineTuneOpeningRecipesAction: "खुल रहा है...",
-      fineTuneTrainAction: "ट्रेनिंग टैब में लोड करें",
-      fineTuneTrainingAction: "लोड हो रहा है...",
-      fineTuneExportFailed: "ट्रेनिंग डेटा एक्सपोर्ट नहीं हो सका",
-      fineTuneRecipeFailed: "चैट रेसिपी में नहीं खुल सकीं",
-      fineTuneTrainFailed: "ट्रेनिंग टैब में डेटासेट लोड नहीं हो सका",
       backup: {
         sectionTitle: "बैकअप और पुनर्स्थापना",
         make: "अभी बैकअप लें",
@@ -4589,6 +4573,22 @@ export const hi = {
         deleteDescription: "इसे पहले जैसा नहीं किया जा सकता।",
         actionError: "यह काम नहीं हो सका",
       },
+      uploadedFiles: "अपलोड की गई फ़ाइलें",
+      uploadedFilesDescription:
+        "चैट, प्रोजेक्ट और नॉलेज बेस में अपलोड की गई फ़ाइलें देखें और प्रबंधित करें।",
+      fineTuneExport: "चैट को ट्रेनिंग डेटा के रूप में उपयोग करें",
+      fineTuneExportDescription:
+        "अपनी चैट से फाइन-ट्यूनिंग के लिए JSONL डेटासेट बनाएं। इसे ट्रेनिंग में लोड करें, रेसिपी में सुधारें, या एक्सपोर्ट करें।",
+      fineTuneExportAction: "JSONL एक्सपोर्ट करें",
+      fineTuneRunAction: "चलाएं",
+      fineTuneExportingAction: "एक्सपोर्ट हो रहा है...",
+      fineTuneOpenRecipesAction: "रेसिपी में खोलें",
+      fineTuneOpeningRecipesAction: "खुल रहा है...",
+      fineTuneTrainAction: "ट्रेनिंग टैब में लोड करें",
+      fineTuneTrainingAction: "लोड हो रहा है...",
+      fineTuneExportFailed: "ट्रेनिंग डेटा एक्सपोर्ट नहीं हो सका",
+      fineTuneRecipeFailed: "चैट रेसिपी में नहीं खुल सकीं",
+      fineTuneTrainFailed: "ट्रेनिंग टैब में डेटासेट लोड नहीं हो सका",
     },
     connections: {
       title: "मॉडल प्रदाता",

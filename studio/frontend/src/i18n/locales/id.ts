@@ -4802,22 +4802,6 @@ export const id = {
       deleteSandboxFilesDescription:
         "Hapus juga folder sandbox setiap chat beserta file di dalamnya. File di ruang kerja proyek tetap dipertahankan.",
       filesSection: "File",
-      uploadedFiles: "File yang diunggah",
-      uploadedFilesDescription:
-        "Lihat dan kelola file yang diunggah ke chat, proyek, dan basis pengetahuan.",
-      fineTuneExport: "Gunakan chat sebagai data pelatihan",
-      fineTuneExportDescription:
-        "Buat dataset JSONL untuk fine-tuning dari chat Anda. Muat di Latih, sempurnakan di Resep, atau ekspor.",
-      fineTuneExportAction: "Ekspor JSONL",
-      fineTuneRunAction: "Jalankan",
-      fineTuneExportingAction: "Mengekspor...",
-      fineTuneOpenRecipesAction: "Buka di Resep",
-      fineTuneOpeningRecipesAction: "Membuka...",
-      fineTuneTrainAction: "Muat di tab Latih",
-      fineTuneTrainingAction: "Memuat...",
-      fineTuneExportFailed: "Gagal mengekspor data pelatihan",
-      fineTuneRecipeFailed: "Gagal membuka chat di Resep",
-      fineTuneTrainFailed: "Gagal memuat dataset di tab Latih",
       backup: {
         sectionTitle: "Cadangan & pemulihan",
         make: "Cadangkan sekarang",
@@ -4852,6 +4836,22 @@ export const id = {
         deleteDescription: "Tindakan ini tidak dapat dibatalkan.",
         actionError: "Tindakan tidak berhasil",
       },
+      uploadedFiles: "File yang diunggah",
+      uploadedFilesDescription:
+        "Lihat dan kelola file yang diunggah ke chat, proyek, dan basis pengetahuan.",
+      fineTuneExport: "Gunakan chat sebagai data pelatihan",
+      fineTuneExportDescription:
+        "Buat dataset JSONL untuk fine-tuning dari chat Anda. Muat di Latih, sempurnakan di Resep, atau ekspor.",
+      fineTuneExportAction: "Ekspor JSONL",
+      fineTuneRunAction: "Jalankan",
+      fineTuneExportingAction: "Mengekspor...",
+      fineTuneOpenRecipesAction: "Buka di Resep",
+      fineTuneOpeningRecipesAction: "Membuka...",
+      fineTuneTrainAction: "Muat di tab Latih",
+      fineTuneTrainingAction: "Memuat...",
+      fineTuneExportFailed: "Gagal mengekspor data pelatihan",
+      fineTuneRecipeFailed: "Gagal membuka chat di Resep",
+      fineTuneTrainFailed: "Gagal memuat dataset di tab Latih",
     },
     connections: {
       title: "Penyedia model",

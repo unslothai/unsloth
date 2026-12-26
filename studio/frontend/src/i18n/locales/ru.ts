@@ -4542,23 +4542,6 @@ export const ru = {
       deleteSandboxFilesDescription:
         "Также удалить папку песочницы каждого чата и файлы в ней. Файлы в рабочих пространствах проектов сохраняются.",
       filesSection: "Файлы",
-      uploadedFiles: "Загруженные файлы",
-      uploadedFilesDescription:
-        "Просматривайте файлы, загруженные в чаты, проекты и базы знаний, и управляйте ими.",
-      fineTuneExport: "Использовать чаты как обучающие данные",
-      fineTuneExportDescription:
-        "Создайте из своих чатов датасет JSONL для дообучения. Загрузите его в «Обучение», доработайте в «Рецептах» или экспортируйте.",
-      fineTuneExportAction: "Экспорт в JSONL",
-      fineTuneRunAction: "Запустить",
-      fineTuneExportingAction: "Экспорт…",
-      fineTuneOpenRecipesAction: "Открыть в «Рецептах»",
-      fineTuneOpeningRecipesAction: "Открытие…",
-      fineTuneTrainAction: "Загрузить во вкладку «Обучение»",
-      fineTuneTrainingAction: "Загрузка…",
-      fineTuneExportFailed: "Не удалось экспортировать обучающие данные",
-      fineTuneRecipeFailed: "Не удалось открыть чаты в «Рецептах»",
-      fineTuneTrainFailed:
-        "Не удалось загрузить датасет во вкладку «Обучение»",
       backup: {
         sectionTitle: "Резервное копирование и восстановление",
         make: "Создать копию сейчас",
@@ -4593,6 +4576,23 @@ export const ru = {
         deleteDescription: "Это действие нельзя отменить.",
         actionError: "Не получилось",
       },
+      uploadedFiles: "Загруженные файлы",
+      uploadedFilesDescription:
+        "Просматривайте файлы, загруженные в чаты, проекты и базы знаний, и управляйте ими.",
+      fineTuneExport: "Использовать чаты как обучающие данные",
+      fineTuneExportDescription:
+        "Создайте из своих чатов датасет JSONL для дообучения. Загрузите его в «Обучение», доработайте в «Рецептах» или экспортируйте.",
+      fineTuneExportAction: "Экспорт в JSONL",
+      fineTuneRunAction: "Запустить",
+      fineTuneExportingAction: "Экспорт…",
+      fineTuneOpenRecipesAction: "Открыть в «Рецептах»",
+      fineTuneOpeningRecipesAction: "Открытие…",
+      fineTuneTrainAction: "Загрузить во вкладку «Обучение»",
+      fineTuneTrainingAction: "Загрузка…",
+      fineTuneExportFailed: "Не удалось экспортировать обучающие данные",
+      fineTuneRecipeFailed: "Не удалось открыть чаты в «Рецептах»",
+      fineTuneTrainFailed:
+        "Не удалось загрузить датасет во вкладку «Обучение»",
     },
     connections: {
       title: "Поставщики моделей",

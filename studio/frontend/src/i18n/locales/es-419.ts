@@ -4858,24 +4858,6 @@ export const es419 = {
       deleteSandboxFilesDescription:
         "Elimina también la carpeta del sandbox de cada chat y los archivos que contiene. Se conservan los archivos de los espacios de trabajo de los proyectos.",
       filesSection: "Archivos",
-      uploadedFiles: "Archivos subidos",
-      uploadedFilesDescription:
-        "Consulta y administra los archivos subidos a chats, proyectos y bases de conocimiento.",
-      fineTuneExport: "Usar los chats como datos de entrenamiento",
-      fineTuneExportDescription:
-        "Crea un conjunto de datos JSONL para ajuste fino a partir de tus chats. Cárgalo en Entrenar, refínalo en Recetas o expórtalo.",
-      fineTuneExportAction: "Exportar JSONL",
-      fineTuneRunAction: "Ejecutar",
-      fineTuneExportingAction: "Exportando...",
-      fineTuneOpenRecipesAction: "Abrir en Recetas",
-      fineTuneOpeningRecipesAction: "Abriendo...",
-      fineTuneTrainAction: "Cargar en la pestaña Entrenar",
-      fineTuneTrainingAction: "Cargando...",
-      fineTuneExportFailed:
-        "No se pudieron exportar los datos de entrenamiento",
-      fineTuneRecipeFailed: "No se pudieron abrir los chats en Recetas",
-      fineTuneTrainFailed:
-        "No se pudo cargar el conjunto de datos en la pestaña Entrenar",
       backup: {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
@@ -4910,6 +4892,24 @@ export const es419 = {
         deleteDescription: "Esta acción no se puede deshacer.",
         actionError: "No funcionó",
       },
+      uploadedFiles: "Archivos subidos",
+      uploadedFilesDescription:
+        "Consulta y administra los archivos subidos a chats, proyectos y bases de conocimiento.",
+      fineTuneExport: "Usar los chats como datos de entrenamiento",
+      fineTuneExportDescription:
+        "Crea un conjunto de datos JSONL para ajuste fino a partir de tus chats. Cárgalo en Entrenar, refínalo en Recetas o expórtalo.",
+      fineTuneExportAction: "Exportar JSONL",
+      fineTuneRunAction: "Ejecutar",
+      fineTuneExportingAction: "Exportando...",
+      fineTuneOpenRecipesAction: "Abrir en Recetas",
+      fineTuneOpeningRecipesAction: "Abriendo...",
+      fineTuneTrainAction: "Cargar en la pestaña Entrenar",
+      fineTuneTrainingAction: "Cargando...",
+      fineTuneExportFailed:
+        "No se pudieron exportar los datos de entrenamiento",
+      fineTuneRecipeFailed: "No se pudieron abrir los chats en Recetas",
+      fineTuneTrainFailed:
+        "No se pudo cargar el conjunto de datos en la pestaña Entrenar",
     },
     connections: {
       title: "Proveedores de modelos",

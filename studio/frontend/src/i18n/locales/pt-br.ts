@@ -4546,22 +4546,6 @@ export const ptBR = {
       deleteSandboxFilesDescription:
         "Exclui também a pasta da sandbox de cada chat e os arquivos nela. Os arquivos nos espaços de trabalho dos projetos são mantidos.",
       filesSection: "Arquivos",
-      uploadedFiles: "Arquivos enviados",
-      uploadedFilesDescription:
-        "Veja e gerencie os arquivos enviados a chats, projetos e bases de conhecimento.",
-      fineTuneExport: "Usar chats como dados de treino",
-      fineTuneExportDescription:
-        "Crie um dataset JSONL de fine-tuning a partir dos seus chats. Carregue-o em Treinar, refine-o em Receitas ou exporte-o.",
-      fineTuneExportAction: "Exportar JSONL",
-      fineTuneRunAction: "Executar",
-      fineTuneExportingAction: "Exportando...",
-      fineTuneOpenRecipesAction: "Abrir em Receitas",
-      fineTuneOpeningRecipesAction: "Abrindo...",
-      fineTuneTrainAction: "Carregar na aba Treinar",
-      fineTuneTrainingAction: "Carregando...",
-      fineTuneExportFailed: "Falha ao exportar os dados de treino",
-      fineTuneRecipeFailed: "Falha ao abrir os chats em Receitas",
-      fineTuneTrainFailed: "Falha ao carregar o dataset na aba Treinar",
       backup: {
         sectionTitle: "Backup e restauração",
         make: "Fazer backup agora",
@@ -4596,6 +4580,22 @@ export const ptBR = {
         deleteDescription: "Não é possível desfazer.",
         actionError: "Isso não funcionou",
       },
+      uploadedFiles: "Arquivos enviados",
+      uploadedFilesDescription:
+        "Veja e gerencie os arquivos enviados a chats, projetos e bases de conhecimento.",
+      fineTuneExport: "Usar chats como dados de treino",
+      fineTuneExportDescription:
+        "Crie um dataset JSONL de fine-tuning a partir dos seus chats. Carregue-o em Treinar, refine-o em Receitas ou exporte-o.",
+      fineTuneExportAction: "Exportar JSONL",
+      fineTuneRunAction: "Executar",
+      fineTuneExportingAction: "Exportando...",
+      fineTuneOpenRecipesAction: "Abrir em Receitas",
+      fineTuneOpeningRecipesAction: "Abrindo...",
+      fineTuneTrainAction: "Carregar na aba Treinar",
+      fineTuneTrainingAction: "Carregando...",
+      fineTuneExportFailed: "Falha ao exportar os dados de treino",
+      fineTuneRecipeFailed: "Falha ao abrir os chats em Receitas",
+      fineTuneTrainFailed: "Falha ao carregar o dataset na aba Treinar",
     },
     connections: {
       title: "Provedores de modelos",

@@ -784,6 +784,8 @@ def _routers_main_imports() -> set[str]:
 def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module = ModuleType("routes")
     routes_module.__path__ = []
+    backup_module = ModuleType("routes.backup")
+    backup_module.router = APIRouter()
     settings_module = ModuleType("routes.settings")
     settings_module.router = APIRouter()
     claude_desktop_module = ModuleType("routes.claude_desktop")
@@ -842,8 +844,6 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_FRAME_PATH = "/api/browser/frame"
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
-    backup_module = ModuleType("routes.backup")
-    backup_module.router = APIRouter()
 
     # Derived from main.py's imports; a hand-written list goes stale.
     for name in _routers_main_imports():
@@ -856,6 +856,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module.llama = llama_module
 
     monkeypatch.setitem(sys.modules, "routes", routes_module)
+    monkeypatch.setitem(sys.modules, "routes.backup", backup_module)
     monkeypatch.setitem(sys.modules, "routes.settings", settings_module)
     monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
     monkeypatch.setitem(sys.modules, "routes.llama", llama_module)
@@ -878,7 +879,6 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
-    monkeypatch.setitem(sys.modules, "routes.backup", backup_module)
 
     import studio.backend.main as backend_main
 
