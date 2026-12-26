@@ -8,7 +8,10 @@ import type * as Actions from "../src/features/create/wall-actions.ts";
 import { settleEach } from "../src/lib/settle-each.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 import type { DeferredDelete } from "../src/lib/undoable-delete.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+installLocalStorageFake();
 
 function wall(ids: string[]) {
   const items = ids.map((id) => ({ id, archived: false })) as LibraryItem[];
@@ -38,6 +41,7 @@ function wall(ids: string[]) {
         useLibraryStore: {
           getState: () => ({
             items,
+            status: "ready",
             refresh: async () => undefined,
             patchMedia: async (
               changed: string[],
@@ -88,4 +92,21 @@ test("a picture restored from the archive before its delete is due is kept", asy
     await offers[0].commit(leaving);
     assert.deepEqual(sent.slice(2), ["DELETE b"]);
   }
+});
+
+test("what a closing page could not delete is deleted on the next visit, unless it was restored", async () => {
+  const { deleteFromWall, finishDeletes, items, sent, offers, mark } = wall([
+    "image:a",
+    "image:b",
+    "image:c",
+  ]);
+  await deleteFromWall(items);
+  await offers[0].commit(true);
+  items.splice(0, 1);
+  mark(["image:b"], false);
+  sent.length = 0;
+  await finishDeletes();
+  assert.deepEqual(sent, ["DELETE c"]);
+  await finishDeletes();
+  assert.equal(sent.length, 1, "done once");
 });

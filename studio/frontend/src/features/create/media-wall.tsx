@@ -90,6 +90,7 @@ import {
   archiveFromWall,
   deleteFromWall,
   fileIdOf,
+  finishDeletes,
   moveOnWall,
 } from "./wall-actions";
 import {
@@ -739,7 +740,7 @@ export function MediaWall({
 
   useEffect(() => {
     if (!active) return;
-    void refresh();
+    void refresh().then(finishDeletes);
     const stops = GALLERY_KINDS.map((kind) =>
       subscribeGalleryChanged(kind, () => void refresh()),
     );
