@@ -2791,6 +2791,7 @@ extra_eos_tokens = None,
 
     if extra_eos_tokens is None: extra_eos_tokens = []
     elif type(extra_eos_tokens) is str: extra_eos_tokens = [extra_eos_tokens,]
+    else: extra_eos_tokens = list(extra_eos_tokens)
     original_extra_eos_tokens = list(extra_eos_tokens)
 
     vocab = tokenizer.get_vocab()
