@@ -56,8 +56,9 @@ def _rows_alone(
     name,
     guidance,
     quant = None,
+    kind = "pipeline",
 ):
-    state = SimpleNamespace(family = _family(name), pipe = pipe, transformer_quant = quant)
+    state = SimpleNamespace(family = _family(name), pipe = pipe, transformer_quant = quant, kind = kind)
     return D.DiffusionBackend._flux3_rows_alone(_Backend(policy), state, guidance)
 
 
@@ -67,6 +68,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True, raising = False)
+    monkeypatch.setattr(D, "_race_found_groups_faster", lambda state: False)
 
 
 @pytest.fixture
@@ -186,6 +188,38 @@ def test_qwen21_int8_keeps_batches_that_are_faster_guided_or_split(monkeypatch):
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL", "0")
     assert not alone()
+
+
+def test_qwen21_int8_on_a_cfg_replica_or_from_gguf_keeps_the_batched_call(router_pipe):
+    assert not _rows_alone(SERIAL, router_pipe, "qwen-image-2.1", 1.0, "int8")
+    assert not _rows_alone(SERIAL, _Pipe(), "qwen-image-2.1", 1.0, "int8", kind = "gguf")
+
+
+def test_qwen21_int8_race_win_counts_in_compiled_sizes_mode_except_with_a_lora(monkeypatch):
+    policy = {"mode": "compiled_sizes", "reason": "x"}
+    monkeypatch.setattr(D, "_race_found_groups_faster", lambda state: True)
+    assert not _rows_alone(policy, _Pipe(), "qwen-image-2.1", 1.0, "int8")
+    with_lora = _Pipe()
+    with_lora._unsloth_loras = (("adapter", "path", 1.0),)
+    assert _rows_alone(policy, with_lora, "qwen-image-2.1", 1.0, "int8")
+
+
+@pytest.mark.parametrize("quant, sizes", [("int8", set()), ("fp8", {2, 4})])
+def test_qwen21_int8_requests_share_no_call_that_would_render_one_by_one(monkeypatch, quant, sizes):
+    backend = D.DiffusionBackend()
+    monkeypatch.setattr(
+        backend, "request_batching", lambda: {"mode": "compiled_sizes", "reason": "x"}
+    )
+    monkeypatch.setattr(D, "_step_cache_couples_rows", lambda *a: False)
+    monkeypatch.setattr(D, "_measured_sizes", lambda *a: {})
+    backend._state = SimpleNamespace(
+        family = _family("qwen-image-2.1"),
+        pipe = _Pipe(),
+        transformer_quant = quant,
+        kind = "pipeline",
+        compile_cache_ctx = SimpleNamespace(shapes = [(1024, 1024, 2), (1024, 1024, 4)]),
+    )
+    assert backend.coalesce_batch_sizes(1024, 1024, 1.0, 8) == sizes
 
 
 def test_qwen21_kill_switch_and_device_gate(monkeypatch):
