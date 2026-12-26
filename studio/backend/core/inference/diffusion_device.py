@@ -499,7 +499,16 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
         display = getattr(request, "display_repo_id", None)
-        base = getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name)
+        base = getattr(request, "base_repo", None)
+        if not base:
+            from .diffusion_compat import klein_base_for_pick
+            base = klein_base_for_pick(
+                fam,
+                named_variant_base(fam, display, repo, name),
+                repo,
+                getattr(request, "gguf_filename", None),
+                allow_network = False,
+            )
         sizes = (
             getattr(fam, "bf16_components_gb", None)
             or base_repo_bf16_components_gb(hf_cache_repo_id(repo) or repo)

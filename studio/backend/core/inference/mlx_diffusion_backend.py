@@ -1403,7 +1403,9 @@ def resolve_variant_base(
 ) -> str:
     """Same base as the diffusers loader: trusted base_model tag, variant name, default; cache-only: recorded first."""
     if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
-        return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        from core.inference.diffusion_compat import klein_base_for_pick
+        base = _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        return klein_base_for_pick(fam, base, repo_id, gguf_filename, allow_network = False)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
         if named:

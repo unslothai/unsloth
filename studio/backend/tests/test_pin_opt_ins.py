@@ -65,6 +65,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -3379,3 +3380,113 @@ def test_qwen4_whole_on_rtx50_in_wsl2_plans_with_at_most_the_measured_memory(mon
     assert free(32128, extra = ((1, 32128, 32607),)) == 32128
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert free(32128) == 32128
+
+
+ONE_PASS = "LLAMA_PROMPT_ONE_PASS_MIN"
+ONE_PASS_SETS = {
+    "LLAMA_SERVER_CKPT_INCALL": "1",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "12288",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "480",
+}
+PCIE_3_X8, PCIE_4_X4, PCIE_3_X4, PCIE_3_X16 = 7.88, 7.876, 3.94, 15.76
+
+
+def _one_pass(
+    tmp_path,
+    args = None,
+    *,
+    link = PCIE_3_X8,
+    free = 15750,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, {"libllama.so.1.1.1": (ONE_PASS,)})
+    args = [*_from_ram("1024"), *MTP] if args is None else args
+    kw = {"arch": "qwen4exp", "gpu_free_mib": (free,), "link_gbps": lambda: link, **kw}
+    done, env = _run(binary, args, **{"cuda_sm": 120, "table_in_ram": True, **kw})
+    assert (ONE_PASS in done) == (env.get(ONE_PASS) == "auto")
+    return env if ONE_PASS in done else None
+
+
+@pytest.mark.parametrize("link", [PCIE_3_X8, PCIE_4_X4, PCIE_3_X4])
+def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
+    env = _one_pass(tmp_path, link = link)
+    assert env == {**env, ONE_PASS: "auto", **ONE_PASS_SETS}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link": PCIE_3_X16},
+        {"link": None},
+        {"table_in_ram": False},
+        {"free": 12000},
+        {"free": 24100},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"arch": "gemma4"},
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("2048"), *MTP]},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": _from_ram("1024")},
+        {"args": [*_from_ram("1024"), *MTP, "-b", "2048"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-mib", "6000"]},
+        {"args": ["-m", Q4_GGUF, *CACHE, *MTP, "--ubatch-size", "1024"]},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}},
+        {"env": {"LLAMA_ARG_BATCH": "4096"}},
+        {"env": {"LLAMA_BATCH_CUTS_BALANCE": "1"}},
+        {"env": {ONE_PASS: "9000"}},
+    ],
+)
+def test_no_one_pass_prompts_elsewhere(tmp_path, linux, case):
+    assert _one_pass(tmp_path, **case) is None
+
+
+def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "off")
+    assert _one_pass(tmp_path) is None
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _one_pass(tmp_path, link = PCIE_3_X16, table_in_ram = False)[ONE_PASS] == "auto"
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_ONE_PASS")
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _one_pass(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "gib, lazy, once, scanned, on",
+    [
+        (29.0, None, "1", True, False),
+        (37.0, None, "1", True, False),
+        (37.3, None, "1", True, True),
+        (120.0, None, "1", True, True),
+        (120.0, None, "0", True, False),
+        (120.0, "on", "1", True, True),
+        (29.0, "off", None, True, True),
+        (None, None, "1", True, False),
+        (120.0, None, "1", False, False),
+    ],
+)
+def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
+    tmp_path, linux, monkeypatch, gib, lazy, once, scanned, on
+):
+    cls, mib = lc.LlamaCppBackend, 1024 * 1024
+    named = {"per_layer_token_embd.weight": 10986 * mib, "token_embd.weight": 273 * mib}
+    scan = ("qwen4exp", named, 20928 * mib) if scanned else None
+    monkeypatch.setattr(cls, "_gguf_tensor_scan", lambda self, path: scan)
+    monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: gib and int(gib * 1024))
+    monkeypatch.setattr(cls, "_single_cuda_gpu_sm", classmethod(lambda c, i: 120))
+    monkeypatch.setattr(cls, "_mtp_draft_gpu_backend", lambda self, b: "cuda")
+    monkeypatch.setattr(cls, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(cls, "_nvidia_host_links", staticmethod(lambda: {0: PCIE_3_X8}))
+    backend = cls.__new__(cls)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_free_mib = (15754,)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (ONE_PASS,)})
+    cmd = [str(binary), *_from_ram("1024"), *MTP, *(("--lazy-mode", lazy) if lazy else ())]
+    env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
+    out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
+    assert (out.get(ONE_PASS) == "auto") is on

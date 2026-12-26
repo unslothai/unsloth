@@ -6829,7 +6829,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
 
             output_embeddings = unwrapped_model.get_output_embeddings()
-            lm_head = output_embeddings.weight
+            _head_weight = getattr(
+                output_embeddings, "unsloth_scoring_weight", lambda: output_embeddings.weight
+            )
+            lm_head = _head_weight()
             lm_head_bias = getattr(output_embeddings, "bias", None)
             if lm_head_bias is not None and not UNSLOTH_ZOO_HAS_HEAD_BIAS:
                 import warnings
@@ -6869,7 +6872,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 if _zero3_head is not None:
                     head_weight, head_bias = _zero3_head
                 else:
-                    head_weight = output_embeddings.weight
+                    head_weight = _head_weight()
                     head_bias = getattr(output_embeddings, "bias", None)
                 if UNSLOTH_ZOO_HAS_HEAD_BIAS:
                     kwargs["lm_head_bias"] = head_bias
@@ -8044,7 +8047,7 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
-    weight = getattr(head, "weight", None)
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
         return True

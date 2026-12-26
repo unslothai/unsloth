@@ -3388,6 +3388,22 @@ def _generation_is_collective(trainer, manager) -> bool:
     return is_native_fsdp2(getattr(trainer, "model", None))
 
 
+def _uses_vllm(trainer) -> bool:
+    return bool(getattr(trainer, "use_vllm", False) or getattr(trainer.args, "use_vllm", False))
+
+
+def _vllm_beside_shards(trainer) -> bool:
+    """vLLM while TP, PP or EP shards the model: those ranks need the same completions, but each would sample its own."""
+    model = getattr(trainer, "model", None)
+    engine = getattr(model, "vllm_engine", None)
+    return bool(
+        getattr(engine, "_unsloth_tensor_parallel", None)
+        or getattr(engine, "_unsloth_expert_parallel", None)
+        or _model_parallel_axes(model)
+        or _expert_parallel_size(model) > 1
+    )
+
+
 def _generation_share(trainer, prompts, args, kwargs, manager):
     """This peer's slice of whole generation groups, or None for the root to generate them all."""
     import os
@@ -3405,7 +3421,7 @@ def _generation_share(trainer, prompts, args, kwargs, manager):
     if (
         getattr(trainer, "environment_factories", None)
         or getattr(trainer, "environments", None)
-        or getattr(trainer, "use_vllm", False)
+        or (_uses_vllm(trainer) and _vllm_beside_shards(trainer))
     ):
         return None
     if not isinstance(prompts, list) or _generation_is_collective(trainer, manager):
@@ -3649,10 +3665,10 @@ def _check_rl_config(self, kind: str) -> None:
                     f"Unsloth: DPO context parallelism does not support {name} = True."
                 )
         return
-    if getattr(self, "use_vllm", False) or getattr(args, "use_vllm", False):
+    if _uses_vllm(self) and _vllm_beside_shards(self):
         raise NotImplementedError(
-            "Unsloth: GRPO context parallelism does not support vLLM generation "
-            "(fast_inference / use_vllm); generate with model.generate instead."
+            "Unsloth: GRPO context parallelism generates with vLLM only without tensor, pipeline or expert parallel "
+            "(cp alone or with dp). Drop tp / pp / ep, or generate with model.generate (use_vllm = False)."
         )
     if getattr(args, "scale_rewards", None) == "batch" or (
         getattr(args, "multi_objective_aggregation", None) == "normalize_then_sum"
