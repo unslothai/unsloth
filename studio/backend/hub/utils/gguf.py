@@ -11,6 +11,7 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
@@ -555,9 +556,82 @@ def gguf_variant_keys_by_checkpoint(
     return keys
 
 
+@lru_cache(maxsize = 1)
+def _windows_kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", wintypes.FILETIME),
+            ("ftLastAccessTime", wintypes.FILETIME),
+            ("ftLastWriteTime", wintypes.FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32, _ByHandleFileInformation
+
+
+def _windows_file_identity(path: str) -> Optional[str]:
+    # Hardlinks share one file index on NTFS; os.stat has no st_ino on Windows.
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    kernel32, info_type = _windows_kernel32()
+    # FILE_FLAG_BACKUP_SEMANTICS allows directories; file symlinks keep their own ID (#10605).
+    flags = 0x02000000 | (0 if os.path.isdir(path) else 0x00200000)
+    handle = kernel32.CreateFileW(
+        path, 0, 0x00000001 | 0x00000002 | 0x00000004, None, 3, flags, None
+    )
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        return None
+    try:
+        info = info_type()
+        if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            return None
+        # Some network / FAT volumes have no file index; fall back to the path instead of collapsing files.
+        if not info.dwVolumeSerialNumber or not (info.nFileIndexHigh or info.nFileIndexLow):
+            return None
+        return "win\x00%d\x00%d\x00%d" % (
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        )
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def local_path_physical_identity(raw_path: str) -> str:
     try:
-        path = os.path.realpath(os.path.expanduser(raw_path))
+        direct = os.path.abspath(os.path.expanduser(raw_path))
+        win_id = _windows_file_identity(direct)
+        if win_id is not None:
+            return win_id
+        path = os.path.realpath(direct)
         stat = os.stat(path)
         if stat.st_ino:
             return "\x00".join(("stat", str(stat.st_dev), str(stat.st_ino)))
