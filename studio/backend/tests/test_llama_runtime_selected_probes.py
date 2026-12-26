@@ -106,3 +106,21 @@ def test_reasoning_budget_preflight_uses_selected_help_and_value_probe(tmp_path,
         asyncio.run(routes._validate_reasoning_budget_preflight(SimpleNamespace(is_gguf = True), False, [], req))
     assert err.value.status_code == 400 and str(bb) not in str(err.value.detail)
     assert seen == [(aid, ("--help",)), (aid, ("--reasoning-budget", "50", "--help")), (bid, ("--help",))]
+
+def test_successful_probe_reaps_helper_that_closed_inherited_output(tmp_path):
+    import os
+    import sys
+    import time
+    from utils.llama_runtime_probe import _bounded_command
+    marker = tmp_path / "helper-survived"
+    child = "import pathlib,sys,time; time.sleep(2); pathlib.Path(sys.argv[1]).write_text('survived')"
+    parent = ("import subprocess,sys; "
+              "p=subprocess.Popen([sys.executable,'-B','-c',sys.argv[1],sys.argv[2]], "
+              "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
+              "print(p.pid, flush=True)")
+    result = _bounded_command([sys.executable, "-B", "-c", parent, child, str(marker)],
+                              dict(os.environ), tmp_path, timeout = 5, limit = 1024)
+    assert result.returncode == 0 and result.stdout.strip().isdigit()
+    # The synthetic helper is finite even on failure; it touches only this test's tmp_path.
+    time.sleep(3)
+    assert not marker.exists(), "probe helper survived after successful parent exit"

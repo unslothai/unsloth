@@ -104,12 +104,18 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
     """Bound bytes and elapsed time; reap the owned child using Studio helpers."""
     options = dict(stdin = subprocess.DEVNULL, stdout = subprocess.PIPE, stderr = subprocess.STDOUT,
                    cwd = str(cwd), env = env, shell = False)
+    command = argv
     if os.name == "nt":
         options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # A private kill-on-close job covers even descendants of a short-lived
+        # launcher whose parent PID can no longer be traced. The trusted Python
+        # worker joins the job before it starts the selected executable.
+        worker = Path(__file__).with_name("llama_runtime_probe_worker.py").resolve(strict = True)
+        command = [getattr(sys, "_base_executable", None) or sys.executable, "-I", "-S", str(worker), *argv]
     else:
         options["start_new_session"] = True
     proc = process_lifetime.spawn_on_lifetime_thread(
-        lambda: subprocess.Popen(argv, **options, **process_lifetime.child_popen_kwargs()))
+        lambda: subprocess.Popen(command, **options, **process_lifetime.child_popen_kwargs()))
     process_lifetime.adopt_pid(proc.pid)
     data = bytearray()
     finished, overflow, read_error = threading.Event(), threading.Event(), threading.Event()
@@ -146,7 +152,7 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
                 break
             finished.wait(0.02) if not finished.is_set() else time.sleep(0.02)
         if failure is not None:
-            process_lifetime.terminate_pid(proc.pid, timeout = 0.5, owner_verified = True)
+            process_lifetime.terminate_pid(proc.pid, timeout = 0.5, owner_verified = proc.poll() is None)
             if proc.poll() is None:
                 proc.kill()
             try:
@@ -157,10 +163,10 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
             raise OSError(failure)
         return subprocess.CompletedProcess(argv, proc.wait(timeout = 1), stdout = data.decode("utf-8", errors = "replace"), stderr = "")
     finally:
-        if proc.poll() is None:
-            process_lifetime.terminate_pid(proc.pid, timeout = 0.5, owner_verified = True)
-        if proc.poll() is not None and finished.is_set():
-            process_lifetime.forget_pid(proc.pid)
+        # A successful parent can exit after spawning helpers that closed stdout.
+        # Keep the Popen handle and adopted identity through tree/group cleanup.
+        # Never waive identity verification for an already-exited parent.
+        process_lifetime.terminate_pid(proc.pid, timeout = 0.5, owner_verified = proc.poll() is None)
 
 
 def _probe_args(args):
