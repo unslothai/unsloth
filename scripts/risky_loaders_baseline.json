@@ -837,6 +837,14 @@
     {
       "file": "unsloth/_compressed_quantize.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "d60e0c5802f2dce7",
+      "count": 1,
+      "reason": "The module name is one of the values written out in _OWN_MODELS; model_type from config.json only picks among them, and the package path is this installation's own folder."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "30dd95425f426c41",
       "count": 1,

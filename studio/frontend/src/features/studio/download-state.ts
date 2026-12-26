@@ -18,7 +18,7 @@ export type DownloadState = {
   cachePath: string | null;
   completeOnDisk: boolean;
   settled: boolean;
-  // An orphaned `.incomplete` blob never settles, yet isn't moving.
+  // An orphaned `.incomplete` blob never settles or moves.
   moving: boolean;
 };
 

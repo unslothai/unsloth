@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import sys
 
 import pytest
 
@@ -13,6 +14,7 @@ hooks = pytest.importorskip("accelerate.hooks")
 _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_block_compile.py")
 _SPEC = importlib.util.spec_from_file_location("_u_block_compile_device_map_packed", _PATH)
 M = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = M  # torch.compile imports a traced module by name.
 _SPEC.loader.exec_module(M)
 
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-//! Call before any other Xlib call: without XInitThreads, GDK may exit silently.
+//! XInitThreads must precede all Xlib calls, or GDK may exit silently.
 
 #[cfg(target_os = "linux")]
 mod imp {

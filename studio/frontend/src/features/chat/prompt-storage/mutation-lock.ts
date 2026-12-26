@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Above the panes, or a late PUT undoes a DELETE.
+// Above panes, or a late PUT undoes a DELETE.
 
 export type LockSet = ReadonlySet<string>;
 

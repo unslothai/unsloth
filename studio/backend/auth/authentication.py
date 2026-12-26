@@ -43,7 +43,7 @@ _KEYLESS_CREDENTIALS = HTTPAuthorizationCredentials(
 
 
 class _RoutedCredentials(HTTPAuthorizationCredentials):
-    """A bearer plus the route it was sent to; with no route, an inference only key is refused."""
+    """A bearer plus its route; with no route, an inference only key is refused."""
 
     route: Optional[Tuple[str, str, str]] = None
 
@@ -303,7 +303,7 @@ async def get_current_credential(
 async def authenticated_via_api_key(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
-    """True for sk-unsloth keys and keyless callers, so every API-key guard also covers keyless access."""
+    """True for keyless callers too, so every API-key guard also covers keyless access."""
     if is_keyless(credentials):
         return True
     return bool(credentials and credentials.credentials.startswith(API_KEY_PREFIX))
@@ -335,7 +335,6 @@ async def subject_for_header_or_query_token(request: Any, token: Optional[str]) 
     read for itself. An ``<img src>`` and the native save command fetch without a header."""
     header = request.headers.get("authorization") or ""
     header_token = header[7:] if header.lower().startswith("bearer ") else ""
-    # A blank header counts as absent, so the caller's `?token=` is still used.
     credentials = await credentials_for_token(request, header_token.strip() or token or None)
     if credentials is None:
         raise HTTPException(
@@ -352,7 +351,7 @@ async def authenticated_without_credential(
 
 
 def require_ui_session_for_local_commands(via_api_key: bool) -> None:
-    """stdio MCP runs host commands outside the sandbox, so only a UI session may define one."""
+    """stdio MCP runs host commands outside the sandbox, so require a UI session."""
     if via_api_key:
         raise HTTPException(
             status_code = status.HTTP_403_FORBIDDEN,
@@ -385,7 +384,7 @@ API_KEY_PLACEHOLDER = f"{API_KEY_PREFIX}YOUR_KEY"
 
 
 def _invalid_api_key_detail(token: str) -> str:
-    """Only the placeholder key gets a specific message, so no real key's existence leaks."""
+    """Only the placeholder gets a specific message, so no real key's existence leaks."""
     if token == API_KEY_PLACEHOLDER:
         return (
             "This is the placeholder key from the example. Create an API key in "
@@ -507,7 +506,7 @@ async def _get_current_credential(
             credential_gen = credential_generation(jwt_secret),
         )
     )
-    # A managed token carrying the desktop marker gets no password-change bypass.
+    # A managed token with the desktop marker gets no password-change bypass.
     is_desktop = payload.get("desktop") is True and record.get("role") == "owner"
     if must_change_password and not allow_password_change and not is_desktop:
         raise HTTPException(

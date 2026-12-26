@@ -53,7 +53,7 @@ export function loadTrustedLinkHosts(
   }
 }
 
-/** Exact origin match: trust never extends to subdomains, other ports or another scheme. */
+/** Exact origin: no subdomains, other ports or schemes. */
 export function isTrustedLinkHost(
   url: string,
   storage: TrustStorage | null = defaultStorage(),

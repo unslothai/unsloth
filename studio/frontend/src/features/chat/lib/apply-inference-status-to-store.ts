@@ -344,7 +344,7 @@ export function applyActiveModelStatusToStore(
     status.chat_template === undefined
       ? prevState.defaultChatTemplate
       : status.chat_template;
-  // performLoad owns the params during a load; a stale poll must not clobber them.
+  // performLoad owns params during a load; stale polls must not clobber them.
   const seedLoadParams = options.seedLoadParams ?? !prevState.modelLoading;
   const slotsModelChanged = hydratingExistingModel;
   const slotsUnseeded =
@@ -633,7 +633,6 @@ export function applyActiveModelStatusToStore(
       }) && {
         disableVision: status.disable_vision,
       }),
-    // The rollback baseline must track the running server.
     ...(seedLoadParams &&
       status.disable_vision !== undefined && {
         loadedDisableVision: status.disable_vision,

@@ -63,7 +63,7 @@ export function createRemoteHistorySync(
       threadId: string | null;
       revision: number | null;
       reading?: number;
-      // Own writes skip the re-read only once a re-read has synced: a baseline may hold writes the view lacks.
+      // Own writes skip re-reads only after a sync: a baseline may hold unseen writes.
       synced?: boolean;
     }
   >();

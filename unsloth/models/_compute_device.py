@@ -21,7 +21,6 @@ def compute_parameter(*modules):
 
 
 def compute_device(*modules):
-    """The device `modules` run on, so where their inputs go (None: no parameters). Pass the input embedding before its
-    model when the model can span several GPUs: the inputs belong on the embedding's GPU."""
+    """Device the `modules` run on, or None. If the model may span GPUs, pass the input embedding first."""
     parameter = compute_parameter(*modules)
     return None if parameter is None else parameter.device

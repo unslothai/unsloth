@@ -436,7 +436,6 @@ def test_zoo_linear_takes_a_bias_of_another_dtype_like_the_reference():
 
 @pytest.mark.parametrize("pre_merged", (False, True))
 def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypatch, pre_merged):
-    # The merge must decode the base in float32, not round it through bf16 first.
     peft = pytest.importorskip("peft")
     from transformers import LlamaConfig, LlamaForCausalLM
 

@@ -12,7 +12,7 @@ import os
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -23,11 +23,13 @@ from core.inference.context_window import (
     _OMITTED_TOOL_EXCHANGE,
     WithoutThought,
     counted_without_thoughts,
+    left_out,
     source_of,
     _calibrated_total,
     _counted_overflow,
     _reply_floor,
     clamp_compaction_headroom_ratio,
+    estimated_once,
     compact_completed_tool_arguments,
     context_length_for_prompt_budget,
     estimate_message_tokens,
@@ -75,7 +77,6 @@ _CUMULATIVE_RULE = re.compile(
     r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
     r"prohibit|restrict|limit|block|remov|delet|drop|hide|mask)\w*)\b"
     r"|n['’]t\b"
-    # CJK has no word boundaries.
     r"|\b(?:ne|pas|jamais|sans|aucun\w*|nicht|kein\w*|nie|ohne|nunca|sin|ningun\w*|non|mai|senza|"
     r"não|nao|nem|sem|niet|geen|nooit|не|нет|без|никогда|ни)\b"
     r"|[不别別勿禁没沒无無只仅僅않없말금]|ない|なし",
@@ -179,7 +180,7 @@ def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[i
 
 
 def _pick(
-    entries: list[Optional[tuple[str, int]]],
+    entries: Sequence[Optional[tuple[str, int]]],
     *,
     max_tokens: int,
     max_items: int,
@@ -327,6 +328,10 @@ def _pick(
         order = [i for i in order if i not in stale]
 
 
+_picks: dict[int, list[str]] = {}
+_PICKS_MAX = 256
+
+
 def _select_items(
     evicted: list[dict],
     *,
@@ -341,7 +346,7 @@ def _select_items(
         if not is_substantive(head, min_chars = min_chars):
             return None
         text = _user_text(head)
-        attachment = _ATTACHMENT.search(text)
+        attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
             return None
@@ -351,12 +356,19 @@ def _select_items(
         item = _neutralise(text)
         return item, estimate_message({"role": "user", "content": item})
 
-    return _pick(
-        [_entry(group) for group in group_turns(evicted)],
-        max_tokens = max_tokens,
-        max_items = max_items,
-        reserve_oldest = reserve_oldest,
-    )
+    entries = tuple(_entry(group) for group in group_turns(evicted))
+    key = hash((entries, max_tokens, max_items, reserve_oldest))
+    picked = _picks.get(key)
+    if picked is None:
+        if len(_picks) >= _PICKS_MAX:
+            _picks.clear()
+        picked = _picks[key] = _pick(
+            entries,
+            max_tokens = max_tokens,
+            max_items = max_items,
+            reserve_oldest = reserve_oldest,
+        )
+    return list(picked)
 
 
 def carried_forward_items(
@@ -839,9 +851,7 @@ def fit_old_thoughts_first(
     sticky_thoughts: int = 0,
     **kwargs,
 ):
-    """Thoughts never decide which messages leave: ``fit`` counts as if the template dropped those of earlier
-    turns, and estimates as if they stood there. Then they come back as far as they fit, the newest first.
-    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
+    """Thoughts never decide what leaves; they return newest first as they fit. thoughts_off: fits only without switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -871,7 +881,7 @@ def fit_old_thoughts_first(
         elif (
             row.get("role") == "assistant"
             and row.get("reasoning_content")
-            # An answer cut in its thought is nothing without it: some templates refuse the empty one.
+            # Some templates refuse an answer left empty without its thought.
             and (row.get("tool_calls") or _text_of(row).strip())
             and id(row) not in stays
         ):
@@ -976,7 +986,6 @@ def fit_checkpoint_context(
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
     recalled_message_ids: Optional[set[int]] = None,
-    # Unused: the rolling fit's recall reserve.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -1002,6 +1011,7 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
         messages, prompt_target, count_tokens, estimate_message, protected_message_ids
     )
@@ -1063,6 +1073,7 @@ def fit_checkpoint_context(
         with_block: bool = True,
         exchanges: Optional[int] = None,
         known: Optional[int] = None,
+        most: Optional[int] = None,
     ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected) if known is None else known
@@ -1085,6 +1096,8 @@ def fit_checkpoint_context(
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         for span in spans:
+            if most is not None and len(chosen) >= most:
+                break
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 if (
@@ -1100,7 +1113,7 @@ def fit_checkpoint_context(
                         for m in candidate[:-3]
                     )
                 ):
-                    # Leave the real request last. Only the server notice belongs in system.
+                    # Leave the real request last; only the notice belongs in system.
                     candidate = candidate[:-2]
                     if len(candidate) == 1:
                         candidate.insert(0, {"role": "system", "content": recovering_thought})
@@ -1185,9 +1198,14 @@ def fit_checkpoint_context(
     if skip_settle:
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
-        projected, block, current_tokens, turns, retained = _settle(
-            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
-        )
+        empty, restated = left_out.get()
+        # The place of a look-up that left stays empty, but no turn that was here leaves for it.
+        for line in dict.fromkeys((prompt_target - empty, prompt_target)):
+            projected, block, current_tokens, turns, retained = _settle(
+                fitted, line, restate = restate, exchanges = sticky_exchanges, most = restated
+            )
+            if turns >= (restated or 0) and (retained or not sticky_exchanges):
+                break
         if (
             dropped
             and block
@@ -1264,7 +1282,7 @@ def fit_checkpoint_context(
         if first < len(live) and not (recovering_thought and force_reset):
             opening, slack = _release(first)[0], 0
             if restate:
-                # A recap turn can take its own quoted words and a filler back out of the prompt; bytes bound their tokens.
+                # A recap turn can take its own quoted words and a filler out of the prompt; bytes bound their tokens.
                 quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
                 slack = len(quoted.encode("utf-8", "surrogatepass"))
             tokens = _count_release(first)
@@ -1303,7 +1321,7 @@ def fit_checkpoint_context(
         initial_tokens = current_tokens = count_tokens(list(messages))
         measured = list(messages)
 
-    # An earlier fit's block, made for a larger window, can be all that is over the line: then its shorter form goes out.
+    # A block made for a larger window can be all that is over the line: then its shorter form goes out.
     block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
     if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
@@ -1313,7 +1331,7 @@ def fit_checkpoint_context(
         projected = list(messages)
 
     if current_tokens > prompt_target and block:
-        # One turn plus the block still does not fit: drop the block and re-measure; the user's message matters more.
+        # One turn plus the block still does not fit: drop the block, since the user's message matters more.
         projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,

@@ -638,7 +638,7 @@ def _snapshot_in_root(cache_root: Path, repo_id: str) -> Optional[Path]:
 
 
 def hf_cache_snapshot_dir_for_repo(repo_id: str) -> Optional[Path]:
-    """No aliases: naming which repo gave the weights needs this; None if it does not exist."""
+    """No aliases: naming which repo gave the weights needs this."""
     for cache_root in _hf_cache_roots():
         snapshot = _snapshot_in_root(cache_root, repo_id)
         if snapshot is not None:
@@ -786,7 +786,7 @@ _METAL_QUEUE_DEAD_MARKERS = ("gpu timeout", "submissionsignored")
 
 
 def is_metal_queue_dead(error: Union[Exception, str]) -> bool:
-    """Matches a watchdog kill or the refusal after it, not mlx's wrapper, which also carries recoverable OOM."""
+    """Matches watchdog kills and later refusals, not mlx's wrapper, which also carries recoverable OOM."""
     text = str(error).lower()
     return any(marker in text for marker in _METAL_QUEUE_DEAD_MARKERS)
 
@@ -939,7 +939,7 @@ def is_hf_authentication_error(error: Exception) -> bool:
 
 
 def format_error_message(error: Exception, model_name: str) -> str:
-    """Friendly text, e.g. for a missing modelscope package."""
+    """Friendly text, e.g. for a missing modelscope package"""
     missing = modelscope_missing(error)
     if missing:
         return missing

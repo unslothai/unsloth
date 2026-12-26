@@ -132,7 +132,7 @@ function recoveredToolResult(
   return text;
 }
 
-/** Both calls must be idempotent: a card can be re-raised from the seed and its frame. */
+/** Calls must be idempotent: seed and frame can re-raise a card. */
 export type RecoveredToolConfirmations = {
   register: (
     partId: string,
