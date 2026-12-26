@@ -496,7 +496,7 @@ def _chat_file(
 def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
     from core.inference.moved_chats import _history
     own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
-    return copies.get(own or name, "")
+    return copies.get(own, "") if own else ""
 
 
 def _saved_names(

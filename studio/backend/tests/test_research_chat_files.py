@@ -434,6 +434,24 @@ def test_a_file_picked_from_the_project_is_read_after_the_chat_left(chats, monke
     assert _files_in(prompts) == f"<attachment name={name}>\n{now}\n</attachment>"
 
 
+def test_unmoved_project_attachment_keeps_its_text_despite_a_namesake(chats, monkeypatch, tmp_path):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "report.md").write_text(ARTICLE)
+    chats.project("p1", folder)
+    chats.edit("thread-1", "report.md", "Unrelated earlier report.")
+    chats.move("thread-1", "p1")
+    digest, _ = chats.attach("thread-1", "report.md", ARTICLE.encode())
+    chats.move("thread-1", None)
+    picked = {
+        **_document(ARTICLE, "report.md"),
+        "original": {"sha256": digest},
+        "projectPlace": {"sessionId": "project-p1", "file": "report.md"},
+    }
+    prompts, _ = _research(monkeypatch, _made(), [picked])
+    assert _files_in(prompts) == ARTICLE.strip()
+
+
 def test_an_unchanged_attached_file_stays_as_it_was_sent(chats, monkeypatch):
     sha256, _path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
     draft = {**_document("[PDF: draft.md]\nAs sent.", "draft.md"), "original": {"sha256": sha256}}
