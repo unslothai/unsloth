@@ -248,6 +248,33 @@ def test_the_kept_words_follow_the_archive(chat):
     assert archive.holds_an_answer(THREAD, QUESTION, whole) is False
 
 
+def test_only_turns_written_again_are_read_again(chat, monkeypatch):
+    """Vectors come later, some turns a request: the archive then replaces their parts."""
+    from storage import rag_db
+
+    whole = [*GONE, *KEPT]
+    assert archive.holds_an_answer(THREAD, QUESTION, whole) is True
+    conn = rag_db.get_connection()
+    scope = archive.store.conversation_archive_scope(THREAD)
+    rows = conn.execute("SELECT document_id FROM chunks WHERE scope=?", (scope,)).fetchall()
+    archive.store.delete_document(conn, rows[0]["document_id"])
+    archive.archive_turns(THREAD, GONE, branch = whole)
+    ids = "SELECT id FROM chunks WHERE scope=?"
+    assert len(conn.execute(ids, (scope,)).fetchall()) == len(rows) > 2
+
+    read = []
+    words = archive.store.words
+    monkeypatch.setattr(archive.store, "words", lambda text: read.append(text) or words(text))
+    assert archive.holds_an_answer(THREAD, QUESTION, whole) is True
+    assert len([text for text in read if text != QUESTION]) == 1
+
+    asked = archive.store.words(QUESTION)
+    kept = archive._good_parts(conn, scope, asked)
+    archive._word_parts.clear()
+    assert kept == archive._good_parts(conn, scope, asked)
+    conn.close()
+
+
 def test_a_long_paste_is_decided_without_reading_the_chat_again(chat, monkeypatch):
     archive.holds_an_answer(THREAD, QUESTION)
     monkeypatch.setattr(

@@ -2833,25 +2833,33 @@ _word_parts: "OrderedDict[tuple[str, str], tuple]" = OrderedDict()
 _word_parts_lock = threading.Lock()
 
 
-def _parts_by_word(conn, scope: str) -> tuple[dict, dict]:
+def _parts_by_word(conn, scope: str) -> tuple[list, dict]:
+    """([(chunk id, document id), None where one is gone], {word: places in it}), under ``_word_parts_lock``."""
     key = (str(rag_db.rag_db_path()), scope)
     epoch = vec_cache.read_epoch(conn, scope)
-    seen, parts, places = _word_parts.pop(key, (None, {}, {}))
-    if epoch is None or seen is None or seen[:2] != epoch[:2]:
-        seen, parts, places = None, {}, {}
+    seen, parts, places = _word_parts.pop(key, (None, [], {}))
     if epoch is None or seen != epoch:
+        # Later requests write turns again with their vectors: only those are read again.
+        now = dict(conn.execute("SELECT id, rowid FROM chunks WHERE scope=?", (scope,)).fetchall())
+        parts = [part if part and part[0] in now else None for part in parts]
+        if len(parts) > 2 * len(now):
+            parts, places = [], {}
+        for part in parts:
+            if part:
+                del now[part[0]]
         rows = conn.execute(
-            "SELECT id, document_id, text FROM chunks WHERE scope=? AND rowid>? AND rowid<=? "
-            "ORDER BY rowid",
-            (scope, seen[2] if seen else 0, epoch[2] if epoch else (1 << 63) - 1),
+            "SELECT id, document_id, text FROM chunks WHERE scope=? AND rowid>=? ORDER BY rowid",
+            (scope, min(now.values(), default = 1 << 62)),
         )
-        for at, row in enumerate(rows, len(parts)):
-            parts[row["id"]] = row["document_id"]
+        for row in rows:
+            if row["id"] not in now:
+                continue
             for word in set(store.words(row["text"])):
                 if word in places:
-                    places[word].append(at)
+                    places[word].append(len(parts))
                 else:
-                    places[word] = array("I", (at,))
+                    places[word] = array("I", (len(parts),))
+            parts.append((row["id"], row["document_id"]))
     if epoch is not None:
         _word_parts[key] = epoch, parts, places
         while len(_word_parts) > _WORD_PARTS_MAX:
@@ -2863,13 +2871,16 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
     with _word_parts_lock:
         parts, places = _parts_by_word(conn, scope)
         found = {}
+        total = len(parts) - parts.count(None)
         for word in words:
             found[word] = places.get(word, ())
             if len(word) > 2 and word + "s" in places:
                 found[word] = {*found[word], *places[word + "s"]}
-        rare = {w: math.log((len(parts) + 1) / (len(at) + 0.5)) for w, at in found.items()}
+            if total < len(parts):
+                found[word] = {at for at in found[word] if parts[at]}
+        rare = {w: math.log((total + 1) / (len(at) + 0.5)) for w, at in found.items()}
         left = sum(rare.values())
-        enough = max(_LATER_SHARE * left, left / 2 + math.log(len(parts) or 1) - _LATER_CHANCE)
+        enough = max(_LATER_SHARE * left, left / 2 + math.log(total or 1) - _LATER_CHANCE)
         weight, held = {}, Counter()
         for word in sorted(words, key = rare.get, reverse = True):
             if left >= enough:
@@ -2886,7 +2897,7 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
         good = {
             at for at, sum_ in weight.items() if held[at] >= _LATER_WORDS and sum_ >= enough > 0
         }
-        return parts, {chunk for at, chunk in enumerate(parts) if at in good} if good else good
+        return (dict(filter(None, parts)), {parts[at][0] for at in good}) if good else ({}, good)
 
 
 def holds_an_answer(
