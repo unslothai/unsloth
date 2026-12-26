@@ -94,17 +94,13 @@ def _native_level(root):
 
 
 def _whole_over_dp(root, what):
-    """Collective: gather what native FSDP2 split over the data parallel ranks, so that every rank holds its whole
-    tensor parallel shard. Returns the call that splits it again, or None without FSDP2."""
+    """Collective: gather what native FSDP2 split over dp. Returns the call that splits it again, or None."""
     level = _native_level(root)
     if level is None:
         return None
-    from .fsdp2_native import _native_root, _unit_gathered_bytes, native_fsdp2_unsharded
+    from .fsdp2_native import _unit_gathered_bytes, native_fsdp2_unsharded
 
-    gathered = (
-        _native_root(level).__dict__.get("_unsloth_unsharded_depth", 0) > 0
-    )  # by FSDP2's own generate
-    sizes = [] if gathered else [_unit_gathered_bytes(unit) for unit in _fsdp2_units(level)]
+    sizes = [_unit_gathered_bytes(unit) for unit in _fsdp2_units(level)]
     device = _device(root)
     room = _room(sum(sizes) + max(sizes, default = 0), _free_bytes(device)[0], device)
     short = _short(room)
@@ -159,8 +155,8 @@ def _refusal(root, what):
 
 
 def collective_applies(model):
-    """True when the save of `model` goes through this module (tensor parallel, tp x DDP). Every save asks here first:
-    FSDP2 saves its own shards, so a whole model for_inference left in their place goes."""
+    """True when the save of `model` goes through this module (tensor parallel, tp x DDP). FSDP2 saves its own
+    shards, so a whole model that for_inference left in their place is released first."""
     if not _marked(model, tpn._TP_FLAG):
         return False
     split_for_save(model)

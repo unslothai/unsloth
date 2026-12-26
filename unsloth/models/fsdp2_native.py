@@ -2709,8 +2709,11 @@ def _wrap_generate(model):
             _generate = generate,
             **kwargs,
         ):
+            from .tp_native import is_tensor_parallel
+
             target = root()
-            if target is None or _GENERATE_DEPTH[0] > 0:
+            # Tensor parallel: tp_replica gathers these weights itself, once every rank has room for them.
+            if target is None or _GENERATE_DEPTH[0] > 0 or is_tensor_parallel(target):
                 return _generate(*args, **kwargs)
             _GENERATE_DEPTH[0] += 1
             try:
@@ -4338,10 +4341,6 @@ def _generate_gather_plan(model, request_bytes = None):
     block."""
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not is_native_fsdp2(model):
-        return False, 0
-    from .tp_native import is_tensor_parallel
-
-    if is_tensor_parallel(model):  # tp_replica gathers whole layers from whole shards
         return False, 0
     mode = _generate_gather_mode()
     if mode == "all":

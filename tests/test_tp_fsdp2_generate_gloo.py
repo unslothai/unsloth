@@ -18,9 +18,7 @@ pytestmark = pytest.mark.timeout(900)
     ids = ["qwen3", "qwen3-4bit", "qwen3_moe"],
 )
 def test_grpo_matches_one_process(tmp_path, arch, run):
-    run = dict(
-        run, args = dict(top_k = 1), generate_after = True
-    )  # greedy: the same answers under every split
+    run = dict(run, args = dict(top_k = 1), generate_after = True)
     one = _run(tmp_path, "grpo", 4, arch, 1, None, **run)[0]
     results = _run(tmp_path, "grpo", 2, arch, 4, "dp=2,tp=2,fsdp=1", **run)
     answers = {}
@@ -31,6 +29,11 @@ def test_grpo_matches_one_process(tmp_path, arch, run):
         ), "tensor parallel ranks sampled apart"
         answers.update(got["answers"])
         _close(got, one, rank)
+        refused = got["after"]["refused"]
+        assert len(refused) == 2, refused
+        assert all("rank 1 needs" in why and "use DDP" in why for why in refused), refused
+        # Whole after for_inference; split again by a save and by a training forward.
+        assert got["after"]["whole"] == [True, False, False, False], got["after"]["whole"]
         assert got["after"]["plain"] == got["after"]["inference"] == one["after"]["plain"], rank
         saved, want = got["after"]["saved"], one["after"]["saved"]
         assert saved.keys() == want.keys() and saved
