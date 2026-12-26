@@ -2753,8 +2753,12 @@ def _mock_override_store(monkeypatch):
         *,
         fill_absent_fields = False,
         coupled_fields = (),
+        preserve_fields = (),
     ):
         current = dict(store.get(key) or {})
+        if preserve_fields and not fill_absent_fields and isinstance(current.get(entry_key), dict):
+            stored = current[entry_key]
+            entry_value = {**(entry_value or {}), **{field: stored[field] for field in preserve_fields if field in stored}}
         if fill_absent_fields:
             if not entry_value:
                 return current

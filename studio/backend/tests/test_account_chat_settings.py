@@ -1613,3 +1613,19 @@ def test_sidebar_sections_merge_concurrent_row_placements(
         result = place("second", second)
     assert result["rowOrder"]["work"] == list(expected)
     assert place("first", first)["rowOrder"]["work"] == list(expected)
+
+
+def test_managed_runtime_preferences_respect_account_winning_row(client, fresh_override_cache):
+    from utils.openai_auto_switch_settings import resolve_override_for_load, set_model_override
+    runtime_id = "a29af7e7-9db3-4fdd-bd58-bfdb58d66c4e"
+    model = "org/model:Q4_K_M"
+    run_as(OWNER, set_model_override, model, llama_runtime_id = runtime_id)
+    assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id
+    run_as(ALICE, set_model_override, model, max_seq_length = 8192)
+    assert "llama_runtime_id" not in run_as(ALICE, resolve_override_for_load, model)[1]
+    response = client.put("/settings/openai-auto-switch/overrides", json = {"model_id": model, "llama_runtime_id": "default"})
+    assert response.status_code == 200
+    assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == "default"
+    assert run_as(BOB, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id
+    assert client.put("/settings/openai-auto-switch/overrides", json = {"model_id": model, "remove": True}).status_code == 200
+    assert run_as(ALICE, resolve_override_for_load, model)[1]["llama_runtime_id"] == runtime_id

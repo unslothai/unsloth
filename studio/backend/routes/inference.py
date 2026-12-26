@@ -10016,6 +10016,14 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
     return kwargs
 
 
+def _deny_unintegrated_runtime(runtime_id):
+    # The schemas/persistence are available to test the migration, but no
+    # named load may run through the stock executable until selected-runtime
+    # planning, authority and residency checks are in place.
+    if runtime_id not in (None, "default"):
+        raise HTTPException(status_code = 409, detail = "Named llama.cpp runtime execution is unavailable")
+
+
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     """``request`` with its unset fields filled from the model's saved launch settings, as auto-switch resolves them."""
     from core.inference.local_model_resolver import (
@@ -10053,6 +10061,9 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
     sent = request.model_dump(include = request.model_fields_set)
+    if "llama_runtime_id" in sent:
+        override = {key: value for key, value in override.items() if key != "llama_runtime_id"}
+    _deny_unintegrated_runtime(sent.get("llama_runtime_id", override.get("llama_runtime_id") if is_gguf else None))
     fill = {
         name: value
         for name, value in model_override_load_kwargs(override, is_gguf = is_gguf).items()
@@ -21808,6 +21819,7 @@ async def load_model(
 
     GGUF models load via llama-server (llama.cpp) instead of Unsloth.
     """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     named = request.model_path
     if _resolve_trained_run_request(request):
         # keeps the job's name as the served id, so chat and /v1/models answer to it
@@ -21962,6 +21974,7 @@ async def load_model_gated(
     model is resident and raises the real exception. A chat-image restore already
     holds the model load, lifecycle and media admission gates.
     """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     if is_decision_api_model(request.model_path):
         raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # A sidecar install that has reserved the swap must not lose to a load that
@@ -25070,6 +25083,7 @@ async def validate_model(
     Checks that ModelConfig.from_identifier() can resolve model_path, but does
     NOT load model weights into GPU memory.
     """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     # Return the incoming string, not the resolved path.
     from hub.utils.host_paths import restore_inventory_handles
 

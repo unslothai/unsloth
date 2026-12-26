@@ -383,11 +383,26 @@ def _bounded_int(value: Any, *, minimum: int, maximum: int) -> Optional[int]:
 _ENGINE_DEFAULTS = {"engine_parallelism": "tensor", "engine_precision": "auto"}
 
 
+def _stored_runtime_id(value: Any) -> str:
+    from utils.llama_runtime_profiles import validate_runtime_id
+    try:
+        return validate_runtime_id(value)
+    except ValueError:
+        # Never silently turn a corrupt named selection into Default or expose
+        # an injected path in the settings response/diagnostics.
+        if value != "unavailable":
+            from loggers import get_logger
+            get_logger(__name__).warning("model_override.invalid_llama_runtime_id")
+        return "unavailable"
+
+
 def normalize_model_override(
     payload: dict[str, Any], *, keep_empty_extra_args: bool = False
 ) -> dict[str, Any]:
     """Validate one per-model launch config, dropping anything unusable. Silently drops rather than raising: an override is a convenience mirror of the UI's config, so one stale field (a KV dtype this llama.cpp build lost, a GPU id from another host) must not block persisting the rest or fail the API load that reads it. ``validate_extra_args`` is the caller's job, since it lives in the llama_server_args allow-list module this one must not import. ``keep_empty_extra_args`` keeps an explicit empty list, the difference between "this model has no launch flags" and "nothing is stored for this model": the same thing everywhere except under a fallback, where a quant whose row is gone reads the bare repository row instead and a cleared box would come back holding whatever that legacy row carries."""
     entry: dict[str, Any] = {}
+    if "llama_runtime_id" in payload:
+        entry["llama_runtime_id"] = _stored_runtime_id(payload["llama_runtime_id"])
     # Defaults are not stored: a default-only row would shadow a repo row and re-tick Remember.
     if payload.get("engine_parallelism") in ("pipeline", "data"):
         entry["engine_parallelism"] = payload["engine_parallelism"]
@@ -640,6 +655,11 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     if not override:
         return {}
     kwargs: dict[str, Any] = {}
+    if is_gguf and "llama_runtime_id" in override:
+        selected = _stored_runtime_id(override["llama_runtime_id"])
+        if selected == "unavailable":
+            raise ValueError("Saved llama.cpp runtime selection is unavailable")
+        kwargs["llama_runtime_id"] = selected
     if is_managed_engine(override.get("engine")) and (
         not is_gguf or _engine_loads_gguf(override["engine"])
     ):
@@ -846,6 +866,8 @@ def get_model_overrides() -> dict[str, dict]:
     for key, entry in raw.items():
         if isinstance(entry, dict):
             entry = {k: v for k, v in entry.items() if _ENGINE_DEFAULTS.get(k, object()) != v}
+            if "llama_runtime_id" in entry:
+                entry["llama_runtime_id"] = _stored_runtime_id(entry["llama_runtime_id"])
             if not entry:
                 continue
         cleaned[key] = entry
@@ -1051,6 +1073,7 @@ def set_model_override(
     *,
     fill_absent_fields: bool = False,
     keep_empty_extra_args: bool = False,
+    preserve_runtime_id: bool = False,
     **config: Any,
 ) -> dict:
     """Upsert one model's launch config; a config with no usable fields removes it. The two legacy parameters stay positional for existing callers; every other per-model field is passed by keyword and normalized together. ``fill_absent_fields`` writes only what is missing: an entry already stored keeps every field it holds and gains only the ones it lacks. Returns the normalized entry either way; read the map back to see what is actually stored."""
@@ -1072,6 +1095,7 @@ def set_model_override(
         model_id.strip(),
         entry or None,
         fill_absent_fields = fill_absent_fields,
+        **({"preserve_fields": ("llama_runtime_id",)} if preserve_runtime_id else {}),
         coupled_fields = (
             # The pin and its index space are one value: filling the qualifier onto ids this browser did not write relabels them.
             ("gpu_ids", "gpu_index_kind", "tensor_split"),

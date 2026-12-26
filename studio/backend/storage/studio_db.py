@@ -7532,6 +7532,7 @@ def upsert_app_setting_map_entry(
     keep_first_writer: bool = False,
     ambiguous_field: str | None = None,
     delete_if_entry_equals: dict[str, Any] | None = None,
+    preserve_fields: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """BEGIN IMMEDIATE so sub-entry writers cannot drop each other; fill_absent_fields only adds missing fields and skips coupled groups whole."""
     conn = get_connection()
@@ -7541,6 +7542,9 @@ def upsert_app_setting_map_entry(
         current = _json_loads(row["value_json"], {}) if row else {}
         if not isinstance(current, dict):
             current = {}
+        if preserve_fields and not fill_absent_fields and isinstance(current.get(entry_key), dict):
+            stored = current[entry_key]
+            entry_value = {**(entry_value or {}), **{field: stored[field] for field in preserve_fields if field in stored}}
         if fill_absent_fields:
             if not entry_value:
                 conn.rollback()
