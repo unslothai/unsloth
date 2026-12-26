@@ -108,8 +108,14 @@ _REFUSED_EP_LOAD_FLAGS = (
 _REFUSED_PIPELINE_LOAD_FLAGS = (
     # Refused again at Trainer init ("pp x precision"); here before any shard is read.
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
-    ("full_finetuning", "full finetuning (full_finetuning = True; use UNSLOTH_FSDP2=1 instead)"),
     ("qat_scheme", "QAT (qat_scheme)"),
+)
+_REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
+    (
+        "full_finetuning",
+        "full finetuning over FSDP2 replicas of a stage (full_finetuning = True; run pp alone, with tp or with DDP "
+        "replicas, or UNSLOTH_FSDP2=1 without pp)",
+    ),
 )
 
 
@@ -261,10 +267,11 @@ def tensor_parallel_env_load(fn):
             refused.append(
                 "INT8 full finetuning (float8_training = 'int8'; use float8_training = True, or INT8 with LoRA)"
             )
-        if (
-            layout.pp > 1
-        ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
-            refused += _refused_flags(_REFUSED_PIPELINE_LOAD_FLAGS, values)
+        if layout.pp > 1:
+            flags = _REFUSED_PIPELINE_LOAD_FLAGS
+            if layout.fsdp2 and layout.dp > 1:
+                flags += _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS
+            refused += _refused_flags(flags, values)
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
