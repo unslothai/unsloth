@@ -1123,6 +1123,9 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+_VISION_TOWERS = frozenset({"visual", "vision_tower", "vision_model"})
+
+
 def prepare_streamed_encoder_(
     module: Any,
     compute_dtype: Any,
@@ -1144,6 +1147,10 @@ def prepare_streamed_encoder_(
 
     def _want(mname: str) -> Any:
         return torch.float32 if _kept(mname) else compute_dtype
+
+    def _vision_table(mname: str, sub: Any) -> bool:
+        # Qwen3-VL (transformers < 5.10) reads ``pos_embed.weight.dtype`` before the hook runs: bf16 * fp16 = fp32 (#16375)
+        return type(sub) is torch.nn.Embedding and not _VISION_TOWERS.isdisjoint(mname.split("."))
 
     def _convert(sub: Any, want: Any) -> None:
         # fp32 buffers (RoPE ``inv_freq``) stay fp32, as in the dense load
@@ -1184,6 +1191,7 @@ def prepare_streamed_encoder_(
                 type(sub) in streamable
                 and not _kept(mname)
                 and mname != first_owner
+                and not _vision_table(mname, sub)
                 # Z-Image casts the timestep to this weight's dtype before the Linear hook runs.
                 and not (
                     mname == "t_embedder.mlp.0"
