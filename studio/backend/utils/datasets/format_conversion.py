@@ -115,7 +115,6 @@ def standardize_chat_format(
         for message in chat_data:
             if not isinstance(message, dict):
                 continue
-            # Recognize known key pairs when content is stored as a list of parts, not a string.
             has_sharegpt_parts = has_sharegpt_parts or (
                 isinstance(message.get("from"), str) and isinstance(message.get("value"), list)
             )

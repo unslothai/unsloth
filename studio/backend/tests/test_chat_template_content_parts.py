@@ -371,7 +371,6 @@ def test_native_alpaca_sends_strings_to_a_processors_string_template():
     [(_JinjaTokenizer, _LLAMA3_TEMPLATE), (_JinjaProcessor, _IDEFICS3_TEMPLATE)],
 )
 def test_sharegpt_text_parts_match_chatml(tokenizer_class, template):
-    # The detector recognizes ShareGPT by its keys, even when "value" is a list.
     parts = [
         _parts("be brief"),
         _parts("hi there", "how are you?"),
