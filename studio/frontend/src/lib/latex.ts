@@ -1076,9 +1076,12 @@ function hasInlineMathCloser(
       i++;
       continue;
     }
-    // In "$5 for user_id and $p$", the second dollar opens a new formula.
-    if (/[\s([]/.test(content[i - 1]) && /[^\s.,;:!?)\]]/.test(content[i + 1] ?? "")) {
-      return false;
+    // A new formula after a price needs its own closer, unlike the unit in "$2 \pi $kg".
+    if (/[\s([*_]/.test(content[i - 1]) && /[\p{L}\p{N}({\\+-]/u.test(content[i + 1] ?? "")) {
+      const end = content.indexOf("$", i + 1);
+      if (end > i + 1 && end <= i + maxSpan && !/\s$|\n/.test(content.slice(i + 1, end))) {
+        return false;
+      }
     }
     if (/\d/.test(content[i + 1] ?? "")) {
       continue;

@@ -176,6 +176,12 @@ test("research reports draw every formula that chat replies draw", () => {
       React.createElement(MarkdownPreview, { markdown, inlineMath: "tex" }),
     );
   const formulas = (html: string) => html.match(/class="katex"/g)?.length ?? 0;
+  for (const text of [
+    "**$2 + 3 $**", "_$2 x_i $_", "$2 \\pi $[Source](https://example.com)",
+    "$2 + 3 $kg.", "$2 + 3 $个", "$2 + 3 $-fold",
+  ]) {
+    assert.equal(formulas(report(text)), 1, text);
+  }
   assert.equal(
     formulas(report("Pay \\( P \\) monthly:\n\n\\[ M = P \\cdot r \\]")),
     2,
@@ -199,6 +205,7 @@ test("research reports draw every formula that chat replies draw", () => {
   }
   for (const [words, value] of [
     ["_per request_", "$p$"], ["for user_id 7", "$0.5$"], ["each (max_tokens), then", "$-r$"],
+    ["for user_id", "**$r$**"],
   ]) {
     const priced = report(`The fee is $5 ${words}, with probability ${value}.`);
     assert.equal(formulas(priced), 1, words);
