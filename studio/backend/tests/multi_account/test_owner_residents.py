@@ -57,7 +57,9 @@ def test_owner_eject_claims_only_the_named_idle_kept_slot(monkeypatch):
         asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner"))
     assert error.value.status_code == 409
     slot.refs = 0
-    assert asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner")) == {"ejected": True}
+    assert asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner")) == {
+        "ejected": True
+    }
 
 
 def test_owner_resident_ids_change_on_a_same_name_gguf_reload(monkeypatch):
@@ -67,10 +69,14 @@ def test_owner_resident_ids_change_on_a_same_name_gguf_reload(monkeypatch):
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: None)
     monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
     monkeypatch.setattr(inference, "_llama_public_model_id", lambda backend: "a/gguf")
-    monkeypatch.setattr(inference.auth_storage, "list_accounts", lambda: [
-        {"account_id": "alice", "username": "Alice"},
-        {"account_id": "bob", "username": "Bob"},
-    ])
+    monkeypatch.setattr(
+        inference.auth_storage,
+        "list_accounts",
+        lambda: [
+            {"account_id": "alice", "username": "Alice"},
+            {"account_id": "bob", "username": "Bob"},
+        ],
+    )
     monkeypatch.setattr(
         inference.account_access, "resident_accounts", lambda kind: ("alice", {"alice", "bob"})
     )
@@ -136,7 +142,12 @@ def test_owner_force_eject_cancels_kept_slot_before_dropping(monkeypatch):
 def test_owner_force_eject_forwards_force_cancel_for_primary(monkeypatch):
     calls = []
 
-    async def fake_unload(request, subject, *, owner_eject = False):
+    async def fake_unload(
+        request,
+        subject,
+        *,
+        owner_eject = False,
+    ):
         calls.append((request.model_path, request.force_cancel_active, subject, owner_eject))
 
     monkeypatch.setattr(
@@ -148,4 +159,3 @@ def test_owner_force_eject_forwards_force_cancel_for_primary(monkeypatch):
     result = asyncio.run(inference._eject_idle_owner_chat_resident("load", "owner", force = True))
     assert result == {"ejected": True}
     assert calls == [("primary-model", True, "owner", True)]
-

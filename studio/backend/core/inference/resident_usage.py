@@ -46,7 +46,6 @@ def _process_samples(pid):
                 rss = process.memory_info().rss
             if sys.platform == "darwin":
                 from core.inference.llama_cpp import LlamaCppBackend
-
                 usage = LlamaCppBackend._darwin_rusage(process.pid)
                 if usage is not None:
                     rss = usage[1]
@@ -90,8 +89,11 @@ def _pmon_rows(output):
             continue
         gpu, pid, sm, memory = (parts[index] for index in columns)
         if gpu.isdigit() and pid.isdigit():
-            yield int(gpu), int(pid), int(sm) if sm.isdigit() else None, (
-                int(memory) if memory.isdigit() else None
+            yield (
+                int(gpu),
+                int(pid),
+                int(sm) if sm.isdigit() else None,
+                (int(memory) if memory.isdigit() else None),
             )
 
 
@@ -135,7 +137,6 @@ def _weight_paths(path):
                 yield candidate
     else:
         from core.inference.llama_cpp import _SHARD_FULL_RE
-
         match = _SHARD_FULL_RE.fullmatch(path.name)
         if match is None:
             yield path
@@ -181,14 +182,18 @@ def _local_weights(reference):
 
 def _gguf_weights(llama):
     intent = getattr(llama, "last_load_intent", None)
-    return tuple(dict.fromkeys(
-        path for path in (
-            getattr(llama, "gguf_path", None),
-            getattr(intent, "mmproj_path", None),
-            getattr(llama, "mtp_draft_path", None),
-            getattr(llama, "_gguf_lora_path", None),
-        ) if path and os.path.isabs(path)
-    ))
+    return tuple(
+        dict.fromkeys(
+            path
+            for path in (
+                getattr(llama, "gguf_path", None),
+                getattr(intent, "mmproj_path", None),
+                getattr(llama, "mtp_draft_path", None),
+                getattr(llama, "_gguf_lora_path", None),
+            )
+            if path and os.path.isabs(path)
+        )
+    )
 
 
 class ResidentUsage:
@@ -196,7 +201,9 @@ class ResidentUsage:
         from utils.hardware import get_visible_gpu_utilization, is_apple_silicon
         from utils.host_memory import cgroup_memory_budgets
 
-        self.ram = min([psutil.virtual_memory().total, *(limit for _, limit in cgroup_memory_budgets())])
+        self.ram = min(
+            [psutil.virtual_memory().total, *(limit for _, limit in cgroup_memory_budgets())]
+        )
         self.cores = psutil.cpu_count()
         try:
             self.gpu = get_visible_gpu_utilization(no_context = True)
@@ -204,14 +211,23 @@ class ResidentUsage:
             self.gpu = {}
         devices = self.gpu.get("devices") or []
         self.unified = is_apple_silicon() or bool(
-            devices and all(device.get("unified_memory") or device.get("shared_memory") for device in devices)
+            devices
+            and all(
+                device.get("unified_memory") or device.get("shared_memory") for device in devices
+            )
         )
-        self.nvidia = (
-            self.gpu.get("backend") == "cuda" and self.gpu.get("index_kind") == "physical"
-        )
+        self.nvidia = self.gpu.get("backend") == "cuda" and self.gpu.get("index_kind") == "physical"
         self.pmon = _nvidia_process_usage() if self.nvidia else []
 
-    def read(self, resident_id, identifier, *, llama = None, backend = None, npu = None):
+    def read(
+        self,
+        resident_id,
+        identifier,
+        *,
+        llama = None,
+        backend = None,
+        npu = None,
+    ):
         if llama is not None:
             pid = getattr(getattr(llama, "_process", None), "pid", None)
             weights = _gguf_weights(llama)
@@ -258,14 +274,22 @@ class ResidentUsage:
             else None
         )
         vram = sum(amounts.values()) if amounts else None
-        if llama is not None and getattr(llama, "_gpu_offload_active", None) is False and vram is None:
+        if (
+            llama is not None
+            and getattr(llama, "_gpu_offload_active", None) is False
+            and vram is None
+        ):
             vram = 0
             capacity = sum(capacities.values())
         return {
             "vram": _portion(vram, capacity),
             "unified_memory": self.unified,
-            "dram": _portion(sum(rss for _, rss in samples.values()) if samples else None, self.ram),
+            "dram": _portion(
+                sum(rss for _, rss in samples.values()) if samples else None, self.ram
+            ),
             "disk": _disk_footprint(weights, int(now // 60)) if weights else _portion(None, None),
             "cpu_percent": _cpu_percent(resident_id, samples, now, self.cores),
-            "gpu_compute": [{"gpu": gpu, "percent": percent} for gpu, percent in sorted(sm.items())],
+            "gpu_compute": [
+                {"gpu": gpu, "percent": percent} for gpu, percent in sorted(sm.items())
+            ],
         }

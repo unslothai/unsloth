@@ -39,7 +39,8 @@ def test_disk_counts_selected_shards_and_deduplicates_links(tmp_path, monkeypatc
     monkeypatch.setattr(usage.shutil, "disk_usage", lambda path: SimpleNamespace(total = 1000))
     assert usage._disk_footprint((str(first), str(alias)), 1) == {"bytes": 150, "percent": 15}
     assert usage._disk_footprint((str(tmp_path / "missing.gguf"),), 1) == {
-        "bytes": None, "percent": None,
+        "bytes": None,
+        "percent": None,
     }
 
 

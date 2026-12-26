@@ -20463,7 +20463,12 @@ async def _cancel_and_drain_for_sidecar_swap(timeout_s: Optional[float] = None) 
     await _drain(time.monotonic() + budget * 4 / 5, discount_registered = False)
 
 
-async def _drain_and_recancel_before_teardown(*, force: bool, action: str, owner_force: bool = False) -> None:
+async def _drain_and_recancel_before_teardown(
+    *,
+    force: bool,
+    action: str,
+    owner_force: bool = False,
+) -> None:
     """Drains on the middleware count, not the registry, so admitted requests are caught."""
     await _wait_for_model_switch_idle(
         current_request_counted = False,
@@ -25560,19 +25565,27 @@ def _owner_chat_residents(*, include_usage = False):
         if loader is None and len(names) == 1:
             loader = next(iter(names))
         active = (
-            active_generations.snapshot(exclude = model_slots.all_generations(), include_external = False)
+            active_generations.snapshot(
+                exclude = model_slots.all_generations(), include_external = False
+            )
             if slot is None
             else active_generations.snapshot(only = slot.generations)
         )
         row = {
-            "id": uuid.uuid5(_owner_resident_namespace, repr((slot.seat_id if slot else None, key))).hex,
+            "id": uuid.uuid5(
+                _owner_resident_namespace, repr((slot.seat_id if slot else None, key))
+            ).hex,
             "model": model,
             "variant": variant,
             "loaded_by": names.get(loader),
             "shared_with": sorted(names[a] for a in sharers if a != loader and a in names),
             "active_requests": len(active),
             "active_accounts": sorted(
-                {names[request["account_id"]] for request in active if request["account_id"] in names}
+                {
+                    names[request["account_id"]]
+                    for request in active
+                    if request["account_id"] in names
+                }
             ),
         }
         if include_usage:
@@ -25612,20 +25625,27 @@ async def owner_chat_residents(_subject: str = Depends(get_current_subject)):
 )
 @account_access.gpu_busy_route
 async def eject_owner_chat_resident(
-    resident_id: str, force: bool = False, current_subject: str = Depends(get_current_subject)
+    resident_id: str,
+    force: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ):
     return await _tunnel_safe_json(
-        _eject_idle_owner_chat_resident(resident_id, current_subject, force = force), label = "Model unload"
+        _eject_idle_owner_chat_resident(resident_id, current_subject, force = force),
+        label = "Model unload",
     )
 
 
-async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str, *, force: bool = False):
+async def _eject_idle_owner_chat_resident(
+    resident_id: str,
+    current_subject: str,
+    *,
+    force: bool = False,
+):
     from core.inference.llama_keepwarm import (
         inference_lifecycle_gate,
         model_load_gate,
         other_inference_request_count,
     )
-
     async with model_load_gate(), inference_lifecycle_gate():
         for row, slot, identifier in await asyncio.to_thread(_owner_chat_residents):
             if row["id"] != resident_id:
@@ -25680,7 +25700,10 @@ async def unload_model(request: UnloadRequest, current_subject: str = Depends(ge
 
 
 async def _unload_model_impl(
-    request: UnloadRequest, current_subject: str, *, owner_eject: bool = False
+    request: UnloadRequest,
+    current_subject: str,
+    *,
+    owner_eject: bool = False,
 ):
     owner_force = owner_eject and request.force_cancel_active
     extra = (
@@ -25776,10 +25799,14 @@ async def _unload_model_impl(
                 npu_model = npu.loaded_model if npu is not None else None
                 if npu_model is not None and npu_model.id == requested_id:
                     _raise_or_cancel_active_generations(
-                        force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                        force = request.force_cancel_active,
+                        action = "Unloading the model",
+                        owner_force = owner_force,
                     )
                     await _drain_and_recancel_before_teardown(
-                        force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                        force = request.force_cancel_active,
+                        action = "Unloading the model",
+                        owner_force = owner_force,
                     )
                     await asyncio.to_thread(npu.unload)
                     note_model_unloaded()
@@ -25889,11 +25916,15 @@ async def _unload_model_impl(
                 _unloaded = _llama_public_model_id(llama_backend, request.model_path)
                 _unloaded_variant = getattr(llama_backend, "hf_variant", None)
                 _raise_or_cancel_active_generations(
-                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                    force = request.force_cancel_active,
+                    action = "Unloading the model",
+                    owner_force = owner_force,
                 )
                 # Drain cancelled streams first, or they end as dropped connections.
                 await _drain_and_recancel_before_teardown(
-                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                    force = request.force_cancel_active,
+                    action = "Unloading the model",
+                    owner_force = owner_force,
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 
@@ -25915,10 +25946,14 @@ async def _unload_model_impl(
             evicts = _unload_evicts_standard_backend(backend, request.model_path)
             if evicts:
                 _raise_or_cancel_active_generations(
-                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                    force = request.force_cancel_active,
+                    action = "Unloading the model",
+                    owner_force = owner_force,
                 )
                 await _drain_and_recancel_before_teardown(
-                    force = request.force_cancel_active, action = "Unloading the model", owner_force = owner_force
+                    force = request.force_cancel_active,
+                    action = "Unloading the model",
+                    owner_force = owner_force,
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 
