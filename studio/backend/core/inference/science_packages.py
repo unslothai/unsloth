@@ -165,6 +165,7 @@ def _install_alone(names: list[str]) -> str:
         halves = _unfinished()
         absent = set(_CLOSURE).difference(installed_distributions())
         (root / _UNFINISHED).write_text("\n".join(sorted(halves | absent)), encoding = "utf-8")
+        logger.info("science_packages: installing %s", ", ".join(names))
         finished, problem = _run_installer(names, sorted(halves))
         if finished:
             (root / _UNFINISHED).unlink()
