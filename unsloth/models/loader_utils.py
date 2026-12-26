@@ -3271,6 +3271,33 @@ def _fp8_copy_incomplete(folder):
     return True
 
 
+def _split_experts_in_host_ram(model, free = None):
+    """State dict with the 16-bit expert stacks in host RAM, or None. Transformers 5 writes a stack as its single experts
+    again: a second copy of all of them, which a card that just holds the 16-bit model has no room for."""
+    stacks = {
+        name: p
+        for name, p in model.named_parameters()
+        if type(p) is torch.nn.Parameter and p.dim() == 3 and p.device.type != "meta"
+    }
+    if not stacks or getattr(model, "_weight_conversions", None) == []:
+        return None
+    if free is None:
+        cards = {p.device for p in stacks.values() if p.device.type == "cuda"}
+        if not cards:
+            return None
+        free = min(
+            torch.cuda.mem_get_info(card)[0]
+            + torch.cuda.memory_reserved(card)
+            - torch.cuda.memory_allocated(card)
+            for card in cards
+        )
+    if free >= 1.1 * sum(p.nbytes for p in stacks.values()):
+        return None
+    state = model.state_dict()
+    state.update({name: p.detach().to("cpu", copy = True) for name, p in stacks.items()})
+    return state
+
+
 _TOKENIZER_FILES = (
     "tokenizer*",
     "*.model",
@@ -3472,7 +3499,12 @@ def _offline_quantize_to_fp8(
             if hasattr(model, "should_save_on_this_rank"):
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
+            state = _split_experts_in_host_ram(model)
+            if state is not None:
+                names["state_dict"] = state
             model.save_pretrained(partial, safe_serialization = False, **names)
+            del state
+            names.clear()
             del model
             for _ in range(2):
                 clean_gpu_cache()
