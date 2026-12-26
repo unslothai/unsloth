@@ -176,14 +176,13 @@ def test_wsl_counts_another_process_on_every_card(
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     _b, wsl = _launch(tmp_path, [(0, free, total)], 40 * GIB)
     assert float(_fit_target(linux) or 1024) <= 1024
-    assert _fit_target(wsl) == "6024"  # 1024 + 5000
+    assert _fit_target(wsl) == "6024"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_launch_measured_in_wsl(tmp_path):
     import _launch_plan_harness as harness
 
-    # RTX 5090 with an 18 GB model on it: 299 MiB stayed free at a full context.
     card = {"free_mib": 13834, "cuda_free_mib": 30927}
     profiles = {"wsl": {**card, "wsl": True}, "linux": card}
     cells = [f"cuda-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|{p}" for p in profiles]

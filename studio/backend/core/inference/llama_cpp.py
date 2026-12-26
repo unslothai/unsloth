@@ -6751,7 +6751,7 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
-# WSL2, where it takes 496 MiB: at a full context 640 left 229 to 297 MiB free, 704 left 299 (RTX 5090).
+# WSL2 at a full context: a 640 MiB reserve left 229 to 297 MiB free (RTX 5090); 704 left 299.
 _CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
 
@@ -6772,7 +6772,6 @@ def _windows_cuda_fit_extra_mib(
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
 ) -> float:
-    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
     min_gap_mib = 0
     if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
