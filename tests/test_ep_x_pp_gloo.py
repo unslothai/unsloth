@@ -15,7 +15,11 @@ import time
 from pathlib import Path
 
 import pytest
-from _rendezvous_port import free_port
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _ep_layout_runs import _same_adapter  # noqa: E402
+from _rendezvous_port import free_port  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(
@@ -72,6 +76,11 @@ trainer = trl.SFTTrainer(
         **(dict(router_aux_loss_coef = None if fixture == "gemma4" else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
 )
+if "f32" in mode:  # 4-bit weights, float32 arithmetic: bfloat16 rounds each layout's order of the experts differently
+    uses = [m for m in list(sys.modules.values()) if callable(getattr(m, "moe_compute_dtype", None))]
+    assert uses
+    for m in uses:
+        m.moe_compute_dtype = lambda *a, **k: torch.float32
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 from unsloth.models import ep_native
@@ -83,7 +92,10 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
-    torch.distributed.destroy_process_group()  # else a gloo thread still running at exit can abort the process
+    torch.distributed.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "terminate called without an active exception"
 """
 
 
@@ -296,16 +308,6 @@ def _launch(out, name, world, layout, args):
     return [p.returncode for p in procs], text
 
 
-def _same_adapter(out, a, b, tolerance):
-    from safetensors.torch import load_file
-
-    x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
-    assert x.keys() == y.keys() and x
-    for key in x:
-        assert x[key].shape == y[key].shape, key
-        assert float((x[key] - y[key]).abs().max()) < tolerance, key
-
-
 @pytest.mark.parametrize(
     "mode, layout, world",
     [
@@ -352,12 +354,12 @@ def test_matches_one_process(work, mode, layout, world):
             one["norm"], rel = 20 * tolerance if mode == "qlora" else 1e-3
         )
     if mode != "qlora":
-        _same_adapter(work, f"one{dp}-{mode}", f"{layout}-{mode}", 5e-4)
+        _same_adapter(work, f"one{dp}-{mode}", f"{layout}-{mode}")
 
 
 @pytest.mark.parametrize("layout", ["ep=2,pp=2", "dp=2,pp=2"], ids = ["ep2_pp2", "dp2_pp2"])
 @pytest.mark.parametrize(
-    "mode", ["gc", "qlora-gc", "attention-gc"], ids = ["experts", "4bit", "attention"]
+    "mode", ["gc", "qlora-gc-f32", "attention-gc"], ids = ["experts", "4bit", "attention"]
 )
 @pytest.mark.parametrize("family", ["gemma4", "qwen4_exp", "qwen4_moe"])
 def test_multimodal_families_match_one_process(work, family, mode, layout):
@@ -365,21 +367,21 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
         pytest.importorskip("bitsandbytes")
     _wrapper_fixture(work, family)
     kwargs = dict(mode = mode, family = family)
-    if family == "gemma4" and "qlora" in mode:
-        # One CPU process keeps these experts in 16-bit and quantizes the router: compare with expert parallel alone.
-        one = _run(work, f"{family}-ep-{mode}", 2, "ep=2", **kwargs)[0]
+    if "qlora" in mode:
+        # One CPU process keeps stacked experts in 16-bit: compare with expert parallel alone, which quantizes them.
+        reference = f"{family}-ep-{mode}"
+        one = _run(work, reference, 2, "ep=2", **kwargs)[0]
     else:
-        one = _run(work, f"{family}-one-{mode}", 1, accumulate = 2, **kwargs)[0]
+        reference = f"{family}-one-{mode}"
+        one = _run(work, reference, 1, accumulate = 2, **kwargs)[0]
     ranks = _run(work, f"{family}-{layout}-{mode}", 4, layout, **kwargs)
     assert all(
         r["stages"] == 2 and bool(r["experts"] or r["frozen"]) == ("ep=" in layout) for r in ranks
     )
     for r in ranks:
-        # 4-bit experts compute in bfloat16: rounding moves this small model's later losses.
-        assert r["loss"][0] == pytest.approx(one["loss"][0], abs = 2e-4 if "qlora" in mode else 1e-4)
-        assert r["loss"] == pytest.approx(one["loss"], abs = 1e-2 if "qlora" in mode else 2e-4)
-    if "qlora" not in mode:
-        _same_adapter(work, f"{family}-one-{mode}", f"{family}-{layout}-{mode}", 5e-4)
+        assert r["loss"] == pytest.approx(one["loss"], abs = 1e-4)
+        assert r["norm"] == pytest.approx(one["norm"], rel = 1e-2)
+    _same_adapter(work, reference, f"{family}-{layout}-{mode}")
 
 
 @pytest.mark.parametrize(
@@ -398,7 +400,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     saved = work / "ep=2,pp=2-plain" / "checkpoint-2"
     resumed = _run(work, f"resumed-{name}", world, layout, accumulate, resume = saved)[0]
     assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
-    _same_adapter(work, "one2-plain", f"resumed-{name}", 5e-4)
+    _same_adapter(work, "one2-plain", f"resumed-{name}")
 
 
 def test_rows_kept_for_the_recompute_change_nothing(work):
@@ -432,7 +434,7 @@ def test_vision_tower_adapter_survives_resume_both_ways(work):
         ranks = _run(work, name, world, layout, accumulate, resume = saved, **kwargs)
         one = _run(work, "tower-one", 1, None, 2, **kwargs)[0]
         assert all(r["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4) for r in ranks), name
-        _same_adapter(work, "tower-one", name, 5e-4)
+        _same_adapter(work, "tower-one", name)
         adapter = load_file(work / f"{name}_adapter" / "adapter_model.safetensors")
         tower = [v for k, v in adapter.items() if "vision" in k and "lora_B" in k]
         assert tower and all(bool((v == 0.25).all()) for v in tower), name
