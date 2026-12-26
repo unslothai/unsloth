@@ -27466,9 +27466,10 @@ _LAST_VALUE_MAX_BYTES = 12_000_000
 def _ends_with_a_value(code: str) -> bool:
     """Whether the last statement is an expression, whose value a notebook would show."""
     try:
-        body = ast.parse(code).body
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        tree, _ = _parse_python(code)
+    except (ValueError, RecursionError, MemoryError):
         return False
+    body = tree.body if tree else []
     if not body or not isinstance(body[-1], ast.Expr):
         return False
     called = body[-1].value.func if isinstance(body[-1].value, ast.Call) else None
@@ -27485,10 +27486,10 @@ def _last_value(path: str, written: os.stat_result) -> str:
                 return ""
             stream.seek(written.st_size)
             left = stream.read(_LAST_VALUE_MAX_BYTES).decode("ascii")
-        value = ast.literal_eval(left.strip().removeprefix("# ")) if left else ""
-    except (OSError, ValueError, SyntaxError, RecursionError, MemoryError):
+        # Hex, not a literal: the script can write here, and parsing its source could exhaust this process.
+        return bytes.fromhex(left.strip().rpartition("# ")[2]).decode("utf-8")
+    except (OSError, ValueError):
         return ""
-    return value if isinstance(value, str) else ""
 
 
 def _python_exec(

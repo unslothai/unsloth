@@ -45,6 +45,8 @@ if value is not None:
         if more > 0:
             text = f"{text[:_LIMIT]}\n... ({more} more chars)"
         with open(path, "ab") as stream:
-            stream.write(b"\n# " + ascii(str(text)).encode("ascii") + b"\n")
+            stream.write(
+                b"\n# " + str(text).encode("utf-8", "replace").hex().encode("ascii") + b"\n"
+            )
     except Exception:  # noqa: BLE001 - a value that cannot be shown is left out
         pass

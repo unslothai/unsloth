@@ -3,6 +3,7 @@
 
 """A script that prints nothing and ends with a value shows that value, as a notebook does."""
 
+import os
 import re
 import sys
 
@@ -34,6 +35,8 @@ def run(request, tmp_path, monkeypatch):
         ("'\u00fc \u4e2d'", "\u00fc \u4e2d"),
         ("['a']", "['a']"),
         ("0", "0"),
+        ("'a\\ud800'", "a?"),
+        ("\ufeffx = 4\nx", "4"),
         ("__name__, len(__import__('sys').argv)", "('__main__', 1)"),
         ("from __future__ import annotations\ndef f(a: B): ...\nf.__annotations__", "{'a': 'B'}"),
         ("import sys\nclass A: ...\nsys.modules[A.__module__].A is A", "True"),
@@ -104,6 +107,18 @@ def test_a_file_put_in_the_scripts_place_is_not_read(run, tmp_path, make):
     (tmp_path / "other").write_text("x" * 200 + "\n# 'not yours'\n")
     code = f"import os\nos.remove(__file__)\nos.{make}('other', __file__)\n5"
     assert "not yours" not in run(code)
+
+
+@pytest.mark.parametrize("left", ["'mine'", "[" + "0," * 50 + "]", "zz", "ff"])
+def test_what_a_script_writes_behind_itself_is_never_parsed(run, left, monkeypatch):
+    monkeypatch.setattr(tools.ast, "literal_eval", None)
+    assert run(f"import os\nopen(__file__, 'a').write({left!r})\nNone") == NOTHING
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason = "no fork on Windows")
+def test_a_forked_child_does_not_hide_the_value_of_its_parent(run):
+    code = "import os\npid = os.fork()\nif pid: os.waitpid(pid, 0)\n'parent' if pid else 'child'"
+    assert run(code) == "parent"
 
 
 def test_the_page_hears_the_value_too(run):
