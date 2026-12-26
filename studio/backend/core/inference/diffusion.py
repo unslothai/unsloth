@@ -2128,7 +2128,7 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 # "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
-# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+# "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
@@ -6137,6 +6137,13 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return transformer is not None and bool(is_installed(transformer))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_int8_one_card(state: Any) -> bool:
+    """Four 1024 px pictures in one call are no faster than four calls: RTX 3060 (streamed), RTX 4090 (resident)."""
+    return getattr(state, "transformer_quant", None) == TQ_INT8 and not _zimage_rows_spread(
+        getattr(state, "pipe", None), guided = False
+    )
 
 
 def _qwen21_rows_pairable(
@@ -21157,6 +21164,8 @@ class DiffusionBackend:
                     from . import diffusion_tp2_rows
 
                     plain = workflow == "txt2img" and _hires_pass is None
+                    # Several edits in one call are not measured on one card.
+                    rows_alone = rows_alone and (plain or _qwen21_rows_tp(state.pipe))
                     rows_pairs = (
                         rows_alone
                         and plain
@@ -22735,9 +22744,10 @@ class DiffusionBackend:
             or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
         ):
             return False
+        one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
         if qwen21 and (
             not _zimage_rows_nvidia(pipe)
-            or not _qwen21_rows_tp(pipe)
+            or not (one_card or _qwen21_rows_tp(pipe))
             or _rows_guided(family, guidance)
         ):
             return False
@@ -22747,7 +22757,8 @@ class DiffusionBackend:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
-        return policy.get("mode") == "serial"
+        # With a LoRA no graphs are recorded and the mode is compiled_sizes: measured the same.
+        return policy.get("mode") in (("serial", "compiled_sizes") if one_card else ("serial",))
 
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
         """Whether FLUX.3 or FLUX.2 Klein rows go two at a time, one per card."""

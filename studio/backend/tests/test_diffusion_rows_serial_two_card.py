@@ -50,8 +50,14 @@ def _tp_pipe():
     return pipe
 
 
-def _rows_alone(policy, pipe, name, guidance):
-    state = SimpleNamespace(family = _family(name), pipe = pipe)
+def _rows_alone(
+    policy,
+    pipe,
+    name,
+    guidance,
+    quant = None,
+):
+    state = SimpleNamespace(family = _family(name), pipe = pipe, transformer_quant = quant)
     return D.DiffusionBackend._flux3_rows_alone(_Backend(policy), state, guidance)
 
 
@@ -140,6 +146,46 @@ def test_qwen21_one_card_is_unchanged(router_pipe):
     assert not _rows_alone(SERIAL, _Pipe(), "qwen-image-2.1", 1.0)
     # A CFG replica is unmeasured, so keeps batching.
     assert not _rows_alone(SERIAL, router_pipe, "qwen-image-2.1", 1.0)
+
+
+@pytest.mark.parametrize("mode", ["serial", "compiled_sizes"])
+@pytest.mark.parametrize("guidance", [0.0, 1.0])
+def test_qwen21_int8_on_one_card_renders_rows_alone(mode, guidance):
+    policy = {"mode": mode, "reason": "x"}
+    rows_alone = _rows_alone(policy, _Pipe(), "qwen-image-2.1", guidance, "int8")
+    assert rows_alone
+    chunks = D._generation_chunks(_family("qwen-image-2.1"), JOBS, 4, rows_alone = rows_alone)
+    assert chunks == [[j] for j in JOBS]
+
+
+@pytest.mark.parametrize("quant", [None, "fp8", "nvfp4"])
+def test_qwen21_in_another_precision_keeps_the_batched_call(quant):
+    assert not _rows_alone(SERIAL, _Pipe(), "qwen-image-2.1", 1.0, quant)
+
+
+def test_qwen21_int8_keeps_batches_that_are_faster_guided_or_split(monkeypatch):
+    def alone(
+        mode = "serial",
+        guidance = 1.0,
+        pipe = None,
+    ):
+        policy = {"mode": mode, "reason": "x"}
+        return _rows_alone(policy, pipe or _Pipe(), "qwen-image-2.1", guidance, "int8")
+
+    assert alone()
+    assert not alone(mode = "measured") and not alone(mode = "any")
+    assert not alone(guidance = 4.0) and not alone(guidance = None)
+    split = _Pipe()
+    mg._PLACEMENTS[split] = {"primary": "cuda:0", "secondary": "cuda:1", "moved": ["transformer"]}
+    try:
+        assert not alone(pipe = split)
+    finally:
+        mg._PLACEMENTS.pop(split, None)
+    monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: False)
+    assert not alone()
+    monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL", "0")
+    assert not alone()
 
 
 def test_qwen21_kill_switch_and_device_gate(monkeypatch):
