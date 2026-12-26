@@ -2236,17 +2236,15 @@ def _resolve_adapter_base(
         token = token,
         trust_remote_code = trust_remote_code,
     )
-    # No online FP8 over FP8 weights: vLLM refuses it below an H100.
+    # No online FP8 over FP8 weights: vLLM refuses it below an H100. Without vLLM the flag also packs MoE experts in FP8.
     if (
         load_in_fp8 != False
+        and fast_inference
         and fp8_mode is None
         and not _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
         and (
             (model_name != base_name and _is_fp8_checkpoint_name(model_name))
-            or (
-                fast_inference
-                and _fp8_checkpoint_is_prequantized(model_name, None, token, trust_remote_code)
-            )
+            or _fp8_checkpoint_is_prequantized(model_name, None, token, trust_remote_code)
         )
     ):
         load_in_fp8 = False

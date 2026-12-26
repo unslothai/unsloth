@@ -147,6 +147,9 @@ def test_an_fp8_adapter_base_is_not_quantized_to_fp8_again(offline, monkeypatch)
     exact = dict(use_exact_model_name = True, prequantized = True)
     assert _resolve(monkeypatch, "org/base-FP8", **exact) == ("org/base-FP8", False)
     assert _resolve(monkeypatch, "unsloth/DeepSeek-R1-0528-Qwen3-8B")[1] is True
+    # Without vLLM the flag still packs the experts of an MoE base in FP8.
+    name, left = _resolve(monkeypatch, "unsloth/Qwen3.8-Flash-Next", fast_inference = False)
+    assert loader_utils._is_fp8_checkpoint_name(name) and left is True
     # A converted base keeps its FP8 mode, though its folder name says FP8.
     copy = ("/cache/base-fp8-block", "block")
     assert _resolve(monkeypatch, "org/base", converted = copy, fast_inference = False) == (
@@ -209,9 +212,14 @@ def test_every_read_of_an_adapter_base_uses_the_callers_cache_dir(
 
 
 @both_loaders
-def test_a_failed_load_leaves_hub_progress_bars_on(offline, tmp_path, cls):
+def test_a_failed_load_leaves_hub_progress_bars_on(offline, monkeypatch, tmp_path, cls):
     from huggingface_hub.utils import are_progress_bars_disabled, enable_progress_bars
 
+    def missing(name, **kwargs):
+        raise OSError(f"{name} does not appear to have a file named config.json")
+
+    # transformers 4.57 reads a model type out of the folder's name ("failed" holds "led").
+    monkeypatch.setattr(loader, "AutoConfig", SimpleNamespace(from_pretrained = missing))
     enable_progress_bars()
     if are_progress_bars_disabled():
         pytest.skip("HF_HUB_DISABLE_PROGRESS_BARS is set")
