@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The resolver needs the attention dtype: a transient float32 load must not disable flash."""
-
 import ast
 import sys
 from pathlib import Path
@@ -18,7 +16,6 @@ SRC = VISION.read_text(encoding = "utf-8")
 
 
 def _attention_dtype_expression():
-    """Finds the resolver's dtype keyword by AST, so code inserted above cannot retarget the check."""
     for node in ast.walk(ast.parse(SRC)):
         if not isinstance(node, ast.FunctionDef) or node.name != "from_pretrained":
             continue
@@ -78,10 +75,10 @@ def _selected(dtype, do_forced_float32, correct_dtype):
         (torch.float32, False, None, torch.float32),
         (torch.bfloat16, False, None, torch.bfloat16),
         (torch.float16, False, None, torch.float16),
-        # UNSLOTH_FORCE_FLOAT32: loaded bfloat16 despite the name, so flash stays on.
+        # UNSLOTH_FORCE_FLOAT32 still loads bfloat16, so flash stays on.
         (torch.bfloat16, True, None, torch.bfloat16),
         (torch.float32, True, None, torch.bfloat16),
-        # UNSLOTH_FORCE_CUSTOM_DTYPE models load float32 but cast projections back, so attention is fp16.
+        # UNSLOTH_FORCE_CUSTOM_DTYPE loads float32 but casts projections to fp16.
         (torch.float32, False, torch.float16, torch.float16),
     ],
 )
@@ -90,7 +87,6 @@ def test_attention_dtype_is_the_post_cast_dtype(dtype, do_forced_float32, correc
 
 
 def test_custom_datatype_load_does_not_disable_flash_attention():
-    """The falcon_h1 / nemotron_h shape end to end through the resolver."""
     import unsloth  # noqa: F401
     from unsloth.models import _utils
 

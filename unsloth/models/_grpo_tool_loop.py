@@ -30,7 +30,6 @@ def post_tool_budget_enabled():
 
 
 def run_tool_rows(loop, rows):
-    """Gather every row's coroutines on `loop`; per row, return [(name, result_or_exception)] as TRL's per-row loop does."""
     if not any(rows):
         return [[] for _ in rows]
 
@@ -69,7 +68,7 @@ def _colocated_llm(trainer):
 
 
 def _per_row_params(params, budgets):
-    """Returns (per-row SamplingParams, tokens capped), or None when no row needs a cap or the params are unsupported."""
+    """Returns (per-row SamplingParams, tokens capped), or None if no row needs a cap or params are unsupported."""
     if params is None or isinstance(params, (list, tuple)):
         return None
     max_tokens = getattr(params, "max_tokens", None)
@@ -97,7 +96,7 @@ def _per_row_params(params, budgets):
 
 @contextlib.contextmanager
 def post_tool_budget_scope(trainer, used_lengths):
-    """Cap the first `llm.generate` in the scope at each row's remaining budget if it has one prompt per row; TRL's slice keeps the same tokens."""
+    """Caps the first `llm.generate` in the scope at each row's remaining budget if it has one prompt per row."""
     limit = getattr(trainer, "max_completion_length", None)
     llm = _colocated_llm(trainer) if post_tool_budget_enabled() else None
     if llm is None or limit is None or not used_lengths:
@@ -163,8 +162,7 @@ def _sleeps_per_call(has_sleep_method, generate_source):
 
 
 def _generate_sleeps_per_call(cls):
-    """TRL <= 1.20: `VLLMGeneration.generate` sleeps the engine after every call and the class has no `sleep` method.
-    Later TRL sleeps once per rollout through `VLLMGeneration.sleep`, so there is nothing to defer."""
+    """TRL <= 1.20 sleeps the engine after every generate call; later TRL sleeps once per rollout."""
     if cls in _SLEEPS_PER_CALL:
         return _SLEEPS_PER_CALL[cls]
     import inspect
@@ -179,10 +177,7 @@ def _generate_sleeps_per_call(cls):
 
 
 class _RolloutEndSleep:
-    """Issues the deferred sleep from a method of an object that owns the engine (`self.llm`), and records it as the
-    caller of this rollout, so Unsloth Zoo's standby keep-awake decision treats it as the rollout-ending sleep, as it
-    did each per-turn sleep. The rollout shape is the per-dimension maximum over turns (rows, prompt, completion), so
-    it is never smaller than the last turn the per-turn sleep was sized by."""
+    """Records itself as the rollout caller so Unsloth Zoo's standby treats this as the rollout-ending sleep."""
 
     def __init__(self, llm):
         self.llm = llm
@@ -204,7 +199,7 @@ class _RolloutEndSleep:
 
 
 def _output_shape(outputs):
-    # Same (rows, prompt max, completion max) shape Unsloth Zoo sizes a rollout by: trainers pad each separately.
+    # Must match the shape Unsloth Zoo sizes a rollout by: trainers pad prompt and completion separately.
     rows, prompt_max, completion_max = 0, 0, 0
     for out in outputs if isinstance(outputs, (list, tuple)) else ():
         prompt = len(getattr(out, "prompt_token_ids", None) or ())
@@ -217,10 +212,7 @@ def _output_shape(outputs):
 
 @contextlib.contextmanager
 def rollout_sleep_scope(trainer):
-    """Keep a standby (sleep mode) engine awake across the turns of one tool-calling rollout and sleep it once at the
-    end. TRL <= 1.20 sleeps it (level 2) after every generate call and wakes it again for the next turn, so each turn
-    unmaps and remaps the KV cache and drops the prefix cache. Nothing trains between turns, so keeping the engine
-    awake costs no memory. UNSLOTH_VLLM_SLEEP_ONCE_PER_ROLLOUT=0 restores the per-turn sleep."""
+    """TRL <= 1.20 sleeps the engine after every turn, which remaps the KV cache and drops the prefix cache."""
     vg = getattr(trainer, "vllm_generation", None)
     llm = getattr(vg, "llm", None)
     if (

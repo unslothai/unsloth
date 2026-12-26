@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek-V4 Ulysses CP on CPU gloo ranks: the compressor layers read the step's full position_ids
-from the CP manager with no collective (forward and gradient checkpoint recompute alike), so ranks
-cannot disagree on issuing one, and loss / grads are bitwise those of gathering in every layer."""
-
 import datetime
 import os
 import tempfile
@@ -81,10 +77,8 @@ def _worker(rank, world, use_reentrant):
         ids = torch.randint(0, VOCAB, (2, 16), generator = torch.Generator().manual_seed(1))
         count = F.pad(ids, (0, 1), value = -100)[:, 1:].ne(-100).sum()
         layers = model.config.num_hidden_layers
-        # Two steps: the second step's new position tensor must gather again.
         for _ in range(2):
             loss, grads, n_gathers, n_calls = _step(model, manager, ids, count, gathers, calls)
-            # Forward plus checkpoint recompute of every layer: the Ulysses path provably ran.
             assert n_calls == 2 * layers, n_calls
             assert n_gathers == 0, n_gathers
 
@@ -110,9 +104,7 @@ def test_deepseek_v4_positions_need_no_collective(use_reentrant):
 
 
 def _divergence_worker(rank, world):
-    # Rank 1 writes its position shard in place between two compressor layers (any data-dependent
-    # in-place edit), rank 0 does not. A per-forward cache keyed on the tensor's version would hit on
-    # rank 0 and miss on rank 1: rank 1 alone all-gathers and the ranks deadlock or mismatch.
+    # A tensor-version cache would let one rank all-gather alone after an in-place edit and deadlock.
     manager = _manager(world, rank)
     gathers = []
     all_gather = dist.all_gather

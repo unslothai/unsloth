@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Enhance prompt: FLUX.3 upsampler; pure logic, no @/ imports, so node:test can load it.
+// No @/ imports, so node:test can load this file.
 
-/** Every upsampler route, in one place. */
 export const PROMPT_UPSAMPLER_ROUTES = {
   status: "/api/inference/images/prompt-upsampler/status",
   download: "/api/inference/images/prompt-upsampler/download",
@@ -17,24 +16,20 @@ export const ENHANCE_PROMPT_LABEL = "Enhance prompt";
 export const ENHANCE_PROMPT_HINT =
   "Rewrites your prompt into a detailed caption with FLUX.3's prompt upsampler before generating. Fixes most broken poses and hands. Turn off to use your prompt exactly as typed.";
 
-/** MiniMax-H3-Image runs its reference workflow's own enhancer (Qwen3.5-9B), not FLUX.3's upsampler. */
 export const H3_IMAGE_FAMILY = "minimax-h3-image";
 export const H3_IMAGE_ENHANCE_PROMPT_HINT =
   "Rewrites your prompt into a detailed caption with Qwen3.5-9B before generating, as MiniMax-H3-Image's reference workflow does (on by default there). Edits show it the reference pictures. Turn off to use your prompt exactly as typed.";
 
-/** The hint for the loaded family's enhancer. */
 export function enhancePromptHint(family: string | null | undefined): string {
   return family === H3_IMAGE_FAMILY ? H3_IMAGE_ENHANCE_PROMPT_HINT : ENHANCE_PROMPT_HINT;
 }
 
-/** A route for one family's enhancer. With no family the backend reads the loaded one. */
 export function upsamplerRouteFor(route: string, family: string | null | undefined): string {
   return family ? `${route}?family=${encodeURIComponent(family)}` : route;
 }
 
 export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed";
 
-/** Same shape as the speech-to-text model download status (SttDownloadStatus). */
 export interface PromptUpsamplerDownload {
   downloading: boolean;
   model: string | null;
@@ -57,12 +52,10 @@ export interface PromptUpsamplerStatus {
   size_bytes: number;
   mmproj_size_bytes: number;
   mmproj_downloaded: boolean;
-  // False while an earlier quant serves (downloaded above); an older backend without it reads downloaded && mmproj.
+  // False while an earlier quant serves; if absent, read as downloaded && mmproj.
   current_downloaded: boolean;
   current_missing_bytes: number;
-  // "" from an older backend.
   current_filename: string;
-  // Local files from the env overrides: no repo download is offered beside them.
   override: boolean;
   download: PromptUpsamplerDownload;
 }
@@ -86,7 +79,6 @@ const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-/** Tolerant parse of the status body: a missing or malformed field reads as "not there", never a throw. */
 export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus {
   const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const d =
@@ -123,7 +115,6 @@ export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus 
   };
 }
 
-/** The model, its vision projector (edits) or the current default quant is missing. */
 export function upsamplerNeedsDownload(status: PromptUpsamplerStatus): boolean {
   return (
     status.supported &&
@@ -132,7 +123,6 @@ export function upsamplerNeedsDownload(status: PromptUpsamplerStatus): boolean {
   );
 }
 
-/** An earlier quant serves; projector-less non-default models count; Download fetches both. */
 export function upsamplerServesEarlierQuant(status: PromptUpsamplerStatus): boolean {
   if (!status.downloaded || status.current_downloaded) return false;
   return (
@@ -141,7 +131,6 @@ export function upsamplerServesEarlierQuant(status: PromptUpsamplerStatus): bool
   );
 }
 
-/** Bytes the Download button fetches: whichever of the model and the vision projector is still missing. */
 export function upsamplerDownloadBytes(status: PromptUpsamplerStatus): number {
   if (upsamplerServesEarlierQuant(status)) return status.current_missing_bytes;
   return (
@@ -150,14 +139,12 @@ export function upsamplerDownloadBytes(status: PromptUpsamplerStatus): number {
   );
 }
 
-/** 0..1 download fraction, or null when the total is not known yet. */
 export function upsamplerDownloadFraction(download: PromptUpsamplerDownload): number | null {
   const total = download.bytes_total ?? 0;
   if (!(total > 0)) return null;
   return Math.min(1, Math.max(0, (download.bytes_done ?? 0) / total));
 }
 
-/** What the loaded model advertises. Absent on an older backend: unsupported, default off. */
 export interface PromptUpsamplerCapability {
   supported: boolean;
   defaultOn: boolean;
@@ -178,8 +165,6 @@ export function promptUpsamplerCapability(
   return { supported, defaultOn: supported && status?.prompt_upsampler_default === true };
 }
 
-/** Whether to start the upsampler ahead of the first enhanced run: Enhance on, its files downloaded, no download
- *  running. The backend decides the rest (GPU owner, free memory) and answers idempotently. */
 export function shouldWarmUpsampler(
   enabled: boolean,
   status: Pick<PromptUpsamplerStatus, "supported" | "downloaded" | "download"> | null,
@@ -187,7 +172,7 @@ export function shouldWarmUpsampler(
   return enabled && status !== null && status.supported && status.downloaded && !status.download.downloading;
 }
 
-/** Transient warm outcomes (render, load, GPU handover) retry; memory or setup ones do not. */
+/** Only transient warm outcomes retry; memory or setup ones do not. */
 export const WARM_RETRY_OUTCOMES: ReadonlySet<string> = new Set([
   "generating",
   "loading",
@@ -199,7 +184,6 @@ export const WARM_RETRY_OUTCOMES: ReadonlySet<string> = new Set([
 export const WARM_RETRY_DELAY_MS = 15_000;
 export const WARM_RETRY_LIMIT = 8;
 
-/** The toggle's value: a one-off restore override, else the stored per-family choice, else the family default. */
 export function resolveEnhancePrompt(args: {
   capability: PromptUpsamplerCapability;
   stored: boolean | undefined;
@@ -211,7 +195,6 @@ export function resolveEnhancePrompt(args: {
   return args.capability.defaultOn;
 }
 
-/** The request field. Only a supporting family sends it, so every other request stays byte-identical. */
 export function enhancePromptRequestField(
   capability: PromptUpsamplerCapability,
   on: boolean,
@@ -219,7 +202,6 @@ export function enhancePromptRequestField(
   return capability.supported ? { enhance_prompt: on } : {};
 }
 
-/** The preview variant for the loaded family: base checkpoints get the base caption style. */
 export function upsamplerVariantFor(family: string | null | undefined): "distilled" | "base" {
   return (family ?? "").toLowerCase().includes("base") ? "base" : "distilled";
 }
@@ -238,7 +220,7 @@ export function readEnhanceChoices(): Record<string, boolean> {
   }
 }
 
-/** Choice equal to the family default is dropped, so changed defaults reach untouched users. */
+/** A default choice is dropped, so changed defaults reach untouched users. */
 export function withEnhanceChoice(
   choices: Record<string, boolean>,
   familyKey: string,
@@ -257,7 +239,6 @@ export function withEnhanceChoice(
   return next;
 }
 
-/** What a recipe restore puts back. `exact` reuses the caption that actually ran, with enhancement off. */
 export function enhanceRestoreFor(
   image: { prompt: string; enhanced_prompt?: string | null; prompt_enhancement?: string | null },
   exact = false,
@@ -266,16 +247,14 @@ export function enhanceRestoreFor(
   const caption = (image.enhanced_prompt ?? "").trim();
   if (exact && applied && caption) return { prompt: caption, enhance: false };
   if (applied) return { prompt: image.prompt, enhance: true };
-  // "off" ran the prompt as typed; unavailable / failed did too, but the user had asked for it, so keep asking.
+  // unavailable and failed ran as typed, but the user had asked, so keep enhancing.
   if (image.prompt_enhancement === "off") return { prompt: image.prompt, enhance: false };
   if (image.prompt_enhancement === "unavailable" || image.prompt_enhancement === "failed") {
     return { prompt: image.prompt, enhance: true };
   }
-  // Records from before the upsampler, or another family: leave the toggle alone.
   return { prompt: image.prompt, enhance: null };
 }
 
-/** Whether a record carries an enhanced caption worth showing next to the user's prompt. */
 export function hasEnhancedPrompt(image: {
   prompt: string;
   enhanced_prompt?: string | null;
@@ -285,7 +264,7 @@ export function hasEnhancedPrompt(image: {
   return Boolean(caption) && caption !== image.prompt.trim();
 }
 
-/** Two 32-bit hashes (FNV-1a, djb2) over the whole data URL, since the ends often match. */
+/** Hash the whole data URL, since the ends often match. */
 export function referenceDigest(src: string): string {
   let fnv = 0x811c9dc5;
   let djb = 5381;
@@ -297,15 +276,12 @@ export function referenceDigest(src: string): string {
   return `${src.length}:${(fnv >>> 0).toString(16)}:${(djb >>> 0).toString(16)}`;
 }
 
-// Digests only for images the last call named, so removed images are not kept alive.
 let referenceDigests = new Map<string, string>();
 
-/** Drop the cached digests (and with them the uploads they are keyed on) once no preview is shown. */
 export function clearPreviewDigests(): void {
   referenceDigests = new Map();
 }
 
-/** What a preview caption was written for: the prompt, the variant and the reference images. */
 export function previewSignature(body: PromptUpsamplerPreviewRequest): string {
   const next = new Map<string, string>();
   const refs = (body.reference_images ?? []).map((src) => {
@@ -317,7 +293,6 @@ export function previewSignature(body: PromptUpsamplerPreviewRequest): string {
   return JSON.stringify([body.prompt.trim(), body.variant ?? null, refs]);
 }
 
-/** Notice when the upsampler failed, else null; "unavailable" stays silent. */
 export function enhancementNotice(
   outcome: string | null | undefined,
 ): { title: string; description: string } | null {
@@ -330,12 +305,9 @@ export function enhancementNotice(
   return null;
 }
 
-/** The family key of a loaded model or connection with no upsampler. */
 export const ENHANCE_UNSUPPORTED_FAMILY = "\u0000unsupported";
 
-/** The one-off Enhance override after the loaded family becomes ``familyKey`` (non-empty): one set before any model
- *  loaded ("") binds to the first FLUX.3 family and survives an unsupported model, one set under another family is
- *  dropped, so it cannot come back on a later switch. */
+/** An unbound override binds to the first supported family; one set under another family is dropped. */
 export function overrideAfterFamilyChange(
   prev: { family: string; on: boolean } | null,
   familyKey: string,

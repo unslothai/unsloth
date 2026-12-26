@@ -1,27 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes 8-bit Adam / AdamW (optim="adamw_8bit") as one blockwise update per chunk of parameters.
-
-Stock bitsandbytes launches one update per tensor (plus, on bnb >= 0.46 off the patched default
-stream path, a device sync per tensor). Here consecutive parameters of a group are concatenated into
-chunks (UNSLOTH_FLAT_ADAMW8BIT_CHUNK elements, default 1M), each chunk is updated by the same
-bitsandbytes kernel through bitsandbytes' own update_step, and copied back. The kernel quantizes in
-independent blocks of 256 elements, so when every tensor's size is a multiple of 256 the result is
-bitwise the stock one. The state stays in the stock per-parameter layout (views into one buffer per
-chunk), so checkpoints load into either optimizer.
-
-The fused step runs only when the whole optimizer is eligible (_live_plans), checked every step
-before any state is allocated; otherwise every group takes the stock step. Eligible means: one CUDA
-device on its default stream (bitsandbytes launches on the legacy default stream); plain tensors (no
-DTensor / FSDP / DeepSpeed); no state offload or instance-level update_step / step wrappers; no
-GlobalOptimManager overrides; blockwise 8-bit state with no per-tensor options (percentile_clipping,
-max_unorm, skip_zeros); no duplicate or storage-sharing parameters; contiguous parameters whose sizes
-are multiples of 256; contiguous gradients for every parameter, none sharing a parameter's storage;
-complete on-device state with int step counters. Every buffer the fused step needs is allocated
-before the first parameter is updated, so an allocation failure runs that step stock instead of
-leaving it half applied. Opt-in: UNSLOTH_FLAT_ADAMW8BIT=1 turns it on.
-"""
+"""bitsandbytes 8-bit Adam / AdamW updated in parameter chunks when the whole optimizer is eligible, else stock."""
 
 import copyreg
 import math
@@ -63,13 +43,13 @@ def _truthy(name):
 def _offload_requested():
     try:
         from .state_offload import optimizer_state_offload_enabled
-    except ImportError:  # loaded outside the package (tests)
+    except ImportError:
         return _truthy("UNSLOTH_OFFLOAD_OPTIMIZER_STATE")
     return optimizer_state_offload_enabled()
 
 
 def _chunk_elements():
-    # Bounds the transient gradient + parameter copies: 1M fp32 elements = 4 MiB each.
+    # Bounds the transient gradient and parameter copies.
     try:
         value = float(os.environ.get(_ENV + "_CHUNK", str(_DEFAULT_CHUNK)))
     except ValueError:
@@ -92,7 +72,7 @@ def _stock_classes():
     except Exception:
         return ()
     if getattr(bitsandbytes, "__unsloth_shim__", False):
-        # Unsloth's bitsandbytes stand-in: its optimizers are torch ones with no 8-bit state.
+        # Unsloth's bitsandbytes stand-in has torch optimizers with no 8-bit state.
         return ()
     names = ("Adam", "Adam8bit", "AdamW", "AdamW8bit")
     return tuple(
@@ -105,8 +85,7 @@ def _is_profile_step(fn):
 
 
 def _stock_step_for(base):
-    """Step without torch's profiling wrapper when it is outermost, so hooks fire once; None if
-    another decorator wraps it (peeling would drop it, keeping would fire hooks twice)."""
+    """Unwraps only an outermost profiler wrapper so hooks fire once; None if it is nested."""
     step = base.step
     if _is_profile_step(step):
         return step.__wrapped__
@@ -119,11 +98,7 @@ def _stock_step_for(base):
 
 
 def _unsupported_args(optimizer):
-    """Why the optimizer's options rule out the fused update (None when they do not). A fused chunk
-    hands update_step only the blockwise 8-bit moments, so options that keep per-tensor state or
-    reduce over a tensor run stock: percentile_clipping < 100 (gnorm_vec, bnb < 0.50), max_unorm > 0
-    (unorm_vec), block_wise=False (max1 / new_max1, bnb < 0.50), 32-bit and paged state. skip_zeros
-    is elementwise in the kernel but not covered by the parity tests, so it runs stock too."""
+    """Options needing per-tensor state or reductions run stock; so does skip_zeros, untested for parity."""
     args = getattr(optimizer, "args", None)
     if args is None:
         return "no bitsandbytes args"
@@ -143,9 +118,7 @@ def _unsupported_args(optimizer):
 
 
 def _wrapped_instance(optimizer):
-    """Why instance-level state rules out the fused update: bf16 stochastic rounding (and anything
-    else) replacing update_step / init_state on the instance must see the real parameters, and the
-    state offloader moves state between steps; rollout parking holds it off only while parked."""
+    """Instance overrides (e.g. bf16 SR) must see real parameters; rollout parking holds state offload off."""
     if getattr(optimizer, "_unsloth_state_offloader", None) is not None:
         return "state offload"
     disabled = optimizer.__dict__.get("_unsloth_flat_disabled")
@@ -166,7 +139,6 @@ def _has_dtensor_params(optimizer):
 
 
 def _install_refusal(optimizer):
-    """Why install_flat_adamw8bit leaves this optimizer stock (None: install)."""
     if type(optimizer) not in _stock_classes():
         return "not a stock bitsandbytes Adam / AdamW"
     reason = _unsupported_args(optimizer) or _wrapped_instance(optimizer)
@@ -221,7 +193,6 @@ def _param_ok(p, device, dtype, min_8bit):
 
 
 def _state_ok(p, state, step):
-    """A complete stock blockwise 8-bit state on p's device, with the group's int step counter."""
     if not state.keys() <= _STATE_ALLOWED or len(state) != len(_STATE_ALLOWED):
         return False
     if type(state["step"]) is not int or state["step"] != step:
@@ -311,7 +282,7 @@ def _segment_current(optimizer, plan, si):
 
 
 def _pack_segment(optimizer, plan, si):
-    """Four buffers, one per state key, are allocated before rebinding, so OOM changes nothing."""
+    """All four buffers are allocated before rebinding, so OOM changes nothing."""
     start, end = plan["segments"][si]
     seg = plan["params"][start:end]
     states = [optimizer.state[p] for p in seg]
@@ -352,7 +323,6 @@ def _pack_segment(optimizer, plan, si):
 
 
 def _materialize(optimizer, ready):
-    """Initialise empty groups (as the stock step would) and pack stale chunks. False: run stock."""
     for gindex, group, plan, fresh in ready:
         if fresh:
             for pindex, p in enumerate(group["params"]):
@@ -372,8 +342,7 @@ def _materialize(optimizer, ready):
 
 
 def _scratch(ready):
-    """Gather buffers (values and grads) for the largest packed chunk of each dtype, allocated
-    before any update so OOM leaves the step untouched; caller runs stock; None on OOM."""
+    """Allocated before any update so OOM leaves the step untouched; on None the caller runs stock."""
     sizes = {}
     for _, group, plan, _ in ready:
         dtype = plan["params"][0].dtype
@@ -400,7 +369,6 @@ def _fused_group(optimizer, gindex, group, plan, scratch):
     for si, (start, end) in enumerate(plan["segments"]):
         seg = params[start:end]
         if end - start == 1:
-            # A lone tensor gains nothing from a copy: bitsandbytes' update on the parameter itself.
             optimizer.update_step(group, seg[0], gindex, start)
             continue
         flat = plan["packed"][si]["flat"]
@@ -413,7 +381,6 @@ def _fused_group(optimizer, gindex, group, plan, scratch):
         torch.cat([p.grad.view(-1) for p in seg], out = grad)
         values.grad = grad
         state = {"step": first["step"], **flat, "qmap1": first["qmap1"], "qmap2": first["qmap2"]}
-        # bitsandbytes' own update_step (its kernel call for the installed version) on the chunk.
         optimizer.state[values] = state
         try:
             optimizer.update_step(group, values, gindex, start)
@@ -529,8 +496,7 @@ def _rebind_scheduler_step(optimizer):
 
 
 def install_flat_adamw8bit(optimizer):
-    """Switch a stock bitsandbytes 8-bit Adam / AdamW to the chunked update; returns the optimizer
-    it changed, or None. The class keeps its name and module, so type checks still see bitsandbytes."""
+    """Switch bnb 8-bit Adam / AdamW to the chunked update, keeping class name and module; None if not possible."""
     if not flat_adamw8bit_enabled() or optimizer is None:
         return None
     inner = _innermost(optimizer)
@@ -555,9 +521,7 @@ def _native_fsdp2(model):
 
 
 def _distributed_wrapper(trainer):
-    """Whether the trainer shards or wraps the optimizer itself: FSDP (any version, incl. XLA FSDP
-    and Unsloth's native FSDP2) or DeepSpeed. FSDP2 localizes only the plain bitsandbytes class
-    (fsdp2_bnb_optim) and DeepSpeed builds its own optimizer, so the class is left stock there."""
+    """FSDP2 localizes only the plain bnb class and DeepSpeed builds its own optimizer, so these stay stock."""
     for name in ("is_deepspeed_enabled", "is_fsdp_enabled", "is_fsdp_xla_enabled"):
         if getattr(trainer, name, False):
             return True
@@ -579,8 +543,7 @@ def _distributed_wrapper(trainer):
 
 
 def install_flat_adamw8bit_hook(trainer):
-    """Switch right after create_optimizer, before Accelerator.prepare (fp16 GradScaler captures and
-    restores the bound step) and the LR scheduler; not under FSDP, DeepSpeed or offload."""
+    """Switch before Accelerator.prepare (fp16 GradScaler captures the bound step) and the LR scheduler."""
     if not flat_adamw8bit_enabled() or _distributed_wrapper(trainer) or _offload_requested():
         return False
     create_optimizer = getattr(trainer, "create_optimizer", None)

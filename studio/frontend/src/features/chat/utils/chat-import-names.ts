@@ -13,7 +13,7 @@ export const CHAT_IMPORT_EXTENSIONS = [
 
 export function isChatImportName(path: string): boolean {
   const parts = path.split(/[\\/]/);
-  // Hidden files and folders (.git, .DS_Store) are never chat exports.
+  // Hidden paths aren't chat exports.
   if (parts.some((part) => part.startsWith("."))) return false;
   const extension = parts.at(-1)?.split(".").at(-1)?.toLowerCase() ?? "";
   return (CHAT_IMPORT_EXTENSIONS as readonly string[]).includes(extension);

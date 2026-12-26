@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A weight change re-merges only the quantised layers of the adapters it changes, bit-equal to a full re-merge."""
-
 from __future__ import annotations
 
 import pytest
@@ -42,7 +40,7 @@ INCREMENTAL_ENV = "UNSLOTH_DIFFUSION_LORA_INCREMENTAL_REMERGE"
 
 
 class _TwoLayerNet(torch.nn.Module):
-    """Two int8 ConvRot layers, each with its own LoKR: adapter "a" on q, "b" on k (and "c" on both)."""
+    """Adapter "a" is on q, "b" on k, and "c" on both."""
 
     def __init__(self, shared = False):
         super().__init__()
@@ -99,11 +97,10 @@ def test_a_weight_change_re_merges_only_the_layers_of_the_changed_adapters(monke
     k_before = {k: t.clone() for k, t in qm._tensors(k_layer.weight, "int8").items()}
     calls = _count_dequant(monkeypatch)
     assert qm.set_weights(net.pipe, dict(weights, a = 0.3))
-    assert calls == [net.proj["q"]]  # b's layer is neither restored nor re-quantised
+    assert calls == [net.proj["q"]]
     assert all(torch.equal(t, k_before[k]) for k, t in qm._tensors(k_layer.weight, "int8").items())
     incremental = net.codes()
 
-    # reference: a full re-merge
     monkeypatch.setenv(INCREMENTAL_ENV, "0")
     ref = _TwoLayerNet(shared)
     assert qm.merge(ref.pipe, [ref], weights, "cpu")
@@ -147,7 +144,7 @@ def test_a_failed_incremental_re_merge_leaves_every_layer_at_its_base_codes(monk
     assert all(torch.equal(net.codes()[k], original[k]) for k in original)
     monkeypatch.undo()
     monkeypatch.delenv(INCREMENTAL_ENV, raising = False)
-    # the next change merges both again from the base codes: b too, though its weight did not move
+    # b merges again from the base codes too, though its weight did not move.
     calls = _count_dequant(monkeypatch)
     assert qm.set_weights(net.pipe, {"a": 0.3, "b": 0.5})
     assert len(calls) == 2

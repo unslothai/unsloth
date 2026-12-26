@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Below sm_80 a packed MXFP4 forward decodes the 16-bit weight for cuBLAS; it must not need more memory than the
-tile kernel it replaced when the whole weight does not fit (T4 with little headroom)."""
-
 import contextlib
 import gc
 
 import pytest
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 import torch
 
 import unsloth  # noqa: F401
@@ -33,7 +30,7 @@ def _zoo():
 
 @pytest.fixture
 def sm75(monkeypatch):
-    """The sm_75 policy on whatever GPU runs this: the verified tile GEMM is kept off, real kernels run."""
+    """Forces the sm_75 policy on any GPU: the tile GEMM is off, real kernels run."""
     mg = _zoo()
     device = torch.device("cuda", torch.cuda.current_device())
     monkeypatch.delenv("UNSLOTH_MXFP4_FUSED_GEMM", raising = False)
@@ -48,7 +45,6 @@ def sm75(monkeypatch):
 
 @contextlib.contextmanager
 def _headroom(mib, device):
-    """Let the caching allocator hand out at most ``mib`` MiB more than is allocated now."""
     gc.collect()
     torch.cuda.synchronize(device)
     torch.cuda.empty_cache()
@@ -80,19 +76,18 @@ def _single_shot(
     scale,
     bias = None,
 ):
-    # What #1899 runs below sm_80: the whole 16-bit weight, one cuBLAS call.
+    # What #1899 runs below sm_80.
     weight = mcl.dequantize_mxfp4_packed(packed, scale, x.dtype)
     return torch.nn.functional.linear(x, weight, bias)
 
 
 def test_t4_decode_fits_in_64mib_headroom(sm75):
-    # 14336 x 4096 decodes to 112 MiB of fp16: the tile kernel needed 28 KiB, dequantize + cuBLAS must not OOM.
     device = sm75
     N, K = 14336, 4096
     packed, scale = _weight(N, K, device)
     x = torch.randn(1, K, dtype = torch.float16, device = device)
     want = _single_shot(x, packed, scale)
-    mcl.mxfp4_packed_matmul(x, packed, scale)  # warm kernels and their self-checks
+    mcl.mxfp4_packed_matmul(x, packed, scale)
     with _headroom(64, device):
         start = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
@@ -101,7 +96,6 @@ def test_t4_decode_fits_in_64mib_headroom(sm75):
         peak = torch.cuda.max_memory_allocated(device) - start
     assert peak < 64 * 2**20
     torch.testing.assert_close(got, want, rtol = 2e-3, atol = 2e-3 * want.abs().max().item())
-    # The next calls go straight to chunks: no second allocation failure.
     ooms = torch.cuda.memory_stats(device).get("num_ooms", 0)
     with _headroom(64, device):
         mcl.mxfp4_packed_matmul(x, packed, scale)
@@ -128,10 +122,10 @@ def test_row_chunks_match_the_single_shot_decode(sm75, dtype, rows, bias, lead):
     b = torch.randn(N, dtype = dtype, device = device) if bias else None
     want = _single_shot(x, packed, scale, b)
     row_bytes = K * x.element_size()
-    mcl._DENSE_BUDGET[device.index] = [300 * row_bytes, 1024]  # 300-row chunks
+    mcl._DENSE_BUDGET[device.index] = [300 * row_bytes, 1024]
     got = mcl.mxfp4_packed_matmul(x, packed, scale, bias = b)
     assert got.shape == want.shape and got.dtype == dtype
-    # Same decoded rows, same math; cuBLAS may pick another reduction order for the narrower chunk (1 ulp).
+    # cuBLAS may pick another reduction order for a narrower chunk (1 ulp).
     tol = 1.6e-2 if dtype == torch.bfloat16 else 2e-3
     torch.testing.assert_close(got, want, rtol = tol, atol = tol * want.abs().max().item())
     out = torch.empty_like(want)
@@ -164,7 +158,7 @@ def test_budget_is_retried_after_a_while(sm75):
     mcl.mxfp4_packed_matmul(x, packed, scale)
     assert device.index in mcl._DENSE_BUDGET
     mcl.mxfp4_packed_matmul(x, packed, scale)
-    assert device.index not in mcl._DENSE_BUDGET  # whole weight fitted again
+    assert device.index not in mcl._DENSE_BUDGET
 
 
 def test_compiled_forward_is_bounded_without_graph_breaks(sm75):
@@ -193,8 +187,7 @@ def test_compiled_forward_is_bounded_without_graph_breaks(sm75):
 
 
 def _fake_oom_dequant(monkeypatch, fail_rows):
-    """``dequantize_mxfp4_packed`` raising an allocator OOM once for each entry of ``fail_rows`` (row counts, in
-    order), as when the decoded weight allocated but its scratch, the output or the cuBLAS workspace did not."""
+    """Raises a late allocator OOM once for each row count in `fail_rows`."""
     real = mcl.dequantize_mxfp4_packed
     pending, seen = list(fail_rows), []
 
@@ -220,7 +213,7 @@ def test_oom_after_the_weight_allocated_falls_back_to_chunks(sm75, monkeypatch):
     packed, scale = _weight(N, K, device, seed = 6)
     x = torch.randn(2, K, dtype = torch.float16, device = device)
     want = _single_shot(x, packed, scale)
-    # Whole weight attempt fails late, then the first (full-height) chunk fails too: half-height chunks finish.
+    # The whole-weight attempt and the first chunk both OOM: half-height chunks finish.
     seen, pending = _fake_oom_dequant(monkeypatch, [N, N])
     got = mcl.mxfp4_packed_matmul(x, packed, scale)
     assert not pending and seen[:2] == [N, N] and seen[2] == N // 2
@@ -289,7 +282,7 @@ def test_no_room_for_a_chunk_never_runs_an_unverified_tile_kernel(sm75, monkeypa
 
 @pytest.mark.parametrize("compiling", [False, True])
 def test_bias_never_writes_out_whatever_the_memory(sm75, monkeypatch, compiling):
-    # The full-weight path with a bias returns a new tensor and leaves ``out`` alone: so must the fallbacks.
+    # With a bias, the full-weight path leaves `out` alone, so the fallbacks must too.
     device = sm75
     N, K = 1000, 384
     packed, scale = _weight(N, K, device, seed = 7)
@@ -301,7 +294,7 @@ def test_bias_never_writes_out_whatever_the_memory(sm75, monkeypatch, compiling)
     assert full.data_ptr() != out.data_ptr() and bool((out == 7.0).all())
     if compiling:
         monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    mcl._DENSE_BUDGET[device.index] = [300 * K * x.element_size(), 1024]  # 300-row chunks
+    mcl._DENSE_BUDGET[device.index] = [300 * K * x.element_size(), 1024]
     got = mcl.mxfp4_packed_matmul(x, packed, scale, out = out, bias = b)
     assert got.data_ptr() != out.data_ptr() and bool((out == 7.0).all())
     torch.testing.assert_close(got, want, rtol = 2e-3, atol = 2e-3 * want.abs().max().item())
@@ -325,14 +318,14 @@ def _assert_grad_close(got, want):
 @pytest.mark.parametrize("path", ["chunks", "tile", "single_shot"])
 @pytest.mark.parametrize("bias", [False, True])
 def test_direct_helper_backward_is_exact_on_every_path(sm75, path, bias):
-    # Each chunk's F.linear saved a view of the one reused decode buffer: backward read only the last chunk.
+    # Chunks must not save views of the reused decode buffer, or backward reads only the last one.
     device = sm75
     N, K = 512, 256
     packed, scale = _weight(N, K, device, seed = 8)
     x = torch.randn(3, K, dtype = torch.float16, device = device).requires_grad_()
     b = torch.randn(N, dtype = torch.float16, device = device).requires_grad_() if bias else None
     if path == "chunks":
-        mcl._DENSE_BUDGET[device.index] = [128 * K * x.element_size(), 1024]  # four 128-row chunks
+        mcl._DENSE_BUDGET[device.index] = [128 * K * x.element_size(), 1024]
     elif path == "tile":
         mcl._DENSE_BUDGET[device.index] = [64 * K * x.element_size(), 1024]  # below the chunk floor
     y = mcl.mxfp4_packed_matmul(x, packed, scale, bias = b)
@@ -359,7 +352,7 @@ def test_direct_helper_transpose_backward(sm75):
 
 
 def test_compiled_direct_helper_backward(sm75):
-    # The bounded custom op has no autograd formula of its own: a grad-requiring call goes through the Function.
+    # The bounded custom op has no autograd formula; grad calls go through the Function.
     device = sm75
     N, K = 512, 256
     packed, scale = _weight(N, K, device, seed = 10)
@@ -373,7 +366,6 @@ def test_compiled_direct_helper_backward(sm75):
 
 @pytest.mark.parametrize("bias", [False, True])
 def test_direct_helper_with_grad_keeps_the_out_contract(sm75, bias):
-    # As without grad: a bias returns a new tensor and leaves ``out`` alone; no bias fills ``out``.
     device = sm75
     N, K = 512, 256
     packed, scale = _weight(N, K, device, seed = 11)
@@ -394,12 +386,12 @@ def test_direct_helper_with_grad_keeps_the_out_contract(sm75, bias):
 
 
 def test_t4_backward_fits_in_64mib_headroom(sm75):
-    # dX = dY @ W decoded the whole 112 MiB weight even where the forward ran in chunks.
+    # dX = dY @ W must decode in chunks too.
     device = sm75
     N, K = 14336, 4096
     packed, scale = _weight(N, K, device, seed = 12)
     x = torch.randn(1, K, dtype = torch.float16, device = device).requires_grad_()
-    mcl.mxfp4_packed_matmul(x.detach(), packed, scale)  # warm kernels and their self-checks
+    mcl.mxfp4_packed_matmul(x.detach(), packed, scale)
     with _headroom(64, device):
         start = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
@@ -433,7 +425,7 @@ print("OK")
 
 
 def test_cold_compiled_direct_helper_backward():
-    # The first decode of a process can be the one traced in a compiled backward: no warm self-check to lean on.
+    # A process's first decode may be traced in a compiled backward, with no warm self-check.
     import os
     import subprocess
     import sys
@@ -454,8 +446,7 @@ def test_cold_compiled_direct_helper_backward():
 
 
 def test_chunked_dx_does_not_overflow_in_a_16bit_chunk_product():
-    # 256 rows all decoding to 6.0, two 128-row chunks with dY = +100 then -100: each fp16 chunk
-    # product is 76800 (> 65504) but the full reduction is exactly 0.
+    # Each fp16 chunk product is 76800 (> 65504) but the full reduction is exactly 0.
     device = torch.device("cuda", torch.cuda.current_device())
     N, K = 256, 64
     packed = torch.full((N, K // 2), 0x77, dtype = torch.uint8, device = device)
@@ -486,7 +477,6 @@ def test_chunked_dx_does_not_overflow_in_a_16bit_chunk_product():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 def test_chunked_dx_stays_inside_its_own_budget(monkeypatch):
-    """Each dX chunk row holds its 16-bit decode and the fp32 copy the fp32 product reads."""
     import unsloth  # noqa: F401
     import unsloth.models.mxfp4_compressed_linear as mcl
     import unsloth_zoo.mxfp4_gemm as mg

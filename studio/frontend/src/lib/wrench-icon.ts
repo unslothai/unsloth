@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Sargam Icons "wrench-line" (MIT, https://github.com/planetabhi/sargam-icons), the one wrench for tools everywhere.
+// Sargam Icons "wrench-line" (MIT, https://github.com/planetabhi/sargam-icons).
 export const WrenchIcon: IconSvgElement = [
   [
     "path",
