@@ -423,7 +423,6 @@ def image_install_accelerator(backend: str) -> str:
 
 
 def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
-    """PyTorch has no GPU here, and sd.cpp draws GGUF pictures on the card through Vulkan."""
     from core.inference.sd_cpp_backend import preferred_accelerator
     return (
         backend == "cpu" and preferred_accelerator(image_install_accelerator(backend)) == "vulkan"

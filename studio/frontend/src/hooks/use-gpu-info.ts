@@ -54,7 +54,6 @@ export interface GpuInfo {
   slowMediaRows?: Readonly<Record<string, boolean>>;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
-  /** GGUF pictures run on a card that only sd.cpp's Vulkan build can use. */
   imageGgufVulkan?: boolean;
   largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;

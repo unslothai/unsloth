@@ -31,7 +31,6 @@ export function sharesHostMemoryDevice(device: MemoryTotalDevice): boolean {
   });
 }
 
-/** The largest single card; a GPU on host memory counts only without a real card, and 0 is unread. */
 export function largestCardMemoryGb(devices: MemoryTotalDevice[]): number {
   const cards = devices.filter((device) => !sharesHostMemoryDevice(device));
   return (cards.length ? cards : devices).reduce(

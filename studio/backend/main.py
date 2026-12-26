@@ -3130,7 +3130,7 @@ def _probe_image_gguf_vulkan() -> bool:
         from core.inference.diffusion_device import resolve_diffusion_device_target
         from core.inference.diffusion_engine_router import image_gguf_vulkan_only
         return image_gguf_vulkan_only(resolve_diffusion_device_target().backend)
-    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+    except Exception:  # noqa: BLE001
         return False
 
 

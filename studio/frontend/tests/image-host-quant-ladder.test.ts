@@ -132,7 +132,6 @@ const flux3 = [
   quant("Q5_K_M", 3.93),
   quant("Q4_K_M", 3.42),
 ];
-// PyTorch has no GPU, but sd.cpp draws the picture on the card through Vulkan.
 const vulkanHost = (freeRamGb: number, cardGb: number) => ({ ...cpuHost(freeRamGb), vulkanCardGb: cardGb });
 
 test("a card that draws through Vulkan gets the accurate file when it has the room", () => {
@@ -148,13 +147,12 @@ test("a card that draws through Vulkan gets the accurate file when it has the ro
 });
 
 test("on a Vulkan card the room is the card's, not the system memory's", () => {
-  // 0.7 x 8 GB = 5.6 GB holds Z-Image's 5.02 but not Qwen-Image-2.1's 5.84.
+  // 0.7 x 8 GB = 5.6 GB holds Z-Image's 5.02 but not Qwen-Image-2.1's 5.84; system RAM still gates the rung.
   assert.deepEqual(recommended(zimage, ZIMAGE, vulkanHost(64, 8)), ["Q6_K"]);
   assert.deepEqual(recommended(q21, Q21, vulkanHost(64, 8)), ["Q4_K_M"]);
   for (const [rows, repo] of [[flux3, FLUX3], [zimage, ZIMAGE], [q21, Q21], [klein, KLEIN]] as const) {
     assert.deepEqual(recommended(rows, repo, vulkanHost(64, 4)), ["Q4_K_M"], repo);
   }
-  // A card nobody could read, and a PC short of system memory.
   assert.deepEqual(recommended(klein, KLEIN, vulkanHost(64, 0)), ["Q4_K_M"]);
   assert.deepEqual(recommended(flux3, FLUX3, vulkanHost(16, 16)), ["Q4_K_M"]);
 });

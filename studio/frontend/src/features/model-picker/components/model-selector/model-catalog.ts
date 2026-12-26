@@ -1442,7 +1442,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
   repoId?: string | null,
-  /** Memory of the card that draws through Vulkan, 0 when unread; undefined when the processor draws. */
+  /** Memory of the card that draws through Vulkan; 0 when unread, undefined when none does. */
   vulkanCardGb?: number,
 ): T | null {
   const ladder =

@@ -667,7 +667,6 @@ def test_an_unreadable_listing_is_not_cached(monkeypatch, tmp_path):
 
 
 def _probed_image_gguf_vulkan(monkeypatch, backend):
-    """The real body of main.py's probe: importing main starts the server's whole stack."""
     import ast
 
     from core.inference import diffusion_device
@@ -684,7 +683,7 @@ def _probed_image_gguf_vulkan(monkeypatch, backend):
         if isinstance(n, ast.FunctionDef) and n.name == "_probe_image_gguf_vulkan"
     )
     namespace: dict = {}
-    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102 -- the real body
+    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102
     assert '"image_gguf_vulkan": _image_gguf_vulkan is True,' in src
     return namespace["_probe_image_gguf_vulkan"]()
 
@@ -740,7 +739,7 @@ def test_a_slow_vulkan_probe_never_holds_up_a_status_poll():
         "_image_gguf_vulkan_probed_at": None,
         "_probe_image_gguf_vulkan": lambda: True,
     }
-    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102 -- the real body
+    exec(ast.get_source_segment(src, node), namespace)  # noqa: S102
     refresh = namespace["_refresh_image_gguf_vulkan"]
     refresh()
     assert namespace["_image_gguf_vulkan"] is True
