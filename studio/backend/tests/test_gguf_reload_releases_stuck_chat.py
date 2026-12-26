@@ -59,7 +59,7 @@ class _BlockedWorkerBackend(FakeLlamaCppBackend):
 
 @pytest.fixture(autouse = True)
 def _fresh_state(monkeypatch):
-    monkeypatch.setattr(inference_route, "_ABANDONED_POLL_S", 0.02)
+    monkeypatch.setattr(inference_route, "_ABANDONED_POLL_S", 0.02, raising = False)
     llama_admission.reset_llama_admission_queues()
     active_generations.reset_for_tests()
     yield
