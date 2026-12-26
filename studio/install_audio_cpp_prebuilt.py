@@ -329,25 +329,31 @@ def _amd_gpu_present() -> bool:
         return False
 
 
+def _vulkan_driver_manifests() -> list[str]:
+    try:
+        if __package__:
+            from .install_llama_prebuilt import _amd_vulkan_icd_manifest_paths
+        else:
+            from install_llama_prebuilt import _amd_vulkan_icd_manifest_paths  # type: ignore[no-redef]
+        return list(_amd_vulkan_icd_manifest_paths())
+    except Exception:  # noqa: BLE001 - the loader and device nodes still count
+        return []
+
+
 def _vulkan_host_state() -> list[str]:
     """What decides whether Vulkan finds a GPU; a CPU fallback is retried once this changes."""
     state, nodes = [], []
+    files = _vulkan_driver_manifests()
     if sys.platform == "win32":
         system_root = os.environ.get("SystemRoot") or r"C:\Windows"
-        files = [os.path.join(system_root, "System32", "vulkan-1.dll")]
+        files.append(os.path.join(system_root, "System32", "vulkan-1.dll"))
     else:
         import ctypes
-
         try:
             ctypes.CDLL("libvulkan.so.1")
             state.append("libvulkan.so.1 found")
         except OSError:
             state.append(_NO_VULKAN_LOADER)
-        files = [
-            path
-            for root in ("/etc", "/usr/local/share", "/usr/share")
-            for path in glob.glob(f"{root}/vulkan/icd.d/*.json")
-        ]
         nodes = glob.glob("/dev/dri/renderD*")
     for path in files:
         try:

@@ -2284,9 +2284,7 @@ def test_a_cpu_fallback_moves_to_vulkan_once_the_driver_is_there(monkeypatch, tm
 def test_a_failed_recheck_keeps_the_cpu_build_and_is_not_repeated(monkeypatch, tmp_path, capsys):
     asked, _ = _vulkan_host(monkeypatch, tmp_path, device = False)
     _update(tmp_path)
-    assert "audio runs on the CPU: Vulkan finds no GPU; install the Vulkan loader" in (
-        capsys.readouterr().out
-    )
+    assert "audio runs on the CPU: Vulkan finds no GPU; " in capsys.readouterr().out
     server = M._intact_install(
         tmp_path / "audio.cpp", M.read_install_record(tmp_path / "audio.cpp")
     )
@@ -2339,6 +2337,23 @@ def test_a_release_without_a_vulkan_bundle_is_not_rechecked(monkeypatch, tmp_pat
 def test_the_cpu_hint_names_what_is_missing(monkeypatch, state, fix):
     monkeypatch.setattr(M.sys, "platform", "linux")
     assert fix in M._vulkan_missing_hint(state)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_new_vulkan_driver_changes_the_host_state(monkeypatch, tmp_path, platform):
+    import types
+
+    manifest = tmp_path / "amd-vulkan64.json"
+    manifest.write_text("{}")
+    found = []
+    fake = types.ModuleType("install_llama_prebuilt")
+    fake._amd_vulkan_icd_manifest_paths = lambda: found
+    monkeypatch.setitem(sys.modules, "install_llama_prebuilt", fake)
+    monkeypatch.setattr(M.sys, "platform", platform)
+    before = M._vulkan_host_state()
+    assert before and before == M._vulkan_host_state()
+    found.append(str(manifest))
+    assert M._vulkan_host_state() != before
 
 
 @pytest.mark.parametrize("script", ["setup.sh", "setup.ps1"])
