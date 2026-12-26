@@ -1229,11 +1229,42 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
     )
 
 
+def _keep_attention_fp32(decoder: Any) -> Any:
+    """Metal multiplies queries and keys before it scales them, past fp16's 65504 in a VAE: these blocks run in fp32 as
+    before. Returns the call that puts their fp32 weights back after the decoder's cast."""
+    import torch
+
+    from .diffusion_vae_attn_chunked import _is_attention_module
+
+    def _wrap(module: Any) -> None:
+        inner = module.forward
+
+        def forward(x: Any, *args: Any, **kwargs: Any) -> Any:
+            return inner(x.to(torch.float32), *args, **kwargs).to(x.dtype)
+
+        module.forward = forward
+
+    blocks = [m for m in decoder.modules() if _is_attention_module(m)]
+    weights = [(p, p.data) for m in blocks for p in m.parameters()]
+
+    def restore() -> None:
+        for param, data in weights:
+            param.data = data
+        for module in blocks:
+            _wrap(module)
+
+    return restore
+
+
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 decode for Wan, and LTX-2.x without bf16, where fp32 would run. bf16 is 9 dB further from fp32."""
-    if getattr(target, "device", None) != "cuda":
+    """fp16 decode where fp32 would run: Wan on NVIDIA and Apple, LTX-2.x on NVIDIA without bf16. bf16 is 9 dB further
+    from fp32."""
+    mps = getattr(target, "device", None) == "mps"
+    if not mps and getattr(target, "device", None) != "cuda":
         return False
     ltx2 = not getattr(family, "vae_force_fp32", False)
+    if mps and ltx2:
+        return False
     if ltx2:
         from .video_ltx2 import ltx2_decoder_wants_fp16, prepare_ltx2_fp16_decoder
 
@@ -1253,7 +1284,9 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
     # A dual-DiT family calls apply_speed_optims once per expert over the same VAE.
     if getattr(vae, "_unsloth_half_decode", False):
         return True
-    if getattr(target, "backend", None) != "cuda" or not _fp16_compile_capable(target):
+    if not mps and (
+        getattr(target, "backend", None) != "cuda" or not _fp16_compile_capable(target)
+    ):
         return False
     try:
         import functools
@@ -1263,13 +1296,18 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         parts = [m for m in (getattr(vae, "post_quant_conv", None), decoder) if m is not None]
         if ltx2:
             prepare_ltx2_fp16_decoder(decoder)
+        restore_attention = _keep_attention_fp32(decoder) if mps else None
         for part in parts:
             part.to(torch.float16)
+            if mps:
+                continue  # Metal has no channels-last Conv3d
             for module in part.modules():
                 weight = getattr(module, "weight", None)
                 if isinstance(module, (torch.nn.Conv2d, torch.nn.Conv3d)) and weight is not None:
                     fmt = torch.channels_last if weight.dim() == 4 else torch.channels_last_3d
                     weight.data = weight.data.contiguous(memory_format = fmt)
+        if restore_attention is not None:
+            restore_attention()
         fell_back: list = []
 
         def in_fp32(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1300,6 +1338,8 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                 )
             fell_back.append(True)
             del out, sample
+            if mps:
+                torch.mps.empty_cache()  # memory torch keeps counts as used when the fp32 decode picks tiles
             return in_fp32(z, *args, **kwargs)
 
         vae.decode = decode

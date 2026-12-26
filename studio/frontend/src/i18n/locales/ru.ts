@@ -8389,8 +8389,6 @@ export const ru = {
     loadingSelectedGguf: "Загрузка выбранной локальной модели GGUF.",
     loadingDroppedGguf: "Загрузка перетащенной локальной модели GGUF.",
     replacingWithDroppedGguf: "Замена на перетащенную локальную модель GGUF.",
-    imageSnippet: "Изображение",
-    audioSnippet: "Аудио",
     project: {
       newChatIn: "Новый чат в проекте «{name}»",
       chats: "Чаты",

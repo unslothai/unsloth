@@ -29,8 +29,9 @@ import {
   providerHubOrgs,
   providerSearchTerms,
 } from "../lib/provider-search";
-import { fetchWithTimeout } from "../lib/network";
+import { fetchWithTimeout, getHubPhase } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
+import { fingerprintToken } from "../lib/token-fingerprint";
 import {
   modelSearchText,
   normalizeForSearch,
@@ -172,6 +173,7 @@ export function makeSortFetch(
   signal?: AbortSignal,
   parameterFilter = "",
   firstPageLimit = MAX_RAW_ITEMS_PER_BATCH + 1, // mergeTaskIterators reads one row ahead
+  send = fetchWithTimeout,
 ): typeof fetch {
   let pageLimit: string | null = null;
   return (input, init) => {
@@ -204,7 +206,7 @@ export function makeSortFetch(
       effectiveSort && DESC_ONLY_SORTS.has(effectiveSort) ? "desc" : direction;
     url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
 
-    return fetchWithTimeout(
+    return send(
       url,
       signal ? { ...init, signal } : init,
       HF_SEARCH_TIMEOUT_MS,
@@ -799,6 +801,32 @@ async function* providerUnslothFirstIterator(
   }
 }
 
+const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
+const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
+
+/** Reuses a listing's first page per URL and token, but never while the Hub is unavailable: only its answer ends that. */
+function reuseRecentPage(accessToken?: string): typeof fetchWithTimeout {
+  return async (input, init, timeoutMs) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (new URL(url).searchParams.has("cursor")) return fetchWithTimeout(input, init, timeoutMs);
+    const key = `${fingerprintToken(accessToken)} ${url}`;
+    let page = recentPages.get(key);
+    if (
+      !page ||
+      Date.now() - page.at >= RECENT_PAGE_TTL_MS ||
+      getHubPhase() !== "available"
+    ) {
+      const response = await fetchWithTimeout(input, init, timeoutMs);
+      if (!response.ok) return response;
+      page = { at: Date.now(), body: await response.text(), link: response.headers.get("Link") };
+      recentPages.set(key, page);
+    }
+    return new Response(page.body, {
+      headers: { "content-type": "application/json", ...(page.link ? { Link: page.link } : {}) },
+    });
+  };
+}
+
 const FRESH_POOL = 100;
 
 /** Ranks the newest and most trending together, then the rest by date. */
@@ -821,6 +849,7 @@ async function* freshChannelIterator(
           task,
           // Replaces any caller limit: the newest listing is read past its pool.
           limit,
+          reuseRecent: true,
         }),
       opts.signal,
     );
@@ -864,6 +893,7 @@ function createChannelIterator(
     parameterFilter?: string;
     task?: PipelineType;
     limit?: number;
+    reuseRecent?: boolean;
   },
 ): AsyncGenerator<unknown> {
   if (opts.sortBy === "fresh") {
@@ -886,6 +916,8 @@ function createChannelIterator(
       opts.sortDirection,
       opts.signal,
       opts.parameterFilter,
+      undefined,
+      opts.reuseRecent ? reuseRecentPage(opts.accessToken) : undefined,
     ),
     sort: hubListingSort(opts.sortBy),
     ...(opts.limit ? { limit: opts.limit } : {}),
@@ -1456,6 +1488,11 @@ export function useHubModelSearch(
   );
 
   const search = useHubPaginatedSearch(createIter, mapModel, { enabled });
+  const { retry: restart } = search;
+  const retry = useCallback(() => {
+    recentPages.clear();
+    restart();
+  }, [restart]);
 
   // Stable-append contract: keep the sorted prefix and append only new pages, else late rows jump
   // and bump the viewport. Re-sort only when the listing resets.
@@ -1543,5 +1580,5 @@ export function useHubModelSearch(
     });
   }, [cacheNeedsUpdate, nextCache, stableCache]);
 
-  return { ...search, results };
+  return { ...search, results, retry };
 }

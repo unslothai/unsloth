@@ -587,6 +587,7 @@ class ExportOrchestrator:
         op_id: Optional[str] = None,
         offload_layers = "auto",
         adapter_free: bool = False,
+        adapter_only: bool = False,
     ) -> Tuple[bool, str]:
         """Load a checkpoint for export.
 
@@ -594,6 +595,7 @@ class ExportOrchestrator:
         ``base_model`` pins an already authorized adapter base; the worker then ignores the
         adapter config, which its owner can rewrite after the check.
         ``load_in_4bit = None`` picks 16-bit for an unquantized full fine-tune, else 4-bit.
+        ``adapter_only``: only LoRA exports follow, so a plain LoRA needs no base model weights.
         """
         validate_job_paths({"checkpoint_path": checkpoint_path})
         if load_in_4bit is None:
@@ -609,6 +611,7 @@ class ExportOrchestrator:
             "checkpoint_path": checkpoint_path,
             "base_model": base_model,
             "adapter_free": adapter_free,
+            "adapter_only": adapter_only,
             "max_seq_length": max_seq_length,
             "load_in_4bit": load_in_4bit,
             "offload_layers": offload_layers,

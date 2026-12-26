@@ -419,6 +419,30 @@
       "reason": "Written-out names only: the three sentence_transformers.models module paths in a literal tuple, imported to wrap their import_from_string with the trust gate (#14437)."
     },
     {
+      "file": "studio/backend/core/rag/pdf_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.load",
+      "digest": "0abc9d5fc6089b6e",
+      "count": 2,
+      "reason": "Answers from Studio's own reader process over a private pipe. It runs the same code as the same user, so the pipe adds no capability."
+    },
+    {
+      "file": "studio/backend/core/rag/pdf_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.load",
+      "digest": "a76fdb88671f6b2c",
+      "count": 1,
+      "reason": "Jobs from Studio itself over a private pipe, read in the reader process it started."
+    },
+    {
+      "file": "studio/backend/core/rag/pdf_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "49a4dde40f6cadd1",
+      "count": 1,
+      "reason": "Round trip in the reader process of an exception it has just pickled itself, to see that it can travel."
+    },
+    {
       "file": "studio/backend/core/systemone/laya_runtime.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -497,14 +521,6 @@
       "digest": "b0e48aa315431594",
       "count": 1,
       "reason": "Argument to the consent evaluator, reached only when config trust_remote_code is set; it scans and blocks unless approved."
-    },
-    {
-      "file": "studio/backend/hub/services/models/deletion.py",
-      "rule": "dynamic-import",
-      "sink": "__import__",
-      "digest": "b097279f2312331d",
-      "count": 1,
-      "reason": "Iterates two fixed module:attr strings for the active diffusion and video engines."
     },
     {
       "file": "studio/backend/integrations/blender/launcher.py",

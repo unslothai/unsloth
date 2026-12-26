@@ -267,7 +267,7 @@ def measure(name, model_type):
 
 
 def is_clean(result):
-    no_sdpa = "scaled_dot_product_attention" in result["sdpa"]
+    no_sdpa = "does not support an attention implementation" in result["sdpa"]
     return result["eager"] == "clean" and (result["sdpa"] == "clean" or no_sdpa)
 
 

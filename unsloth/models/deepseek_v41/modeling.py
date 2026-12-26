@@ -19,6 +19,7 @@ import functools
 import json
 import math
 import os
+import sys
 from copy import deepcopy
 from functools import lru_cache
 from typing import Optional
@@ -965,8 +966,9 @@ class _DeepseekV41Experts(nn.Module):
             self._register_state_dict_hook(packed_experts_state_dict_hook)
             self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
             return
-        self.gate_up_proj = nn.Parameter(torch.zeros(E, 2 * I, H))
-        self.down_proj = nn.Parameter(torch.zeros(E, H, I))
+        # empty, not zeros: init_empty_weights_no_alloc keeps only empty tensors out of RAM (36 GB per layer).
+        self.gate_up_proj = nn.Parameter(torch.empty(E, 2 * I, H))
+        self.down_proj = nn.Parameter(torch.empty(E, H, I))
 
     def finalize_packed(self):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
@@ -2020,12 +2022,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             kwargs["config"] = deepcopy(kwargs["config"])
         if released and not released_needs_conversion():
             from . import _register_conversions
+
             if not _register_conversions():
                 raise RuntimeError(
                     "Unsloth: could not register the DeepSeek-V4.1 checkpoint conversions with transformers."
                 )
             # A passed-in config lacks the release's FP8 quantization_config: take the checkpoint's.
             _attach_release_quantization_config(cls, pretrained_model_name_or_path, kwargs, hub)
+            from ..nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
+            install_nvfp4_experts_as_mxfp4()
         if released and released_needs_conversion():
             # the conversion consumes the subfolder
             pretrained_model_name_or_path = convert_released_checkpoint(
@@ -2125,6 +2131,43 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 if target not in out:
                     out.append(target)
         return out
+
+    def unsloth_expert_lora_cost_note(
+        self,
+        lora_config,
+        bf16 = False,
+    ):
+        """What LoRA on the routed experts costs, or None when `lora_config` reaches no expert stack. `bf16`: the
+        caller asked for bfloat16 adapters."""
+        from peft.utils.other import get_pattern_key
+
+        targets = tuple(map(str, getattr(lora_config, "target_parameters", None) or ()))
+        ranks = getattr(lora_config, "rank_pattern", None) or {}
+        count, held, seen = 0, {}, set()
+        for name, param in self.named_parameters():
+            if ".experts." not in name or not any(
+                name == t or name.endswith("." + t) for t in targets
+            ):
+                continue
+            shape = getattr(param, "_original_shape", param.shape)
+            if len(shape) != 3:  # a flat placeholder: offload_layers keeps the stack in host RAM
+                config = self.config.get_text_config()
+                width = config.moe_intermediate_size * (1 + name.endswith("gate_up_proj"))
+                shape = (config.n_routed_experts, width, config.hidden_size)
+            experts, rows, columns = shape
+            rank = ranks.get(get_pattern_key(ranks.keys(), name), lora_config.r)
+            count += rank * experts * (rows + columns)
+            held[name.rpartition(".")[0]] = experts
+            seen.add(rank)
+        if not count:
+            return None
+        # The weight, its gradient and AdamW's two moments (one byte each with adamw_8bit).
+        dtype, size = ("bfloat16", 2) if bf16 else ("float32", 4)
+        return (
+            f"Unsloth: LoRA on {sum(held.values()):,} routed experts at rank {'/'.join(map(str, sorted(seen)))} adds "
+            f"{count:,} parameters: about {count * size * 4 / 1e9:.1f} GB with gradients and AdamW, "
+            f"{count * (size * 2 + 2) / 1e9:.1f} GB with adamw_8bit ({dtype} LoRA). Pass target_parameters = [] to leave these experts frozen."
+        )
 
     def _autobind_tokenizer(
         self,
@@ -2296,6 +2339,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 )
             # Relayout runs outside the traced graph even under compile, else sequences attend across each other.
             segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+            if segments is None and kwargs.get("engram_left_context") is None:
+                segments = self._rows_to_widen(attention_mask, bsz, seqlen)
             if segments is not None:
                 return _forward_segments_outside_trace(
                     self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs
@@ -2490,6 +2535,33 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             h = self.norm(hc_pre(h, pre_mix))
         return h, pre_mix, group_state
 
+    def _row_multiple(self):
+        """Rows as wide as whole compression groups in training: every compressing layer has other torch.compile guards
+        for a width its ratio does not divide, so batches of odd and even lengths would build two sets of graphs."""
+        # Not imported here: a plain batch also runs where unsloth.utils cannot load (this model alone, without a GPU).
+        packing = sys.modules.get("unsloth.utils.packing")
+        if not self.training or packing is None or not packing.relayout_shares_graphs():
+            return 1
+        # Both read a table of the caller's rows: replayed routes, and the pads expert parallel keeps off the wire.
+        if packing._routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
+            return 1
+        ratios = self.config.compress_ratios[: len(self.layers)]
+        return math.lcm(*(ratio for ratio in ratios if ratio))
+
+    def _rows_to_widen(self, attention_mask, bsz, seqlen):
+        """Segments of a plain training batch whose width _row_multiple does not divide, else None."""
+        if (
+            not torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or seqlen % self._row_multiple() == 0
+        ):
+            return None
+        if attention_mask is not None and attention_mask.dim() == 2:
+            lengths = attention_mask.bool().sum(1).tolist()
+        else:
+            lengths = [seqlen] * bsz
+        return [(row, 0, length) for row, length in enumerate(lengths) if length] or None
+
     def _forward_segments(self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs):
         """Move each packed / left-padded sequence to its own right-padded row, run it as the reference does,
         and scatter hidden states back (padding gets zeros)."""
@@ -2534,9 +2606,11 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
-        report_relayout(self, lengths, groups)
+        multiple = self._row_multiple()
+        report_relayout(self, [length + -length % multiple for length in lengths], groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
+            longest += -longest % multiple
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
             for j, k in enumerate(group):
                 row, start, length = segments[k]
