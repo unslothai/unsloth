@@ -5084,16 +5084,26 @@ def _stream_before_refusal(
 ) -> tuple[Optional[Callable[[], None]], dict]:
     """The release above is priced from measured peaks, the refusal from its own higher price: stream the difference."""
     # Groups can free less than they weigh (another holder keeps a part): read the card again until the request fits.
-    # Every round streams at least one group, so this ends.
-    while True:
-        short = _refusal_short_mib(pipe, guard_kwargs)
-        more = short and release_resident_groups(
-            pipe, short, logger, reason = "a request the size check would refuse", device = device
-        )
-        if not more:
-            break
-        restore = more if restore is None else chained_restore(restore, more)
-        guard_kwargs = rebuild()
+    mine = None
+    try:
+        while short := _refusal_short_mib(pipe, guard_kwargs):
+            resident = resident_group_mib(pipe)
+            more = release_resident_groups(
+                pipe, short, logger, reason = "a request the size check would refuse", device = device
+            )
+            if more is None:
+                break
+            # last out, first back: the denoiser returns before the encoders
+            mine = more if mine is None else chained_restore(more, mine)
+            guard_kwargs = rebuild()
+            if resident_group_mib(pipe) >= resident:  # a release that failed moved nothing
+                break
+    except Exception:
+        if mine is not None:
+            mine()  # the caller never sees it
+        raise
+    if mine is not None:
+        restore = mine if restore is None else chained_restore(mine, restore)
     return restore, guard_kwargs
 
 

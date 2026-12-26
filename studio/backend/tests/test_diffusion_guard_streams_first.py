@@ -197,6 +197,46 @@ def test_the_streamed_groups_come_back(load):
     assert card.free == before and dm.resident_group_mib(pipe) > 7000
 
 
+def test_the_denoiser_returns_before_the_encoder(load, monkeypatch):
+    """Where the room has shrunk meanwhile, the encoder is the one that stays streamed."""
+    card, pipe = load(11909, 6144, 1424)
+    encoder = {id(g) for g in pipe.components["text_encoder"].groups}
+    undo = _edit(card, pipe, 1024)[2]
+    back = []
+    move = _Group.move
+    monkeypatch.setattr(_Group, "move", lambda g, r: (back.append(id(g) in encoder), move(g, r)))
+    undo()
+    assert True in back and False in back and back == sorted(back)
+
+
+def test_a_release_that_fails_ends_the_search(load, monkeypatch):
+    card, pipe = load(11909, 6144, 0)
+    tries = []
+
+    def broken(group):
+        tries.append(group)
+        if len(tries) > 8:
+            pytest.fail("endless")
+        raise RuntimeError("no host memory")
+
+    monkeypatch.setattr(dm, "_release_group", broken)
+    assert _edit(card, pipe, 1024)[0] == dm.ACTIVATION_REFUSE
+
+
+def test_a_failed_reading_of_the_card_puts_the_groups_back(load, monkeypatch):
+    card, pipe = load(11909, 6144, 0)
+    before = card.free
+    monkeypatch.setattr(diff, "_refusal_short_mib", lambda *_: 2000)
+
+    def broken():
+        assert card.free > before
+        raise RuntimeError("no reading")
+
+    with pytest.raises(RuntimeError, match = "no reading"):
+        diff._stream_before_refusal(pipe, None, {}, broken, "cpu", None)
+    assert card.free == before
+
+
 def test_the_switch_keeps_the_refusal(load, monkeypatch):
     monkeypatch.setenv(_SWITCH, "0")
     assert _edit(*load(11909, 6144, 1424), 1024)[0] == dm.ACTIVATION_REFUSE

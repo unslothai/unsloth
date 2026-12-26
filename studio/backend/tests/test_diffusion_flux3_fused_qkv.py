@@ -224,5 +224,18 @@ def test_a_streamed_group_frees_its_joined_rows(int8_attention):
         assert torch.equal(a, b)
 
 
+def test_a_route_switched_off_later_does_not_look_for_the_dropped_rows(monkeypatch):
+    attn = _Attn()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = True)
+    parts = (attn.to_q, attn.to_k, attn.to_v)
+    attn.__dict__[F._QKV_ATTR] = (*parts, G.merge_payloads(parts))
+    assert F.drop_unread_qkv([torch.nn.Sequential(attn)]) == 1
+    seen = []
+    monkeypatch.setattr(G, "shared_rotq_linears", lambda x, linears, **k: seen.append(k))
+    attn.processor._unsloth_int8 = False
+    F._shared_qkv(attn, None)
+    assert seen == [{}]
+
+
 def _gemms_of(attn):
     return [m.weight.qdata.clone() for m in (attn.to_q, attn.to_k, attn.to_v)]
