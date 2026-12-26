@@ -453,5 +453,7 @@ def test_the_load_request_never_waits_for_an_engine_install(pc_32gb):
     pc_32gb.load(RX5700, gguf_filename = DEFAULT)
     pc_32gb.restart()
     pc_32gb.monkeypatch.setattr(sd_cpp_backend, "_tree_installing", True)
-    pc_32gb.monkeypatch.setattr(sd_cpp_backend, "_tree_reader", None)
+    waited = []
+    pc_32gb.monkeypatch.setattr(sd_cpp_backend, "_tree_reader", waited.append)
     assert pc_32gb.takes() is False
+    assert waited == []
