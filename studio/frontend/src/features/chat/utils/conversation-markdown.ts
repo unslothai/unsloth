@@ -520,12 +520,13 @@ export function contentBlocksToMarkdownBlocks(
 export function renderConversationBlocks(
   blocks: readonly ConversationMarkdownBlock[],
   format: "markdown" | "html" | "pdf" = "markdown",
+  options: { readonly thinking?: boolean } = {},
 ): string {
   const escapeLabel = format === "markdown" ? escapeMarkdownLabel : encodeMarkdownLabel;
   return blocks
     .map((block) => {
       if (format === "pdf") {
-        if (block.kind === "thinking") return "";
+        if (block.kind === "thinking" && !options.thinking) return "";
         if (block.kind === "tool-call") return `(Calling tool ${inlineCode(block.name)})`;
       }
       return renderBlock(block, escapeLabel);

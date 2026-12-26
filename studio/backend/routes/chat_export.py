@@ -46,18 +46,23 @@ class ChatPdfRequest(BaseModel):
     model: Optional[str] = Field(None, max_length = 2000)
     title: str = Field("", max_length = 2000)
     html: str = Field(..., min_length = 1, max_length = MAX_EXPORT_HTML_CHARS)
+    # Off drops the Unsloth wordmark and creator metadata, for PDFs shared outside Unsloth.
+    branding: bool = True
 
 
 def render_chat_pdf_in_child(
     title: str,
     body_html: str,
     model: str | None = None,
+    branding: bool = True,
 ) -> bytes:
     """PyMuPDF must not run on server threads (it can crash the process); a crash here only loses this export."""
     with _render_slots:
         result = subprocess.run(
             [sys.executable, "-m", "core.chat_pdf"],
-            input = json.dumps({"title": title, "html": body_html, "model": model}).encode("utf-8"),
+            input = json.dumps(
+                {"title": title, "html": body_html, "model": model, "branding": branding}
+            ).encode("utf-8"),
             capture_output = True,
             cwd = _BACKEND_DIR,
             timeout = RENDER_TIMEOUT_S,
@@ -85,7 +90,13 @@ async def export_chat_pdf(
     try:
         content = await asyncio.get_running_loop().run_in_executor(
             _render_pool,
-            partial(render_chat_pdf_in_child, request.title, request.html, request.model),
+            partial(
+                render_chat_pdf_in_child,
+                request.title,
+                request.html,
+                request.model,
+                request.branding,
+            ),
         )
     except ChatPdfTooLong as error:
         raise log_and_http_error(

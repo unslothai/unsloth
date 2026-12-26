@@ -136,6 +136,13 @@ import {
   isDataImage,
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
+import { usePdfExportDialogStore } from "../stores/pdf-export-dialog-store";
+import {
+  type PdfExportOptions,
+  pdfMessageKept,
+  pdfMessagePreview,
+  withoutModelNames,
+} from "../utils/pdf-export-options";
 import { planChatItemSources } from "../utils/project-source-plan";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
 import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
@@ -343,10 +350,10 @@ function exportTs(): string {
   return new Date().toISOString().slice(0, 19).replace(/:/g, "-");
 }
 
-async function conversationBasename(threadId: string): Promise<string> {
+async function conversationBasename(threadId: string, modelName = true): Promise<string> {
   // Best effort: the content is already loaded, so a failed name lookup must not fail the export.
   const thread = await getStoredChatThread(threadId).catch(() => undefined);
-  return conversationExportBasename(thread, new Date());
+  return conversationExportBasename(modelName ? thread : { title: thread?.title }, new Date());
 }
 
 // attachment content is separate from message content and must be flattened for export
@@ -369,6 +376,7 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
 function messageToMarkdown(
   msg: { content: unknown; attachments?: unknown },
   format: "markdown" | "html" | "pdf" = "markdown",
+  options: { thinking?: boolean } = {},
 ): string {
   const normalizeToolResult = toolResultModelText;
   const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
@@ -387,7 +395,7 @@ function messageToMarkdown(
       );
     }
   }
-  return renderConversationBlocks(blocks, format);
+  return renderConversationBlocks(blocks, format, options);
 }
 
 // OpenAI messages format: tool_calls + role tool, images as image_url, audio dropped.
@@ -638,7 +646,27 @@ async function loadConversationForHtml(
     title === undefined || format === "pdf"
       ? await getStoredChatThread(threadId).catch(() => undefined)
       : undefined;
-  const converted = await Promise.all(messages.map(async (msg) => {
+  return conversationHtml(messages, format, title, thread);
+}
+
+function storedReplyModel(msg: MessageRecord) {
+  // Stored records hold what the live message keeps under metadata.custom.
+  return msg.role === "assistant"
+    ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+    : undefined;
+}
+
+async function conversationHtml(
+  messages: MessageRecord[],
+  format: "html" | "pdf",
+  title: string | undefined,
+  thread: ThreadRecord | undefined,
+  options: { thinking?: boolean; keep?: (role: string, index: number) => boolean } = {},
+): Promise<NamedConversationHtml> {
+  const chosen = options.keep
+    ? messages.filter((msg, index) => options.keep?.(String(msg.role ?? ""), index))
+    : messages;
+  const converted = await Promise.all(chosen.map(async (msg) => {
       const images: string[] = [];
       const rest = {
         content: takeDataImages(await withSandboxImages(msg.content), images),
@@ -646,17 +674,13 @@ async function loadConversationForHtml(
           content: takeDataImages(attachment?.content, images),
         })),
       };
-      // Stored records hold what the live message keeps under metadata.custom.
-      const model =
-        msg.role === "assistant"
-          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
-          : undefined;
+      const model = storedReplyModel(msg);
       return {
         role: String(msg.role ?? ""),
         content: stripSearchImageTokens(
           msg.role === "user" || msg.role === "system"
             ? messageToText(rest)
-            : messageToMarkdown(rest, format),
+            : messageToMarkdown(rest, format, { thinking: options.thinking }),
         ),
         images,
         model: model?.name,
@@ -664,9 +688,10 @@ async function loadConversationForHtml(
       };
     }));
   // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
-  const repliesNamed = converted.some(
-    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
-  );
+  // A named reply left out by the message filter counts too: the turns kept were still its chat.
+  const repliesNamed =
+    converted.some((msg) => msg.model && (msg.content.trim() || msg.images.length > 0)) ||
+    messages.some((msg) => !chosen.includes(msg) && storedReplyModel(msg)?.name);
   return {
     title: title ?? (thread?.title?.trim() || "Conversation"),
     model:
@@ -743,14 +768,19 @@ async function htmlDocument(title: string, body: string): Promise<string> {
   return buildConversationHtmlDocument(title, body, await formulaCss(body));
 }
 
-async function pdfBytes(title: string, body: string, model?: string): Promise<Uint8Array> {
+async function pdfBytes(
+  title: string,
+  body: string,
+  model?: string,
+  branding = true,
+): Promise<Uint8Array> {
   const pending = toast.loading("Rendering PDF...");
   try {
     if (body.includes('<code class="language-')) {
       const { highlightPdfCode } = await import("../utils/pdf-code");
       body = await highlightPdfCode(body);
     }
-    return await renderConversationPdf(title, body, model);
+    return await renderConversationPdf(title, body, model, branding);
   } finally {
     toast.dismiss(pending);
   }
@@ -758,38 +788,115 @@ async function pdfBytes(title: string, body: string, model?: string): Promise<Ui
 
 async function exportConversationDocument(
   threadId: string,
-  format: "html" | "pdf",
   liveBranch?: string[] | null,
 ): Promise<void> {
-  const conversation = await loadConversationForHtml(threadId, format, undefined, liveBranch);
+  const conversation = await loadConversationForHtml(threadId, "html", undefined, liveBranch);
   if (!conversation) return;
-  const body = buildConversationHtmlBody([conversation], format === "html");
+  const body = buildConversationHtmlBody([conversation], true);
   if (!body) { toast.info("No exportable content."); return; }
-  const basename = await conversationBasename(threadId);
-  if (format === "html") {
-    await downloadBlob(
-      await htmlDocument(conversation.title, body),
-      `${basename}.html`,
-      CONVERSATION_HTML_MIME_TYPE,
-    );
-    return;
-  }
   await downloadBlob(
-    await pdfBytes(conversation.title, body, conversation.model),
-    `${basename}.pdf`,
-    CONVERSATION_PDF_MIME_TYPE,
+    await htmlDocument(conversation.title, body),
+    `${await conversationBasename(threadId)}.html`,
+    CONVERSATION_HTML_MIME_TYPE,
   );
 }
 
 export const exportConversationHtml = (
   threadId: string,
   liveBranch?: string[] | null,
-): Promise<void> => exportConversationDocument(threadId, "html", liveBranch);
+): Promise<void> => exportConversationDocument(threadId, liveBranch);
 
-export const exportConversationPdf = (
+function thinkingText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      const { type, thinking, text } = (part ?? {}) as Record<string, unknown>;
+      if (type !== "reasoning" && type !== "thinking") return "";
+      const body = typeof thinking === "string" ? thinking : text;
+      return typeof body === "string" ? body : "";
+    })
+    .join(" ")
+    .trim();
+}
+
+function pickerPreview(msg: MessageRecord): string {
+  const preview = (text: string) => pdfMessagePreview(stripSearchImageTokens(text));
+  if (msg.role === "user" || msg.role === "system") return preview(messageToText(msg));
+  const content = Array.isArray(msg.content)
+    ? msg.content.filter((part) => (part as { type?: unknown } | null)?.type !== "tool-call")
+    : msg.content;
+  return (
+    preview(messageToMarkdown({ ...msg, content }, "pdf")) || preview(messageToMarkdown(msg, "pdf"))
+  );
+}
+
+/** Compare halves share one title, so name each after its model. */
+async function pdfDialogTitle(thread: ThreadRecord | undefined): Promise<string> {
+  const title = thread?.title?.trim() || "Conversation";
+  if (!thread?.pairId) return title;
+  const halves = await listStoredChatThreads({ pairId: thread.pairId }).catch(() => []);
+  const plans = planChatItemSources({ id: thread.pairId, title, type: "pair" }, halves);
+  return plans.find((plan) => plan.id === thread.id)?.title ?? title;
+}
+
+function hasImageParts(msg: MessageRecord): boolean {
+  const parts = [msg.content, ...(msg.attachments ?? []).map((a) => a?.content)];
+  return parts.some(
+    (content) =>
+      Array.isArray(content) &&
+      content.some((part) => (part as { type?: unknown } | null)?.type === "image"),
+  );
+}
+
+/** Asks what to include first (logo, model name, thinking, which messages), then renders. */
+export async function exportConversationPdf(
   threadId: string,
   liveBranch?: string[] | null,
-): Promise<void> => exportConversationDocument(threadId, "pdf", liveBranch);
+): Promise<void> {
+  const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
+  if (!messages) return;
+  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const rows = messages.flatMap((msg, index) => {
+    const role = String(msg.role ?? "");
+    const preview = pickerPreview(msg);
+    // Same test the renderer uses to drop a message, so the picker lists only what would print.
+    if (preview || hasImageParts(msg)) return [{ index, role, preview }];
+    const thought = role === "assistant" ? thinkingText(msg.content) : "";
+    return thought ? [{ index, role, preview: pdfMessagePreview(thought), thinkingOnly: true }] : [];
+  });
+  if (rows.length === 0) { toast.info("No exportable content."); return; }
+  const hasModel =
+    Boolean(conversationModelLabel(thread?.modelId)) ||
+    messages.some((msg) => storedReplyModel(msg)?.name);
+  const options = await usePdfExportDialogStore.getState().request({
+    title: await pdfDialogTitle(thread),
+    rows,
+    hasThinking: messages.some((msg) => msg.role === "assistant" && thinkingText(msg.content)),
+    hasModel,
+  });
+  if (!options) return;
+  await exportConversationPdfWithOptions(threadId, messages, thread, options);
+}
+
+async function exportConversationPdfWithOptions(
+  threadId: string,
+  messages: MessageRecord[],
+  thread: ThreadRecord | undefined,
+  options: PdfExportOptions,
+): Promise<void> {
+  const rendered = await conversationHtml(messages, "pdf", undefined, thread, {
+    thinking: options.thinking,
+    keep: (role, index) => pdfMessageKept(role, index, options),
+  });
+  const conversation = options.modelName ? rendered : withoutModelNames(rendered);
+  const body = buildConversationHtmlBody([conversation]);
+  if (!body) { toast.info("No exportable content."); return; }
+  await downloadBlob(
+    await pdfBytes(conversation.title, body, conversation.model, options.branding),
+    `${await conversationBasename(threadId, options.modelName)}.pdf`,
+    CONVERSATION_PDF_MIME_TYPE,
+  );
+}
 
 // "skipped" must not stop a pair; "failed" already toasted, so stop.
 type SaveSourceOutcome = "saved" | "skipped" | "failed";
