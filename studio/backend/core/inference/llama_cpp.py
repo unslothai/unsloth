@@ -6921,8 +6921,7 @@ _CPU_AUTO_RAM_SHARE = 0.5
 _CPU_FILE_CACHE_MARGIN_MIB = 512
 # Serving slots are cut only below this context: chats sharing a slot read their prompts again.
 _CPU_AUTO_SLOT_CUT_CTX = 16384
-# Below this, more than two slots are also cut if that at least doubles the context. A smaller gain does not
-# pay for shared slots: Qwen3.8-27B answered four chats in 72 s with 4 slots, in 296 s with 2.
+# Below this, more than two slots are cut only if that at least doubles the context: four chats on two slots run far slower.
 _CPU_AUTO_MANY_SLOTS_CTX = 32768
 _CPU_MANY_SLOTS_NEED_CTX_ENV = "UNSLOTH_CPU_MANY_SLOTS_NEED_CTX"
 # A checkpoint count the user chose costs no context below this.

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""On a PC without a graphics card a little more free RAM must not replace two long chats with four short ones."""
 
 import sys
 
@@ -11,12 +10,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch 
 
 _GEMMA = "cpu-linux|gemma4_12b_q4kxl|v00|g0|r16|"
 _QWEN = "cpu-linux|qwen38_27b_q4kxl|v00|g0|r32|"
-# (cell, available MiB) -> (context, slots) without and with the rule
+# (cell, available MiB) -> (context, slots) with the switch off, then on
 _WANT = {
     (_GEMMA, 13677): ((65536, 2), (65536, 2)),
     (_GEMMA, 13678): ((16384, 4), (65536, 2)),
     (_GEMMA, 13926): ((31232, 4), (65536, 2)),
-    # From 32K on, four slots stay.
     (_GEMMA, 14000): ((35584, 4), (35584, 4)),
     # Two slots would not double the context here.
     (_QWEN, 22500): ((28160, 4), (28160, 4)),
