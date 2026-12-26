@@ -13691,6 +13691,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_commit import spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -14414,7 +14415,7 @@ class _AutoCheckpointSkip:
         optimizer += sum(_local_numel(p) * 4 for p in trainable if p.device == device)
         self.optimizers = []
         self.fsdp_params.clear()
-        usable = usable_cuda_bytes(device)
+        usable = spare_gpu_bytes(usable_cuda_bytes(device), device, cached = True)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
@@ -14750,6 +14751,7 @@ class _AutoCheckpointSkip:
             self.peak_seen = peak
         try:
             free, total = torch.cuda.mem_get_info(device)
+            free = spare_gpu_bytes(free, device)
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return
