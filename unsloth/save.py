@@ -10938,6 +10938,14 @@ def _parameter_homes(model):
     return [homes.get(id(p), p.device) for p in model.parameters()]
 
 
+def _model_to_ram(model):
+    try:
+        from unsloth_zoo.host_copy import model_to_ram
+    except ImportError:  # an older unsloth_zoo
+        return model.to("cpu")
+    return model_to_ram(model)
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -10966,7 +10974,7 @@ def _offload_model_for_quantize_subprocess(model):
                 )
             remove_hook_from_submodules(root)
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 # The move failed after the hooks came off, so re-dispatch and leave the model usable rather than hookless and half-moved across CPU/GPUs.
                 _restore_model_after_quantize_subprocess(model, ("dispatch", dict(device_map)))
@@ -10980,7 +10988,7 @@ def _offload_model_for_quantize_subprocess(model):
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
             device = homes[0]
             try:
-                model.to("cpu")
+                _model_to_ram(model)
             except Exception:
                 _restore_model_after_quantize_subprocess(model, ("device", device))
                 return None
@@ -11100,14 +11108,19 @@ def _unsloth_save_compressed_tensors(
 
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
-    if _shadow_pythonpath is None:
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge. Asked first, so that nothing is installed for an export that cannot run.
-        _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
-        if _exceeds:
+    _own_pythonpath = None
+    _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
+    if _shadow_pythonpath is None and _exceeds:
+        # Transformers 5: llm-compressor comes from its own folder, so nothing is installed here.
+        from .utils.llm_compressor_folder import child_pythonpath, llm_compressor_folder
+
+        _folder, _problem = llm_compressor_folder(_tf_ver, install_missing_dependencies)
+        if _problem:
             raise RuntimeError(
-                f"Unsloth: this FP8/FP4 export needs llm-compressor, which runs with transformers up to "
-                f"{_LLM_COMPRESSOR_MAX_TRANSFORMERS}, not with your {_tf_ver}. {_WITHOUT_LLM_COMPRESSOR}"
+                f"Unsloth: this FP8/FP4 export {_problem}. {_WITHOUT_LLM_COMPRESSOR}"
             )
+        _own_pythonpath = child_pythonpath(_folder)
+    elif _shadow_pythonpath is None:
         install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
         if not _scheme_is_available(scheme):
             try:
@@ -11277,6 +11290,8 @@ def _unsloth_save_compressed_tensors(
         # Clean PYTHONPATH means shadow only: torch still comes from site-packages while transformers 5.x and llm-compressor main come from the shadow, and dropping the inherited PYTHONPATH removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
+        elif _own_pythonpath:
+            env["PYTHONPATH"] = _own_pythonpath
 
         print(
             f"Unsloth: Quantizing the merged model to {scheme} with llm-compressor "

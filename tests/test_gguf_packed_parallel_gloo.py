@@ -604,6 +604,61 @@ def _run_fsdp2_load_replicated(kind, path, rank, world, rows, n):
         os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
 
 
+def _run_tp(
+    kind,
+    path,
+    rank,
+    world,
+    rows,
+    n,
+    model = None,
+    swapped = False,
+):
+    """Tensor parallel: every rank reads all rows and runs its own blocks (whole rows of q / k / v / gate / up,
+    whole blocks of each row of o / down) in a stand-in UnslothGGUFLinear."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import tp_native as tpn
+
+    gp = _gp()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    model = _build(kind, path) if model is None else model
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    bases = [m for m in model.modules() if isinstance(m, gp.UnslothGGUFLinear)]
+    cut = [m for m in bases if tpn._local_base(m) is not None]
+    # The tiny file has one key / value head: k / v stay whole, and each rank runs the head's rows.
+    whole = [m for m in cut if tpn._local_base(m).shape == m.shape]
+    assert len(whole) == 2 * model.config.num_hidden_layers
+    if swapped:
+        from test_tp_low_precision_gloo import swap_first_layer
+        assert swap_first_layer(model, model.base_model.model.model.layers, tpn)
+    cut = [m for m in cut if tpn._local_base(m).shape != m.shape]
+    held = sum(tpn._local(m.weight_packed).numel() for m in cut)
+    census = (len(cut), 0, held, sum(m.weight_packed.numel() for m in cut))
+    before = _count_packed_calls()
+    loss = sum(_sum_loss(model, *row) for row in rows) / n
+    loss.backward()
+    after = _count_packed_calls()
+    grads = {
+        _clean(k): tpn._full(p.grad, p).detach().clone()
+        for k, p in model.named_parameters()
+        if p.grad is not None
+    }
+    return model, float(loss.detach()), grads, census, before, after
+
+
+def _run_tp_load(kind, path, rank, world, rows, n):
+    """The same from a load that keeps this rank's blocks only, with offload_layers over the first layer."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import tp_native as tpn
+
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+    with tpn.sharded_loading(mesh) as state:
+        base = _llama_from_gguf(path)
+    stats = dict(state["models"][0].__dict__["_unsloth_tp_load_stats"])
+    out = _run_tp(kind, path, rank, world, rows, n, _build_new(kind, path, base), swapped = True)
+    return (*out[:3], (*out[3], stats), *out[4:])
+
+
 def _run_pp(kind, path, rank, world):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
@@ -661,6 +716,8 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                     "ep": _run_ep,
                     "ep_load": _run_ep_load,
                     "fsdp2_load": _run_fsdp2_load,
+                    "tp": _run_tp,
+                    "tp_load": _run_tp_load,
                     "fsdp2_load_replicated": _run_fsdp2_load_replicated,
                 }[route]
                 _, loss, got, census, before, after = run(kind, path, rank, world, rows, n)
@@ -1150,6 +1207,12 @@ def _check(results, routes, kind):
                 assert r["lora_expert_grads"] > 0, (rank, route)
             if route == "fsdp2":
                 assert r["census"][2] > 0, (rank, "nothing sharded")
+            if route in ("tp", "tp_load"):
+                assert 2 * r["census"][2] == r["census"][3], (rank, r["census"])
+            if route == "tp_load":
+                stats = r["census"][4]
+                assert stats["sharded_tensors"] == r["census"][0], (rank, r["census"])
+                assert stats["loaded_bytes"] - stats["kept_bytes"] == r["census"][2], (rank, stats)
             if route in ("fsdp2_packed", "fsdp2_capacity"):
                 _, _, _, sharded_codes, codes, local, full = r["census"]
                 assert sharded_codes == codes > 0, (rank, route, r["census"])
@@ -1190,6 +1253,22 @@ def test_packed_gguf_llama_from_the_loader_matches_one_process(tmp_path):
     path = tmp_path / "tiny.gguf"
     _write_llama_gguf(path)
     routes = _routes()
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_routes", tmp, kind = "llama", path = str(path), routes = routes)
+    _check(results, routes, "llama")
+
+
+def test_packed_gguf_llama_under_tensor_parallel_matches_one_process(tmp_path, monkeypatch):
+    """tp: loaded whole, then cut. tp_load: only this rank's blocks are kept while the file is read."""
+    _requirements("llama")
+    import test_gguf_packed_lora as writer
+
+    # Wide enough that half of every row is whole blocks (256 inputs) of each type.
+    for name, value in dict(_HIDDEN = 512, _HEAD_DIM = 256, _FFN = 1024).items():
+        monkeypatch.setattr(writer, name, value)
+    path = tmp_path / "tiny.gguf"
+    writer._write_llama_gguf(path)
+    routes = ("tp", "tp_load")
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = "llama", path = str(path), routes = routes)
     _check(results, routes, "llama")

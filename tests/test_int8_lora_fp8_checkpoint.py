@@ -100,6 +100,24 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
 
 
+def test_the_notice_names_the_fp8_checkpoint_and_its_host_ram(geforce, monkeypatch, capsys):
+    """It called an FP8 checkpoint "LoRA's frozen 16-bit base" and never named the copy in host RAM."""
+    monkeypatch.setattr(f8t, "int8_lora_auto_reason", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        f8t, "_linear_master_bytes", lambda model, from_fp8 = False: 3 * GIB * from_fp8
+    )
+    assert f8t.int8_lora_from_env(_fp8_model()) == f8t.INT8_LORA_RECIPE
+    out = capsys.readouterr().out
+    assert "FP8 checkpoint does not stay FP8" in out and "about 3.0 GB" in out
+    assert "UNSLOTH_LORA_BASE_INT8=0 with use_exact_model_name = True keeps FP8" in out
+
+    plain = torch.nn.Sequential(torch.nn.Linear(256, 256, dtype = torch.bfloat16))
+    plain.config = types.SimpleNamespace(hidden_size = 4096, dtype = torch.bfloat16)
+    assert f8t.int8_lora_from_env(plain) == f8t.INT8_LORA_RECIPE
+    out = capsys.readouterr().out
+    assert "frozen 16-bit base runs in int8" in out and "FP8" not in out
+
+
 def test_fp8_sizes_count_the_16bit_master_and_the_transient_copy():
     model = _fp8_model()
     assert f8t._linear_master_bytes(model) == 0
