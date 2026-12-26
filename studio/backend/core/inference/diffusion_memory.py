@@ -12237,8 +12237,7 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
 
 
 def _install_group_offload_buffer_onload(go: Any) -> bool:
-    """diffusers uploads a group its prefetch chain missed only when it holds weights. After an edit recorded the chain, a
-    plain prompt skips the vision tower, and the text rotary (buffers only) then ran from system memory (HTTP 500)."""
+    """diffusers uploads a missed group only if it holds weights; buffer-only groups need this hook."""
     hook_cls = getattr(go, "GroupOffloadingHook", None)
     original = getattr(hook_cls, "pre_forward", None)
     if original is None or getattr(original, "_unsloth_buffer_onload", False):

@@ -174,7 +174,6 @@ def test_final_state_selection_kill_switch(monkeypatch):
 
 
 def _fake_card(monkeypatch, uploads):
-    """diffusers' streamed group offload without an accelerator: an upload is a copy at another address."""
     import contextlib
     from types import SimpleNamespace
 
@@ -195,7 +194,7 @@ def _fake_card(monkeypatch, uploads):
 
     monkeypatch.setattr(go, "TorchDeviceBackend", lambda _: backend)
     monkeypatch.setattr(go, "send_to_device", lambda x, *a, **k: x)
-    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
+    # Install before the stand-in: it also sets _pinned_memory_tensors, whose real one needs an accelerator.
     memory.install_group_offload_buffer_restore()
     monkeypatch.setattr(
         go.ModuleGroup,
@@ -216,7 +215,7 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, mode):
     from core.inference import diffusion_memory as memory
 
     host_rows, host_table = mode == "h3_rows", mode == "host_table"
-    # without the route the chain still leads to the picture stem, which then waits on the card for the next edit
+    # unrouted: the chain still reaches the picture stem, which waits on the card for the next edit
     routed = mode in ("stock", "h3_rows")
 
     class WithImage(_Processor):
@@ -318,7 +317,6 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, mode):
 
 
 def test_streamed_qwen25_vl_decodes_a_caption(monkeypatch):
-    """Qwen2.5-VL, an encoder without a route of its own: every token after the first skips the vision tower."""
     from diffusers.hooks import apply_group_offloading, group_offloading as go
     from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 
@@ -377,10 +375,10 @@ def test_streamed_qwen25_vl_decodes_a_caption(monkeypatch):
 @pytest.mark.parametrize(
     "buffer_on, params, onload_self, uploads",
     [
-        ("cpu", 0, False, 1),  # the chain missed it
-        ("meta", 0, False, 0),  # the chain brought it
-        ("cpu", 0, True, 0),  # uploads itself in diffusers' own code
-        ("cpu", 1, False, 0),  # diffusers covers groups with weights
+        ("cpu", 0, False, 1),
+        ("meta", 0, False, 0),
+        ("cpu", 0, True, 0),
+        ("cpu", 1, False, 0),
     ],
 )
 def test_a_missed_group_of_buffers_is_uploaded_once(
@@ -414,5 +412,5 @@ def test_a_missed_group_of_buffers_is_uploaded_once(
     )
     assert hook.pre_forward(leader, 3, a = 4) == ((3,), {"a": 4})
     assert (len(seen), len(waits), ran) == (uploads, uploads, [leader])
-    hook.pre_forward(torch.nn.Identity())  # not the leader: the group is not its business
+    hook.pre_forward(torch.nn.Identity())
     assert len(seen) == uploads

@@ -257,7 +257,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         ).hidden_states[4]
         expected_txt = install_ref(input_ids = ids, output_hidden_states = True).hidden_states[4]
 
-    # Negative control: without the scope, parts stay on the GPU after the next forwards.
     te_unsettled = copy.deepcopy(ref)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     bad_handle = te_unsettled.model.visual.blocks[1].register_forward_pre_hook(
@@ -273,7 +272,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         te_unsettled(input_ids = ids, output_hidden_states = True)
     q0_bad = te_unsettled.model.language_model.layers[0].q
     q0_bad_group = q0_bad._diffusers_hook.get_hook("group_offloading").group
-    # its weight is a buffer: missed by the prefetch chain, it uploads itself
     assert q0_bad.last_weight_ptr != q0_bad_group.cpu_param_dict[q0_bad.weight].data_ptr()
     assert not _all_groups_offloaded(unsettled_groups)
 
