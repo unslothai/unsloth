@@ -833,6 +833,9 @@ def choose_device(allow_gpu: bool = True) -> tuple[str, Any]:
             return "cpu", torch.float32
         free_mib, _total = _cuda_free_mib(ordinal)
         if free_mib is None or free_mib >= _GPU_NEED_MIB:
+            from utils.rocm_blas_env import protect_torch_matmuls
+
+            protect_torch_matmuls(torch)
             bf16 = False
             with suppress(Exception):
                 # is_bf16_supported reads the CURRENT card; the segmenter runs on ``ordinal``.
