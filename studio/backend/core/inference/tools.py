@@ -10787,7 +10787,11 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
 
 def _vetted_host_grant(path: str, writing: bool) -> "str | None":
     from storage.studio_db import is_denied_system_path
+    from utils.paths.path_utils import is_share_outside
 
+    # This also runs for the approval card, before the user answers; MXC never grants a share.
+    if is_share_outside(path, pathmod = os.path):
+        return None
     try:
         named = os.path.abspath(os.path.expanduser(path))
         target = os.path.realpath(named)
@@ -25613,7 +25617,9 @@ def _with_script_runner(command: str) -> str:
     runner = _SCRIPT_RUNNERS.get(os.path.splitext(target)[1].lower())
     if runner is None or not os.path.isabs(target):
         return command
-    if is_share_outside(target, *os_sandbox.trusted_tool_folder_roots(), pathmod = os.path):
+    if is_share_outside(target, pathmod = os.path) and is_share_outside(
+        target, *os_sandbox.trusted_tool_folder_roots(), pathmod = os.path
+    ):
         return command
     if os.access(target, os.X_OK):
         return command

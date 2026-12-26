@@ -87,6 +87,27 @@ def test_command_and_output_paths_are_not_probed(touched, path):
     assert not _reached(touched)
 
 
+@pytest.mark.parametrize("path", SHARES)
+def test_approval_card_does_not_probe_a_share(touched, monkeypatch, path):
+    monkeypatch.setattr(tools.os_sandbox, "cached_tool_capability", lambda _name: (True, ""))
+    for name, arguments in (
+        ("python", {"code": f"open({path!r}).read()"}),
+        ("terminal", {"command": f"cat '{path}'"}),
+    ):
+        assert tools._host_path_operands(name, next(iter(arguments.values())))
+        assert tools.approval_sandbox_paths(name, arguments) == {"read": [], "write": []}
+    assert not _reached(touched)
+
+
+def test_script_in_a_trusted_folder_on_a_share_still_runs(touched, monkeypatch):
+    root = r"\\nas\team\skills"
+    monkeypatch.setattr(tools.os_sandbox, "trusted_tool_folder_roots", lambda: (root,))
+    monkeypatch.setattr(tools.os_sandbox, "_is_within", lambda path, base: path.startswith(base))
+    monkeypatch.setattr(tools.os.path, "isfile", lambda _path: True)
+    command = "//nas/team/skills/run.py --x"
+    assert tools._with_script_runner(command) == f"python {command}"
+
+
 def test_file_uri_naming_a_share_is_not_probed(touched):
     path = browser_agent.workspace_path_of(f"file:////{HOST}/share/x.html")
     assert path == f"//{HOST}/share/x.html"
