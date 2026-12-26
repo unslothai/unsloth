@@ -44600,6 +44600,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_one_chat = False
                 _win_radeon_parks = False
                 # Set by the except arm below if the placement threw, so nothing was priced.
                 _placement_unpriced = False
@@ -54577,24 +54578,28 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm reads every chat's cells, so idle chats go to RAM.
-                    _win_radeon_parks = (
+                    _win_radeon_cache = (
                         sys.platform == "win32"
                         and not is_vulkan_backend
                         and gpu_indices is not None
-                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
                         and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
                         and self._llama_server_runs_on_rocm(binary)
                         and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
                     )
+                    # ROCm reads every chat's cells, so with several slots idle chats go to RAM.
+                    _win_radeon_parks = (
+                        _win_radeon_cache
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                    )
+                    _win_radeon_one_chat = _win_radeon_cache and not _win_radeon_parks
                     _size_win_full_cache = (
                         sys.platform == "win32"
                         and not use_fit
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # Never measured: a Radeon with one slot, and Vulkan.
-                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
+                        # Never measured: Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_cache)
                         and not is_vulkan_backend
                         # Excludes an RTX Spark, which charges GPU memory and this cache to the same Windows commit.
                         and not (
@@ -57787,7 +57792,12 @@ class LlamaCppBackend:
                     binary = binary,
                     n_parallel = n_parallel,
                     one_chat_bytes = _one_chat_bytes,
-                    checkpoints = _auto_ctx_checkpoints,
+                    # The cache of a one-slot Radeon takes no rewind points from the live chat.
+                    checkpoints = (
+                        None
+                        if _win_full_cache_ram is not None and _win_radeon_one_chat
+                        else _auto_ctx_checkpoints
+                    ),
                     checkpoint_flags = _auto_ckpt_emitted,
                 )
                 if _hybrid_keep_checkpoints is not None:

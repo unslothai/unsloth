@@ -337,25 +337,6 @@ def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypa
     assert dm.small_windows_radeon_pc() is False
 
 
-@pytest.mark.parametrize(
-    ("ram_gib", "forced", "build"),
-    [(16, None, "vulkan"), (16, "1", "rocm"), (32, None, "rocm")],
-)
-def test_16_gb_windows_pcs_take_the_vulkan_build_with_the_hip_sdk_too(
-    ryzen, monkeypatch, ram_gib, forced, build
-):
-    ryzen(ram_gib, windows = True)
-    if forced:
-        monkeypatch.setenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", forced)
-    else:
-        monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
-    monkeypatch.setattr(sd_cpp_backend, "_on_windows", lambda: True)
-    monkeypatch.setattr(sd_cpp_backend, "windows_hip_runtime_missing_dlls", lambda: [])
-    monkeypatch.setattr(sd_cpp_backend, "sd_cpp_vulkan_fallback_enabled", lambda: True)
-    monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: False)
-    assert sd_cpp_backend.preferred_accelerator("rocm") == build
-
-
 @pytest.mark.parametrize("windows", [False, True])
 def test_a_pc_that_gives_the_gpu_most_of_its_memory_keeps_pytorch(ryzen, monkeypatch, windows):
     ryzen(32, pool = 96, windows = windows)

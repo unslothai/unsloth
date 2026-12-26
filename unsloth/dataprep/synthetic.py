@@ -43,6 +43,7 @@ import re
 from unsloth_zoo.log import logger
 import numpy as np
 
+from .raw_text import _character_cut
 from .synthetic_configs import (
     synthetic_qa_config,
 )
@@ -595,10 +596,21 @@ class SyntheticDataKit:
         if filename.endswith("/"):
             filename = filename[:-1]
 
+        decode_kwargs = {}
+        if getattr(self.tokenizer, "clean_up_tokenization_spaces", False):
+            decode_kwargs["clean_up_tokenization_spaces"] = False
+
         all_filenames = []
-        for i, (left, right) in enumerate(boundaries):
-            chunked_text = self.tokenizer.decode(input_ids[left:right])
-            new_filename = f"{filename}_{i}{extension}"
+        previous_right = 0
+        for left, right in boundaries:
+            # Keep the previous window's unfinished character even when overlap is below 3 tokens.
+            left = min(_character_cut(self.tokenizer, input_ids, left, 1), previous_right)
+            right = _character_cut(self.tokenizer, input_ids, right)
+            if left >= right:
+                continue
+            previous_right = right
+            chunked_text = self.tokenizer.decode(input_ids[left:right], **decode_kwargs)
+            new_filename = f"{filename}_{len(all_filenames)}{extension}"
             all_filenames.append(new_filename)
             with open(new_filename, "w", encoding = "utf-8") as f:
                 f.write(chunked_text)
