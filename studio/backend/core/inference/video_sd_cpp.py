@@ -141,6 +141,14 @@ def h3_target(target: Any) -> Any:
     return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
 
 
+def nvidia_card_bytes() -> list[int]:
+    """Each card's memory, read without PyTorch; 0: not readable."""
+    from .diffusion_engine_router import _physical_inventory
+
+    found = [d for d in _physical_inventory().get("devices") or [] if d.get("vendor") == "nvidia"]
+    return [int(float(d.get("memory_total_gb") or 0) * 1024**3) for d in found]
+
+
 def takes_gpu_pick() -> bool:
     return torch_absent() and host_device() in ("cuda", "rocm")
 
