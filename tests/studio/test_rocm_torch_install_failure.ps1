@@ -1,8 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Failed ROCm torch on a supported AMD GPU must stop setup unless UNSLOTH_ALLOW_CPU_TORCH_FALLBACK=1.
-# ASCII only: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page.
+# ASCII only: Windows PowerShell 5.1 reads BOM-less as ANSI.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path

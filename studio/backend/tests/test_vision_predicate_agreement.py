@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The three vision predicates (raw config.json, config object, transformers-5 sidecar) must agree. A latest-tier
-probe replaces a raw False with the sidecar's answer, so a disagreement flips a text model to the vision path."""
-
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -52,7 +49,7 @@ CASES = [
         },
         True,
     ),
-    # A multimodal class with an empty sub-config is still a VLM (Qwen3-Omni, Molmo2 ship them).
+    # A multimodal class with an empty sub-config is still a VLM.
     ({"model_type": "custom_mm", "architectures": ["CustomMMModel"], "vision_config": {}}, True),
     (
         {"model_type": "custom_mm", "architectures": ["CustomMMModel"], "image_token_index": None},

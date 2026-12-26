@@ -157,7 +157,7 @@ def test_fast_path_intent_strips_inherited_batch_flags_when_field_set():
 
 
 def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
-    # A fresh load strips the inherited -ctk/-ctv once cache_type_kv is set, so the dedupe must too.
+    # A fresh load strips inherited -ctk/-ctv once a cache type is set; dedupe must match.
     from routes import inference as route
     from routes.inference import _active_gguf_intent
 
@@ -387,7 +387,7 @@ def test_batch_bounds_stay_standard_json_schema():
     "n_batch,n_parallel,expected",
     [
         (1, 1, 2),  # GGML_ASSERT(n_tokens_all <= cparams.n_batch); a slots-only
-        (1, 2, 2),  # floor would emit 1 here and abort
+        (1, 2, 2),
         (2, 1, 2),
         (1, 8, 8),  # GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max)
         (4, 8, 8),
@@ -400,14 +400,12 @@ def test_batch_bounds_stay_standard_json_schema():
     ],
 )
 def test_emitted_batch_clears_both_llama_server_floors(n_batch, n_parallel, expected):
-    """The n_batch floor is max(slots, 2) on the bundled llama-server; per-field bounds cannot
-    express it, so the loader raises instead."""
+    """The n_batch floor is max(slots, 2) on the bundled llama-server; per-field bounds cannot express it."""
     assert _emitted_n_batch(n_batch, n_parallel) == expected
     assert _emitted_n_batch(None, n_parallel) is None
 
 
 def test_budgets_use_the_raised_batch_not_the_requested_one():
-    """Budget the micro-batch from the raised batch size, not the requested one."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -545,7 +543,7 @@ def test_override_strips_shadowing_batch_flags():
 
 
 def test_the_local_guard_charges_diffusion_nothing_for_the_batch_flags():
-    """Diffusion runners take no batch flags, so the local guard must not price a micro-batch."""
+    """Diffusion runners take no batch flags, so the guard must not price a micro-batch."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -570,8 +568,7 @@ def test_the_local_guard_charges_diffusion_nothing_for_the_batch_flags():
 
 
 def test_embedding_guard_prices_the_slots_that_will_launch():
-    """The loader clamps embedding slots to a smaller micro-batch, so the coexistence guard must
-    price the clamped slots, not the original request."""
+    """The loader clamps embedding slots, so the guard must price the clamped slots, not the request."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -584,7 +581,6 @@ def test_embedding_guard_prices_the_slots_that_will_launch():
 
 
 def test_embedding_guard_uses_identifier_when_pooling_is_missing():
-    """Embedding identifier must clamp admission when filename and GGUF arch are generic."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -662,7 +658,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         if isinstance(node, ast.AnnAssign) and node.value is not None:
             return [node.target], node.value
         if isinstance(node, ast.AugAssign):
-            return [node.target], None  # an in-place update never re-derives
+            return [node.target], None
         return None
 
     def _is_derive(call, slots_arg = None):
@@ -724,7 +720,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         path = (),
         seen = frozenset(),
     ):
-        """True if ``value`` at ``path`` derives from launch slots; None for a cycle or a reused name."""
         if value is None:
             return False
         if _is_derive(value):
@@ -782,8 +777,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
 
 
 def test_the_guard_prices_the_output_rows_of_the_build_it_launches():
-    """An older llama.cpp (before ggml-org/llama.cpp#23861) reserves an output row for
-    every micro-batch token; the guard asks the binary rather than assuming the cap."""
+    """Older llama.cpp (before ggml-org/llama.cpp#23861) reserves an output row per micro-batch token."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -800,7 +794,6 @@ def test_the_guard_prices_the_output_rows_of_the_build_it_launches():
 
 
 def test_the_remote_guard_charges_the_flat_output_buffer():
-    """Activations scale with ubatch; slots add output rows; unknown headers need a reserve."""
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -837,7 +830,6 @@ def test_the_remote_guard_charges_the_flat_output_buffer():
     assert big_1 < big_2 < big_1 + 1.0
     assert typical_4 < 4.0
 
-    # Scale per device only in tensor mode; the layer path adds the buffer once.
     with (
         patch(
             "utils.models.model_config.list_gguf_variants",

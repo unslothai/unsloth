@@ -13,6 +13,8 @@ import { type TranslationKey, useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { LIGHT_CARD } from "../lib/card";
 
 const ACCOUNTS: {
   type: string;
@@ -55,7 +57,7 @@ export function ConnectAccounts({ children }: { children?: ReactNode }) {
           );
           const connected = isConnected(provider);
           return (
-            <div key={account.type} className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
+            <div key={account.type} className={cn("flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 dark:bg-muted/40 dark:shadow-none", LIGHT_CARD)}>
               <ApiProviderLogo
                 providerType={account.type}
                 className="size-5 shrink-0"

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD SDK / Radeon torch wheels leave ``torch.version.hip`` unset and carry the ROCm tag only in ``__version__``.
-
-Studio's device target already reads them as ROCm (``rocm_bf16.is_rocm_torch``), but the diffusion and video fast-path
-gates read ``torch.version.hip`` directly, so on such a wheel the ROCm-only paths (fused FLUX RoPE, VAE attention
-chunking, Qwen-Image-2.1 query chunks) declined and the NVIDIA-only ones (render thread, NVENC, NVFP4, int8 GEMM)
-treated the AMD card as NVIDIA. Every gate now goes through the one tag-aware helper.
-"""
+"""AMD SDK / Radeon torch wheels leave torch.version.hip unset; the ROCm tag is only in __version__."""
 
 from __future__ import annotations
 
@@ -25,16 +19,15 @@ if str(_BACKEND) not in sys.path:
 torch = pytest.importorskip("torch")
 
 INFERENCE = _BACKEND / "core" / "inference"
-# Mentions that are not gates: a cache key / label recording the build, and comments or docstrings.
+# Mentions that are not gates: cache keys, labels, comments and docstrings.
 _ALLOWED = {
-    "diffusion_probe_cache.py",  # records str(torch.version.hip) in a cache key
-    "diffusion_measured_peaks.py",  # labels the toolkit version
+    "diffusion_probe_cache.py",
+    "diffusion_measured_peaks.py",
 }
 
 
 @pytest.fixture
 def amd_sdk_wheel(monkeypatch):
-    """torch as an AMD SDK wheel reports itself: no version.hip, no version.cuda, the tag in __version__."""
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.version, "cuda", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13.0", raising = False)
@@ -100,7 +93,6 @@ def test_nvidia_only_paths_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monke
 
 
 def test_flux3_rope_runs_on_a_tag_only_rocm_wheel_under_the_rocm_switch(amd_sdk_wheel, monkeypatch):
-    """FLUX.3's eager RoPE kernel runs on ROCm like FLUX.1 / FLUX.2 (diffusion_rocm_fused), off with its switch."""
     from core.inference import diffusion_flux3_rope
 
     monkeypatch.setattr(diffusion_flux3_rope, "_kernel", lambda: (lambda x, cos, sin: None))
@@ -111,7 +103,6 @@ def test_flux3_rope_runs_on_a_tag_only_rocm_wheel_under_the_rocm_switch(amd_sdk_
 
 
 def test_cuda_build_keeps_the_nvidia_answers(monkeypatch):
-    """The helper must not read a CUDA build as ROCm: same gates, NVIDIA identity."""
     from core.inference import diffusion_render_thread as rt
     from core.inference import diffusion_rocm_fused as rf
 
@@ -127,7 +118,6 @@ def test_cuda_build_keeps_the_nvidia_answers(monkeypatch):
 
 
 def _is_version_lookup(node: ast.AST) -> bool:
-    """``torch.version`` or ``getattr(torch, "version", ...)``."""
     if isinstance(node, ast.Attribute):
         return node.attr == "version"
     return (
@@ -141,10 +131,8 @@ def _is_version_lookup(node: ast.AST) -> bool:
 
 
 def _raw_hip_reads(path: Path) -> list[int]:
-    """Lines of ``torch.version.hip`` / ``getattr(torch.version, "hip", ...)`` reads in code (not comments)."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
-    # Inside an f-string, or stringified straight into a dict value ({"hip": str(torch.version.hip)}), the
-    # read labels a cache key or stack fingerprint with the build string; it gates nothing.
+    # A hip read in an f-string or a str() dict value only labels a key or fingerprint.
     labels = {id(n) for js in ast.walk(tree) if isinstance(js, ast.JoinedStr) for n in ast.walk(js)}
     for d in ast.walk(tree):
         if isinstance(d, ast.Dict):
@@ -224,7 +212,7 @@ def test_the_detector_sees_every_spelling_of_a_hip_read(tmp_path):
 def test_fp16_wan_fused_kernels_take_the_rocm_gate_on_a_tag_only_rocm_wheel(
     amd_sdk_wheel, monkeypatch, arch, want
 ):
-    # a tag-only wheel is ROCm: only the measured gfx1151 + Triton 3.6 / 3.8+ stack fuses, independent of the host GPU
+    # Only the measured gfx1151 + Triton 3.6 / 3.8+ stack fuses, whatever the host GPU.
     from core.inference import video_wan_fused
 
     monkeypatch.setattr(video_wan_fused, "_kernels", lambda: {"stub": True})

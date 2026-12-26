@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deep Research's internal hop must opt out of the tool loop; omitted enabled_tools enables all."""
-
 import json
 
 import pytest
@@ -23,8 +21,6 @@ def _clean_policy():
 
 
 class _Backend(FakeLlamaCppBackend):
-    """Records which generation entry point the route picked."""
-
     supports_tools = True
 
     def __init__(self):
@@ -48,7 +44,6 @@ def _client(monkeypatch, backend):
 
 
 def _research_payload(opt_out: bool):
-    """The payload ResearchSupervisor._stream_completion builds, with the opt-out on or off."""
     body = {
         "model": "test/model.gguf",
         "messages": [
@@ -72,7 +67,7 @@ def _entry_point(monkeypatch, *, policy, opt_out):
     response = _client(monkeypatch, backend).post(
         "/chat/completions",
         json = _research_payload(opt_out),
-        # Without the opt-out the confirm gate arms and needs a channel; research never arms it.
+        # Without the opt-out the confirm gate needs a channel, which research never arms.
         headers = {"X-Unsloth-Events": "1"},
     )
     assert response.status_code == 200
@@ -81,7 +76,6 @@ def _entry_point(monkeypatch, *, policy, opt_out):
 
 
 def test_forced_tool_policy_would_reach_the_tool_loop_without_the_opt_out(monkeypatch):
-    # Control for the test below: tools really are forced here without the opt-out.
     entry, kwargs = _entry_point(monkeypatch, policy = True, opt_out = False)
     assert entry == "tool_loop"
     assert {t["function"]["name"] for t in kwargs["tools"]} >= {"python", "terminal"}
@@ -96,8 +90,6 @@ def test_the_research_payload_never_enters_the_tool_loop(monkeypatch, policy):
 
 @pytest.mark.parametrize("policy", [None, False])
 def test_the_opt_out_changes_nothing_a_default_install_does(monkeypatch, policy):
-    # Without --enable-tools nothing reaching the model may differ; only tools_withheld does,
-    # and it is pinned explicitly.
     before_entry, before_kwargs = _entry_point(monkeypatch, policy = policy, opt_out = False)
     reset_tool_policy()
     after_entry, after_kwargs = _entry_point(monkeypatch, policy = policy, opt_out = True)
@@ -108,7 +100,7 @@ def test_the_opt_out_changes_nothing_a_default_install_does(monkeypatch, policy)
     assert callable(before_kwargs.get("perf_callback")) == callable(
         after_kwargs.get("perf_callback")
     ), "the opt-out must not decide whether llama.cpp timings are collected"
-    # tools_withheld tells _can_reset_epoch this request withdrew the tool loop; it must differ.
+    # tools_withheld tells _can_reset_epoch the tool loop was withdrawn, so it must differ.
     assert (before_kwargs["tools_withheld"], after_kwargs["tools_withheld"]) == (False, True)
     assert not before_kwargs.get("tools") and not after_kwargs.get("tools")
     assert {k: v for k, v in before_kwargs.items() if k not in drop} == {
@@ -117,7 +109,6 @@ def test_the_opt_out_changes_nothing_a_default_install_does(monkeypatch, policy)
 
 
 def test_json_mode_research_calls_send_llama_server_an_unchanged_body():
-    # JSON-mode phases use the llama-server passthrough: no tools means no tool_choice.
     from models.inference import ChatCompletionRequest
 
     class _PassthroughBackend:

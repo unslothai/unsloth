@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLA models keep a second full target KV copy for MTP verification; omitting it lets auto-fit OOM."""
-
 import sys
 import types as _types
 from pathlib import Path
 
 import pytest
 
-# Stub heavy/unavailable deps before importing the module under test (mirrors test_mtp_vram_budget).
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -71,7 +68,6 @@ def _make_mla_backend(
     vocab = 154880,
     native_ctx = 1048576,
 ):
-    """GLM-5.2-class backend: MLA attention + an embedded MTP head."""
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._nextn_predict_layers = nextn
     b._n_kv_heads = n_kv_heads
@@ -98,7 +94,6 @@ def _make_mla_backend(
 
 
 def _make_non_mla_backend(**kw):
-    """Qwen3.6-MTP-class embedded head: no MLA (kv_lora_rank is None)."""
     b = _make_mla_backend(
         n_kv_heads = 4,
         n_heads = 24,
@@ -126,7 +121,7 @@ class TestMlaTargetCtxReserve:
         assert main_kv_f16 > 30 * draft
 
     def test_target_copy_is_f16_regardless_of_main_cache_type(self):
-        # The MTP target context is always f16 in llama.cpp regardless of main KV type.
+        # llama.cpp's MTP target context is always f16, whatever the main KV type.
         b = _make_mla_backend()
         ctx = 262144
         f16 = _kv_bytes_per_elem("f16")
@@ -153,7 +148,6 @@ class TestMlaTargetCtxReserve:
         assert mla._estimate_mtp_overhead_bytes(ctx) > non._estimate_mtp_overhead_bytes(ctx)
 
     def test_separate_drafter_mode_drops_target_copy(self):
-        # Only MTP keeps a target copy; separate drafters (simple/eagle3) do not.
         b = _make_mla_backend()
         ctx = 262144
         mtp = b._estimate_mtp_overhead_bytes(ctx)
@@ -172,17 +166,15 @@ class TestMlaTargetCtxReserve:
         assert other._estimate_mtp_overhead_bytes(ctx) == (
             b._mtp_draft_kv_bytes(ctx) + b._estimate_kv_cache_bytes(ctx, "f16")
         )
-        # The upstream "glm5-next" name: its NextN graph allocates no copy either.
+        # Upstream's "glm5-next" NextN graph allocates no target copy either.
         hyphenated = _make_mla_backend()
         hyphenated._architecture = "glm5-next"
         assert hyphenated._estimate_mtp_overhead_bytes(ctx) == b._estimate_mtp_overhead_bytes(ctx)
 
 
 class TestKdaRollbackReserve:
-    """A KDA hybrid's MTP share is the 3 extra rollback copies that the Mamba helper cannot see."""
-
     MIB = 1024**2
-    PER_SEQ = 145.5625  # MiB, the size llama.cpp logs per context checkpoint
+    PER_SEQ = 145.5625  # MiB per context checkpoint, as llama.cpp logs it
 
     def _kda(self):
         b = _make_mla_backend()
@@ -241,9 +233,6 @@ class TestKdaRollbackReserve:
 
 
 class TestMlaFitPreventsOom:
-    """The reserve must lower the auto-fit context so the config does not OOM at runtime."""
-
-    # 2x B200, mirroring the GLM-5.2 UD-IQ1_S crash.
     AVAIL_MIB = 2 * 182010
     TOTAL_MIB = 2 * 182633
     MODEL_BYTES = 200 * GIB  # ~UD-IQ1_S weight footprint

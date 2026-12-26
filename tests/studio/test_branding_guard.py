@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
-"""verify_branding runs on a staged temp tree mirroring the installed image; no container needed."""
 
 import json
 import os
@@ -197,7 +196,7 @@ def test_disabling_stock_plugins_is_allowed(tmp_path):
 
 
 def test_attribution_sources_have_no_encoded_obfuscation():
-    """Plain readable strings only, so antivirus scanners have nothing to trip on."""
+    """Plain strings only, so antivirus scanners have nothing to trip on."""
     src_dir = os.path.join(REPO, "docker", "jupyter")
     files = [
         os.path.join(src_dir, "unsloth_branding.py"),
@@ -223,8 +222,7 @@ def test_attribution_sources_have_no_encoded_obfuscation():
 
 
 def test_canonical_phrase_is_plain_text_in_definition_files():
-    """branding.ts holds the full PHRASE as ONE contiguous literal, so webpack keeps it
-    whole in the bundle for the guard to grep."""
+    """PHRASE must be one literal so webpack keeps it whole for the guard to grep."""
     src_dir = os.path.join(REPO, "docker", "jupyter")
     ts = open(
         os.path.join(src_dir, "unsloth_labext", "src", "branding.ts"), encoding = "utf-8"

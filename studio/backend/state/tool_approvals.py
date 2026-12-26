@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-call approval gate keyed by approval_id; begin_tool_decision registers before tool_start"""
-
 import hashlib
 import hmac
 import os
@@ -13,15 +11,13 @@ from typing import Optional
 
 from state import run_subscribers
 
-# Generous ceiling so a user can deliberate; the stop button or a disconnect still breaks the wait early via cancel_event.
 _DECISION_TIMEOUT = 3600.0
 
-# Durable approval wait before auto-deny. 0 denies at the first 500ms poll, not instantly.
+# Durable approval wait before auto-deny; 0 denies at the first 500ms poll, not instantly.
 _PARK_TIMEOUT_DEFAULT_S = 300.0
 
 
 def _park_timeout_from_env() -> float:
-    """Read once at import so a run cannot change it mid-flight; a bad value falls back, never raises."""
     raw = os.environ.get("UNSLOTH_STUDIO_TOOL_APPROVAL_TIMEOUT_S")
     if raw is None or not raw.strip():
         return _PARK_TIMEOUT_DEFAULT_S
@@ -44,10 +40,9 @@ def _park_timeout_from_env() -> float:
 
 _PARK_TIMEOUT_S = _park_timeout_from_env()
 
-# Far under the lease timeout (1200s), far over the 0.5s poll: one small write every half minute.
+# Far under the 1200s lease timeout, far over the 0.5s poll.
 _LEASE_RENEW_EVERY_S = 30.0
 
-# Fed to the model as the tool result when the user denies a call, so it can adapt instead of the turn ending abruptly.
 TOOL_REJECTED_MESSAGE = "The user declined to run this tool call."
 
 TOOL_APPROVAL_EXPIRED_MESSAGE = (
@@ -59,8 +54,7 @@ TOOL_UNATTENDED_MESSAGE = (
     "Only Full access, which the installation owner can give a task, allows calls like this."
 )
 
-# On the slot, not the return value: tests patch wait_tool_decision with fakes returning bare
-# "allow"/"deny".
+# Reason goes on the slot: tests patch wait_tool_decision with fakes returning bare strings.
 DECISION_CONNECTION_CHANGED = "connection_changed"
 CONNECTION_CHANGED_MESSAGE = (
     "This tool call was cancelled because the connected account or server changed. "
@@ -73,7 +67,6 @@ DECISION_UNATTENDED = "unattended"
 
 
 def decision_reason(slot) -> Optional[str]:
-    """None means no reason was recorded, so the caller falls back to TOOL_REJECTED_MESSAGE."""
     if not isinstance(slot, dict):
         return None
     return slot.get("reason")
@@ -96,7 +89,6 @@ def _is_unattended() -> bool:
 
 
 _lock = threading.Lock()
-# approval_id -> {"event": threading.Event, "decision": str|None, "session": str}
 _pending: dict[str, dict] = {}
 
 
@@ -128,7 +120,7 @@ def bind_permission_upgrade(
     *,
     eligible = True,
 ):
-    """Bind before yielding the approval card; image disclosure alone never grants full access."""
+    """Call before yielding the approval card."""
     if not isinstance(slot, dict) or not eligible or permissions is None:
         return
     with _lock:
@@ -146,7 +138,7 @@ def begin_tool_decision(
     *,
     google_preview = None,
 ) -> dict:
-    """Register a pending decision slot and return it. Call this *before* yielding the ``tool_start`` event so the waiter always exists by the time the user's confirmation can arrive."""
+    """Call before yielding tool_start, so the waiter exists when the confirmation arrives."""
     from utils.account_context import current_account_id
 
     slot = {
@@ -154,7 +146,6 @@ def begin_tool_decision(
         "account_id": current_account_id(),
         "decision": None,
         "session": session_id or "",
-        # Filled in by wait_tool_decision; read back with decision_reason().
         "reason": None,
     }
     if google_preview is not None:
@@ -198,7 +189,7 @@ def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
 
 
 def connection_token(identity: bytes) -> str:
-    """Keyed because it leaves the server (chat exports carry it): a bare hash would let a weak app credential be guessed offline."""
+    """Keyed because it leaves the server: a bare hash lets weak credentials be guessed offline."""
     from auth.storage import get_or_create_identity_secret
 
     message = b"mcp-connection:" + identity
@@ -213,7 +204,6 @@ def _connection_changed(slot) -> bool:
 
 
 def note_host_access(approval_id, tool_name, arguments) -> None:
-    """Flag a registered call whose approval would reach host paths, so ``/tool-confirm`` can refuse it to an API key."""
     if not approval_id:
         return
     from core.inference.tools import approval_grants_host_access
@@ -258,14 +248,14 @@ def wait_tool_decision(
 ):
     park = bool(getattr(cancel_event, "durable", False))
     run_id = getattr(cancel_event, "durable_run_id", "") or ""
-    # Run ids are account-local, so ask attendance under the same account, or one tenant follower answers for another tenant run.
+    # Run ids are account-local, so attendance must be asked under the same account.
     account_id = getattr(cancel_event, "durable_account_id", "") or ""
     renew_lease = getattr(cancel_event, "renew_lease", None)
 
     def _settle(verdict, reason):
         if not isinstance(slot, dict):
             return verdict
-        # Under the resolver's lock: an Allow committed first wins, else the resolver sees the reason and refuses.
+        # Under the resolver's lock, so an Allow committed first wins.
         with _lock:
             if reason != DECISION_CONNECTION_CHANGED and slot["event"].is_set():
                 verdict, reason = slot["decision"] or "deny", DECISION_ANSWERED
@@ -275,7 +265,6 @@ def wait_tool_decision(
     try:
         if _is_unattended():
             return _settle("deny", DECISION_UNATTENDED)
-        # `waited` resets when a follower is seen; `total` never does. Both bound a park.
         waited = 0.0
         total = 0.0
         last_renew: Optional[float] = None
@@ -287,17 +276,15 @@ def wait_tool_decision(
             waited += 0.5
             total += 0.5
             if not park:
-                # Unchanged: the caller's ceiling is the only one a browser-owned run has ever had.
                 if total >= timeout:
                     return _settle("deny", DECISION_EXPIRED)
                 continue
-            # Durable parks ignore the caller's timeout; this is the attended backstop.
+            # Durable parks ignore the caller's timeout.
             if total >= _DECISION_TIMEOUT:
                 return _settle("deny", DECISION_EXPIRED)
             if run_subscribers.is_attended(run_id, account_id):
-                # Someone is watching, so this is deliberation, not abandonment.
                 waited = 0.0
-                # Renew the RUN lease too, or the sweeper settles it at 1200s and cancels the wait.
+                # Renew the run lease too, or the sweeper settles the run and cancels the wait.
                 if renew_lease is not None and (
                     last_renew is None or total - last_renew >= _LEASE_RENEW_EVERY_S
                 ):
@@ -305,7 +292,6 @@ def wait_tool_decision(
                     try:
                         renew_lease()
                     except Exception:
-                        # A failed renewal is the sweeper's problem; keep collecting the decision.
                         pass
             elif waited >= _PARK_TIMEOUT_S:
                 return _settle("deny", DECISION_EXPIRED)
@@ -321,7 +307,6 @@ def wait_tool_decision(
 
 
 def tool_decision_is_pending(approval_id, session_id = None) -> bool:
-    """True while approval_id still awaits a human; asked of the state, since a reopened tab cannot tell parked calls from answered ones."""
     if not approval_id:
         return False
     with _lock:
@@ -334,7 +319,7 @@ def tool_decision_is_pending(approval_id, session_id = None) -> bool:
 
 
 def abort_tool_decision(slot, approval_id) -> None:
-    """Remove a slot that was announced but never entered ``wait_tool_decision``. Streaming wrappers may stop after ``tool_start`` is yielded and before the loop resumes into ``wait_tool_decision``, leaving no waiter to run the normal cleanup path, so the generator close path calls this explicitly."""
+    """The generator close path must call this if wait_tool_decision was never entered."""
     with _lock:
         if _pending.get(approval_id) is slot:
             _pending.pop(approval_id, None)
@@ -346,7 +331,6 @@ def request_tool_decision(
     cancel_event = None,
     timeout = _DECISION_TIMEOUT,
 ):
-    """Register and wait in one call (when the slot is not needed early)."""
     slot = begin_tool_decision(session_id, approval_id)
     return wait_tool_decision(slot, approval_id, cancel_event = cancel_event, timeout = timeout)
 
@@ -359,7 +343,7 @@ def resolve_tool_decision(
     full_access = False,
     google_approval = False,
 ) -> bool:
-    """Record the user's "allow"/"deny" decision and unblock the loop. Returns ``True`` if a pending call matched, ``False`` otherwise (a stale or duplicate confirmation, or a session-scope mismatch). The first decision wins: once a slot's event is set, a later confirmation for the same id is rejected without mutating the recorded decision, so an Allow can never be flipped to Deny in the window before the waiter reads ``slot["decision"]`` and pops the slot."""
+    """The first decision wins; a later confirmation never changes it."""
     if not approval_id:
         return False
     with _lock:
@@ -398,7 +382,7 @@ def resolve_tool_decision(
             from utils.account_context import run_as
 
             require_tool_access("full")
-            # The tool worker keeps the run's API/UI identity: never acknowledge a grant it would refuse.
+            # The tool worker keeps the run's identity: never acknowledge a grant it would refuse.
             run_as(permissions.account, require_tool_access, "full")
             permissions._full.set()
         slot["decision"] = decision

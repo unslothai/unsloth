@@ -30,17 +30,16 @@ export function textFileKind(name: string, contentType: string, plainText = fals
   return attachmentTextLanguage(name, null) ? "code" : "text";
 }
 
-/** The kind the file bar follows: a React preview gets the HTML page's controls. */
 export function fileBarKind(name: string, contentType: string, plainText = false): TextFileKind | null {
   const kind = textFileKind(name, contentType, plainText);
   return kind === "react" ? "html" : kind;
 }
 
-// Types a blob URL shows without running anything. Anchored, so SVG or smuggled params fail.
+// Blob types that run nothing; anchored so SVG or smuggled params fail.
 const SAFE_TAB_TYPE =
   /^(application\/pdf|image\/(png|jpe?g|gif|webp|avif|bmp)|video\/[\w.+-]+|audio\/[\w.+-]+|text\/plain)\s*(;|$)/i;
 
-/** Type to open a file as in the user's browser, or null if unsafe: a blob URL has Studio's origin. */
+/** null means unsafe: a blob URL has Studio's origin. */
 export function browserTabType(name: string, contentType: string): string | null {
   const kind = textFileKind(name, contentType);
   if (kind) return kind === "html" ? null : "text/plain";

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio smoke filters list only paths they can observe; no unsloth/** and no bare studio/**."""
-
 import re
 from pathlib import Path
 
@@ -33,7 +31,7 @@ EXECUTED = re.compile(r"(?:\./)?(\.github/(?:scripts|actions)/[A-Za-z0-9_./-]+)"
 
 
 def _on(doc):
-    """The `on:` mapping, which PyYAML parses as the boolean True."""
+    """PyYAML parses the `on:` key as the boolean True."""
     return doc.get(True) if True in doc else doc.get("on")
 
 
@@ -49,7 +47,6 @@ def _paths(doc, event: str) -> list[str]:
 
 
 def _step_text(doc) -> str:
-    """Everything a step can execute: run bodies, `uses:` targets, and `with:` values."""
     chunks = []
     for job in doc["jobs"].values():
         for step in job.get("steps") or []:
@@ -77,7 +74,7 @@ SIBLING = re.compile(
 
 
 def _executed_github_paths(doc) -> set[str]:
-    """Follows indirection: a sibling script or prompt file the step reads changes what the job runs."""
+    """Follows sibling scripts and prompt files a step reads, since they change what the job runs."""
     found = set()
     for match in EXECUTED.findall(_step_text(doc)):
         path = _normalise(match)
@@ -162,7 +159,6 @@ def test_the_filter_lists_exactly_the_github_paths_the_steps_execute(name):
 
 
 def test_executed_path_detection_is_not_vacuous():
-    """The scanner must find the helpers every smoke is known to call."""
     doc = _load("studio-ui-smoke.yml")
     executed = _executed_github_paths(doc)
     assert ".github/scripts/boot-studio-api-only.sh" in executed
@@ -174,12 +170,10 @@ def test_executed_path_detection_is_not_vacuous():
 
 
 def _endpoints_curled(doc) -> set[str]:
-    """The /v1 endpoints the workflow's own steps request."""
     return set(re.findall(r"/v1/(chat/completions|messages|responses|models)\b", _step_text(doc)))
 
 
 def _route_decorators(module: Path) -> set[str]:
-    """The route suffixes a module declares, e.g. chat/completions for /v1/chat/completions."""
     text = module.read_text(encoding = "utf-8")
     found = set()
     for path in re.findall(r"@router\.(?:get|post|api_route)\(\s*\"/?([A-Za-z0-9_/{}:]+)\"", text):

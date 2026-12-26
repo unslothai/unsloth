@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-chat file history for /rewind; index work always on the tool's worker thread, never the event
-loop; processes and packages not restored"""
+"""/rewind file history (processes, packages not restored); index on the tool's worker thread, not event loop."""
 
 from __future__ import annotations
 
@@ -15,7 +14,8 @@ import threading
 import time
 import uuid
 import zlib
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -25,10 +25,18 @@ logger = logging.getLogger(__name__)
 
 try:
     import zstandard as _zstandard
-    _ZSTD_C = _zstandard.ZstdCompressor(level = 1)
-    _ZSTD_D = _zstandard.ZstdDecompressor()
 except ImportError:
-    _ZSTD_C = _ZSTD_D = None
+    _zstd = None
+else:
+
+    class _Zstd(threading.local):
+        """A pair per thread: no two threads (or accounts) may use one of these objects at once."""
+
+        def __init__(self):
+            self.compress = _zstandard.ZstdCompressor(level = 1).compress
+            self.decompress = _zstandard.ZstdDecompressor().decompress
+
+    _zstd = _Zstd()
 
 _RAW, _ZLIB, _ZSTD = b"R", b"Z", b"S"
 
@@ -38,11 +46,14 @@ CALL_BUDGET_BYTES = 256 << 20
 CHAT_CAP_CHECKPOINTS = 500
 GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
+PACK_THREADS = 4
+PACK_FILES = 64
+PACK_BYTES = 1 << 20
+PACK_AHEAD_BYTES = 32 << 20
 # Each pass reads every file again; a longer chain of moved text leaves all of them alone.
 MAX_PLAN_PASSES = 10
 # The coarsest file time step (FAT): a write this soon after the last one can carry the same time.
 FRESH_NS = 2_000_000_000
-# Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
 
 # Stands for the digest of a file a move could not copy: it is only there, so no copy may replace it.
@@ -134,7 +145,7 @@ class RewindReport:
 
 
 def set_turn(thread_id: Optional[str], user_message_id: Optional[str]) -> None:
-    """Record which chat turn this request serves. Without both ids nothing is captured."""
+    """Without both ids nothing is captured."""
     _TURN.set((thread_id, user_message_id) if thread_id and user_message_id else None)
 
 
@@ -147,12 +158,12 @@ def tracked(rel: str, exclude: "Iterable[str]") -> bool:
 
 
 def _key(snap_value) -> tuple:
-    # (mtime_ns, size, digest) as `_snapshot_workdir_files` records it; the digest is None off FAT-like volumes.
+    # (mtime_ns, size, digest); the digest is None off FAT-like volumes.
     return (snap_value[0], snap_value[1], snap_value[2] if len(snap_value) > 2 else None)
 
 
 def _probe(workdir: str, rels: "Iterable[str]") -> dict:
-    """Regular files among *rels*, keyed as a walk keys them; one behind a linked folder counts as gone."""
+    """A file behind a linked folder counts as gone."""
     root = os.path.realpath(workdir)
     found = {}
     listings: dict = {}
@@ -197,45 +208,46 @@ class FileHistory:
         self._added = 0  # bytes stored since the last gc
         self._edits: dict = {}  # (chat, workdir, rel) -> blob its last edit_file left
 
-    # Blobs
-
     def _blob_path(self, digest: str) -> str:
         return os.path.join(self.objects, digest[:2], digest[2:])
 
     def _put_blob(self, data: bytes) -> str:
+        return self._store(*self._pack(data))
+
+    def _pack(self, data: bytes) -> tuple:
+        """(digest, size, stored size, payload), the payload None when the store has it. Any thread."""
         digest = hashlib.sha256(data).hexdigest()
-        path = self._blob_path(digest)
         try:
-            stored = os.path.getsize(path)
+            return digest, len(data), os.path.getsize(self._blob_path(digest)), None
         except OSError:
-            stored = None
-        if stored is not None:
-            # The row too: one lost to a crash or a rolled-back call would leave the file uncounted.
-            self._db.execute(
-                "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)",
-                (digest, len(data), stored, time.time()),
-            )
-            return digest
+            pass
         probe = data[: 64 << 10]
-        if _ZSTD_C is not None:
-            codec, compress = _ZSTD, _ZSTD_C.compress
+        if _zstd is not None:
+            codec, compress = _ZSTD, _zstd.compress
         else:
             codec, compress = _ZLIB, lambda chunk: zlib.compress(chunk, 1)
         # Weights and archives do not compress: a probe keeps them from paying for the attempt.
-        if probe and len(compress(probe)) < 0.9 * len(probe):
-            payload = codec + compress(data)
+        packed = compress(probe) if probe else b""
+        if probe and len(packed) < 0.9 * len(probe):
+            payload = codec + (packed if len(probe) == len(data) else compress(data))
         else:
             payload = _RAW + data
-        os.makedirs(os.path.dirname(path), exist_ok = True)
-        tmp = os.path.join(self.objects, "tmp", uuid.uuid4().hex)
-        with open(tmp, "wb") as fh:
-            fh.write(payload)
-        os.replace(tmp, path)
+        return digest, len(data), len(payload), payload
+
+    def _store(self, digest: str, size: int, stored: int, payload: Optional[bytes]) -> str:
+        if payload is not None:
+            path = self._blob_path(digest)
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+            tmp = os.path.join(self.objects, "tmp", uuid.uuid4().hex)
+            with open(tmp, "wb") as fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+        # Also without a payload: a row lost to a crash or a rolled-back call would leave the file uncounted.
         self._db.execute(
-            "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)",
-            (digest, len(data), len(payload), time.time()),
+            "INSERT OR IGNORE INTO blobs VALUES(?,?,?,?)", (digest, size, stored, time.time())
         )
-        self._added += len(payload)
+        if payload is not None:
+            self._added += stored
         return digest
 
     def _get_blob(self, digest: str) -> bytes:
@@ -246,9 +258,9 @@ class FileHistory:
             if codec == _ZLIB:
                 data = zlib.decompress(body)
             elif codec == _ZSTD:
-                if _ZSTD_D is None:
+                if _zstd is None:
                     raise OSError("this file was stored with zstd, which is not installed")
-                data = _ZSTD_D.decompress(body)
+                data = _zstd.decompress(body)
             else:
                 data = body
         except OSError:
@@ -259,8 +271,6 @@ class FileHistory:
         if hashlib.sha256(data).hexdigest() != digest:
             raise OSError("stored copy is damaged")
         return data
-
-    # Known state
 
     def _load_state(self, workdir: str) -> dict:
         state = self._state.get(workdir)
@@ -275,7 +285,7 @@ class FileHistory:
             self._state[workdir] = state
         return state
 
-    def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> _Entry:
+    def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> tuple:
         mtime_ns, size, digest = key
         data, mode = None, None
         fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
@@ -291,10 +301,73 @@ class FileHistory:
             except OSError:
                 data = None
         if data is None or len(data) > MAX_FILE_BYTES:
-            return _Entry(mtime_ns, size, digest, "untracked", None, mode)
+            return _Entry(mtime_ns, size, digest, "untracked", None, mode), None
         if budget is not None:
             budget[0] -= len(data)
-        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode, fresh)
+        return _Entry(mtime_ns, size, digest, "blob", None, mode, fresh), data
+
+    def _capture_all(self, workdir: str, files: list) -> list:
+        """Entries of (rel, key, budget) in order. Reads and stores stay on this thread; pool threads only pack."""
+        entries: list = []
+        batch: list = []
+        size = ahead = 0
+        waiting: deque = deque()
+        placed: set = set()
+        pool = None
+
+        def pack(blobs):
+            return [self._pack(data) for data in blobs]
+
+        def store_oldest():
+            nonlocal ahead
+            owners, length, packed = waiting.popleft()
+            for entry, blob in zip(owners, packed.result()):
+                entry.blob = blob[0]
+                # Packed together, two files of one content both come with a payload.
+                if blob[0] not in placed:
+                    placed.add(self._store(*blob))
+            ahead -= length
+
+        def hand_over():
+            nonlocal ahead
+            while waiting and (waiting[0][2].done() or ahead + size > PACK_AHEAD_BYTES):
+                store_oldest()
+            blobs = [data for _, data in batch]
+            try:
+                packed = pool.submit(pack, blobs)
+            except RuntimeError:
+                packed = Future()
+                packed.set_result(pack(blobs))
+            waiting.append(([entry for entry, _ in batch], size, packed))
+            ahead += size
+
+        try:
+            for file in files:
+                entry, data = self._capture(workdir, *file)
+                entries.append(entry)
+                if data is None:
+                    continue
+                if batch and (len(batch) >= PACK_FILES or size + len(data) > PACK_BYTES):
+                    if pool is None:
+                        threads = min(PACK_THREADS, os.cpu_count() or 1)
+                        pool = ThreadPoolExecutor(
+                            threads, thread_name_prefix = "unsloth-file-history"
+                        )
+                    hand_over()
+                    batch, size = [], 0
+                batch.append((entry, data))
+                size += len(data)
+            if pool is None:
+                for entry, data in batch:
+                    entry.blob = self._put_blob(data)
+            elif batch:
+                hand_over()
+            while waiting:
+                store_oldest()
+        finally:
+            if pool is not None:
+                pool.shutdown(cancel_futures = True)
+        return entries
 
     def _sync(
         self,
@@ -304,9 +377,7 @@ class FileHistory:
         complete: bool = True,
         budget: Optional[list] = None,
     ) -> dict:
-        """Bring the known state up to ``snap``: rel -> (old, new), either side None when absent.
-        ``paths`` limits the sync to those names (edit_file knows its one file); ``complete`` says
-        whether a name missing from ``snap`` is really gone (a capped walk cannot say so)."""
+        """rel -> (old, new); complete says whether a name missing from snap is really gone."""
         state = self._load_state(workdir)
         if paths is None and complete:
             # edit_file records files no walk lists, such as .github/workflows/ci.yml.
@@ -320,6 +391,7 @@ class FileHistory:
         budget = budget or [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
         changes: dict = {}
         names = snap.keys() if first or paths is None else paths
+        todo, files = [], []
         for rel in names:
             if rel not in snap:
                 continue
@@ -330,16 +402,19 @@ class FileHistory:
                 continue
             # Same time and size but not hashed this time: only its content tells whether it changed.
             unhashed = old is not None and key == (old.mtime_ns, old.size, None)
-            new = self._capture(workdir, rel, key, None if unhashed else budget)
+            todo.append((rel, old, same))
+            files.append((rel, key, None if unhashed else budget))
+        for (rel, old, same), new in zip(todo, self._capture_all(workdir, files)):
             if same and new.kind == "untracked":
                 continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
-                old.mtime_ns, old.mode, old.fresh = new.mtime_ns, new.mode, new.fresh
+                old.mtime_ns, old.size = new.mtime_ns, new.size
+                old.mode, old.fresh = new.mode, new.fresh
                 old.digest = old.digest if new.digest is None else new.digest
                 self._db.execute(
-                    "UPDATE workdir_state SET mtime_ns=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
-                    (old.mtime_ns, old.digest, old.mode, workdir, rel),
+                    "UPDATE workdir_state SET mtime_ns=?, size=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
+                    (old.mtime_ns, old.size, old.digest, old.mode, workdir, rel),
                 )
                 continue
             changes[rel] = (old, new)
@@ -430,7 +505,7 @@ class FileHistory:
             return result
         except BaseException:
             self._db.execute("ROLLBACK")
-            self._state.pop(workdir, None)  # rebuilt from the index on next use
+            self._state.pop(workdir, None)
             raise
 
     def needs_baseline(self, workdir: str) -> bool:
@@ -443,8 +518,6 @@ class FileHistory:
                 ).fetchone()
                 is None
             )
-
-    # Hooks around a tool call
 
     def begin(
         self,
@@ -469,8 +542,7 @@ class FileHistory:
                 )
                 changes = self._sync(workdir, snap, paths, complete)
                 if running:
-                    # Another chat's call is writing this folder right now: its writes cannot be told
-                    # apart from ours, so they go to the call that started first and both are flagged.
+                    # Concurrent writes cannot be told apart, so the earliest call owns them and both are flagged.
                     owner = running[0]
                     owner.ambiguous = True
                     others = [call for call in running if call.chat_id != chat_id]
@@ -530,8 +602,7 @@ class FileHistory:
             return checkpoint
 
     def owned_by(self, chat_id, workdir, session_id) -> dict:
-        """Files in ``workdir`` this chat made or brought, and nobody has made anew since -> whether someone
-        else may have made them."""
+        """Files this chat made or brought, not made anew since -> whether someone else may have made them."""
         workdir = os.path.realpath(workdir)
         since, owner, gone = {}, {}, {}
         with self._lock:
@@ -563,7 +634,6 @@ class FileHistory:
         return {rel: unsure for rel, unsure in owner.items() if unsure is not None}
 
     def last_written(self, chat_id, workdir) -> dict:
-        """rel -> digests of what this chat's own calls last left in it."""
         workdir = os.path.realpath(workdir)
         with self._lock:
             last = dict(
@@ -599,9 +669,7 @@ class FileHistory:
             ).fetchone()[0]
 
     def note_moved(self, chat_id, rows, source, since) -> None:
-        """(session, path, digest, name) of each file. A name has one path per session: the path it had
-        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one.
-        *since*: the last checkpoint before the *source* session was looked at."""
+        """since: the last checkpoint before the source session was looked at."""
         with self._lock:
 
             def body():
@@ -621,7 +689,7 @@ class FileHistory:
             self._transaction(None, body)
 
     def moved_files(self, chat_id, session_id) -> dict:
-        """rel -> (digest, name): what this chat last left there, and what it calls the file."""
+        """rel -> (digest of what this chat last left there, the chat's name for the file)"""
         with self._lock:
             return {
                 rel: (digest.removeprefix(OTHERS), name)
@@ -652,8 +720,6 @@ class FileHistory:
                 )
             }
 
-    # Rewind
-
     def rewind(
         self,
         chat_id,
@@ -664,9 +730,7 @@ class FileHistory:
         force = False,
         busy = None,
     ) -> RewindReport:
-        """Put the files ``chat_id`` changed during ``turn_ids`` back to how they were before the
-        first of those turns touched them. ``walk(workdir)`` returns a fresh ``(snapshot, complete)``. Only files
-        this chat changed are touched; one changed since by anything else is skipped as a conflict."""
+        """Only files this chat changed are touched; one changed since by anything else is a conflict."""
         report = RewindReport()
         turn_ids = [t for t in dict.fromkeys(turn_ids) if t]
         if not turn_ids:
@@ -713,8 +777,7 @@ class FileHistory:
                 target.setdefault(rel, (kind, blob, mode))
                 first.setdefault(rel, checkpoint)
         with self._lock:
-            # Edits made since the last call (by the user, or another chat) are stored first, so the
-            # rewind can tell them apart from this chat's own and they stay restorable too.
+            # Store edits by the user or another chat first, to tell them apart from this chat's own.
             self._transaction(
                 workdir,
                 lambda: self._record(
@@ -804,8 +867,6 @@ class FileHistory:
             )
 
     def _folder_stays(self, workdir, rel, version, leaving) -> bool:
-        """Whether a folder is where the file ``rel`` goes and has to stay."""
-
         def unreadable(error):
             raise error
 
@@ -861,7 +922,7 @@ class FileHistory:
         return theirs
 
     def _plan(self, target, theirs, now, last_after, state) -> dict:
-        """rel -> version to leave there. No file loses the last copy of a line this chat did not write."""
+        """No file loses the last copy of a line this chat did not write."""
         goal = {
             rel: version
             if now[rel] == last_after.get(rel) and "untracked" not in (version[0], now[rel][0])
@@ -946,8 +1007,6 @@ class FileHistory:
             return None
         return Counter(line for line in text.splitlines() if line.strip())
 
-    # Retention
-
     def _trim_chat(self, chat_id) -> None:
         with self._lock:
             count = self._db.execute(
@@ -992,7 +1051,6 @@ class FileHistory:
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
-            # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (
                     workdir not in self._active
@@ -1014,13 +1072,11 @@ class FileHistory:
         self._state.pop(workdir, None)
 
     def gc(self) -> int:
-        """Oldest checkpoints go first while the store is over its cap, then unreferenced blobs."""
         with self._lock:
             self._db.execute(
                 "DELETE FROM checkpoints WHERE kind='external' AND id NOT IN (SELECT checkpoint_id FROM file_versions)"
             )
-            # Counts history only: images of the files folders hold now cannot be freed by dropping
-            # checkpoints, and counting them would drop every checkpoint once they pass the cap.
+            # Counts history only: dropping checkpoints cannot free images of files folders hold now.
             while (
                 self._db.execute(
                     "SELECT COALESCE(SUM(stored),0) FROM blobs b"
@@ -1085,9 +1141,7 @@ def _require_plain_dir(
         raise OSError(f"{name} is no longer a plain folder")
 
 
-# POSIX walks the parents as open folders, so a parent swapped for a link between steps fails
-# instead of carrying the write outside. Windows has no dir_fd and keeps the lstat walk. os.rename
-# stands in for os.replace, which takes the same dir_fd arguments but is not listed.
+# Open folder fds stop a parent swapped for a link; os.rename is checked because os.replace is not listed.
 DIR_FD_WALK = (
     {os.open, os.mkdir, os.stat, os.chmod, os.rename, os.unlink, os.rmdir} <= os.supports_dir_fd
     and hasattr(os, "O_DIRECTORY")
@@ -1096,7 +1150,7 @@ DIR_FD_WALK = (
 
 
 def open_dir_below(root: str, parts: "Iterable[str]", create_dirs: bool) -> int:
-    """Descriptor of ``root/parts...``, never following a link at any step; the caller closes it."""
+    """Never follows a link at any step; the caller closes the descriptor."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -1116,7 +1170,7 @@ def open_dir_below(root: str, parts: "Iterable[str]", create_dirs: bool) -> int:
 
 
 def _open_parent(workdir: str, rel: str, create_dirs: bool) -> "tuple[Optional[int], str, str]":
-    """(folder fd or None, name to use with it, full path) for *rel*."""
+    """(folder fd or None, name to use with it, full path)"""
     if not DIR_FD_WALK:
         path = _resolve_inside(workdir, rel, create_dirs)
         return None, path, path
@@ -1217,8 +1271,7 @@ _stores_lock = threading.Lock()
 
 
 def close_store(root) -> None:
-    """Drop and close an account's history before its folders are moved, since an open
-    index blocks the rename on Windows."""
+    """Call before moving an account's folders: an open index blocks the rename on Windows."""
     root = str(root)
     with _stores_lock:
         found = _stores.pop(root, None)
@@ -1228,9 +1281,7 @@ def close_store(root) -> None:
 
 
 def store() -> FileHistory:
-    """The current account's history."""
     from utils.paths.storage_roots import account_path
-
     root = str(account_path("file_history"))
     with _stores_lock:
         found = _stores.get(root)
@@ -1246,7 +1297,6 @@ def begin_call(
     paths = None,
     complete = True,
 ) -> Optional[CallToken]:
-    """Start tracking a tool call of the current turn. None, and nothing done, outside a chat turn."""
     turn = _TURN.get()
     if turn is None or not session_id or not workdir:
         return None

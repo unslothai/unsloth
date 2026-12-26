@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reader decision table: integrated NVIDIA always pread (#19905), a ROCm integrated GPU pread only under host-memory
-pressure, discrete GPUs mmap, UNSLOTH_SAFETENSORS_PREAD=auto|pread|mmap wins. Checksums unchanged. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +31,7 @@ from core.inference.diffusion_families import detect_family  # noqa: E402
 GiB = sp.GiB
 MMAP = {None, "mmap"}
 PLENTY = (100 * GiB, 128 * GiB)  # Strix Halo 128 GB, idle
-TIGHT = (20 * GiB, 128 * GiB)  # 20 GiB free < 32 GiB headroom before the load
+TIGHT = (20 * GiB, 128 * GiB)  # free is under the 32 GiB headroom
 
 requires_backend = pytest.mark.skipif(
     not sp._supports_backend(modeling_utils.safe_open),
@@ -62,7 +59,7 @@ def _gpu(
 ):
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(torch.version, "hip", "7.13" if vendor == "rocm" else None, raising = False)
-    # is_rocm_torch also reads the build tag, which a real ROCm wheel carries in __version__
+    # is_rocm_torch also reads the build tag in __version__.
     monkeypatch.setattr(
         torch,
         "__version__",
@@ -128,7 +125,7 @@ def _run(monkeypatch, tmp_path):
         te, dit = _load(shards)
     for got in (te, dit):
         assert set(got) == {"a", "b"}
-        assert all(torch.equal(got[k], _expected(k)) for k in got)  # checksums unchanged
+        assert all(torch.equal(got[k], _expected(k)) for k in got)
     return {backend for _, backend in seen}
 
 
@@ -141,11 +138,11 @@ def _run(monkeypatch, tmp_path):
             PLENTY,
             None,
             "pread",
-        ),  # integrated NVIDIA (#19905): unchanged, memory never read
+        ),  # integrated NVIDIA (#19905): memory never read
         ("cuda", True, TIGHT, None, "pread"),
         ("cuda", True, PLENTY, "0", "mmap"),
-        ("rocm", True, PLENTY, None, "mmap"),  # ROCm APU, memory free: speed unchanged
-        ("rocm", True, TIGHT, None, "pread"),  # ROCm APU under pressure
+        ("rocm", True, PLENTY, None, "mmap"),
+        ("rocm", True, TIGHT, None, "pread"),
         ("rocm", True, None, None, "mmap"),  # memory unreadable: keep mmap
         ("rocm", True, PLENTY, "pread", "pread"),  # override forces
         ("rocm", True, PLENTY, "1", "pread"),
@@ -153,7 +150,7 @@ def _run(monkeypatch, tmp_path):
         ("rocm", True, TIGHT, "0", "mmap"),
         ("rocm", True, TIGHT, "auto", "pread"),
         ("rocm", False, TIGHT, None, "mmap"),  # discrete Radeon / Instinct
-        ("cuda", False, TIGHT, None, "mmap"),  # discrete NVIDIA
+        ("cuda", False, TIGHT, None, "mmap"),
         ("rocm", None, TIGHT, None, "mmap"),  # unclassifiable
     ],
 )
@@ -178,7 +175,7 @@ def test_rocm_pressure_logs_reason_and_drops_pages(monkeypatch, tmp_path):
     decision = sp.last_reader_decision
     assert decision["reader"] == "pread" and decision["mode"] == "auto"
     assert "< headroom 32.0 GiB" in decision["reason"]
-    # Windows has no posix_fadvise: pread still runs there, the page drop is skipped by design.
+    # Windows has no posix_fadvise: pread runs, page drop is skipped.
     expected_drops = 2 if hasattr(os, "posix_fadvise") else 0  # the diffusers shard's two tensors
     assert sp.fadvise_calls - before == expected_drops
 
@@ -219,7 +216,7 @@ def test_integrated_nvidia_never_drops_pages(monkeypatch, tmp_path):
         (57, 128, 24.3, False),
         (40, 64, 24.3, True),  # 15.7 < 16 (floor beats 25% of 64)
         (41, 64, 24.3, False),
-        (30, 32, 4, False),  # small load on a small box: 26 >= 16
+        (30, 32, 4, False),  # 26 >= 16
     ],
 )
 def test_pressure_rule(available, total, load, pread):
@@ -284,7 +281,7 @@ def test_rocm_is_integrated(monkeypatch, hip, status, expected):
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: status)
     assert host_pinning.rocm_is_integrated("cuda") is expected
     if hip:
-        assert host_pinning.cuda_is_integrated("cuda") is False  # NVIDIA rule never sees a ROCm APU
+        assert host_pinning.cuda_is_integrated("cuda") is False
 
 
 def _fp32_shard(tmp_path, name = "text_encoder"):
@@ -372,7 +369,7 @@ def test_integrated_nvidia_converting_fp32_shard_still_pread(monkeypatch, tmp_pa
 
 @requires_backend
 def test_windows_rocm_ample_memory_keeps_the_commit_rule(monkeypatch, tmp_path):
-    # Windows converting loads read through pread for commit (#14513), as on main; the reason says so
+    # Windows converting loads use pread for commit charge (#14513), even with ample memory.
     _gpu(monkeypatch, "rocm", True, PLENTY, platform = "win32")
     sp.last_reader_decision = None
     path = _fp32_shard(tmp_path)
@@ -415,7 +412,7 @@ def test_checkpoint_bytes_counts_a_modular_snapshot(tmp_path):
 def test_rocm_gate_weighs_the_whole_modular_snapshot(monkeypatch, tmp_path, tight):
     shards = _modular_snapshot(tmp_path)
     whole = sum(p.stat().st_size for p in shards.values())
-    # one component alone stays above the 16 GiB floor; the snapshot crosses it only when tight
+    # One component alone stays above the 16 GiB floor; only the whole snapshot crosses it.
     available = 16 * GiB + whole - (1 if tight else -1024)
     _gpu(monkeypatch, "rocm", True, (available, 64 * GiB))
     seen = _spy(monkeypatch)

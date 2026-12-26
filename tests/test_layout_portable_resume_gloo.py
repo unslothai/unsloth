@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer checkpoints resumed on another parallel layout (gloo CPU, fp32 LoRA): a checkpoint written under
-tensor parallel (tp 2), pipeline parallel (pp 2) or expert parallel (ep 2) resumes in one process, a one-process
-checkpoint resumes under tp 2 / pp 2 / ep 2, and a tp 2 one under pp 2. The resumed steps (loss, gradient norm,
-the LoRA gradients of the first resumed step in one process) and the final adapter match an uninterrupted
-one-process run; the resharding path provably ran. On the saved layout the per-rank fast path stays bitwise and
-the resharding path does not run. bitsandbytes 8-bit AdamW: tp 2 -> one process requantizes the float32 moments."""
-
 import multiprocessing
 import os
 
@@ -31,7 +24,7 @@ from test_tp_native_gloo import (  # noqa: E402
     _trainer_args,
 )
 
-_ADAM_EPS = 1e-4  # as test_tp_env_gloo / test_pp_env_gloo: fp32 reduction-order noise stays tiny
+_ADAM_EPS = 1e-4  # A large Adam eps keeps fp32 reduction-order noise tiny.
 _ENV_KEYS = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
@@ -42,7 +35,7 @@ _ENV_KEYS = (
     "ACCELERATE_USE_FSDP",
 )
 OLMOE = "hf-internal-testing/tiny-random-OlmoeForCausalLM"
-_STEPS, _SAVE_AT, _BATCH = 4, 2, 2  # global batch of 2 rows per step, no accumulation
+_STEPS, _SAVE_AT, _BATCH = 4, 2, 2
 LAYOUTS = {
     "one": (1, {}),
     "tp2": (2, {"UNSLOTH_TP_SIZE": "2"}),
@@ -53,7 +46,7 @@ LAYOUTS = {
 
 
 def _bnb_8bit_everywhere():
-    # bitsandbytes keeps 32-bit state below min_8bit_size (4096) elements: every tiny LoRA factor would.
+    # bitsandbytes keeps 32-bit state below min_8bit_size, which every tiny LoRA factor is.
     import bitsandbytes as bnb
     for cls in (bnb.optim.AdamW, bnb.optim.AdamW8bit):
         init = cls.__init__
@@ -95,7 +88,7 @@ def _case(
     from unsloth.models.fsdp2_native import _inner_optimizer as _inner
     from unsloth.models._utils import patch_gradient_accumulation_fix
 
-    patch_gradient_accumulation_fix(transformers.Trainer)  # Unsloth's Trainer.__init__
+    patch_gradient_accumulation_fix(transformers.Trainer)
     if optim == "adamw_8bit":
         _bnb_8bit_everywhere()
     calls = {"weights": 0, "optimizer": 0, "named": 0}
@@ -187,7 +180,7 @@ def _case(
         vocab = 1000
     g = torch.Generator().manual_seed(1)
     data = _Rows(list(torch.randint(1, vocab, (_STEPS * _BATCH, 9), generator = g)))
-    # Expert parallel and FSDP2 ranks read their own rows (data parallel); tp / pp ranks read the same rows.
+    # Expert parallel and FSDP2 ranks read their own rows; tp / pp ranks read the same rows.
     data_parallel = "UNSLOTH_PARALLEL" in os.environ or "UNSLOTH_FSDP2" in os.environ
     bs = _BATCH // world if data_parallel else _BATCH
     args = _trainer_args(
@@ -203,7 +196,7 @@ def _case(
     trainer = SequentialTrainer(model = fresh(), args = args, train_dataset = data, callbacks = [Grads()])
     trainer.train(resume_from_checkpoint = resume_from)
     final = os.path.join(tmp, out, "final")
-    trainer.save_model(final)  # the 1-GPU adapter on every layout (collective)
+    trainer.save_model(final)  # save_model is collective.
     import torch.distributed as dist
 
     if dist.is_initialized():
@@ -273,7 +266,7 @@ def _worker(rank, world, port, tmp, env, kwargs):
 
 
 def _run(tmp, layout, **kwargs):
-    """One arm in `tmp` (kept between arms: checkpoints are read by later ones); rank 0's result."""
+    """`tmp` is kept between arms, since later arms read its checkpoints."""
     world, env = LAYOUTS[layout]
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
@@ -306,7 +299,7 @@ def _family_of(layouts):
 
 @pytest.fixture(scope = "module")
 def refs(tmp_path_factory):
-    """{(family, optim): (tmp, uninterrupted one-process run)}; its checkpoint-2 is the one-process checkpoint."""
+    """Its checkpoint-2 is the one-process checkpoint."""
     cache = {}
 
     def get(family, optim = "adamw_torch"):
@@ -338,7 +331,6 @@ def _close(
     grads = True,
 ):
     assert got["steps"] == want["steps"] == [1, 2, 3, 4], (what, got["steps"])
-    # Steps 1-2 come from the checkpoint's trainer_state.json; 3-4 ran after the resume.
     assert got["losses"][2:] == pytest.approx(want["losses"][2:], rel = rel), (
         what,
         got["losses"],
@@ -350,7 +342,7 @@ def _close(
         want["grad_norms"],
     )
     if grads:
-        step = _SAVE_AT + 1  # the first step after the resume
+        step = _SAVE_AT + 1
         assert set(got["grads"][step]) == set(want["grads"][step]) and got["grads"][step], what
         for name, g in want["grads"][step].items():
             torch.testing.assert_close(
@@ -367,8 +359,6 @@ def _needs_pipelining(layouts):
     if any(layout in ("ep2", "fsdp2") for layout in layouts):
         import transformers
         if int(transformers.__version__.split(".")[0]) < 5:
-            # transformers 4.x Trainer.train restores the checkpoint's per-device batch size on resume (5.x only
-            # with auto_find_batch_size), so a data parallel checkpoint resumes in one process on other rows.
             pytest.skip("transformers 4.x resumes with the checkpoint's per-device batch size")
     if "pp2" not in layouts:
         return
@@ -397,7 +387,7 @@ def test_parallel_checkpoint_resumes_in_one_process(saved, refs):
         out = f"to_one_{saved}",
         resume_from = os.path.join(tmp, f"src_{saved}", f"checkpoint-{_SAVE_AT}"),
     )
-    assert got["calls"]["named"] == 1, got["calls"]  # the name-keyed optimizer load ran
+    assert got["calls"]["named"] == 1, got["calls"]
     _close(got, ref, f"{saved} -> one")
 
 
@@ -443,9 +433,7 @@ def test_same_layout_resume_keeps_the_rank_files(layout, refs):
     src_dir = f"src_{layout}"
     if not os.path.isdir(os.path.join(tmp, src_dir)):
         _run(tmp, layout, ckpt = ckpt, family = family, out = src_dir)
-    src = _run(
-        tmp, layout, ckpt = ckpt, family = family, out = f"again_{layout}"
-    )  # uninterrupted, same layout
+    src = _run(tmp, layout, ckpt = ckpt, family = family, out = f"again_{layout}")
     got = _run(
         tmp,
         layout,
@@ -469,7 +457,6 @@ def _worst(got, want):
 
 
 def _without_optimizer(tmp, src, name):
-    """A copy of `src` without optimizer.pt and the per-rank files: a resume of it starts with fresh moments."""
     import shutil
 
     dst = os.path.join(tmp, name)
@@ -513,8 +500,7 @@ def test_eight_bit_resume_between_tensor_parallel_and_one_process(refs):
     assert to_one["optimizer"].startswith("bitsandbytes") and from_one["optimizer"].startswith(
         "bitsandbytes"
     )
-    # 8-bit blocks follow each rank's shard, so tp 2 and one process already differ uninterrupted (the noise
-    # floor); a requantized resume stays within it, a resume with fresh moments (the control) does not.
+    # 8-bit blocks follow each shard, so tp 2 differs from one process even uninterrupted.
     floor = _worst(src["adapter"], ref["adapter"])
     worst = {
         arm: _worst(r["adapter"], ref["adapter"])
@@ -527,8 +513,7 @@ def test_eight_bit_resume_between_tensor_parallel_and_one_process(refs):
 
 
 def test_frozen_saved_tensors_are_restored_on_another_layout(tmp_path):
-    """An inactive second adapter (frozen, saved by PEFT under <checkpoint>/aux) comes back from a one-process
-    checkpoint under pp 2 with its saved values, not the fresh ones (tensor parallel takes one adapter)."""
+    """This runs under pp 2 because tensor parallel takes one adapter."""
     _needs_pipelining(["pp2"])
     tmp = str(tmp_path)
     ckpt = _save_checkpoint("llama", os.path.join(tmp, "base"), {"num_hidden_layers": 4})
@@ -546,13 +531,11 @@ def test_frozen_saved_tensors_are_restored_on_another_layout(tmp_path):
         set(got["aux"]) - set(src["aux"])
     )[:4]
     for key, value in got["aux"].items():
-        assert float(src["aux"][key].abs().max()) == 0.25, key  # the saved, perturbed values
+        assert float(src["aux"][key].abs().max()) == 0.25, key
         torch.testing.assert_close(value, src["aux"][key], msg = key)
 
 
 def test_named_adapter_checkpoint_resumes_under_tensor_parallel(tmp_path):
-    """The model's only adapter is not "default": PEFT saves it in <checkpoint>/<name>, and a one-process
-    checkpoint of it resumes under tp 2 as the uninterrupted run continued."""
     tmp = str(tmp_path)
     ckpt = _save_checkpoint("llama", os.path.join(tmp, "base"), {"num_hidden_layers": 4})
     kw = dict(ckpt = ckpt, family = "llama", adapter_name = "main")
@@ -575,8 +558,7 @@ def _portable_module():
 
 
 def test_positional_state_keeps_the_optimizer_parameter_order():
-    """A 1-GPU (int-keyed) optimizer state maps through the optimizer's own order, not module order: a group
-    built as [second, first] keeps each moment on its own parameter."""
+    """A 1-GPU int-keyed optimizer state maps by the optimizer's parameter order, not module order."""
     portable = _portable_module()
     model = torch.nn.Sequential(
         torch.nn.Linear(2, 2, bias = False), torch.nn.Linear(2, 2, bias = False)
@@ -592,9 +574,6 @@ def test_positional_state_keeps_the_optimizer_parameter_order():
 
 
 def test_one_process_checkpoint_with_modules_to_save_resumes_under_tensor_parallel(tmp_path):
-    """A trained plain tensor (modules_to_save) next to the LoRA DTensors: tensor parallel splits the optimizer
-    group into a DTensor and a plain group, the 1-GPU checkpoint has one; the positions (and the LR scheduler's
-    per-group entries) still map."""
     tmp = str(tmp_path)
     ckpt = _save_checkpoint("llama", os.path.join(tmp, "base"), {"num_hidden_layers": 4})
     kw = dict(ckpt = ckpt, family = "llama", modules_to_save = ["lm_head"])
@@ -609,8 +588,7 @@ def test_one_process_checkpoint_with_modules_to_save_resumes_under_tensor_parall
     tp_ref = _run(tmp, "tp2", out = "mts_tp2_ref", **kw)
 
     assert got["calls"]["weights"] == 1 and got["calls"]["optimizer"] == 1, got["calls"]
-    # tp 2's own spread from one process on the vocab-sized lm_head gradient (2e-4 relative in the grad norm) is
-    # above the shared tolerance: compared with the uninterrupted tp 2 run, and its loss with one process.
+    # tp 2's own lm_head gradient spread exceeds the shared tolerance, so compare with uninterrupted tp 2.
     assert got["losses"][2:] == pytest.approx(src["losses"][2:], rel = 1e-5), (
         got["losses"],
         src["losses"],
@@ -746,8 +724,7 @@ def _run_gate(tmp, **kwargs):
 
 @pytest.mark.parametrize("full", [False, True], ids = ["lora", "full_finetuning"])
 def test_portable_optimizer_is_skipped_for_full_finetuning(full, tmp_path):
-    """tp 2 save: LoRA (a small share of the model) gathers and writes the 1-GPU optimizer.pt; full finetuning
-    over the byte budget (set to 1 KiB here, a tiny model's moments) gathers nothing and writes none."""
+    """max_gb 2**-20 is a 1 KiB budget."""
     for rank, r in enumerate(_run_gate(str(tmp_path), full = full, max_gb = 2**-20)):
         if full:
             assert r["gathers"] == 0 and not r["written"], (rank, r)

@@ -229,8 +229,7 @@ def _compiled(
 
 
 def _plain(*tensors):
-    """Detached: requires_grad and view guards unlike the probe's make Dynamo recompile. The weight is passed as is,
-    so each width gets its own kernels: a width-generic weight-gradient reduction measured 4-15% slower."""
+    """Detached: differing requires_grad guards make Dynamo recompile."""
     return tuple(t.detach() if t.requires_grad else t for t in tensors)
 
 

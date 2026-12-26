@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Op schemas are inferred from annotations. Under `from __future__ import annotations` they are strings that
-torch must resolve itself, and older torch resolves only a few names (a failure is swallowed or breaks import).
-Functions registered as ops in such modules may only use annotations proven to infer on the torch floor (2.6)."""
+"""Older torch cannot infer op schemas from some string annotations; floor is 2.6."""
 
 import ast
 import pathlib
 
 UNSLOTH = pathlib.Path(__file__).resolve().parents[1] / "unsloth"
 
-# Every annotation string inferred cleanly on torch 2.6.0 and 2.16 nightly.
 _SAFE = {
     "torch.Tensor",
     "Optional[torch.Tensor]",
@@ -18,11 +15,10 @@ _SAFE = {
     "bool",
     "float",
     "None",
-    # Multi-output ops: the builtin generic resolves on torch 2.6, 2.10 and 2.15 (typing.Tuple does not on 2.6).
+    # typing.Tuple does not infer on torch 2.6; the builtin tuple does.
     "tuple[torch.Tensor, torch.Tensor]",
     "tuple[torch.Tensor, torch.Tensor, torch.Tensor]",
 }
-# Calls / decorators that infer a schema from the function they are given.
 _REGISTRARS = {"custom_op", "triton_op", "infer_schema", "_opaque_under_compile"}
 
 
@@ -47,7 +43,6 @@ def _registered(tree):
         if any(_name(d) in _REGISTRARS for d in fn.decorator_list):
             out[fn.name] = fn
     for node in ast.walk(tree):
-        # torch.library.triton_op(name, ...)(fn)
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Call)

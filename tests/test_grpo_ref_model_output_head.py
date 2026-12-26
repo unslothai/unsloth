@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full fine-tuning with beta > 0 scores a separate ref_model: its log-probs need its own head, not the policy's."""
+"""A separate ref_model needs its own output head for log-probs."""
 
 import ast
 import textwrap
@@ -34,7 +34,7 @@ def _lm_head_assignment():
                     segments.setdefault(
                         (node.lineno, target.id), ast.get_source_segment(source, node)
                     )
-    # First binding of each name, in source order: the head lookup, before any fallback rebinding.
+    # First binding of each name is the head lookup.
     first = {}
     for (_, name), segment in sorted(segments.items()):
         first.setdefault(name, segment)
