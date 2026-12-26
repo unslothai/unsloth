@@ -101,5 +101,18 @@ export const nearView = (
   viewport: number,
 ) => top + height >= scrollTop - viewport && top <= scrollTop + viewport * 2;
 
+/** The one tile Tab stops at: the last used while it is drawn, else the first in view. */
+export function tabStop(
+  spots: readonly WallSpot[],
+  scrollTop: number,
+  viewport: number,
+  used: number,
+): number {
+  const drawn = (spot?: WallSpot) => !!spot && nearView(spot, scrollTop, viewport);
+  if (drawn(spots[used])) return used;
+  const first = spots.findIndex(({ top }) => top >= scrollTop);
+  return first < 0 ? spots.findIndex(drawn) : first;
+}
+
 export const wideScale = (width: number) =>
   Math.min(1.6, Math.max(1, Math.sqrt(width / 1400)));

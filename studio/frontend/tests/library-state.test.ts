@@ -10,6 +10,7 @@ import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
+import { settleEach } from "../src/lib/settle-each.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -336,6 +337,7 @@ test("undoing a mirrored star leaves a newer toggle of it alone", () => {
     zustand,
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT },
     "@/i18n": { translate: (key: string) => key },
+    "@/lib/settle-each": { settleEach },
     "@/lib/toast": { toast: {} },
     "./api": {},
   });

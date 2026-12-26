@@ -90,11 +90,17 @@ import {
   archiveFromWall,
   deleteFromWall,
   fileIdOf,
+  finishDeletes,
   moveOnWall,
 } from "./wall-actions";
 import {
   type WallMedia,
+  clockText,
   finishedItem,
+  making,
+  originOn,
+  ready,
+  starredGroups,
   tileMembers,
   tileMoves,
   wallMedia,
@@ -109,6 +115,7 @@ import {
   nearView,
   spotBeside,
   spotInColumn,
+  tabStop,
   wallHeight,
   wideScale,
 } from "./wall-layout";
@@ -143,11 +150,6 @@ const FILES: Record<WallMedia, string> = {
   audio: "clips",
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
-
-const formatClock = (seconds: number) => {
-  const whole = Math.round(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-};
 
 function PendingTile({
   tile,
@@ -221,7 +223,10 @@ function HoverClip({ item }: { item: LibraryItem }) {
   ) : null;
 }
 
-function AudioFace({ item }: { item: LibraryItem }) {
+function AudioFace({
+  item,
+  tabIndex,
+}: { item: LibraryItem; tabIndex?: number }) {
   const playing = useLibraryAudioPlaying(item.id);
   const peaks = useLibraryAudioPeaks(
     item,
@@ -248,8 +253,8 @@ function AudioFace({ item }: { item: LibraryItem }) {
       <div className="flex min-w-0 items-center gap-3 pr-16">
         <button
           type="button"
-          aria-label={playing ? "Pause" : "Play"}
-          aria-pressed={playing}
+          tabIndex={tabIndex}
+          aria-label={`${playing ? "Pause" : "Play"}: ${wallName(item)}`}
           onClick={() => void toggleLibraryAudio(item)}
           className="relative z-10 flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground text-background outline-none transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
         >
@@ -287,7 +292,7 @@ function AudioFace({ item }: { item: LibraryItem }) {
         ))}
         {seconds ? (
           <span className="pl-2.5 text-ui-12 tabular-nums text-muted-foreground">
-            {formatClock(seconds)}
+            {clockText(seconds)}
           </span>
         ) : null}
       </div>
@@ -300,6 +305,7 @@ function TileButton({
   icon,
   pressed,
   side = "bottom",
+  tabIndex,
   onClick,
   className,
 }: {
@@ -307,6 +313,7 @@ function TileButton({
   icon: IconSvgElement;
   pressed?: boolean;
   side?: "top" | "bottom";
+  tabIndex?: number;
   onClick: () => void;
   className?: string;
 }) {
@@ -315,6 +322,7 @@ function TileButton({
       <TooltipTrigger asChild={true}>
         <button
           type="button"
+          tabIndex={tabIndex}
           aria-label={label}
           aria-pressed={pressed}
           onClick={onClick}
@@ -373,6 +381,7 @@ const WallTile = memo(function WallTile({
   picking,
   ticked,
   active,
+  stop,
   onPress,
   fresh,
   tileAction,
@@ -385,6 +394,7 @@ const WallTile = memo(function WallTile({
   picking: boolean;
   ticked: boolean;
   active: boolean;
+  stop: boolean;
   onPress: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
   tileAction: (item: LibraryItem) => WallAction | null;
   menuItems?: (item: LibraryItem) => ReactNode;
@@ -400,9 +410,11 @@ const WallTile = memo(function WallTile({
   const name = wallName(item);
   const seconds = item.media?.durationS;
   const action = tileAction(item);
+  const tabIndex = stop ? undefined : -1;
   const open = (
     <button
       type="button"
+      tabIndex={tabIndex}
       data-open=""
       aria-label={`${picking ? "Select" : "Open"}: ${name || media}`}
       title={item.name === (item.fileName ?? item.name) ? undefined : name}
@@ -461,7 +473,7 @@ const WallTile = memo(function WallTile({
           {media === "video" && hovered && <HoverClip item={item} />}
         </div>
       ) : (
-        <AudioFace item={item} />
+        <AudioFace item={item} tabIndex={tabIndex} />
       )}
       {open}
       {picking ? (
@@ -478,7 +490,7 @@ const WallTile = memo(function WallTile({
           )}
           <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden">
             {visual && media === "video" && seconds ? (
-              <span className={TILE_NOTE}>{formatClock(seconds)}</span>
+              <span className={TILE_NOTE}>{clockText(seconds)}</span>
             ) : null}
             {item.media?.draft && <span className={TILE_NOTE}>Draft</span>}
           </span>
@@ -501,6 +513,7 @@ const WallTile = memo(function WallTile({
                 open={menuOpen}
                 onOpenChange={setMenuOpen}
                 leadingItems={menuItems?.(item)}
+                tabIndex={tabIndex}
                 className={
                   visual
                     ? cn(
@@ -512,6 +525,7 @@ const WallTile = memo(function WallTile({
               />
             </span>
             <TileButton
+              tabIndex={tabIndex}
               label={favorite ? "Remove from favorites" : "Add to favorites"}
               icon={StarPointedIcon}
               pressed={favorite}
@@ -535,6 +549,7 @@ const WallTile = memo(function WallTile({
           <div className="pointer-events-none absolute right-2 bottom-2 flex">
             {visual && action && (
               <TileButton
+                tabIndex={tabIndex}
                 label={action.label}
                 icon={action.icon}
                 side="top"
@@ -579,11 +594,13 @@ export interface WallAction {
 export function ExampleTile({
   example,
   active,
+  stop = true,
   onUse,
   toolStart,
 }: {
   example: WallExample;
   active: boolean;
+  stop?: boolean;
   onUse: (example: WallExample, use: ExampleUse) => void;
   toolStart?: ToolStart;
 }) {
@@ -595,6 +612,7 @@ export function ExampleTile({
   const act = () =>
     toolStart ? toolStart.onPick(example) : onUse(example, "edit");
   const [keyboard, setKeyboard] = useState(false);
+  const tabIndex = stop ? undefined : -1;
   return (
     <div
       className="group group/tile @container/tile absolute inset-0"
@@ -612,6 +630,7 @@ export function ExampleTile({
       />
       <button
         type="button"
+        tabIndex={tabIndex}
         data-open=""
         aria-label={
           toolStart ? `${toolStart.label}: ${example.name}` : example.name
@@ -629,6 +648,7 @@ export function ExampleTile({
         >
           <GalleryItemMenu
             variant="overlay"
+            tabIndex={tabIndex}
             className={cn(
               TILE_BUTTON,
               "pointer-coarse:bg-black/45 [&_svg]:size-5!",
@@ -646,6 +666,7 @@ export function ExampleTile({
           />
         </span>
         <TileButton
+          tabIndex={tabIndex}
           label={star.favorite ? "Remove from favorites" : "Add to favorites"}
           icon={StarPointedIcon}
           pressed={star.favorite}
@@ -658,6 +679,7 @@ export function ExampleTile({
       {versions > 1 && !toolStart && <VersionCount count={versions} />}
       <div className="pointer-events-none absolute right-2 bottom-2 flex">
         <TileButton
+          tabIndex={tabIndex}
           label={action.label}
           icon={action.icon}
           side="top"
@@ -702,8 +724,10 @@ export function MediaWall({
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const origin = useCreateView((s) => s.origin);
   const tab = useCreateView((s) => s.favorites) && kind === "image";
+  const origin = useCreateView((s) =>
+    originOn(s.everything && !tab ? null : kind, s.origin),
+  );
   const starred = useCreateView((s) => s.starred) || tab;
   const openFavorites = useCreateView((s) => s.setFavorites);
   const showNew = useCreateView((s) => s.showNew);
@@ -716,7 +740,7 @@ export function MediaWall({
 
   useEffect(() => {
     if (!active) return;
-    void refresh();
+    void refresh().then(finishDeletes);
     const stops = GALLERY_KINDS.map((kind) =>
       subscribeGalleryChanged(kind, () => void refresh()),
     );
@@ -773,21 +797,31 @@ export function MediaWall({
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
 
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
+  const [news, setNews] = useState("");
+  const before = useRef<ReadonlySet<string>>(NOTHING);
   useLayoutEffect(() => {
-    const before = lastRunning.current;
+    const last = lastRunning.current;
     lastRunning.current = running;
-    if (running.length > before.length) {
+    if (running.length > last.length) {
+      before.current = new Set(useLibraryStore.getState().items.map(({ id }) => id));
+      setNews(making(kind, running.length));
       setSettling([]);
       if (active) showNew();
       scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (running.length < before.length && active) {
-      setSettling(before.slice(running.length));
+    } else if (running.length < last.length && active) {
+      setSettling(last.slice(running.length));
       void refresh().finally(() => {
         setSettling([]);
+        const { items } = useLibraryStore.getState();
+        const made = items.filter(
+          ({ id }) => !before.current.has(id) && wallMedia(id) === kind,
+        );
+        setNews(ready(kind, made.map(wallName)));
+        before.current = new Set(items.map(({ id }) => id));
         land(true);
       });
     }
-  }, [running, active, refresh, showNew, land]);
+  }, [running, active, refresh, showNew, kind, land]);
   const pending = useMemo(
     () => (settling.length > 0 ? [...running, ...settling] : running),
     [running, settling],
@@ -830,7 +864,9 @@ export function MediaWall({
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
     if (!active) return;
-    const now = kept(picked, order);
+    // Nothing left to pick from: the bar goes too.
+    const now =
+      picked.on && order.length === 0 ? NO_SELECTION : kept(picked, order);
     if (now !== picked) setPicked(now);
   }, [active, picked, order, setPicked]);
   useEffect(
@@ -982,6 +1018,10 @@ export function MediaWall({
     },
   });
 
+  const groups = useMemo(
+    () => starredGroups(all, favorites),
+    [all, favorites],
+  );
   const query = useCreateView((s) => s.query);
   const narrowed = starred || origin !== "all" || query.trim() !== "";
   const shown = narrowed ? [] : pending;
@@ -1036,6 +1076,16 @@ export function MediaWall({
     const count = columnCount(tileHeight, TILE_HEIGHT.initial, view.width);
     return columnSpots(all, view.width, count, GAP);
   }, [pendingRatios, items, offered, kind, view.width, tileHeight]);
+  const [used, setUsed] = useState<string | null>(null);
+  const stopAt = Math.max(
+    shown.length,
+    tabStop(
+      spots,
+      view.top,
+      view.height,
+      places.indexOf(used ?? "") + shown.length,
+    ),
+  );
   const nothing = items.length === 0 && shown.length === 0 && !offered;
   const waiting =
     nothing &&
@@ -1051,6 +1101,7 @@ export function MediaWall({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
+      <output className="sr-only">{news}</output>
       <div
         ref={scroller}
         data-testid="media-wall"
@@ -1118,7 +1169,11 @@ export function MediaWall({
           )
         ) : (
           <>
-            <ul className="relative" style={{ height: wallHeight(spots) }}>
+            <ul
+              className="relative"
+              onFocus={() => setUsed(focusedId())}
+              style={{ height: wallHeight(spots) }}
+            >
               {spots.map((style, index) => {
                 if (!nearView(style, view.top, view.height)) return null;
                 const tile = shown[index];
@@ -1135,6 +1190,7 @@ export function MediaWall({
                       <ExampleTile
                         example={example}
                         active={active}
+                        stop={index === stopAt}
                         onUse={onExample as NonNullable<typeof onExample>}
                         toolStart={toolStart}
                       />
@@ -1167,10 +1223,14 @@ export function MediaWall({
                         versions={
                           stacks[index - shown.length].versions.length
                         }
-                        favorite={favorites.has(item.id)}
+                        favorite={
+                          favorites.has(item.id) ||
+                          groups.has(item.audio?.groupId ?? "")
+                        }
                         picking={picked.on}
                         ticked={picked.ids.has(item.id)}
                         active={active}
+                        stop={index === stopAt}
                         fresh={fresh.has(item.id)}
                         tileAction={tileAction}
                         onPress={press}

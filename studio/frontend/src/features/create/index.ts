@@ -21,6 +21,8 @@ export {
   ComposerSlot,
   ComposerToggle,
   RunArrow,
+  keepPlace,
+  keepQueuePlace,
   StopRing,
 } from "./composer";
 export {

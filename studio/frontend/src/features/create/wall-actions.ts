@@ -10,6 +10,7 @@ import {
   notifyArchiveChanged,
   notifyGalleryChanged,
 } from "@/lib/gallery-flags";
+import { settleEach } from "@/lib/settle-each";
 import { toast } from "@/lib/toast";
 import { offerUndoDelete } from "@/lib/undoable-delete";
 
@@ -77,7 +78,7 @@ async function change(
   const done: string[] = [];
   try {
     await useLibraryStore.getState().patchMedia(ids, patch, async () => {
-      const results = await Promise.allSettled(ids.map(request));
+      const results = await settleEach(ids, request);
       results.forEach(
         (result, i) => result.status === "fulfilled" && done.push(ids[i]),
       );
@@ -107,6 +108,43 @@ const setArchived = (
 
 const idsOf = (items: readonly LibraryItem[]) => items.map(({ id }) => id);
 
+// What was deleted when the page closed. The browser drops part of many last requests, and those pictures
+// would stay in the archive.
+const UNFINISHED_KEY = "unsloth_create_unfinished_deletes";
+
+const readUnfinished = (): string[] => {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(UNFINISHED_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+};
+
+function keepUnfinished(ids: readonly string[]) {
+  try {
+    if (ids.length === 0) localStorage.removeItem(UNFINISHED_KEY);
+    else localStorage.setItem(UNFINISHED_KEY, JSON.stringify(ids));
+  } catch {
+  }
+}
+
+/** Ends what a closed page left. A picture restored since then stays. */
+export async function finishDeletes() {
+  const unfinished = readUnfinished();
+  const { items, status } = useLibraryStore.getState();
+  if (unfinished.length === 0 || status !== "ready") return;
+  const archive = new Set(
+    items.filter(({ archived }) => archived).map(({ id }) => id),
+  );
+  const doomed = unfinished.filter((id) => archive.has(id));
+  const results = await settleEach(doomed, (id) =>
+    send(id, "DELETE", { mayBeGone: true }),
+  );
+  keepUnfinished(doomed.filter((_, i) => results[i].status === "rejected"));
+  if (doomed.length > 0) announce(doomed, true);
+}
+
 export async function deleteFromWall(items: readonly LibraryItem[]) {
   const gone = await setArchived(idsOf(items), true, "Could not delete");
   if (gone.length === 0) return;
@@ -127,13 +165,18 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
             .items.filter(({ archived }) => !archived)
             .map(({ id }) => id),
         );
-        await Promise.all(
-          gone
-            .filter((id) => !kept.has(id))
-            .map((id) =>
-              send(id, "DELETE", { keepalive: leaving, mayBeGone: true }),
-            ),
-        );
+        const doomed = gone.filter((id) => !kept.has(id));
+        const remove = (id: string) =>
+          send(id, "DELETE", { keepalive: leaving, mayBeGone: true });
+        // A closing page runs nothing later, so all of them go out now.
+        if (leaving) {
+          keepUnfinished([...readUnfinished(), ...doomed]);
+          await Promise.all(doomed.map(remove));
+        } else {
+          const results = await settleEach(doomed, remove);
+          const failed = results.find(({ status }) => status === "rejected");
+          if (failed?.status === "rejected") throw failed.reason;
+        }
         if (!leaving) announce(gone, true);
       },
     },

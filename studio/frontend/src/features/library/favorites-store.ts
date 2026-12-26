@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 import { translate } from "@/i18n";
+import { settleEach } from "@/lib/settle-each";
 import { toast } from "@/lib/toast";
 import { errorMessage, getLibraryFavorites, updateLibraryItem } from "./api";
 
@@ -114,7 +115,7 @@ export const useLibraryFavoritesStore = create<FavoritesState>((set, get) => {
 
 export async function setFavorites(ids: readonly string[], favorite: boolean): Promise<void> {
   const marks = ids.map((id) => useLibraryFavoritesStore.getState().mark(id, favorite));
-  const results = await Promise.allSettled(ids.map((id) => updateLibraryItem(id, { favorite })));
+  const results = await settleEach(ids, (id) => updateLibraryItem(id, { favorite }));
   results.forEach((result, i) => {
     marks[i].settle();
     if (result.status === "rejected") marks[i].undo();

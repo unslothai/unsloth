@@ -6,7 +6,29 @@ import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
 export type WallMedia = "image" | "video" | "audio";
-export type WallOrigin = "all" | "created" | "edits";
+const AUDIO_TOOLS = [
+  "speak",
+  "clone",
+  "edit",
+  "convert",
+  "music",
+  "separate",
+] as const;
+export type AudioTool = (typeof AUDIO_TOOLS)[number];
+export type WallOrigin = "all" | "created" | "edits" | AudioTool;
+
+const isAudioTool = (origin: WallOrigin) =>
+  AUDIO_TOOLS.some((tool) => tool === origin);
+
+/** One choice is kept for all pages: a page drops the one that is not about what it shows. */
+export function originOn(
+  kind: WallMedia | null,
+  origin: WallOrigin,
+): WallOrigin {
+  const fits =
+    kind === "audio" ? isAudioTool(origin) : kind !== "video" && !isAudioTool(origin);
+  return fits ? origin : "all";
+}
 
 export const wallMedia = (id: string): WallMedia | null => {
   const kind = id.slice(0, id.indexOf(":"));
@@ -81,6 +103,24 @@ export function pastPromptItems(
     });
 }
 
+const NOUNS: Record<WallMedia, [one: string, many: string]> = {
+  image: ["picture", "pictures"],
+  video: ["video", "videos"],
+  audio: ["clip", "clips"],
+};
+const counted = (kind: WallMedia, count: number) =>
+  `${count} ${NOUNS[kind][count === 1 ? 0 : 1]}`;
+
+/** Read out to people who cannot see the tile fill in. */
+export const making = (kind: WallMedia, count: number) =>
+  `Making ${counted(kind, count)}`;
+export const ready = (kind: WallMedia, names: readonly string[]) => {
+  if (names.length === 0) return "";
+  return names.length === 1
+    ? `Ready: ${names[0]}`
+    : `${counted(kind, names.length)} ready`;
+};
+
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
 
@@ -108,8 +148,10 @@ export function wallItems(
       if (starred && !starred.has(item.id)) return false;
       if (
         origin !== "all" &&
-        (media !== "image" ||
-          Boolean(item.media?.edited) !== (origin === "edits"))
+        (isAudioTool(origin)
+          ? item.audio?.workflow !== origin
+          : media !== "image" ||
+            Boolean(item.media?.edited) !== (origin === "edits"))
       )
         return false;
       return matchesSearch(terms, wallPrompt(item), item.name);
@@ -157,6 +199,22 @@ export const tileMembers = (
     ? items.filter((other) => other.audio?.groupId === group && !other.archived)
     : [item];
 };
+
+/** A song split into stems has one tile, starred when any of its stems is. */
+export const starredGroups = (
+  items: readonly LibraryItem[],
+  favorites: ReadonlySet<string>,
+): ReadonlySet<string> =>
+  new Set(
+    items.flatMap(({ id, audio }) =>
+      audio?.groupId && favorites.has(id) ? [audio.groupId] : [],
+    ),
+  );
+
+export function clockText(seconds: number): string {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
 
 /** Versions and stems left in front of the new place go too, or one would show there. */
 export function tileMoves(

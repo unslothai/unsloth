@@ -8,6 +8,7 @@ import pytest
 from auth.authentication import get_current_subject
 from routes import settings as settings_routes
 from storage import studio_db
+from utils import media_generation_preset_settings as presets
 
 
 def _client(monkeypatch, stored = None) -> TestClient:
@@ -17,7 +18,11 @@ def _client(monkeypatch, stored = None) -> TestClient:
         "get_app_setting",
         lambda key, default = None: stored.get(key, default),
     )
-    monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
+    monkeypatch.setattr(
+        studio_db,
+        "compare_and_set_app_setting",
+        lambda key, _expected, value: stored.update({key: value}) or True,
+    )
     app = FastAPI()
     app.include_router(settings_routes.router, prefix = "/api/settings")
     app.dependency_overrides[get_current_subject] = lambda: "preset-test-user"
@@ -629,8 +634,6 @@ def test_saved_model_settings_refuse_values_no_request_takes(monkeypatch, bad):
 
 
 def test_saved_model_settings_survive_a_damaged_store_and_drop_the_oldest(monkeypatch):
-    from utils import media_generation_preset_settings as presets
-
     stored = {"media_model_settings": {"image": "broken", "video": [1, {"model": "a/b"}]}}
     client = _client(monkeypatch, stored)
     url = "/api/settings/media-model-settings"
@@ -657,3 +660,38 @@ def test_example_marks_change_one_by_one_and_survive_a_damaged_store(monkeypatch
         assert put(bad).status_code == 422
     stored["image_examples"] = "broken"
     assert client.get(url).json() == {"examples": {}}
+
+
+@pytest.mark.parametrize(
+    "save, read",
+    [
+        (
+            lambda name: presets.set_image_examples({name: "starred"}),
+            lambda: set(presets.get_image_examples()),
+        ),
+        (
+            lambda name: presets.set_media_model_settings("image", name, {"steps": 4}),
+            lambda: {row["model"] for row in presets.get_media_model_settings()["image"]},
+        ),
+        (
+            lambda name: presets.upsert_media_generation_preset("image", {"name": name}, bool),
+            lambda: {
+                item["name"]
+                for item in presets.get_media_generation_preset_settings("image")["customPresets"]
+            },
+        ),
+    ],
+)
+def test_a_save_of_another_server_on_this_home_is_kept(monkeypatch, save, read):
+    real, once = studio_db.get_app_setting, []
+
+    def read_then_another_server_saves(key, fallback = None):
+        found = real(key, fallback)
+        if not once:
+            once.append(True)
+            save("theirs")
+        return found
+
+    monkeypatch.setattr(studio_db, "get_app_setting", read_then_another_server_saves)
+    save("ours")
+    assert read() == {"ours", "theirs"}

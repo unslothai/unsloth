@@ -35,6 +35,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { audioWorkflowTab } from "@/features/audio/workflows";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -62,13 +63,47 @@ import { TILE_HEIGHT, useCreateView } from "./create-store";
 import { type ToolList, TrainButton } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
-import { type WallMedia, hasFavoriteImages } from "./wall-items";
+import {
+  type WallMedia,
+  type WallOrigin,
+  hasFavoriteImages,
+  originOn,
+} from "./wall-items";
 
 const ORIGINS = [
   { value: "all", label: "Created and edited", icon: ImageIcon },
   { value: "created", label: "Created from a prompt", icon: AiMagicIcon },
   { value: "edits", label: "Edits", icon: Edit03Icon },
 ] as const;
+const AUDIO_ORIGINS: {
+  value: WallOrigin;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { value: "all", label: "Every tool", icon: audioWorkflowTab("speak").icon },
+  ...(
+    [
+      ["speak", "Speech"],
+      ["clone", "Cloned voices"],
+      ["edit", "Edited speech"],
+      ["convert", "Converted"],
+      ["music", "Music"],
+      ["separate", "Separated"],
+    ] as const
+  ).map(([value, label]) => ({
+    value,
+    label,
+    icon: audioWorkflowTab(value).icon,
+  })),
+];
+const ORIGIN_NAMES: Partial<Record<WallOrigin, string>> = {
+  created: "From a prompt",
+  ...Object.fromEntries(
+    [...ORIGINS, ...AUDIO_ORIGINS]
+      .filter(({ value }) => value !== "all" && value !== "created")
+      .map(({ value, label }) => [value, label]),
+  ),
+};
 
 export const COMPOSER_MODEL =
   "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 @max-[30rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
@@ -231,15 +266,13 @@ function TileSize() {
   );
 }
 
-function WallFilter() {
+function WallFilter({ kind }: { kind: MediaRailKind }) {
   const starred = useCreateView((s) => s.starred);
-  const origin = useCreateView((s) => s.origin);
+  const origin = useCreateView((s) =>
+    originOn(s.everything ? null : WALL[kind], s.origin),
+  );
   const showNew = useCreateView((s) => s.showNew);
-  const shown = [
-    starred && "Favorites",
-    origin === "created" && "From a prompt",
-    origin === "edits" && "Edits",
-  ].filter(Boolean);
+  const shown = [starred && "Favorites", ORIGIN_NAMES[origin]].filter(Boolean);
   if (shown.length === 0) return null;
   return (
     <button
@@ -263,7 +296,7 @@ const HEADER_CIRCLE =
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
-    origin,
+    origin: asked,
     setOrigin,
     stacked,
     setStacked,
@@ -275,6 +308,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     favorites,
   } = useCreateView();
   const tab = favorites && kind === "images";
+  const origin = originOn(everything && !tab ? null : WALL[kind], asked);
   const shelf = SHELF[kind];
   const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
@@ -285,7 +319,13 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       narrowed={starred || origin !== "all"}
       shelf={shelf}
       filter={origin}
-      filters={kind === "images" || everything ? ORIGINS : []}
+      filters={
+        kind === "images" || everything
+          ? ORIGINS
+          : kind === "audio"
+            ? AUDIO_ORIGINS
+            : []
+      }
       onFilter={setOrigin}
       toggles={[
         ...(kind !== "images" || (everything && !tab)
@@ -343,6 +383,7 @@ function SettingsButton() {
           type="button"
           aria-label={label}
           aria-pressed={open}
+          data-settings-button=""
           onClick={() => setOpen(!open)}
           className={HEADER_CIRCLE}
         >
@@ -381,7 +422,7 @@ export function WallControls({
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
-      {wall ? <WallFilter /> : NO_BUTTON}
+      {wall ? <WallFilter kind={kind} /> : NO_BUTTON}
       {train && <TrainButton {...train} />}
       {wall && <WallMenu kind={kind} />}
       {settings ? !open && <SettingsButton /> : NO_BUTTON}
@@ -703,6 +744,8 @@ export const TOOL_STRIP_PANE =
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
+// Below this the panel lies over the page (@max-[56rem]).
+const OVER_REM = 56;
 
 export function CreatePanel({
   kind,
@@ -726,18 +769,31 @@ export function CreatePanel({
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
+  const [over, setOver] = useState(false);
+  const measured = useRef(false);
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
-    const update = () =>
+    const update = () => {
       setCap(
         Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
       );
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const covers = row.clientWidth < OVER_REM * rem;
+      setOver(covers);
+      // Left open on the last visit, it would hide the page it belongs to.
+      if (!measured.current && row.clientWidth > 0) {
+        measured.current = true;
+        if (covers) setOpen(false);
+      }
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rail.scale]);
+  }, [rail.scale, setOpen]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
   useLayoutEffect(() => {
@@ -746,6 +802,30 @@ export function CreatePanel({
     page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
     return () => void page.style.removeProperty("--create-panel-cap");
   }, [open, max, rail.scale]);
+  const covering = open && over;
+  useEffect(() => {
+    const panel = ref.current;
+    if (!panel || !covering) return;
+    const from = document.activeElement;
+    const behind = [...(panel.parentElement?.children ?? [])].filter(
+      (element) => element !== panel && !element.matches("[data-scrim]"),
+    );
+    for (const element of behind) element.setAttribute("inert", "");
+    panel.focus();
+    return () => {
+      for (const element of behind) element.removeAttribute("inert");
+      const now = document.activeElement;
+      // A hidden element can still hold the focus here.
+      if (now !== document.body && !panel.contains(now)) return;
+      const back =
+        from instanceof HTMLElement && from.isConnected && from !== document.body
+          ? from
+          : panel
+              .closest(`[${MEDIA_RAIL_ROOT_ATTR}]`)
+              ?.querySelector<HTMLElement>("[data-settings-button]");
+      back?.focus();
+    };
+  }, [covering]);
   const fades = useScrollFades();
   return (
     <>
@@ -753,6 +833,7 @@ export function CreatePanel({
         <button
           type="button"
           tabIndex={-1}
+          data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
           className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
@@ -761,6 +842,14 @@ export function CreatePanel({
       <aside
         ref={ref}
         aria-label={title}
+        tabIndex={covering ? -1 : undefined}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || !covering)
+            return;
+          if (!event.currentTarget.contains(event.target as Node)) return;
+          event.preventDefault();
+          setOpen(false);
+        }}
         data-tour={tour}
         data-testid="create-panel"
         hidden={!open}
@@ -769,7 +858,7 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",

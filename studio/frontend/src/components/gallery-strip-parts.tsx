@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useRef, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -212,6 +213,7 @@ export function StripSelectionBar({
       aria-label="Selected items"
       className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"
     >
+      <ClearCornerCards of="[role=toolbar]" />
       <span aria-live="polite" className="mr-2 whitespace-nowrap text-sm font-medium tabular-nums">
         {count}
         <span className="sr-only @[28rem]:not-sr-only"> selected</span>

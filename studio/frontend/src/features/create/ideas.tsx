@@ -110,6 +110,7 @@ export function usePromptIdeas({
   const [writers, setWriters] = useState<PromptWriter[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [written, setWritten] = useState<Written | null>(null);
+  const [offered, setOffered] = useState<string | null>(null);
   const run = useRef<AbortController | null>(null);
   const mine = useRef(new Set([prompt]));
 
@@ -124,6 +125,9 @@ export function usePromptIdeas({
     return () => request.abort();
   }, [open, sound]);
   useEffect(() => () => run.current?.abort(), []);
+  useEffect(() => {
+    if (view !== "picture") setOffered(null);
+  }, [view]);
   const leave = useRef<(() => void) | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: only the tool; the prompt is the new tool's by then
   useEffect(() => {
@@ -201,6 +205,15 @@ export function usePromptIdeas({
       if (run.current === request) leave.current = null;
     }
   };
+  /** A picture that would leave this computer waits for a yes, beside the name of who gets it. */
+  const offer = async (picture: string) => {
+    const found = writers ?? (await listPromptWriters());
+    setWriters(found);
+    const writer = choose(found, { picture });
+    if (!writer?.provider) return write({ picture });
+    setOffered(picture);
+    setView("picture");
+  };
   const reuse = (text: string, saved = false, note?: string) => {
     mine.current = new Set([prompt]);
     put(text);
@@ -234,6 +247,8 @@ export function usePromptIdeas({
     written,
     writing: written?.writing ?? false,
     write,
+    offered,
+    offer,
     reuse,
     stop,
     undo,
@@ -868,13 +883,32 @@ export function IdeasButton({
         <Spinner className="mx-auto my-6 size-5" />
       ) : able({ picture: "" }) ? (
         <>
-          <PictureGrid
-            active={view === "picture"}
-            kind="image"
-            onFile={onFile}
-            onPick={(item) => onItem?.(item)}
-          />
+          {ideas.offered ? (
+            <img
+              src={ideas.offered}
+              alt="The picture to write a prompt from"
+              className="mx-auto max-h-48 max-w-full rounded-md object-contain"
+            />
+          ) : (
+            <PictureGrid
+              active={view === "picture"}
+              kind="image"
+              onFile={onFile}
+              onPick={(item) => onItem?.(item)}
+            />
+          )}
           <WriterSelect ideas={ideas} source={{ picture: "" }} />
+          {ideas.offered && (
+            <Button
+              type="button"
+              className="rounded-full"
+              onClick={() =>
+                ideas.offered && void ideas.write({ picture: ideas.offered })
+              }
+            >
+              Write prompt
+            </Button>
+          )}
         </>
       ) : (
         <NoWriter ideas={ideas} sees={true} />

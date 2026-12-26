@@ -14,7 +14,7 @@ import {
 import { AiSpeechIcon, SpeedMeterIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ComponentProps, useId, useState } from "react";
+import { type ComponentProps, useEffect, useId, useState } from "react";
 import type { ConnectionVoice } from "../api";
 import {
   COMPOSER_FIELD_INPUT,
@@ -25,6 +25,7 @@ import { Field } from "../components/field";
 import { RailAdvanced } from "../components/rail-advanced";
 import { useConnectionVoices } from "../hooks/use-connection-voices";
 import type { SpeakConnection } from "../hooks/use-speak-connection";
+import { DEFAULT_VOICE, firstVoice } from "../speak-connection-models";
 import { TtsRailFields } from "./tts-workspace";
 
 export function SpeakRail(
@@ -51,8 +52,7 @@ function VoiceField({
     return (
       <PanelSelect
         label="Voice"
-        value={connection.voice || (known("alloy") ? "alloy" : "")}
-        placeholder="Default"
+        value={connection.voice || firstVoice(voices)}
         options={[
           ...voices.map(
             (voice) =>
@@ -75,7 +75,7 @@ function VoiceField({
         autoFocus={typing}
         onBlur={() => setTyping(false)}
         onChange={(event) => setVoice(event.target.value)}
-        placeholder="alloy"
+        placeholder={DEFAULT_VOICE}
       />
     </Field>
   );
@@ -101,6 +101,11 @@ export function SpeakConnectionRail({
   disabled: boolean;
 }) {
   const voices = useConnectionVoices(connection.providerId, connection.model);
+  const { voice } = connection;
+  useEffect(() => {
+    if (!voice && voices.length > 0) setVoice(firstVoice(voices));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setVoice only stores the value
+  }, [voice, voices]);
   const speed = (
     <ParamSlider
       label="Speed"
@@ -175,7 +180,7 @@ export function SpeakConnectionRail({
             />
           }
         >
-          {connection.voice || "alloy"}
+          {connection.voice || firstVoice(voices)}
         </ComposerChip>
         <ComposerChip
           label="Speed"

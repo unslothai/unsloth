@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { COMPOSER_QUEUE } from "@/features/create";
+import { COMPOSER_QUEUE, keepQueuePlace } from "@/features/create";
 
 import type { ImageQueueJob } from "./api";
 import { promptSnippet, queueJobSummary, queuedJobs, runningJobs } from "./lib/generation-queue";
@@ -26,7 +26,7 @@ export function GenerationQueuePanel({
   const queued = queuedJobs(jobs);
   if (running.length === 0 && queued.length === 0) return null;
   return (
-    <div className={COMPOSER_QUEUE} data-testid="images-queue-panel">
+    <div className={COMPOSER_QUEUE} data-testid="images-queue-panel" onClick={keepQueuePlace}>
       <div className="flex items-center justify-between py-1.5 pl-2.5 pr-1">
         <span className="font-medium">Queue · {queued.length} waiting</span>
         {queued.length > 0 && (
@@ -38,24 +38,25 @@ export function GenerationQueuePanel({
       <ol className="hover-scrollbar max-h-40 overflow-y-auto">
         {running.map((job) => (
           <QueueRow key={job.id} job={job} label={<Spinner className="size-3" />}>
-            <RowButton label="Stop this job" onClick={() => onCancel(job)}>
+            <RowButton label="Stop this job" prompt={job.prompt} onClick={() => onCancel(job)}>
               <X className="size-3.5" />
             </RowButton>
           </QueueRow>
         ))}
         {queued.map((job, index) => (
           <QueueRow key={job.id} job={job} label={(job.place ?? index) + 1}>
-            <RowButton label="Move up" disabled={index === 0} onClick={() => onMove(job, index - 1)}>
+            <RowButton label="Move up" prompt={job.prompt} disabled={index === 0} onClick={() => onMove(job, index - 1)}>
               <ArrowUp className="size-3.5" />
             </RowButton>
             <RowButton
               label="Move down"
+              prompt={job.prompt}
               disabled={index === queued.length - 1}
               onClick={() => onMove(job, index + 1)}
             >
               <ArrowDown className="size-3.5" />
             </RowButton>
-            <RowButton label="Remove from queue" onClick={() => onCancel(job)}>
+            <RowButton label="Remove from queue" prompt={job.prompt} onClick={() => onCancel(job)}>
               <X className="size-3.5" />
             </RowButton>
           </QueueRow>
@@ -90,11 +91,13 @@ function QueueRow({
 
 function RowButton({
   label,
+  prompt,
   disabled,
   onClick,
   children,
 }: {
   label: string;
+  prompt: string;
   disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
@@ -104,7 +107,7 @@ function RowButton({
       variant="ghost"
       size="icon"
       className="size-7 text-muted-foreground"
-      aria-label={label}
+      aria-label={`${label}: ${promptSnippet(prompt)}`}
       title={label}
       disabled={disabled}
       onClick={onClick}

@@ -10,6 +10,7 @@ import { useCreateView } from "./create-store";
 import {
   type WallMedia,
   type WallStack,
+  originOn,
   wallItems,
   wallStacks,
 } from "./wall-items";
@@ -25,7 +26,7 @@ export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   const asked = useCreateView((s) => s.origin);
   const query = useCreateView((s) => s.query);
   const stacked = useCreateView((s) => s.stacked);
-  const origin = kind === null || kind === "image" ? asked : "all";
+  const origin = originOn(kind, asked);
   return useMemo(
     () =>
       active

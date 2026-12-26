@@ -51,6 +51,7 @@ import {
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
+  keepPlace,
   ComposerChip,
   ComposerDrop,
   ComposerModel,
@@ -1121,6 +1122,7 @@ export function VideoPage({
   const hardware = useHardwareInfo();
   const fullInstall = useFullInstallBringsVideo();
   const [fullInstallOpen, setFullInstallOpen] = useState(false);
+  const [refusalRead, setRefusalRead] = useState(false);
   const connectedModels = useConnectedVideoModels(active);
   const offerFullInstall =
     fullInstall !== null &&
@@ -1161,7 +1163,7 @@ export function VideoPage({
       active={active}
       notice={
         refused ? (
-          <div
+          !refusalRead && <div
             role="status"
             className="create-rise create-notice mx-auto flex w-fit max-w-full items-center gap-2 rounded-3xl bg-white px-4 py-2 text-ui-13 shadow-[var(--composer-shadow)] dark:bg-card"
           >
@@ -1178,6 +1180,15 @@ export function VideoPage({
                 />
               </>
             )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Dismiss"
+              className="-mr-2 shrink-0 rounded-full text-muted-foreground"
+              onClick={() => setRefusalRead(true)}
+            >
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
+            </Button>
           </div>
         ) : (
           hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />
@@ -4427,7 +4438,7 @@ function VideoGenerator({
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
     const use = (dataUrl: string) => {
-      if (target === "describe") describe(dataUrl);
+      if (target === "describe") void ideas.offer(dataUrl);
       else if (target === "add") addStart(dataUrl);
       else if (target === "end") endOn(dataUrl);
       else startOn(dataUrl);
@@ -4884,7 +4895,10 @@ function VideoGenerator({
                           type="button"
                           className={COMPOSER_STOP}
                           variant="outline"
-                          onClick={handleCancelGenerate}
+                          onClick={(event) => {
+                            keepPlace(event);
+                            handleCancelGenerate();
+                          }}
                         >
                           <RunStopRing progress={genProgress} queued={queuedVideo !== null} />
                           {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}

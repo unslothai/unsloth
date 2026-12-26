@@ -6,14 +6,15 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
 import {
   type ComponentProps,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   createContext,
-  useEffect,
   useRef,
 } from "react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
@@ -30,10 +31,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { PromptKind } from "@/features/chat/api/prompts-api";
-import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
@@ -72,10 +71,29 @@ export function promptBox(
   );
 }
 
+/** Start and Stop replace each other: a key press on one would leave the focus nowhere. */
+export function keepPlace(event: MouseEvent<HTMLElement>) {
+  if (event.detail === 0) promptBox(event.currentTarget)?.focus();
+}
+
+/** A removed row takes the pressed key's focus along: hand it to the next row, else to the prompt. */
+export function keepQueuePlace(event: MouseEvent<HTMLElement>) {
+  const pressed = (event.target as Element).closest("button");
+  if (event.detail !== 0 || !pressed) return;
+  const row = pressed.closest("li");
+  if (row && pressed.nextElementSibling) return;
+  const next = row?.nextElementSibling ?? row?.previousElementSibling;
+  const prompt = pressed
+    .closest(".create-dock")
+    ?.querySelector<HTMLElement>(".create-composer textarea");
+  (next?.querySelector<HTMLElement>("button:last-of-type") ?? promptBox(prompt ?? null))?.focus();
+}
+
 export function RunArrow({
   label,
   hint = label,
   disabled,
+  onClick,
   ...button
 }: Omit<ComponentProps<typeof TooltipIconButton>, "tooltip" | "children"> & {
   label: string;
@@ -91,6 +109,10 @@ export function RunArrow({
       tooltip={hint}
       aria-label={label}
       disabled={disabled || dictating}
+      onClick={(event) => {
+        keepPlace(event);
+        onClick?.(event);
+      }}
       className="aui-composer-send size-9 shrink-0 rounded-full"
       {...button}
     >
@@ -187,18 +209,6 @@ export function ComposerSlot({
   );
 }
 
-function ClearCornerCards() {
-  const ref = useRef<HTMLSpanElement>(null);
-  const uiSpaceScale = useUiSpaceScale();
-  useEffect(() => {
-    const popover = ref.current?.closest<HTMLElement>(".create-popover");
-    return popover
-      ? watchComposerClearance(popover, uiSpaceScale, true)
-      : undefined;
-  }, [uiSpaceScale]);
-  return <span ref={ref} hidden={true} />;
-}
-
 export function ComposerPopover({
   button,
   className,
@@ -240,7 +250,7 @@ export function ComposerPopover({
         {...props}
       >
         {children}
-        <ClearCornerCards />
+        <ClearCornerCards of=".create-popover" />
       </PopoverContent>
     </>
   );
@@ -391,7 +401,7 @@ export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 export const COMPOSER_QUEUE =
-  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13";
+  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 @[44rem]:max-lg:tool-rail:self-end @[44rem]:max-lg:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
 
 const RING = 2 * Math.PI * 8;
 

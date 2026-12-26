@@ -166,6 +166,7 @@ import {
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
+  keepPlace,
   ComposerChip,
   ComposerDrop,
   ComposerModel,
@@ -914,6 +915,8 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
+  // A provider counts no steps, and it does not say that it denoises.
+  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
@@ -7076,7 +7079,7 @@ export function ImagesPage({
         useVideoStartHandoffStore.getState().offer({ dataUrl });
         void navigateSelf({ to: "/video" });
       } else if (target === "describe") {
-        describe(dataUrl);
+        void ideas.offer(dataUrl);
       } else {
         setWorkflow(target as WorkflowId);
         workOn(dataUrl, id);
@@ -7109,6 +7112,8 @@ export function ImagesPage({
     if (useCreateView.getState().dictating) return;
     if (busy === "generating") {
       if (canQueue && compareRun === null) queueAnother();
+      else if (performance.now() - startedAt.current > 500)
+        toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
     if (generateButton.disabled) return;
@@ -7822,7 +7827,10 @@ export function ImagesPage({
                           type="button"
                           className={COMPOSER_STOP}
                           variant="outline"
-                          onClick={handleCancelGenerate}
+                          onClick={(event) => {
+                            keepPlace(event);
+                            void handleCancelGenerate();
+                          }}
                         >
                           <RunStopRing progress={genProgress} />
                           {stopButtonLabel({ stopping, done: genDone, count })}

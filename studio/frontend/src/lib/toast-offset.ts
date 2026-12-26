@@ -138,6 +138,7 @@ export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
 const CORNER_RAIL_COLUMN = 76;
 const CORNER_CARD_AIR = 32;
 const composerClearances = new Map<object, number>();
+const crowded = new Set<object>();
 
 function applyComposerClearance(): void {
   const lift = Math.max(0, ...composerClearances.values());
@@ -154,11 +155,27 @@ function widestRailCard(): number {
   return Math.max(0, ...widths) + CORNER_CARD_AIR;
 }
 
-/** Lifts the rail while `composer` reaches its column (#14146); `clearCards` measures that by the widest card up. */
+function cardStackHeight(): number {
+  const heights = cornerRails().map((rail) =>
+    [...rail.children].reduce(
+      (sum, card) => sum + (card as HTMLElement).offsetHeight,
+      0,
+    ),
+  );
+  return Math.max(0, ...heights);
+}
+
+function hideCrowdedCards(): void {
+  for (const rail of cornerRails())
+    rail.style.visibility = crowded.size > 0 ? "hidden" : "";
+}
+
+/** Lifts the rail while `composer` reaches its column (#14146); `clearCards` measures that by the widest card up,
+ *  and with "or-hide" cards that find no room above it wait until it is gone. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
-  clearCards = false,
+  clearCards: boolean | "or-hide" = false,
 ): () => void {
   const key = {};
   const apply = () => {
@@ -173,6 +190,11 @@ export function watchComposerClearance(
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
+    if (clearCards === "or-hide") {
+      if (lift > 0 && rect.top - 8 < cardStackHeight()) crowded.add(key);
+      else crowded.delete(key);
+      hideCrowdedCards();
+    }
     applyComposerClearance();
   };
   apply();
@@ -190,12 +212,17 @@ export function watchComposerClearance(
     scopeListeners.add(observeRails);
   }
   window.addEventListener("resize", apply);
+  // A popover that is still growing in reads lower than it will be.
+  composer.addEventListener("animationend", apply);
   return () => {
     observed = false;
+    composer.removeEventListener("animationend", apply);
     observer.disconnect();
     scopeListeners.delete(observeRails);
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
+    crowded.delete(key);
+    hideCrowdedCards();
     applyComposerClearance();
   };
 }

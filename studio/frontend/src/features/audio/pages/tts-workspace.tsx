@@ -23,6 +23,7 @@ import {
   PanelGroup,
   COMPOSER_STOP,
   RunArrow,
+  keepPlace,
   ComposerPrompt,
   StopRing,
 } from "@/features/create";
@@ -178,7 +179,10 @@ export function RunButton({
         variant="outline"
         className={COMPOSER_STOP}
         disabled={running.onStop === null}
-        onClick={() => running.onStop?.()}
+        onClick={(event) => {
+          keepPlace(event);
+          running.onStop?.();
+        }}
       >
         <StopRing progress={running.progress} />
         {running.label}
