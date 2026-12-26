@@ -117,7 +117,7 @@ export function GalleryItemMenu({
           if (overlay && !byKeyboard.current) event.preventDefault();
           byKeyboard.current = false;
         }}
-        className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-52"
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
       >
         {leadingItems ? (
           <>

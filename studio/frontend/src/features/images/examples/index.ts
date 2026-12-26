@@ -8,23 +8,49 @@ import balloon from "./balloon.webp";
 import cake from "./cake.webp";
 import cakeChocolate from "./cake-chocolate.webp";
 import cakeLemon from "./cake-lemon.webp";
+import cakeStrawberry from "./cake-strawberry.webp";
 import cat from "./cat.webp";
 import cloud from "./cloud.webp";
-import crispy from "./crispy.webp";
+import flamingos from "./flamingos.webp";
+import float from "./float.webp";
 import fox from "./fox.webp";
 import foxHat from "./fox-hat.webp";
 import foxWatercolor from "./fox-watercolor.webp";
-import hello from "./hello.webp";
+import frog from "./frog.webp";
 import poppy from "./poppy.webp";
-import profile from "./profile.webp";
-import station from "./station.webp";
 import turtle from "./turtle.webp";
-import valley from "./valley.webp";
-import yacht from "./yacht.webp";
-import yachtRed from "./yacht-red.webp";
-import yachtSunset from "./yacht-sunset.webp";
 
 export const IMAGE_EXAMPLES: readonly WallExample[] = [
+  {
+    id: "poppy",
+    name: "Poppy against the sky",
+    src: poppy,
+    size: [864, 1152],
+    prompt:
+      "Realistic photograph of a single wild orange poppy in tall grass against a deep blue sky, seen from low on the ground, sunlight on the crinkled petals",
+    style:
+      "realistic nature photograph from a low angle, late sunlight, deep blue sky, crisp detail",
+  },
+  {
+    id: "cat",
+    name: "Cat on a rainy day",
+    src: cat,
+    size: [864, 1152],
+    prompt:
+      "Realistic photograph of a black cat resting on a stack of old books beside a rainy window, eyes half open, soft gray daylight, raindrops on the glass",
+    style:
+      "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
+  },
+  {
+    id: "cloud",
+    name: "Cloud in a room",
+    src: cloud,
+    size: [1360, 768],
+    prompt:
+      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
+    style:
+      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
+  },
   {
     id: "fox",
     name: "Fox in the forest",
@@ -50,80 +76,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "cloud",
-    name: "Cloud in a room",
-    src: cloud,
-    size: [1360, 768],
-    prompt:
-      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
-    style:
-      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
-  },
-  {
-    id: "poppy",
-    name: "Poppy against the sky",
-    src: poppy,
-    size: [832, 1248],
-    prompt:
-      "Realistic photograph of a single wild orange poppy in tall grass against a deep blue sky, seen from low on the ground, sunlight on the crinkled petals",
-    style:
-      "realistic nature photograph from a low angle, late sunlight, deep blue sky, crisp detail",
-  },
-  {
-    id: "cat",
-    name: "Cat on a rainy day",
-    src: cat,
-    size: [864, 1152],
-    prompt:
-      "Realistic photograph of a black cat resting on a stack of old books beside a rainy window, eyes half open, soft gray daylight, raindrops on the glass",
-    style:
-      "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
-  },
-  {
-    id: "cake",
-    name: "Strawberry chiffon cake",
-    src: cake,
-    size: [1152, 864],
-    prompt:
-      "Minimalist realistic food photograph of a whole vanilla chiffon cake with one slice cut out, a thin layer of whipped cream and a few strawberries on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
-    style:
-      "minimalist realistic photograph, plain white plate, off-white background, lots of empty space, soft diffused daylight",
-    versions: [
-      {
-        src: cakeChocolate,
-        change: "Make it chocolate, with cherries",
-        prompt:
-          "Minimalist realistic food photograph of a whole dark chocolate chiffon cake with one slice cut out, glossy ganache and a few cherries on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
-      },
-      {
-        src: cakeLemon,
-        change: "Make it lemon, with blueberries",
-        prompt:
-          "Minimalist realistic food photograph of a whole lemon chiffon cake with one slice cut out, a thin lemon glaze, blueberries and two lemon slices on top, on a plain white plate, off-white table and background, lots of empty space, soft diffused daylight",
-      },
-    ],
-  },
-  {
-    id: "balloon",
-    name: "Balloon over lavender",
-    src: balloon,
-    size: [864, 1152],
-    prompt:
-      "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over a field of lavender at sunrise, thin mist, soft pink and gold sky, lots of open sky",
-    style:
-      "realistic photograph at sunrise, thin mist, soft pink and gold sky, lots of open space, calm and minimal",
-  },
-  {
-    id: "afterglow",
-    name: "Chrome lettering",
-    src: afterglow,
-    size: [1024, 1024],
-    prompt:
-      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
-    style:
-      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
-  },
-  {
     id: "turtle",
     name: "Sea turtle",
     src: turtle,
@@ -134,77 +86,83 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
   },
   {
-    id: "yacht",
-    name: "Sailing yacht",
-    src: yacht,
-    size: [1360, 768],
+    id: "cake",
+    name: "Pistachio and rose cake",
+    src: cake,
+    size: [896, 1120],
     prompt:
-      "Realistic photograph of a classic sailing yacht with white sails on a calm turquoise bay, forested cliffs behind, clear midday light, shot from the water",
+      "Editorial food photography in a bright, sun-drenched pastel kitchen, shot from a 45-degree high three-quarter angle. At the center sits a two-layer golden sponge cake. Thick, glossy white glaze drips generously down the sides of both naked cake layers, and the top is scattered with crushed green pistachios and dried magenta rose petals. The cake rests on a glossy pale pistachio-green milk-glass pedestal stand set on a white marble countertop with soft gray veining. Behind the counter is a backsplash of glossy, slightly uneven handmade pastel pink square ceramic tiles with white grout. Arranged casually around the centerpiece: a square vintage translucent pink depression glass plate in the left-center foreground holding a slice of the two-layer cake resting on its side; a smaller matching glazed cake on a vintage silver pedestal stand partially cropped on the right; a small round white floral porcelain plate with a slice of cake softly out of focus in the bottom right; a white scalloped plate with a slice on the far left; and a vintage silver fork resting on a folded white-and-sage-green striped linen napkin in the bottom left corner. Warm, direct natural sunlight enters from the upper left, casting soft yet defined directional shadows to the right across the pink tiles and marble. Warm rosy-golden color grading, shallow depth of field with crisp focus on the main cake, rich sponge and glaze textures, high-end commercial food styling photography.",
     style:
-      "realistic photograph shot from the water, clear midday light, turquoise sea",
+      "editorial food photograph, sun-drenched pastel kitchen, pink tiles, white marble, vintage plates, warm sunlight, soft shadows",
     versions: [
       {
-        src: yachtRed,
-        change: "Make the sails bright red",
+        src: cakeChocolate,
+        change: "Make it chocolate, with cherries",
         prompt:
-          "Realistic photograph of a classic sailing yacht with bright red sails on a calm turquoise bay, forested cliffs behind, clear midday light, shot from the water",
+          "Editorial food photography in a bright, sun-drenched pastel kitchen, shot from a 45-degree high three-quarter angle. At the center sits a two-layer dark chocolate sponge cake. Glossy dark chocolate glaze drips generously down the sides of both naked cake layers, and the top is piled with fresh red cherries and chocolate curls. The cake rests on a glossy pale pistachio-green milk-glass pedestal stand set on a white marble countertop with soft gray veining. Behind the counter is a backsplash of glossy, slightly uneven handmade pastel pink square ceramic tiles with white grout. Arranged casually around the centerpiece: a square vintage translucent pink depression glass plate in the left-center foreground holding a slice of the two-layer cake resting on its side; a smaller matching glazed cake on a vintage silver pedestal stand partially cropped on the right; a small round white floral porcelain plate with a slice of cake softly out of focus in the bottom right; a white scalloped plate with a slice on the far left; and a vintage silver fork resting on a folded white-and-sage-green striped linen napkin in the bottom left corner. Warm, direct natural sunlight enters from the upper left, casting soft yet defined directional shadows to the right across the pink tiles and marble. Warm rosy-golden color grading, shallow depth of field with crisp focus on the main cake, rich sponge and glaze textures, high-end commercial food styling photography.",
       },
       {
-        src: yachtSunset,
-        change: "Make it a warm sunset",
+        src: cakeLemon,
+        change: "Make it lemon, with blueberries",
         prompt:
-          "Realistic photograph of a classic sailing yacht with white sails on a calm bay at golden hour, warm orange sunset sky, forested cliffs behind, shot from the water",
+          "Editorial food photography in a bright, sun-drenched pastel kitchen, shot from a 45-degree high three-quarter angle. At the center sits a two-layer lemon sponge cake. Glossy pale yellow lemon glaze drips generously down the sides of both naked cake layers, and the top is scattered with fresh blueberries, thin lemon slices and small white flowers. The cake rests on a glossy pale pistachio-green milk-glass pedestal stand set on a white marble countertop with soft gray veining. Behind the counter is a backsplash of glossy, slightly uneven handmade pastel pink square ceramic tiles with white grout. Arranged casually around the centerpiece: a square vintage translucent pink depression glass plate in the left-center foreground holding a slice of the two-layer cake resting on its side; a smaller matching glazed cake on a vintage silver pedestal stand partially cropped on the right; a small round white floral porcelain plate with a slice of cake softly out of focus in the bottom right; a white scalloped plate with a slice on the far left; and a vintage silver fork resting on a folded white-and-sage-green striped linen napkin in the bottom left corner. Warm, direct natural sunlight enters from the upper left, casting soft yet defined directional shadows to the right across the pink tiles and marble. Warm rosy-golden color grading, shallow depth of field with crisp focus on the main cake, rich sponge and glaze textures, high-end commercial food styling photography.",
+      },
+      {
+        src: cakeStrawberry,
+        change: "Make it a strawberry shortcake",
+        prompt:
+          "Editorial food photography in a bright, sun-drenched pastel kitchen, shot from a 45-degree high three-quarter angle. At the center sits a two-layer strawberry shortcake. Light vanilla sponge layers hold a thick layer of white custard cream and sliced fresh strawberries, with more white custard cream spread on top under whole and halved strawberries. The cake rests on a glossy pale pistachio-green milk-glass pedestal stand set on a white marble countertop with soft gray veining. Behind the counter is a backsplash of glossy, slightly uneven handmade pastel pink square ceramic tiles with white grout. Arranged casually around the centerpiece: a square vintage translucent pink depression glass plate in the left-center foreground holding a slice of the two-layer cake resting on its side; a smaller matching cake on a vintage silver pedestal stand partially cropped on the right; a small round white floral porcelain plate with a slice of cake softly out of focus in the bottom right; a white scalloped plate with a slice on the far left; and a vintage silver fork resting on a folded white-and-sage-green striped linen napkin in the bottom left corner. Warm, direct natural sunlight enters from the upper left, casting soft yet defined directional shadows to the right across the pink tiles and marble. Warm rosy-golden color grading, shallow depth of field with crisp focus on the main cake, rich sponge and cream textures, high-end commercial food styling photography.",
       },
     ],
   },
   {
-    id: "crispy",
-    name: "Toast lettering",
-    src: crispy,
+    id: "balloon",
+    name: "Balloon at sunrise",
+    src: balloon,
     size: [864, 1152],
     prompt:
-      'The word "CRISPY" built from toasted bread letters with melting butter, on a pale stone table against a sky blue wall, crumbs around, studio food photography',
+      "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over misty green fields at sunrise, soft pink and gold sky, lots of open sky",
     style:
-      "letters built from toasted bread with melting butter, pale stone table, sky blue wall, studio food photography",
+      "realistic photograph at sunrise, thin mist, soft pink and gold sky, lots of open space, calm and minimal",
   },
   {
-    id: "valley",
-    name: "Foggy valley at sunrise",
-    src: valley,
-    size: [1360, 768],
-    prompt:
-      "Realistic landscape photograph of a pine valley filled with fog at sunrise, seen from a high ridge, layers of blue mountains, golden light catching the treetops",
-    style:
-      "realistic landscape photograph, golden sunrise light, layers of distance, wide view, fine detail",
-  },
-  {
-    id: "profile",
-    name: "Painted profile",
-    src: profile,
-    size: [1024, 1024],
-    prompt:
-      "Flat gouache painting of a woman in side profile with a long braided ponytail, big orange earring and a cobalt blue coat, dusty pink background, dry brush texture",
-    style:
-      "flat gouache painting, simple bold shapes, dusty pink background, dry brush texture",
-  },
-  {
-    id: "station",
-    name: "Seaside station",
-    src: station,
-    size: [1360, 768],
-    prompt:
-      "Hand-painted anime background of a small seaside train station in summer, a yellow train arriving, huge white clouds, turquoise sea, wildflowers by the track",
-    style:
-      "hand-painted anime background, huge white summer clouds, long afternoon shadows",
-  },
-  {
-    id: "hello",
-    name: "Foil lettering",
-    src: hello,
+    id: "float",
+    name: "Pool letters",
+    src: float,
     size: [1152, 864],
     prompt:
-      'Bold condensed typography poster, the words "Hello again" in huge crinkled holographic foil letters with rainbow reflections, on glossy deep red paper',
+      'Aerial photograph straight down on a turquoise swimming pool: big glossy inflatable letters spell the word "FLOAT" on the water in coral, yellow, white and pink, bright noon sun, rippling caustic light, crisp shadows on the pool floor, pale stone edge, playful editorial photo',
     style:
-      "huge crinkled holographic foil letters, rainbow reflections, glossy deep red paper, bold condensed typography poster",
+      "aerial photograph straight down, bright noon sun, turquoise water, crisp shadows, playful editorial photo",
+  },
+  {
+    id: "afterglow",
+    name: "Chrome lettering",
+    src: afterglow,
+    size: [1152, 864],
+    prompt:
+      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
+    style:
+      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
+  },
+  {
+    id: "flamingos",
+    name: "Flamingos from above",
+    src: flamingos,
+    size: [1152, 864],
+    prompt:
+      "Aerial drone photograph of a flock of flamingos flying over a shallow lake with swirling natural patterns of rose, rust, white and teal, long shadows on the water, straight down view, abstract and graphic, crisp early morning light, award winning nature photography",
+    style:
+      "aerial drone photograph, straight down view, swirling natural patterns, abstract and graphic, crisp early morning light",
+  },
+  {
+    id: "frog",
+    name: "Frog chef",
+    src: frog,
+    size: [1152, 864],
+    prompt:
+      "Handmade claymation film still: a small green frog chef in a tall white hat flipping a pancake in a cozy kitchen inside a mushroom, tiny copper pans, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field, delightful and funny",
+    style:
+      "handmade claymation film still, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field",
   },
 ];

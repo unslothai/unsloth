@@ -44,7 +44,7 @@ export function ExtendPreview({
     <div className="grid size-full place-items-center [container-type:size]">
       <div
         data-testid="images-extend-preview"
-        className="relative rounded-2xl border border-dashed border-muted-foreground/60 bg-muted/50"
+        className="relative border border-dashed border-muted-foreground/60 bg-muted/50"
         style={{
           aspectRatio: ratio,
           width: `min(100cqw - 5rem, (100cqh - 5rem) * ${ratio})`,
@@ -63,7 +63,7 @@ export function ExtendPreview({
             src={src}
             alt=""
             draggable={false}
-            className="size-full rounded-lg object-cover"
+            className="size-full object-cover"
           />
         </div>
         {SIDES.map(([side, place]) => (

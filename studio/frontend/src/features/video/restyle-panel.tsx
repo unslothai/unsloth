@@ -545,7 +545,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
                     loop={true}
                     playsInline={true}
                     controls={true}
-                    className="w-full rounded-lg bg-black"
+                    className="w-full bg-black"
                   />
                   <figcaption className="text-xs text-muted-foreground">{clip.label}</figcaption>
                 </figure>
