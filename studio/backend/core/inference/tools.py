@@ -17330,16 +17330,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17491,6 +17492,7 @@ def _build_rag_autoinject(
     context = _earlier_questions(conversation)
     if context:
         floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17688,7 +17690,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = picked_kb_ids(rag_scope),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17721,13 +17723,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = picked_kb_ids(rag_scope),
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )

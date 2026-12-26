@@ -68011,6 +68011,7 @@ class LlamaCppBackend:
             search_images_kwargs,
             stream_tool_execution,
         )
+        from core.rag.document_query import picked_kb_ids
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
@@ -68368,7 +68369,7 @@ class LlamaCppBackend:
             and bool(self._effective_context_length)
             and rag_scope
             and rag_scope.get("thread_id")
-            and not rag_scope.get("kb_id")
+            and not picked_kb_ids(rag_scope)
             and rag_scope.get("whole_doc") is not False
             and (not (_auto and _auto.get("whole_document")) or _mcp_auto)
         )

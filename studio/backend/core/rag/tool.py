@@ -13,7 +13,7 @@ from xml.sax.saxutils import quoteattr
 from storage import rag_db
 
 from . import config, embeddings, reranker, retrieval, store
-from .document_query import requested_document_set_size
+from .document_query import picked_kb_ids, requested_document_set_size
 from .sheet_rows import with_column_names
 from .store import (
     all_chunks_for_scope,
@@ -48,15 +48,6 @@ SEARCH_KNOWLEDGE_BASE_TOOL = {
         },
     },
 }
-
-
-_MAX_PICKED_KBS = 50
-
-
-def picked_kb_ids(rag_scope: dict) -> list[str]:
-    more = rag_scope.get("kb_ids")
-    ids = [rag_scope.get("kb_id"), *(more if isinstance(more, list) else [])]
-    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:_MAX_PICKED_KBS]
 
 
 def _kb_scopes(kb_id: str | Sequence[str] | None) -> list[str]:
