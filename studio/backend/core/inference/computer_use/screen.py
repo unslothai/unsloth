@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Screenshots as the model sees them, and the frame mapping a picture point back to the desktop."""
-
 from __future__ import annotations
 
 import base64
@@ -16,16 +14,16 @@ from .backends import Backend, Display
 if TYPE_CHECKING:
     from .budget import ImageBudget
 
-# Models that answer in pixels count 28 px cells on the resized image, so it is sent on that grid.
+# Models that answer in pixels count 28 px cells on the resized image.
 CELL = 28
 MAX_EDGE = 1008
 GRID = 1000
 JPEG_QUALITY = 80
-# A grey level step that means the picture there is different, not merely shaded.
+# Grey level step that means different content, not shading.
 _LEVEL_STEP = 28
 _PATCH_CHANGED = 0.30
 _PATCH_RADIUS = 80
-# "Nothing changed" has to notice one digit ticking over, so it looks for any real step at all.
+# Small enough to notice one digit changing.
 _STILL_STEP = 10
 _STILL_PIXELS = 4
 _SETTLE_FIRST_S = 0.3
@@ -110,7 +108,7 @@ def take(
     size = fit_size(display.width, display.height, budget, tuple(full.size))
     image = full.resize(size, Image.Resampling.LANCZOS, reducing_gap = 2.0)
     frame = Frame(display, size[0], size[1], windows = windows)
-    # Kept without the pointer: comparing two screens must not see the pointer having moved.
+    # Kept without the pointer, so its movement is not seen as a screen change.
     frame.gray = image.convert("L")
     try:
         x, y = frame.from_desktop(*backend.cursor())
@@ -151,7 +149,6 @@ def _window_at(windows: list, x: float, y: float) -> Any:
 
 
 def target_moved(frame: Frame, now: Frame, x: float, y: float) -> bool:
-    # A resolution or arrangement changed since: the old picture no longer maps onto this desktop.
     if frame.display != now.display:
         return True
     if frame.gray is None or now.gray is None or frame.gray.size != now.gray.size:
@@ -184,7 +181,7 @@ def unchanged(before: Frame, after: Frame) -> bool:
 
 
 def settle(shoot: Callable[[], Shot], sleep: Callable[[float], bool]) -> Shot:
-    """The screen once it stops moving. `sleep` returns False when the run was stopped."""
+    """`sleep` returns False when the run was stopped."""
     if not sleep(_SETTLE_FIRST_S):
         return shoot()
     shot = shoot()
@@ -219,7 +216,7 @@ def zoom(
         raise ValueError("region is outside the screenshot.")
     crop = full.crop(box)
     wanted = max(max(crop.size), 2 * max(x1 - x0, y1 - y0))
-    # No more image tokens than a screenshot of that shape, at the size that was counted.
+    # No more image tokens than a screenshot of that shape.
     sized = budget.size(*crop.size) if budget is not None else None
     if sized and wanted >= max(sized):
         return crop.resize(sized, Image.Resampling.LANCZOS)

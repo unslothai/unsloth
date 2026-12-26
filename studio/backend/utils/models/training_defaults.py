@@ -6,16 +6,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Optional
 
-# From 7B up the recipes' shared LoRA rate of 1e-3 overshoots on narrow data: 5e-4 reached a lower held-out loss on
-# Llama 3.1 8B and Mistral 7B. Llama 2 7B counts 6.7B, so the line sits below it.
+# From 7B up 1e-3 overshoots on narrow data; the floor sits below Llama 2 7B's 6.7B.
 ADAPTER_LEARNING_RATE = 1e-3
 LARGE_MODEL_ADAPTER_LEARNING_RATE = 5e-4
 LARGE_MODEL_MIN_PARAMS = 6_500_000_000
 
 
 def language_model_params(model_config: Optional[dict]) -> Optional[int]:
-    """Parameters of the language model a raw config.json describes, None when it does not say. Gemma's per-layer
-    embedding tables are left out: they make an E4B look like a 7B."""
+    """Excludes Gemma's per-layer embedding tables."""
 
     def namespace(value):
         if isinstance(value, dict):
@@ -27,7 +25,7 @@ def language_model_params(model_config: Optional[dict]) -> Optional[int]:
 
         config = namespace(model_config)
         text = getattr(config, "text_config", None) or config
-        # Google's Gemma 3 configs omit vocab_size: count the layers alone rather than nothing.
+        # Google's Gemma 3 configs omit vocab_size.
         if getattr(text, "vocab_size", None) is None:
             text.vocab_size = 0
         arch = extract_arch_config(config)
@@ -62,7 +60,7 @@ def model_training_recommendations(
     is_decision: bool,
     num_params: Optional[int] = None,
 ) -> dict:
-    # Model-picker recommendations, not user opt-outs; data/objective restrictions apply later.
+    # Picker recommendations, not user opt-outs.
     chat = not (is_embedding or is_decision or (is_audio and not is_vision))
     training = {
         **(config.get("training") or {}),
@@ -74,7 +72,7 @@ def model_training_recommendations(
     return {**config, "training": training}
 
 
-# default.yaml's 1e-3 was only measured on text: non-text models with no recipe, or no readable config.json, keep 2e-4.
+# default.yaml's 1e-3 was only measured on text.
 NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
 
 

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rotate Krea-2-Turbo's hosted int8 file (published without ConvRot) at load; one channel is up to 71x the row RMS.
-On by default only on sm_121 (RTX / DGX Spark): an RTX 3090 renders 3 to 4% slower with it."""
+"""Rotates Krea-2-Turbo's hosted int8 file at load; default only on sm_121 (an RTX 3090 renders slower with it)."""
 
 from __future__ import annotations
 

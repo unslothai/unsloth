@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Copies a gallery item (not moves) into <project root>/sandbox/{images,videos,audio} for chat tools"""
-
 from __future__ import annotations
 
 import contextlib
@@ -79,7 +77,6 @@ def _bad_name(name: str) -> bool:
 
 @contextlib.contextmanager
 def _reading(source: Union[Path, BinaryIO]) -> Iterator[BinaryIO]:
-    """The bytes to copy: an open file as it is, from where it stands, or a path opened here."""
     if hasattr(source, "read"):
         yield source  # type: ignore[misc]
         return
@@ -106,7 +103,6 @@ def _open_folder(sandbox: str, folder: str) -> int:
 
 
 def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
-    """Copy into ``sandbox/folder`` by descriptor; returns whether it was already there."""
     folder_fd = _open_folder(sandbox, folder)
     try:
         # Keyed by gallery id and written atomically, so a file here is this item, maybe since edited.
@@ -137,7 +133,6 @@ def _copy_with_dir_fd(source: Union[Path, BinaryIO], sandbox: str, folder: str, 
 
 
 def _copy_by_path(source: Union[Path, BinaryIO], sandbox: str, folder: str, name: str) -> bool:
-    """Fallback without dir_fd support (Windows): resolve the folder and re-check containment."""
     target = Path(sandbox) / folder
     target.mkdir(exist_ok = True)
     real = os.path.realpath(target)
@@ -184,7 +179,7 @@ def _open_copy(sandbox: str, folder: str, name: str) -> BinaryIO:
 
 
 def _holds(sandbox: str, folder: str, name: str, source: BinaryIO) -> bool:
-    """Whether the copy has the bytes of ``source``, which is left at its start."""
+    """Leaves ``source`` at its start."""
     try:
         with _open_copy(sandbox, folder, name) as there:
             same = os.fstat(there.fileno()).st_size == os.fstat(source.fileno()).st_size
@@ -204,8 +199,7 @@ def copy_into_project(
     name: str | None = None,
     new_versions: bool = False,
 ) -> dict[str, object]:
-    """Copies an open file by descriptor; refuses a folder outside the sandbox so a symlink cannot escape.
-    With ``new_versions``, a file that differs from the copy already there is saved beside it."""
+    """With ``new_versions``, a file that differs from the existing copy is saved beside it."""
     if name is None:
         if not isinstance(source, Path):
             raise ValueError("An open file needs a name to be copied as.")

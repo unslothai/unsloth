@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors/transformers agentic tool loop.
-
-Wraps a single-turn cumulative-text generator with the same tool-calling, thinking-block, status and
-metadata event protocol the GGUF path uses, so the front-end SSE shape is identical across backends.
-
-Unlike the GGUF path (``llama_cpp.py``), which uses llama-server's structured ``delta.tool_calls``,
-native transformers has no such channel, so this loop parses tool calls from the cumulative text and
-dispatches via ``core.inference.tools``.
-"""
-
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import bisect
 import inspect
@@ -115,18 +105,16 @@ from state.tool_approvals import (
 logger = get_logger(__name__)
 
 
-# Buffer cap while disambiguating a possible tool-call prefix.
 _MAX_BUFFER_CHARS = 32
 
 # Memory bound for holding a leading bare-JSON object whose top-level "{" never balances.
 _MAX_BARE_JSON_BUFFER = 16384
 
 
-# No grammar constraint here: dedupe calls and cap the count against runaway turns.
+# No grammar constraint here: cap the count against runaway turns.
 _MAX_TOOL_CALLS_PER_TURN = 8
 
 # Enough settled text to catch a protocol literal split across two cumulative snapshots.
-# ``_rehearsal_name_start`` still walks back through the candidate when the split is ``[ARGS]``.
 _TOOL_SIGNAL_OVERLAP = max(map(len, TOOL_XML_SIGNALS)) - 1
 
 
@@ -139,7 +127,7 @@ def _active_tool_names(active_tools: list[dict]) -> list[str]:
     return [name for name in names if name]
 
 
-# Unrestricted mode has no tool list, so any identifier may open a rehearsal; [ and ARGS letters optional so split chunks are still held.
+# Without a tool list any identifier may open a rehearsal; a partial [ARGS] is held for split chunks.
 _UNRESTRICTED_REHEARSAL_RE = re.compile(r"[\w-]+(?:\[(?:A(?:R(?:G(?:S)?)?)?)?)?")
 
 
@@ -160,7 +148,7 @@ def _is_rehearsal_prefix(
         # Until '[' lands the name is open: terminal may yet become terminal_logs.
         return not bracket or _markerless_promotable(name, None)
     for name in _active_tool_names(active_tools) if _names is None else _names:
-        # Shared gate, not the built-in three: refuses mcp__* names too, and holding a suffix hides text.
+        # Shared gate: it refuses mcp__* names too, and holding a suffix hides text.
         if (stripped == name or f"{name}[ARGS]".startswith(stripped)) and _markerless_promotable(
             name, None
         ):
@@ -174,7 +162,7 @@ def _held_rehearsal_tail_len(
     *,
     unrestricted: bool = False,
 ) -> int:
-    """Length of a trailing bare tool-name token held while streaming so the name does not leak; also call:NAME{ prefixes, seen only once the brace arrives."""
+    """Length of a trailing bare tool name or call:NAME{ prefix held while streaming so the name does not leak."""
     names = None if unrestricted else _active_tool_names(active_tools)
     # Restricted mode: same NAME[ARGS] bound as llama_cpp._held_rehearsal_tail_len.
     limit = (
@@ -255,7 +243,7 @@ def _earliest_tool_signal(
                     break
                 # Bare or prose [ARGS] is skipped so a later real call in the same chunk is still found.
                 from_idx = p + len("[ARGS]")
-        # Bare Gemma is promoted anywhere by the parser, so a mid-prose one is a boundary too; the catalogue is lazy because this runs per streamed delta.
+        # The parser promotes bare Gemma calls mid-prose too; the catalogue is lazy as this runs per delta.
         gemma = promotable_gemma_call_pos(
             candidate,
             None if unrestricted else (lambda: _active_tool_names(active_tools)),
@@ -310,15 +298,15 @@ def strip_tool_markup_streaming(
     tool_protocol_active: bool = False,
     enabled_tool_names: Optional[set] = None,
 ) -> str:
-    """Keeps reasoning blocks verbatim (else cumulative text shrinks then regrows), leaves inactive-name examples visible, and does not trim whitespace."""
+    """Keeps reasoning blocks verbatim and inactive-name examples visible, and does not trim whitespace."""
     if not (auto_heal_tool_calls or tool_protocol_active):
         return text
 
-    # Drop a leading Magistral [THINK] block (not the think channel); an unclosed one is held, then dropped at EOF if its closer never arrives.
+    # Drops a leading Magistral [THINK] block; an unclosed one is held.
     text = _strip_mistral_reasoning(text)
 
     def _seg(segment: str, is_last: bool) -> str:
-        # Scan order lives in the parser's strip_segment so all strip paths cannot drift; end-of-turn arms run only on the last segment.
+        # Scan order lives in the parser's strip_segment so the strip paths cannot drift.
         return _parser_strip_segment(
             segment, seg_final = is_last, enabled_tool_names = enabled_tool_names
         )
@@ -340,7 +328,6 @@ def _strip_tool_markup_final(
 
 
 def _status_for_tool(tool_name: str, arguments: dict) -> str:
-    """Return a human-readable status line matching the GGUF path."""
     return status_for_tool(tool_name, arguments)
 
 
@@ -374,8 +361,7 @@ def _without_call_spans(text: str, *, allow_incomplete: bool, enabled_tool_names
 
 
 def _append_raw_turn(conversation: list, assistant_msg: dict, *, continue_final_message: bool):
-    """``append_assistant_turn`` for raw-text turns: a resumed thought is replayed whole after the
-    re-emitted ``<think>``; text without that opener drops it."""
+    """Raw-text turns: a resumed thought is replayed whole after a re-emitted <think>, dropped without that opener."""
     resume_kind = trailing_assistant_resume_kind(conversation) if continue_final_message else None
     added = assistant_msg.get("reasoning_content")
     if resume_kind == "content" and isinstance(added, str):
@@ -406,7 +392,7 @@ def _reprompt_intent_text(
     reasoning_prefilled: bool = False,
     visible_only: bool = False,
 ) -> str:
-    """Classifies visible text (think-block promises are private planning); reasoning falls back only on a reasoning-only stall, visible_only returns empty."""
+    """Classifies visible text; reasoning is used only on a reasoning-only stall, never with visible_only."""
     prefilled_reasoning = ""
     if reasoning_prefilled:
         close = _THINK_CLOSE_RE.search(text)
@@ -438,7 +424,6 @@ def _reprompt_intent_text(
 
 
 def _looks_like_enabled_bare_json(text: str, enabled_tool_names: Optional[set]) -> bool:
-    """True when ``text`` opens with an ENABLED markerless bare-JSON call; an ordinary JSON answer returns False."""
     probe = strip_llama3_leading_sentinels(text.lstrip())
     if not (probe.startswith("{") and ('"name"' in probe or '"function"' in probe)):
         return False
@@ -447,7 +432,7 @@ def _looks_like_enabled_bare_json(text: str, enabled_tool_names: Optional[set]) 
 
 _FUNCTION_SIGNAL_RE = re.compile(r"<function=([\w-]+)>")
 _TOOL_CALL_NAME_RE = re.compile(r'"name"\s*:\s*"([\w-]+)"')
-# Mistral name/v11 and rehearsal forms, matching the parser so bracket-tag render_html fires early.
+# Mistral name/v11 and rehearsal forms must match the parser.
 _MISTRAL_RENDER_NAME_RE = re.compile(
     r"\[TOOL_CALLS\]\s*([\w-]+)(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?=\{)"
 )
@@ -455,7 +440,6 @@ _REHEARSAL_RENDER_NAME_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\
 
 
 def _first_detected_tool_name(content: str) -> Optional[str]:
-    """The earliest marker wins; markers inside <think> or [THINK] blocks are skipped."""
     think_spans = _think_spans_outside_tool_markup(content)
     _think_starts = [s for s, _e in think_spans]
 
@@ -502,7 +486,6 @@ def _first_detected_tool_name(content: str) -> Optional[str]:
 
 
 def _detect_render_html_tool_start(content: str) -> bool:
-    """Return True when the FIRST tool call in ``content`` is clearly render_html."""
     return _first_detected_tool_name(content) == "render_html"
 
 
@@ -512,7 +495,6 @@ def _coerce_arguments_with_provenance(
     heal: bool,
     tool_name: str = "",
 ):
-    """Normalise tool ``arguments`` and report whether healing was applied."""
     coerced = coerce_tool_arguments(raw_args, heal = heal, tool_name = tool_name)
     return coerced.arguments, coerced.healed
 
@@ -536,7 +518,6 @@ def _tool_event_provenance(**flags: object) -> dict[str, object]:
 
 
 def _accepts_kwarg(func: Callable[..., str], name: str) -> bool:
-    """Forward a kwarg only when the callable declares it or takes **kwargs; tests inject fakes."""
     try:
         sig = inspect.signature(func)
     except (TypeError, ValueError):
@@ -563,7 +544,6 @@ def _call_single_turn(
     tool_protocol_active: bool = True,
     forced_tools: Optional[dict] = None,
 ):
-    """Call a single-turn generator with the tool schemas and protocol flag it supports."""
     if forced_tools:
         # No fallback: only the orchestrator's turn is handed forced names, and it declares them.
         return single_turn(
@@ -589,7 +569,6 @@ def _call_single_turn(
 
 
 def _dense_message_tokens(messages: list[dict]) -> int:
-    """`estimate_messages_tokens_dense`, imported where it is used like the rest here."""
     from core.inference.context_window import estimate_messages_tokens_dense
     return estimate_messages_tokens_dense(messages)
 
@@ -600,7 +579,7 @@ def _spent_prompt_tokens(
     generation_stats_holder: Optional[dict],
     prompt_dense_tokens: int,
 ) -> int:
-    """Estimates only the tail since the last reported count (no tokenizer here); dense because 4 chars/token undercounts CJK; never zero, or recall switches off."""
+    """Use a dense token estimate, as 4 chars/token undercounts CJK; never zero, or recall switches off."""
     stats = (generation_stats_holder or {}).get("stats")
     usage = stats.get("usage") if isinstance(stats, dict) else None
     prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
@@ -667,8 +646,7 @@ def run_safetensors_tool_loop(
     # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
 ) -> Generator[dict, None, None]:
-    """Yields status, content, tool_start and tool_end events; content is cumulative per turn.
-    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
+    """Content is cumulative per turn; a call to one of client_tool_names ends the loop with client_tool_calls."""
     studio_tools = tools
     if client_tool_names:
         studio_tools = [
@@ -683,18 +661,12 @@ def run_safetensors_tool_loop(
             messages, mcp_image_targets(_active_tool_names(studio_tools))
         )
     conversation = restore_replayed_tool_results(messages)
-    # The caller attachment is never dropped, but replayed pictures are not exempt from the cap; the
-    # route trims replay to limit - 1 before interleaving the attachment.
+    # The caller attachment is never dropped, but replayed pictures are not exempt from the cap.
     caller_images = tuple(caller_image_indexes)
-    # The branch this request is on. A GGUF-compacted thread keeps its archive across a
-    # switch to safetensors, so search_conversation is advertised here too and needs the
-    # same filtering: the stored rows are the whole DAG, and Retry leaves the replaced
-    # response in them.
-    # Restored dicts are new; the branch matches by identity.
+    # search_conversation needs this branch: stored rows are the whole DAG. Matched by identity.
     _live_branch = list(conversation)
     request = request_text(_live_branch)
-    # Loop replies and tool results count, not its own user notices: a fit can evict the request
-    # tool exchange to the archive, and the branch last user turn must stay the request.
+    # Loop replies and tool results count, not its own user notices: the last user turn must stay the request.
     _live_branch_ids = {id(message) for message in _live_branch}
 
     def _extend_live_branch(current: list) -> list:
@@ -705,7 +677,6 @@ def run_safetensors_tool_loop(
         return _live_branch
 
     def _least_prompt_tokens(current: list, tools: list, resets: bool) -> Optional[int]:
-        """The next prompt once everything that may go is gone; None if it cannot be counted."""
         prices = (reset_preview if resets else None, count_prompt)
         counts = [price(current, tools) for price in prices if price]
         return min((count for count in counts if count is not None), default = None)
@@ -720,7 +691,6 @@ def run_safetensors_tool_loop(
         # Doubled: they can hold base64, minified JSON or code, which an estimate prices too low.
         return 2 * estimate_messages_tokens_dense(calls)
 
-    # Mirrors GGUF: full == bypass, unset -> auto, unknown -> ask, off keeps sandbox but never prompts; confirm_tool_calls=True alone is resolved to ask upstream.
     from core.inference.context_window import (
         without_own_text,
         compaction_receipt_field,
@@ -770,10 +740,10 @@ def run_safetensors_tool_loop(
         continue_final_message = continue_final_message,
     )
 
-    # Forced first-pass RAG (GGUF parity) so doc questions do not lose to web_search; skipped only when retrieval would prompt (ask mode).
+    # Forced first-pass RAG so doc questions do not lose to web_search.
     from core.inference.tools import build_rag_autoinject
 
-    # Resumed turn keeps partial trailing (autoinject would move the boundary); off/auto never prompt, so keep first-pass RAG despite a stale confirm flag.
+    # Autoinject would move a resumed turn's boundary; off/auto never prompt, even with a stale confirm flag.
     _skip_autoinject = (
         confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
     ) or bool(continue_final_message and trailing_assistant_resume_kind(conversation) is not None)
@@ -782,7 +752,6 @@ def run_safetensors_tool_loop(
         for _ev in _auto["events"]:
             yield _ev
         conversation.extend(_auto["messages"])
-    # Autoinjected KB search counts as an executed tool for the plan-without-action gate.
     rag_autoinjected = bool(_auto)
     # As on llama-server: a forced tool is the only one offered until a call runs or is denied.
     forced_resolved = rag_autoinjected and (
@@ -802,8 +771,7 @@ def run_safetensors_tool_loop(
         conversation.extend(mcp_match_exchange["messages"])
 
     unrestricted_tools = not tools
-    # Gate telling a genuine NAME[ARGS] rehearsal from inactive-name prose; built from the
-    # ORIGINAL tools list so a spent one-shot still reads as a tool name. None = unrestricted.
+    # Built from the ORIGINAL tools list so a spent one-shot still reads as a tool name; None = unrestricted.
     from core.inference.tools import mcp_loadable_specs, result_reader_for
 
     # Plus the MCP tools a search can load mid-turn (#10997).
@@ -813,7 +781,7 @@ def run_safetensors_tool_loop(
     # Gates keep ORIGINAL names incl. one-shots (#7066); the controller gets sanitized names.
     from core.inference.chat_template_helpers import neutralize_tool_descriptions
 
-    # Use the renderer's markup profile and the all-templates-safe catalog, so prepare_call never authorizes a tool the render left out of the prompt.
+    # Same catalog as the renderer, so prepare_call never authorizes a tool the render left out.
     _authorized = (
         renderable_tools
         if renderable_tools is not None
@@ -834,11 +802,10 @@ def run_safetensors_tool_loop(
     # Multistep browser tasks nudge once per tool turn; other requests never nudge after tools.
     browser_turns = any(name in STEPWISE for name in _active_tool_names(studio_tools or []))
     post_tool_reprompts = 0
-    # Text that triggered the last nudge; if the retry restates it, stop (GGUF parity).
     last_reprompt_text = ""
     # A denied confirmation gets no plan-without-action re-prompt: it would re-raise the gate.
     tool_denied = False
-    # Only turns that executed a tool consume max_tool_iterations (GGUF parity).
+    # Only turns that executed a tool consume max_tool_iterations.
     _executed_tool_iters = 0
 
     def _tool_succeeded(tool_name: str) -> bool:
@@ -849,7 +816,6 @@ def run_safetensors_tool_loop(
         )
 
     if max_tool_iterations <= 0:
-        # 0 = disabled (same contract as the GGUF loop).
         yield {"type": "status", "text": ""}
         return
 
@@ -868,7 +834,6 @@ def run_safetensors_tool_loop(
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
             return
-        # Whether this turn ran a tool; a no-op-only turn stays False and doesn't consume budget.
         _turn_executed_real_tool = False
 
         if final_attempt_done:
@@ -882,7 +847,6 @@ def run_safetensors_tool_loop(
                 active_tools = forced_turn_tools(tool_choice, active_tools)
 
         tool_protocol_active = not final_attempt_done and (unrestricted_tools or bool(active_tools))
-        # Grammar-decoded as llama-server does: the forced tool, or any offered one if required.
         _forced_names = None
         if (
             tool_protocol_active
@@ -897,7 +861,7 @@ def run_safetensors_tool_loop(
             elif forced_tool_name(tool_choice) in _offered_now:
                 _forced_names = [forced_tool_name(tool_choice)]
         tool_xml_signals = TOOL_XML_SIGNALS if tool_protocol_active else ()
-        # Gate the markerless bare-JSON form on enabled names so an ordinary JSON answer isn't misread as a call.
+        # Markerless bare-JSON calls are gated on enabled names so an ordinary JSON answer isn't misread as a call.
         _enabled_tool_names = (
             None
             if unrestricted_tools
@@ -905,7 +869,6 @@ def run_safetensors_tool_loop(
             | (set(_active_tool_names(_loadable_mcp)) if active_tools else set())
         )
 
-        # Refit each iteration, since tool results grow the prompt; returns messages and events.
         if context_fitter is not None:
             fit_result = context_fitter(
                 conversation, active_tools, _extend_live_branch(conversation)
@@ -925,7 +888,6 @@ def run_safetensors_tool_loop(
         def _strip_streaming_display(text: str) -> str:
             if not (auto_heal_tool_calls or tool_protocol_active):
                 return text
-            # Safetensors-only Magistral leading-reasoning removal first, then the shared strip.
             return _streaming_stripper.strip(_strip_mistral_reasoning(text))
 
         _goes_on = bool(continue_final_message and trailing_assistant_resume_kind(conversation))
@@ -937,7 +899,7 @@ def run_safetensors_tool_loop(
             return lead + stripped.lstrip()
 
         def _cancelled_buffer_text() -> str:
-            """Held text a cancel would drop: the streaming tail not yet in last_emitted, and the buffer only while not already folded (BUFFERING misses bare-JSON/Gemma)."""
+            """Held text a cancel would drop; the buffer counts only while not already folded into the display."""
             held = cumulative_display + ("" if buffer_in_display else content_buffer)
             if not held:
                 return ""
@@ -970,11 +932,10 @@ def run_safetensors_tool_loop(
             provisional_render_html_started = False
             provisional_resolved = False
             provisional_render_html_id = f"call_{next_call_id}"
-            # Live-args offset for the provisional render_html card, streaming drained call text as tool_args.
             _live_args_streamed_upto = -1
         else:
             _live_args_streamed_upto = min(_live_args_streamed_upto, len(cut_replies.text))
-        # Suppress the early render_html card when confirmation can prompt, since a provisional card would show it running before approval (auto mode keeps it).
+        # When confirmation can prompt, a provisional card would show render_html running before approval.
         _provisional_confirm_gated = tool_call_may_prompt(
             confirm_tool_calls = bool(confirm_tool_calls),
             bypass_permissions = bypass_permissions,
@@ -996,7 +957,7 @@ def run_safetensors_tool_loop(
                 return False
             return _first_detected_tool_name(content) == "render_html"
 
-        # Conversation as the prompt renders it, so later appends are charged alone against the count.
+        # The conversation as the prompt renders it, so later appends are charged alone against the count.
         _reply_so_far = [cut_replies.message] if cut_replies.message else []
         prompt_dense_tokens = _dense_message_tokens(conversation + _reply_so_far)
         gen = _call_single_turn(
@@ -1011,7 +972,6 @@ def run_safetensors_tool_loop(
         prev_cumulative = ""
 
         def _notes_of_the_thought() -> tuple[str, int]:
-            """The model's own notes of the thought that was cut, and the tokens they took."""
             # Whether the template keeps the thought of a message that also has text.
             pair = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "x"}]
             plain = count_prompt(pair, [])
@@ -1033,7 +993,6 @@ def run_safetensors_tool_loop(
                 ):
                     notes = part if isinstance(part, str) else notes
             except Exception:
-                # The last part of the thought is there without them.
                 logger.info("No notes of the cut thought", exc_info = True)
             usage = ((generation_stats_holder or {}).get("stats") or {}).get("usage") or {}
             notes = strip_tool_markup(notes, final = True, enabled_tool_names = _enabled_tool_names)
@@ -1046,7 +1005,7 @@ def run_safetensors_tool_loop(
             except StopIteration:
                 break
             except Exception:
-                # Pipeline raised mid-stream: close a provisional render_html card as errored so it never spins.
+                # Close a provisional render_html card as errored so it never spins.
                 if provisional_render_html_started and not provisional_resolved:
                     provisional_resolved = True
                     yield {
@@ -1065,9 +1024,9 @@ def run_safetensors_tool_loop(
                 return
 
             if not isinstance(cumulative, str):
-                continue  # defensive: pipeline yields only strings
+                continue
 
-            # Length deltas need grow-only snapshots: a rebuilt text diffed by length splices two renderings; MLX withholds while matching stop sequences.
+            # Length deltas need grow-only snapshots: a rebuilt text diffed by length splices two renderings.
             delta = cumulative[len(prev_cumulative) :]
             prev_cumulative = cumulative
             if not delta:
@@ -1097,7 +1056,7 @@ def run_safetensors_tool_loop(
                     and _live_args_streamed_upto >= 0
                     and len(content_accum) > _live_args_streamed_upto
                 ):
-                    # Display-only partial call for the live canvas; content_accum still feeds the stream-end parser.
+                    # Display-only partial call; content_accum still feeds the stream-end parser.
                     yield {
                         "type": "tool_args",
                         "tool_call_id": provisional_render_html_id,
@@ -1109,7 +1068,7 @@ def run_safetensors_tool_loop(
 
             if detect_state == _state_streaming:
                 candidate = cumulative_display + delta
-                # Earliest real boundary: skip prose [ARGS], but pull a NAME[ARGS] back to NAME so it is kept.
+                # Skips prose [ARGS], but pulls a NAME[ARGS] back to NAME.
                 signal_pos = _earliest_tool_signal(
                     candidate,
                     tool_xml_signals,
@@ -1173,7 +1132,6 @@ def run_safetensors_tool_loop(
                 if sig.startswith(stripped):
                     is_prefix = True
                     break
-                # Substring-match mid-buffer bracket tags, as GGUF does; bare [ARGS] counts only with an active NAME.
                 if sig == "[ARGS]":
                     if (
                         _earliest_tool_signal(
@@ -1190,7 +1148,6 @@ def run_safetensors_tool_loop(
                     is_match = True
                     break
 
-            # Split rehearsal: hold the bare name until its [ARGS] arrives and matches above.
             is_rehearsal_prefix = False
             if (
                 not is_match
@@ -1201,7 +1158,7 @@ def run_safetensors_tool_loop(
                 is_prefix = True
                 is_rehearsal_prefix = True
 
-            # Llama-3.2 bare JSON has no XML signal: hold a leading brace until it closes, then drain if it parses as a call, else stream it as content.
+            # Llama-3.2 bare JSON has no XML signal: hold a leading brace until it closes.
             bare_probe = strip_llama3_leading_sentinels(stripped)
             if (
                 not is_match
@@ -1211,9 +1168,9 @@ def run_safetensors_tool_loop(
             ):
                 if _balanced_brace_end(bare_probe, 0) is None:
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
-                        continue  # object still open -- keep buffering
+                        continue
                     elif _looks_like_enabled_bare_json(bare_probe, _enabled_tool_names):
-                        # Oversized open enabled-tool call: drain (memory bound) rather than leak the raw prefix; ordinary large JSON answers still stream.
+                        # Oversized open enabled-tool call: drain rather than leak the raw prefix.
                         detect_state = _state_draining
                         continue
                 elif parse_tool_calls_from_text(
@@ -1234,7 +1191,7 @@ def run_safetensors_tool_loop(
             if len(stripped) < _MAX_BARE_JSON_BUFFER and _only_bare_calls(stripped, at_end = False):
                 continue
 
-            # Gemma call:NAME{...} has no signal entry, so buffer it or it streams raw until end-of-turn; (?<!\w) keeps recall: out.
+            # Gemma call:NAME{...} has no signal entry, so buffer it or it streams raw until end-of-turn.
             _gemma_lead = leading_bare_gemma_call_is_promotable(stripped, _enabled_tool_names)
             _gemma_chain = blocked_gemma_chain_may_continue(stripped, _enabled_tool_names)
             if (
@@ -1252,7 +1209,6 @@ def run_safetensors_tool_loop(
                     detect_state = _state_draining
                     continue
                 if _gemma_chain:
-                    # A promotable peer behind a blocked call is held for end-of-turn parsing.
                     if parse_tool_calls_from_text(
                         stripped,
                         id_offset = next_call_id,
@@ -1265,17 +1221,17 @@ def run_safetensors_tool_loop(
                         continue
                     detect_state = _state_draining
                     continue
-                # Names can exceed 32 chars (MCP), so buffer a call: prefix up to the bare-JSON bound rather than a short fixed cap that would flush real calls raw.
+                # MCP names can exceed 32 chars, so a short fixed cap would flush real calls raw.
                 if _GEMMA_BARE_TC_PREFIX_RE.match(stripped) is not None:
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
                         continue
                     detect_state = _state_draining
                     continue
                 if len(stripped) < _MAX_BUFFER_CHARS:
-                    continue  # bare "call:" prefix still forming
+                    continue
 
             if is_match:
-                # Tool signal: flush any visible prefix before DRAINING so the route sends it before tool_start.
+                # Flush any visible prefix before DRAINING so the route sends it before tool_start.
                 cumulative_display += content_buffer
                 buffer_in_display = True
                 cleaned = _strip_streaming_display(cumulative_display)
@@ -1307,7 +1263,6 @@ def run_safetensors_tool_loop(
                 cumulative_display += content_buffer
                 buffer_in_display = True
                 cleaned = _strip_streaming_display(cumulative_display)
-                # Same trailing-name hold as STREAMING for this first flush out of BUFFERING.
                 if tool_protocol_active:
                     _hold = _held_rehearsal_tail_len(
                         cleaned, _detect_tools, unrestricted = unrestricted_tools
@@ -1378,10 +1333,8 @@ def run_safetensors_tool_loop(
             elif tool_protocol_active and _looks_like_enabled_bare_json(
                 _bare_eos, _enabled_tool_names
             ):
-                # A held bare-JSON enabled-tool fragment has no XML signal, so drain it; plain JSON still streams.
                 detect_state = _state_draining
             else:
-                # Drain so re-prompt + safety-net parser still fire on short emissions.
                 if content_buffer:
                     cumulative_display += content_buffer
                     buffer_in_display = True
@@ -1406,7 +1359,6 @@ def run_safetensors_tool_loop(
                 enabled_tool_names = _enabled_tool_names,
             )
             if not safety_tc:
-                # Re-prompt once on plan-without-action before tools run; explicit request flags beat the default.
                 intent_text = _reprompt_intent_text(
                     content_accum,
                     reasoning_prefilled = reasoning_prefilled,
@@ -1475,17 +1427,15 @@ def run_safetensors_tool_loop(
                             "content": reprompt_to_act_message(tool_hint),
                         }
                     )
-                    # Blank first: it clears the badge and resets the route's per-turn
-                    # text cursor. The badge then shows the pause is a re-prompt, not a stall.
+                    # Blank first: it clears the badge and resets the route's per-turn text cursor.
                     yield {"type": "status", "text": ""}
                     yield {"type": "status", "text": NUDGE_TOOL_CALLS_STATUS}
                     continue
 
-                # Restore raw text when a literal tool marker in prose never parsed as a call; route-level cleanup still applies the Auto-Heal policy afterward.
+                # Restore raw text when a literal tool marker in prose never parsed as a call.
                 if content_accum and any(sig in content_accum for sig in tool_xml_signals):
                     yield {"type": "content", "text": content_accum}
                 else:
-                    # No [ARGS] followed, so the held rehearsal tail is real prose and is released.
                     final_clean = _strip_streaming_display(cumulative_display)
                     if len(final_clean) > len(last_emitted):
                         yield {"type": "content", "text": final_clean}
@@ -1511,7 +1461,6 @@ def run_safetensors_tool_loop(
                 enabled_tool_names = _enabled_names_gate,
             )
             if not tool_calls:
-                # Auto-Heal strips unparseable XML from display; off keeps malformed markup.
                 if content_accum:
                     _drain_text = _strip_tool_markup_final(
                         content_accum,
@@ -1519,7 +1468,7 @@ def run_safetensors_tool_loop(
                         tool_protocol_active = False,
                         enabled_tool_names = _enabled_tool_names,
                     )
-                    # Unparsed bare-JSON call: auto-heal drops it, while off keeps it visible under the strict contract.
+                    # Unparsed bare-JSON call: auto-heal drops it, while off keeps it visible.
                     if tool_protocol_active and auto_heal_tool_calls:
                         _drain_text = strip_leading_bare_json_call(_drain_text, _enabled_tool_names)
                     if _drain_text:
@@ -1545,7 +1494,7 @@ def run_safetensors_tool_loop(
         replay_text = None
         if tool_calls:
             next_call_id += len(tool_calls)
-            # Strip a leading bare-JSON call from kept content, since _strip_tool_markup_final only knows XML.
+            # _strip_tool_markup_final does not strip a leading bare-JSON call.
             content_text = _joined(strip_leading_bare_json_call(content_text, _enabled_tool_names))
             if split_reasoning_content:
                 # Replay only: left in content, the template renders the call twice.
@@ -1563,7 +1512,7 @@ def run_safetensors_tool_loop(
                     strip_leading_bare_json_call(replay_text, _enabled_tool_names)
                 )
 
-        # Transformers/MLX report the finished turn here; never run a healed, token-cut call.
+        # Never run a healed, token-cut call.
         if tool_calls and (
             turn_stats.get("truncated")
             or turn_stats.get("finish_reason") in ("length", "content_filter")
@@ -1578,7 +1527,6 @@ def run_safetensors_tool_loop(
                 _names = {"terminal", "python", "edit_file"} & set(_active_tool_names(active_tools))
                 turn = cut_replies.stands_for(
                     tool_calls,
-                    # Where a long tool output is kept: in a project nowhere, its other chats read there.
                     save = lambda body: (
                         _save_reader_output(body, session_id, thread_id) if _names else (None, True)
                     ),
@@ -1596,7 +1544,6 @@ def run_safetensors_tool_loop(
                 least = [m for m in conversation if m.get("role") == "system"] + asked
                 needed = count_prompt([*least, stopped, *turn.results], active_tools) or 0
                 if needed + _reply_floor(context_length) > context_length:
-                    # The calls that were whole beside it leave no room.
                     turn = None
             if turn:
                 _append_raw_turn(
@@ -1627,11 +1574,10 @@ def run_safetensors_tool_loop(
             return
 
         if final_attempt_done:
-            # Only another call (reasoning aside), already without tools: an empty bubble is not actionable.
             if tool_calls and not _reprompt_intent_text(
                 content_text, reasoning_prefilled = reasoning_prefilled, visible_only = True
             ):
-                # Extend the shown snapshot, never restart it: a prefilled turn needs its </think> in the same snapshot.
+                # Extend the shown snapshot: a prefilled turn needs its </think> in the same snapshot.
                 display = _strip_streaming_display(cumulative_display)
                 sep = "\n\n" if display.strip() else ""
                 yield {
@@ -1645,13 +1591,11 @@ def run_safetensors_tool_loop(
             yield {"type": "status", "text": ""}
             return
 
-        # Collapse exact-duplicate calls and cap the count (runaway-turn guard).
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()
             last_workspace_key = None
-            # One rerun per piece of new work: `test, edit A, test, edit B, test` keeps every
-            # test, while `read, edit, read, edit` stops replaying and cannot fill the cap.
+            # One rerun per piece of new work, so `read, edit, read, edit` cannot fill the cap.
             novel_kept = 0
             novel_at_last_keep: dict = {}
             deduped: list = []
@@ -1682,7 +1626,6 @@ def run_safetensors_tool_loop(
                     novel_at_last_keep[_key] = novel_kept
                     last_workspace_key = _key
                 # A browser call acts on the page as it is then: two scrolls are two scrolls.
-                # Two identical generate_image calls are two images.
                 elif _key in seen_keys and not repeatable(_fn.get("name")):
                     continue
                 seen_keys.add(_key)
@@ -1707,7 +1650,6 @@ def run_safetensors_tool_loop(
             if disable_parallel_tool_use and len(tool_calls) > 1:
                 tool_calls, over_cap = tool_calls[:1], []
 
-        # After dedupe and the parallel cut; batched Unsloth calls do not run.
         _offered = set(_active_tool_names(active_tools))
         _client_calls = client_tool_calls_in(
             tool_calls,
@@ -1715,7 +1657,7 @@ def run_safetensors_tool_loop(
             tool_controller.resolved_tool_name,
         )
         if _client_calls:
-            # Typed to the caller's schema as the passthrough does; XML values arrive as strings.
+            # XML values arrive as strings, so type them to the caller's schema.
             _schemas = _tool_schemas_by_name(active_tools)
             for _call in _client_calls if auto_heal_tool_calls else ():
                 _function = _call["function"]
@@ -1755,10 +1697,8 @@ def run_safetensors_tool_loop(
         assistant_appended = False
         # Defer no-op nudges so one no-op does not abort the rest of the batch.
         deferred_noop_msgs: list = []
-        # Per result; see append_image_turn's per_result note.
         batch_mcp_images: list = []
         batch_image_calls: list = []
-        # Where this batch's results start, for the image turn\'s wording.
         batch_conversation_start = len(conversation)
         _started_reads: dict = {}
         # Fixed for the turn: the first executed call releases a forced choice mid-batch.
@@ -1861,7 +1801,6 @@ def run_safetensors_tool_loop(
                     assistant_msg = conversation[-1]
                     assistant_appended = True
                 if provisional_match and not provisional_resolved:
-                    # Close a shown provisional render_html card so it never dangles if the call becomes a no-op.
                     provisional_resolved = True
                     yield {
                         "type": "tool_end",
@@ -1880,7 +1819,6 @@ def run_safetensors_tool_loop(
 
             if not assistant_appended:
                 assistant_msg["tool_calls"] = [decision.as_assistant_tool_call()]
-                # Merges into a resumed partial, so a continued turn that calls a tool stays one assistant message.
                 _append_raw_turn(
                     conversation,
                     assistant_msg,
@@ -1893,9 +1831,7 @@ def run_safetensors_tool_loop(
                 if source_of(assistant_msg) is not assistant_msg:
                     source_of(assistant_msg)["tool_calls"].append(next_call)
 
-            # Bypass wins here too, so a direct internal caller with both flags
-            # never prompts. "auto" pauses only high-risk calls; "off" pauses only a
-            # high-risk python/terminal call without OS isolation.
+            # Bypass wins here too, so a direct internal caller with both flags never prompts.
             permission_mode, bypass_permissions = live_permissions.apply(
                 permission_mode, bypass_permissions
             )
@@ -1944,7 +1880,6 @@ def run_safetensors_tool_loop(
                     start_event["sandbox_paths"] = sandbox_paths
 
             try:
-                # A gated call has not started: say waiting, not "Running" (GGUF parity).
                 yield {
                     "type": "status",
                     "text": (
@@ -1997,7 +1932,7 @@ def run_safetensors_tool_loop(
                     abort_tool_decision(decision_slot, approval_id)
 
             eff_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-            # Worker thread so stdout/heartbeats stream; host paths only for an answered call.
+            # Host paths only for an answered call.
             _host_access_approved = _decision not in (None, "deny")
             _started_spec, _, _started_read = _started_reads.pop(_call_index, (None, None, None))
             if (
@@ -2051,7 +1986,7 @@ def run_safetensors_tool_loop(
                 if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     from core.inference.context_window import retrieval_budget
 
-                    # From the last reported token count, not characters (which hand out room the prompt lacks); result and reply share the budget (GGUF parity).
+                    # From the last reported token count: characters would hand out room the prompt lacks.
                     spent = _spent_prompt_tokens(
                         conversation,
                         tools,
@@ -2064,7 +1999,6 @@ def run_safetensors_tool_loop(
                         spent,
                         reply_returns = True,
                     )
-                # No rolling fit downstream, so cap every tool result, not just retrieval.
                 if _accepts_kwarg(execute_tool, "request_text"):
                     kwargs["request_text"] = request
                 if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
@@ -2082,7 +2016,6 @@ def run_safetensors_tool_loop(
 
                     if count_text is not None and _accepts_kwarg(execute_tool, "count_text"):
                         kwargs["count_text"] = count_text
-                    # Tools layer cannot see a native model's window; pass it explicitly.
                     if _accepts_kwarg(execute_tool, "context_tokens"):
                         kwargs["context_tokens"] = int(context_length)
                     probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
@@ -2097,24 +2030,21 @@ def run_safetensors_tool_loop(
                         results = [
                             message for message in conversation if message.get("role") == "tool"
                         ]
-                        # Tool results excluded here and priced separately, else charged twice.
                         rest = [
                             message for message in conversation if message.get("role") != "tool"
                         ]
-                        # Conservative for the whole thread: user turns can hold dense blobs too.
                         spent = (
                             _spent_tokens(rest)
                             + _spent_tokens(tools or [])
-                            # All ASCII of a result counts at two per token, since hexdumps and stack traces carry spaces.
+                            # Hexdumps and stack traces carry spaces, so all ASCII counts as dense.
                             + _spent_tokens(results, dense_ascii = True)
                         )
-                    # Split across pending calls so the first does not take the batch's room (GGUF parity).
+                    # Split across pending calls so the first does not take the batch's room.
                     pending = list(tool_calls or [])[_call_index + 1 :]
                     pending_args = [
                         {"role": "assistant", "content": json.dumps(call, default = str)}
                         for call in pending
                     ]
-                    # the notice restores skipped arguments after the retained results.
                     if over_cap:
                         pending_args.append(
                             tool_call_limit_nudge(over_cap, _MAX_TOOL_CALLS_PER_TURN)
@@ -2206,7 +2136,6 @@ def run_safetensors_tool_loop(
             # Loading MCP tools is not a tool round, or a budget of one could never call what it found.
             if decision.tool_name != "mcp_tool_search":
                 _turn_executed_real_tool = True
-            # Any executed call, discovery included, releases a forced choice (as on llama-server).
             forced_resolved = True
             yield completion.tool_end_event()
             conversation.append(completion.tool_message())
@@ -2224,7 +2153,6 @@ def run_safetensors_tool_loop(
             ):
                 needed = _least_prompt_tokens(conversation, active_tools, _resets_next)
                 if needed is not None and needed > prompt_budget(int(context_length), max_tokens):
-                    # The branch keeps the call as the model wrote it.
                     _extend_live_branch(conversation)
                     conversation = without_own_text(conversation, decision.tool_call_id)
                     # Later calls of the batch join the message the prompt holds.
@@ -2258,7 +2186,6 @@ def run_safetensors_tool_loop(
             )
         append_deferred_nudges(conversation, deferred_noop_msgs)
         if batch_mcp_images and images_sink is not None:
-            # Sink only for image-reading models: pixels ride beside the prompt, which carries markers only.
             encoded, label, shown = newest_picture(batch_mcp_images)
             if encoded:
                 for number, (at, decision) in enumerate(batch_image_calls):
@@ -2286,7 +2213,7 @@ def run_safetensors_tool_loop(
                     else MCP_IMAGE_TURN_TEXT,
                     label = label,
                 )
-                # Rebased: this trim deletes entries before the attachment, and a reused old index would protect the wrong payload and delete the attachment.
+                # Rebased: a reused old index would protect the wrong payload and delete the attachment.
                 caller_images = trim_image_turns(conversation, images_sink, keep = caller_images)
 
         yield {"type": "status", "text": ""}
@@ -2300,12 +2227,11 @@ def run_safetensors_tool_loop(
         if not unrestricted_tools and not tool_controller.has_active_tools():
             final_attempt_done = True
             continue
-        # Only real tool turns count against the cap, so a no-op correction turn is free (GGUF parity).
         if _turn_executed_real_tool:
             _executed_tool_iters += 1
             post_tool_reprompts = 0
             if browser_turns:
-                # A new step may stall in the same words as the last one (external loop parity).
+                # A new step may stall in the same words as the last one.
                 last_reprompt_text = ""
         # The last pass is always the answer: wrong names use passes without using the cap.
         _last_pass_next = iteration + 1 >= max_tool_iterations + _extra_iters
@@ -2313,7 +2239,6 @@ def run_safetensors_tool_loop(
             _executed_tool_iters >= max_tool_iterations or _last_pass_next
         ) and not final_attempt_done:
             final_attempt_done = True
-            # Ride a trailing user turn, as the GGUF loop does.
             if over_cap or conversation[-1].get("role") == "user":
                 conversation[-1] = {
                     **conversation[-1],

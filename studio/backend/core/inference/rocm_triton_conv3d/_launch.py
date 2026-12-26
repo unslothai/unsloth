@@ -91,9 +91,6 @@ def _kernel_activation(activation):
 
 
 def _make_mn_grid(M_total, K_out):
-    """Grid for the GEMM-style conv kernels (1x1, 3x3 nhwc/cblocked, general):
-    one program per (BLOCK_M tile of M_total) x (BLOCK_N tile of K_out)."""
-
     def grid(meta):
         return (triton.cdiv(M_total, meta["BLOCK_M"]) * triton.cdiv(K_out, meta["BLOCK_N"]),)
 
@@ -101,9 +98,6 @@ def _make_mn_grid(M_total, K_out):
 
 
 def _make_wino_input_grid(T, C_pad):
-    """Grid for the Winograd F(4,3) input-transform kernels: one program per
-    tile T x (BLOCK_C tile of C_pad)."""
-
     def grid(meta):
         return (T, triton.cdiv(C_pad, meta["BLOCK_C"]))
 
@@ -111,8 +105,7 @@ def _make_wino_input_grid(T, C_pad):
 
 
 def _make_wino_gemm_grid(T, K_out):
-    """Grid for the Winograd F(4,3) batched GEMM: (BLOCK_M tile of T) x
-    (BLOCK_N tile of K_out) program blocks, batched over the 36 tile elements."""
+    """One program per (BLOCK_M, BLOCK_N) tile, batched over the 36 Winograd tile elements."""
 
     def grid(meta):
         return (
@@ -124,9 +117,6 @@ def _make_wino_gemm_grid(T, K_out):
 
 
 def _make_wino_output_grid(T, K_out):
-    """Grid for the Winograd F(4,3) output-transform kernels: one program per
-    tile T x (BLOCK_K tile of K_out)."""
-
     def grid(meta):
         return (T, triton.cdiv(K_out, meta["BLOCK_K"]))
 
@@ -141,10 +131,7 @@ def _prepare_conv_padding(
     layout: str,
     x_blocked: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, tuple[int, ...]]:
-    """Prepare Conv2D or Conv3D padding before routing and activation packing.
-
-    No-op paths return the input unchanged; callers handle their layout.
-    """
+    """No-op padding returns the input unchanged; callers handle their layout."""
     if layout in ("nchw", "nhwc"):
         rank = 4
     elif layout in ("ncdhw", "ndhwc"):

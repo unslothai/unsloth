@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted denoisers seed a video pipeline all or nothing; MoE expert 2 uses task slot, never filename."""
+"""Hosted denoisers seed a video pipeline all or nothing."""
 
 from __future__ import annotations
 
@@ -20,10 +20,7 @@ def hosted_denoiser_refused(
     component: Optional[str] = None,
     hf_token: Optional[str] = None,
 ) -> bool:
-    """Whether the loader would refuse hosted ``source`` from its header, asked BEFORE anything is staged:
-    the same base / min_features / component the loader checks, so a stale artifact is neither fetched nor
-    allowed to drop the dense shards. Offline (``HF_HUB_OFFLINE`` or a ``local_files_only`` load scope)
-    only a cached file is read. Unknown is never a refusal. Never raises."""
+    """Whether the loader would refuse hosted source by its header; asked before staging. Unknown is not a refusal."""
     if getattr(source, "kind", None) != "repo":
         return False
     try:
@@ -60,9 +57,7 @@ def denoiser_prequant_sources(
     *,
     hf_token: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """``{component: PrequantSource}`` for EVERY denoiser, or None (never partial). A hosted source whose
-    header the loader would refuse (``hosted_denoiser_refused``) counts as none, so planning keeps the
-    dense shards and never fetches it. Never raises."""
+    """Covers every denoiser or returns None: a partial set is never returned."""
     wanted = (scheme or "").strip().lower()
     if wanted in ("", "auto", "off", "none"):
         return None
@@ -74,7 +69,7 @@ def denoiser_prequant_sources(
         from .video_dmd import dmd_timesteps
 
         if dmd_timesteps(base_repo) is not None:
-            # A DMD student (any copy or local path) never takes its base model's hosted denoiser.
+            # A DMD student never takes its base model's hosted denoiser.
             return None
         from .diffusion_prequant import resolve_prequant_source
         from .video_families import video_family_prequant_task_specific
@@ -117,10 +112,7 @@ def denoiser_prequant_pipe_kwargs(
     logger: Any = None,
     placement_device: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Component overrides for pipeline assembly, or ``{}`` (not seeded whole: re-plan memory at bf16).
-    Raises only ``HostMemoryLoadError``: the dense denoiser needs more system memory than the checkpoint that ran out.
-    ``placement_device`` (default ``device``): where the modules are materialised; a streamed seed stays on the host
-    (``prequant_seed_device``), as the offload hooks move it block by block."""
+    """``{}`` means re-plan memory at bf16; raises only HostMemoryLoadError."""
     try:
         import functools
         import gc

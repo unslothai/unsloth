@@ -151,8 +151,7 @@ async def system_one(
     checkpoint = await asyncio.to_thread(catalog.resolve, payload.model)
     from auth.authentication import request_admitted_without_credential
 
-    # Same rule as the OpenAI routes: a keyless caller never downloads or swaps in another model.
-    # Checked before the unknown-model answer, so it cannot tell which owner fine-tunes exist.
+    # Keyless callers never swap models; checked before unknown-model so owner fine-tunes stay hidden.
     if checkpoint != await asyncio.to_thread(catalog.default_checkpoint):
         if await asyncio.to_thread(request_admitted_without_credential, request):
             raise _error(
@@ -168,8 +167,7 @@ async def system_one(
                 "permission_error",
                 "Inference only API keys can only use the configured Decision API model.",
             )
-        # Another checkpoint downloads into the shared cache and evicts the owner's resident model,
-        # which the owner-only settings, unload and resolve routes already keep from other accounts.
+        # Owner only: another checkpoint evicts the owner's resident model.
         if not is_owner_context():
             raise _error(
                 403,

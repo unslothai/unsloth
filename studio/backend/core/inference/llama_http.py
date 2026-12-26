@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pooled httpx for non-streaming llama-server calls; streaming must bypass it to stop GPU decode."""
+"""Streaming must bypass this pool to stop GPU decode."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(limits = _LIMITS, trust_env = False)
 
 
-# One client per loop: httpx binds its transport to the first loop. Weak keys free dead loops.
+# httpx binds its transport to the first loop.
 _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
     weakref.WeakKeyDictionary()
 )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""datasets saves prepared rows beside the loaded data; these keep them in memory when that cannot be written."""
-
 import copy
 import errno
 import functools
@@ -12,13 +10,13 @@ import os
 logger = logging.getLogger(__name__)
 
 _DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-# Windows says it with 112 (Python: errno 28) or 39 (Python: errno 22).
+# Windows: winerror 112 (errno 28) or 39 (errno 22).
 _DISK_FULL_WINERRORS = {112, 39}
 _READ_ONLY = {errno.EACCES, errno.EPERM, errno.EROFS}
 
 
 def is_disk_full(error) -> bool:
-    # The datasets builder checks the room itself and raises without an errno.
+    # The datasets builder's room check raises without an errno.
     return isinstance(error, OSError) and (
         error.errno in _DISK_FULL
         or getattr(error, "winerror", None) in _DISK_FULL_WINERRORS
@@ -31,7 +29,6 @@ def is_read_only(error) -> bool:
 
 
 def _in_memory(dataset):
-    """The same rows without cache files, which is what makes datasets write its results to memory."""
     from datasets.table import InMemoryTable
 
     dataset = copy.copy(dataset)
@@ -46,21 +43,19 @@ def _cache_refused(dataset, error: OSError) -> bool:
         return False
     if is_disk_full(error):
         return True
-    # A map function can hit an unreadable file of its own, which memory does not help.
+    # Memory does not help a map function's own unreadable file.
     folder = os.path.dirname(dataset.cache_files[0]["filename"])
     return is_read_only(error) and os.path.dirname(str(error.filename)) == folder
 
 
 def fits_in_memory(size: int) -> bool:
     from utils.host_memory import usable_host_ram_mib
-
-    # Room for the formatted, tokenized and masked copies.
     usable = usable_host_ram_mib()
     return usable is None or 4 * size < usable * 1024**2
 
 
 def _rows_fit(dataset) -> bool:
-    # A media row can be just a file name here, so its decoded size is unknown.
+    # Media rows may be file names, so decoded size is unknown.
     if any(kind in repr(dataset.features) for kind in ("Audio(", "Image(", "Video(")):
         return False
     return fits_in_memory(dataset.data.nbytes)

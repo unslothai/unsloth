@@ -1267,8 +1267,7 @@ def _described(
 
 
 def cache_inventory(*, refresh: bool = False, group: Optional[str] = None) -> dict:
-    """``group`` narrows a refresh to the caches one change can have touched. The others answer with
-    their last size, and an expired one is walked again in the background however quick it is."""
+    """group limits the refresh; other caches return their last size, and expired ones rewalk in the background."""
     deferred: list = []
     asked_at = time.monotonic()
     _probe_tools_together()

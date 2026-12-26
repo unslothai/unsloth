@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp prebuilt update routes: GET /api/llama/update-status, GET /api/llama/update-changelog,
-POST /api/llama/update; fail open; old top-level fields keep shape so older clients work; whisper
-and audio.cpp chain as phases."""
+"""llama.cpp update routes fail open; old top-level fields keep their shape."""
 
 from __future__ import annotations
 

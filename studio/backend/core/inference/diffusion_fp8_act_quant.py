@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-pass static e4m3 activation quantiser for the ModelOpt FP8 Linear: byte-identical to the eager
-``clamp(x.float() / input_scale, -448, 448).to(float8_e4m3fn)``, verified per device before first use."""
+"""Static e4m3 activation quantiser, byte-identical to the eager clamp formula."""
 
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ _WARPS = 4
 
 _LOCK = threading.Lock()
 _STATE: dict = {"verified": {}, "calls": 0, "reason": ""}
-# Bump when the check changes in a way the source digest of this file does not see.
+# Bump when the check changes in a way this file's source digest does not see.
 _PERSIST_VERSION = 1
 
 try:
@@ -40,7 +39,7 @@ if triton is not None:
         # torch.clamp keeps NaN; a comparison select does too (NaN compares false)
         y = tl.where(y > 448.0, 448.0, y)
         y = tl.where(y < -448.0, -448.0, y)
-        # Integer RNE rounding: Triton's f32 -> e4m3 cast is not single-rounded on every arch (sm_89 differed from torch).
+        # Integer RNE rounding: Triton's f32 -> e4m3 cast is not single-rounded on every arch.
         bits = y.to(tl.uint32, bitcast = True)
         sign = ((bits >> 24) & 0x80).to(tl.uint8)
         mag_bits = bits & 0x7FFFFFFF
@@ -68,7 +67,6 @@ def _store() -> Any:
     return CardStore("fp8_act_quant", ("diffusion_fp8_act_quant.py",), extra = _persist_extra)
 
 
-# Verdicts of the on-device check, per card, across processes (driver, Triton, torch and this file in the key).
 _STORE = _store()
 
 
@@ -82,7 +80,7 @@ def describe() -> dict:
 
 
 def reference(x2: Any, scale: Any) -> Any:
-    """The eager formula (diffusion_modelopt_fp8 ``_quantize_static`` on one chunk)."""
+    """Must match diffusion_modelopt_fp8 _quantize_static."""
     import torch
     return (
         (x2.to(torch.float32) / scale).clamp_(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
@@ -95,7 +93,7 @@ def _launch(x2: Any, scale: Any) -> Any:
     out = torch.empty(x2.shape, dtype = torch.uint8, device = x2.device)
     n = x2.numel()
     if n:
-        # Triton launches on the current device, not the tensor's (a layer placed on another card)
+        # Triton launches on the current device, not the tensor's.
         other_card = x2.device.index != torch.cuda.current_device()
         with torch.cuda.device(x2.device) if other_card else contextlib.nullcontext():
             _fp8_static_quant_kernel[(triton.cdiv(n, _BLOCK),)](
@@ -105,7 +103,6 @@ def _launch(x2: Any, scale: Any) -> Any:
 
 
 def _verify(device: Any) -> bool:
-    """Kernel codes must equal the eager formula's byte for byte on every bf16 / fp16 bit pattern."""
     import torch
 
     bits = torch.arange(-(1 << 15), 1 << 15, dtype = torch.int32, device = device).to(torch.int16)
@@ -132,8 +129,7 @@ def _verify(device: Any) -> bool:
 
 
 def capturing(device: Any) -> bool:
-    """Whether a CUDA graph is recording on the current stream of ``device``'s card (queried on that card, not the
-    current one). An unanswerable query counts as capturing: the caller only skips a cold probe for this call."""
+    """An unanswerable query counts as capturing: the caller only skips a cold probe for this call."""
     import torch
     try:
         index = device.index
@@ -148,7 +144,7 @@ def capturing(device: Any) -> bool:
 def _stored(index: Any) -> Optional[bool]:
     found = _STORE.get(index, "check")
     if not isinstance(found, dict) or not isinstance(found.get("ok"), bool):
-        return None  # a miss, or an entry this version cannot read: checked again
+        return None
     if not found["ok"]:
         _STATE["reason"] = f"stored check: {str(found.get('reason') or 'mismatch')[:300]}"
     return found["ok"]
@@ -162,8 +158,7 @@ def ready(device: Any) -> bool:
     if state is not None:
         return state
     if capturing(device):
-        # The cold check syncs the host (.tolist(), torch.equal): never inside a capture, and no verdict recorded,
-        # so the first eager call outside it still verifies. This call takes the eager formula.
+        # The cold check syncs the host: never inside a capture, and no verdict is recorded.
         return False
     with _LOCK:
         state = _STATE["verified"].get(index)
@@ -178,8 +173,7 @@ def ready(device: Any) -> bool:
                         _STATE.setdefault("persisted", {})[str(index)] = stored
                     else:
                         state = _verify(device)
-                        # Only a finished check is stored (an error below never is); the key holds the card,
-                        # driver, torch, Triton and this file, so a stored mismatch never outlives a change to them.
+                        # Only a finished check is stored; an exception never is.
                         _STORE.put(
                             index,
                             "check",
@@ -199,8 +193,7 @@ def _warm_launch(device: Any) -> None:
 
 
 def prewarm(device: Any) -> bool:
-    """Load-time ``ready`` plus one launch of the bfloat16 kernel, so the first denoise step pays neither the check
-    nor the Triton JIT. Same verdict as the first step would reach; never raises."""
+    """Run at load so the first denoise step skips the check and the JIT."""
     try:
         import torch
 
@@ -221,7 +214,7 @@ def prewarm(device: Any) -> bool:
 
 
 def quantize_static(x2: Any, scale: Any) -> Optional[Any]:
-    """e4m3 codes of a 2-D CUDA activation, or None: the caller runs the eager formula."""
+    """Returns None when the caller must run the eager formula."""
     import torch
 
     if (

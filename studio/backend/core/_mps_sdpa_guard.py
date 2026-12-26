@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon: split large SDPA calls that do not take the MPS prefill kernel into query-row chunks.
-
-Below torch 2.13, MPS SDPA always runs the MPSGraph path, which builds the full score matrix and returns wrong values
-(cosine 0.000 against fp64) from about 0.9 * 2^29 score elements per call on macOS 15 (pytorch#179352). New Apple
-Silicon installs take torch 2.13, whose prefill kernel never builds the scores, but existing homes keep their torch.
-Each query row of an attention call is independent, so running at most MPS_SCORE_ELEMENTS scores per call and
-concatenating the rows is the same computation; it also caps the score memory. Calls the prefill kernel serves, calls
-under the cap and every non-MPS call go to SDPA unchanged. ``UNSLOTH_MPS_ATTENTION_GUARD=0`` turns it off.
-
-Without the prefill kernel the MPSGraph SDPA is also slow: on an M5 Max (torch 2.10, bf16, head_dim 128) a Z-Image
-1024 px call takes 49 ms where fp16 matmul + softmax + matmul over query chunks takes 12 ms. Large unmasked,
-non-causal half-precision multi-head inference calls the prefill kernel does not take therefore run as query-chunked
-matmul attention (``matmul_attention``, a score tensor of at most MATMUL_SCORE_ELEMENTS per chunk): the DiT joint
-attention of Z-Image, FLUX, Qwen-Image, SD3 and the video DiTs. The logits are computed in fp16 (bf16 logits lose 3
-mantissa bits), with no host sync. Single-head or wide-head calls (VAE mid-block attention, head dim 512, no QK norm)
-keep SDPA, as do masked, causal, fp32, training and compiled calls. ``UNSLOTH_MPS_MATMUL_ATTENTION=0`` keeps all on
-SDPA."""
+"""Chunks or reroutes large MPS SDPA calls: below torch 2.13 they can be wrong (pytorch#179352) or slow."""
 
 from __future__ import annotations
 
@@ -30,26 +14,20 @@ import sys
 from typing import Any, Optional
 from .inference.diffusion_compiling import is_compiling as _thread_compiling
 
-# Same bound as Qwen-Image-2.1's bounded attention (diffusion_qwenimage21_math.MPS_SCORE_ELEMENTS): half the size
-# where macOS 15 / torch 2.11 SDPA starts returning wrong values.
+# Half the size where macOS 15 / torch 2.11 SDPA returns wrong values.
 MPS_SCORE_ELEMENTS = 2**28
 GUARD_ENV = "UNSLOTH_MPS_ATTENTION_GUARD"
 MATMUL_ENV = "UNSLOTH_MPS_MATMUL_ATTENTION"
-# Score elements per matmul chunk: 256 MiB in half precision, plus as much again for the softmax output.
 MATMUL_SCORE_ELEMENTS = 2**27
-# Smaller calls stay on SDPA: the matmul route is measured at DiT sizes (Z-Image 512 px is 3.5e7 elements).
 MATMUL_MIN_ELEMENTS = 2**24
-# Head dims the route takes: the DiT ones. A QK-normed DiT bounds |logit| by sqrt(head_dim) * max |norm weight|^2, far
-# inside fp16; the VAE's single 512-wide head has no norm and keeps SDPA.
+# DiT head dims keep QK-normed logits inside fp16.
 MATMUL_HEAD_DIMS = frozenset((64, 72, 80, 96, 128, 256))
-# bf16 V is unbounded: a (batch, head) slice past this is divided by a power of two before the fp16 cast.
 MATMUL_V_TARGET = 16384.0
 _GUARD_ATTR = "_unsloth_mps_large_attention_guard"
 _ARG_NAMES = ("attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
 
 logger = logging.getLogger(__name__)
 
-# Calls split into chunks since the guard was installed (a test / status hook).
 stats = {"chunked_calls": 0, "matmul_calls": 0}
 
 
@@ -73,18 +51,17 @@ def _compiling() -> bool:
 
 
 def _broadcast_lead(a: tuple, b: tuple) -> Any:
-    """Product of broadcast lead dims; no int() or generator so Dynamo keeps sizes symbolic."""
+    """No int() or generator, so Dynamo keeps sizes symbolic."""
     if len(a) < len(b):
         a, b = b, a
     b = (1,) * (len(a) - len(b)) + tuple(b)
     lead = 1
     for x, y in zip(a, b):
-        lead = lead * (x if x >= y else y)  # broadcast (one side 1), or GQA (Q has the more heads)
+        lead = lead * (x if x >= y else y)
     return lead
 
 
 def chunk_rows(query: Any, key: Any) -> Optional[int]:
-    """Query rows per call when ``query`` x ``key`` exceeds the score cap, else None (one call)."""
     q_shape, k_shape = tuple(query.shape), tuple(key.shape)
     if len(q_shape) < 2 or len(k_shape) < 2:
         return None
@@ -107,7 +84,7 @@ def _split(sdpa: Any, query: Any, key: Any, value: Any, rows: int, kwargs: dict)
         end = min(start + rows, sq)
         part_mask = mask[..., start:end, :] if sliced_mask else mask
         if causal:
-            # SDPA's is_causal is top-left aligned: query row i sees keys 0..i.
+            # SDPA's is_causal is top-left aligned.
             part_mask = (
                 torch.arange(sk, device = query.device)[None, :]
                 <= torch.arange(start, end, device = query.device)[:, None]
@@ -121,9 +98,6 @@ def _matmul_disabled() -> bool:
 
 
 def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
-    """Query rows per chunk when this call should run as matmul attention, else None (SDPA keeps it). Only large,
-    unmasked, non-causal, dropout-free fp16 / bf16 inference calls shaped [B, H >= 2, S, D in MATMUL_HEAD_DIMS] with
-    matching K / V batch dims qualify; the caller has already ruled out the prefill kernel."""
     import torch
 
     if _matmul_disabled() or _compiling() or not set(bound) <= set(_ARG_NAMES):
@@ -152,7 +126,7 @@ def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
     sq, sk = query.shape[-2], key.shape[-2]
     if query.shape[-1] not in MATMUL_HEAD_DIMS or value.shape[-1] not in MATMUL_HEAD_DIMS:
         return None
-    # sq <= 8 is MPS's fused vector kernel (any torch), which never builds the scores.
+    # MPS's fused vector kernel (sq <= 8) never builds the scores.
     if query.shape[-1] != key.shape[-1] or value.shape[-2] != sk or sq <= 8 or sk < 1:
         return None
     batch = 1
@@ -170,8 +144,7 @@ def matmul_attention(
     rows: int,
     scale: Optional[float] = None,
 ) -> Any:
-    """softmax(scale * Q K^T) V over query-row chunks, in fp16: bf16 logits lose 3 mantissa bits (several times the
-    error of SDPA on peaked attention), fp16 logits stay near it. No host sync: the call stays asynchronous."""
+    """fp16 logits: bf16 loses 3 mantissa bits."""
     import torch
 
     if scale is None:
@@ -185,7 +158,7 @@ def matmul_attention(
 
 
 def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float) -> Any:
-    # Autocast is off here: it would run softmax in fp32 and the logits in its own dtype.
+    # Autocast is off here: it would run softmax in fp32.
     import torch
 
     dtype = query.dtype
@@ -200,7 +173,7 @@ def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float)
     v = value.reshape(batch, sk, dv)
     vscale = None
     if dtype == torch.bfloat16:
-        # Powers of two >= 1: exact both ways, and a slice inside the target keeps 1 (bit identical).
+        # Scaling by powers of two >= 1 is exact both ways.
         amax = v.abs().amax(dim = (1, 2), keepdim = True).float()
         vscale = torch.exp2(torch.ceil(torch.log2(amax / MATMUL_V_TARGET))).clamp_min(1.0).to(dtype)
         v = v / vscale
@@ -209,7 +182,7 @@ def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float)
     for start in range(0, sq, rows):
         end = min(start + rows, sq)
         probs = torch.bmm(q[:, start:end], kt).softmax(dim = -1)
-        # Never bmm(out=) into this strided view: MPS on macOS 14 writes a gathered copy and drops it.
+        # Never bmm(out=) into this strided view: MPS on macOS 14 drops the write.
         out[:, start:end] = torch.bmm(probs, v)
         del probs
     out = out.to(dtype)
@@ -219,7 +192,6 @@ def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float)
 
 
 def guard_sdpa(sdpa: Any) -> Any:
-    """``sdpa`` with every MPS call past the score cap that the prefill kernel does not take split by query rows."""
     if getattr(sdpa, _GUARD_ATTR, False):
         return sdpa
 
@@ -248,9 +220,7 @@ def guard_sdpa(sdpa: Any) -> Any:
             return sdpa(query, key, value, *args, **kwargs)
         if _prefill_serves(query, key, value, mask):
             return sdpa(query, key, value, *args, **kwargs)
-        if (
-            not _compiling()
-        ):  # a traced counter bump becomes a guard on its value: one recompile per call
+        if not _compiling():  # a traced counter bump would recompile on every call
             stats["chunked_calls"] += 1
         return _split(sdpa, query, key, value, rows, bound)
 
@@ -264,9 +234,6 @@ def _disabled() -> bool:
 
 
 def install_mps_large_attention_guard(log: Any = None) -> bool:
-    """Wrap ``torch.nn.functional.scaled_dot_product_attention`` on an Apple Silicon host with MPS; idempotent; never
-    raises. Callers look the function up per call (diffusers' native backend, its SDPA processors, transformers), so
-    models loaded later are covered. True when the guard is in place."""
     if sys.platform != "darwin" or _disabled():
         return False
     try:

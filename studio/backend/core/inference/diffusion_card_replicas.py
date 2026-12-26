@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One image pipeline per card: a one-card copy of a model measured to fit serves requests that wait on a busy primary.
-A replica's card is freed only between two primary renders; one request at a time never changes placement.
-Off: ``UNSLOTH_STUDIO_IMAGE_REPLICAS=off``."""
+"""One-card model copies serve requests waiting on a busy primary; UNSLOTH_STUDIO_IMAGE_REPLICAS=off disables."""
 
 from __future__ import annotations
 
@@ -120,7 +118,7 @@ def price_one_card(
     totals_mib: Mapping[int, int],
     reserve_of: Callable[[int], int] = card_reserve_mib,
 ) -> Verdict:
-    """Whether the summed peaks of the used cards (phases do not peak together) fit the smallest card after its reserve."""
+    """The summed peaks of the used cards must fit the smallest card after its reserve."""
     if chosen not in ONE_CARD_DENOISER:
         why = (
             "Automatic placement splits the denoiser across cards per request"
@@ -438,7 +436,7 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
 def restore_split_onto_secondary(
     pipe: Any, primary: Any, ordinal: int, moved: Sequence[str]
 ) -> bool:
-    """Undo ``collapse_split_onto_primary`` once no replica uses the card; a failure returns the parts to the primary and raises."""
+    """Undo collapse_split_onto_primary once no replica uses the card; a failure returns parts to primary, raises."""
     import torch
 
     from . import diffusion_multigpu as mg
@@ -494,16 +492,11 @@ def _rocm() -> bool:
 
 
 def card_mask_env(ordinal: int) -> dict[str, str]:
-    """The visibility variables that pin a replica child to the parent's torch ordinal ``ordinal``.
-
-    CUDA: the parent's CUDA_VISIBLE_DEVICES entry. ROCm: HIP reads HIP_VISIBLE_DEVICES ahead of CUDA_VISIBLE_DEVICES,
-    so an inherited HIP mask would win over a narrowed CUDA one and every child would land on the parent's first card;
-    both are set to the entry of the mask HIP applies (HIP_VISIBLE_DEVICES, else CUDA_VISIBLE_DEVICES). Those index the
-    agents ROCR_VISIBLE_DEVICES leaves, which the child inherits unchanged (narrowing ROCr too hides the device)."""
+    """On ROCm both masks are set: HIP reads HIP_VISIBLE_DEVICES ahead of CUDA_VISIBLE_DEVICES."""
     if not _rocm():
         return {"CUDA_VISIBLE_DEVICES": cuda_mask_entry(ordinal)}
     hip = os.environ.get("HIP_VISIBLE_DEVICES")
-    # An empty HIP mask does not shadow CUDA's; clr keeps the first of a repeated entry (sd_cpp_backend._physical_index_of).
+    # An empty HIP mask does not shadow CUDA's; clr keeps the first of a repeated entry.
     layer = hip if (hip or "").strip() else os.environ.get("CUDA_VISIBLE_DEVICES")
     entries = list(dict.fromkeys(e.strip() for e in (layer or "").split(",") if e.strip()))
     o = int(ordinal)
@@ -512,9 +505,7 @@ def card_mask_env(ordinal: int) -> dict[str, str]:
 
 
 def replica_card_limit_mib(ordinal: int) -> Optional[int]:
-    """Free MiB of ``ordinal`` after the card reserve, without a context on it: nvidia-smi's rows, or on ROCm (which
-    nvidia-smi does not cover) the amdgpu DRM sysfs reading matched to the card by PCI address. None when unreadable
-    (Windows ROCm, a partitioned card), which keeps the load on one pipeline."""
+    """Free MiB after the card reserve, read without a context on the card; None when unreadable."""
     from .sd_cpp_multigpu import CARD_RESERVE_MIB, card_limit_mib
 
     limit = card_limit_mib(int(ordinal))
@@ -538,7 +529,7 @@ def replica_card_limit_mib(ordinal: int) -> Optional[int]:
 
 
 class ReplicaFailure(RuntimeError):
-    """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
+    """The replica itself failed, not the request: retried on another server."""
 
 
 REQUEST_ERRORS_ENV = "UNSLOTH_IMAGE_REPLICA_REQUEST_ERRORS"
@@ -549,8 +540,7 @@ def request_errors_enabled() -> bool:
 
 
 def _typed_request_error(name: str):
-    # The route tags these with a refusal header, so they keep their type; any other ValueError is a plain 400.
-    # Written-out imports, not importlib: scripts/lint_risky_loaders.py flags dynamic imports.
+    # The route tags these types with a refusal header. No importlib: lint_risky_loaders.py flags dynamic imports.
     if name == "ImageActivationShortfallError":
         from .diffusion_memory import ImageActivationShortfallError
         return ImageActivationShortfallError
@@ -801,8 +791,7 @@ class ReplicaLaneBackend:
     ) -> None:
         self.server = server
         self._closed = closed
-        # check: refuses a request the replica's load does not match (expected_load, checkpoint pin).
-        # track_cancel: registers the render with the parent's Stop; returns the unregister.
+        # check refuses mismatched requests; track_cancel registers the render with Stop, returns the unregister.
         self._check = check
         self._track_cancel = track_cancel
         self._generate_lock = threading.Lock()
@@ -1000,8 +989,7 @@ class ImageReplicaPool(ReplicaPool):
         return self._pinned_load_lora_signature()
 
     def check_dispatch(self, kwargs: Mapping[str, Any]) -> None:
-        """The primary's generate checks: the request's expected load and the queue's checkpoint pin hold for this
-        pool's load (the child sees neither the pin nor a parent reload)."""
+        """The child sees neither the checkpoint pin nor a parent reload, so both are checked here."""
         from .diffusion_families import (
             DiffusionModelReplacedError,
             load_identity,

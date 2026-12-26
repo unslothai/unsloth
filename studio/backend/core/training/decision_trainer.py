@@ -57,8 +57,7 @@ _abandoned_downloads: list[threading.Thread] = []
 
 
 def end_abandoned_download(event_queue: Any) -> None:
-    # Shutdown joins the hub executor threads, so the worker would keep downloading and refuse the next run.
-    # Only a worker process owns its exit; the in-process MLX adapter passes a plain queue from a thread.
+    # Worker processes only (not in-process MLX): shutdown joins hub threads, so the download would continue.
     owns_process = (
         hasattr(event_queue, "join_thread")
         and threading.current_thread() is threading.main_thread()

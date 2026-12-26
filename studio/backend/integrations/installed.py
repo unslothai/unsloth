@@ -87,8 +87,7 @@ def _engine_root_exists(root: str) -> bool:
 
 
 def _unreal_registered_engine() -> bool:
-    """Unreal's engine registry, used by source builds: HKCU\\Software\\Epic Games\\Unreal Engine\\Builds on
-    Windows, [Installations] in Epic's Install.ini elsewhere."""
+    """Unreal's engine registry for source builds."""
     if sys.platform == "win32":
         try:
             import winreg

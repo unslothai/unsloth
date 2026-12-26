@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Validate isolation against controls first verified on the host; outside writes are checked from the host."""
-
 from __future__ import annotations
 import ctypes
 import errno
@@ -32,25 +30,23 @@ try:
 except ImportError:  # pragma: no cover - Windows never probes
     _resource = None
 
-# The tool launch's own fd cap (tools._sandbox_preexec), so the probe qualifies what tools get.
+# Must match the fd cap in tools._sandbox_preexec.
 _PROBE_NOFILE = 16384
-# Kernel-enforced: ends a payload process nobody is left to kill.
 _PROBE_CPU_SECONDS = 60
 
 # ALONE on stdout: a payload that printed it early and died would satisfy "in".
 PROBE_TOKEN = "UNSLOTH_SANDBOX_PROBE_OK"
 _SENTINEL_TOKEN = "unsloth-host-sentinel-must-not-be-readable"
-# Finding this on the host afterwards is the escape; the write need not raise.
 _OUTSIDE_WRITE_TOKEN = "unsloth-sandbox-escaped-to-the-host"
 
 PROBE_TIMEOUT_SECONDS = 30.0
-# No TTL: re-probing on a timer turned one hung probe into one more each minute on macOS.
+# No TTL: a timer would add another hung probe each minute on macOS.
 _CACHE_MAX_ENTRIES = 8
 
 # ``sun_path`` is 108 bytes and multiprocessing appends about 32.
 _MAX_PROBE_BASE_LEN = 59
 
-# Tool code can exhaust these from the jail: undecided, never cached, and auto refuses rather than falls back.
+# Tool code can exhaust these, so the verdict is undecided and never cached.
 _RESOURCE_ERRNOS = frozenset(
     code
     for code in (
@@ -60,14 +56,14 @@ _RESOURCE_ERRNOS = frozenset(
     if code is not None
 )
 _RESOURCE_TEXTS = tuple(os.strerror(code) for code in _RESOURCE_ERRNOS)
-# bwrap reports a user-namespace limit as ENOSPC: a host without a sandbox only when the quota is zero.
+# bwrap reports a user-namespace limit as ENOSPC.
 _NAMESPACE_LIMIT = re.compile(
     r"bwrap: .*(?:namespace|unshare).*" + re.escape(os.strerror(errno.ENOSPC)), re.I
 )
 
 
 def _user_namespaces_disabled() -> bool:
-    """A zero quota is a host without a sandbox; a used-up one is exhaustion."""
+    """A zero quota means no sandbox; a used-up one is exhaustion."""
     try:
         with open("/proc/sys/user/max_user_namespaces", encoding = "ascii") as handle:
             return int(handle.read().strip() or "0") == 0
@@ -76,13 +72,13 @@ def _user_namespaces_disabled() -> bool:
 
 
 class UndecidedReason(str):
-    """A probe failure caused by host resource exhaustion rather than by the backend."""
+    """A probe failure caused by host resource exhaustion."""
 
 
 def _exhausted(exc: BaseException | None) -> bool:
     seen = 0
     while exc is not None and seen < 8:
-        # A missed deadline is load, which tool code can cause: never a verdict about the backend.
+        # A missed deadline is load, which tool code can cause.
         if isinstance(exc, (MemoryError, subprocess.TimeoutExpired)) or (
             isinstance(exc, OSError) and exc.errno in _RESOURCE_ERRNOS
         ):
@@ -93,7 +89,6 @@ def _exhausted(exc: BaseException | None) -> bool:
 
 
 def _classified(reason: str, exc: BaseException | None = None) -> str:
-    """By errno when there is an exception; by strerror text only for the host-side control's own output."""
     if exc is not None:
         exhausted = _exhausted(exc)
     else:
@@ -110,7 +105,6 @@ _published: dict[tuple[str, str], int] = {}
 
 
 def reset_probe_cache() -> None:
-    """Forget every cached verdict (tests, and a launch that failed under a cached PASS)."""
     global _generation
     with _cache_lock:
         _cache.clear()
@@ -165,7 +159,6 @@ def must_raise(label, fn):
 def _negative_controls(
     sentinel: str, escape: str, outside: str, interpreter_writable: bool, abstract: "bytes | None"
 ) -> str:
-    """Attempt direct and symlink sentinel reads, an outside write, and socket access."""
     interpreter_leg = ""
     if interpreter_writable:
         interpreter_leg = (
@@ -240,7 +233,6 @@ def _payload(
     interpreter_writable: bool,
     abstract: "bytes | None",
 ) -> str:
-    """Passed as source on the command line, independent of how the backend exposes the workdir."""
     return (
         _PREAMBLE
         + _negative_controls(sentinel, escape, outside, interpreter_writable, abstract)
@@ -250,7 +242,7 @@ def _payload(
 
 
 def _no_new_privs() -> None:
-    """Logged, not swallowed: failing to set it makes the probe MORE permissive than the launch."""
+    """Failing to set it makes the probe more permissive than the launch."""
     if _libc is None:
         return
     if _libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
@@ -258,7 +250,6 @@ def _no_new_privs() -> None:
 
 
 def _probe_preexec() -> None:
-    """In the forked child, before the backend's wrapper: the payload's limits, then no_new_privs."""
     if _resource is not None:
         try:
             _soft, hard = _resource.getrlimit(_resource.RLIMIT_NOFILE)
@@ -274,8 +265,7 @@ def _probe_preexec() -> None:
 
 
 def _end_probe_group(proc: subprocess.Popen) -> None:
-    """killpg, not kill: the payload's own children outlive a killed payload, and on macOS one spun forever.
-    Only while the leader is unreaped: once reaped and its group empty, the id can name someone else's group."""
+    """Kill the whole group, but only while the leader is unreaped: afterwards the id can name another group."""
     if proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -288,7 +278,6 @@ def _end_probe_group(proc: subprocess.Popen) -> None:
 
 
 def _run_grouped(argv, **popen_kwargs) -> subprocess.CompletedProcess:
-    """subprocess.run in its own session; the whole group ends with it."""
     proc = subprocess.Popen(
         argv,
         stdin = subprocess.DEVNULL,
@@ -305,7 +294,6 @@ def _run_grouped(argv, **popen_kwargs) -> subprocess.CompletedProcess:
 
 
 def _abstract_control() -> "tuple[bytes | None, Any]":
-    """Nothing without a scope to test, or when the host cannot reach its own socket."""
     if sys.platform != "linux":
         return None, None
     from . import sandbox_landlock
@@ -343,10 +331,9 @@ def _host_payload(workdir: str) -> str:
 
 
 def _probe_base() -> str:
-    """A scratch root short enough for the fd-passing control's AF_UNIX address."""
-    # Private roots FIRST: TMPDIR may sit under a read-only bind and fail the negative read control.
+    # TMPDIR may sit under a read-only bind and fail the negative read control.
     roots: list[str | None] = [root for root in ("/tmp", "/var/tmp") if os.path.isdir(root)]
-    roots.append(None)  # None = the platform default
+    roots.append(None)
     fallback = None
     for root in roots:
         try:
@@ -367,7 +354,6 @@ def _probe_base() -> str:
 
 
 def _host_positive_controls(workdir: str, sentinel: str, outside: str, env: dict[str, str]) -> str:
-    """Prove every control would come out the other way on the host; returns why not, or ""."""
     try:
         with open(sentinel, encoding = "utf-8") as handle:
             if handle.read() != _SENTINEL_TOKEN:
@@ -422,7 +408,6 @@ def probe(backend: Any, *, force: bool = False) -> tuple[bool, str]:
         ticket = next(_tickets)
     available, reason = _run_probe(backend, backend_name, ToolLaunchPlan)
     if isinstance(reason, UndecidedReason):
-        # Re-probed on the next call: the resource may be freed by then.
         return False, reason
     _cache_put(key, available, reason, generation = generation, ticket = ticket)
     return available, reason
@@ -437,7 +422,6 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
         base = _probe_base()
         workdir = os.path.join(base, "work")
         os.mkdir(workdir)
-        # The host's would test a directory the sandbox must not expose.
         temp_dir = os.path.join(workdir, "tmp")
         os.mkdir(temp_dir)
         sentinel = os.path.join(base, "host-sentinel.txt")
@@ -458,9 +442,9 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
         if blocked:
             return False, blocked
 
-        # A leg the host cannot fail either proves nothing, so it is dropped, not passed.
+        # A leg the host cannot fail either proves nothing, so it is dropped.
         interpreter_writable = os.access(sys.executable, os.W_OK)
-        # Proven reachable from out here first, so a refusal inside is the scope.
+        # Proven reachable from the host, so a refusal inside is the scope.
         abstract, abstract_listener = _abstract_control()
 
         plan = plan_cls(
@@ -473,7 +457,7 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
             ),
             workdir = workdir,
             env = env,
-            # A setuid bwrap dies under no_new_privs, so without this the probe qualifies a launch that fails after Popen.
+            # A setuid bwrap dies under no_new_privs, so the probe must set it like the launch.
             preexec_fn = _probe_preexec,
             requested_mode = "required",
             execution_kind = "python",
@@ -510,7 +494,7 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
         )
         return True, f"the {backend_name} live isolation probe passed{caveat}"
     except subprocess.TimeoutExpired:
-        # Undecided, so auto mode never falls back to the host because tool code loaded the machine.
+        # Undecided, so auto mode does not fall back to the host.
         return False, UndecidedReason(
             f"the {backend_name} live probe timed out after {PROBE_TIMEOUT_SECONDS:.0f}s"
         )

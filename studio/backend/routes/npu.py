@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NPU detection, setup and models; all routes but status are owner-only; chat uses inference routes."""
-
 from __future__ import annotations
 
 import asyncio
@@ -47,8 +45,6 @@ async def _require_installation_owner(current_subject: str = Depends(get_current
 
 
 class _Download:
-    """One pull, run off the request so a dropped progress stream does not stop it."""
-
     def __init__(self) -> None:
         self.events: list[dict] = []
         self.finished = False
@@ -84,13 +80,12 @@ _downloads: dict[str, _Download] = {}
 _downloads_lock = threading.Lock()
 
 
-# Each running delete's model ids; None reserves every model (Storage's Clear).
+# Each running delete's model ids; None reserves every model.
 _deleting: list[Optional[frozenset[str]]] = []
 
 
 @contextmanager
 def downloads_held(model_ids: Optional[Iterable[str]] = None):
-    """Refuse, not block, pulls of model_ids (all if None) during a delete; NpuBusy if pulling."""
     ids = None if model_ids is None else frozenset(model_ids)
     with _downloads_lock:
         for model_id, job in _downloads.items():
@@ -109,13 +104,11 @@ def _delete_checkpoint(checkpoint: str) -> str:
 
 
 def _forget_storage_size() -> None:
-    """Settings > Storage remembers folder sizes for a minute; a pull or delete changes this one."""
     from utils.cache_inventory import invalidate_cache_size
     invalidate_cache_size("npu_models")
 
 
 def _start_download(npu, model_id: str) -> _Download:
-    """The model's running pull, or a new one; a second request follows the first."""
     with _downloads_lock:
         job = _downloads.get(model_id)
         if job is not None and not job.finished:
@@ -149,7 +142,6 @@ def _start_download(npu, model_id: str) -> _Download:
             with job.changed:
                 job.finished = True
                 job.changed.notify_all()
-            # Followers hold their own reference; nothing else reads a finished pull.
             with _downloads_lock:
                 if _downloads.get(model_id) is job:
                     del _downloads[model_id]

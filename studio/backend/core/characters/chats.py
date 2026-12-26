@@ -89,7 +89,7 @@ def group_only_greetings(character: dict) -> list[str]:
     greetings = card_data(card)[0].get("group_only_greetings")
     if not isinstance(greetings, list):
         return []
-    # Not normalized at import like the other greetings, so bounded the same way here.
+    # Group-only greetings aren't normalized at import, so they are bounded here.
     return [g[:MAX_FIELD_CHARS] for g in greetings if isinstance(g, str)][:MAX_GREETINGS]
 
 
@@ -100,8 +100,6 @@ def opening_messages(
     greetings: Optional[dict],
     created: int,
 ) -> tuple[list[dict], list[str], str]:
-    """The opening turn and each member's greetings, with the greeting ids and the head id."""
-
     def message(parent_id: Optional[str], role: str, text: str, roleplay: dict) -> dict:
         nonlocal created
         created += 1
@@ -151,7 +149,6 @@ def opening_messages(
     def members_from(
         index: int, parent_id: str, alternates: bool
     ) -> tuple[list[dict], list[str], str]:
-        """Member `index` onward under `parent_id`; without `alternates`, main greetings only."""
         nonlocal copies_left
         rows: list[dict] = []
         ids: list[str] = []
@@ -173,14 +170,12 @@ def opening_messages(
             for source_index, text in texts[1:] if alternates else []:
                 alternate = reply(parent_id, character, source_index, text)
                 rows.append(alternate)
-                # In a group, a swiped greeting keeps the members after it: each alternate gets
-                # their main greetings too, so flipping Ann's greeting does not hide Bo's.
+                # Each alternate repeats later members' main greetings, so swiping one doesn't hide them.
                 later = 2 * (len(characters) - 1 - at)
                 if later and copies_left >= later:
                     copies_left -= later
                     rows.extend(members_from(at + 1, alternate["id"], False)[0])
-            # Alternates first: with no saved branch choice a chat opens on its newest row, which
-            # should be the main greeting and the members after it, here and on every device.
+            # Alternates first: a chat with no saved branch opens on its newest row, meant to be the main greeting.
             main = reply(parent_id, character, *texts[0])
             rows.append(main)
             ids.append(main["id"])
@@ -203,9 +198,7 @@ def create_character_chat(
     reasoning_levels: Optional[list[str]] = None,
     temporary: bool = False,
 ) -> dict:
-    """Thread, cast, scene and opening turn. Greetings hang under a hidden user turn so alternates are
-    sibling replies and strict chat templates see a user turn first. ``temporary`` stores nothing and
-    returns the opening messages, scene and chat settings for the client to keep."""
+    """A temporary chat stores nothing; the client keeps the returned messages, scene and settings."""
     requested = list(dict.fromkeys(character_ids))
     if len(requested) > db.MAX_CAST:
         raise db.CharacterLimitReached(f"A chat can have up to {db.MAX_CAST} characters.")

@@ -12,17 +12,17 @@ from typing import Callable, Optional
 
 from utils.hardware.windows_repair import _UV_INDEX_LINE, _UV_TRUE, _dist_version, _release
 
-# First torch with the fused MPS (prefill) attention kernel; diffusion_attention.mps_prefill_supported agrees.
+# First torch with the fused MPS attention kernel; must agree with diffusion_attention.mps_prefill_supported.
 MAC_FUSED_ATTENTION_TORCH = (2, 13)
-# install.sh's managed macOS torch lower bound ($_MACOS_NEW_INSTALL_TORCH).
+# Must match install.sh's $_MACOS_NEW_INSTALL_TORCH.
 MAC_MANAGED_TORCH = "2.14.1"
-# install.sh's _macos_torch213_host_ok: torch 2.13+ ships macosx_14_0 wheels only.
+# torch 2.13+ ships macosx_14_0 wheels only (install.sh _macos_torch213_host_ok).
 _MIN_MACOS_MAJOR = 14
 _ROUTE_PYTHON_MINORS = ((3, 10), (3, 11), (3, 12), (3, 13), (3, 14))
 
 
 def _mps_device() -> bool:
-    """Whether torch runs on MPS; an unimported torch counts as MPS, since arm64 wheels always build it."""
+    """An unimported torch counts as MPS, since arm64 wheels always build it."""
     torch = sys.modules.get("torch")
     if torch is None:
         return True
@@ -38,7 +38,7 @@ def _macos_major() -> Optional[int]:
 
 
 def _uv_config_files(environ) -> list[str]:
-    """The uv config files install.sh's _mirror_configured reads; the project walk starts at ~/.unsloth."""
+    """Mirrors install.sh's _mirror_configured; the project walk starts at ~/.unsloth."""
     home = environ.get("HOME") or ""
     files = []
     if environ.get("UV_CONFIG_FILE"):
@@ -113,12 +113,11 @@ def mac_repair_recommendation(
     mps_device: Callable[[], bool] = _mps_device,
     managed_route_host: Callable[[], bool] = _managed_route_host,
 ) -> Optional[dict]:
-    """Hint for an MPS torch without the fused attention kernel that Repair can upgrade; else None."""
     if platform != "darwin" or machine() != "arm64":
         return None
     torch_version = dist_version("torch")
     if not torch_version:
-        return None  # Chat only (--no-torch): MLX serves it; attention speed is moot
+        return None  # Chat only (--no-torch): MLX serves it.
     torch_release = _release(torch_version)
     if torch_release is None or torch_release[:2] >= MAC_FUSED_ATTENTION_TORCH:
         return None

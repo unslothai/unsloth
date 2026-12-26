@@ -2,8 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-"""Launch the cached Blender MCP runtime over stdio without downloading."""
-
 import functools
 import importlib.util
 import sys
@@ -12,7 +10,7 @@ from pathlib import Path
 
 
 def _alias_fastmcp() -> None:
-    # mcp 2 renamed FastMCP to MCPServer; the pinned runtime still imports the v1 module.
+    # mcp 2 renamed FastMCP to MCPServer; the pinned runtime imports the v1 module.
     try:
         import mcp.server.fastmcp  # noqa: F401
     except ModuleNotFoundError:
@@ -20,7 +18,7 @@ def _alias_fastmcp() -> None:
         from mcp.server.mcpserver.exceptions import ToolError
 
         class FastMCP(mcpserver.MCPServer):
-            # mcp 2 hides a tool's exception text from the model; v1 sent it (e.g. Blender tracebacks).
+            # mcp 2 hides a tool's exception text from the model; v1 sent it.
             def tool(self, *args, **kwargs):
                 register = super().tool(*args, **kwargs)
 

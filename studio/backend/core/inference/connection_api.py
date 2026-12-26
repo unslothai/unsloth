@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in chat models for ordinary API keys. The existing external:: ids used by
-Studio and coding agents never confer permission to spend a saved credential."""
+"""The external:: ids of Studio and agents never let an API key spend a saved credential."""
 
 from __future__ import annotations
 
@@ -25,8 +24,7 @@ def is_published_id(model: object) -> bool:
 
 
 def uses_grant(payload) -> bool:
-    """Whether a chat names an id published here. A connected Unsloth publishes the same kind of id;
-    a chat routed to it names that id as the provider's own model."""
+    """A connected Unsloth publishes the same kind of id; routed there, it is the provider's own model."""
     routed = payload.provider_id or payload.provider_type
     return is_published_id(payload.model) and not (
         routed and payload.external_model == payload.model
@@ -49,8 +47,7 @@ def _eligible(row: dict) -> bool:
 
 
 def _public_id(row: dict, model: str) -> str:
-    # Stable across renames and key rotation. Editing the destination requires
-    # fresh consent. The readable part is safe in a /models/{id} URL.
+    # Stable across renames and key rotation; a new destination needs fresh consent.
     target = [row["id"], row["provider_type"], row.get("base_url"), row.get("api_type"), model]
     suffix = hashlib.sha256(json.dumps(target).encode()).hexdigest()[:24]
     label = re.sub(r"[^a-zA-Z0-9._-]+", "-", model).strip("-")[:80] or "model"
@@ -105,7 +102,7 @@ def resolve(name: str) -> tuple[str, str]:
 
 
 def require_grant(name: str, row: dict, model: str) -> None:
-    """Recheck inside the provider lock immediately before resolving its credential."""
+    """Call inside the provider lock, immediately before resolving its credential."""
     if not (
         _eligible(row)
         and model in row["models"]

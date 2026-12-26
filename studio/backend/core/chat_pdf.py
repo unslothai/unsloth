@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat export to PDF with PyMuPDF. Run as `python -m core.chat_pdf` (JSON {title, html} on stdin, PDF on stdout):
-PyMuPDF is not thread safe, so the server renders each export in a child process, never a thread."""
+"""Run as `python -m core.chat_pdf` (JSON in, PDF out) in a child process: PyMuPDF is not thread safe."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ MAX_EXPORT_PAGES = 5000
 _SIDE_MARGIN_PT = 60
 _VERTICAL_MARGIN_PT = 58
 
-# MuPDF's HTML engine takes a CSS subset; unknown families fall back to its bundled Noto/Droid fonts.
+# MuPDF's HTML engine takes only a CSS subset.
 _PDF_CSS = """
 @font-face { font-family: Hellix; src: url(Hellix-Regular.ttf); }
 @font-face { font-family: Hellix; src: url(Hellix-SemiBold.ttf); font-weight: bold; }
@@ -78,7 +77,7 @@ def _webp_is_lossy(webp: bytes) -> bool:
 
 
 def _webp_to_supported(match: re.Match[str]) -> str:
-    """MuPDF's Story does not draw WebP; opaque lossy ones become JPEG, since PNG bloats photos."""
+    """MuPDF's Story does not draw WebP; PNG would bloat opaque lossy photos."""
     from PIL import Image
 
     try:
@@ -103,8 +102,7 @@ def _without_code_ligatures(font: bytes) -> bytes:
     with TTFont(io.BytesIO(font), recalcTimestamp = False) as face:
         if "GSUB" not in face:
             return font
-        # Fira Code draws operators with contextual alternates. Keep composition,
-        # localized forms and script shaping in the original feature list.
+        # Fira Code uses contextual alternates; keep composition, localized forms and script shaping.
         for record in face["GSUB"].table.FeatureList.FeatureRecord:
             if record.FeatureTag in {"calt", "liga", "dlig"}:
                 record.Feature.LookupListIndex = []
@@ -138,7 +136,7 @@ def _number_list(body, ordered) -> None:
 
 
 def _number_width(number: int) -> float:
-    # In Story's sans a digit is 0.556em wide, the dot and the space 0.278em each.
+    # Story's sans em widths: digit 0.556, dot and space 0.278 each.
     return 0.556 * (len(str(number)) + 1)
 
 
@@ -193,11 +191,10 @@ def render_chat_pdf(
     body_html: str,
     model: str | None = None,
 ) -> bytes:
-    """The archive contains only bundled fonts; no filesystem directory is exposed."""
     import pymupdf
 
     body_html = _CHECKBOX.sub(lambda box: "\u2611" if " checked" in box[0] else "\u2610", body_html)
-    # At a page end Story starts over after a table with a margin, and runs past an empty list item.
+    # At a page end Story starts over after a table with a margin; it also runs past an empty list item.
     body_html = body_html.replace("<table>", "<div><table>").replace("</table>", "</table></div>")
     body_html = body_html.replace("<li></li>", "<li>&#160;</li>")
     heading = html.escape(" ".join(title.split()) or "Conversation")
@@ -213,8 +210,7 @@ def render_chat_pdf(
     for name in ("Hellix-Regular.ttf", "Hellix-SemiBold.ttf", "FiraCode-Regular.ttf"):
         archive.add((_without_code_ligatures(font_dir.joinpath(name).read_bytes()), name))
     story = pymupdf.Story(html = document, user_css = _PDF_CSS, archive = archive)
-    # Backgrounds are painted beneath the text after layout: Story has no inline backgrounds and repeats
-    # block ones (pre, th) on every later page. set_attribute, not set_id: set_id scans the document per call.
+    # Paint after layout: Story has no inline backgrounds and repeats block ones on later pages. set_id is slow.
     fills = {}
 
     def each(name):
@@ -240,7 +236,7 @@ def render_chat_pdf(
         tag(node, "th")
     for node in each("td"):
         node.set_attribute("id", "pdf-cell")
-    # A code element reports one box per line, so a block's extent on each page needs no per-span ids.
+    # A code element reports one box per line, so no per-span ids are needed.
     for node in each("code"):
         block = node.parent
         while block is not None and block.tagname != "pre":
@@ -296,7 +292,7 @@ def render_chat_pdf(
         ):
             rect = pymupdf.Rect(position.rect) * matrix
             last = links[-1] if links else None
-            # One box per word: merge only touching boxes, so text between two anchors stays unlinked.
+            # One box per word: merge only touching boxes, so text between anchors stays unlinked.
             if (
                 last
                 and last[:2] == (pages, position.href)
@@ -319,8 +315,7 @@ def render_chat_pdf(
         device = writer.begin_page(mediabox)
         scale = 1.0
         more, filled = story.place(pymupdf.Rect(0, 0, width, height))
-        # MuPDF never shrinks a table below its natural width or splits a row: re-place this page shrunk to fit it,
-        # so no column and no end of a row is cut off.
+        # MuPDF never shrinks a table below its natural width or splits a row, so re-place the page shrunk to fit.
         for _ in range(40):
             positions = []
             story.element_positions(lambda position: positions.append(position))
@@ -388,7 +383,6 @@ def render_chat_pdf(
             page = pdf[number]
             for _, uri, rect in group:
                 page.insert_link({"kind": pymupdf.LINK_URI, "from": rect, "uri": uri})
-        # The CJK fallback font alone is ~2 MB; keep only the glyphs used.
         pdf.subset_fonts()
         return pdf.tobytes(garbage = 3, deflate = True)
     finally:

@@ -2139,7 +2139,7 @@ def _pick_visible_index(
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    """AMD torch wheels ship an unsigned hipinfo.exe that Smart App Control blocks; skip our own."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))

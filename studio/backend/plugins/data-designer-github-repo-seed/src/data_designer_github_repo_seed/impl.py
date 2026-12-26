@@ -15,7 +15,7 @@ from .config import GitHubRepoSeedSource
 from .scraper import ScrapeConfig, materialize_to_jsonl
 
 
-# Memoize seed scrapes so a recipe job does not re-hit GitHub; keyed on a short SHA-256 of the token, never the raw value.
+# Keys hash the token, never store it raw.
 _SCRAPE_CACHE: dict[tuple, str] = {}
 _SCRAPE_CACHE_LOCK = threading.Lock()
 
@@ -39,7 +39,6 @@ def _lookup_cached_scrape(key: tuple) -> Optional[str]:
         path = _SCRAPE_CACHE.get(key)
     if path and Path(path).exists():
         return path
-    # Stale entry (tmp cleanup/restart); drop it so the caller re-materializes.
     if path:
         with _SCRAPE_CACHE_LOCK:
             _SCRAPE_CACHE.pop(key, None)

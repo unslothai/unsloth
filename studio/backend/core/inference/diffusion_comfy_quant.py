@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ComfyUI quantized single-file DiTs: stock loader drops scales and renders noise; others refused."""
+"""ComfyUI quantized DiTs: the stock loader drops scales and renders noise."""
 
 from __future__ import annotations
 
@@ -23,21 +23,18 @@ QUANT_METADATA_KEY = "_quantization_metadata"
 LEGACY_SCALED_FP8_KEY = "scaled_fp8"
 COMFY_INT8_ENV = "UNSLOTH_DIFFUSION_COMFY_INT8"
 COMFY_FP8_ENV = "UNSLOTH_DIFFUSION_COMFY_FP8"
-# ``1``: plain fp8 single files load as unit-scale fp8 layers. Off by default: further from bf16 than widening.
+# 1 loads plain fp8 files as unit-scale fp8 layers; off as it is further from bf16 than widening.
 PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
-# Store fp8 layers no fp8 GEMM takes as fp8, widened per layer (ComfyUI manual_cast). Unset: only when widening
-# would offload or crowd host RAM (per-layer widen costs eager steps); ``1``: always; ``0``: never.
+# fp8 storage for layers no fp8 GEMM takes: unset = only if widening strains memory, 1 always, 0 never.
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_FP8_STORAGE"
-# Header metadata our own converter writes (base model, scheme); ComfyUI ignores it.
 CONVERSION_RECORD_KEY = "unsloth_comfy_conversion"
-# ``1``: declared full_precision_matrix_mult layers a runtime would take stay compact, widened per forward. Off by
-# default: compiled, the bf16 matmul loses to the fp8 runtime (L4 Qwen-Image fp8mixed 1.63 vs 1.06 s/step).
+# 1 keeps full_precision_matrix_mult layers a runtime takes compact; off: compiled bf16 matmul loses to fp8.
 FULL_PRECISION_MM_ENV = "UNSLOTH_DIFFUSION_COMFY_FULL_PRECISION_MM"
 FULL_PRECISION_MM_KEY = "full_precision_matrix_mult"
 FULL_PRECISION_ATTR = "_unsloth_full_precision_mm"
 
 INT8_TENSORWISE = "int8_tensorwise"
-# Unpacked, a ConvRot W4A4 layer is an int8_tensorwise ConvRot layer (run with int8 activations, not int4).
+# Unpacked ConvRot W4A4 is an int8_tensorwise ConvRot layer, run with int8 activations, not int4.
 CONVROT_W4A4 = "convrot_w4a4"
 FP8_E4M3 = "float8_e4m3fn"
 FP8_FORMATS = {"float8_e4m3fn": "F8_E4M3", "float8_e5m2": "F8_E5M2"}
@@ -67,40 +64,36 @@ _DECLARATION_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
 # Row tag: key index * 2**24 + row, exact in float64 for any real checkpoint.
 _TAG = float(1 << 24)
-# Tag width of the fast pass: enough columns to see a splice (first / middle / last differ), none of the real width.
+# Fast-pass tag width: enough columns to see a splice, none of the real width.
 _NARROW_TAG_COLUMNS = 4
 _MAX_HEADER_BYTES = 256 * 1024 * 1024
 
 
 @dataclass(frozen = True)
 class ComfyQuantLayer:
-    """One quantized layer of a ComfyUI checkpoint, named as in the file (no ``.weight``)."""
-
     name: str
     format: str
     convrot: bool = False
     group: int = 0
-    # ``.weight`` holds packed int4 (K / 2 columns), unpacked on load.
+    # .weight holds packed int4 (K / 2 columns), unpacked on load.
     packed_int4: bool = False
-    # Grouped packed codes (``diffusion_grouped_int8``): decoded to int8 ConvRot unless kept packed.
+    # Grouped packed codes, decoded to int8 ConvRot unless kept packed.
     packed_bits: int = 0
     group_size: int = 0
     packed_format: str = ""
-    # A plain fp8 file's layer: no scale tensor in the file, the codes are the weights (scale 1.0).
+    # Plain fp8 file: no scale tensor, the codes are the weights (scale 1.0).
     unit_scale: bool = False
-    # Declared ``full_precision_matrix_mult``: the matmul runs in the compute dtype on the widened weight.
+    # Declared full_precision_matrix_mult: matmul runs in compute dtype on the widened weight.
     full_precision_mm: bool = False
 
 
 @dataclass
 class ComfyQuantScan:
-    """What the header declares; ``problems`` lists everything this module will not load."""
-
     layers: dict = field(default_factory = dict)
     legacy_scaled_fp8: bool = False
-    # ``.scale_weight`` on every fp8 weight but no ``scaled_fp8`` marker: read as the legacy format.
+    # .scale_weight on every fp8 weight without a scaled_fp8 marker: read as legacy.
     unmarked_scaled_fp8: bool = False
-    # fp8 weights and no scale tensors, read as scale 1.0 (``scan_comfy_quant(plain_fp8 = True)`` only).
+    # fp8 weights without scales, read as scale 1.0 (only with plain_fp8 = True).
     plain_fp8: bool = False
     problems: list = field(default_factory = list)
 
@@ -123,7 +116,7 @@ def _read_header(path: str) -> tuple[dict, int]:
         return json.loads(handle.read(size)), 8 + size
 
 
-# A comfy_quant declaration is a few hundred bytes of JSON; a file can claim any span, so never read a large one.
+# A file can claim any span for a comfy_quant declaration, so never read a large one.
 _MAX_COMFY_QUANT_BYTES = 1 << 20
 
 
@@ -171,7 +164,7 @@ def _w4a4_layer_problem(
 
 
 def unpack_int4_rows(packed: Any) -> Any:
-    """Signed int4 codes, two per byte (low nibble first), as one int8 per code: ``(N, K / 2)`` -> ``(N, K)``."""
+    """Signed int4, two per byte, low nibble first: (N, K / 2) -> (N, K) int8."""
     import torch
 
     from .diffusion_single_file_converters import charge_host_ram
@@ -199,7 +192,7 @@ def _full_precision_mm(raw: Any) -> bool:
 
 
 def _layer_conf(raw: Any) -> tuple[Optional[str], bool, int]:
-    """``(format, convrot, group)`` with ComfyUI's own defaults (``params`` nesting, group 256)."""
+    """Uses ComfyUI's own defaults (params nesting, group 256)."""
     if not isinstance(raw, dict):
         return None, False, 0
     params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
@@ -209,13 +202,12 @@ def _layer_conf(raw: Any) -> tuple[Optional[str], bool, int]:
     return (fmt if isinstance(fmt, str) else None), convrot, group
 
 
-# ROCm-style float8 tags: every loader widens them (fp8 storage keeps only the OCP formats above).
+# ROCm float8 tags: every loader widens them; fp8 storage keeps only OCP formats.
 FP8_FNUZ_TAGS = ("F8_E4M3FNUZ", "F8_E5M2FNUZ")
 
 
 def header_has_fp8_weights(path: Optional[str], *, fnuz_only: bool = False) -> Optional[bool]:
-    """Whether a safetensors file stores any fp8 ``.weight`` (plain, scaled or FNUZ; ``fnuz_only``: FNUZ only), or
-    None if its header is unreadable."""
+    """None if the header is unreadable."""
     if not path or not os.path.isfile(path):
         return None
     try:
@@ -233,20 +225,18 @@ _UNMARKED_HINT = (
     "a single-file fp8 checkpoint without a scaled_fp8 marker loads only when every fp8 weight matrix is "
     "float8_e4m3fn or float8_e5m2 with its own .scale_weight, all in one format"
 )
-# The legacy marker, bare or under the container prefix its weights carry (``model.diffusion_model.scaled_fp8``).
+# The legacy marker, bare or under the container prefix its weights carry.
 _LEGACY_MARKER_KEYS = (LEGACY_SCALED_FP8_KEY,) + tuple(
     p + LEGACY_SCALED_FP8_KEY for p in _DECLARATION_PREFIXES
 )
 
 
 def legacy_marker_key(keys: Any) -> Optional[str]:
-    """The ``scaled_fp8`` marker key of a header, bare or prefixed, else None."""
     return next((k for k in _LEGACY_MARKER_KEYS if k in keys), None)
 
 
 def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
-    """``(format, problems)`` for legacy ``.scale_weight`` scales without a marker: unambiguous only when every
-    fp8 weight matrix has its own scale, all in one fp8 format; anything else is refused, not guessed."""
+    """Unmarked .scale_weight is accepted only if every fp8 matrix has one, all one format; never guess."""
     names = sorted(k[: -len(".scale_weight")] for k in keys if k.endswith(".scale_weight"))
     problems = []
     formats = set()
@@ -287,7 +277,6 @@ def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
 
 
 def _plain_fp8_scan(header: dict) -> Optional[ComfyQuantScan]:
-    """Unit-scale fp8 layers when every fp8 tensor is one OCP format, else None (generic widened load)."""
     fp8 = {
         key: entry
         for key, entry in header.items()
@@ -311,8 +300,7 @@ def scan_comfy_quant(
     plain_fp8: bool = False,
     resolved_component: bool = False,
 ) -> Optional[ComfyQuantScan]:
-    """Torch-free header read; None for a plain checkpoint, never raises. ``plain_fp8``: an unscaled fp8 file
-    reads as unit-scale fp8 layers instead of None."""
+    """Torch-free, never raises; None for a plain checkpoint (plain_fp8: unscaled fp8 reads as unit-scale layers)."""
     # Cache blobs have no suffix; the component spec was suffix-checked before resolution.
     if not path or (not resolved_component and not str(path).lower().endswith(".safetensors")):
         return None
@@ -507,19 +495,17 @@ _DTYPE_BYTES = {
 }
 
 
-# Original-layout names of modules a DiT keeps in fp32 (Wan's ``time_embedding.N`` loads as ``time_embedder``).
+# Original-layout names of fp32-kept modules (Wan's time_embedding loads as time_embedder).
 _KEEP_FP32_ORIGINAL_ALIASES = {"time_embedder": ("time_embedding",)}
 
 
 def keeps_fp32(name: str, keep_fp32: Any = ()) -> bool:
-    """Whether header key ``name`` names a ``_keep_in_fp32_modules`` module, under its diffusers or original name."""
     keep = tuple(keep_fp32 or ())
     tokens = str(name).split(".")
     return any(t in tokens for m in keep for t in (m, *_KEEP_FP32_ORIGINAL_ALIASES.get(m, ())))
 
 
 def keep_fp32_modules_for(fam: Any) -> tuple:
-    """The family transformer's ``_keep_in_fp32_modules`` (the loader refuses fp8 storage for them), else ()."""
     try:
         import diffusers
         cls = getattr(diffusers, getattr(fam, "transformer_class", None) or "", None)
@@ -535,7 +521,7 @@ def fp8_stored_by_header(
     name: str = "",
     keep_fp32: Any = (),
 ) -> bool:
-    """Rule for fp8 codes shared by RAM estimate and planner; loader only widens, charged live."""
+    """RAM estimate and planner share this rule; the loader only widens, charged live."""
     return fmt in FP8_FORMATS and len(shape or ()) == 2 and not keeps_fp32(name, keep_fp32)
 
 
@@ -550,8 +536,7 @@ def packed_block_by_header(
     name: str = "",
     keep_fp32: Any = (),
 ) -> bool:
-    """Header rule for nvfp4 / mxfp8 layers that fp8 storage keeps packed when no native runtime runs them
-    (``diffusion_packed_block``); a key-mapped load and a split with mixed input smoothing still widen."""
+    """Whether fp8 storage may keep nvfp4/mxfp8 packed if no native runtime; key-mapped, mixed-smoothing splits widen."""
     from .diffusion_packed_block import packed_block_enabled
     return (
         fmt in BLOCK_SIZES
@@ -582,19 +567,7 @@ def comfy_resident_mib(
     target: Any = None,
     grouped_packed: bool = False,
 ) -> Optional[int]:
-    """What the loader leaves resident for a ComfyUI-quantized file, priced from its header: a quantized
-    weight a runtime keeps costs its stored bytes, one that is dequantized costs ``numel * compute_bytes``
-    (2x an int8 / fp8 file), every other floating tensor is cast to the compute dtype. The file name says
-    nothing reliable here (an fp8 file Studio runs natively is not upcast; an int8 one with no runtime is).
-    ``keep_key(key)`` limits the count to the keys the loader reads (a file bundling other components);
-    an int8 layer whose name holds one of ``exclude_tokens`` is priced dequantized, as Studio's int8 filter
-    leaves it, and so is a layer the runtime filter skips (in / out features under ``min_features``, or fp8 features
-    not multiples of ``fp8_divisible``). ``key_map`` names layers as the loader's filter sees them (an original-layout
-    file). ``keep_fp32``: the transformer's ``_keep_in_fp32_modules``; those layers are never fp8-stored and, widened,
-    cost ``keep_fp32_bytes`` per element (4 on an fp16 load, default ``compute_bytes``). Under ``fp8_stored`` an
-    nvfp4 / mxfp8 layer no native runtime keeps is priced packed where it can widen on ``target``. A W4A8 / W6A8 layer
-    the int8 runtime keeps costs its stored bytes under ``grouped_packed`` (resident packed), else the int8 grid it
-    decodes to. None when the header cannot be read. Torch-free."""
+    """Header-only estimate of resident bytes after load; the file name is no guide. None if unreadable."""
     fp32_bytes = compute_bytes if keep_fp32_bytes is None else int(keep_fp32_bytes)
     try:
         scan = scan if scan is not None else scan_comfy_quant(path)
@@ -717,7 +690,6 @@ def _numel(entry: Optional[dict]) -> int:
 
 
 def _block_layer_problem(name: str, fmt: str, weight: dict, header: dict) -> Optional[str]:
-    """Why an ``nvfp4`` / ``mxfp8`` layer cannot be decoded, from its header entries, or None."""
     rows, stored = (int(d) for d in weight["shape"])
     if fmt == NVFP4:
         if weight.get("dtype") != "U8":
@@ -764,7 +736,6 @@ def _is_power_of_four(size: Any) -> bool:
 
 
 def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Optional[str]:
-    """A user-facing refusal for ``scan``, or None when every declared layer is loadable."""
     if scan is None or not scan.problems:
         return None
     shown = "; ".join(scan.problems[:4])
@@ -778,7 +749,6 @@ def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Opt
 
 
 def refuse_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
-    """``scan_comfy_quant`` that raises ``ValueError`` for a checkpoint it would have to refuse."""
     scan = scan_comfy_quant(path, plain_fp8 = plain_fp8)
     problem = comfy_quant_error(scan, os.path.basename(str(path or "")))
     if problem:
@@ -791,14 +761,13 @@ def _nbytes(tensors: Any) -> int:
 
 
 def _charge_contiguous(tensor: Any) -> None:
-    """Check the copy ``tensor.contiguous()`` makes of a non-contiguous host tensor (a view costs nothing)."""
     if not tensor.is_contiguous():
         from .diffusion_single_file_converters import charge_host_ram
         charge_host_ram(_nbytes([tensor]))
 
 
 def _dequant(codes: Any, scale: Any, group: int, dtype: Any) -> Any:
-    """``codes * scale`` in float32, the ConvRot rotation undone, cast to ``dtype``."""
+    """codes * scale in float32, ConvRot rotation undone, cast to dtype."""
     import torch
 
     from .diffusion_single_file_converters import charge_host_ram
@@ -818,9 +787,7 @@ def _dequant(codes: Any, scale: Any, group: int, dtype: Any) -> Any:
                 lambda c: c.to(torch.float32, copy = True),
                 triton_ok = False,
             )
-    # Peak, not just the output: the float32 codes and their float32 product are live together (8 bytes per
-    # element); ConvRot's batched matmul holds the product, a float32 copy of it and its float32 result (12,
-    # measured); last the product and the output.
+    # Peak host bytes per element: the larger of 8 (12 for ConvRot) and 4 plus the output element size.
     charge_host_ram(codes.numel() * max(12 if group else 8, 4 + out_size))
     weight = codes.to(torch.float32) * scale.to(torch.float32).reshape(-1, 1).expand(rows, 1)
     if group:
@@ -835,7 +802,7 @@ def _dequant(codes: Any, scale: Any, group: int, dtype: Any) -> Any:
 
 @dataclass
 class _BlockWeight:
-    """Row segments ``(codes, plain scales, extras)`` from one or more layers."""
+    """Row segments (codes, plain scales, extras) from one or more layers."""
 
     fmt: str
     parts: list
@@ -866,8 +833,7 @@ def _dequant_parts(fmt: str, parts: list, dtype: Any) -> Any:
 
 
 def _block_runtime_args(value: "_BlockWeight") -> Optional[tuple]:
-    """``(codes, scales, tensor_scale, input_scale)`` when one runtime Linear holds ``value`` exactly, else None.
-    Segments share an input: the largest static input_scale (none clips); any missing one = dynamic (None)."""
+    """Segments share input: take the largest static input_scale (none clips); any missing means dynamic."""
     import torch
 
     extras = [extra for _c, _s, extra in value.parts]
@@ -894,7 +860,6 @@ def _block_runtime_args(value: "_BlockWeight") -> Optional[tuple]:
 
 
 def _int8_tensor(name: str, codes: Any, scale: Any, dtype: Any) -> Optional[Any]:
-    """The torchao int8 weight a hosted INT8 checkpoint rebuilds into, built by the same decoder."""
     import torch
 
     from .prequant_native import native_unflatten
@@ -937,8 +902,7 @@ def _fp8_tensor(
     dtype: Any,
     fast_accum: Optional[bool] = None,
 ) -> Optional[Any]:
-    """Torchao per-row Float8Tensor for hosted FP8 checkpoints, from the same decoder; dynamic
-    per-row fp8 activations (1e-12 floor, plain-torch kernel); per-tensor scales repeat per row."""
+    """Torchao per-row Float8Tensor, dynamic per-row fp8 activations (1e-12 floor); per-tensor scales repeat per row."""
     import torch
 
     from .diffusion_transformer_quant import _resolve_fast_accum
@@ -1001,8 +965,7 @@ def _mapping(transformer_cls: Any) -> tuple[Any, Any]:
     name = sfm._get_single_file_loadable_mapping_class(transformer_cls)
     entry = sfm.SINGLE_FILE_LOADABLE_CLASSES.get(name or "")
     if not entry:
-        # The single-file branch registers Studio's converters for classes diffusers lacks (Qwen-Image-2.1) just
-        # before its own call; the hosted prequant route reaches here without passing through it.
+        # Registers Studio's converters for classes diffusers lacks; the hosted prequant route skips that step.
         try:
             from .diffusion import _register_unregistered_single_file_classes
             _register_unregistered_single_file_classes()
@@ -1018,11 +981,7 @@ def _mapping(transformer_cls: Any) -> tuple[Any, Any]:
 
 
 def _flux3_split_fused_qkv(mapping_fn: Any) -> Any:
-    """``mapping_fn`` after splitting ComfyUI's fused FLUX.3 attention: BFL's ComfyUI int8 files
-    (black-forest-labs/flux-3-image-klein-comfy) store ``<block>.qkv.weight`` where the BFL layout diffusers converts
-    has ``q_proj`` / ``k_proj`` / ``v_proj`` (24 heads x 128 each, no GQA, so equal thirds). Rows only: per-row int8
-    scales and the ConvRot column rotation split with them, and the row tags the loader decodes stay exact. A file in
-    the BFL layout passes through unchanged."""
+    """Splits ComfyUI's fused FLUX.3 qkv into equal row thirds (no GQA); per-row int8 scales split too."""
     import functools
 
     @functools.wraps(mapping_fn)
@@ -1048,8 +1007,7 @@ def _decode_rows(
     sources: list,
     width: Optional[int] = None,
 ) -> list:
-    """``[(source index, first row, n rows)]`` for a converted int8 weight, or raise. ``width``: the tag width
-    the weights were given (None: their real column count)."""
+    """``[(source index, first row, n rows)]`` for a converted int8 weight; raises if values were transformed."""
     import torch
 
     if tagged.dtype != torch.float64 or tagged.dim() != 2 or tagged.numel() == 0:
@@ -1102,10 +1060,7 @@ def _apply_key_map(
     full_precision_sources: Any = (),
     lazy_rows: Optional[dict] = None,
 ) -> dict:
-    """``state`` (file keys) renamed and row-split by ``key_map``; kept layers become ``(codes, scale, group, format)``.
-    A packed W4A8 / W6A8 source (``grouped_src``, by index into ``kept``) also lands in ``grouped_conv`` row-split
-    the same way; ``full_precision`` collects the new names of the sources indexed in ``full_precision_sources``. Row selections are views where they are one contiguous run, so no layer is copied except a
-    reordered one."""
+    """Rename and row-split ``state`` by ``key_map``; kept layers become ``(codes, scale, group, format)``."""
     import torch
 
     sources = {
@@ -1122,7 +1077,7 @@ def _apply_key_map(
             scale = scale.reshape(-1, 1).expand(codes.shape[0], 1)
             return (take(codes, rows), take(scale, rows), group, fmt)
         if value.dtype not in (torch.int8, torch.uint8) and value.element_size() == 1:
-            # float8: concatenation goes through uint8 (not implemented for float8 on every torch)
+            # Concatenation goes through uint8: it is not implemented for float8 on every torch.
             return take(value.view(torch.uint8), rows).view(value.dtype)
         parts = [value[int(r) : int(r) + int(n)] for r, n in rows]
         if len(parts) == 1:
@@ -1165,9 +1120,7 @@ def _apply_key_map(
 
 
 def _grouped_rows(selection: list, sources: list, grouped_src: dict) -> Optional[tuple]:
-    """``(packed, steps, codebook, bits, group)`` holding the source rows ``selection`` (``[(index, slice)]``) of
-    packed W4A8 / W6A8 sources exactly, or None (a non-packed source, or segments of different widths / groups /
-    codebooks, which one packed weight cannot hold)."""
+    """``(packed, steps, codebook, bits, group)`` for the selected rows, or None if one packed weight cannot hold them."""
     import torch
 
     if not selection or any(i not in grouped_src for i, _sl in selection):
@@ -1198,7 +1151,6 @@ def _grouped_rows(selection: list, sources: list, grouped_src: dict) -> Optional
 
 
 def comfy_torchao_quantized(model: Any) -> bool:
-    """Whether a ComfyUI load left torchao-quantized weights in ``model`` (eager is several times slower)."""
     info = getattr(model, "_unsloth_comfy_quant", None) or {}
     return "torchao" in (info.get("backend"), info.get("fp8_backend"))
 
@@ -1211,8 +1163,7 @@ def comfy_int8_backend(
     offload: bool = False,
     lora: bool = False,
 ) -> Optional[str]:
-    """int8 runtime: torchao when resident, native under offload (or as storage, ``int8_storage_scheme``, where neither
-    runs; never under a LoRA), None to dequantise to bf16."""
+    """int8: torchao if resident, native if offloaded or for storage if neither runs (never with LoRA), None=bf16."""
     if (os.environ.get(COMFY_INT8_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
     try:
@@ -1245,14 +1196,7 @@ def comfy_fp8_backend(
     offload: bool = False,
     torchao_offload: bool = False,
 ) -> Optional[str]:
-    """Which of Studio's fp8 runtimes takes the ``float8_e4m3fn`` layers, by the rule its own fp8 quant
-    follows: ``"torchao"`` (the per-row ``Float8Tensor`` and ``_scaled_mm``) on a resident plan whose GPU
-    passes Studio's fp8 probe, ``"native"`` (the torchao-free weight-only twin) where Studio's own fp8
-    quant runs natively (ROCm, the stubbed torchao), None (dequantize to bf16) where neither runs: an
-    older GPU, CPU, MPS, or an offloaded plan on the torchao path (the model offload hooks cannot move a
-    ``Float8Tensor``: "Attempted to set the storage of a tensor on device cuda:0 to a storage on ... cpu").
-    ``torchao_offload``: the plan streams the denoiser (``torchao_offload_plan``), which torchao survives.
-    ``UNSLOTH_DIFFUSION_COMFY_FP8=0`` never takes an fp8 GEMM."""
+    """fp8 runtime "torchao", "native" or None (e.g. torchao under model offload, or UNSLOTH_DIFFUSION_COMFY_FP8=0)."""
     if (os.environ.get(COMFY_FP8_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
     try:
@@ -1290,7 +1234,7 @@ def fp8_stored_layers(model: Any) -> int:
 
 
 def full_precision_layers(model: Any) -> int:
-    """Count of layers declared full_precision_matrix_mult kept compact (stored / packed, no LoRA)."""
+    """Count of full_precision_matrix_mult layers kept compact (they cannot carry a LoRA)."""
     try:
         return int(getattr(model, FULL_PRECISION_ATTR, 0) or 0)
     except (TypeError, ValueError):
@@ -1298,10 +1242,8 @@ def full_precision_layers(model: Any) -> int:
 
 
 def pipe_fp8_stored_layers(pipe: Any) -> int:
-    """fp8-stored plus packed nvfp4 / mxfp8 / W4A8 / W6A8 Linears of the denoisers: buffers decoded per forward."""
     from .diffusion_grouped_int8 import grouped_packed_layers
     from .diffusion_packed_block import packed_block_layers
-
     return sum(
         fp8_stored_layers(getattr(pipe, attr, None))
         + packed_block_layers(getattr(pipe, attr, None))
@@ -1326,9 +1268,7 @@ def fp8_storage_wanted(
     widened_mib: Optional[int] = None,
     host_available_mib: Optional[int] = None,
 ) -> bool:
-    """Store fp8 only when widening would offload (on MPS, which never offloads: overrun the resident margin,
-    ``diffusion_memory.mps_plan_tight``) or leave under the host reserve: widening is otherwise faster (measured
-    +45% s/step eager for storage on Krea 2 / B200, parity compiled; +13% on MPS)."""
+    """Store fp8 only if widening would offload (MPS: overrun the resident margin) or eat the host reserve."""
     if not comfy_fp8_storage(target, lora = lora):
         return False
     if fp8_storage_forced() or offload:
@@ -1346,9 +1286,7 @@ def fp8_widen_chosen(
     widened_mib: Optional[int] = None,
     host_available_mib: Optional[int] = None,
 ) -> bool:
-    """Whether ``fp8_storage_wanted`` had the choice and widened because the load fits with its host reserve free. Only
-    such a load is refused against that reserve (``single_file_host_reserve_mib``); every other one keeps the
-    proportional small-host reserve."""
+    """True if widened because it fits with the host reserve free; only such loads are refused against that reserve."""
     if not comfy_fp8_storage(target, lora = lora) or fp8_storage_forced() or offload:
         return False
     if widened_mib is None or host_available_mib is None:
@@ -1359,7 +1297,7 @@ def fp8_widen_chosen(
 
 
 def comfy_fp8_storage(target: Any = None, *, lora: bool = False) -> bool:
-    """fp8 storage (same weights as dequant); off for LoRA (needs dense Linears) or no float8."""
+    """fp8 storage; off for a LoRA (needs dense Linears), when disabled, or without torch float8 types."""
     if lora or fp8_storage_disabled():
         return False
     try:
@@ -1370,8 +1308,7 @@ def comfy_fp8_storage(target: Any = None, *, lora: bool = False) -> bool:
 
 
 def comfy_conversion_record(path: Optional[str]) -> dict:
-    """The ``unsloth_comfy_conversion`` header record our converter writes (base model, scheme, family),
-    or {} for any other file. Torch-free, never raises."""
+    """The header record our converter writes, or {} for any other file; never raises."""
     try:
         header, _base = _read_header(str(path))
         raw = (header.get("__metadata__") or {}).get(CONVERSION_RECORD_KEY)
@@ -1381,12 +1318,10 @@ def comfy_conversion_record(path: Optional[str]) -> dict:
         return {}
 
 
-# The ComfyUI layer format each Studio prequant scheme is published in.
 PREQUANT_SCHEME_FORMATS = {"int8": (INT8_TENSORWISE,), "fp8": (FP8_E4M3,)}
 
 
 def comfy_prequant_scheme(scan: Optional[ComfyQuantScan]) -> Optional[str]:
-    """The Studio prequant scheme a ComfyUI file's quantized layers all share, else None."""
     if scan is None or scan.problems or not scan.layers:
         return None
     formats = {layer.packed_format or layer.format for layer in scan.layers.values()}
@@ -1412,7 +1347,7 @@ def load_comfy_prequant(
     config_subfolder: str = "transformer",
     logger: Any = None,
 ) -> Any:
-    """Rebuilds a ComfyUI prequant on the CPU as Studio's scheme; ValueError for formats it cannot run."""
+    """Rebuild a ComfyUI prequant on the CPU as Studio's scheme; ValueError for formats it cannot run."""
     name = os.path.basename(str(path))
     scan = scan_comfy_quant(path)
     if scan is None:
@@ -1497,33 +1432,7 @@ def load_comfy_quant_transformer(
     grouped_reason: Optional[str] = None,
     full_precision_storage: Optional[bool] = None,
 ) -> Any:
-    """Build ``transformer_cls`` from the ComfyUI-quantized ``path``.
-
-        ``sf_kwargs`` are the ``from_single_file`` kwargs the caller would have used (``config``,
-        ``subfolder``, ``torch_dtype``, ``token``, ``cache_dir``, ``local_files_only``). With an
-        ``int8_backend`` (``comfy_int8_backend``) the int8 layers Studio's own int8 filter selects keep
-        their codes and scales, as torchao ``Int8Tensor`` weights under ConvRot-rotating Linears
-        (``"torchao"``) or as native int8 twins (``"native"``); with an ``fp8_backend``
-        (``comfy_fp8_backend``) the ``float8_e4m3fn`` layers Studio's own fp8 filter selects do the same,
-        as per-row ``Float8Tensor`` weights or native fp8 twins; with an ``nvfp4_backend`` / ``mxfp8_backend``
-        (``diffusion_comfy_block.comfy_block_backend``) the nvfp4 / mxfp8 layers the matching Studio filter selects
-        keep their codes on Studio's FlashInfer NVFP4 Linear / the ``torch._scaled_mm`` MXFP8 Linear. Everything
-        else is dequantized to the compute dtype, except fp8 Linears under ``fp8_storage`` (None = env opt-in
-        only), which widen per layer in the forward. W4A8 / W6A8 layers decode to the int8 grid and take the int8 path
-    (they are int8 ConvRot layers with the channel scale), or with ``grouped_packed`` (None: ``grouped_packed_wanted``)
-    stay packed on the device as ``GroupedInt8Linear`` where the int8 runtime would keep them. ``finalize`` applies the small-M padding here (the single-file path); the hosted
-        prequant loader passes False and pads after placement, as for its own checkpoints.
-
-        ``keep_key(key)`` limits the read to the DiT's keys of a file that bundles other components;
-        ``pre_convert(state)`` renames keys (never values) before the family converter runs. A family with no
-        diffusers single-file converter passes ``key_map(key, shape)`` (or registers it in ``original_layout``):
-        ``[(diffusers key, rows)]`` per file key, ``rows`` None (the whole tensor) or ``[(first row, n rows), ...]``;
-        ``prepare_model(model)`` reshapes the freshly built model before the weights load, and ``keep_dtype(key)``
-        names a dtype a file tensor keeps instead of the compute dtype. A layer declared
-        ``full_precision_matrix_mult`` that a runtime would take stays compact instead (fp8 stored, nvfp4 / mxfp8 packed)
-        and widens per forward, so its matmul runs in the compute dtype at no more resident memory than the runtime;
-        ``full_precision_storage`` (None: ``comfy_fp8_storage(target)``; a LoRA load passes False) allows that, else the
-        layer keeps its runtime. Raises ``ValueError`` for a checkpoint it must refuse."""
+    """Build from a ComfyUI-quantized file; with ``finalize=False`` the caller applies small-M padding after placement."""
     import torch
     from safetensors.torch import load_file
 
@@ -1557,7 +1466,7 @@ def load_comfy_quant_transformer(
     kwargs = dict(sf_kwargs)
     dtype = kwargs.pop("torch_dtype", None) or kwargs.pop("dtype", None) or torch.bfloat16
     if dtype is not torch.bfloat16:
-        # Studio's fp8 runtime asserts bf16 weights; an fp16 / fp32 pipeline dequantizes them instead.
+        # Studio's fp8 runtime asserts bf16 weights.
         fp8_backend = None
         mxfp8_backend = None
     if fp8_storage is None:
@@ -1575,7 +1484,7 @@ def load_comfy_quant_transformer(
         packed_block_runs_on,
     )
 
-    # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed (widened per forward).
+    # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed.
     packed = bool(fp8_storage) and key_map is None and packed_block_enabled()
     if keep_key is None:
         state = load_file(str(path))
@@ -1602,8 +1511,7 @@ def load_comfy_quant_transformer(
     keep_fp32 = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
     if isinstance(keep_fp32, str):
         keep_fp32 = [keep_fp32]
-    # fp16: _keep_in_fp32_modules names diffusers keys (Wan time_embedder, scale_shift_table), so every layer goes
-    # through the converter first and dtypes are decided on the converted names.
+    # _keep_in_fp32_modules names diffusers keys, so fp16 dtypes are decided on the converted names.
     fp16_keep = dtype == torch.float16 and bool(keep_fp32)
 
     def _dtype_for(key: str) -> Any:
@@ -1620,7 +1528,6 @@ def load_comfy_quant_transformer(
     honor_full_precision = full_precision_mm_honored() and bool(full_precision_storage)
 
     def _full_precision(layer: Any) -> bool:
-        # Declared full precision and a compact form to widen from exists: fp8 stored, or a block format packed.
         # Without a runtime the layer widens at load anyway; where no compact form runs, the runtime keeps it.
         if not (honor_full_precision and layer.full_precision_mm and backends.get(layer.format)):
             return False
@@ -1636,7 +1543,7 @@ def load_comfy_quant_transformer(
     def _runtime(layer: Any) -> Optional[str]:
         return None if _full_precision(layer) else backends.get(layer.format)
 
-    # Without a runtime (fp8 below sm_89) layers widen to ``dtype`` in host RAM: refuse before an OOM.
+    # Without a runtime, layers widen to ``dtype`` in host RAM: refuse before an OOM.
     from .diffusion_single_file_converters import (
         HostRamBudget,
         HostRamShortfallError,
@@ -1645,9 +1552,7 @@ def load_comfy_quant_transformer(
         converted_host_bytes,
     )
 
-    # Mirrors the source loop below: a layer is kept as codes only with a runtime for its format (fp16_keep
-    # merely defers the dtype choice; the layer is still expanded) and, for a block format, no key map.
-    # nvfp4 headers describe packed uint8 (K / 2 columns); the dense weight is N x K.
+    # Must mirror the source loop below; nvfp4 headers describe packed uint8 (K / 2 columns), not N x K.
     header_shapes = {}
     if fp8_storage or any(_full_precision(layer) for layer in scan.layers.values()):
         try:
@@ -1701,13 +1606,12 @@ def load_comfy_quant_transformer(
         for layer in scan.layers.values()
         if (_stored(layer) or _packed(layer)) and not _runtime(layer)
     )
-    # The header estimate refuses early; the budget it activates is charged by every allocating helper
-    # below, so a layer the estimate cannot see (runtime filters, nibble swaps) still cannot OOM the host.
+    # Allocating helpers charge this budget too, so layers the estimate cannot see still cannot OOM the host.
     budget = HostRamBudget(
         path,
         f"expanding its quantized weights to {str(dtype).replace('torch.', '')}",
         logger,
-        # The fp8-storage rule chose to widen this load: refuse against its reserve, and only if fp8 layers widen.
+        # If the fp8-storage rule chose to widen, refuse against its reserve, only when fp8 layers widen.
         fp8_widen_chosen = bool(fp8_widen_chosen)
         and not fp8_storage
         and any(
@@ -1727,9 +1631,9 @@ def load_comfy_quant_transformer(
     )
     budget.activate()
     sources: list = []  # (layer, codes, scale, block extras or None) kept for a runtime
-    # source index -> (packed codes, fp8 step bytes, codebook) of a W4A8 / W6A8 source a packed keep can hold
+    # source index -> (packed codes, fp8 step bytes, codebook) of a W4A8 / W6A8 source
     grouped_src: dict = {}
-    source_dtype: dict = {}  # source index -> the dtype ``keep_dtype`` names for its file key, if any
+    source_dtype: dict = {}  # source index -> the dtype ``keep_dtype`` names, if any
     lazy_rows: dict = {}
     lazy_src: dict = {}
     lazy_refs: dict = {}
@@ -1814,7 +1718,7 @@ def load_comfy_quant_transformer(
             codes, scale = decode_layer(layer.format, codes, scale)
         elif layer.format in FP8_FORMATS and codes.dtype == torch.uint8:
             codes = codes.view(getattr(torch, layer.format))
-        # A key-mapped (original-layout) family moves rows whole, which the tiled block scales do not survive.
+        # A key-mapped family moves rows whole, which the tiled block scales do not survive.
         if (
             backends.get(layer.format)
             or fp16_keep
@@ -1883,7 +1787,7 @@ def load_comfy_quant_transformer(
     wanted = model.state_dict()
 
     def _convert_tagged(width: Optional[int]) -> dict:
-        # float64 row tags, ``width`` columns wide (None: real width); converted tags name each output's source rows.
+        # float64 row tags: converted tags name each output's source rows (width None: real width).
         for index, (layer, codes, *_rest) in enumerate(sources):
             rows = torch.arange(codes.shape[0], dtype = torch.float64) + index * _TAG
             cols = codes.shape[1] if width is None else width
@@ -1957,9 +1861,9 @@ def load_comfy_quant_transformer(
     full_precision: set = (
         set()
     )  # converted weight names declared full precision, compact form available
-    honored = 0  # of them, the layers kept compact and widened per forward
+    honored = 0
     if key_map is not None:
-        # Rows move whole (no float64 tags: a 21 GB file would need ~5x that in tags)
+        # Rows move whole: float64 tags would need several times the file size.
         converted = _apply_key_map(
             state,
             sources,
@@ -1985,8 +1889,7 @@ def load_comfy_quant_transformer(
         except HostRamShortfallError:
             raise  # a refusal, not an unproven tag: the full-width retry would only allocate more
         except Exception:  # noqa: BLE001 -- the full-width pass raises the real refusal
-            # Full-width float64 tags are views, but a converter that joins or splits rows materializes them
-            # (8 bytes per weight element) before any checked helper runs: check that before retrying.
+            # A converter that joins or splits rows materializes the float64 tags (8 bytes per weight element).
             charge_host_ram(8 * sum(int(codes.numel()) for _layer, codes, *_rest in sources))
             grouped_conv.clear()
             full_precision.clear()
@@ -2091,7 +1994,7 @@ def load_comfy_quant_transformer(
             and module is not None
             and name.endswith(".weight")
             and filters[fmt](module, fqn)
-            # Studio's fp8 quant leaves the Linears a DiT keeps in fp32 (require_bf16) at full precision.
+            # Studio's fp8 quant leaves the Linears a DiT keeps in fp32 at full precision.
             and not (scheme == TQ_FP8 and any(m in fqn.split(".") for m in keep_fp32))
         )
         if (
@@ -2149,7 +2052,6 @@ def load_comfy_quant_transformer(
         for fqn, (codes, scale, group, scheme) in native.items():
             parent_name, _, leaf = fqn.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
-            # the Linear supplies only shapes, compute dtype and bias (assigned from the checkpoint below)
             linear = getattr(parent, leaf).to(dtype)
             layer = cls(
                 linear,
@@ -2162,7 +2064,7 @@ def load_comfy_quant_transformer(
             setattr(parent, leaf, layer)
             converted[fqn + ".weight_q"] = layer.weight_q
             converted[fqn + ".weight_scale"] = layer.weight_scale
-        # fp32 row scales, charged once: each charge reads live host memory. Codes stay as read (views).
+        # Charge the fp32 row scales once: each charge reads live host memory.
         charge_host_ram(4 * sum(int(codes.shape[0]) for codes, _scale in stored.values()))
         for fqn, (codes, scale) in stored.items():
             parent_name, _, leaf = fqn.rpartition(".")
@@ -2226,7 +2128,7 @@ def load_comfy_quant_transformer(
                 compute_dtype = dtype,
             )
             if tuned_index is not None:
-                # decided now, in eager: an offloaded / streamed load may never move the layer with ``.to()``
+                # Decided in eager: an offloaded / streamed load may never call ``.to()`` on the layer.
                 decide_on_card(layer, tuned_index)
             setattr(parent, leaf, layer)
             for buffer_name, buffer in layer.named_buffers(recurse = False):
@@ -2267,7 +2169,6 @@ def load_comfy_quant_transformer(
     if any(p.device.type == "meta" for p in model.parameters()) or any(
         b.device.type == "meta" for b in model.buffers()
     ):
-        # Same rebuild the hosted prequant loader does for buffers made in __init__.
         model = transformer_cls.from_config(config)
         if prepare_model is not None:
             prepare_model(model)
@@ -2275,14 +2176,13 @@ def load_comfy_quant_transformer(
         model.load_state_dict(converted, strict = False, assign = True)
     loaded = set(converted)
     del converted
-    # __init__ buffers follow the compute dtype except fp32 tables; checkpoint buffers keep theirs (H3 curve)
     for module_name, module in model.named_modules():
         if (
             module_name in block_native
             or module_name in block_packed
             or module_name in grouped_keep
         ):
-            continue  # fp32 scales / alpha the block kernels need; codes are not floating
+            continue  # the block kernels need fp32 scales / alpha
         for buffer_name, buffer in list(module._buffers.items()):
             if (f"{module_name}.{buffer_name}" if module_name else buffer_name) in loaded:
                 continue
@@ -2321,7 +2221,7 @@ def load_comfy_quant_transformer(
     }
     on_torchao = {s for s, count in built.items() if count and s not in native_schemes}
     if TQ_FP8 in on_torchao:
-        # Bypasses _make_quant_config: cards without row-wise fp8 _scaled_mm (Windows) fail at step 1 without it.
+        # Bypasses _make_quant_config: cards without row-wise fp8 _scaled_mm fail at step 1 without it.
         from .diffusion_transformer_quant import _install_fp8_unit_scale, _resolve_fast_accum
         _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
     if finalize:
@@ -2331,7 +2231,6 @@ def load_comfy_quant_transformer(
             apply_zero_row_guard(model, scheme, family, logger = logger)
     if any(built.values()):
         try:
-            # the scheme the runtime treats this transformer as: the one most of its layers run
             model._unsloth_runtime_quant = max(built, key = lambda s: built[s])
         except Exception:  # noqa: BLE001 -- marker is best-effort
             pass
@@ -2340,7 +2239,6 @@ def load_comfy_quant_transformer(
             model._unsloth_nvfp4_backend = nvfp4_backend
         except Exception:  # noqa: BLE001 -- marker is best-effort
             pass
-        # per-model step-protect controller, as for Studio's own NVFP4 checkpoints
         from .diffusion_nvfp4_protect import attach_own_controller
         attach_own_controller(model)
     model.eval()

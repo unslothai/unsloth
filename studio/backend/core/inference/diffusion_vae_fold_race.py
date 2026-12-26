@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-card VAE upsample fold race: cards off the capability list look up stored verdicts at load and race while idle."""
+"""VAE upsample fold race for cards off the capability list: stored verdicts apply at load, races run when idle."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _SOURCES = (
 )
 
 _LOCK = threading.Lock()
-# report only: "card|store key" -> verdict applied at a load; decode reads the verdict bound to the conv itself
+# Report only, keyed "card|store key"; decode reads the verdict bound to the conv itself.
 _VERDICTS: dict = {}
 _ATTR = "_unsloth_fold_race_verdict"
 _STATE: dict = {"races": 0, "stored_hits": 0, "stored": 0, "skipped": 0, "errors": 0, "last": {}}
@@ -68,7 +68,7 @@ def _index(device: Any) -> int:
 
 
 def bind(conv: Any, device: Any, dtype: Any, fold: bool) -> None:
-    """Attach a stored verdict to this loaded conv: never shared with another VAE's conv of the same channels."""
+    """Bound to this conv: never shared with another VAE's conv of the same channels."""
     setattr(conv, _ATTR, (_index(device), str(dtype), bool(fold)))
 
 
@@ -96,7 +96,7 @@ def _family(vae: Any) -> Optional[str]:
 
 
 def upsample_convs(vae: Any) -> list:
-    """[(conv, input side at a ``RACE_PIXELS`` decode)] in decode order: the 3x3 convs the fold can replace."""
+    """(conv, input side at a RACE_PIXELS decode) in decode order, for the 3x3 convs the fold can replace."""
     from . import diffusion_vae_fused as fused
 
     torch = _torch()
@@ -176,7 +176,7 @@ def _arms(
     conv: Any,
     abort: Any = None,
 ) -> tuple:
-    """(two_x, fold) arms: production code with the fold forced off / on for this thread; ``abort()`` is checked before each call."""
+    """(two_x, fold) arms: production code with the fold forced off / on for this thread."""
     from . import diffusion_vae_fused as fused
     from . import diffusion_vae_strips as strips
 
@@ -206,8 +206,7 @@ def _input(cin: int, side: int, device: Any, dtype: Any, seed: int) -> Any:
 
 
 def _with_bias(y: Any, pending: Any) -> Any:
-    """``y`` with its deferred bias added and rounded to ``y``'s dtype, as a stored map holds it (the floor's
-    calibration; unrounded, the shared bias rounding drops out and the ratio nears the 1.5x cliff)."""
+    """Rounds to y's dtype as a stored map does; the error floor is calibrated on rounded values."""
     if pending is None:
         return y
     return (y.float() + pending.float().view(1, -1, 1, 1)).to(y.dtype)
@@ -225,7 +224,7 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
     x = _input(conv.in_channels, s, device, dtype, 7)
     from .diffusion_speed import cudnn_benchmark_scope
 
-    # cudnn.benchmark is process-wide: the scope keeps a concurrent render's value. fp64 ref needs no TF32 toggle.
+    # cudnn.benchmark is process-wide: the scope keeps a concurrent render's value.
     with cudnn_benchmark_scope(False):
         ref = F.conv2d(
             F.interpolate(x.double(), scale_factor = 2, mode = "nearest"),
@@ -252,7 +251,7 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
 
 
 def _time_ms(torch: Any, fns: dict, x: Any) -> dict:
-    """Best ms per arm on the current stream (no device-wide sync), from working clocks: an idle card starts low."""
+    """Times on the current stream without a device-wide sync, from working clocks: an idle card starts low."""
     from .diffusion_race_timing import time_arms
     return time_arms(
         {nm: functools.partial(f, x) for nm, f in fns.items()},
@@ -282,7 +281,7 @@ def _skey(fam: str, dtype: Any, cin: int, cout: int, side: int) -> str:
 
 
 def _synthetic_conv(cin: int, cout: int, bias: bool, device: Any, dtype: Any) -> Any:
-    """Synthetic conv with default-scale weights; a local generator, never torch.manual_seed (runs on the race thread)."""
+    """Uses a local generator, never torch.manual_seed, because it runs on the race thread."""
     torch = _torch()
     c = torch.nn.Conv2d(cin, cout, 3, padding = 1, bias = bias, device = "meta")
     g = torch.Generator(device = device).manual_seed(0)
@@ -361,7 +360,7 @@ def prepare_at_load(
     logger: Any = None,
     start: bool = True,
 ) -> dict:
-    """Lookup only: apply stored verdicts, queue the rest for an idle race. Never races, never raises."""
+    """Applies stored verdicts and queues the rest for an idle race. Never races, never raises."""
     vae = getattr(pipe_or_vae, "vae", None) or pipe_or_vae
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
     out: dict = {"shapes": {}}
@@ -401,7 +400,7 @@ def prepare_at_load(
 
 
 def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
-    """(family, device, dtype, card, shapes, convs per shape) for an unlisted NVIDIA card, else None with ``out["skip"]`` set."""
+    """Returns None with out["skip"] set unless this is an unlisted NVIDIA card."""
     from . import diffusion_vae_strips as strips
 
     torch = _torch()
@@ -464,7 +463,6 @@ class _IdleJob:
 
 
 def studio_busy() -> bool:
-    """A generation or load runs or waits, a non-GET request is in flight, or the deferred CUTLASS race has work."""
     try:
         from . import diffusion_gc_settle as settle
         if settle._busy():
@@ -474,7 +472,7 @@ def studio_busy() -> bool:
                 return True
     except Exception:  # noqa: BLE001
         pass
-    # video renders in a background job after its POST returns, and isn't registered with the settle check
+    # Video renders in a background job after its POST returns, unseen by the settle check.
     video = sys.modules.get(f"{__package__}.video")
     if video is not None:
         try:
@@ -527,7 +525,7 @@ def _lower_thread_priority() -> None:
 
 
 def run_idle_job(job: _IdleJob) -> None:
-    """One shape per idle spell; an aborted shape re-runs in a later spell. Verdicts apply from the next load."""
+    """One shape per idle spell; verdicts apply from the next load."""
     from . import diffusion_vae_strips as strips
 
     from .diffusion_cuda_graph import (
@@ -657,7 +655,7 @@ def report() -> dict:
 
 
 def reset() -> None:
-    """Tests / unload: forget the in-process verdicts and the idle job (the persisted store is untouched)."""
+    """The persisted store is untouched."""
     cancel_idle()
     with _LOCK:
         _VERDICTS.clear()

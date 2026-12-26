@@ -383,8 +383,7 @@ def _server_map(config: dict) -> tuple[str, object]:
 def parse_mcp_config(
     config: object, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
-    """Accepts the mcpServers key or the servers VS Code alias; bad entries are reported, not raised.
-    ``env`` fills ${NAME} references and is passed only for a caller allowed to read this machine's environment."""
+    """Pass env only for callers allowed to read this machine's environment."""
     if not isinstance(config, dict):
         return [], ["Config must be a JSON object."]
     servers_key, servers = _server_map(config)

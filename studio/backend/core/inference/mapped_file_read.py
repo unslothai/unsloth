@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read a mapped weight from its file instead of through the mapping, on Windows.
-
-Windows takes about 0.1 s per GiB of touched pages to unmap a file, and the last tensor of a checkpoint unmaps it while
-it holds the interpreter lock: 0.6 to 0.9 s of a load after each large file went to the card. Pages nobody touched cost
-nothing. Only bytes that are still the file's are read this way; anything else is copied out of the mapping."""
+"""Unmapping touched pages on Windows is slow and holds the GIL."""
 
 from __future__ import annotations
 
@@ -18,7 +14,6 @@ from typing import Any, Iterable, NamedTuple, Optional
 MAPPED_FILE_READ_ENV = "UNSLOTH_DIFFUSION_MAPPED_FILE_READ"
 _PAGE = 4096
 _SAMPLE_BYTES = 64
-# A mapping split into more pieces than this was written all over: not worth a walk.
 _MAX_REGIONS = 4096
 _MEM_COMMIT = 0x1000
 _MEM_MAPPED = 0x40000
@@ -68,7 +63,6 @@ def _kernel32() -> Any:
 
 
 def _windows_mapping(address: int) -> Optional[Mapping]:
-    """The file mapping ``address`` lies in, or None: heap memory, or a view this cannot vouch for."""
     import ctypes
 
     lib, region_type = _kernel32()
@@ -95,13 +89,12 @@ def _windows_mapping(address: int) -> Optional[Mapping]:
     name = ctypes.create_unicode_buffer(32768)
     if not lib.K32GetMappedFileNameW(lib.GetCurrentProcess(), base, name, len(name)):
         return None
-    # A device path (\Device\HarddiskVolume3\...), which a plain open() only takes behind this prefix.
+    # A device path, which open() takes only behind this prefix.
     return Mapping(base, at - base, "\\\\?\\GLOBALROOT" + name.value, written)
 
 
 class MappedFileReader:
-    """``fill(view, address, size)`` puts the file's bytes behind ``address`` into ``view``; False: copy them as before.
-    The mappings are looked at once, so make one right before the copies and close it after them."""
+    """Mappings are scanned once: create right before the copies, close after."""
 
     def __init__(self, sources: Iterable[Any]) -> None:
         self._maps: list[Mapping] = []
@@ -129,13 +122,12 @@ class MappedFileReader:
         return self._find(int(tensor.data_ptr())) is not None
 
     def _file(self, mapping: Mapping) -> Any:
-        # One handle per thread: reads on one synchronous handle wait for each other.
+        # One handle per thread: reads on one synchronous handle serialize.
         mine = self._local.__dict__.setdefault("files", {})
         if mapping.path not in mine:
             handle = open(mapping.path, "rb", buffering = 0)  # noqa: SIM115 - closed in close()
             with self._lock:
                 self._files.append(handle)
-            # Mapped as a whole, so an address is a file offset.
             whole = -(-os.fstat(handle.fileno()).st_size // _PAGE) * _PAGE == mapping.size
             mine[mapping.path] = handle if whole else None
         return mine[mapping.path]
@@ -156,7 +148,7 @@ class MappedFileReader:
             if handle is None:
                 return False
             read_exactly(handle, address - mapping.base, view[:size])
-            # The path may lead to another file by now: the mapping has the last word.
+            # The path may lead to another file by now.
             edge = min(_SAMPLE_BYTES, size)
             for at in (0, size - edge):
                 if view[at : at + edge] != ctypes.string_at(address + at, edge):
@@ -176,7 +168,6 @@ class MappedFileReader:
 
 
 def mapped_file_reader(sources: Iterable[Any]) -> Optional[MappedFileReader]:
-    """A reader when one of ``sources`` lies in a mapped file, else None (also when off, or not on Windows)."""
     if not mapped_file_read_enabled():
         return None
     try:
