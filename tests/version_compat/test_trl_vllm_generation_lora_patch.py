@@ -665,7 +665,6 @@ def test_sampling_mask_request_kept_for_an_engine_that_returns_masks(monkeypatch
 def test_an_adapter_loaded_without_get_peft_model_still_reaches_the_engine(
     monkeypatch, shared_weights
 ):
-    """FastModel.from_pretrained(adapter) and a hand made PeftModel come without load_lora."""
     cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
     _rl_replacements().vllm_generation_init_patch()
     zoo = types.ModuleType("unsloth_zoo.vllm_utils")

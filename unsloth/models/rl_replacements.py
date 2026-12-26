@@ -6322,8 +6322,6 @@ def _unsloth_trl_vllm_init_error(error):
 
 
 def _unsloth_bind_adapter_request(model):
-    """The shared engine holds only the base weights: give a model whose adapter came from anywhere but get_peft_model
-    the load_lora that sends the adapter, or every rollout silently samples from the base model."""
     if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
         from ._utils import patch_peft_fast_inference
         patch_peft_fast_inference(model)

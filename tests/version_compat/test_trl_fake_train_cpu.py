@@ -304,7 +304,7 @@ def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path):
     reloaded, _ = FastModel.from_pretrained(model_name = adapter, **options)
     reloaded.save_lora(str(tmp_path / "export"))
     assert (tmp_path / "export" / "adapter_model.safetensors").is_file()
-    assert not hasattr(reloaded, "load_lora")  # No engine.
+    assert not hasattr(reloaded, "load_lora")
 
 
 def test_dpo_trains_on_cpu(tmp_path):
