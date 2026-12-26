@@ -123,9 +123,7 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """`unsloth.exe` up to 2026.8.22 loads PyYAML for every command and then runs the update with these files.
-    With Studio on D: and the temporary folder on C:, uv and pip cannot move the loaded library away: the update
-    stopped with "Access is denied" and left half of PyYAML."""
+    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; on D: with temp on C:, uv and pip cannot move it away."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")
