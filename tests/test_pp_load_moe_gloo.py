@@ -11,6 +11,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -100,13 +101,13 @@ def _case_refuse_schedule(rank, world, tmp, ckpt):
 
 
 def _case_load_nemochonk(rank, world, tmp, ckpt):
-    """A stage reads only its own layers (4-bit MXFP4 experts too) and trains like a stage of the whole model."""
-    os.environ["UNSLOTH_FORCE_CPU"] = "1"  # this rank's process only
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import pp_load, pp_native
     from unsloth.models.nemochonk import register_nemochonk
     from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+    from unsloth.models.pp_driver import PipelineDriver
 
     register_nemochonk()
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
@@ -135,12 +136,20 @@ def _case_load_nemochonk(rank, world, tmp, ckpt):
             loss = loss, grads = grads, experts = list(experts), elsewhere = elsewhere, fused = fused
         )
         models[name] = pp
-    packed = torch.arange(12).repeat(4, 2)  # two texts per row
-    try:
-        models["full"].step(ids, ids.clone(), position_ids = packed)
-        out["packed"] = None
-    except Exception as exc:
-        out["packed"] = f"{exc} {exc.__cause__}"
+    packed = torch.arange(12).repeat(4, 2)
+    out["packed"] = {}
+    full = models["full"]
+    driver = SimpleNamespace(stage = full, ctx = full.ctx)
+    for name, call in {
+        "step": lambda: full.step(ids, ids.clone(), position_ids = packed),
+        "eval_loss": lambda: full.eval_loss(ids, ids.clone(), position_ids = packed),
+        "driver": lambda: PipelineDriver.run_decoder(driver, ids, position_ids = packed),
+    }.items():
+        try:
+            call()
+            out["packed"][name] = ""
+        except Exception as exc:
+            out["packed"][name] = f"{exc} {exc.__cause__}"
     return out
 
 
@@ -267,7 +276,7 @@ def test_nemochonk_stages_load_their_own_layers(tmp_path):
     convert_checkpoint(released, ckpt)
     first, last = _spawn("load_nemochonk", 2, ckpt = ckpt)
     everything = set(first["full"]["experts"])
-    assert len(everything) == 6  # 3 layers with experts, two stacks each
+    assert len(everything) == 6
     assert set(first["sharded"]["elsewhere"]) | set(last["sharded"]["elsewhere"]) == everything
     assert not set(first["sharded"]["elsewhere"]) & set(last["sharded"]["elsewhere"])
     for res in (first, last):
@@ -276,6 +285,6 @@ def test_nemochonk_stages_load_their_own_layers(tmp_path):
         want, got = res["full"]["grads"], res["sharded"]["grads"]
         assert set(got) == set(want) and want
         assert all(torch.equal(got[k], want[k]) for k in want)
-        assert "one right-padded sequence per row" in (res["packed"] or ""), res["packed"]
-    # The last stage scores its two micro-batches without the logits of the whole vocabulary.
+        for call, error in res["packed"].items():
+            assert "one right-padded sequence per row" in error, (call, error)
     assert last["full"]["fused"] == {"fused": 2, "logits": 0}, last["full"]["fused"]

@@ -584,6 +584,9 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         "is_moe": False,
         "vocab": 0,
         "lora_in_out": 0,
+        "architecture": None,
+        "experts": None,
+        "expert_bytes": 0,
     }
     try:
         from gguf.constants import GGML_QUANT_SIZES
@@ -611,9 +614,9 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         dense = _gguf_dense_blocks(tensors)
         from utils.models.gguf_metadata import read_gguf_architecture
 
-        tables = _gguf_table_gpu_bytes(
-            read_gguf_architecture(str(shards[0])), str(shards[0]), tensors
-        )
+        sizes["architecture"] = read_gguf_architecture(str(shards[0]))
+        tables = _gguf_table_gpu_bytes(sizes["architecture"], str(shards[0]), tensors)
+        stacks = set()
         for name, (elements, n_bytes, ggml_type, _rank) in tensors.items():
             if name in tables:
                 sizes["held_bytes"] += tables[name]
@@ -623,8 +626,12 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 and ggml_type not in _GGUF_UNPACKED_TYPES
                 and name not in dense
             )
-            sizes["held_bytes"] += n_bytes if packed else max(n_bytes, elements * 2)
+            held = n_bytes if packed else max(n_bytes, elements * 2)
+            sizes["held_bytes"] += held
             sizes["elements"] += elements
+            if name.endswith("_exps.weight") and len(dims_of[name]) == 3:
+                stacks.add(int(dims_of[name][2]))
+                sizes["expert_bytes"] += held
             sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
             if name == "token_embd.weight" and dims_of.get(name):
                 sizes["vocab"] = int(dims_of[name][-1])
@@ -633,6 +640,8 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 sizes["lora_in_out"] += (int(dims[2]) if len(dims) == 3 else 1) * (
                     int(dims[0]) + int(dims[1])
                 )
+        if len(stacks) == 1:
+            sizes["experts"] = stacks.pop()
         # The loader concatenates ffn_gate_exps and ffn_up_exps into one gate_up_proj: one adapter input, not two.
         for name in tensors:
             # The loader splits a fused attn_qkv_gate into in_proj_qkv and in_proj_z: two adapter inputs.
@@ -778,6 +787,16 @@ def _gguf_facts(
     if sizes is None:
         return facts
     facts["is_moe"] = sizes["is_moe"]
+    family = getattr(_core_module("parallel_auto"), "_EP_AUTO_GGUF", {}).get(
+        sizes.get("architecture")
+    )
+    if family and sizes.get("experts"):
+        facts.update(
+            family = family,
+            num_experts = sizes["experts"],
+            expert_gb = round(sizes["expert_bytes"] / 1024**3, 3),
+            gguf = True,
+        )
     reserve = _gguf_reserve_bytes(
         gguf_file,
         sizes,
@@ -1041,7 +1060,7 @@ def _parse_spec(raw: str, world: int) -> dict:
     translate = getattr(env, "translate", None)
     if translate is not None and sizes["ep"] > 1:
         # Core's launch-time ep divisibility check, so the run is refused before any spawn. Its other refusals
-        # (ep x tp / pp / fsdp) are left to _core_check, which names them parallel_unsupported with a hint.
+        # (ep x pp, ep with two more axes) are left to _core_check.
         try:
             translate(spec, environ = {"WORLD_SIZE": str(world)})
         except ValueError as exc:
@@ -1205,7 +1224,7 @@ def plain_training_error(text: str) -> str:
 
 _REASON_BELOW = "(its reason follows the layout below)"
 # Core's rule prefix ("Unsloth: pp x packing: ..."), dropped from the Train page message.
-_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: x [a-z0-9_]+)+:\s*)?")
+_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: [x/] [a-z0-9_]+)+:\s*)?")
 
 
 def _plain_core_message(message: str) -> str:
@@ -1251,16 +1270,15 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
         return None, None
-    # Core's auto sizes only 16-bit and bitsandbytes safetensors experts and refuses adapters, which load whole
-    # per rank (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
     if (
         model.get("adapter")
-        or model.get("safetensors") is not True
+        or not (model.get("safetensors") is True or model.get("gguf"))
         or model.get("quant_method") not in (None, "bitsandbytes")
     ):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
-    if str(model.get("family") or "") not in families:
+    # A packed GGUF has its own table in Core, read by _gguf_facts ("gguf" is set only for a file of that table).
+    if not model.get("gguf") and str(model.get("family") or "") not in families:
         return None, None
     if tuple(host.get("transformers") or (0, 0))[0] < 5:
         return None, None
