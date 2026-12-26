@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Exercise the loader's actual resolution blocks without loading GPU weights."""
 
 import ast
 import os
@@ -14,7 +13,7 @@ LOADER = ROOT / "unsloth/models/loader.py"
 
 
 def _mapper_function(name):
-    """A plain function from mapper.py, run for real (importing unsloth would pull in torch)."""
+    """Runs mapper.py's function for real; importing unsloth would pull in torch."""
     path = ROOT / "unsloth/models/mapper.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
@@ -23,7 +22,6 @@ def _mapper_function(name):
     return scope[name]
 
 
-# The -bf16 repo check moved into mapper.py in #18061; the blocks below call it.
 bf16_repo_loads_16bit = _mapper_function("bf16_repo_loads_16bit")
 
 
@@ -56,12 +54,14 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     )
     reports = []
     mapping_calls = []
+    fp8_remaps = []
 
     def mapper(name, **kwargs):
         mapping_calls.append(name)
         return "org/resolved-unsloth-bnb-4bit"
 
     scope = dict(
+        fast_inference = False,
         model_name = "org/requested",
         use_exact_model_name = exact,
         load_in_4bit = True,
@@ -76,6 +76,8 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         _prefer_legacy_lowercase_cache = lambda name, *a: name,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        # #22579: only the FP8 remap warning call is checked here; these names are not FP8.
+        warn_fp8_checkpoint_remapped = lambda old, new, fp8: fp8_remaps.append((old, fp8)) and False,
         os = os,
         kwargs = {},
         revision = None,
@@ -93,6 +95,7 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     assert reports == [expected]
     assert scope["model_name"] == expected
     assert mapping_calls == ([] if exact else ["org/requested"])
+    assert fp8_remaps == ([] if exact else [("org/requested", False)])
 
 
 @pytest.mark.parametrize("cls", ["FastLanguageModel", "FastModel"])
@@ -106,6 +109,7 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
     )
     reports = []
     scope = dict(
+        fast_inference = False,
         peft_config = SimpleNamespace(base_model_name_or_path = "org/base"),
         use_exact_model_name = False,
         load_in_4bit = True,
@@ -118,6 +122,13 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
         kwargs = {},
+        full_finetuning = False,
+        load_in_8bit = False,
+        load_in_16bit = False,
+        text_only = False,
+        adapter_fp8_source = None,
+        # No load_in_fp8 here: the mapped name comes back as it is.
+        _adapter_base_in_fp8 = lambda base, mapped, *a, **k: (mapped, None),
     )
     module = ast.Module(body = block.body[:end], type_ignores = [])
     exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
@@ -177,6 +188,7 @@ def test_stripped_prequant_base_can_use_the_legacy_lowercase_cache(cls):
     )
     reports = []
     scope = dict(
+        fast_inference = False,
         model_name = "Org/Requested",
         use_exact_model_name = False,
         load_in_4bit = True,
@@ -191,6 +203,7 @@ def test_stripped_prequant_base_can_use_the_legacy_lowercase_cache(cls):
         _prefer_legacy_lowercase_cache = lambda name, *a: name.lower(),
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        warn_fp8_checkpoint_remapped = lambda old, new, fp8: False,
         os = os,
         kwargs = {"local_files_only": True},
         revision = None,

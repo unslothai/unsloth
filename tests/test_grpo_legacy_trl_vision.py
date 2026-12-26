@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.22/0.23 passes four hand-named vision tensors, dropping spatial_shapes and num_tiles."""
-
 import textwrap
 
 import pytest
 
 
-# trl 0.22.2 grpo_trainer.py lines 1057-1084, 1321-1371 and 1471-1485, with generation replaced by
-# a fixed completion. 0.23.0 and 0.23.1 are identical over this range.
+# Copied from trl 0.22.2 grpo_trainer.py (generation fixed); 0.23.0 and 0.23.1 identical there.
 _LEGACY_SOURCE = """
     def _generate_and_score_completions(self, inputs):
         mode = "train"
@@ -80,8 +77,6 @@ class _Model:
 
 
 class _Processor:
-    """Callable like a processor, and carrying the chat_template the rewrite reads."""
-
     chat_template = ""
     pad_token_id = 0
 
@@ -99,8 +94,6 @@ class _Processor:
 
 
 class _Trainer:
-    """Only what the patched legacy body touches."""
-
     beta = 0.1
     use_vllm = False
 
@@ -126,7 +119,6 @@ class _Trainer:
 
 
 def _run_legacy(processor_output, inputs, completion_ids):
-    """Patch the verbatim legacy source, run it, and return (trainer, output)."""
     import torch
 
     from unsloth.models.rl_replacements import (
@@ -147,8 +139,7 @@ def _run_legacy(processor_output, inputs, completion_ids):
         "_unsloth_grpo_image_cell": _unsloth_grpo_image_cell,
         "_unsloth_grpo_clean_video_prompts": _unsloth_grpo_clean_video_prompts,
         "_unsloth_grpo_video_inputs": _unsloth_grpo_video_inputs,
-        # Injected on this TRL too now: its vLLM server path cannot carry a multi image row,
-        # so the guard is handed the trainer and decides at runtime.
+        # vLLM's server cannot carry multi-image rows; the guard decides.
         "_unsloth_reject_grpo_image_list": _unsloth_reject_grpo_image_list,
         "prepare_multimodal_messages": lambda prompt, num_images = 1: prompt.append(num_images),
         "calculate_pad_tokens_in_prompt": lambda ids, keep, pad: torch.zeros(
@@ -162,7 +153,6 @@ def _run_legacy(processor_output, inputs, completion_ids):
 
 
 def _grid_batch():
-    """Two samples, the first holding two images. Qwen2-VL style, four patch rows per image."""
     import torch
 
     processor_output = {
@@ -179,8 +169,6 @@ def _grid_batch():
 
 
 def test_the_legacy_no_grad_calls_are_told_how_many_images_each_sample_has():
-    """Without the counts the shared chunker slices an image indexed grid by sample index, so
-    the old and reference logprobs of a two image row come from another sample's pixels."""
     trainer, _ = _run_legacy(*_grid_batch())
     assert len(trainer.calls) == 2, "the old-policy and the reference call"
     for call in trainer.calls:
@@ -212,7 +200,6 @@ def test_a_singular_cell_is_counted_the_way_the_processor_was_given_it():
 
 
 def _lfm2vl_batch():
-    """LFM2-VL style: tile indexed pixels plus spatial_shapes, and no image_grid_thw."""
     import torch
 
     processor_output = {
@@ -228,8 +215,6 @@ def _lfm2vl_batch():
 
 
 def test_a_legacy_processors_extra_keys_reach_the_no_grad_calls():
-    """0.22.x-0.23.x names four tensors by hand, so spatial_shapes and num_tiles never left
-    the processor and the reference forward ran without arguments the model requires."""
     trainer, _ = _run_legacy(*_lfm2vl_batch())
     for call in trainer.calls:
         assert call["spatial_shapes"].shape[0] == 5, call.keys()
@@ -238,7 +223,6 @@ def test_a_legacy_processors_extra_keys_reach_the_no_grad_calls():
 
 
 def test_a_legacy_processors_extra_keys_reach_the_training_batch():
-    """The gradient pass reads them off the batch the step returns, not off the processor."""
     _, output = _run_legacy(*_lfm2vl_batch())
     assert output["spatial_shapes"].shape[0] == 5, sorted(output)
     assert output["num_tiles"] == [2, 3], sorted(output)
@@ -266,9 +250,7 @@ def test_a_text_only_legacy_batch_forwards_nothing_and_saves_nothing():
 
 
 def test_the_legacy_token_type_ids_are_widened_over_the_completion():
-    """TRL 0.24.0 does this itself right before the same call ("If token_type_ids are used,
-    extend them with zeros for the completion part"); the legacy versions never forwarded them,
-    so the processor's prompt length copy would not fit a prompt+completion forward."""
+    """Legacy TRL never forwarded token_type_ids; they need zeros for the completion."""
     import torch
 
     processor_output, inputs, completion_ids = _grid_batch()
@@ -281,8 +263,6 @@ def test_the_legacy_token_type_ids_are_widened_over_the_completion():
 
 
 def test_a_legacy_token_type_ids_of_the_wrong_width_is_dropped_not_forwarded():
-    """max_prompt_length truncates prompt_ids after the processor ran, so the processor's own
-    copy can be wider than the prompt. Sending it would be a shape error in the forward."""
     import torch
 
     processor_output, inputs, completion_ids = _grid_batch()
@@ -294,7 +274,6 @@ def test_a_legacy_token_type_ids_of_the_wrong_width_is_dropped_not_forwarded():
 
 
 def test_a_modern_trl_is_untouched_by_the_legacy_rewrite():
-    """0.24.0 and up keep their own forward_kwargs path; the legacy anchors must not fire."""
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
 
     source = (
@@ -312,12 +291,8 @@ def test_a_modern_trl_is_untouched_by_the_legacy_rewrite():
     assert patched.count('output["num_images"]') == 1, patched
 
 
-# The shuffle and the slice, on the layout 0.22.x-0.23.x leaves behind.
-
-
 def _legacy_split_pixel_values_by_grid(batch):
-    """Verbatim from trl 0.22.2 / 0.23.1 trainer/utils.py: one list element per GRID ROW, which
-    is one per image, while everything else in the batch stays indexed by sample."""
+    """Verbatim from trl 0.22.2/0.23.1: pixel_values is per grid row (image), not per sample."""
     import torch
 
     if "image_grid_thw" not in batch or "pixel_values" not in batch:
@@ -330,7 +305,7 @@ def _legacy_split_pixel_values_by_grid(batch):
 
 
 def _legacy_unsplit_pixel_values_by_grid(batch):
-    """Verbatim from trl 0.22.2 / 0.23.1: merges pixel_values and nothing else."""
+    """Verbatim from trl 0.22.2 / 0.23.1."""
     import torch
 
     pixel_values = batch.get("pixel_values")
@@ -340,8 +315,6 @@ def _legacy_unsplit_pixel_values_by_grid(batch):
 
 
 def test_a_multi_image_grid_batch_keeps_its_images_with_their_samples():
-    """TRL 0.22.x-0.23.x splits pixel_values per grid row, so with two images on one sample
-    shuffle_sequence_dict, sized by prompt_ids, drops the tail of the image list."""
     import torch
 
     trl_utils = pytest.importorskip("trl.trainer.utils")
@@ -385,7 +358,6 @@ def test_a_multi_image_grid_batch_keeps_its_images_with_their_samples():
 
 
 def test_one_image_per_sample_on_a_legacy_trl_is_left_exactly_as_trl_left_it():
-    """The grid row axis and the sample axis coincide there, and re-splitting would be churn."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -400,8 +372,7 @@ def test_one_image_per_sample_on_a_legacy_trl_is_left_exactly_as_trl_left_it():
 
 
 def test_a_grid_batch_trl_1_1_0_already_split_by_sample_is_left_alone():
-    """From 1.1.0 split_pixel_values_by_grid splits both by sample and returns the grid as a
-    list, so a second regroup would nest the lists."""
+    """TRL 1.1.0+ already splits by sample; regrouping again would nest the lists."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -415,8 +386,7 @@ def test_a_grid_batch_trl_1_1_0_already_split_by_sample_is_left_alone():
 
 
 def test_a_legacy_grid_row_with_no_image_still_gets_its_neighbours_images_apart():
-    """num_images [0, 2] over two samples matches the lengths but not the axes, so a bare length
-    check would skip regrouping and hand both images to the first sample."""
+    """num_images [0, 2] matches in length, not axis, so a length check is wrong."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -434,8 +404,6 @@ def test_a_legacy_grid_row_with_no_image_still_gets_its_neighbours_images_apart(
 
 
 def test_a_legacy_grid_batch_whose_counts_do_not_span_the_samples_is_left_alone():
-    """A count list that is not one entry per row cannot index the batch, and regrouping on it
-    would silently shorten the list."""
     import torch
 
     from unsloth.models.rl_replacements import _unsloth_grpo_split_vision_by_sample
@@ -451,7 +419,7 @@ def test_a_legacy_grid_batch_whose_counts_do_not_span_the_samples_is_left_alone(
 
 
 def test_a_text_only_legacy_batch_does_not_pick_up_a_tokenizers_token_type_ids():
-    """A text-only batch must not pick up token_type_ids: PrefixGrouper and packing key on its absence."""
+    """PrefixGrouper and packing key on token_type_ids being absent."""
     import torch
 
     processor_output = {
@@ -467,8 +435,6 @@ def test_a_text_only_legacy_batch_does_not_pick_up_a_tokenizers_token_type_ids()
 
 
 def test_an_image_column_with_no_images_in_it_is_a_text_batch():
-    """`has_images` is only "the column exists". Every cell empty means the processor produced no
-    pixels, so the run is a text run and must keep its fast paths."""
     import torch
 
     processor_output = {
@@ -484,8 +450,7 @@ def test_an_image_column_with_no_images_in_it_is_a_text_batch():
 
 
 def test_an_untruncated_token_type_ids_as_wide_as_prompt_plus_completion_is_dropped():
-    """truncate_with_protected_tokens runs after the processor and moves image tokens, so a
-    processor copy as wide as prompt plus completion is untruncated and its marks are wrong."""
+    """truncate_with_protected_tokens moves image tokens after the processor, so its marks go stale."""
     import torch
 
     processor_output, inputs, completion_ids = _grid_batch()
@@ -497,8 +462,6 @@ def test_an_untruncated_token_type_ids_as_wide_as_prompt_plus_completion_is_drop
 
 
 def test_a_modern_trl_gets_no_legacy_prologue_at_all():
-    """0.24.0 and up leave prompt_inputs unbound at the anchor, so the block would fall through
-    anyway; not emitting it keeps their generated source exactly what it was."""
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
 
     modern = (

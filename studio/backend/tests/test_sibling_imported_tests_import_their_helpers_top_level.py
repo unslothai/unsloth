@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A test module other tests import top-level must not need its package for its own helpers.
-
-Several tests put this directory on ``sys.path`` and run ``from test_diffusion_backend import ...``. That
-imports the file as a top-level module with no parent package, so a bare ``from ._helper import x`` in it
-raises ``ImportError: attempted relative import with no known parent package`` and every importer fails to
-collect. The relative import has to sit in a ``try`` whose ``except ImportError`` imports the helper top-level.
-"""
+"""Unguarded relative imports in sibling-imported tests break collection."""
 
 from __future__ import annotations
 
@@ -17,9 +11,18 @@ from pathlib import Path
 _TESTS = Path(__file__).resolve().parent
 
 
+def _statements(tree: ast.Module):
+    """Expressions never contain statements."""
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(c for c in ast.iter_child_nodes(node) if not isinstance(c, ast.expr))
+
+
 def _sibling_imports(tree: ast.Module) -> set[str]:
     names = set()
-    for node in ast.walk(tree):
+    for node in _statements(tree):
         if (
             isinstance(node, ast.ImportFrom)
             and node.level == 0
@@ -32,7 +35,6 @@ def _sibling_imports(tree: ast.Module) -> set[str]:
 
 
 def _bare_relative_imports(tree: ast.Module) -> list[int]:
-    """Top-level relative imports not guarded by a try whose handler catches ImportError."""
     guarded = set()
     for node in tree.body:
         if isinstance(node, ast.Try) and any(
@@ -48,18 +50,16 @@ def _bare_relative_imports(tree: ast.Module) -> list[int]:
 
 
 def test_modules_imported_top_level_import_their_helpers_without_a_package():
-    trees = {
-        path.stem: ast.parse(path.read_text(encoding = "utf-8")) for path in _TESTS.glob("test_*.py")
-    }
-    imported = set().union(*(_sibling_imports(tree) for tree in trees.values()))
+    siblings, relative = {}, {}
+    for path in _TESTS.glob("test_*.py"):
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        siblings[path.stem] = _sibling_imports(tree)
+        relative[path.stem] = _bare_relative_imports(tree)
+    imported = set().union(*siblings.values())
     assert (
         "test_diffusion_backend" in imported
     ), "the sibling-import scan found none of the known importers"
-    bad = {
-        name: lines
-        for name in sorted(imported & trees.keys())
-        if (lines := _bare_relative_imports(trees[name]))
-    }
+    bad = {name: lines for name in sorted(imported & relative.keys()) if (lines := relative[name])}
     assert (
         not bad
     ), f"bare relative imports in modules other tests import top-level (line numbers): {bad}"

@@ -3,7 +3,7 @@
 
 "use client";
 
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { escapeBidiControls } from "@/lib/escape-bidi-controls";
 import { MAX_HIGHLIGHT_CHARS, codeFence } from "@/lib/markdown-plugins";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
@@ -22,33 +22,30 @@ const SHIKI_THEME = ["github-light", "github-dark"] as [
   "github-light",
   "github-dark",
 ];
-/** Within this many px of the bottom counts as following the stream. */
 const PIN_SLACK_PX = 40;
+/** Keyed blocks stop each token re-laying out the whole script (#20376). */
+export const STREAMING_BLOCK_LINES = 16;
+
+export function streamingBlocks(text: string): { key: number; text: string }[] {
+  const lines = text.split("\n");
+  const blocks: { key: number; text: string }[] = [];
+  for (let i = 0; i < lines.length; i += STREAMING_BLOCK_LINES) {
+    blocks.push({
+      key: i / STREAMING_BLOCK_LINES,
+      text: lines.slice(i, i + STREAMING_BLOCK_LINES).join("\n"),
+    });
+  }
+  return blocks;
+}
+// Streamdown re-parses on a new plugins object.
+const STREAMDOWN_PLUGINS = { code: codePlugin };
+const STREAMDOWN_CONTROLS = { code: false };
 
 export function CopyBtn({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timer.current) {
-        clearTimeout(timer.current);
-      }
-    };
-  }, []);
-
-  const copy = useCallback(async () => {
-    if (await copyToClipboard(text)) {
-      setCopied(true);
-      if (timer.current) {
-        clearTimeout(timer.current);
-      }
-      timer.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
-    }
-  }, [text]);
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
   return (
-    <IconActionButton label={copied ? "Copied" : "Copy to clipboard"} onClick={copy}>
+    <IconActionButton label={copied ? "Copied" : "Copy to clipboard"} onClick={() => void copy(text)}>
       {copied ? (
         <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3" />
       ) : (
@@ -59,7 +56,7 @@ export function CopyBtn({ text }: { text: string }) {
 }
 
 function DownloadBtn({ code, name }: { code: string; name: string }) {
-  // A bare blob anchor is silently dropped by WebView2; the shared boundary gives Tauri a save chooser.
+  // WebView2 silently drops a bare blob anchor download.
   const download = useCallback(() => {
     void downloadFile(code, name, "text/plain;charset=utf-8").catch((error) => {
       if (!isDownloadCancelled(error)) {
@@ -75,7 +72,6 @@ function DownloadBtn({ code, name }: { code: string; name: string }) {
   );
 }
 
-/** Shiki tokenizes only once the block nears the viewport; immediate without IntersectionObserver. */
 function HighlightedCode({
   code: source,
   language,
@@ -126,7 +122,6 @@ function HighlightedCode({
     }
   };
 
-  // Skip shiki while the model is writing (it re-tokenizes every fragment) and on payloads too big.
   const highlight =
     nearViewport && !plain && source.length <= MAX_HIGHLIGHT_CHARS;
 
@@ -139,20 +134,31 @@ function HighlightedCode({
       {highlight ? (
         <Streamdown
           mode="static"
-          plugins={{ code: codePlugin }}
-          controls={{ code: false }}
+          plugins={STREAMDOWN_PLUGINS}
+          controls={STREAMDOWN_CONTROLS}
           shikiTheme={SHIKI_THEME}
         >
           {markdown}
         </Streamdown>
       ) : (
-        // A div, not a <pre>: the container's [&_pre]:!p-0 would shift content when shiki swaps in.
+        // A <pre> would shift content on shiki swap, due to [&_pre]:!p-0.
         <div className="whitespace-pre p-3 font-mono text-xs text-muted-foreground">
-          {source}
+          {plain
+            ? streamingBlocks(source).map((block, i, all) => (
+                <div key={block.key}>
+                  {block.text}
+                  {i < all.length - 1 && block.text.endsWith("\n") ? <br /> : null}
+                </div>
+              ))
+            : source}
         </div>
       )}
     </div>
   );
+}
+
+function showCarriageReturns(code: string, language: string): string {
+  return code.replace(/\r(?!\n)/g, language === "python" ? "␍\n" : "␍");
 }
 
 export function ToolCodeCell({
@@ -179,9 +185,9 @@ export function ToolCodeCell({
           <DownloadBtn code={code} name={downloadName} />
         </div>
       </div>
-      {/* Display only: Copy and Download above keep the code as it runs. */}
+      {/* Display only; Copy and Download keep the original. */}
       <HighlightedCode
-        code={escapeBidiControls(code)}
+        code={showCarriageReturns(escapeBidiControls(code), language)}
         language={language}
         plain={streaming}
       />

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HNSW (usearch) over a scope's unit rows, keyed by ``chunks.rowid``, plus an exact delta for rows added after the
-build. Pure numpy + usearch: no SQLite here; ``vec_cache`` decides when an index may answer."""
-
 from __future__ import annotations
 
 import hashlib
@@ -16,17 +13,19 @@ import sys
 import time
 from dataclasses import dataclass, field
 
+from utils.process_lifetime import forks_wait
+
 logger = logging.getLogger(__name__)
 
 DTYPE = "f16"
 CONNECTIVITY = 16
 EXPANSION_ADD = 128
-# Fixed at load, not per query: the index is shared across threads. usearch still returns k > expansion.
+# Set at load, not per query: threads share the index.
 EXPANSION_SEARCH = 256
 FORMAT = 1
 
 
-# Must match studio/install_hnsw_prebuilt.py, which writes the marker this reads.
+# Must match studio/install_hnsw_prebuilt.py.
 PAIR = "usearch==2.26.6 numkong==7.8.6"
 MARKER = ".unsloth-hnsw.json"
 LOCK = ".unsloth-hnsw.lock"
@@ -40,7 +39,7 @@ def hnsw_fingerprint() -> str:
 
 
 def _probe_failed() -> bool:
-    """The installer's subprocess probe failed or hung here: never import this pair in-process."""
+    """Never import a pair whose install probe failed or hung."""
     try:
         with open(os.path.join(sys.prefix, MARKER), encoding = "utf-8") as fh:
             marker = json.load(fh)
@@ -54,7 +53,7 @@ def _probe_failed() -> bool:
 
 
 def _install_in_progress() -> bool:
-    """An installer holds the lock: its wheels may be on disk before its probe has passed."""
+    """Wheels may be on disk before the install probe has passed."""
     try:
         return time.time() - os.stat(os.path.join(sys.prefix, LOCK)).st_mtime < LOCK_STALE_S
     except OSError:
@@ -62,10 +61,8 @@ def _install_in_progress() -> bool:
 
 
 def usearch():
-    """The usearch.index module, or None when the wheel is missing or does not load on this machine."""
     if "usearch.index" in sys.modules:
-        # Already loaded in process (the probe gate passed then): go through the import system, which
-        # waits on the module lock while another thread is still running the module's body.
+        # import_module waits for another thread's import.
         try:
             return importlib.import_module("usearch.index")
         except Exception:  # noqa: BLE001
@@ -81,8 +78,6 @@ def usearch():
 
 @dataclass(frozen = True)
 class Ann:
-    """One published generation: a (usually memory-mapped) index plus the exact rows newer than it."""
-
     index: object
     n: int
     path: str | None
@@ -106,7 +101,6 @@ def new_index(dim: int):
 
 
 def add(np, index, keys, rows, threads: int) -> int:
-    """Add float32 rows; NaN / inf / zero rows (vec0 scores them NULL) are skipped. Returns rows added."""
     rows = np.asarray(rows, dtype = np.float32)
     with np.errstate(all = "ignore"):
         norms = np.sqrt(np.einsum("ij,ij->i", rows, rows))
@@ -119,7 +113,6 @@ def add(np, index, keys, rows, threads: int) -> int:
 
 
 def unit_rows(np, keys, rows):
-    """(keys, unit float32 rows) with unscorable rows dropped: the exact delta's form."""
     rows = np.array(rows, dtype = np.float32)
     with np.errstate(all = "ignore"):
         norms = np.sqrt(np.einsum("ij,ij->i", rows, rows))
@@ -129,7 +122,7 @@ def unit_rows(np, keys, rows):
 
 
 def with_delta(np, ann: Ann, keys, rows) -> Ann:
-    """A new generation sharing the index, with ``rows`` (already unit) appended to the delta."""
+    """rows must already be unit length."""
     return Ann(
         ann.index,
         ann.n,
@@ -141,16 +134,17 @@ def with_delta(np, ann: Ann, keys, rows) -> Ann:
 
 
 def search(np, ann: Ann, q, fetch: int):
-    """(keys int64, cosine distances float64) of the ``fetch`` nearest, ascending, ties by key. ``q`` is unit."""
+    """q must be unit length."""
     f = min(int(fetch), ann.size)
     keys, dist = [], []
     if ann.n and f:
-        # Near-full fetches (widening) brute-force the stored rows: no graph reachability limit.
+        # Near-full fetches search exactly: graph search may not reach every row.
         m = ann.index.search(q, min(f, ann.n), exact = 2 * f >= ann.n)
         keys.append(np.asarray(m.keys, dtype = np.int64))
         dist.append(np.asarray(m.distances, dtype = np.float64))
     if len(ann.delta_keys) and f:
-        d = 1.0 - (ann.delta_mat @ q).astype(np.float64)
+        with forks_wait():
+            d = 1.0 - (ann.delta_mat @ q).astype(np.float64)
         keys.append(ann.delta_keys)
         dist.append(d)
     if not keys:
@@ -161,7 +155,6 @@ def search(np, ann: Ann, q, fetch: int):
 
 
 def save(index, base: str, meta: dict) -> str:
-    """Write ``base``.usearch + ``base``.json via temp names and ``os.replace``; returns the index path."""
     path, meta_path = base + ".usearch", base + ".json"
     index.save(path + ".tmp")
     os.replace(path + ".tmp", path)
@@ -172,7 +165,6 @@ def save(index, base: str, meta: dict) -> str:
 
 
 def load(base: str, dim: int):
-    """(view index, meta) for a saved generation, or None if missing, mismatched or unreadable."""
     mod = usearch()
     if mod is None:
         return None
@@ -192,7 +184,7 @@ def load(base: str, dim: int):
 
 
 def remove_files(base: str) -> bool:
-    """Delete a generation's files; False when one is still mapped (Windows) and must be retried later."""
+    """False means a file is still mapped (Windows); retry later."""
     ok = True
     for suffix in (".usearch", ".json", ".usearch.tmp", ".json.tmp"):
         try:

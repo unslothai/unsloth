@@ -39,6 +39,14 @@ from gate import GONE_MARKERS  # noqa: E402
 
 API_ROOT = "https://www.kaggle.com/api/v1"
 RESULT_PREFIX = "T4_SMOKE_REPORT "
+
+
+def failed_payload_names(failing: list) -> str:
+    """Every payload report names itself under "label" (run_t4_smoke.py, the gptoss / GRPO payloads, the
+    install probe in build_kernel.py)."""
+    return ", ".join(str(r.get("label") or r.get("payload") or "?") for r in failing)
+
+
 OUTPUT_SUFFIX = "_output.ipynb"
 
 TERMINAL_OK = {"COMPLETE"}
@@ -256,8 +264,7 @@ def username_of(api) -> str | None:
         return None
 
 
-# Registry of pushed but undeleted kernels so a later launch can reclaim them after kill -9.
-# Keyed on pid: a live owner's kernels must never be deleted.
+# Kernels pushed but not deleted, reclaimed after kill -9; keyed on pid, live owners' are kept.
 INFLIGHT = (
     Path(os.environ.get("UNSLOTH_WORKSPACE") or Path(__file__).resolve().parents[3])
     / "logs"
@@ -460,7 +467,6 @@ def push(
             if "successfully pushed" in lowered:
                 if "does not resolve to the specified id" in lowered:
                     return _pushed(False, "slug_mismatch", out, attempted)
-                # Record the kernel the moment it exists.
                 _inflight_add(attempted[-1])
                 return {"ok": True, "slug": attempted[-1], "attempts": attempted}
             if any(m in lowered for m in CAPACITY_MARKERS):
@@ -1109,7 +1115,8 @@ def main() -> int:
         if failing:
             result["verdict"] = "fail"
             result["reason"] = (
-                f"{len(failing)} of {len(reports)} payload(s) failed their " f"assertions"
+                f"{len(failing)} of {len(reports)} payload(s) failed their "
+                f"assertions: {failed_payload_names(failing)}"
             )
         elif len(reports) < args.expect:
             result["verdict"] = "partial"

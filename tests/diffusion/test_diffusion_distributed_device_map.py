@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastDiffusionModel under torchrun: each rank loads one whole model on its own device, as
-FastLanguageModel / FastModel do. With the default device_map = "auto" every rank spread the model
-over all visible cards, and a 2-rank native FSDP2 launch died in transformers' infer_auto_device_map
-(IndexError) before training."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -43,7 +38,11 @@ RANK1 = {"WORLD_SIZE": "2", "RANK": "1", "LOCAL_RANK": "1", "LOCAL_WORLD_SIZE": 
 
 
 def test_each_rank_loads_on_its_own_device(monkeypatch):
+    import unsloth.models.loader_utils as loader_utils
     from unsloth.models.loader_utils import DEVICE_TYPE_TORCH
+
+    # A single-GPU host would wrap LOCAL_RANK 1 onto device 0.
+    monkeypatch.setattr(loader_utils, "_visible_device_count", lambda: 2)
     assert _placement(monkeypatch, RANK1) == {"": f"{DEVICE_TYPE_TORCH}:1"}
 
 

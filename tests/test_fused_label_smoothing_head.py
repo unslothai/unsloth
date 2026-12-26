@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused-CE label smoothing must keep the stock path when the output head is not a plain bias-free linear.
-
-The fused CE projects with lm_head.weight (as llama.py and the compiled forwards do) and passes no head bias, so an
-unmerged LoRA adapter on lm_head would get no gradient and a head bias would drop out of the loss.
-"""
-
 import importlib.util
 import pathlib
 
@@ -38,18 +32,23 @@ class _Config:
 
 
 class LlamaForCausalLM(torch.nn.Module):
-    """With labels: fused CE on lm_head.weight and no bias, as unsloth/models/llama.py does."""
+    """Mirrors unsloth/models/llama.py: fused CE on lm_head.weight with no bias."""
 
     def __init__(self, head):
         super().__init__()
         torch.manual_seed(0)
         self.config = _Config()
         self.embed = torch.nn.Embedding(VOCAB, HIDDEN, dtype = torch.float64)
-        if head == "lora":
+        if head in ("lora", "dora"):
             base = torch.nn.Linear(HIDDEN, VOCAB, bias = False, dtype = torch.float64)
             base.weight.requires_grad_(False)
             self.lm_head = peft_lora.Linear(
-                base, "default", config = LoraConfig(r = 2, lora_alpha = 2), r = 2, lora_alpha = 2
+                base,
+                "default",
+                config = LoraConfig(r = 2, lora_alpha = 2, use_dora = head == "dora"),
+                r = 2,
+                lora_alpha = 2,
+                use_dora = head == "dora",
             ).double()
             with torch.no_grad():
                 self.lm_head.lora_B["default"].weight.copy_(
@@ -70,10 +69,11 @@ class LlamaForCausalLM(torch.nn.Module):
     ):
         hidden = self.embed(input_ids)
         if labels is not None:
+            weight = self.lm_head.weight
             loss = zoo_ce.unsloth_fused_ce_loss(
                 None,
                 hidden,
-                self.lm_head.weight,
+                weight,
                 None,
                 labels,
                 n_items = kwargs.get("num_items_in_batch", None),
@@ -129,8 +129,12 @@ def _run(cls, head, tmp_path):
     return loss.detach().double(), grads
 
 
-@pytest.mark.parametrize("head", ["lora", "bias"])
-def test_unfusable_head_keeps_stock_loss_and_grads(head, tmp_path):
+@pytest.mark.parametrize("head", ["lora", "lora_older_zoo", "dora", "bias"])
+def test_head_adapter_and_bias_keep_stock_loss_and_grads(head, tmp_path, monkeypatch):
+    if head == "lora_older_zoo":
+        # Without lm_head_needs_module_forward, the module walk must catch the LoRA head.
+        monkeypatch.setattr(fls, "_zoo_head_needs_module_forward", None)
+        head = "lora"
     ref_loss, ref_grads = _run(Trainer, head, tmp_path)
     before = dict(fls.STATS)
     loss, grads = _run(_FusedTrainer, head, tmp_path)

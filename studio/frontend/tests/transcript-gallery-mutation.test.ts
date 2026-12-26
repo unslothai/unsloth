@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 
 test("pending transcript mutations use the current view and deletion callback", async () => {

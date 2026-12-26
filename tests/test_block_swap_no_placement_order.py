@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`exclude_no_placement_params` must run after the Block Swap decisions (Auto bail, Count collapse)."""
-
 import ast
 import os
 import sys
@@ -44,7 +42,7 @@ def test_no_placement_exclusion_runs_after_every_block_swap_decision():
 
 
 def test_excluded_map_is_not_the_bare_map_block_swap_needs():
-    # resolve_auto_block_swap plans only `{"": N}`; this is an explicit map, so Auto bailed.
+    # An explicit map, not `{"": N}`, so Auto bailed.
     out = exclude_no_placement_params({"": 0}, Model, None)
     check(out, 0)
     assert set(out) != {""}

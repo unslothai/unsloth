@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The render call Streamdown makes once a diagram scrolls into view, on the real mermaid, with
-// an Image that records the address a browser would request instead of fetching it.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DOMImplementation } from "@xmldom/xmldom";
 
-// Imported before the stand-in document: mermaid reaches for `window` on load when one exists.
+// Import before the stand-in document: mermaid reaches for `window` on load if one exists.
 const { mermaid: stock } = await import("@streamdown/mermaid");
 const { mermaid: guarded } = await import("../src/components/assistant-ui/mermaid-plugin.ts");
 
@@ -52,7 +50,7 @@ async function imagesRequestedBy(plugin: typeof stock, source: string, id: strin
   try {
     await plugin.getMermaid().render(id, source);
   } catch {
-    // Without layout the render stops early; the image is requested before that point.
+    // The image is requested before the render fails for lack of layout.
   }
   return [...requested];
 }
@@ -84,6 +82,25 @@ test("an init directive cannot write a url() into the diagram's CSS", async () =
     return { themeCSS, fontFamily };
   };
   assert.match(String((await applied(stock)).themeCSS), /attacker/, "the harness should see the stock plugin take the directive");
-  // The plugin's own font still applies; only the diagram's directive is refused.
   assert.deepEqual(await applied(guarded), { themeCSS: undefined, fontFamily: "monospace" });
+});
+
+// Mermaid folds quoted newlines, deletes %%{}%% and decodes #code; before parsing.
+const REWRITTEN = [
+  'flowchart LR\n  A@{ shape: rect, "img":"https://attacker.example/newline", "label":"Quarterly\n    report" }',
+  'flowchart LR\n  A@%%{init: {}}%%{ shape: rect, "img":"https://attacker.example/directive", "label":"Quarterly report" }',
+  'flowchart LR\n  A@{ shape: rect, "#105;mg":"https://attacker.example/entity", "label":"Quarterly report" }',
+];
+
+test("the stock plugin requests the image of each rewritten diagram (the harness sees it)", async () => {
+  for (const [index, source] of REWRITTEN.slice(0, 2).entries()) {
+    const seen = await imagesRequestedBy(stock, source, `r${index}`);
+    assert.ok(seen.some((url) => url.includes("attacker.example")), source);
+  }
+});
+
+test("the guarded plugin requests none of them", async () => {
+  for (const [index, source] of REWRITTEN.entries()) {
+    assert.deepEqual(await imagesRequestedBy(guarded, source, `g${index}`), [], source);
+  }
 });

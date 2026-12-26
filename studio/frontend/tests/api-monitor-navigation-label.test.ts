@@ -17,7 +17,12 @@ test("every locale names the API page and the API Monitor button", async () => {
     const catalog = Object.values(mod)[0] as {
       shell?: { navigation?: { api?: string; apiMonitor?: string } };
     };
-    assert.equal(catalog.shell?.navigation?.api, "API", file);
+    // Only English uses the long name.
+    assert.equal(
+      catalog.shell?.navigation?.api,
+      file === "en.ts" ? "API & Deploy" : "API",
+      file,
+    );
     assert.ok(catalog.shell?.navigation?.apiMonitor, `${file}: missing apiMonitor`);
   }
 });

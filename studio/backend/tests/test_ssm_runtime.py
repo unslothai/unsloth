@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for utils.ssm_runtime SSM/Mamba kernel auto-install; the training worker shares its pins."""
-
 import json
 import contextlib
 import sys
@@ -39,9 +37,8 @@ def _clear_offline_environment(monkeypatch, tmp_path):
     )
     # Every copy of the module (and any child process) uses the test's folder too.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", str(tmp_path / "locks"))
-    # This host's GPU must not decide the optional-mamba floor; its own tests set it.
+    # This host's GPU must not decide the optional-mamba floor.
     monkeypatch.setattr(ssm_runtime, "_mamba_ssm_floor_reason", lambda: None)
-    # Nor its torch build: a CUDA torch unless a test says otherwise.
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
@@ -165,8 +162,6 @@ def test_causal_only_model_skips_mamba(monkeypatch):
 
 
 def test_failure_raises_runtime_error(monkeypatch):
-    # A required-family model this transformers has no native implementation of cannot load
-    # without mamba-ssm, so a failed install is fatal (cryptic mid-load import otherwise).
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
     monkeypatch.setattr(ssm_runtime, "native_modeling_available", lambda model_type: False)
     with pytest.raises(RuntimeError):
@@ -174,9 +169,9 @@ def test_failure_raises_runtime_error(monkeypatch):
 
 
 def test_causal_only_install_failure_is_not_fatal(monkeypatch):
-    # A failed causal-conv1d install is not fatal, since LFM2 falls back to torch.
+    # LFM2 falls back to torch.
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
-    ssm_runtime.ensure_ssm_runtime("LiquidAI/LFM2-1.2B")  # no raise
+    ssm_runtime.ensure_ssm_runtime("LiquidAI/LFM2-1.2B")
 
 
 def test_ssm_causal_failure_nonfatal_when_mamba_ok(monkeypatch):
@@ -242,7 +237,7 @@ def test_install_kernel_skips_all_install_work_offline(monkeypatch, offline_vari
 
 
 def test_install_kernel_uses_prebuilt_wheel(monkeypatch):
-    # not importable before install (or once the lock is held), importable after the wheel lands
+    # before install, after the lock, after the wheel
     states = iter([False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
@@ -339,7 +334,7 @@ def test_install_kernel_heartbeats_during_prebuilt_wheel(monkeypatch):
 
 
 def test_install_kernel_heartbeats_through_the_import_check(monkeypatch):
-    # A quiet first torch import can trip the inactivity deadline, so heartbeats keep running.
+    # A quiet first torch import can trip the inactivity deadline.
     import threading
     import time
 
@@ -412,7 +407,6 @@ def test_heartbeat_does_not_emit_after_the_block(monkeypatch):
 
 
 def test_install_kernel_falls_back_to_source(monkeypatch):
-    # no wheel -> source build -> importable after install
     states = iter([False, False, True])  # before install, after the lock, after install
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
@@ -512,7 +506,6 @@ def _windows_install_kernel(
     outcome_rc = 0,
     importable_after = True,
 ):
-    """Drive _install_kernel as Windows; returns (result, commands run, wheel installs)."""
     monkeypatch.setattr(ssm_runtime.sys, "platform", "win32")
     # shutil.which consults sys.platform, and a Linux host cannot answer as Windows.
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda *a, **k: None)
@@ -573,7 +566,7 @@ def test_windows_never_source_builds_without_a_wheel(monkeypatch, wheel_url, exi
     ok, ran, installs = _windows_install_kernel(monkeypatch, wheel_url = wheel_url, exists = exists)
     assert ok is False
     assert installs == []
-    assert ran == []  # no pip / uv source build
+    assert ran == []
 
 
 def test_windows_rejected_wheel_is_removed_not_source_built(monkeypatch):
@@ -587,7 +580,6 @@ def test_windows_rejected_wheel_is_removed_not_source_built(monkeypatch):
 
 
 def test_wheel_installed_but_not_importable_falls_back_to_source(monkeypatch):
-    # A wheel that is still not importable (ABI mismatch) must fall back to a source build.
     states = iter([False, False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
@@ -640,7 +632,6 @@ def test_hip_source_build_requires_hipcc(monkeypatch):
 
 
 def test_source_build_reinstalls_to_replace_broken_wheel(monkeypatch):
-    # The source build must reinstall over a broken pinned wheel instead of no-opping.
     states = iter([False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
@@ -664,7 +655,7 @@ def test_source_build_reinstalls_to_replace_broken_wheel(monkeypatch):
 
 
 def test_hip_uv_source_build_uses_no_cache(monkeypatch):
-    # ROCm uv source build must skip the cache to avoid reusing stale partial HIP builds.
+    # Skip the uv cache to avoid reusing stale partial HIP builds.
     states = iter([False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
@@ -703,7 +694,6 @@ def test_inference_worker_skips_ssm_on_mlx_and_checks_lora_base():
 
 
 def test_inference_worker_resolves_remote_lora_base_pre_import():
-    # A remote LoRA's base must be resolved before importing transformers, so SSM kernels pre-install.
     src = (_BACKEND / "core" / "inference" / "worker.py").read_text(encoding = "utf-8")
     assert "_remote_lora_base" in src
 
@@ -777,7 +767,7 @@ def _call_linenos(tree, func_name, call_name):
 
 
 def test_security_gates_run_before_ssm_install():
-    # The SSM install can source-build, so malware / blocked-code models are refused first.
+    # The SSM install can source-build, so blocked models must be refused first.
     import ast
     tree = ast.parse((_BACKEND / "core" / "inference" / "worker.py").read_text(encoding = "utf-8"))
     for fn in ("run_inference_process", "_handle_load"):
@@ -786,9 +776,6 @@ def test_security_gates_run_before_ssm_install():
         assert gates, f"{fn} must call _run_security_gates"
         assert ssm, f"{fn} must call _ensure_ssm_kernels"
         assert min(gates) < min(ssm), f"{fn} must gate before installing SSM kernels"
-
-
-# ── training worker shares these tables and pins ──────────────────────────────
 
 
 def test_constants_shared_with_training_worker():
@@ -831,7 +818,6 @@ def _write_config(directory: Path, config: dict) -> Path:
 
 
 def test_renamed_local_checkpoint_resolves_causal_conv1d_from_its_config(tmp_path):
-    """A local LFM2 checkpoint with no allowlisted folder substring must still be detected."""
     checkpoint = _write_config(
         tmp_path / "my-model",
         {"model_type": "lfm2", "architectures": ["Lfm2ForCausalLM"]},
@@ -866,9 +852,6 @@ def test_nested_text_config_resolves_causal_conv1d(tmp_path):
     target = str(checkpoint)
     assert ssm_runtime.model_wants_causal_conv1d(target) is False
     assert ssm_runtime.resolved_model_wants_causal_conv1d(target, target, None) is True
-
-
-# ── Qwen3.5 / 3.6 / Qwen3-Next get causal-conv1d on demand, on every platform ──
 
 
 _QWEN_GDN_NAMES = [
@@ -963,7 +946,7 @@ def test_qwen_gdn_configs_skip_causal_conv1d_when_zoo_covers_decode(monkeypatch,
 
 @pytest.mark.parametrize("trust_remote_code", [True, None])
 def test_qwen_gdn_remote_code_keeps_causal_conv1d(monkeypatch, tmp_path, trust_remote_code):
-    # zoo patches the native modeling modules only; a remote implementation may import the package.
+    # zoo patches only native modeling modules; remote code may import the package.
     _zoo_covers_gdn(monkeypatch)
     config = {
         "model_type": "qwen3_5",
@@ -979,7 +962,6 @@ def test_qwen_gdn_remote_code_keeps_causal_conv1d(monkeypatch, tmp_path, trust_r
 
 
 def test_qwen_gdn_auto_map_without_trust_remote_code_uses_native_modeling(monkeypatch, tmp_path):
-    # Without trust_remote_code transformers runs the native class, which zoo covers.
     _zoo_covers_gdn(monkeypatch)
     config = {
         "model_type": "qwen3_5",
@@ -1003,7 +985,6 @@ def test_zoo_coverage_never_drops_other_causal_conv1d_models(monkeypatch):
     _zoo_covers_gdn(monkeypatch)
     for name in ("LiquidAI/LFM2-1.2B", "nvidia/Nemotron-H-8B", "state-spaces/mamba-2.8b-hf"):
         assert ssm_runtime.model_wants_causal_conv1d(name) is True, name
-    # A config mixing a zoo-covered type with another causal-conv1d user still asks.
     mixed = {"model_type": "qwen3_5", "text_config": {"model_type": "lfm2"}}
     assert ssm_runtime.model_config_wants_causal_conv1d(mixed) is True
 
@@ -1043,9 +1024,6 @@ def test_mamba2_hybrids_still_install_both_on_demand(monkeypatch, name):
     assert order == ["causal_conv1d", "mamba_ssm"]
 
 
-# ── mamba-ssm resolved from the config, not only the name ─────────────────────
-
-
 @pytest.mark.parametrize(
     "name, model_type",
     [
@@ -1064,7 +1042,6 @@ def test_mamba2_hybrids_still_install_both_on_demand(monkeypatch, name):
 def test_renamed_or_unlisted_ssm_models_resolve_from_their_config(tmp_path, name, model_type):
     target = str(_write_config(tmp_path / "ckpt", {"model_type": model_type}))
     assert ssm_runtime.resolved_model_is_ssm(name, target, None) is True
-    # Every mamba-ssm model also wants causal-conv1d.
     assert ssm_runtime.resolved_model_wants_causal_conv1d(name, target, None) is True
 
 
@@ -1104,9 +1081,6 @@ def test_the_mamba_ssm_failure_names_the_offline_remedy(monkeypatch):
     monkeypatch.setattr(ssm_runtime, "native_modeling_available", lambda model_type: False)
     with pytest.raises(RuntimeError, match = "unsloth install-kernels"):
         ssm_runtime.ensure_ssm_runtime("tiiuae/Falcon-H1-0.5B")
-
-
-# ── in-process installs reach an already-imported transformers ────────────────
 
 
 def test_refresh_clears_the_gates_and_cached_misses(monkeypatch):
@@ -1174,9 +1148,6 @@ def test_inference_worker_resolves_kernels_from_the_base_config(monkeypatch, tmp
     assert "_ensure_ssm_kernels(_ssm_targets, resp_queue, _hf_token, _trust_remote_code)" in src
 
 
-# ── mamba-ssm is fatal only where the model cannot load without it ────────────
-
-
 @pytest.mark.parametrize(
     "name",
     ["state-spaces/mamba-130m-hf", "ai21labs/Jamba-v0.1", "Zyphra/Zamba2-7B", "ibm/Bamba-9B"],
@@ -1185,7 +1156,7 @@ def test_a_missing_mamba_ssm_is_not_fatal_for_models_with_a_torch_path(monkeypat
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
     messages = []
     assert ssm_runtime.model_requires_mamba_ssm(name) is False
-    ssm_runtime.ensure_ssm_runtime(name, status_cb = messages.append)  # no raise
+    ssm_runtime.ensure_ssm_runtime(name, status_cb = messages.append)
     assert any("torch path" in message for message in messages)
 
 
@@ -1215,12 +1186,9 @@ def test_windows_without_triton_is_fatal_only_for_the_required_set(monkeypatch):
     monkeypatch.setattr(ssm_runtime.sys, "platform", "win32")
     monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda name, *a: None)
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: True)
-    ssm_runtime.ensure_ssm_runtime("ai21labs/Jamba-v0.1")  # no raise
+    ssm_runtime.ensure_ssm_runtime("ai21labs/Jamba-v0.1")
     with pytest.raises(RuntimeError, match = "Triton"):
         ssm_runtime.ensure_ssm_runtime("tiiuae/Falcon-H1-0.5B")
-
-
-# ── a local adapter's base decides the kernels ───────────────────────────────
 
 
 def _local_adapter(tmp_path, base: str) -> str:
@@ -1258,9 +1226,6 @@ def test_the_training_worker_passes_the_adapter_base_pin():
     assert 'adapter_base = config.get("adapter_base_pin") or None' in src
 
 
-# ── the modeling-source scan works without importing transformers ─────────────
-
-
 def test_the_modeling_source_scan_reads_files_without_importing_transformers(monkeypatch, tmp_path):
     package = tmp_path / "transformers"
     model_dir = package / "models" / "convnet_x"
@@ -1289,9 +1254,6 @@ def test_the_modeling_source_scan_reads_files_without_importing_transformers(mon
     assert "transformers" not in sys.modules
 
 
-# ── wheel availability, failures, cleanup, locking, backend gate, floor (#13971 audit) ──────────
-
-
 def _kernel_kwargs(**overrides):
     kwargs = dict(
         import_name = "causal_conv1d",
@@ -1307,8 +1269,6 @@ def _kernel_kwargs(**overrides):
 
 
 class _Host:
-    """A fake environment: what imports, what is installed, what each step does, per kernel."""
-
     def __init__(
         self,
         monkeypatch,
@@ -1338,7 +1298,7 @@ class _Host:
         )
         monkeypatch.setattr(ssm_runtime, "url_exists", lambda url: head)
         monkeypatch.setattr(ssm_runtime, "install_wheel", self.install_wheel)
-        # Every mamba_ssm this fake installs (CUDA wheel or source build) carries its compiled scan.
+        # Every mamba_ssm this fake installs carries its compiled scan.
         monkeypatch.setattr(
             ssm_runtime,
             "_is_importable",
@@ -1391,7 +1351,7 @@ def test_an_unanswered_head_still_downloads_the_wheel(monkeypatch, platform, env
     host = _Host(monkeypatch, env = env, head = None, platform = platform)
     assert host.install() is True
     assert host.wheels == ["https://x/causal_conv1d.whl"]
-    assert host.builds == []  # the wheel worked: no source build
+    assert host.builds == []
 
 
 def test_a_required_hybrid_loads_when_only_head_is_refused(monkeypatch):
@@ -1411,7 +1371,7 @@ def test_a_required_hybrid_loads_when_only_head_is_refused(monkeypatch):
 def test_a_failed_download_after_an_unanswered_head_falls_back(monkeypatch):
     host = _Host(monkeypatch, env = _CUDA, head = None, wheel_ok = False, build_ok = True)
     assert host.install() is True
-    assert len(host.builds) == 1  # the real download failed: then the source build
+    assert len(host.builds) == 1
 
 
 def test_a_failed_install_is_not_retried_in_this_process(monkeypatch):
@@ -1442,7 +1402,6 @@ def test_optional_mamba_ssm_is_wheel_only(monkeypatch, env):
         is_ssm = True,
         mamba_ssm_required = False,
     )
-    # causal-conv1d keeps its source fallback; mamba-ssm for an optional family does not.
     assert not any("mamba-ssm==" in " ".join(cmd) for cmd in host.builds)
     assert any("causal-conv1d==" in " ".join(cmd) for cmd in host.builds)
     assert "mamba_ssm" not in host_installs
@@ -1540,8 +1499,7 @@ def test_a_required_hybrid_on_an_xpu_torch_is_skipped_not_fatal(monkeypatch):
             wants_causal_conv1d = True,
             is_ssm = True,
             mamba_ssm_required = True,
-            # Native transformers modeling: required (worth a build) but not fatal. A fatal one
-            # raises instead, see test_a_fatal_mamba_model_on_a_cpu_or_xpu_torch_raises.
+            # Native transformers modeling: required (worth a build) but not fatal.
             mamba_ssm_fatal = False,
         )
         == []
@@ -1563,7 +1521,7 @@ def test_optional_mamba_ssm_is_skipped_below_the_setup_floor(monkeypatch):
         is_ssm = True,
         mamba_ssm_required = False,
     )
-    assert host.wheels == ["https://x/causal_conv1d.whl"]  # causal-conv1d only
+    assert host.wheels == ["https://x/causal_conv1d.whl"]
     assert any("Skipping mamba-ssm" in message for message in host.statuses)
 
 
@@ -1621,8 +1579,7 @@ def test_a_caller_with_the_config_skips_the_read(monkeypatch):
 
 
 def test_the_preflight_and_handle_load_share_one_failed_attempt(monkeypatch):
-    # The inference worker provisions before its transformers import and again in _handle_load:
-    # a failed optional build must not run twice (two 30-minute HIP builds before).
+    # The inference worker provisions twice; a failed optional build must not run twice.
     host = _Host(
         monkeypatch, env = {"hip_version": "6.4", "platform_tag": "linux_x86_64"}, head = False
     )
@@ -1637,13 +1594,12 @@ def test_the_preflight_and_handle_load_share_one_failed_attempt(monkeypatch):
             is_ssm = True,
             mamba_ssm_required = False,
         )
-    assert len(host.builds) == 1  # one causal-conv1d build; mamba-ssm is wheel-only here
+    assert len(host.builds) == 1  # mamba-ssm is wheel-only here
 
 
 @pytest.mark.parametrize("torch_mm", ["2.13", "2.14"])
 def test_no_pinned_source_build_on_torch_213_and_later(monkeypatch, torch_mm):
-    # causal-conv1d 1.6.1 / mamba-ssm 2.3.1 build at C++17; torch 2.13+ headers need C++20, so the
-    # build is a certain multi-minute failure: only the prebuilt wheel serves these.
+    # torch 2.13+ headers need C++20; these pins build at C++17, so only prebuilt wheels work.
     host = _Host(monkeypatch, env = {**_CUDA, "torch_mm": torch_mm}, wheel_url = False)
     assert host.install() is False
     assert host.builds == []
@@ -1655,8 +1611,6 @@ def test_torch_212_keeps_the_source_fallback(monkeypatch):
     assert host.install() is True
     assert len(host.builds) == 1
 
-
-# ── when a missing mamba-ssm refuses the load (AMD hardware report, PR #13971) ──────────────────
 
 _NVIDIA_REMOTE_NEMOTRON = """
 from transformers.utils.import_utils import is_mamba_2_ssm_available
@@ -1714,8 +1668,7 @@ def _failing_mamba(monkeypatch):
 
 @pytest.mark.parametrize("model_type", ["nemotron_h", "falcon_h1", "granitemoehybrid"])
 def test_a_native_required_hybrid_loads_with_a_warning(monkeypatch, tmp_path, model_type):
-    # The native transformers model runs without mamba-ssm (it trains on Windows ROCm with none):
-    # still worth a source build, but a failure is a warning, not a refused load.
+    # Native hybrids run without mamba-ssm, so a failed install only warns.
     attempts = _failing_mamba(monkeypatch)
     monkeypatch.setattr(ssm_runtime, "native_modeling_available", lambda t: True)
     statuses = []
@@ -1726,7 +1679,7 @@ def test_a_native_required_hybrid_loads_with_a_warning(monkeypatch, tmp_path, mo
         status_cb = statuses.append,
     )
     assert kernels.mamba_ssm_required and not kernels.mamba_ssm_fatal
-    assert ("mamba_ssm", True) in attempts  # the source fallback is kept for these three
+    assert ("mamba_ssm", True) in attempts  # source fallback is kept
     assert installed == []
     assert any("Warning: could not install mamba-ssm" in message for message in statuses)
 
@@ -1840,11 +1793,7 @@ def test_the_unconditional_import_scan(source, fatal):
     assert ssm_runtime._imports_mamba_ssm_unconditionally(source) is fatal
 
 
-# ── final-audit items (PR #13971) ────────────────────────────────────────────────────────────────
-
-
 def test_a_native_granite_4_tiny_preview_loads_with_a_warning(monkeypatch, tmp_path):
-    # ibm-granite/granite-4.0-tiny-preview: model_type granitemoehybrid, native in transformers.
     _failing_mamba(monkeypatch)
     monkeypatch.setattr(ssm_runtime, "native_modeling_available", lambda t: t == "granitemoehybrid")
     statuses = []
@@ -1868,7 +1817,7 @@ def test_a_transient_config_miss_is_read_again(monkeypatch):
     assert ssm_runtime.resolve_ssm_kernels("acme/m", "acme/m", None).causal_conv1d is False
     assert ssm_runtime.resolve_ssm_kernels("acme/m", "acme/m", None).causal_conv1d is True
     assert ssm_runtime.resolve_ssm_kernels("acme/m", "acme/m", None).causal_conv1d is True
-    assert calls == ["acme/m", "acme/m"]  # the successful read is the one remembered
+    assert calls == ["acme/m", "acme/m"]
 
 
 def test_a_kernel_a_peer_installed_counts_as_new_to_this_worker(monkeypatch):
@@ -1932,17 +1881,14 @@ def test_an_installer_that_cannot_start_still_cleans_up_and_is_remembered(monkey
 
     monkeypatch.setattr(ssm_runtime, "install_wheel", _cannot_start)
     assert host.install() is False
-    assert any("uninstall" in cmd for cmd in host.commands)  # cleanup ran
+    assert any("uninstall" in cmd for cmd in host.commands)
     assert host.install() is False
-    assert len([cmd for cmd in host.commands if "uninstall" in cmd]) == 1  # not retried
-
-
-# ── A fatal mamba-ssm model on a torch with no kernel backend fails clearly ───
+    assert len([cmd for cmd in host.commands if "uninstall" in cmd]) == 1
 
 
 @pytest.mark.parametrize("env", [{"cuda_version": "", "platform_tag": "linux_x86_64"}, {}])
 def test_a_fatal_mamba_model_on_a_cpu_or_xpu_torch_raises(monkeypatch, env):
-    # Its remote code imports mamba_ssm, so the torch path cannot load it: refuse with the reason.
+    # Its remote code imports mamba_ssm, so the torch path cannot load it.
     monkeypatch.setattr(ssm_runtime, "probe_torch_wheel_env", lambda **k: dict(env))
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
     monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda *a, **k: object())
@@ -1976,6 +1922,74 @@ def test_a_fatal_mamba_model_on_a_cuda_torch_keeps_the_offline_hint(monkeypatch)
     assert "unsloth install-kernels" in str(raised.value)
 
 
+_ROCM_ENV = {"hip_version": "7.13", "torch_mm": "2.11", "platform_tag": "linux_x86_64"}
+
+
+def _fatal_rocm_message(
+    monkeypatch,
+    env = _ROCM_ENV,
+    hipcc = None,
+    offline = False,
+):
+    monkeypatch.setattr(ssm_runtime, "probe_torch_wheel_env", lambda **k: dict(env))
+    monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
+    monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda *a, **k: object())
+    monkeypatch.setattr(
+        ssm_runtime.shutil, "which", lambda name: hipcc if name == "hipcc" else None
+    )
+    if offline:
+        monkeypatch.setenv("UV_OFFLINE", "1")
+    with pytest.raises(RuntimeError) as raised:
+        ssm_runtime.ensure_ssm_runtime(
+            "unsloth/NVIDIA-Nemotron-3-Nano-4B",
+            wants_causal_conv1d = True,
+            is_ssm = True,
+            mamba_ssm_required = True,
+            mamba_ssm_fatal = True,
+        )
+    message = str(raised.value)
+    # install-kernels is wheel-only and ROCm has no mamba-ssm wheel, so it cannot be the remedy.
+    assert "Could not install mamba-ssm" in message
+    assert "install-kernels" not in message
+    return message
+
+
+@pytest.mark.parametrize(
+    "hipcc, offline, reason",
+    [
+        (None, False, "hipcc was not found on PATH"),
+        ("/opt/rocm/bin/hipcc", False, "the build failed"),
+    ],
+)
+def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, offline, reason):
+    message = _fatal_rocm_message(monkeypatch, hipcc = hipcc, offline = offline)
+    assert "ROCm has no prebuilt mamba-ssm" in message and "ROCm HIP SDK" in message
+    assert reason in message
+
+
+@pytest.mark.parametrize(
+    "env, hipcc",
+    [
+        (_ROCM_ENV, None),
+        (_ROCM_ENV, "/opt/rocm/bin/hipcc"),
+        ({**_ROCM_ENV, "torch_mm": "2.13"}, None),
+    ],
+)
+def test_a_fatal_mamba_model_on_rocm_offline_does_not_blame_hipcc(monkeypatch, env, hipcc):
+    message = _fatal_rocm_message(monkeypatch, env = env, hipcc = hipcc, offline = True)
+    assert "offline" in message and "reload once online" in message
+    assert "hipcc" not in message and "HIP SDK" not in message
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{**_ROCM_ENV, "torch_mm": "2.13"}, {**_ROCM_ENV, "platform_tag": "win_amd64"}],
+)
+def test_a_fatal_mamba_model_on_rocm_with_no_source_build_says_so(monkeypatch, env):
+    message = _fatal_rocm_message(monkeypatch, env = env, hipcc = "/opt/rocm/bin/hipcc")
+    assert "cannot be built from source here" in message and "hipcc" not in message
+
+
 def test_a_non_fatal_required_model_on_a_cpu_torch_still_warns_and_loads(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime, "probe_torch_wheel_env", lambda **k: {"cuda_version": "", "platform_tag": "x"}
@@ -1990,5 +2004,5 @@ def test_a_non_fatal_required_model_on_a_cpu_torch_still_warns_and_loads(monkeyp
         is_ssm = True,
         mamba_ssm_required = True,
         mamba_ssm_fatal = False,
-    )  # no raise
+    )
     assert any("torch path" in message for message in messages)

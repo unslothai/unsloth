@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 VAE conditions (keyframes, reference images and videos), over the mirrored diffusers 0.42.1 sources.
-
-- Latent: the posterior mean in float32, as the reference implementation's encode returns. Diffusers samples the
-  posterior under seed 42 and rounds to float16; ``UNSLOTH_H3_REFERENCE_LATENT=sample`` restores that.
-- Memory: a reference video is normalised per 17-frame chunk, not as one float32 clip; bit-identical (elementwise).
-  ``UNSLOTH_H3_CHUNKED_REF_ENCODE=0`` disables the chunking.
-"""
+"""MiniMax-H3 VAE condition encode, mirroring diffusers 0.42.1, with chunking and a latent cache."""
 
 from __future__ import annotations
 
@@ -16,6 +10,8 @@ import inspect
 import os
 import threading
 from typing import Any, Optional
+
+from . import video_minimax_h3_ref_cache as ref_cache
 
 H3_CHUNKED_REF_ENCODE_ENV = "UNSLOTH_H3_CHUNKED_REF_ENCODE"
 H3_REFERENCE_LATENT_ENV = "UNSLOTH_H3_REFERENCE_LATENT"
@@ -40,13 +36,22 @@ def enabled() -> bool:
 
 
 def reference_latent_mode() -> str:
-    """``mean`` (the reference implementation's posterior mean, the default) or ``sample`` (Diffusers' seeded draw)."""
+    """mean is the reference implementation's posterior mean; sample is Diffusers' seeded draw."""
     raw = (os.environ.get(H3_REFERENCE_LATENT_ENV) or "").strip().lower()
     return (
         H3_REFERENCE_LATENT_SAMPLE
         if raw == H3_REFERENCE_LATENT_SAMPLE
         else H3_REFERENCE_LATENT_MEAN
     )
+
+
+def _log() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001 - logging only
+        import logging
+        return logging.getLogger(__name__)
 
 
 def _sha(fn: Any) -> Optional[str]:
@@ -86,7 +91,6 @@ def _eligible(vae: Any, pixels: Any) -> bool:
 
 
 def _chunked_moments(vae: Any, pixels: Any, pixel_mean: Any, pixel_std: Any) -> Any:
-    """Moments of ``vae.encode`` on the normalised clip, one chunk of float32 at a time."""
     import torch
     from diffusers.models.modeling_utils import get_parameter_dtype
 
@@ -125,6 +129,29 @@ def _make_shim(original: Any) -> Any:
     ) -> Any:
         sample = reference_latent_mode() == H3_REFERENCE_LATENT_SAMPLE
         chunked = _eligible(vae, pixels)
+        if not ref_cache.enabled():
+            return _encode(sample, chunked, vae, pixels, pixel_mean, pixel_std, encode_seed)
+        return ref_cache.cached_encode(
+            lambda: _encode(sample, chunked, vae, pixels, pixel_mean, pixel_std, encode_seed),
+            vae,
+            pixels,
+            pixel_mean,
+            pixel_std,
+            encode_seed,
+            # id(original) keys the stock function it falls back to.
+            ("sample" if sample else "mean", chunked, id(original)),
+            logger = _log(),
+        )
+
+    def _encode(
+        sample: bool,
+        chunked: bool,
+        vae: Any,
+        pixels: Any,
+        pixel_mean: tuple,
+        pixel_std: tuple,
+        encode_seed: int,
+    ) -> Any:
         if sample and not chunked:
             return original(vae, pixels, pixel_mean, pixel_std, encode_seed)
         import torch
@@ -148,7 +175,7 @@ def _make_shim(original: Any) -> Any:
             latents = posterior.sample(generator = torch.Generator().manual_seed(encode_seed))
             latents = latents.to(torch.float16).float().cpu()
         else:
-            # the reference: chunk(moments.float())[0], no draw and no float16 rounding
+            # As the reference implementation: no draw and no float16 rounding.
             latents = posterior.mean.float().cpu()
         return (latents - latents_mean) / latents_std
 
@@ -163,7 +190,11 @@ def _make_shim(original: Any) -> Any:
 
 def install_h3_chunked_reference_encode(logger: Any = None) -> bool:
     """Shims the module global the modular step calls; idempotent, never raises."""
-    if not enabled() and reference_latent_mode() == H3_REFERENCE_LATENT_SAMPLE:
+    if (
+        not enabled()
+        and reference_latent_mode() == H3_REFERENCE_LATENT_SAMPLE
+        and not ref_cache.enabled()
+    ):
         return False
     try:
         from diffusers.modular_pipelines.minimax_h3 import encoders as module
@@ -184,7 +215,9 @@ def install_h3_chunked_reference_encode(logger: Any = None) -> bool:
         setattr(module, _FUNC, _make_shim(current))
     if logger is not None:
         logger.info(
-            "video.h3_ref_encode: conditions take the posterior %s; reference videos normalise one VAE chunk at a time",
+            "video.h3_ref_encode: conditions take the posterior %s; reference videos normalise one VAE chunk at a "
+            "time; condition latent cache %s",
             reference_latent_mode(),
+            "on" if ref_cache.enabled() else "off",
         )
     return True

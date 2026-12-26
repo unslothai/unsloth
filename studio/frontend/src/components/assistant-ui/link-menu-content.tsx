@@ -23,6 +23,7 @@ import {
 import { startLibraryChat } from "@/features/library";
 import { useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { openExternalLink } from "@/lib/open-link";
@@ -132,14 +133,14 @@ async function postSandbox(sessionId: string, action: "open" | "reveal", file: s
     method: "POST",
   });
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${response.status}`);
+    const body = await response.json().catch(() => null);
+    throw new Error(formatApiErrorBody(body) ?? `HTTP ${response.status}`);
   }
 }
 
 async function sandboxAbsolutePath(sessionId: string, file: string): Promise<string> {
   const { prefix, query } = sandboxRoutePrefix(sessionId);
-  const response = await authFetch(`${prefix}${query}`);
+  const response = await authFetch(`${prefix}?file=${encodeURIComponent(file)}${query.replace("?", "&")}`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { path } = (await response.json()) as { path?: unknown };
   if (typeof path !== "string" || !path) throw new Error("No folder");
@@ -167,16 +168,17 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
           name: file.name,
           contentType: contentType || blob.type,
           key: file.sandbox ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.file}` : undefined,
+          sandbox: file.sandbox,
         }),
       )
       .catch(failed("linkMenu.openFailed"));
   const open = () => (file.open ? file.open() : openInBrowser());
+  const asFile =
+    file.asFile ??
+    (() => file.load().then((blob) => new File([blob], file.name, { type: contentType || blob.type })));
   const openInNewChat = () =>
-    void file
-      .load()
-      .then((blob) =>
-        startLibraryChat(navigate, { files: [new File([blob], file.name, { type: contentType || blob.type })] }),
-      )
+    void asFile()
+      .then((sent) => startLibraryChat(navigate, { files: [sent] }))
       .catch(failed("linkMenu.openFailed"));
   // A tab in the user's own browser; text is retyped so it shows as text rather than runs.
   const tabType = browserTabType(file.name, contentType);
@@ -198,9 +200,8 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
       });
   };
   const saveAs = () =>
-    void file
-      .load()
-      .then((blob) => downloadFile(blob, file.name, contentType || blob.type || undefined))
+    void asFile()
+      .then((saved) => downloadFile(saved, saved.name, saved.type || undefined))
       .catch((error) => {
         if (!isDownloadCancelled(error)) failed("linkMenu.saveFailed")();
       });
@@ -227,7 +228,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className={SUB_CLASS}>
           {browserPanelAvailable() ? (
-            <ContextMenuItem onSelect={openInBrowser}>
+            <ContextMenuItem onSelect={file.openInBrowser ?? openInBrowser}>
               <ItemIcon icon={InternetIcon} />
               {t("linkMenu.unslothBrowser")}
             </ContextMenuItem>

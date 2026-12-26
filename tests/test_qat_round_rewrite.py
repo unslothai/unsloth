@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A rounded QAT base weight that is rewritten after prepare (_qat_round.py) must be fake quantized again.
-
-load_state_dict of a different base weight must give exactly what UNSLOTH_QAT_ROUND_INPLACE=0 gives after the
-same load, and round_frozen_qat_weights must round an in place rewrite again. Reloading the rounded weight
-itself, adapter only loads and copies must leave the rounded weight alone (int8 fake quant is not
-idempotent, so a second rounding would show).
-"""
+"""int8 fake quant is not idempotent, so a second rounding would show."""
 
 import copy
 import os
@@ -82,7 +76,7 @@ def test_load_state_dict_of_a_new_weight(scheme, whole_model, monkeypatch):
     x = torch.randn(4, DIM)
     ref = _model(scheme, monkeypatch, "0")
     model = _model(scheme, monkeypatch, "1")
-    assert _base(model).weight_fake_quantizer.enabled is False  # rounded
+    assert _base(model).weight_fake_quantizer.enabled is False
     assert torch.equal(_out(model, x), _out(ref, x))
     for m in (ref, model):
         if whole_model:
@@ -93,7 +87,7 @@ def test_load_state_dict_of_a_new_weight(scheme, whole_model, monkeypatch):
         else:
             _base(m).load_state_dict({"weight": _replacement()})
     assert torch.equal(_out(model, x), _out(ref, x))
-    assert _base(model).weight_fake_quantizer.enabled is False  # rounded again, in place
+    assert _base(model).weight_fake_quantizer.enabled is False
 
 
 def test_round_again_after_in_place_rewrite(monkeypatch):
@@ -112,7 +106,7 @@ def test_unchanged_weights_stay_rounded(monkeypatch):
     x = torch.randn(4, DIM)
     model = _model("int8", monkeypatch, "1")
     before = _out(model, x)
-    model.load_state_dict(model.state_dict())  # its own rounded weights
+    model.load_state_dict(model.state_dict())
     assert torch.equal(_out(model, x), before)
     adapters = peft.get_peft_model_state_dict(model)
     peft.set_peft_model_state_dict(model, adapters)  # adapter only (Trainer resume)
@@ -128,8 +122,7 @@ def test_unchanged_weights_stay_rounded(monkeypatch):
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 @pytest.mark.parametrize("through_disk", [False, True])
 def test_load_state_dict_of_another_rounded_model(scheme, through_disk, monkeypatch):
-    # The source's base weights are already rounded and differ from the destination's: rounding them again
-    # would move int8 weights (not idempotent), so the destination must reproduce the source exactly.
+    # Rounding the source's rounded int8 weights again would move them.
     import io
 
     x = torch.randn(4, DIM)
@@ -154,8 +147,6 @@ def test_load_state_dict_of_another_rounded_model(scheme, through_disk, monkeypa
 
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 def test_rounded_provenance_survives_a_device_move(scheme, monkeypatch):
-    # model.cpu() / .to() give the weights new storage with the same rounded values: still marked, so a
-    # differently initialised prepared model loads them unchanged. An edit after the move is not marked.
     x = torch.randn(4, DIM)
     source = _model(scheme, monkeypatch, "1", seed = 1)
     destination = _model(scheme, monkeypatch, "1", seed = 2)
@@ -172,8 +163,6 @@ def test_rounded_provenance_survives_a_device_move(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 def test_rounding_again_after_a_device_move_is_a_no_op(scheme, monkeypatch):
-    # round_frozen_qat_weights after model.cpu() / .to(): same rounded values in new storage, so nothing is
-    # rounded a second time (int8 fake quant is not idempotent); an edited weight is still re-rounded.
     x = torch.randn(4, DIM)
     model = _model(scheme, monkeypatch, "1")
     expected = _out(model, x)
@@ -187,8 +176,6 @@ def test_rounding_again_after_a_device_move_is_a_no_op(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 def test_adopted_rounded_checkpoint_survives_a_device_move(scheme, monkeypatch):
-    # A destination that loaded another prepared model's rounded weights, then moved devices: rounding again is
-    # a no-op and its state_dict() still marks the weights as rounded.
     x = torch.randn(4, DIM)
     source = _model(scheme, monkeypatch, "1", seed = 1)
     destination = _model(scheme, monkeypatch, "1", seed = 2)
@@ -203,8 +190,7 @@ def test_adopted_rounded_checkpoint_survives_a_device_move(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 def test_copied_model_survives_a_device_move(scheme, monkeypatch):
-    # A deep copied prepared model adopts its rounded weights at the next round call; a device move after that is
-    # still not a rewrite.
+    # A deep copy adopts its rounded weights on the next round.
     import copy
 
     x = torch.randn(4, DIM)
@@ -218,8 +204,7 @@ def test_copied_model_survives_a_device_move(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "int8"])
 def test_rounded_checkpoint_in_another_dtype_loads_unchanged(scheme, monkeypatch):
-    # A rounded checkpoint from a bf16 prepared model loaded into an fp32 prepared model: the cast is exact, so
-    # the marker (checked before the cast) still holds and the weights are not rounded a second time.
+    # bf16 to fp32 is exact, so the marker still holds.
     source = _model(scheme, monkeypatch, "1", seed = 1, dtype = torch.bfloat16)
     destination = _model(scheme, monkeypatch, "1", seed = 2)
     state = source.state_dict()
@@ -232,7 +217,7 @@ def test_rounded_checkpoint_in_another_dtype_loads_unchanged(scheme, monkeypatch
 
 
 def test_marked_rounded_state_dict_keeps_tensors_unchanged(monkeypatch):
-    # The marker rides in the state dict's per module metadata: no new keys, so exports read the same tensors.
+    # The marker lives in state_dict metadata, adding no keys that exports would see.
     model = _model("int8", monkeypatch, "1")
     ref = _model("int8", monkeypatch, "0")
     state = model.state_dict()

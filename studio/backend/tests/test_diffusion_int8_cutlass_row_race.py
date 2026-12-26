@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Large int8 GEMM calls take the race at their own row bucket once a load recorded it (CPU, fakes only).
-
-A 1024^2 FLUX.3 joint call has 4176 rows: the 4096-row race picks a 256-row tile that leaves a 17th row tile 31% full
-(L4: 700 vs 585 us per Q projection). The first load races 4096 rows as before and records the buckets its calls
-ran; the next load races those, reusing every winner it already has."""
-
 from __future__ import annotations
 
 import pytest
@@ -17,30 +11,18 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 
+def _cut_dicts():
+    return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
+
+
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
     monkeypatch.delenv(cut.ROW_RACE_ENV, raising = False)
     monkeypatch.delenv(cut.HUGE_RACE_ENV, raising = False)
-    for d in (
-        g8._CUT_PLAN,
-        g8._CUT_FAMILY,
-        g8._CUT_RACES,
-        g8._CUT_DONE,
-        g8._CUT_ROWS,
-        g8._CUT_ROWS_PENDING,
-        g8._CUT_CKEY,
-    ):
+    for d in (*_cut_dicts(),):
         d.clear()
     yield
-    for d in (
-        g8._CUT_PLAN,
-        g8._CUT_FAMILY,
-        g8._CUT_RACES,
-        g8._CUT_DONE,
-        g8._CUT_ROWS,
-        g8._CUT_ROWS_PENDING,
-        g8._CUT_CKEY,
-    ):
+    for d in (*_cut_dicts(),):
         d.clear()
 
 
@@ -59,7 +41,7 @@ def test_slot_prefers_the_calls_own_bucket():
     entry = {512: 1, 4096: 5, 4224: 8, 16384: 2}
     assert cut.slot(4176, entry) == 8  # joint call
     assert cut.slot(4096, entry) == 5  # image-only call
-    assert cut.slot(2000, entry) == 5  # unraced bucket: the 4096-row winner, as before
+    assert cut.slot(2000, entry) == 5  # Unraced bucket: the 4096-row winner.
     assert cut.slot(300, entry) == 1 and cut.slot(9000, entry) == 2
     # a plan raced only at recorded buckets: the nearest large race
     assert cut.slot(4096, {512: 1, 4224: 8}) == 8
@@ -86,7 +68,6 @@ def test_large_calls_record_their_buckets_once(monkeypatch):
         g8._note_rows(0, key, m)
     assert len(writes) == 2  # one per new bucket, none for repeats or small calls
     assert table["ck|rows"] == {repr(key): [4096, 4224]}
-    # the kill switch records nothing
     monkeypatch.setenv(cut.ROW_RACE_ENV, "0")
     g8._note_rows(0, key, 5000)
     assert len(writes) == 2

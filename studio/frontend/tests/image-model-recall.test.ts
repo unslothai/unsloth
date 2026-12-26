@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { explicitFamily } from "../src/features/model-picker/components/model-selector/family-override.ts";
 import {
   componentFilesMatch,
@@ -60,6 +60,7 @@ test("recalling a quantized model carries the selected adapters into its load", 
       textEncoderQuant: "auto",
       attentionBackend: "auto",
       int8Attention: "auto",
+      loraFuse: "auto",
       memoryMode: "auto",
       transformerCache: "auto",
       selectedGpu: "auto",

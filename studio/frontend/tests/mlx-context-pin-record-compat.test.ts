@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The pin moved fields without a schema bump, so an old client's config page misreads new
-// records (its auto-load and compare pane still honour them).
+// The pin moved fields without a schema bump, so old config pages misread new records.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -189,8 +188,8 @@ const ROWS: Row[] = [
       "and reads normally.",
   },
   {
-    name: "version 17 (genuinely future)",
-    raw: { version: 17, customContextLength: 32768 },
+    name: "version 19 (genuinely future)",
+    raw: { version: 19, customContextLength: 32768 },
     normalizedPin: null,
     rawPin: 32768,
     isDefault: true,
@@ -303,8 +302,6 @@ test("a patched pin round-trips through storage on both backends", () => {
 test("both pin shapes are stamped version 1, so neither is distinguishable by version", () => {
   assert.equal(stampedVersion({ customContextLength: 32768 }), 1);
   assert.equal(stampedVersion({ maxSeqLength: 32768 }), 1);
-  // The current client's forwards guard is `version > 10`, and v1 invites any client
-  // back to v1 to rewrite the record.
   assert.equal(
     stage({ version: 1, customContextLength: 32768 }).remembered,
     true,
@@ -345,13 +342,29 @@ test("both pin shapes are stamped version 1, so neither is distinguishable by ve
     stage({ version: 16, customContextLength: 32768 }).remembered,
     true,
   );
-  assert.equal(stage({ version: 17, customContextLength: 32768 }).remembered, false);
+  assert.equal(stage({ version: 17, customContextLength: 32768 }).remembered, true);
+  assert.equal(stage({ version: 18, customContextLength: 32768 }).remembered, true);
+  assert.equal(stage({ version: 19, customContextLength: 32768 }).remembered, false);
 });
 
 
+test("saved precision is versioned independently of the 4-bit choice", () => {
+  assert.equal(stampedVersion({ mlxPreserveDtype: true }), 17);
+  assert.equal(stampedVersion({ loadIn4bit: false }), 1);
+});
+
+test("an explicit f16 KV pin stamps a version older builds refuse to rewrite", () => {
+  assert.equal(stampedVersion({ kvCacheDtype: "f16" }), 18);
+  assert.equal(
+    stampedVersion({ speculativeType: "dspark", specDraftCacheDtype: "f16" }),
+    18,
+  );
+  assert.equal(stampedVersion({ kvCacheDtype: "q8_0" }), 1);
+});
+
 test("a stored mlxKvQuant stamps a version older builds refuse", () => {
   assert.equal(stampedVersion({ mlxKvQuant: "tq-4" }), 7);
-  // An older client folds a kept Auto and an MLX-only mode back to unset, so both lock it out.
+  // An older client folds a kept Auto and an MLX-only mode to unset, so both lock it out.
   assert.deepEqual(["auto", "eagle3", "mtp"].map((speculativeType) => stampedVersion({ speculativeType })), [11, 11, 1]);
   assert.equal(stampedVersion({ mlxKvQuant: "4" }), 7);
   assert.equal(stampedVersion({ loadMode: "mmap" }), 5);
@@ -406,7 +419,7 @@ test("an NPU FastFlowLM setting stamps v16", () => {
 });
 
 
-/** Old config page, non-GGUF: the number reads maxSeqLength; customContextLength only sets atDefault. */
+/** Old non-GGUF config page reads maxSeqLength; customContextLength only sets atDefault. */
 function oldClientConfigPage(
   config: PerModelConfig,
   native: number,
@@ -502,7 +515,7 @@ test("BACKWARDS COMPAT: an old record still pins under the new code, on either b
   assert.equal(savedContextPin(config), 8192);
   assert.equal(loadRequest(config, true), 8192);
   assert.equal(loadRequest(config, false), 8192);
-  // And it is not reported as default, so it survives savePerModelConfig's delete-if-default.
+  // It is not reported as default, so it survives savePerModelConfig's delete-if-default.
   assert.equal(isDefaultConfig(config), false);
 });
 

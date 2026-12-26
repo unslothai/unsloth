@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Supplies ``_repeated_blocks`` (on the instance) for verified Diffusers transformers that declare none."""
-
 from __future__ import annotations
 
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 _VERIFIED_BLOCKS: dict[str, tuple[str, ...]] = {
     "Lumina2Transformer2DModel": ("Lumina2TransformerBlock",),
@@ -54,10 +53,149 @@ def ensure_repeated_blocks(model: Any) -> tuple[str, ...]:
     return blocks
 
 
+# HiDream grouped_mm experts: off sm90/sm100 the torch fallback copies offs to host, so no CUDA graph capture.
+GROUPED_MOE_ENV = "UNSLOTH_DIFFUSION_HIDREAM_GROUPED_MOE"
+_GROUPED_ATTR = "_unsloth_grouped_moe"
+_GROUPED_CALLS = [0]
+
+
+def grouped_moe_enabled() -> bool:
+    import os
+    return (os.environ.get(GROUPED_MOE_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _grouped_supported(model: Any = None) -> bool:
+    """Probes only the model's cards, so no other card gets a CUDA context."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if not hasattr(torch, "_grouped_mm") or is_rocm_torch(torch):
+            return False
+        if not torch.cuda.is_available():
+            return False
+        cards = set()
+        for p in model.parameters() if model is not None else ():
+            if p.device.type == "cuda":
+                cards.add(
+                    p.device.index if p.device.index is not None else torch.cuda.current_device()
+                )
+        if not cards:
+            cards = {torch.cuda.current_device()}
+        return all(
+            torch.cuda.get_device_capability(i) >= (8, 0) and _grouped_runs(i)
+            for i in sorted(cards)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_GROUPED_RUNS: dict = {}
+
+
+def _grouped_runs(index: int) -> bool:
+    hit = _GROUPED_RUNS.get(index)
+    if hit is None:
+        import torch
+        try:
+            dev = torch.device("cuda", index)
+            a = torch.zeros(32, 16, device = dev, dtype = torch.bfloat16)
+            b = torch.zeros(2, 16, 16, device = dev, dtype = torch.bfloat16).transpose(1, 2)
+            torch._grouped_mm(a, b, offs = torch.tensor([16, 32], device = dev, dtype = torch.int32))
+            hit = True
+        except Exception:  # noqa: BLE001 - e.g. torch 2.8 off sm90: dense experts
+            hit = False
+        _GROUPED_RUNS[index] = hit
+    return hit
+
+
+def _plain_expert(e: Any) -> bool:
+    import torch
+    from torch import nn
+
+    for lin in (e.w1, e.w2, e.w3):
+        if (
+            type(lin) is not nn.Linear
+            or lin.bias is not None
+            or type(lin.weight) is not nn.Parameter
+        ):
+            return False
+        d = lin.__dict__
+        if "forward" in d or d.get("_forward_hooks") or d.get("_forward_pre_hooks"):
+            return False
+    d = e.__dict__
+    if "forward" in d or d.get("_forward_hooks") or d.get("_forward_pre_hooks"):
+        return False
+    return e.w1.weight.dtype is torch.bfloat16
+
+
+def _grouped_ready(self: Any, x: Any) -> bool:
+    import torch
+
+    if (
+        not self.__dict__.get(_GROUPED_ATTR, False)
+        or not x.is_cuda
+        or x.dtype is not torch.bfloat16
+    ):
+        return False
+    nn_module = torch.nn.modules.module
+    if nn_module._global_forward_hooks or nn_module._global_forward_pre_hooks:
+        return False
+    return all(_plain_expert(e) and e.w1.weight.device == x.device for e in self.experts)
+
+
+def _moe_infer_grouped(
+    self: Any, x: Any, flat_expert_indices: Any, flat_expert_weights: Any
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    experts = self.experts
+    n_exp = len(experts)
+    k = self.num_activated_experts
+    n = x.shape[0]
+    if not _thread_compiling():
+        _GROUPED_CALLS[0] += 1
+    # [E, D, H] / [E, H, D] transposed views of transient stacked copies
+    w1 = torch.stack([e.w1.weight for e in experts]).transpose(1, 2)
+    w3 = torch.stack([e.w3.weight for e in experts]).transpose(1, 2)
+    w2 = torch.stack([e.w2.weight for e in experts]).transpose(1, 2)
+    flat = flat_expert_indices.view(-1)
+    order = flat.argsort(stable = True)
+    # counts without bincount, whose data-dependent size is a graph break
+    counts = (flat.unsqueeze(1) == torch.arange(n_exp, device = flat.device)).sum(0)
+    offs = counts.cumsum(0).to(torch.int32)
+    xs = x.index_select(0, order // k)
+    h = F.silu(torch._grouped_mm(xs, w1, offs = offs)) * torch._grouped_mm(xs, w3, offs = offs)
+    y = torch._grouped_mm(h, w2, offs = offs)
+    y = y * flat_expert_weights.view(-1, 1).to(x.dtype).index_select(0, order)
+    ys = torch.empty_like(y).index_copy_(0, order, y).view(n, k, -1)
+    if k == 1:
+        return torch.zeros_like(x) + ys[:, 0]
+    # For k = 2, add experts in index order like the dense path, so rounding matches.
+    idx = flat.view(n, k)
+    lo_first = (idx[:, :1] <= idx[:, 1:2]).unsqueeze(-1)
+    first = torch.where(lo_first, ys[:, :1], ys[:, 1:2]).squeeze(1)
+    second = torch.where(lo_first, ys[:, 1:2], ys[:, :1]).squeeze(1)
+    out = torch.zeros_like(x) + first
+    out = out + second
+    for j in range(2, k):
+        out = out + ys[:, j]
+    return out
+
+
 def _moe_infer_dense(self: Any, x: Any, flat_expert_indices: Any, flat_expert_weights: Any) -> Any:
     # `where`, not a zero weight: an unpicked expert that overflows in fp16 must add 0, not 0 * inf = NaN.
     import torch
 
+    if _grouped_ready(self, x):
+        return _moe_infer_grouped(self, x, flat_expert_indices, flat_expert_weights)
     k = self.num_activated_experts
     idx = flat_expert_indices.view(-1, k)
     weights = flat_expert_weights.view(-1, k).to(x.dtype)
@@ -71,13 +209,15 @@ def _moe_infer_dense(self: Any, x: Any, flat_expert_indices: Any, flat_expert_we
 
 
 def install_traceable_moe(model: Any) -> int:
-    """Swap HiDream's ``moe_infer`` (host ``bincount().cpu()`` breaks every block's graph) for dense experts."""
+    """Swap HiDream's moe_infer for dense experts: its bincount().cpu() breaks every block's graph."""
     patched = 0
+    grouped = grouped_moe_enabled() and _grouped_supported(model)
     for sub in model.modules():
         if type(sub).__name__ != "MOEFeedForwardSwiGLU":
             continue
         if not callable(getattr(sub, "moe_infer", None)) or not hasattr(sub, "experts"):
             continue
         sub.moe_infer = _moe_infer_dense.__get__(sub)
+        sub.__dict__[_GROUPED_ATTR] = grouped
         patched += 1
     return patched

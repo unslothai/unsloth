@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pp2 over the Qwen3.5-MoE / Qwen4Exp ConditionalGeneration wrappers (text only): router aux loss with
-num_experts / top-k / coef from text_config, vs gradient accumulation in one process (gloo, fp32)."""
-
 import multiprocessing
 import os
 
@@ -13,6 +10,7 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import dataclasses  # noqa: E402
+import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 
@@ -20,6 +18,7 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_pp_moe_aux_gloo import _float64_balancing_loss  # noqa: E402
 from test_pp_native_gloo import _load  # noqa: E402
 
 pytest.importorskip("transformers.models.qwen3_5_moe")
@@ -28,6 +27,10 @@ pytest.importorskip(
 )
 
 ppn = _load("pp_native")
+# qwen4_moe needs transformers 5.26+; older installs skip it.
+FAMILIES = ("qwen3_5_moe", "qwen4_exp") + (
+    ("qwen4_moe",) if importlib.util.find_spec("transformers.models.qwen4_moe") is not None else ()
+)
 VOCAB = 512
 MEDIA = dict(
     image_token_id = 508, video_token_id = 509, vision_start_token_id = 510, vision_end_token_id = 511
@@ -89,6 +92,7 @@ EXPERTS = ["mlp.gate.weight", "mlp.experts.gate_up_proj", "mlp.experts.down_proj
 SEQ = {
     "qwen3_5_moe": 8,
     "qwen4_exp": 80,
+    "qwen4_moe": 80,
 }  # Qwen4Exp: > indexer_budget, the QSA indexer selects blocks
 
 
@@ -107,6 +111,9 @@ def build(
             transformers.Qwen3_5MoeForConditionalGeneration,
             transformers.Qwen3_5MoeConfig,
         )
+    elif family == "qwen4_moe":
+        cls, config_cls = transformers.Qwen4MoeForConditionalGeneration, transformers.Qwen4MoeConfig
+        text.update(QWEN4EXP, num_mtp_layers = 0)
     else:
         cls, config_cls = transformers.Qwen4ExpForConditionalGeneration, transformers.Qwen4ExpConfig
         text.update(QWEN4EXP)
@@ -154,7 +161,11 @@ def batch(family, bsz = 4):
 
 
 def _reference(model, ids, labels, mask, n_mb, steps):
-    """The wrapper's forward per micro-batch (lm loss + text_config coef x its load-balancing loss)."""
+    with _float64_balancing_loss(model):
+        return _accumulate(model, ids, labels, mask, n_mb, steps)
+
+
+def _accumulate(model, ids, labels, mask, n_mb, steps):
     opt = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad], lr = 1e-2, foreach = False
     )
@@ -198,7 +209,6 @@ def _case_parity(
     ref = _reference(build(family, **build_kw), ids, labels, mask, n_mb, steps)
     out = {"ref": {k: ref[k] for k in ("losses", "aux")}}
     if build_kw.get("aux", True):
-        # The router gradients differ by far more than the tolerance without the auxiliary term.
         dropped = _reference(
             build(family, **{**build_kw, "aux": False}), ids, labels, mask, n_mb, 1
         )["grads"]
@@ -223,7 +233,8 @@ def _case_parity(
                     missing.append(name)
                     continue
                 owned.append(name)
-                err = float((p.grad - want).abs().max() / want.abs().max().clamp_min(1e-12))
+                # Gradients below 1e-5 (A_log, dt_bias) are float32 noise at this relative tolerance.
+                err = float((p.grad - want).abs().max() / want.abs().max().clamp_min(1e-5))
                 worst = max(worst, err)
         opt.step()
         opt.zero_grad(set_to_none = True)
@@ -287,6 +298,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     finished = False
     try:
         torch.save(CASES[case](rank, world, tmp, **kwargs), os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()
@@ -331,7 +343,7 @@ def _spawn(
 
 CELLS = {
     f"{family}_{name}": dict(family = family, **kw)
-    for family in ("qwen3_5_moe", "qwen4_exp")
+    for family in FAMILIES
     for name, kw in {
         "full_coef1_gpipe": dict(coef = 1.0),
         "lora_experts_coef0.01_1f1b": dict(lora = "experts", schedule = "1f1b"),
@@ -371,7 +383,7 @@ def test_pp2_wrapper_moe_aux_matches_gradient_accumulation(cell):
         assert results[0]["aux_effect"] > 1e-3, results[0]["aux_effect"]
 
 
-@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp"])
+@pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_wrapper_moe_refusals_kept(family):
     out = _spawn("refusals", family = family)[0]
     assert "text_only = True" in (out["no_text_only"] or ""), out["no_text_only"]
@@ -379,7 +391,7 @@ def test_pp2_wrapper_moe_refusals_kept(family):
     assert "is not proven" in (out["formula"] or ""), out["formula"]
 
 
-@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp"])
+@pytest.mark.parametrize("family", FAMILIES)
 def test_wrapper_aux_plan_reads_text_config(family):
     model = build(family, coef = 0.25)
     model.config.get_text_config().num_experts_per_tok = 3
@@ -391,7 +403,7 @@ def test_wrapper_aux_plan_reads_text_config(family):
 
 def test_registry_rows_follow_this_file():
     from unsloth import parallel_capabilities as caps
-    for family in ("qwen3_5_moe", "qwen4_exp"):
+    for family in FAMILIES:
         for expert_lora in (False, True):
             for aux in (False, True):
                 query = caps.Query(
@@ -408,15 +420,19 @@ def test_registry_rows_follow_this_file():
                 )
                 status, cell = caps.cell_status(query)
                 assert status == "supported", (query, cell)
-                case = cell.parity.split("[", 1)[1].rstrip("]")
-                assert (
-                    cell.parity.startswith("tests/test_pp_mm_moe_aux_gloo.py::") and case in CELLS
-                ), cell.parity
+                # Checkpointed run (test_pp_moe_families_gloo.py) first, then this file's.
+                assert "tests/test_pp_moe_families_gloo.py::" in cell.parity, cell.parity
+                own = [
+                    c.parity.split("[", 1)[1].rstrip("]")
+                    for c in caps.CELLS
+                    if c.match.get("family") == (family,)
+                    and str(c.parity).startswith("tests/test_pp_mm_moe_aux_gloo.py::")
+                ]
+                assert len(own) == 4 and set(own) <= set(CELLS), own
                 for extra in (
                     {"memory": "unsloth_offload"},
-                    {"compile": "block"},
-                    {"mode": "full"},
+                    {"compile": "block", "torch": (2, 14)},
                 ):
-                    assert (
-                        caps.cell_status(dataclasses.replace(query, **extra))[0] != "supported"
-                    ), extra
+                    changed = dataclasses.replace(query, **extra)
+                    assert caps.cell_status(changed)[0] == "supported", extra
+                assert caps.cell_status(dataclasses.replace(query, mode = "full"))[0] != "supported"

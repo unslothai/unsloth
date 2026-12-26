@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_GC_SAVE_ATTENTION=1 through run_attention: inside an Unsloth gradient checkpoint the replay
-reuses the first pass's attention kernel output (CPU: SDPA's CPU flash kernel, which returns the
-logsumexp its backward needs)."""
-
 import pytest
 import torch
 import torch.utils.checkpoint
+from fake_torch_build import set_torch_build
 from torch.utils._python_dispatch import TorchDispatchMode
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
@@ -103,24 +100,34 @@ def _grads(weights, attend):
     return loss.detach(), [w.grad.clone() for w in weights], counter.n
 
 
+def _force_saved_attention(monkeypatch):
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
+    # Unset the automatic minimum length that import binds on measured GPUs; these calls are short.
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
+    monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
+    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+    # ROCm builds keep the setting off; fake a non-ROCm build to run the CPU kernel.
+    set_torch_build(monkeypatch, None)
+
+
 def test_replay_reuses_the_attention_output(monkeypatch, checkpointing):
     weights = _weights()
     full = _grads(weights, _attend())
-    monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
-    monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
-    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+    _force_saved_attention(monkeypatch)
     saved = _grads(weights, _attend())
     torch.testing.assert_close(saved[0], full[0])
     for a, b in zip(saved[1], full[1]):
         torch.testing.assert_close(a, b)
-    # 2 layers: today 2 forwards + 2 replays; saved: the replays reuse the first pass.
     assert full[2] == 4 and saved[2] == 2
     assert SA.SAVED_ATTENTION_STATS["reused"] == 2
 
 
 def test_inference_and_unset_flag_take_the_plain_call(monkeypatch, checkpointing):
     calls = []
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", False)
     monkeypatch.setattr(ad, "_saved_attention_call", lambda fn, *t: calls.append(1) or fn(*t))
+    monkeypatch.setattr(ad, "_saved_attention_active", lambda: True)
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
     q = torch.randn(1, H, S, D)
     k = torch.randn(1, KV, S, D)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION", False)
@@ -132,11 +139,8 @@ def test_inference_and_unset_flag_take_the_plain_call(monkeypatch, checkpointing
 
 
 def test_a_traced_caller_keeps_its_traced_backend_choice(monkeypatch, checkpointing):
-    """Under compile, plain causal xformers calls take SDPA; the saving call graph breaks into eager code,
-    which must still take SDPA (xformers' grad layout has no kernel on some GPUs, none on CPU)."""
-    monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
-    monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
-    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+    """Saving graph breaks into eager code, which must still take SDPA: xformers lacks grads on some devices."""
+    _force_saved_attention(monkeypatch)
     seen = []
     original = ad._run_attention
 
@@ -157,8 +161,7 @@ def test_a_traced_caller_keeps_its_traced_backend_choice(monkeypatch, checkpoint
 
 
 def test_eager_saving_call_keeps_the_operand_device_guard(monkeypatch):
-    """The saving call runs eagerly even under a traced caller: xformers' grouped forward still needs the
-    operand's device made current (device_map), which only Inductor's own device guard provided."""
+    """The eager saving call must still make the operand's device current for xformers (device_map)."""
 
     class _Device:
         type, index = "cuda", 1
@@ -178,15 +181,19 @@ def test_eager_saving_call_keeps_the_operand_device_guard(monkeypatch):
     assert ad._on_tensor_device(_X()) == "guard" and entered == [1]
 
 
-# Automatic mode (UNSLOTH_GC_SAVE_ATTENTION unset / =auto): long SDPA training calls only.
-
-
 def _fake_gpu(monkeypatch, capability = (8, 0)):
+    import types
+
     monkeypatch.delenv("UNSLOTH_GC_SAVE_ATTENTION", raising = False)
     monkeypatch.setattr(SA, "_AUTO_ACTIVE", [False])
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    set_torch_build(monkeypatch, None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
+    # Fake an unmeasured ROCm arch so the host GPU (gfx1151 is measured) never decides.
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(gcnArchName = "gfx1100")
+    )
 
 
 def test_auto_mode_routes_long_calls_on_a_measured_gpu(monkeypatch):
@@ -209,8 +216,47 @@ def test_auto_mode_off_on_unmeasured_gpu_and_rocm(monkeypatch):
     _fake_gpu(monkeypatch, (10, 0))
     assert ad._load_saved_attention() == (None, None)
     _fake_gpu(monkeypatch, (8, 0))
-    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    set_torch_build(monkeypatch, "6.4")
     assert ad._load_saved_attention() == (None, None)
+
+
+def test_auto_mode_on_measured_rocm_registers_the_selector(monkeypatch):
+    if not hasattr(SA, "_AUTO_MIN_SEQ_ROCM"):
+        pytest.skip("unsloth_zoo without automatic mode on ROCm")
+    import types
+
+    _fake_gpu(monkeypatch, (11, 5))
+    set_torch_build(monkeypatch, "7.13.0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(gcnArchName = "gfx1151")
+    )
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)
+    monkeypatch.setattr(SA, "_ROCM_SDPA_SELECT", SA._default_rocm_sdpa_selector)
+    assert ad._load_saved_attention() == (SA.saved_attention_call, 8192)
+    assert SA._AUTO_ACTIVE[0] is True
+    assert SA._ROCM_SDPA_SELECT is ad._select_rocm_saved_sdpa
+    monkeypatch.setattr(SA, "_ROCM_SDPA_SELECT", SA._default_rocm_sdpa_selector)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(gcnArchName = "gfx1100")
+    )
+    monkeypatch.setattr(SA, "_AUTO_ACTIVE", [False])
+    assert ad._load_saved_attention() == (None, None)
+    assert SA._ROCM_SDPA_SELECT is SA._default_rocm_sdpa_selector
+
+
+# (6, 1) is never measured, so the off branch always runs.
+@pytest.mark.parametrize(
+    "capability", [(6, 1), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
+)
+def test_auto_mode_follows_the_zoo_measured_table_on_nvidia(monkeypatch, capability):
+    _fake_gpu(monkeypatch, capability)
+    if capability in SA._AUTO_MIN_SEQ:
+        assert ad._load_saved_attention() == (SA.saved_attention_call, SA._AUTO_MIN_SEQ[capability])
+        assert SA._AUTO_ACTIVE[0] is True
+    else:
+        assert ad._load_saved_attention() == (None, None)
+        assert SA._AUTO_ACTIVE[0] is False
 
 
 def test_explicit_setting_routes_every_call(monkeypatch):
@@ -269,14 +315,12 @@ def _routed(
 def test_auto_mode_routes_only_long_unpacked_sdpa_calls(monkeypatch):
     assert _routed(monkeypatch, 32) is True
     assert _routed(monkeypatch, 16) is True
-    # Shorter calls keep the plain (traceable) call: no graph break.
     assert _routed(monkeypatch, 15) is False
     assert _routed(monkeypatch, 32, backend = ad.XFORMERS) is False
     assert _routed(monkeypatch, 32, packed = True) is False
 
 
 def test_auto_mode_reuses_through_run_attention(monkeypatch, checkpointing):
-    """End to end on CPU: first step measured, second step kept and reused, same grads."""
     weights = _weights()
     full = [_grads(weights, _attend()) for _ in range(2)]
     monkeypatch.setattr(torch.utils.checkpoint, "CheckpointFunction", G.UnslothCheckpointFunction)
@@ -299,3 +343,268 @@ def test_auto_mode_reuses_through_run_attention(monkeypatch, checkpointing):
     )
     assert SA.SAVED_ATTENTION_STATS["declined_unmeasured"] == 2
     assert SA.SAVED_ATTENTION_STATS["reused"] == 2
+
+
+def test_rocm_explicit_setting_binds_from_configuration(monkeypatch):
+    """Binding from the current GPU would freeze its answer and allocate before ranks are placed."""
+    if not hasattr(SA, "save_attention_requested"):
+        pytest.skip(
+            "unsloth_zoo without per-device ROCm eligibility: the setting is read as before"
+        )
+    monkeypatch.setattr(
+        SA, "_ROCM_SDPA_SELECT", getattr(SA, "_ROCM_SDPA_SELECT", None), raising = False
+    )
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)
+    set_torch_build(monkeypatch, "7.13.0")
+    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+    touched = []
+    monkeypatch.setattr(SA, "save_attention_enabled", lambda *a: touched.append(a) or False)
+    monkeypatch.setattr(
+        SA, "_rocm_sdpa_is_kept", lambda *a, **k: touched.append(a) or False, raising = False
+    )
+    assert ad._load_saved_attention() == (SA.saved_attention_call, None)
+    assert touched == []
+    assert SA._ROCM_SDPA_SELECT is ad._select_rocm_saved_sdpa
+
+
+@pytest.fixture(params = [True, False], ids = ["rocm", "not_rocm"])
+def rocm(request):
+    return request.param
+
+
+def test_explicit_routing_without_a_frame_compiles_fullgraph(monkeypatch, checkpointing, rocm):
+    if not hasattr(SA, "save_attention_requested"):
+        pytest.skip(
+            "unsloth_zoo without per-device ROCm eligibility keeps ROCm saved attention off"
+        )
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
+    set_torch_build(monkeypatch, "7.13.0" if rocm else None)
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
+    monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
+    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+    q = torch.randn(1, H, S, D, requires_grad = True)
+    k = torch.randn(1, KV, S, D, requires_grad = True)
+    torch._dynamo.reset()
+    try:
+        out = torch.compile(_attend(), backend = "eager", fullgraph = True)(q, k, k)
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(out, _attend()(q, k, k))
+    weights = _weights()
+    full = _grads(weights, _attend())
+    saved = _grads(weights, _attend())
+    torch.testing.assert_close(saved[0], full[0])
+    assert SA.SAVED_ATTENTION_STATS["reused"] == 4 and saved[2] == 2
+
+
+def _explicit_routing(monkeypatch, rocm):
+    if not hasattr(SA, "save_attention_requested"):
+        pytest.skip(
+            "unsloth_zoo without per-device ROCm eligibility keeps ROCm saved attention off"
+        )
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
+    set_torch_build(monkeypatch, "7.13.0" if rocm else None)
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
+    monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
+    monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
+    monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
+
+
+def test_explicit_routing_inside_a_frame_compiles_fullgraph(monkeypatch, checkpointing, rocm):
+    """A user's fullgraph=True compile must not reach the compiler-disabled saved_attention_call."""
+    _explicit_routing(monkeypatch, rocm)
+    q = torch.randn(1, H, S, D, requires_grad = True)
+    k = torch.randn(1, KV, S, D, requires_grad = True)
+    frame = SA.new_saved_attention_frame([q])
+    assert frame is not None
+    ref_q, ref_k = q.detach().requires_grad_(), k.detach().requires_grad_()
+    ref = _attend()(ref_q, ref_k, ref_k)
+    ref.sum().backward()
+    torch._dynamo.reset()
+    try:
+        compiled = torch.compile(_attend(), backend = "eager", fullgraph = True)
+        with SA.saved_attention_scope(frame, False), torch.no_grad():
+            first = compiled(q, k, k)
+        with SA.saved_attention_scope(frame, True):
+            out = compiled(q, k, k)
+            out.sum().backward()
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(first, ref.detach())
+    torch.testing.assert_close(out, ref)
+    torch.testing.assert_close(q.grad, ref_q.grad)
+    torch.testing.assert_close(k.grad, ref_k.grad)
+    assert frame.entries == [] and SA.SAVED_ATTENTION_STATS.get("stored", 0) == 0
+
+
+def test_explicit_routing_inside_an_unsloth_block_still_reuses(monkeypatch, checkpointing, rocm):
+    import sys
+    import types
+
+    _explicit_routing(monkeypatch, rocm)
+    block = types.ModuleType("unsloth.models._block_compile")
+    block._IN_COMPILED_REGION = [True]
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", block)
+    q = torch.randn(1, H, S, D, requires_grad = True)
+    k = torch.randn(1, KV, S, D, requires_grad = True)
+    frame = SA.new_saved_attention_frame([q])
+    torch._dynamo.reset()
+    try:
+        compiled = torch.compile(_attend(), backend = "eager", fullgraph = False)
+        with SA.saved_attention_scope(frame, False), torch.no_grad():
+            compiled(q, k, k)
+        with SA.saved_attention_scope(frame, True):
+            out = compiled(q, k, k)
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(out, _attend()(q, k, k))
+    assert SA.SAVED_ATTENTION_STATS["stored"] >= 1 and SA.SAVED_ATTENTION_STATS["reused"] >= 1
+
+
+def test_explicit_routing_inside_a_frame_user_compile_may_break_the_graph(
+    monkeypatch, checkpointing, rocm
+):
+    _explicit_routing(monkeypatch, rocm)
+    q = torch.randn(1, H, S, D, requires_grad = True)
+    k = torch.randn(1, KV, S, D, requires_grad = True)
+    frame = SA.new_saved_attention_frame([q])
+    torch._dynamo.reset()
+    try:
+        compiled = torch.compile(_attend(), backend = "eager", fullgraph = False)
+        with SA.saved_attention_scope(frame, False), torch.no_grad():
+            compiled(q, k, k)
+        with SA.saved_attention_scope(frame, True):
+            out = compiled(q, k, k)
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(out, _attend()(q, k, k))
+    assert SA.SAVED_ATTENTION_STATS["stored"] >= 1 and SA.SAVED_ATTENTION_STATS["reused"] >= 1
+
+
+@pytest.mark.parametrize("fullgraph", [False, True])
+def test_explicit_routing_first_pass_compiled_replay_eager(
+    monkeypatch, checkpointing, rocm, fullgraph
+):
+    """Both passes must route alike: zoo matches kept outputs by position, else gradients are wrong."""
+    _explicit_routing(monkeypatch, rocm)
+    attend = _attend()
+    if fullgraph and not hasattr(SA, "saved_attention_skip_slot"):
+        pytest.skip("unsloth_zoo without saved_attention_skip_slot")
+    compiled = torch.compile(attend, backend = "eager", fullgraph = fullgraph)
+
+    def layer(q, k, v):
+        first = (attend if torch.is_grad_enabled() else compiled)(q, k, v)
+        second = attend(q + 0.7, k * 0.4, v + 3.0)
+        return (first + 2 * second).square().mean()
+
+    g = torch.Generator().manual_seed(0)
+    inputs = (
+        torch.randn(1, H, S, D, generator = g),
+        torch.randn(1, KV, S, D, generator = g),
+        torch.randn(1, KV, S, D, generator = g),
+    )
+    ref_args = [x.clone().requires_grad_() for x in inputs]
+    layer(*ref_args).backward()
+    args = [x.clone().requires_grad_() for x in inputs]
+    torch._dynamo.reset()
+    try:
+        G.UnslothCheckpointFunction.apply(layer, True, *args).backward()
+    finally:
+        torch._dynamo.reset()
+    for got, ref in zip(args, ref_args):
+        torch.testing.assert_close(got.grad, ref.grad, rtol = 1e-4, atol = 1e-6)
+
+
+def test_explicit_routing_strict_compile_falls_back_on_replay(monkeypatch, checkpointing, rocm):
+    """At the recompile limit replay runs eager, so the in-graph pass must still fill its entry."""
+    if not hasattr(SA, "saved_attention_skip_slot"):
+        pytest.skip("unsloth_zoo without saved_attention_skip_slot")
+    if not hasattr(torch._dynamo, "error_on_graph_break"):
+        pytest.skip("torch without error_on_graph_break")
+    _explicit_routing(monkeypatch, rocm)
+    attend = _attend()
+
+    def strict(q, k, v):
+        with torch._dynamo.error_on_graph_break(True):
+            return attend(q, k, v)
+
+    compiled = torch.compile(strict, backend = "eager", fullgraph = False)
+
+    def layer(q, k, v):
+        first = compiled(q, k, v)
+        second = attend(q + 0.7, k * 0.4, v + 3.0)
+        return (first + 2 * second).square().mean()
+
+    g = torch.Generator().manual_seed(0)
+    inputs = (
+        torch.randn(1, H, S, D, generator = g),
+        torch.randn(1, KV, S, D, generator = g),
+        torch.randn(1, KV, S, D, generator = g),
+    )
+    ref_args = [x.clone().requires_grad_() for x in inputs]
+    ref_loss = (
+        (attend(*ref_args) + 2 * attend(ref_args[0] + 0.7, ref_args[1] * 0.4, ref_args[2] + 3.0))
+        .square()
+        .mean()
+    )
+    ref_loss.backward()
+    args = [x.clone().requires_grad_() for x in inputs]
+    torch._dynamo.reset()
+    try:
+        with torch._dynamo.config.patch(recompile_limit = 1):
+            G.UnslothCheckpointFunction.apply(layer, True, *args).backward()
+    finally:
+        torch._dynamo.reset()
+    for got, ref in zip(args, ref_args):
+        torch.testing.assert_close(got.grad, ref.grad, rtol = 1e-4, atol = 1e-6)
+
+
+@pytest.mark.parametrize("rocm", [True, False])
+def test_explicit_routing_with_an_older_zoo_routes_as_before(monkeypatch, rocm):
+    import sys
+    import types
+
+    old = types.ModuleType("unsloth_zoo.saved_attention")
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.saved_attention", old)
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
+    monkeypatch.setattr(ad, "_saved_attention_active", lambda: False)
+    assert ad._explicit_saves_attention() is (not rocm)
+
+
+def test_graph_break_is_fatal_reads_the_compile_mode():
+    seen = []
+
+    def probe(x):
+        seen.append(ad._graph_break_is_fatal())
+        return x + 1
+
+    x = torch.randn(4)
+    for fullgraph in (True, False):
+        torch._dynamo.reset()
+        try:
+            torch.compile(probe, backend = "eager", fullgraph = fullgraph)(x)
+        finally:
+            torch._dynamo.reset()
+    assert seen == [True, False]
+
+
+def test_rocm_saved_attention_selector_applies_the_sdpa_check(monkeypatch):
+    from torch.nn.attention import SDPBackend
+
+    import unsloth.utils.rocm_sdpa_check as check
+
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)
+    q = torch.empty(1, 2, 16, 64, dtype = torch.bfloat16, requires_grad = True)
+    verdict = {"flash": True, "efficient": True}
+    monkeypatch.setattr(check, "rocm_sdpa_verdict", lambda index = 0: verdict)
+    assert ad._select_rocm_saved_sdpa(q) == int(SDPBackend.FLASH_ATTENTION)
+    verdict = {"flash": False, "efficient": True}
+    assert ad._select_rocm_saved_sdpa(q) not in (
+        int(SDPBackend.FLASH_ATTENTION),
+        int(SDPBackend.EFFICIENT_ATTENTION),
+    )
+    from torch.nn.attention import sdpa_kernel
+
+    with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+        assert ad._select_rocm_saved_sdpa(q) == int(SDPBackend.ERROR)

@@ -1,23 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import copy
 import logging
+import math
 import os
 import psutil
 import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Optional, List
-from functools import wraps
+from functools import partial, wraps
 
 import importlib
 import inspect
@@ -25,14 +18,46 @@ import inspect
 import trl
 from trl import SFTTrainer
 
+from ._optimizer_groups import (
+    _EMBEDDING_SPLIT_MARKER,
+    _MODULE_IDENTITY_SPLIT,
+    _TOKEN_ROWS_SPLIT,
+    _EMBEDDING_LORA_SPLIT,
+    _input_embedding_lora_ids,
+    _embedding_module_weight_ids,
+    _group_layout,
+    _install_legacy_resume,
+    _install_legacy_scheduler_resume,
+    _token_rows,
+    _trainable_token_row_ids,
+)
+
+from ._packed_rows import (
+    _PROCESSOR_TEXT_PACKING_MROPE_MODELS,
+    _checked_packed_rows,
+    _dpo_padding_free_allowed,  # noqa: F401
+    _is_hybrid_linear_attention_model,
+    _packed_rows_kept_apart,
+    _packed_rows_verdict,  # noqa: F401
+    _split_before_check,
+    _uses_multimodal_rope,
+)
+
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
+import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
 from unsloth.optimizers.flash_adamw import (
     _FLASH_ADAMW_PLACEHOLDER,
     is_flash_adamw,
     is_flash_adamw_marked,
     mark_flash_adamw,
     unmark_flash_adamw,
+)
+from unsloth.optimizers.adamw_4bit import (  # also registers the HfArgumentParser name
+    is_adamw_4bit,
+    is_adamw_4bit_marked,
+    mark_adamw_4bit,
+    unmark_adamw_4bit,
 )
 from unsloth.utils import (
     configure_padding_free,
@@ -44,10 +69,14 @@ from unsloth.utils.packing import (
     _HYBRID_PACKING_ENV_VAR,
     _stateful_mixer_kind,
     hybrid_packing_opt_in_device,
+    install_packed_neftune_alpha,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
+    per_document_packing_blocker,
+    set_relayout_min_rows,
+    splits_rows_per_document,
 )
-from unsloth.utils.token_budget import install_token_budget
+from unsloth.utils.token_budget import install_token_budget, patch_length_grouped_samplers
 from unsloth_zoo.training_utils import (
     unsloth_train as _unsloth_train,
 )
@@ -71,14 +100,11 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+patch_length_grouped_samplers()
+
 
 class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
-    """
-    Drop-in zoo collator that validates local video paths on every batch
-    (deduped across batches), applying formatting_func first so formatter-made
-    paths are checked too. Raises FileNotFoundError on missing files instead
-    of silently training on empty video tensors (issue #5085).
-    """
+    """Checks local video paths on every batch: missing files would train on empty video tensors (issue #5085)."""
 
     __slots__ = ("_checked_video_paths", "_padding_free", "_deferring_check", "_mm_rope_index")
 
@@ -152,7 +178,6 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
 
 
 def _stack_rows(docs):
-    """Per-document labels / attention masks as one right-padded batch."""
     import torch
 
     width = max(doc["labels"].shape[-1] for doc in docs)
@@ -171,7 +196,7 @@ def _collator_packing_conflict(
     wants_eval_logits,
     forward_rejects_packing = False,
 ):
-    """Why a packing collator must fall back to padded rows, else None (the args-level gates miss it)."""
+    """Why a packing collator must fall back to padded rows, else None."""
     if forward_rejects_packing:
         return "the model's forward() does not accept packed_seq_lengths"
     if wants_eval_logits:
@@ -183,8 +208,7 @@ def _collator_packing_conflict(
 
 
 def _unpacked_for_evaluation(trainer, collator):
-    """Pack training batches only: evaluation counts examples (and weights eval_loss) by input_ids.shape[0].
-    A DataLoader captures its collate_fn when built, so build eval / test ones from an unpacked copy."""
+    """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
     unpacked = copy.copy(collator)
     unpacked._padding_free = False
 
@@ -208,11 +232,27 @@ _AUTO_PADDING_FREE_ENV_DISABLED = os.environ.get(
 ).strip().lower() in {"1", "true", "yes", "on"}
 
 PADDING_FREE_BLOCKLIST = {
-    "gemma2",  # - gemma2:  Uses slow_attention_softcapping which has torch.compile issues
-    "gpt_oss",  # - gpt_oss: Uses Flex Attention which doesn't handle padding_free correctly
+    "gemma2",  # Uses slow_attention_softcapping, which has torch.compile issues
+    "gpt_oss",  # Kept no document borders before unsloth_zoo's packed_documents
 }
-# Hybrid linear-attention / SSM models leak recurrent and conv1d state across packed sequences;
-# detected structurally by _is_hybrid_linear_attention_model.
+# Hybrid linear-attention / SSM models, which leak state across documents, are detected structurally.
+
+
+def _gpt_oss_keeps_documents_apart() -> bool:
+    """True when the zoo's gpt-oss attention is in use and takes the document lengths of a packed row."""
+    try:
+        from unsloth_zoo.flex_attention.flash_sink import packed_documents  # noqa: F401
+        from unsloth_zoo.temporary_patches import gpt_oss
+    except Exception:
+        return False
+    return bool(getattr(gpt_oss, "_GPT_OSS_FLEX_SINK_ATTENTION_INSTALLED", False))
+
+
+def _in_padding_free_blocklist(model_types) -> bool:
+    return any(
+        x in PADDING_FREE_BLOCKLIST and not (x == "gpt_oss" and _gpt_oss_keeps_documents_apart())
+        for x in model_types
+    )
 
 
 def _should_pack(config) -> bool:
@@ -232,6 +272,16 @@ def _default_packing_env_on() -> bool:
     return value not in ("0", "false", "no", "off")
 
 
+def _keep_end_rows(dataset, config) -> bool:
+    """Pre-tokenized rows under keep_end: TRL's packer keeps their start, only the padding-free cap keeps the end."""
+    columns = getattr(dataset, "column_names", None)
+    return (
+        isinstance(columns, (list, tuple))
+        and "input_ids" in columns
+        and getattr(config, "truncation_mode", None) == "keep_end"
+    )
+
+
 def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     """A non-empty map-style text dataset in a layout TRL's packer tokenizes per document."""
     try:
@@ -244,19 +294,229 @@ def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     # Already packed: TRL's packer keeps input_ids only, so the stored documents would merge into one.
     if columns & {"seq_lengths", "position_ids"}:
         return False
+    if _keep_end_rows(dataset, config):
+        return False
     if formatting_func is not None:
         return True
     field = getattr(config, "dataset_text_field", None) or "text"
     return bool(columns & {"input_ids", field, "messages"}) or {"prompt", "completion"} <= columns
 
 
+# Max factor by which default packing may cut optimizer steps per epoch; more leaves runs undertrained.
+_DEFAULT_PACKING_MAX_FEWER_STEPS = 1.25
+
+
+def _steps_per_epoch(
+    items,
+    batch_size,
+    grad_accum,
+    drop_last = False,
+):
+    """Optimizer steps per epoch as transformers counts them on one process (0: the loader is empty)."""
+    batches = items // batch_size if drop_last else -(-items // batch_size)
+    return -(-batches // grad_accum)
+
+
+def _default_packing_batch(
+    documents,
+    rows,
+    batch_size,
+    grad_accum,
+    drop_last = False,
+):
+    """(batch size, gradient accumulation) for `rows` packed rows holding `documents` documents that keeps the
+    documents per optimizer step near batch_size x grad_accum, or None when even 1 x 1 packs too many.
+
+    Neither value grows, and the real (integer) optimizer steps per epoch drop by at most
+    `_DEFAULT_PACKING_MAX_FEWER_STEPS`."""
+    if documents <= 0 or rows <= 0 or batch_size < 1 or grad_accum < 1:
+        return None
+    unpacked = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
+    wanted = (
+        batch_size * grad_accum * rows / documents
+    )  # packed rows per step at the unpacked docs per step
+    best = None
+    for new_batch in range(1, batch_size + 1):
+        for new_accum in range(1, grad_accum + 1):
+            steps = _steps_per_epoch(rows, new_batch, new_accum, drop_last)
+            if steps < 1 or unpacked > _DEFAULT_PACKING_MAX_FEWER_STEPS * steps:
+                continue
+            # closest documents per step, then the larger batch (fewer micro-batches)
+            key = (abs(math.log(new_batch * new_accum / wanted)), -new_batch)
+            if best is None or key < best[0]:
+                best = (key, (new_batch, new_accum))
+    return None if best is None else best[1]
+
+
+def _restore_default_packing_batch(config):
+    """Undo the batch shape default packing chose, while the config still holds it."""
+    saved = getattr(config, "_unsloth_default_packing_batch", None)
+    if not saved:
+        return
+    setattr(config, "_unsloth_default_packing_batch", None)
+    (batch_size, grad_accum), chosen = saved
+    if (
+        getattr(config, "per_device_train_batch_size", None),
+        getattr(config, "gradient_accumulation_steps", None),
+    ) == chosen:
+        setattr(config, "per_device_train_batch_size", batch_size)
+        setattr(config, "gradient_accumulation_steps", grad_accum)
+
+
+def _detach_default_packing_batch(trainer, config):
+    """Gives the caller's config its own batch shape back; the trainer keeps the chosen one on a private copy."""
+    prepare = trainer.__dict__.get("_prepare_dataset")
+    if getattr(prepare, "_unsloth_default_packing_guard", False):
+        del trainer.__dict__["_prepare_dataset"]
+    if config is None or not getattr(config, "_unsloth_default_packing_batch", None):
+        return
+    if getattr(trainer, "args", None) is config:
+        private = copy.copy(config)
+        setattr(private, "_unsloth_default_packing_batch", None)
+        trainer.args = private
+    _restore_default_packing_batch(config)
+
+
+def _default_packing_batch_fixed_reason(config):
+    """Why default packing may not change this run's batch size and gradient accumulation, or None."""
+
+    def _env_true(name):
+        return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+    try:
+        world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
+    except ValueError:
+        world = 1
+    try:
+        world = max(world, int(getattr(config, "world_size", 1) or 1))
+    except Exception:
+        pass
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized():
+            world = max(world, int(dist.get_world_size()))
+    except Exception:
+        pass
+    if world > 1:
+        return f"distributed run (world size {world})"
+    if (
+        getattr(config, "deepspeed", None)
+        or getattr(config, "deepspeed_plugin", None) is not None
+        or getattr(config, "hf_deepspeed_config", None) is not None
+        or _env_true("ACCELERATE_USE_DEEPSPEED")
+    ):
+        return "DeepSpeed"
+    # transformers 4.x sizes the batch from this deprecated field when set, not per_device_train_batch_size.
+    if getattr(config, "per_gpu_train_batch_size", None):
+        return "per_gpu_train_batch_size"
+    accelerator_config = getattr(config, "accelerator_config", None)
+    grad_acc_kwargs = (
+        accelerator_config.get("gradient_accumulation_kwargs")
+        if isinstance(accelerator_config, dict)
+        else getattr(accelerator_config, "gradient_accumulation_kwargs", None)
+    )
+    # Trainer.__init__ replaces gradient_accumulation_steps with it.
+    if isinstance(grad_acc_kwargs, dict) and "num_steps" in grad_acc_kwargs:
+        return "accelerator_config gradient_accumulation_kwargs num_steps"
+    fsdp_config = getattr(config, "fsdp_config", None)
+    # transformers 4.x fills fsdp_config with default values even without FSDP.
+    fsdp_config_set = (isinstance(fsdp_config, str) and bool(fsdp_config.strip())) or (
+        isinstance(fsdp_config, dict)
+        and any(v not in (None, 0, False, "", [], {}) for v in fsdp_config.values())
+    )
+    if getattr(config, "fsdp", None) or fsdp_config_set or _env_true("ACCELERATE_USE_FSDP"):
+        return "FSDP"
+    if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE", "").strip() not in ("", "0"):
+        return "UNSLOTH_GLOBAL_BATCH_SIZE"
+    return None
+
+
+def _default_packing_batch_fixed(config):
+    """True (after printing why) when default packing must leave the batch alone and so stays off."""
+    reason = _default_packing_batch_fixed_reason(config)
+    if reason is None:
+        return False
+    print(
+        f"Unsloth: Default packing skipped: {reason}, where Unsloth cannot shrink the batch size and "
+        f"gradient accumulation to match, so packing would cut optimizer steps per epoch. Training unpacked; "
+        f"set packing = True in SFTConfig to pack anyway."
+    )
+    return True
+
+
+class _DefaultPackingSkipped(Exception):
+    """Raised from the train split's preparation to restart the trainer's __init__ without packing."""
+
+
+def _guard_default_packing_steps(trainer):
+    """TRL packs the train split before Trainer.__init__ reads the batch size, so it can still be shrunk here."""
+    prepare = getattr(trainer, "_prepare_dataset", None)
+    if prepare is None:
+        return
+    params = ("dataset", "processing_class", "args", "packing", "formatting_func", "dataset_name")
+    done = []
+
+    def guarded(*pargs, **pkwargs):
+        bound = dict(zip(params, pargs))
+        bound.update(pkwargs)
+        config = bound.get("args")
+        dataset = bound.get("dataset")
+        if (
+            done
+            or not bound.get("packing")
+            or bound.get("dataset_name") != "train"
+            or config is None
+        ):
+            return prepare(*pargs, **pkwargs)
+        done.append(True)
+        packed = prepare(*pargs, **pkwargs)
+        try:
+            documents, rows = len(dataset), len(packed)
+            batch_size = int(config.per_device_train_batch_size)
+            grad_accum = int(config.gradient_accumulation_steps)
+            drop_last = bool(getattr(config, "dataloader_drop_last", False))
+        except Exception:
+            return packed
+        chosen = _default_packing_batch(documents, rows, batch_size, grad_accum, drop_last)
+        unpacked_steps = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
+        if chosen is None:
+            packed_steps = _steps_per_epoch(rows, batch_size, grad_accum, drop_last)
+            # Restart __init__: the generated trainer caps pre-tokenized rows at max_length only when not packing.
+            raise _DefaultPackingSkipped(
+                f"Unsloth: Default packing skipped: {documents} documents fit {rows} packed rows, so batch size "
+                f"{batch_size} x gradient accumulation {grad_accum} would train {packed_steps} optimizer steps "
+                f"per epoch instead of {unpacked_steps}. Training unpacked; set packing = True in SFTConfig to "
+                f"pack anyway."
+            )
+        new_batch, new_accum = chosen
+        if (new_batch, new_accum) != (batch_size, grad_accum):
+            setattr(config, "per_device_train_batch_size", new_batch)
+            setattr(config, "gradient_accumulation_steps", new_accum)
+            setattr(config, "_unsloth_default_packing_batch", ((batch_size, grad_accum), chosen))
+            shape = (
+                f"Batch size x gradient accumulation {batch_size} x {grad_accum} -> {new_batch} x {new_accum} "
+                f"keeps"
+            )
+        else:
+            shape = f"Batch size x gradient accumulation {batch_size} x {grad_accum} keeps"
+        packed_steps = _steps_per_epoch(rows, new_batch, new_accum, drop_last)
+        trainer._unsloth_default_packing_note = (
+            f"Unsloth: Packing is on by default: {documents} documents -> {rows} packed rows. {shape} about "
+            f"{documents * new_batch * new_accum / rows:.1f} documents per optimizer step ({packed_steps} steps "
+            f"per epoch, {unpacked_steps} unpacked). Set packing = False in SFTConfig (or "
+            f"UNSLOTH_DEFAULT_PACKING=0) to turn it off."
+        )
+        return packed
+
+    guarded._unsloth_default_packing_guard = True
+    trainer._prepare_dataset = guarded
+
+
 _RESPONSES_ONLY_PACKED_ROWS = []
 
 
 def _responses_only_masks_packed_rows() -> bool:
-    """train_on_responses_only runs after the trainer packed its dataset. A masker reading a packed row as one
-    conversation trains the next document's system prompt and, with last_response_only, drops every earlier
-    answer, so default packing waits for one that masks each document (unsloth-zoo #2543)."""
+    """A masker reading a packed row as one conversation mislabels its documents (unsloth-zoo #2543)."""
     if _RESPONSES_ONLY_PACKED_ROWS:
         return _RESPONSES_ONLY_PACKED_ROWS[0]
     ok = False
@@ -284,21 +544,17 @@ def _responses_only_masks_packed_rows() -> bool:
     return ok
 
 
-def _pipeline_parallel_env_requested() -> bool:
+def _env_size_above_one(name) -> bool:
     try:
-        return int(os.environ.get("UNSLOTH_PP_SIZE", "1").strip() or 1) > 1
+        return int(os.environ.get(name, "1").strip() or 1) > 1
     except ValueError:
         return False
 
 
-def _cp_x_tp_env_requested() -> bool:
-    """UNSLOTH_CP_SIZE and UNSLOTH_TP_SIZE above 1 (UNSLOTH_PARALLEL writes both): packed rows are refused there."""
-    try:
-        cp = int(os.environ.get("UNSLOTH_CP_SIZE", "1").strip() or 1)
-        tp = int(os.environ.get("UNSLOTH_TP_SIZE", "1").strip() or 1)
-    except ValueError:
-        return False
-    return cp > 1 and tp > 1
+def _tp_cp_env_requested(cp_size = 1) -> bool:
+    """cp x tp refuses packed rows; TP alone does not (test_tp_packed_rows_gloo.py)."""
+    cp = (isinstance(cp_size, int) and cp_size > 1) or _env_size_above_one("UNSLOTH_CP_SIZE")
+    return cp and _env_size_above_one("UNSLOTH_TP_SIZE")
 
 
 def _should_auto_padding_free(config) -> bool:
@@ -307,10 +563,17 @@ def _should_auto_padding_free(config) -> bool:
     return getattr(config, "padding_free", None) is None
 
 
+def _padding_choice_mode():
+    try:
+        from unsloth.utils.padding_choice import padding_choice_mode
+        return padding_choice_mode()
+    except Exception:
+        return "auto"
+
+
 def _auto_padding_choice(
     original_init, model, config, train_dataset, processing_class, args, kwargs
 ):
-    """(use_padding_free, reason) for an unset `padding_free` (unsloth/utils/padding_choice.py)."""
     try:
         from unsloth.utils.padding_choice import decide_auto_padding_free
         try:
@@ -354,12 +617,7 @@ def _should_skip_auto_padding_free_error(exc: Exception) -> bool:
 
 
 def _bound_splits(original_init, args, kwargs):
-    """`(train_dataset, eval_dataset)` as the wrapped `__init__` will see them.
-
-    Bound through the signature rather than indexed positionally: TRL has moved
-    these parameters between releases, and a hardcoded index silently reads the
-    data collator on the version that did.
-    """
+    """Bound by signature: TRL has moved these parameters between releases, so a fixed index is unsafe."""
     try:
         bound = inspect.signature(original_init).bind_partial(None, *args, **kwargs)
     except Exception:
@@ -368,8 +626,7 @@ def _bound_splits(original_init, args, kwargs):
 
 
 def _wants_eval_logits(original_init, args, kwargs) -> bool:
-    """compute_metrics / preprocess_logits_for_metrics set UNSLOTH_RETURN_LOGITS, but only inside the
-    wrapped __init__, after the padding-free decision: read them here so they block it as the flag does."""
+    """The wrapped __init__ sets UNSLOTH_RETURN_LOGITS after the padding-free decision, so read the args here."""
     try:
         bound = inspect.signature(original_init).bind_partial(None, *args, **kwargs).arguments
     except Exception:
@@ -380,25 +637,7 @@ def _wants_eval_logits(original_init, args, kwargs) -> bool:
 
 
 def _cap_is_enforceable_without_padding_free(config, train, evals) -> bool:
-    """Whether dropping padding-free actually leaves something enforcing the cap.
-
-    This fallback only runs when the exact source-text match in `rl.py` missed
-    TRL's guard, which means the generated pre-tokenized truncation block was
-    never inserted either. Turning `padding_free` off keeps `max_length` for
-    TRL's collator, and that collator does not truncate: rows that already carry
-    `input_ids` reach the model at full length. So the retry would convert a
-    hard error into a silently uncapped run, which is strictly worse.
-
-    Raw splits are fine -- prep tokenizes them under `max_length`. Only rows that
-    are already tokenized are at risk, so scan for those and let the original
-    error propagate when any is over.
-
-    A packed split is fine too: the packer owns the overflow and chunks it, so
-    an overlength row there is not an unenforced cap. `packing` and
-    `eval_packing` are resolved separately because they can differ, and the
-    generated exact-match path already excludes eval-packed splits from its own
-    scan -- scanning them here refused a configuration that path accepts.
-    """
+    """TRL's collator does not truncate, so pre-tokenized rows over max_length would train silently uncapped."""
     cap = getattr(config, "max_length", None)
     if not cap:
         return True
@@ -501,13 +740,7 @@ def _route_vision_assistant_only_loss(
     train_dataset,
     eval_dataset = None,
 ):
-    """SFT `assistant_only_loss = True` on a vision run masks with Unsloth's train_on_responses_only.
-
-    TRL refuses vision assistant-only loss below transformers 5.18 and above it relies on processor
-    assistant masks; UnslothVisionDataCollator never read the flag. Called before TRL's __init__:
-    returns the collator to use and turns the flag off so TRL neither refuses nor masks again.
-    When the chat template's markers cannot be detected, nothing changes and TRL behaves as before.
-    Text runs are left to unsloth_zoo's dataset preparation."""
+    """Call before TRL's __init__: if markers are found, Unsloth masks vision runs and unsets assistant_only_loss."""
     requested = getattr(args, "assistant_only_loss", False) or getattr(
         args, "_unsloth_assistant_only_loss", False
     )
@@ -522,8 +755,7 @@ def _route_vision_assistant_only_loss(
             and (_is_vision_dataset(train_dataset) or _is_vision_eval_dataset(eval_dataset))
         )
         if not is_vision:
-            # Text run (or a foreign collator): keep the flag for unsloth_zoo / TRL, even when an
-            # earlier vision trainer built on these args turned it off.
+            # Keep the flag for unsloth_zoo / TRL, even when an earlier vision trainer on these args turned it off.
             args.assistant_only_loss = True
             return user_collator
     # A collator that already masks (user built, or routed by an earlier trainer) is not masked twice.
@@ -545,8 +777,7 @@ def _route_vision_assistant_only_loss(
                 **({} if preset else dict(instruction_part = parts[0], response_part = parts[1])),
             )
         except Exception as e:
-            # Same cases TRL cannot mask either (no template, no user / assistant exchange,
-            # unstable marker tokens): change nothing and let TRL behave as it always has.
+            # TRL cannot mask without a template, a user / assistant exchange and stable markers either: leave it to TRL.
             args.assistant_only_loss = True
             print(
                 "Unsloth: assistant_only_loss = True could not auto-detect the chat template's "
@@ -643,81 +874,6 @@ def _is_text_only_eval_dataset(dataset) -> bool:
     return _is_text_only_dataset(dataset)
 
 
-def _uses_multimodal_rope(model_config) -> bool:
-    """mRoPE models build a packed mask only from 4-row position_ids; 2D ids leak across docs."""
-    if model_config is None:
-        return True  # unknown: assume the worst
-    try:
-        stack = [model_config.to_dict()]
-    except Exception:
-        return True
-    seen = 0
-    while stack:
-        node = stack.pop()
-        seen += 1
-        if seen > 10_000:
-            return True
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in ("mrope_section", "mrope_interleaved"):
-                    return True
-                if key in ("rope_type", "type") and value == "mrope":
-                    return True
-                if isinstance(value, (dict, list, tuple)):
-                    stack.append(value)
-        elif isinstance(node, (list, tuple)):
-            stack.extend(x for x in node if isinstance(x, (dict, list, tuple)))
-    return False
-
-
-_KNOWN_MODEL_PACKAGES = ("transformers", "unsloth", "unsloth_zoo", "peft")
-
-
-def _packed_rows_verdict(model, model_config):
-    """Numeric check that packed rows keep documents apart, for mRoPE models (Qwen2-VL / 2.5-VL build no
-    packed mask from 2D position_ids) and remote-code / unknown classes. None (not probed), "as_is",
-    "text_prepended" (needs [4, B, T] position_ids, text plane first) or "mixes"."""
-    import torch
-
-    if model is None or isinstance(model, str) or not isinstance(model, torch.nn.Module):
-        return None
-    target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    mrope = _uses_multimodal_rope(model_config)
-    unknown = type(target).__module__.split(".")[0] not in _KNOWN_MODEL_PACKAGES
-    if not (mrope or unknown):
-        return None
-    # Verified per-document families; a backbone probe would also skip the hybrid varlen wrapper.
-    model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
-    if not unknown and model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS:
-        return None
-    cached = getattr(target, "_unsloth_packed_rows_verdict", None)
-    if cached is not None:
-        return cached
-    config = getattr(target, "config", None)
-    text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
-    vocab = getattr(text_config, "vocab_size", None)
-    if next(target.parameters(), None) is None or not isinstance(vocab, int) or vocab < 20:
-        return None
-    from .models.rl import _packing_honored, _text_prepended_position_ids
-
-    # Remote code probed whole (its head may drop position_ids); others at the backbone (compiled heads may return no logits).
-    probe = target
-    if not unknown:
-        probe = getattr(target, "model", None)
-        if not isinstance(probe, torch.nn.Module):
-            probe = getattr(target, "base_model", target)
-    verdict = "mixes"
-    if _packing_honored(probe, None, packed_lengths = True):
-        verdict = "as_is"
-    elif mrope and _packing_honored(probe, _text_prepended_position_ids, packed_lengths = True):
-        verdict = "text_prepended"
-    try:
-        target._unsloth_packed_rows_verdict = verdict
-    except Exception:
-        pass
-    return verdict
-
-
 def _install_text_prepended_position_ids(model):
     """Packed batches (they carry packed_seq_lengths) reach the model with [4, B, T] position_ids."""
     if getattr(model, "_unsloth_text_prepended_position_ids", False):
@@ -737,11 +893,6 @@ def _install_text_prepended_position_ids(model):
     model._unsloth_text_prepended_position_ids = True
 
 
-# mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
-# so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp (Qwen3.8-Flash-Next): its QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp"})
-
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
         {"gemma3", "gemma3_text", "gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text"}
@@ -751,26 +902,32 @@ _PROCESSOR_TEXT_PACKING_MODELS = (
 
 
 def _processor_text_only(
-    processing_class, data_collator, train_dataset, eval_dataset, model_config
+    processing_class,
+    data_collator,
+    train_dataset,
+    eval_dataset,
+    model_config,
+    model = None,
 ) -> bool:
-    """A processor on text-only rows tokenizes like its tokenizer, so packing is safe."""
+    """Text-only rows are safe to pack only where the model keeps packed documents apart."""
     if os.environ.get("UNSLOTH_PROCESSOR_TEXT_PACKING", "1").lower() in ("0", "false", "no", "off"):
-        return False
-    # Only families whose packed text rows are verified to equal each document alone.
-    if getattr(model_config, "model_type", None) not in _PROCESSOR_TEXT_PACKING_MODELS:
         return False
     # TRL < 1.10 refuses packing / padding-free for any processor; skip a doomed __init__.
     if Version(trl.__version__) < Version("1.10.0"):
         return False
     if data_collator is not None:
         return False
-    if getattr(
-        model_config, "model_type", None
-    ) not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS and _uses_multimodal_rope(model_config):
-        return False
     if getattr(processing_class, "tokenizer", None) is None:
         return False
-    return _is_text_only_dataset(train_dataset) and _is_text_only_eval_dataset(eval_dataset)
+    if not (_is_text_only_dataset(train_dataset) and _is_text_only_eval_dataset(eval_dataset)):
+        return False
+    model_type = getattr(model_config, "model_type", None)
+    if model_type in _PROCESSOR_TEXT_PACKING_MODELS and (
+        model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
+        or not _uses_multimodal_rope(model_config)
+    ):
+        return True
+    return _packed_rows_kept_apart(model, model_config)
 
 
 # TRL < 1.10 raises the first two for any processor; 1.10+ the last two when a sample holds images.
@@ -787,21 +944,8 @@ def _is_trl_vlm_packing_rejection(exc: Exception) -> bool:
     return any(msg in message for msg in _TRL_VLM_PACKING_REJECTIONS)
 
 
-_HYBRID_CONFIG_MARKERS = (
-    "linear_conv_kernel_dim",
-    "linear_key_head_dim",
-    "linear_value_head_dim",
-    "full_attention_interval",
-)
-
-
 def _delegating_module_wrappers():
-    """Wrappers whose forward is variadic over a real model, and the attribute holding it.
-
-    Safe to follow where `PreTrainedModel.base_model` is not, because the attribute
-    below IS the checkpoint rather than an inner decoder. Resolved tolerantly: FSDP
-    and dynamo have both moved between torch versions.
-    """
+    """Wrappers with a variadic forward, and the attribute holding the checkpoint, not an inner decoder."""
     found = []
     for module_path, name, attribute in (
         ("torch.nn.parallel", "DataParallel", "module"),
@@ -820,12 +964,7 @@ _DELEGATING_MODULE_WRAPPERS = _delegating_module_wrappers()
 
 
 def _mixed_adapter_wrappers():
-    """PEFT's mixed-adapter wrapper, and the path to the checkpoint under it.
-
-    `PeftMixedModel` has no `get_base_model()`, so the unwrap below stops on its
-    variadic forward. The path is PEFT's own accessor (peft_model.py:1083) for any
-    config that is not prompt-learning, which mixed adapters cannot be.
-    """
+    """PeftMixedModel has no get_base_model(); base_model.model is PEFT's own path to the checkpoint."""
     try:
         from peft import PeftMixedModel
         return ((PeftMixedModel, ("base_model", "model")),)
@@ -845,13 +984,7 @@ def _attribute_path(obj, path):
 
 
 def _forward_accepts_packing_kwargs(model, name = "packed_seq_lengths") -> bool:
-    """Can this model's forward be handed the packing metadata at all?
-
-    Padding-free passes `packed_seq_lengths` down, and a forward naming neither it
-    nor **kwargs raises TypeError on the first step (microsoft/Phi-4-reasoning-vision-15B).
-    Unknown or uninspectable answers True: refusing on an unreadable signature would
-    disable padding-free for models that support it.
-    """
+    """Unknown signatures answer True, so padding-free is not disabled for models that support it."""
     if model is None or isinstance(model, str):
         return True
     # Adapter wrappers forward **kwargs, so stop at the checkpoint underneath, not the inner decoder.
@@ -901,7 +1034,6 @@ def _forward_accepts_packing_kwargs(model, name = "packed_seq_lengths") -> bool:
 
 
 def _forward_signature_accepts_packing(forward, name = "packed_seq_lengths") -> bool:
-    """Signature check for a class or instance; shared so the two never disagree on padding-free."""
     if forward is None:
         return True
     try:
@@ -914,13 +1046,7 @@ def _forward_signature_accepts_packing(forward, name = "packed_seq_lengths") -> 
 
 
 def _resolve_string_model_class(model_name, model_config, config_arg):
-    """The class TRL is about to build, resolved from the config and no weights.
-
-    A string `model=` has no forward to read, so without this the gate can only fail
-    open and then refuse after `__init__`. `from_pretrained` is never called, so this
-    costs at most the modeling module. Returns None when the class cannot be named,
-    leaving the post-init check as the backstop rather than guessing.
-    """
+    """Resolved from the config; `from_pretrained` is never called. None leaves the post-init check as backstop."""
     if not isinstance(model_name, str) or model_config is None:
         return None
 
@@ -934,7 +1060,6 @@ def _resolve_string_model_class(model_name, model_config, config_arg):
         if isinstance(resolved, type):
             return resolved
 
-    # Then the auto mappings keyed by config class: lazy, and in-tree only.
     try:
         from transformers.models.auto import modeling_auto
     except Exception:
@@ -955,21 +1080,13 @@ def _resolve_string_model_class(model_name, model_config, config_arg):
         if isinstance(resolved, type):
             return resolved
 
-    # Remote code LAST: resolving `auto_map` imports and executes a module from the
-    # repo, and a checkpoint can carry a native `architectures` alongside it, so trying
-    # it first would run code nothing else in the stack would have run.
-    #
-    # The grant is read by membership, as `_resolve_string_model_config` reads it, so an
-    # explicit `model_init_kwargs["trust_remote_code"] = None` keeps its falsy meaning.
-    # Disagreeing with that function would execute a module under a grant the config
-    # load itself did not accept.
+    # Remote code last: resolving `auto_map` executes a module from the repo, even beside a native architecture.
     trust_remote_code = _string_model_trust_remote_code(config_arg)
     init_kwargs = getattr(config_arg, "model_init_kwargs", None) or {}
 
     auto_map = getattr(model_config, "auto_map", None) or {}
     if not trust_remote_code or not isinstance(auto_map, dict):
         return None
-    # Same auth keys as the config fetch, including the deprecated `use_auth_token` alias.
     forward = {
         key: init_kwargs[key]
         for key in (
@@ -1007,55 +1124,25 @@ def _string_model_trust_remote_code(config_arg):
     return getattr(config_arg, "trust_remote_code", None)
 
 
-def _is_hybrid_linear_attention_model(model) -> bool:
-    """Hybrid linear-attention/state-space models with causal conv1d leak state across packed
-    sequences, so they must not be packed; detected by structural evidence, not model name."""
-    if model is None:
+def _dispatches_batches(config) -> bool:
+    accelerator_config = getattr(config, "accelerator_config", None)
+    if isinstance(accelerator_config, dict):
+        return accelerator_config.get("dispatch_batches") is True
+    return getattr(accelerator_config, "dispatch_batches", None) is True
+
+
+def _is_streaming_dataset(dataset) -> bool:
+    if dataset is None:
         return False
-
-    # Config-level: explicit hybrid layer schedule or linear-attn markers.
-    for config in (
-        getattr(model, "config", None),
-        getattr(getattr(model, "config", None), "text_config", None),
-    ):
-        if config is None:
-            continue
-        layer_types = getattr(config, "layer_types", None)
-        if isinstance(layer_types, (list, tuple)) and any(
-            isinstance(t, str) and "linear_attention" in t for t in layer_types
-        ):
-            return True
-        if any(hasattr(config, marker) for marker in _HYBRID_CONFIG_MARKERS):
-            return True
-
-    # Module-level: any recurrent / causal-conv mixer, whether or not the varlen shim can serve it.
-    modules = getattr(model, "modules", None)
-    if modules is None:
-        return _config_has_stateful_mixer(
-            getattr(model, "config", None),
-            trust_remote_code = bool(getattr(model, "trust_remote_code", False)),
-        )
-    return any(_stateful_mixer_kind(module) is not None for module in modules())
-
-
-def _config_has_stateful_mixer(config, trust_remote_code = False) -> bool:
-    # A string model= only has its config here: build it on the meta device and classify its modules.
-    if config is None or not hasattr(config, "model_type"):
-        return False
+    if isinstance(dataset, dict):
+        return any(_is_streaming_dataset(split) for split in dataset.values())
     try:
         import torch
-        from transformers import AutoModel, AutoModelForCausalLM
-        with torch.device("meta"):
-            try:
-                model = AutoModelForCausalLM.from_config(
-                    config, trust_remote_code = trust_remote_code
-                )
-            except Exception:
-                model = AutoModel.from_config(config, trust_remote_code = trust_remote_code)
+        if isinstance(dataset, torch.utils.data.IterableDataset):
+            return True
     except Exception:
-        # Unclassifiable remote code may hide a recurrent mixer: fail closed.
-        return bool(trust_remote_code and getattr(config, "auto_map", None))
-    return any(_stateful_mixer_kind(module) is not None for module in model.modules())
+        pass
+    return any(cls.__name__ == "IterableDataset" for cls in type(dataset).__mro__)
 
 
 def _resolve_string_model_config(model_name, config_arg):
@@ -1078,7 +1165,7 @@ def _resolve_string_model_config(model_name, config_arg):
             )
             if key in init_kwargs
         }
-        # Honour top-level trust_remote_code as TRL setdefault does, or a remote hybrid skips the guard
+        # Honour top-level trust_remote_code as TRL does, or a remote hybrid skips the guard.
         top_level_trust_remote_code = getattr(config_arg, "trust_remote_code", None)
         if top_level_trust_remote_code is not None:
             forward.setdefault("trust_remote_code", top_level_trust_remote_code)
@@ -1088,21 +1175,18 @@ def _resolve_string_model_config(model_name, config_arg):
 
 
 def _chunked_loss_bypasses_forward(config) -> bool:
-    """TRL's default ``loss_type="chunked_nll"`` patches the model forward and calls
-    the backbone directly, so a forward wrapper never runs. Detect it so hybrid
-    packing stays on the padded path instead of silently skipping the varlen shim."""
+    """TRL's default chunked_nll loss calls the backbone directly, so a forward wrapper never runs."""
     try:
         import trl.trainer.sft_trainer as _sft_trainer
     except Exception:
         return False
     if not hasattr(_sft_trainer, "_patch_chunked_ce_lm_head"):
-        return False  # TRL has no chunked-CE path -> forward is not bypassed
+        return False
     if getattr(config, "use_liger_kernel", False):
         return False  # liger forces loss_type="nll" -> normal forward
     return getattr(config, "loss_type", None) in (None, "chunked_nll")
 
 
-# Unsloth gradient accumulation fix.
 from transformers import __version__ as transformers_version, ProcessorMixin
 
 if Version(transformers_version) > Version("4.45.2"):
@@ -1135,11 +1219,7 @@ except:
 
 @dataclass
 class QGaloreConfig:
-    """Configuration for Q-GaLore optimizer integration.
-
-    Pass an instance of this class to ``UnslothTrainingArguments`` (via
-    ``q_galore_config``) to enable Q-GaLore training.
-    """
+    """Q-GaLore settings; pass as `q_galore_config` to UnslothTrainingArguments."""
 
     rank: int = 256
     update_proj_gap: int = 200
@@ -1164,6 +1244,7 @@ _LORAPLUS_WITH_Q_GALORE = (
 
 class UnslothTrainingArguments(TrainingArguments):
     _unsloth_accepts_adamw_flash = True
+    _unsloth_accepts_muon = True
 
     def __init__(
         self,
@@ -1173,13 +1254,15 @@ class UnslothTrainingArguments(TrainingArguments):
         loraplus_lr_ratio: Optional[float] = None,
         **kwargs,
     ):
-        # LoRA+ (arXiv 2402.12354): lora_B trains at learning_rate * loraplus_lr_ratio; 16 is the paper's pick.
+        # LoRA+ (arXiv 2402.12354): lora_B trains at learning_rate * loraplus_lr_ratio; the paper picks 16.
         if loraplus_lr_ratio is not None and not loraplus_lr_ratio > 0:
             raise ValueError(
                 f"Unsloth: loraplus_lr_ratio must be a positive number, got {loraplus_lr_ratio!r}."
             )
         if q_galore_config is not None and loraplus_lr_ratio is not None:
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
+        if kwargs.get("max_steps", -1) is None:
+            kwargs["max_steps"] = -1
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
@@ -1192,9 +1275,32 @@ class UnslothTrainingArguments(TrainingArguments):
             unmark_flash_adamw,
         )
 
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_8bit,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
         flash_adamw = is_flash_adamw(kwargs.get("optim", None))
         if flash_adamw:
             kwargs["optim"] = _FLASH_ADAMW_PLACEHOLDER
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
+        muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         # Not fields of the pristine SFTConfig captured at import.
         context_parallel = {
             "context_parallel_size": kwargs.pop("context_parallel_size", 1),
@@ -1212,6 +1318,14 @@ class UnslothTrainingArguments(TrainingArguments):
             mark_flash_adamw(self)
         else:
             unmark_flash_adamw(self)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
+        if muon or is_muon_marked(self):
+            mark_muon(self, eight_bit = muon_8bit)
+        else:
+            unmark_muon(self)
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
         if self.eval_steps is not None and self.eval_strategy != "steps":
@@ -1224,19 +1338,19 @@ class UnslothTrainingArguments(TrainingArguments):
 
 
 def _embedding_weight_ids(model):
-    """Full finetuning has no modules_to_save copy, so the trainable embedding and lm_head
-    are found by identity; matching on the PEFT name alone trained them at the base lr."""
     embedding_ids = set()
     for owner in (model, getattr(model, "module", None)):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
-                weight = getattr(getattr(owner, getter)(), "weight", None)
+                module = getattr(owner, getter)()
+                weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             except Exception:
                 continue
             if weight is not None:
                 embedding_ids.add(id(weight))
-        # transformers 4.x's default get_output_embeddings returns None even with an lm_head.
-        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+        # Transformers 4.x can return None despite having an lm_head.
+        head = getattr(owner, "lm_head", None)
+        weight = getattr(head, "weight", None) if _token_rows(head) is None else None
         if weight is not None:
             embedding_ids.add(id(weight))
     return embedding_ids
@@ -1251,14 +1365,14 @@ def _create_unsloth_optimizer(
     weight_decay = 0.0,
     decay_parameter_names = None,
     loraplus_lr_ratio = None,
+    pipeline_stage = False,
 ):
     lr = optimizer_kwargs["lr"]
+    split_embeddings = embedding_lr is not None
     if embedding_lr is None:
         embedding_lr = lr
-    # transformers puts weight_decay in optimizer_kwargs only for schedule-free and stable_adamw,
-    # so reading it from there alone meant the 0.0 default always won (Trainer.create_optimizer).
+    # transformers puts weight_decay in optimizer_kwargs only for schedule-free and stable_adamw.
     weight_decay = optimizer_kwargs.get("weight_decay", weight_decay)
-    # Trainer.get_decay_parameter_names excludes biases and norms; the default here decays all.
     if decay_parameter_names is None:
         decay_parameter_names = [name for name, _ in model.named_parameters()]
     decay_parameter_names = set(decay_parameter_names)
@@ -1268,22 +1382,44 @@ def _create_unsloth_optimizer(
         "embeddings": {},
     }
 
-    # A subset of non_embeddings, not its own dict: legacy resume replays the old two-group order.
     lora_plus_names = set()
+    getter_ids = _embedding_weight_ids(model)
+    # For trainable_token_indices, the getters' merged .weight is never the parameter the optimizer steps.
+    row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
+    factor_ids = _input_embedding_lora_ids(model) if split_embeddings else set()
+    embedding_ids = (
+        getter_ids | _embedding_module_weight_ids(model) | row_ids | factor_ids
+        if split_embeddings
+        else getter_ids
+    )
 
-    embedding_ids = _embedding_weight_ids(model)
-
-    # Name-only classification of releases before the identity match, kept to resume their checkpoints.
     previous_groups = {"non_embeddings": {}, "embeddings": {}}
+    base_groups = {"non_embeddings": {}, "embeddings": {}}
+    # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
+    module_groups = {"non_embeddings": {}, "embeddings": {}}
+    row_groups = {"non_embeddings": {}, "embeddings": {}}
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
         by_name = name.endswith("modules_to_save.default.weight")
         previous_groups["embeddings" if by_name else "non_embeddings"][name] = param
-        if by_name or id(param) in embedding_ids:
-            partial_name = name.removesuffix(".modules_to_save.default.weight")
+        was_embedding = by_name or id(param) in getter_ids
+        base_groups["embeddings" if was_embedding else "non_embeddings"][name] = param
+        is_embedding = id(param) in embedding_ids if split_embeddings else was_embedding
+        by_rows = is_embedding and id(param) not in factor_ids
+        by_module = by_rows and id(param) not in row_ids
+        module_groups["embeddings" if by_module else "non_embeddings"][name] = param
+        if factor_ids and row_ids:
+            row_groups["embeddings" if by_rows else "non_embeddings"][name] = param
+        if is_embedding:
+            partial_name = name.split(".token_adapter.")[0] if id(param) in row_ids else name
+            partial_name = partial_name.removesuffix(".modules_to_save.default.weight")
             partial_name = partial_name.removesuffix(".weight")
             partial_name = partial_name[partial_name.rfind(".") + 1 :]
+            if id(param) in row_ids:
+                partial_name += " trainable token rows"
+            elif id(param) in factor_ids:
+                partial_name = name
             if embedding_lr != lr:
                 print(
                     f"Unsloth: Setting lr = {embedding_lr:.2e} instead of {lr:.2e} for {partial_name}."
@@ -1295,20 +1431,20 @@ def _create_unsloth_optimizer(
                 lora_plus_names.add(name)
 
     if loraplus_lr_ratio is not None:
-        if not lora_plus_names:
+        # A pipeline stage holds only its layers: pp_env checked the whole model for LoRA B before the split.
+        if not lora_plus_names and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, train "
                 "without FSDP1, or drop loraplus_lr_ratio."
             )
-        print(
-            f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
-            f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
-        )
+        if lora_plus_names:
+            print(
+                f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
+                f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
+            )
 
-    if require_embedding_match and not param_groups["embeddings"]:
-        # FSDP1 renames parameters, so modules_to_save matches nothing and the embedding lr would be dropped.
-        # Only on the delayed path: elsewhere an empty group is ordinary.
+    if require_embedding_match and not param_groups["embeddings"] and not base_groups["embeddings"]:
         raise ValueError(
             "Unsloth: embedding_learning_rate was requested but no embedding parameter "
             "matched after the model was wrapped, so the embeddings would train at the "
@@ -1316,9 +1452,7 @@ def _create_unsloth_optimizer(
             "without FSDP, or drop embedding_learning_rate."
         )
 
-    # Empty groups are dropped (a LoRA run trains no bias and no norm, so both no-decay ones are
-    # empty): AdafactorSchedule.get_lr reads group["params"][0] unguarded, and load_state_dict
-    # rejects a checkpoint whose group count differs, which would break resume.
+    # Empty groups are skipped: AdafactorSchedule reads each group's first parameter.
     def _layout(groups):
         grouped_parameters, roles = [], []
         for group, source, group_lr in (
@@ -1346,19 +1480,30 @@ def _create_unsloth_optimizer(
         return grouped_parameters, roles
 
     optimizer_grouped_parameters, group_roles = _layout(param_groups)
-    previous_layout = None
-    if len(previous_groups["embeddings"]) != len(param_groups["embeddings"]):
-        previous_grouped, _ = _layout(previous_groups)
-        previous_layout = (
-            [param for group in previous_grouped for param in group["params"]],
-            [len(group["params"]) for group in previous_grouped],
-            [group["lr"] for group in previous_grouped],
-        )
-        # Sizes alone cannot tell the layouts apart when only embeddings train: mark this one.
+    previous_layouts = {}
+    named = previous_groups["embeddings"].keys()
+    before = base_groups["embeddings"].keys()
+    current = param_groups["embeddings"].keys()
+    if named != current:
+        previous_layouts[None] = _group_layout(_layout(previous_groups)[0])
+    if named != before and before != current:
+        previous_layouts[True] = _group_layout(_layout(base_groups)[0])
+    module_keys = module_groups["embeddings"].keys()
+    if module_keys != current and module_keys != before:
+        previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(_layout(module_groups)[0])
+    if factor_ids and row_ids:
+        previous_layouts[_TOKEN_ROWS_SPLIT] = _group_layout(_layout(row_groups)[0])
+    if previous_layouts:
+        if factor_ids:
+            marker = _EMBEDDING_LORA_SPLIT
+        elif module_keys != current:
+            marker = _TOKEN_ROWS_SPLIT
+        else:
+            marker = _MODULE_IDENTITY_SPLIT if before != current else True
         for group in optimizer_grouped_parameters:
-            group[_EMBEDDING_SPLIT_MARKER] = True
+            group[_EMBEDDING_SPLIT_MARKER] = marker
     optimizer = optimizer_cls(optimizer_grouped_parameters, **optimizer_kwargs)
-    # Same as Trainer.create_optimizer: keep embedding optimizer state in 32 bits under 8-bit bnb.
+    # As in Trainer.create_optimizer: keep embedding optimizer state in 32 bits under 8-bit bnb.
     if "bitsandbytes" in str(optimizer_cls) and optimizer_kwargs.get("optim_bits", None) == 8:
         import bitsandbytes
         from torch import nn
@@ -1373,225 +1518,9 @@ def _create_unsloth_optimizer(
         + list(previous_groups["embeddings"].values()),
         legacy_sizes = (len(previous_groups["non_embeddings"]), len(previous_groups["embeddings"])),
         group_roles = group_roles,
-        previous_layout = previous_layout,
+        previous_layouts = previous_layouts,
     )
     return optimizer
-
-
-_LEGACY_ROLE_ORDER = ("non_embeddings", "embeddings")
-
-
-def _migrate_legacy_optimizer_state(
-    state_dict, optimizer, legacy_params, legacy_sizes, group_roles
-):
-    """A pre-split checkpoint rewritten into this optimizer's layout, or None to refuse.
-
-    Exact, not inferred: torch keys saved state by a parameter's position in the flat
-    concatenation of its groups, and the old layout (non-embeddings then embeddings, each
-    in `named_parameters` order) is reproducible from the model. Anything else returns
-    None and lets torch raise, since pairing a parameter with another parameter's moments
-    would corrupt the run in silence where today it stops.
-    """
-    saved_groups = state_dict.get("param_groups") or []
-    if len(saved_groups) != len(_LEGACY_ROLE_ORDER):
-        return None
-    # A LoRA+ group has no legacy counterpart to take hyperparameters from.
-    if any(role not in _LEGACY_ROLE_ORDER for role in group_roles):
-        return None
-    if tuple(len(g["params"]) for g in saved_groups) != tuple(legacy_sizes):
-        return None
-    saved_ids = [i for g in saved_groups for i in g["params"]]
-    if len(saved_ids) != len(legacy_params) or len(set(saved_ids)) != len(saved_ids):
-        return None
-
-    param_of_saved_id = dict(zip(saved_ids, legacy_params))
-    new_index_of_param = {
-        id(param): index
-        for index, param in enumerate(p for g in optimizer.param_groups for p in g["params"])
-    }
-    if len(new_index_of_param) != len(legacy_params):
-        return None
-    try:
-        remapped_state = {
-            new_index_of_param[id(param_of_saved_id[saved_id])]: value
-            for saved_id, value in state_dict["state"].items()
-        }
-    except KeyError:
-        return None
-
-    saved_of_role = dict(zip(_LEGACY_ROLE_ORDER, saved_groups))
-    cursor, migrated_groups = 0, []
-    for group, role in zip(optimizer.param_groups, group_roles):
-        size = len(group["params"])
-        # Saved group as the base so per-group optimizer state survives.
-        migrated = {key: value for key, value in group.items() if key != "params"}
-        migrated.update(
-            {key: value for key, value in saved_of_role[role].items() if key != "params"}
-        )
-        migrated["weight_decay"] = group["weight_decay"]
-        migrated["params"] = list(range(cursor, cursor + size))
-        migrated_groups.append(migrated)
-        cursor += size
-    return {"state": remapped_state, "param_groups": migrated_groups}
-
-
-_EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
-
-
-def _migrate_previous_layout_state(
-    state_dict, optimizer, previous_params, previous_sizes, previous_lrs
-):
-    """A checkpoint from before full finetuning embeddings got their own groups, or None.
-
-    Progress is read against the old group's built lr, not initial_lr, which ReduceLROnPlateau never sets.
-    """
-    saved_groups = state_dict.get("param_groups") or []
-    if any(g.get(_EMBEDDING_SPLIT_MARKER) for g in saved_groups):
-        return None
-    if [len(g["params"]) for g in saved_groups] != list(previous_sizes):
-        return None
-    saved_ids = [i for g in saved_groups for i in g["params"]]
-    new_index_of_param = {
-        id(param): index
-        for index, param in enumerate(p for g in optimizer.param_groups for p in g["params"])
-    }
-    if not (len(set(saved_ids)) == len(new_index_of_param) == len(previous_params)):
-        return None
-    param_of_saved_id = dict(zip(saved_ids, previous_params))
-    saved_index_of_param = {
-        id(param_of_saved_id[i]): index
-        for index, group in enumerate(saved_groups)
-        for i in group["params"]
-    }
-    try:
-        remapped_state = {
-            new_index_of_param[id(param_of_saved_id[saved_id])]: value
-            for saved_id, value in state_dict["state"].items()
-        }
-    except KeyError:
-        return None
-
-    cursor, migrated_groups = 0, []
-    for group in optimizer.param_groups:
-        index = saved_index_of_param[id(group["params"][0])]
-        saved = saved_groups[index]
-        base_lr = group.get("initial_lr", group["lr"])
-        progress = saved["lr"] / previous_lrs[index] if previous_lrs[index] else 1.0
-        migrated = {key: value for key, value in saved.items() if key != "params"}
-        migrated.update(lr = base_lr * progress, weight_decay = group["weight_decay"])
-        if "initial_lr" in migrated:
-            migrated["initial_lr"] = base_lr
-        migrated[_EMBEDDING_SPLIT_MARKER] = True
-        migrated["params"] = list(range(cursor, cursor + len(group["params"])))
-        migrated_groups.append(migrated)
-        cursor += len(group["params"])
-    return {"state": remapped_state, "param_groups": migrated_groups}
-
-
-def _unsloth_base_optimizer(optimizer):
-    """The optimizer we built, through any wrapper, or None.
-
-    `accelerator.prepare` swaps in an `AcceleratedOptimizer`, which defines no
-    `__getattr__`, so asking it directly finds nothing and the hook silently no-ops.
-    """
-    seen = 0
-    while optimizer is not None and seen < 8:
-        if "_unsloth_group_roles" in optimizer.__dict__:
-            return optimizer
-        optimizer = getattr(optimizer, "optimizer", None)
-        seen += 1
-    return None
-
-
-def _install_legacy_scheduler_resume(scheduler, optimizer):
-    """The same remap for the scheduler, which keys `base_lrs` by group too.
-
-    Fixing only the optimizer moves the failure one line later: `load_state_dict` overwrites
-    `base_lrs` wholesale, and the next step raises from `zip(..., strict=True)`.
-    """
-    built = _unsloth_base_optimizer(optimizer)
-    if built is None:
-        return scheduler
-    roles = built._unsloth_group_roles
-    base = type(scheduler)
-    if getattr(base, "_unsloth_legacy_resume", False):
-        return scheduler
-
-    # On a per-instance subclass, not the instance: an instance attribute lands in state_dict and
-    # torch.save cannot pickle it.
-    def load_state_dict(self, state_dict):
-        state_dict = dict(state_dict)
-        if getattr(built, "_unsloth_loaded_previous", False):
-            # Per-group lists of the old layout: keep the ones built from this optimizer.
-            for key in ("base_lrs", "_last_lr", "min_lrs", "max_lrs", "_init_lrs"):
-                state_dict.pop(key, None)
-            base.load_state_dict(self, state_dict)
-            self._last_lr = [group["lr"] for group in self.optimizer.param_groups]
-            return
-        # Remap only when the optimizer just migrated; length alone cannot tell legacy pairs apart.
-        if not getattr(built, "_unsloth_loaded_legacy", False):
-            return base.load_state_dict(self, state_dict)
-        for key in ("base_lrs", "_last_lr", "min_lrs"):
-            saved = state_dict.get(key)
-            if isinstance(saved, list) and len(saved) == len(_LEGACY_ROLE_ORDER):
-                by_role = dict(zip(_LEGACY_ROLE_ORDER, saved))
-                state_dict[key] = [by_role[role] for role in roles]
-        return base.load_state_dict(self, state_dict)
-
-    scheduler.__class__ = type(
-        base.__name__,
-        (base,),
-        {"load_state_dict": load_state_dict, "_unsloth_legacy_resume": True},
-    )
-    return scheduler
-
-
-def _install_legacy_resume(
-    optimizer,
-    legacy_params,
-    legacy_sizes,
-    group_roles,
-    previous_layout = None,
-):
-    """Let `load_state_dict` accept a checkpoint written before the decay split."""
-    optimizer._unsloth_group_roles = list(group_roles)
-    original = optimizer.load_state_dict
-
-    @wraps(original)
-    def load_state_dict(state_dict):
-        saved = state_dict.get("param_groups") or []
-        previous = None
-        if previous_layout is not None:
-            previous = _migrate_previous_layout_state(state_dict, optimizer, *previous_layout)
-        optimizer._unsloth_loaded_previous = previous is not None
-        if previous is not None:
-            print(
-                "Unsloth: moving the embeddings of a checkpoint saved before full finetuning "
-                "used embedding_learning_rate into their own optimizer group."
-            )
-            optimizer._unsloth_loaded_legacy = False
-            return original(previous)
-        # Every recognisably legacy checkpoint, not only reshaped ones: torch takes group
-        # hyperparameters from the saved dict, so a LoRA resume, where the layouts coincide,
-        # would otherwise reload the 0.0 this change exists to correct.
-        migrated = _migrate_legacy_optimizer_state(
-            state_dict, optimizer, legacy_params, legacy_sizes, group_roles
-        )
-        # transformers loads the optimizer first, so this is what the scheduler hook reads.
-        optimizer._unsloth_loaded_legacy = migrated is not None
-        if migrated is not None:
-            if [len(group["params"]) for group in saved] != [
-                len(group["params"]) for group in optimizer.param_groups
-            ]:
-                print(
-                    f"Unsloth: remapping {len(saved)} optimizer parameter group(s) from a "
-                    f"checkpoint saved before weight decay was split out onto "
-                    f"{len(optimizer.param_groups)}."
-                )
-            state_dict = migrated
-        return original(state_dict)
-
-    optimizer.load_state_dict = load_state_dict
 
 
 _SUPER_CREATE_OPTIMIZER_TAKES_MODEL = None
@@ -1609,6 +1538,27 @@ def _super_create_optimizer_takes_model():
     return _SUPER_CREATE_OPTIMIZER_TAKES_MODEL
 
 
+# UNSLOTH_NVTX is read once, at import; changing it afterwards has no effect.
+from .utils.nvtx_ranges import (
+    NVTX_ENABLED as _NVTX_ENABLED,
+    maybe_install_nvtx_ranges as _maybe_install_nvtx_ranges,
+)
+
+
+def _stock_create_optimizer(trainer, model = None):
+    """Plain TRL trainers arrive through rl.py's routing wrapper, where super() would raise: run the wrapped one."""
+    if isinstance(trainer, UnslothTrainer):
+        parent = super(UnslothTrainer, trainer).create_optimizer
+    else:
+        method = type(trainer).create_optimizer
+        while getattr(method, "_unsloth_lr_groups", False) and hasattr(method, "__wrapped__"):
+            method = method.__wrapped__
+        parent = method.__get__(trainer)
+    if model is not None and _super_create_optimizer_takes_model():
+        return parent(model)
+    return parent()
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -1620,7 +1570,9 @@ class UnslothTrainer(SFTTrainer):
             if getattr(self.args, "loraplus_lr_ratio", None) is not None:
                 raise ValueError(_LORAPLUS_WITH_Q_GALORE)
             embedding_lr = getattr(self.args, "embedding_learning_rate", None)
-            return self._create_q_galore_optimizer(
+            # Class-qualified: plain TRL trainers reach this through rl.py's LoRA+ routing.
+            return UnslothTrainer._create_q_galore_optimizer(
+                self,
                 q_galore_config,
                 embedding_lr,
                 model = target_model,
@@ -1632,6 +1584,15 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        # Pipeline parallel: this stage's parameters only; models/pp_env.py checked the whole model at init.
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if (
+            pipeline_stage
+            and self.optimizer is None
+            and not any(p.requires_grad for p in target_model.parameters())
+        ):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _stock_create_optimizer(self, model)
 
         if self.optimizer is None:
             # Trainer.create_optimizer prefers a user optimizer_cls_and_kwargs over args.optim.
@@ -1640,16 +1601,29 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
-                optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(self.args)
+                from unsloth.optimizers.muon import is_muon_marked
+
+                # Both pick embedding weights off the model.
+                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args, target_model
+                    )
+                else:
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args
+                    )
             self.optimizer = _create_unsloth_optimizer(
                 target_model,
                 optimizer_cls,
                 optimizer_kwargs,
                 embedding_learning_rate,
-                require_embedding_match = model is not None and embedding_learning_rate is not None,
+                require_embedding_match = (
+                    model is not None and embedding_learning_rate is not None and not pipeline_stage
+                ),
                 weight_decay = self.args.weight_decay,
                 decay_parameter_names = self.get_decay_parameter_names(target_model),
                 loraplus_lr_ratio = loraplus_lr_ratio,
+                pipeline_stage = pipeline_stage,
             )
         return self.optimizer
 
@@ -1667,7 +1641,6 @@ class UnslothTrainer(SFTTrainer):
         embedding_lr = None,
         model = None,
     ):
-        """Build the Q-GaLore optimizer from a QGaloreConfig. ``model`` defaults to self.model."""
         if model is None:
             model = self.model
         from unsloth.optimizers.q_galore_adamw import (
@@ -1699,34 +1672,29 @@ class UnslothTrainer(SFTTrainer):
         )
 
         if not any("rank" in group for group in param_groups):
-            # FSDP1 gives 1-D views that Q-GaLore's 2-D selection never matches, so raise, not run
-            # plain AdamW.
+            # FSDP1 1-D views never match Q-GaLore's 2-D selection; raise, not plain AdamW.
             raise ValueError(
                 "Unsloth: Q-GaLore was requested but no parameter matched, so the run would "
                 "silently be ordinary AdamW 8bit. Projection needs 2-D parameters; under FSDP "
-                "they arrive 1-D (flattened or sharded). Use FSDP2, train without FSDP, or set "
+                "they arrive 1-D (flattened or sharded), and native FSDP2 (UNSLOTH_FSDP2=1) "
+                "refuses Q-GaLore too. Train without FSDP (one GPU or DDP), or set "
                 "q_galore_config = None."
             )
 
         if embedding_lr is not None:
-            # Fast param -> name lookup, O(N) instead of O(N*M).
             param_to_name = {id(p): name for name, p in model.named_parameters()}
-            embedding_ids = _embedding_weight_ids(model)
+            embedding_ids = _embedding_weight_ids(model) | _embedding_module_weight_ids(model)
 
             new_groups = []
             for group in param_groups:
                 if "rank" in group:
-                    # GaLore group: keep as-is, since no embeddings are here.
                     new_groups.append(group)
                     continue
-                # Non-GaLore group: split out embedding params.
                 embed_params = []
                 other_params = []
                 for p in group["params"]:
                     name = param_to_name.get(id(p))
-                    if name and (
-                        name.endswith("modules_to_save.default.weight") or id(p) in embedding_ids
-                    ):
+                    if name and id(p) in embedding_ids:
                         partial_name = name.removesuffix(".modules_to_save.default.weight")
                         partial_name = partial_name.removesuffix(".weight")
                         partial_name = partial_name[partial_name.rfind(".") + 1 :]
@@ -1753,6 +1721,7 @@ class UnslothTrainer(SFTTrainer):
             weight_decay = weight_decay,
             betas = (self.args.adam_beta1, self.args.adam_beta2),
             eps = self.args.adam_epsilon,
+            seed = getattr(self.args, "seed", 3407),
         )
 
         if config.weight_quant:
@@ -1776,13 +1745,8 @@ class UnslothTrainer(SFTTrainer):
         return self.optimizer
 
 
-# From trl >= 0.13.0 several params are passed to the trainer differently; patch to make the transition smooth.
 def _resolve_trainer_params(trainer_class, init_fn):
-    """Resolve the real named parameters for a trainer __init__.
-
-    Some TRL trainers are thin ``*args, **kwargs`` wrappers; for those, walk the
-    MRO and return the first parent with real named parameters.
-    """
+    """Some TRL trainers are thin `*args, **kwargs` wrappers: use the first MRO parent with named parameters."""
     params = inspect.signature(init_fn).parameters
     named = {
         k
@@ -1793,7 +1757,6 @@ def _resolve_trainer_params(trainer_class, init_fn):
     if named:
         return set(params.keys())
 
-    # Thin wrapper detected: walk the MRO for the real signature.
     for cls in trainer_class.__mro__[1:]:
         if cls is object:
             continue
@@ -1851,13 +1814,13 @@ def _ensure_warnings_issued(model):
         if existing is None:
             model.warnings_issued = {}
         else:
-            # Preserve a non-dict value rather than discard it; trl only ever writes one boolean key.
+            # Preserve a non-dict value rather than discard it.
             try:
                 model.warnings_issued = dict(existing)
             except Exception:
                 model.warnings_issued = {}
     except Exception:
-        # A model refusing the assignment is trl's to report, not ours to turn into a different traceback.
+        # A model refusing the assignment is trl's to report.
         pass
 
 
@@ -1867,13 +1830,7 @@ def _route_unknown_trainer_kwargs(
     notify = None,
     already_supplied = None,
 ):
-    """Split names neither side declares into `(to_config, to_trainer)` using
-    `rl_config_compat`'s rename/retire policy, which otherwise only runs when a
-    config is built; unrecognised names go back to the trainer call to raise there.
-
-    `already_supplied` uses presence, not a default comparison, because `kwargs`
-    holds only what the caller typed, so an explicit new name is never overwritten.
-    """
+    """Split unknown names into `(to_config, to_trainer)`; unrecognised ones go to the trainer call to raise."""
     if not unknown:
         return {}, {}
 
@@ -1885,7 +1842,7 @@ def _route_unknown_trainer_kwargs(
             rename_value_is_unset,
         )
     except Exception:
-        # tests/ AST-load this function into a bare namespace and supply the classifier through globals().
+        # Tests AST-load this function into a bare namespace and supply the classifier through globals().
         classify_config_kwarg = globals().get("classify_config_kwarg")
         rename_source = globals().get("rename_source", lambda key: "TRL")
         removal_source = globals().get("removal_source", lambda key: "TRL")
@@ -1893,7 +1850,6 @@ def _route_unknown_trainer_kwargs(
             "rename_value_is_unset", lambda cls, name, value: False
         )
         if classify_config_kwarg is None:
-            # Unreachable in a real install; keep the value on the trainer.
             return {}, dict(unknown)
 
     if notify is None:
@@ -1910,7 +1866,7 @@ def _route_unknown_trainer_kwargs(
         if verdict == "accepted":
             to_config[key] = value
         elif verdict == "rename":
-            # A legacy Optional at its `None` default says nothing, so it must not replace a real value.
+            # A legacy Optional at its `None` default must not replace a real value.
             if rename_value_is_unset(config_class, detail, value):
                 continue
             if already_supplied and detail in already_supplied:
@@ -1953,7 +1909,18 @@ def _backwards_compatible_trainer(trainer_class, config_class):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
-        # tokenizer is now processing_class.
+        names = list(inspect.signature(original_init).parameters)[1:]
+        index = names.index("args") if "args" in names else len(args)
+        if len(args) > index:
+            from transformers import TrainingArguments
+
+            # Rebuilt below like a keyword one: trl does it after the length is set and cuts SFT rows to 1024 tokens.
+            if isinstance(args[index], TrainingArguments) and not isinstance(
+                args[index], _config_family(config_class)
+            ):
+                kwargs = dict(**dict(zip(names, args)), **kwargs)
+                args = ()
+
         trainer_params = _resolve_trainer_params(trainer_class, original_init)
 
         if "processing_class" in trainer_params and "tokenizer" in kwargs:
@@ -1966,7 +1933,6 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             trainer_params.discard("self")
             trainer_params.discard("args")
 
-            # Fields that should be passed to Config init.
             config_fields = {
                 field.name: field for field in dataclasses.fields(config_class) if field.init
             }
@@ -1977,14 +1943,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 if hasattr(training_args, name)
             }
 
-            # Params in Config but not in TrainingArguments.
             from transformers import TrainingArguments
 
             moved_params = set(inspect.signature(config_class).parameters.keys()) - set(
                 inspect.signature(TrainingArguments).parameters.keys()
             )
 
-            # Separate kwargs into trainer kwargs and config kwargs.
             trainer_kwargs = {}
             additional_config_kwargs = {}
             unknown_kwargs = {}
@@ -1995,7 +1959,6 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 elif key in moved_params or key in config_fields:
                     additional_config_kwargs[key] = value
                 else:
-                    # Filing this with the config kwargs dropped it in silence.
                     unknown_kwargs[key] = value
 
             migrated, unroutable = _route_unknown_trainer_kwargs(
@@ -2012,7 +1975,7 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             if not isinstance(training_args, TrainingArguments):
                 config = config_class(**config_dict)
             elif not isinstance(training_args, _config_family(config_class)):
-                # Plain TrainingArguments: trl rebuilds via to_dict(), dropping setattr'd kwargs, so rebuild here as trl does.
+                # trl rebuilds plain TrainingArguments via to_dict(), dropping setattr'd kwargs, so rebuild here.
                 dict_args = training_args.to_dict()
                 dict_args["hub_token"] = training_args.hub_token
                 dict_args.pop("push_to_hub_token", None)
@@ -2021,11 +1984,9 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 # Every trl config subclasses TrainingArguments: set moved values on the caller's config.
                 config = training_args
                 for key, value in additional_config_kwargs.items():
-                    # `migrated` keys are already known to be accepted here.
                     if key in config_fields or key in moved_params or key in migrated:
                         setattr(config, key, value)
 
-            # Reconstruct kwargs for Trainer.
             kwargs = trainer_kwargs
             kwargs["args"] = config
         _ensure_warnings_issued(args[0] if args else kwargs.get("model"))
@@ -2036,12 +1997,33 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 add_mfu_callback(self)
             except Exception as exc:
                 logger.warning(f"Unsloth: could not enable MFU logging ({exc}).")
+        if os.environ.get("UNSLOTH_LOG_MOE_LOAD", "0") not in ("", "0"):
+            try:
+                from .utils.moe_load import add_moe_load_callback, moe_load_interval
+                if moe_load_interval() > 0:
+                    add_moe_load_callback(self)
+            except Exception as exc:
+                logger.warning(f"Unsloth: could not enable MoE routing load logging ({exc}).")
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
             try:
                 from .utils.run_report import install_memory_report
                 install_memory_report(self)
             except Exception as exc:
                 logger.warning(f"Unsloth: could not enable the memory report ({exc}).")
+        if os.environ.get("UNSLOTH_SYNC_REPORT", "0") != "0":
+            try:
+                from .utils.run_report import install_sync_report
+                install_sync_report(self)
+            except Exception as exc:
+                logger.warning(f"Unsloth: could not enable the sync report ({exc}).")
+        if os.environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
+            try:
+                from .utils.nonfinite_debug import install_nonfinite_debug
+                install_nonfinite_debug(self)
+            except Exception as exc:
+                logger.warning(f"Unsloth: could not enable the non-finite module check ({exc}).")
+        if _NVTX_ENABLED:
+            _maybe_install_nvtx_ranges(self)
 
     return new_init
 
@@ -2062,7 +2044,11 @@ def _patch_sft_trainer_auto_packing(trl_module):
             config_arg = args[1]
         else:
             config_arg = kwargs.get("args")
-        # The mark lets a config reused for another trainer decide again, unless the user changed packing since.
+        # Set by a restart after default packing was skipped or refused: build this trainer unpacked.
+        default_packing_off = self.__dict__.pop("_unsloth_default_packing_off", False)
+        if config_arg is not None:
+            _restore_default_packing_batch(config_arg)
+        # A config reused for another trainer decides again, unless the user changed packing since.
         packing_unset = config_arg is not None and (
             getattr(config_arg, "packing", False) is None
             or (
@@ -2085,6 +2071,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(config_arg, "_unsloth_padding_free_auto", False)
 
         model = args[0] if len(args) >= 1 else kwargs.get("model")
+        by_position = inspect.signature(original_init).bind_partial(self, *args).arguments
+        _split_before_check(model, {**by_position, "kwargs": kwargs})
         model_config = None
         model_types = ()
         is_vlm = False
@@ -2096,11 +2084,10 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if model is not None:
             model_config = getattr(model, "config", None)
             if model_config is None and isinstance(model, str):
-                # TRL builds a string model inside __init__; resolve its config now.
                 model_config = _resolve_string_model_config(model, config_arg)
             if model_config is not None:
                 model_types = get_transformers_model_type(model_config)
-                is_unsupported_model = any(x in PADDING_FREE_BLOCKLIST for x in model_types)
+                is_unsupported_model = _in_padding_free_blocklist(model_types)
                 is_vlm = _is_vlm_config(model_config, model_types)
                 is_encoder_decoder = bool(getattr(model_config, "is_encoder_decoder", False))
             hybrid_target = (
@@ -2111,7 +2098,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 if isinstance(model, str) and model_config is not None
                 else model
             )
-            is_hybrid = _is_hybrid_linear_attention_model(hybrid_target)
+            is_hybrid = _is_hybrid_linear_attention_model(
+                hybrid_target
+            ) and not splits_rows_per_document(model, model_types)
             # Hybrid models pack only when the varlen shim's kernel checks and exactness probe pass.
             if (
                 is_hybrid
@@ -2133,8 +2122,22 @@ def _patch_sft_trainer_auto_packing(trl_module):
         eval_dataset = args[4] if len(args) >= 5 else kwargs.get("eval_dataset")
         is_processor = isinstance(processing_class, ProcessorMixin)
         processor_text_only = is_processor and _processor_text_only(
-            processing_class, data_collator, train_dataset, eval_dataset, model_config
+            processing_class, data_collator, train_dataset, eval_dataset, model_config, model
         )
+        # Remote code (trust_remote_code + auto_map) loads its own DeepSeek-V4.1 classes, not the native port.
+        remote_code_v41 = (
+            isinstance(model, str)
+            and bool(_string_model_trust_remote_code(config_arg))
+            and bool(getattr(model_config, "auto_map", None))
+        )
+        # The native DeepSeek-V4.1 port is text only although its composite config reads as a VLM.
+        if (
+            is_vlm
+            and model is not None
+            and not remote_code_v41
+            and splits_rows_per_document(model, model_types)
+        ):
+            is_vlm = False
         is_auto_processor_vlm = is_vlm and processing_class is None
         is_vision_dataset = (
             data_collator is None
@@ -2145,10 +2148,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
             )
         )
 
-        # Disable padding-free for VLMs / custom collators / blocklisted models
         forward_rejects_packing = not _forward_accepts_packing_kwargs(model)
         _packing_gate_deferred = model is None or isinstance(model, str)
-        # Resolve the class a string names so it is a silent block like the rest; after __init__ only refuse.
         _resolved_class = None
         if _packing_gate_deferred and isinstance(model, str):
             try:
@@ -2159,26 +2160,23 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 forward_rejects_packing = not _forward_signature_accepts_packing(
                     getattr(_resolved_class, "forward", None)
                 )
-                # `_packing_gate_deferred` deliberately stays True: `auto_map` can name
-                # several classes, so a "yes" from the resolved one is not proof about the
-                # instance. A correct "no" has already turned both flags off, which is the
-                # condition the post-init check skips on, so leaving it armed is free.
+                # `_packing_gate_deferred` stays True: `auto_map` can name several classes, so a "yes" here is not proof.
         cp_size = getattr(config_arg, "context_parallel_size", 1) or 1
         is_ring_context_parallel = False
         ulysses_packing_blocker = None
         if isinstance(cp_size, int) and cp_size > 1:
-            from .context_parallel import resolve_cp_backend
+            from .context_parallel import packs_rows, resolve_cp_backend
 
-            # 'auto' (the default) is Ulysses unless the heads cannot be split, so packing stays on.
+            # 'auto' (the default) is Ulysses unless the heads neither split nor pad.
             cp_backend = resolve_cp_backend(
                 getattr(config_arg, "context_parallel_backend", None),
                 cp_size,
                 model if not isinstance(model, str) else None,
+                packed = packs_rows(config_arg),
             )
-            # Ring cannot keep packed rows apart: packing goes off below, as before 'auto' existed.
+            # Ring cannot keep packed rows apart.
             is_ring_context_parallel = cp_backend == "ring"
-            # Kimi delta, Lightning and DeepSeek V3.2 / V4 Ulysses refuse packed batches (auto
-            # padding-free would fail); string models are classified by their config's model types.
+            # Kimi delta, Lightning and DeepSeek V3.2 / V4 Ulysses refuse packed batches.
             if cp_backend == "ulysses":
                 from .context_parallel import ulysses_packing_blocker as _ulysses_packing_blocker
                 ulysses_packing_blocker = _ulysses_packing_blocker(
@@ -2186,25 +2184,49 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     model_types if _packing_gate_deferred else (),
                 )
         boundary_blocker = packing_boundary_blocker(model, model_types)
+        if (
+            boundary_blocker is None
+            and remote_code_v41
+            and splits_rows_per_document(model, model_types)
+        ):
+            boundary_blocker = model_types[0] if model_types else model
+        if (
+            boundary_blocker is None
+            and splits_rows_per_document(model, model_types)
+            and (
+                _dispatches_batches(config_arg)
+                or any(_is_streaming_dataset(dataset) for dataset in (train_dataset, eval_dataset))
+            )
+        ):
+            # Accelerate dispatch slices packed_seq_lengths on dim 0 too, so the per-document split loses its documents.
+            boundary_blocker = "DeepSeek-V4.1 with a streaming dataset"
         # Read before __init__: the compiled trainer ends it with model.for_inference(), which sets the flag.
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
-        # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
-        is_pipeline_parallel_env = _pipeline_parallel_env_requested()
-        # cp x tp refuses packed rows: never turn them on automatically there. An explicit packing /
-        # padding_free = True stays, so the capability check refuses it with the alternative.
+        # An explicit packing / padding_free = True is left for the capability check to refuse.
         auto_off_cp_tp = (
-            _cp_x_tp_env_requested()
+            _tp_cp_env_requested(cp_size)
             and not getattr(config_arg, "packing", False)
             and getattr(config_arg, "padding_free", None) is not True
         )
+        pipeline_keeps_padding = False
+        if _env_size_above_one("UNSLOTH_PP_SIZE"):
+            from .parallel_capabilities import pipeline_packs_rows
+            pipeline_keeps_padding = not pipeline_packs_rows(
+                type(self),
+                model,
+                config_arg,
+                kwargs.get("peft_config"),
+                asked = bool(getattr(config_arg, "packing", False))
+                or getattr(config_arg, "padding_free", None) is True,
+            )
         blocked = (
             (data_collator is not None)
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
             or auto_off_cp_tp
+            or pipeline_keeps_padding
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
             or is_vision_dataset
@@ -2216,7 +2238,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         )
         requested_pack = bool(getattr(config_arg, "packing", False))
         requested_padding_free = getattr(config_arg, "padding_free", None) is True
-        packed_rows = None
+        packed_rows = boundary_reason = None
         if (
             boundary_blocker is None
             and not blocked
@@ -2224,29 +2246,70 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 _should_pack(config_arg)
                 or requested_padding_free
                 or _should_auto_padding_free(config_arg)
+                or getattr(config_arg, "eval_packing", None)
             )
         ):
-            try:
-                packed_rows = _packed_rows_verdict(model, model_config)
-            except Exception as error:
-                packed_rows = "mixes"
-                logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-            if packed_rows == "mixes":
+            packed_rows, reason = _checked_packed_rows(
+                model, model_config, asked = requested_pack or requested_padding_free
+            )
+            if packed_rows == "unchecked":
+                boundary_reason = reason
+            if packed_rows in ("mixes", "unchecked"):
                 boundary_blocker = (
                     f"{model_types[0] if model_types else type(model).__name__} (packed rows)"
                 )
         if boundary_blocker is not None:
+            boundary_reason = (
+                boundary_reason or f"{boundary_blocker} mixes tokens across packed documents"
+            )
             if (
                 not blocked
                 and not requested_pack
                 and (requested_padding_free or _should_auto_padding_free(config_arg))
             ):
-                print(
-                    f"Unsloth: Padding-free batching off: {boundary_blocker} mixes tokens across "
-                    "packed documents."
-                )
+                print(f"Unsloth: Padding-free batching off: {boundary_reason}.")
                 requested_padding_free = False
             blocked = True
+        per_document_blocker = None
+        if boundary_blocker is None and splits_rows_per_document(model, model_types):
+            per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
+            if per_document_blocker is not None:
+                if _should_pack(config_arg):
+                    setattr(config_arg, "packing", False)
+                    requested_pack = False
+                    padding_free_left = getattr(config_arg, "padding_free", None) is not False and (
+                        requested_padding_free or _should_auto_padding_free(config_arg)
+                    )
+                    logger.warning(
+                        f"Unsloth: packing=True ignored ({per_document_blocker})"
+                        + ("; padding-free batching stays on." if padding_free_left else ".")
+                    )
+                default_packing_off = True
+            # Without packing the eval collator emits no position resets, which the model splits documents on.
+            if (blocked or per_document_blocker is not None) and getattr(
+                config_arg, "eval_packing", None
+            ):
+                setattr(config_arg, "eval_packing", False)
+        if config_arg is not None and os.environ.get(
+            "UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0"
+        ).strip().lower() in ("1", "true", "yes", "on"):
+            # The block-graph collator packs padded rows only where packing itself is allowed.
+            pack_padded_ok = (
+                not blocked and boundary_blocker is None and per_document_blocker is None
+            )
+            if pack_padded_ok and packed_rows is None:
+                packed_rows, reason = _checked_packed_rows(model, model_config)
+                pack_padded_ok = reason is None
+                if packed_rows == "unchecked":
+                    logger.warning(f"Unsloth: padded rows are not packed ({reason}).")
+            try:
+                setattr(
+                    config_arg,
+                    "_unsloth_pack_padded_ok",
+                    pack_padded_ok and packed_rows in (None, "as_is"),
+                )
+            except Exception:
+                pass
         if blocked:
             if hasattr(config_arg, "packing"):
                 setattr(config_arg, "packing", False)
@@ -2256,14 +2319,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
+            or pipeline_keeps_padding
             or boundary_blocker is not None
         ) and getattr(config_arg, "eval_packing", None):
             setattr(config_arg, "eval_packing", False)
 
         if blocked and (requested_pack or requested_padding_free):
             reason = "custom data collator"
-            if data_collator is None and is_processor:
+            if data_collator is None and is_processor and not processor_text_only:
                 reason = "processor-based model"
             elif is_auto_processor_vlm:
                 reason = "vision-language model with auto processor"
@@ -2286,12 +2349,11 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 reason = (
                     f"Ulysses context parallelism: {ulysses_packing_blocker} refuses packed batches"
                 )
-            elif is_pipeline_parallel_env:
-                reason = "pipeline parallel (UNSLOTH_PP_SIZE)"
+            elif pipeline_keeps_padding:
+                reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
-                reason = f"{boundary_blocker} mixes tokens across packed documents"
+                reason = boundary_reason
             elif forward_rejects_packing:
-                # Name the real blocker (for a string `model=`, the resolved class).
                 blocker = (
                     _resolved_class.__name__
                     if _resolved_class is not None
@@ -2299,14 +2361,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 reason = f"{blocker}.forward() does not accept packed_seq_lengths"
             elif data_collator is None:
-                # Several places can set it, so name the flag, not a setter.
                 reason = "UNSLOTH_RETURN_LOGITS=1"
             flag = "packing" if requested_pack else "padding_free"
             logger.warning(f"Unsloth: {flag}=True ignored ({reason}).")
 
         default_packing = False
+        default_packing_saved = None
         if (
             packing_unset
+            and not default_packing_off
             and not blocked
             and not is_processor
             and getattr(config_arg, "padding_free", None) is None
@@ -2322,7 +2385,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
             if (
                 _default_packing_dataset(train_dataset, config_arg, formatting_func)
                 and _responses_only_masks_packed_rows()
+                and not _default_packing_batch_fixed(config_arg)
             ):
+                # What an unpacked restart puts back.
+                default_packing_saved = {
+                    attr: getattr(config_arg, attr)
+                    for attr in ("packing", "padding_free", "eval_packing", "remove_unused_columns")
+                    if hasattr(config_arg, attr)
+                }
                 setattr(config_arg, "packing", True)
                 if hasattr(config_arg, "eval_packing") and config_arg.eval_packing is None:
                     setattr(config_arg, "eval_packing", False)
@@ -2333,8 +2403,18 @@ def _patch_sft_trainer_auto_packing(trl_module):
             configure_sample_packing(config_arg)
             packing_active = True
             logger.info("Unsloth: Sample packing enabled for SFTTrainer instance.")
+        per_document_rows = boundary_blocker is None and splits_rows_per_document(
+            model, model_types
+        )
 
-        # Resolve padding_free: None (default) means auto-enable unless env-disabled or packing.
+        def _per_document_eval_unpacked():
+            # Unpacked train batches leave the eval collator without position resets to split documents on.
+            if per_document_rows and getattr(config_arg, "eval_packing", None):
+                setattr(config_arg, "eval_packing", False)
+
+        if not packing_active:
+            _per_document_eval_unpacked()
+
         auto_padding_free_active = False
         padding_free_requested = getattr(config_arg, "padding_free", None) is True
         if not blocked:
@@ -2344,6 +2424,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 use_padding_free, choice_reason = _auto_padding_choice(
                     original_init, model, config_arg, train_dataset, processing_class, args, kwargs
                 )
+                # Padded batches leave pre-tokenized rows whole, so keep_end rows unpacked above go padding-free.
+                if (
+                    not use_padding_free
+                    and packing_unset
+                    and not default_packing
+                    and _keep_end_rows(train_dataset, config_arg)
+                    and _padding_choice_mode() == "auto"
+                ):
+                    use_padding_free = True
                 if use_padding_free:
                     configure_padding_free(config_arg)
                     auto_padding_free_active = True
@@ -2351,7 +2440,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
                         "Unsloth: Padding-free batching auto-enabled for SFTTrainer instance."
                     )
                 else:
-                    # Left unset (None), exactly as UNSLOTH_DISABLE_AUTO_PADDING_FREE=1 leaves it.
                     print(
                         f"Unsloth: Padded batches + per-block compile chosen over padding-free "
                         f"({choice_reason}). Set UNSLOTH_PADDING_CHOICE=padding_free to override."
@@ -2361,8 +2449,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(config_arg, "_unsloth_packing_auto", getattr(config_arg, "packing", None))
             if default_packing or auto_padding_free_active:
                 setattr(config_arg, "_unsloth_padding_free_auto", True)
+        if default_packing:
+            _guard_default_packing_steps(self)
+
+        restart_unpacked = None
         try:
             original_init(self, *args, **kwargs)
+        except _DefaultPackingSkipped as skipped:
+            restart_unpacked = str(skipped)
         except ValueError as exc:
             if processor_text_only and not blocked and _is_trl_vlm_packing_rejection(exc):
                 if requested_pack:
@@ -2377,19 +2471,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 packing_active = False
                 auto_padding_free_active = False
                 blocked = True
+                _per_document_eval_unpacked()
                 # Release the failed attempt's frames (may hold a loaded model) before retrying.
                 exc.__traceback__ = None
                 original_init(self, *args, **kwargs)
             elif default_packing:
                 # Default packing must never break a run that trained before.
                 logger.info("Unsloth: default packing turned off (%s).", exc)
-                setattr(config_arg, "packing", False)
-                if getattr(config_arg, "eval_packing", None) is False:
-                    setattr(config_arg, "eval_packing", None)
                 exc.__traceback__ = None
-                packing_active = default_packing = False
-                auto_padding_free_active = True
-                original_init(self, *args, **kwargs)
+                restart_unpacked = ""
             elif packing_active and _should_skip_auto_packing_error(exc):
                 logger.info(
                     "Unsloth: Auto sample packing failed because trainer reported an incompatible setup (%s).",
@@ -2397,6 +2487,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 _disable_sample_packing(config_arg)
                 packing_active = False
+                _per_document_eval_unpacked()
                 original_init(self, *args, **kwargs)
             elif auto_padding_free_active and _should_skip_auto_padding_free_error(exc):
                 train, evals = _bound_splits(original_init, args, kwargs)
@@ -2411,9 +2502,26 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 original_init(self, *args, **kwargs)
             else:
                 raise
+        except BaseException:
+            _restore_default_packing_batch(config_arg)
+            raise
+        if restart_unpacked is not None:
+            # Rebuild exactly as an unpacked run would be, with this config still Unsloth's to decide.
+            _restore_default_packing_batch(config_arg)
+            for attr, value in (default_packing_saved or {}).items():
+                setattr(config_arg, attr, value)
+            if packing_unset:
+                setattr(config_arg, "_unsloth_packing_auto", getattr(config_arg, "packing", None))
+            for attr in ("_prepare_dataset", "_unsloth_default_packing_note"):
+                self.__dict__.pop(attr, None)
+            if restart_unpacked:
+                print(restart_unpacked)
+            self.__dict__["_unsloth_default_packing_off"] = True
+            return new_init(self, *args, **kwargs)
+        if default_packing:
+            _detach_default_packing_batch(self, config_arg)
 
-        # Backstop for deferred cases: refuse rather than clear the flags, since TRL already built its
-        # collator and datasets from them; clearing would silently cross example boundaries.
+        # Refuse, don't clear: TRL built its collator; clearing would cross example boundaries.
         if _packing_gate_deferred and not _forward_accepts_packing_kwargs(
             getattr(self, "model", None)
         ):
@@ -2428,12 +2536,74 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     "`packing = False` and `padding_free = False` on the config."
                 )
 
+        loaded_types = model_types
+        if _packing_gate_deferred and not loaded_types:
+            loaded_config = getattr(getattr(self, "model", None), "config", None)
+            try:
+                loaded_types = get_transformers_model_type(loaded_config) if loaded_config else ()
+            except Exception:
+                loaded_types = ()
+        loaded_model = getattr(self, "model", None)
+        loaded_mixes = False
+        if _packing_gate_deferred and (
+            packing_active
+            or getattr(config_arg, "padding_free", False)
+            or getattr(config_arg, "eval_packing", False)
+        ):
+            loaded_mixes = packing_boundary_blocker(loaded_model, loaded_types) is not None
+            if not loaded_mixes:
+                packed_rows, reason = _checked_packed_rows(
+                    loaded_model,
+                    getattr(loaded_model, "config", None),
+                    asked = requested_pack or requested_padding_free,
+                )
+                loaded_mixes = reason is not None
+                if packed_rows == "unchecked":
+                    boundary_reason = reason
+        if loaded_mixes:
+            boundary_reason = (
+                boundary_reason
+                or f"{type(loaded_model).__name__} mixes tokens across packed documents"
+            )
+            raise ValueError(
+                f"Unsloth: {boundary_reason}. "
+                "This could not be detected before the trainer was built because `model` was given by name. "
+                "Load it first and pass the model itself, and Unsloth will turn packing off for you, or set "
+                "`packing = False` and `padding_free = False` on the config."
+            )
+        if (
+            _packing_gate_deferred
+            and not per_document_rows
+            and splits_rows_per_document(loaded_model, loaded_types)
+        ):
+            # Only known once the named model loaded; TRL already prepared its datasets, so refuse.
+            late = per_document_packing_blocker(config_arg) if packing_active else None
+            if late is None and not packing_active and getattr(config_arg, "eval_packing", False):
+                late = "unpacked training leaves the eval batches without document boundaries"
+            if (
+                late is None
+                and (packing_active or getattr(config_arg, "padding_free", False))
+                and (
+                    _dispatches_batches(config_arg)
+                    or any(_is_streaming_dataset(d) for d in (train_dataset, eval_dataset))
+                )
+            ):
+                late = "streaming dataset"
+            if late is not None:
+                raise ValueError(
+                    f"Unsloth: DeepSeek-V4.1 cannot pack here ({late}), which could not be detected before the "
+                    "trainer was built because `model` was given by name. Load it first and pass the model "
+                    "itself, and Unsloth will turn packing off for you, or set `packing = False` and "
+                    "`eval_packing = False` on the config."
+                )
+
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))
         trainer_padding_free = bool(trainer_args and getattr(trainer_args, "padding_free", False))
+        if getattr(trainer_args, "neftune_noise_alpha", None):
+            install_packed_neftune_alpha(self.model)
 
         if blocked and trainer_args is not None:
-            # Mirror the block on the trainer args to avoid re-enabling later
             setattr(trainer_args, "packing", False)
             setattr(trainer_args, "padding_free", False)
 
@@ -2441,6 +2611,10 @@ def _patch_sft_trainer_auto_packing(trl_module):
         # TRL's text collator also has `padding_free`; it must keep its wrapped, per-document eval batches.
         if isinstance(collator, UnslothVisionDataCollator) and collator.padding_free:
             reason = _collator_packing_conflict(self, eval_logits_wanted, forward_rejects_packing)
+            if reason is None:
+                verdict, reason = _checked_packed_rows(self.model, model_config, asked = True)
+                if verdict == "mixes":
+                    reason = f"the model's attention {reason}"
             if reason is not None:
                 collator._padding_free = False
                 logger.warning(
@@ -2465,7 +2639,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     "against packing = False."
                 )
             elif default_packing:
-                print(_DEFAULT_PACKING_NOTE)
+                print(getattr(self, "_unsloth_default_packing_note", _DEFAULT_PACKING_NOTE))
             else:
                 print("🦥 Unsloth: Packing enabled - training is >2x faster and uses less VRAM!")
         elif not blocked and trainer_padding_free:
@@ -2475,8 +2649,17 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 if auto_padding_free_active
                 else "🦥 Unsloth: Padding-free enabled, enabling faster training."
             )
+            if default_packing:
+                message = getattr(self, "_unsloth_default_packing_note", None) or message
             print(message)
 
+        # Dataset-packed rows are full: cap each relayout forward at the input's tokens.
+        set_relayout_min_rows(
+            getattr(self, "model", None),
+            bool(
+                not blocked and trainer_packing and (packing_active or _should_pack(trainer_args))
+            ),
+        )
         install_token_budget(self)
         # Outermost wrapper, so it sees each micro-batch before UNSLOTH_TOKEN_BUDGET splits it.
         if os.environ.get("UNSLOTH_BATCH_REPORT", "0") != "0":
@@ -2486,9 +2669,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
             except Exception as exc:
                 logger.warning(f"Unsloth: could not enable the batch report ({exc}).")
 
-        # get_peft_model installs a pre-train forward detector for plain LoRA/vision models, but only RL
-        # trainers run the reset via prepare_for_training_mode, so wire it into the SFT train() path too,
-        # else a grad-enabled probe before train() leaves the poisoned Dynamo cache in place.
+        # A grad-enabled probe before train() leaves a poisoned Dynamo cache, and only RL trainers reset it.
         if not getattr(self, "_unsloth_train_reset_wrapped", False):
             try:
                 from unsloth.models._utils import _unsloth_reset_stray_compile_cache
@@ -2499,12 +2680,12 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 def _train_with_reset(*train_args, **train_kwargs):
                     try:
                         _unsloth_reset_stray_compile_cache(self)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        if type(e).__name__ == "UnsupportedBf16PlacementError":
+                            raise
                     try:
                         return _orig_train(*train_args, **train_kwargs)
                     finally:
-                        # Inference / saving after training get the memory the NF4 dequant cache held.
                         _release_dequant_cache()
 
                 self.train = _train_with_reset
@@ -2538,20 +2719,25 @@ def _patch_trl_trainer():
     trl_configs = set(x[: -len("Config")] for x in trl_classes if x.endswith("Config"))
     trl_classes = list(trl_trainers & trl_configs)
 
-    # Auto-packing wraps first, inside the backwards-compatible wrapper, so a moved `packing` kwarg
-    # reaches the config before packing is decided.
+    # Auto-packing wraps first, so a moved packing kwarg reaches config before it is decided.
     try:
         _patch_sft_trainer_auto_packing(trl)
     except Exception as exc:
         logger.warning(f"Unsloth: could not enable SFT auto-packing ({exc}).")
 
-    for x in trl_classes:
+    def _accept_old_arguments(x):
         try:
             exec(
                 f"trl.{x}Trainer.__init__ = _backwards_compatible_trainer(trl.{x}Trainer, trl.{x}Config)",
                 globals(),
             )
         except:
-            continue
+            pass
+
+    from .models._lazy_trainers import when_built
+
+    for x in trl_classes:
+        if not when_built(trl, f"{x}Trainer", partial(_accept_old_arguments, x)):
+            _accept_old_arguments(x)
 
     trl.__UNSLOTH_BACKWARDS_COMPATIBLE__ = True

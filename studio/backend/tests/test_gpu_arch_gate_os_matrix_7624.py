@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OS x GPU-vendor matrix for the arch gate; inert cells assert the marker reader is never called."""
-
 from __future__ import annotations
 
 import json
@@ -22,13 +20,14 @@ from core.inference.llama_cpp import (
     GgufLoadIntent,
     LlamaCppBackend,
 )
+from core.inference.tensor_fallback import TensorSplitRefused
 from utils.hardware import hardware as hw
 
 MiB = 1024 * 1024
 GIB = 1024**3
 _TOTAL_BYTES = 32 * GIB
 
-# gfx103X omits the gfx1033/1035/1036 iGPUs: no kernels, yet they outrank the dGPU on free memory.
+# gfx103X omits the gfx1033/1035/1036 iGPUs, which outrank the dGPU on free memory.
 GFX103X = ["gfx1030", "gfx1031", "gfx1032", "gfx1034"]
 GFX110X = ["gfx1100", "gfx1101", "gfx1102", "gfx1103"]
 GFX120X = ["gfx1200", "gfx1201"]
@@ -52,8 +51,6 @@ def _device(
     arch_attr = "gcnArchName",
     describe_error = None,
 ):
-    """One fake enumerated device. ``describe_error`` makes
-    ``get_device_properties`` raise for it (a card torch cannot describe)."""
     return {
         "arch": arch,
         "free_mib": free_mib,
@@ -66,8 +63,6 @@ def _device(
 
 
 class _Props:
-    """Stand-in for hipDeviceProp_t / cudaDeviceProp that sets only the arch attribute asked for."""
-
     def __init__(self, spec):
         self.name = spec["name"]
         self.total_memory = spec["total_bytes"]
@@ -77,7 +72,6 @@ class _Props:
 
 
 def _gfx103x_pair():
-    """The two-card gfx1030 + gfx1036 rig most of this matrix probes."""
     return [_device("gfx1030", free_mib = 12049), _device("gfx1036", free_mib = 12176)]
 
 
@@ -88,7 +82,6 @@ def _fake_torch(
     cuda_available = None,
     reserved_bytes = 0,
 ):
-    """Fake torch module per vendor: amd, amd_sdk (no version.hip), nvidia, cpu, or mps."""
     devices = list(devices)
     torch = types.ModuleType("torch")
     if vendor == "amd":
@@ -125,13 +118,10 @@ def _fake_torch(
 
 
 def _install_torch(monkeypatch, *args, **kwargs):
-    """Put a fake ``torch`` built from ``args`` / ``kwargs`` in ``sys.modules``."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(*args, **kwargs))
 
 
 def _binary_with_marker(tmp_path, payload):
-    """Lay out ``<root>/UNSLOTH_PREBUILT_INFO.json`` with the binary path below
-    it, matching the managed install layout the marker walk-up covers."""
     (tmp_path / "UNSLOTH_PREBUILT_INFO.json").write_text(json.dumps(payload), encoding = "utf-8")
     return str(tmp_path / "build" / "bin" / "llama-server")
 
@@ -142,21 +132,29 @@ def _apply_os(
     *,
     is_rocm = False,
 ):
-    """Pins the host OS; IS_ROCM gates the Windows free-VRAM cap, so it is set per vendor."""
     platform_name, system_name = _OS_CELLS[os_key]
     monkeypatch.setattr(llama_cpp.sys, "platform", platform_name)
     monkeypatch.setattr(hw.sys, "platform", platform_name)
     monkeypatch.setattr(hw.platform, "system", lambda: system_name)
     monkeypatch.setattr(hw, "IS_ROCM", is_rocm)
+    if platform_name == "linux" and not hasattr(os, "uname"):
+        uname = types.SimpleNamespace(machine = "x86_64", release = "6.8.0")
+        monkeypatch.setattr(os, "uname", lambda: uname, raising = False)
     if os_key == "wsl":
-        # Pinned so the cell is a real WSL host rather than a relabelled Linux one.
         monkeypatch.setattr(llama_cpp, "_wsl_system_rocm_lib_dirs", lambda: ["/opt/rocm/lib"])
 
 
 @pytest.fixture(autouse = True)
+def _price_managed_memory_as_before(monkeypatch):
+    """Turns off the Linux decline so these cells test the priced gate, which Windows ROCm uses."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_linux_declines_default_managed_memory", staticmethod(lambda: False)
+    )
+
+
+@pytest.fixture(autouse = True)
 def _clear_marker_cache():
-    """read_install_marker memoizes per binary path with no invalidation, so a
-    stale entry from another test would answer for this one."""
+    """read_install_marker memoizes per binary path with no invalidation."""
     import utils.llama_cpp_freshness as freshness
 
     freshness._marker_cache.clear()
@@ -166,8 +164,6 @@ def _clear_marker_cache():
 
 @pytest.fixture
 def marker_spy(monkeypatch):
-    """Records every install-marker read. The inertness claim for non-ROCm
-    hosts is "the gate never ran", which only this can show."""
     import utils.llama_cpp_freshness as freshness
 
     real = freshness.read_install_marker
@@ -183,7 +179,6 @@ def marker_spy(monkeypatch):
 
 @pytest.fixture
 def arch_map_spy(monkeypatch):
-    """Records every per-device arch enumeration (the gate's second input)."""
     real = LlamaCppBackend._rocm_arch_by_physical_id
     calls: list = []
 
@@ -197,10 +192,6 @@ def arch_map_spy(monkeypatch):
 
 @pytest.fixture
 def probe_env(tmp_path, monkeypatch):
-    """Force ``_get_gpu_memory`` down the torch fallback, hermetically: no
-    nvidia-smi, a binary under tmp_path so a marker can be planted beside it,
-    and no inherited visibility mask."""
-
     def _no_nvidia_smi(*args, **kwargs):
         raise FileNotFoundError("nvidia-smi")
 
@@ -215,9 +206,7 @@ def probe_env(tmp_path, monkeypatch):
 
 
 def _install_cell(monkeypatch, tmp_path, os_key, vendor):
-    """Set up one matrix cell and return the expected ``_get_gpu_free_memory``
-    result. Every cell plants a marker covering NOTHING its devices report, so a
-    gate that runs where it should not shows up as a dropped device."""
+    """Each cell's marker covers none of its devices unless the gate should run."""
     if vendor == "nvidia":
         _apply_os(monkeypatch, os_key, is_rocm = False)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX110X})
@@ -254,7 +243,7 @@ def _install_cell(monkeypatch, tmp_path, os_key, vendor):
                 ],
                 vendor = "amd",
             )
-            # Plenty of RAM so the iGPU's shared-pool cap never binds; only the host reserve changes it.
+            # Ample RAM keeps the iGPU's shared-pool cap from binding.
             monkeypatch.setattr(
                 LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
             )
@@ -272,8 +261,6 @@ CELLS = [(os_key, vendor) for os_key in OS_KEYS for vendor in ("nvidia", "amd", 
 
 
 class TestOsVendorMatrix:
-    """The 12 cells, against the llama-server (gated) probe."""
-
     @pytest.mark.parametrize("os_key,vendor", CELLS)
     def test_cell_outcome(
         self, os_key, vendor, tmp_path, monkeypatch, probe_env, marker_spy, arch_map_spy
@@ -291,9 +278,6 @@ class TestOsVendorMatrix:
     def test_cell_is_unfiltered_by_default(
         self, os_key, vendor, tmp_path, monkeypatch, probe_env, marker_spy, arch_map_spy
     ):
-        """The backwards-compatibility guarantee: every pre-existing caller
-        (``for_llama_server`` off, the PyTorch RAG embedding picker included) keeps
-        every device on every cell, the AMD one whose iGPU the gate drops too."""
         expected = _install_cell(monkeypatch, tmp_path, os_key, vendor)
         if vendor == "amd" and os_key != "macos":
             expected = [(0, 12049), (1, 12176 - _IGPU_HOST_RESERVE_MIB)]
@@ -305,9 +289,6 @@ class TestOsVendorMatrix:
     def test_nvidia_smi_path_never_reaches_the_gate(
         self, os_key, tmp_path, monkeypatch, marker_spy, arch_map_spy
     ):
-        """The common NVIDIA host answers from nvidia-smi and returns before the
-        torch fallback the gate lives in. Separate from the cell above, which
-        forces the fallback so "inert" is proven on both NVIDIA routes."""
         _apply_os(monkeypatch, os_key, is_rocm = False)
         binary = _binary_with_marker(tmp_path, {"mapped_targets": GFX110X})
         monkeypatch.setattr(
@@ -326,14 +307,13 @@ class TestOsVendorMatrix:
             (0, 22000, 24564),
             (1, 18000, 24564),
         ]
-        # The CUDA SM filter reads the marker too; the ROCm gate's own input stays unread.
+        # The CUDA SM filter reads the marker too, so only the arch map must stay unread.
         assert arch_map_spy == []
 
     @pytest.mark.parametrize("os_key", OS_KEYS)
     def test_cpu_only_host_without_torch_is_empty_and_quiet(
         self, os_key, tmp_path, monkeypatch, probe_env, marker_spy
     ):
-        """No torch installed: the probe swallows the import error and returns an empty list."""
         _apply_os(monkeypatch, os_key, is_rocm = False)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         monkeypatch.setitem(sys.modules, "torch", None)
@@ -341,9 +321,6 @@ class TestOsVendorMatrix:
         assert marker_spy == []
 
     def test_macos_intel_radeon_shape_is_inert(self, tmp_path, monkeypatch, probe_env, marker_spy):
-        """The second Apple shape: an Intel Mac with a Radeon, i.e. a CPU torch
-        build that still reports an AMD device name. No ROCm exists there, so
-        ``_torch_is_rocm`` is false and the marker stays unread."""
         _apply_os(monkeypatch, "macos", is_rocm = False)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         _install_torch(
@@ -357,8 +334,6 @@ class TestOsVendorMatrix:
 
 
 class TestAmdCoverageCases:
-    """The substantive ROCm cells. Mock-based: no AMD hardware here."""
-
     @pytest.mark.parametrize("os_key", ["windows", "linux", "wsl"])
     def test_every_device_covered_drops_nothing(self, os_key, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, os_key, is_rocm = True)
@@ -415,7 +390,6 @@ class TestAmdCoverageCases:
     def test_every_device_uncovered_empties_the_pool(
         self, os_key, tmp_path, monkeypatch, probe_env
     ):
-        """A marker covering no present card leaves the probe empty; pinned as downstream test input."""
         _apply_os(monkeypatch, os_key, is_rocm = True)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX120X})
         _install_torch(monkeypatch, _gfx103x_pair(), vendor = "amd")
@@ -423,8 +397,7 @@ class TestAmdCoverageCases:
         assert LlamaCppBackend._get_gpu_free_memory() == [(0, 12049), (1, 12176)]
 
     def test_amd_sdk_wheel_is_gated_on_every_os(self, tmp_path, monkeypatch, probe_env):
-        """AMD SDK wheels leave version.hip unset, so a version.hip check would skip the gate for
-        issue 7624."""
+        """AMD SDK wheels leave version.hip unset, so a version.hip check would skip the gate (issue 7624)."""
         _apply_os(monkeypatch, "windows", is_rocm = True)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         _install_torch(monkeypatch, _gfx103x_pair(), vendor = "amd_sdk")
@@ -432,7 +405,7 @@ class TestAmdCoverageCases:
 
 
 class TestWslIsNotWindows:
-    """ROCm under WSL reports linux, so the Windows-only free-VRAM cap (issue 8403) must not engage."""
+    """WSL reports linux, so the Windows-only free-VRAM cap (issue 8403) must not engage."""
 
     def _probe(self, monkeypatch, tmp_path, os_key):
         _apply_os(monkeypatch, os_key, is_rocm = True)
@@ -463,12 +436,11 @@ class TestWslIsNotWindows:
 
 
 class TestVisibilityMaskMapping:
-    """Gate keys on physical ids, torch on visible ordinals; mixing them drops the wrong card."""
+    """The gate keys on physical ids, torch on visible ordinals."""
 
     def test_hip_mask_reversing_the_order_drops_the_right_card(
         self, tmp_path, monkeypatch, probe_env
     ):
-        # HIP_VISIBLE_DEVICES=1,0: an ordinal/physical mix-up returns (1, 12176) not (0, 5000).
         _apply_os(monkeypatch, "linux", is_rocm = True)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1,0")
@@ -510,7 +482,6 @@ class TestVisibilityMaskMapping:
         assert LlamaCppBackend._get_gpu_free_memory(for_llama_server = True) == [(0, 9000)]
 
     def test_hip_mask_wins_over_cuda_mask(self, tmp_path, monkeypatch, probe_env):
-        # HIP is the mask the ROCm runtime honors, so it decides the physical ids.
         _apply_os(monkeypatch, "linux", is_rocm = True)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "3,1")
@@ -531,9 +502,6 @@ class TestVisibilityMaskMapping:
 
 
 class TestArchStringRobustness:
-    """Both sides of the comparison are normalised: the manifest token and the
-    driver's arch string. A device must never be dropped over spelling."""
-
     @pytest.mark.parametrize(
         "reported",
         [
@@ -578,7 +546,7 @@ class TestArchStringRobustness:
 
     @pytest.mark.parametrize("attr", ["gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"])
     def test_every_arch_attribute_spelling_is_read(self, attr, tmp_path, monkeypatch, probe_env):
-        # AMD SDK / Radeon wheels populate only one of these; reading one would fail the gate open.
+        # AMD SDK / Radeon wheels populate only one of these attributes.
         _apply_os(monkeypatch, "linux", is_rocm = True)
         _binary_with_marker(tmp_path, {"mapped_targets": GFX103X})
         _install_torch(
@@ -634,7 +602,6 @@ class TestArchStringRobustness:
 
 
 def _priced_layout(**fields):
-    """A readable layout: untied embeddings, nothing CPU-pinned, no MTP blocks."""
     from core.inference.offload_layout import ModelLayout
 
     values = {"complete": True, "lm_head_bytes": 1}
@@ -660,7 +627,6 @@ def _run_auto_load(
     mmproj_bytes = 0,
     server_caps = None,
 ):
-    """Runs an automatic load and returns the spawned (cmd, env) list, so placement is what gets tested."""
     if marker_targets is not None:
         _binary_with_marker(tmp_path, {"mapped_targets": marker_targets})
     binary = str(tmp_path / "build" / "bin" / "llama-server")
@@ -674,7 +640,6 @@ def _run_auto_load(
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 1) + metadata)
 
-    # Replays a second load onto the prior state to catch inherited per-load state.
     backend = backend if backend is not None else LlamaCppBackend()
     if capture is not None:
         capture["backend"] = backend
@@ -692,7 +657,6 @@ def _run_auto_load(
         backend._resolve_launch_mmproj_path = lambda **_kwargs: None
     if "_tensor_spill_layout" not in vars(backend):
         backend._tensor_spill_layout = lambda _path, **_kw: _priced_layout()
-    # APU RAM preflights off by default; tests about them pass their own stubs.
     backend._apu_ram_shortfall_message = apu_ram_stub or (lambda *_args, **_kwargs: None)
     backend._host_offload_shortfall_message = host_offload_stub or (lambda *_args, **_kwargs: None)
     backend._find_llama_server_binary = lambda include_denied = False: binary
@@ -761,10 +725,7 @@ def _visibility(env):
 
 
 class TestEveryDeviceUncoveredDownstream:
-    """Mock-based. The issue 7624 shape keeps one covered card; a marker covering neither empties it."""
-
     def test_one_covered_device_is_pinned(self, tmp_path, monkeypatch, probe_env):
-        """Auto placement pins only the covered dGPU; the iGPU's shared RAM would otherwise outrank it."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(
             [
@@ -783,7 +744,6 @@ class TestEveryDeviceUncoveredDownstream:
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
     def test_all_uncovered_degrades_to_cpu(self, tmp_path, monkeypatch, probe_env):
-        """All-uncovered must mask the child to CPU; leaving cards visible makes llama-server die."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         launches = _run_auto_load(
@@ -800,7 +760,6 @@ class TestEveryDeviceUncoveredDownstream:
         assert _visibility(env) == {"HIP_VISIBLE_DEVICES": "-1", "CUDA_VISIBLE_DEVICES": "-1"}
 
     def test_all_uncovered_keeps_an_inherited_rocr_mask(self, tmp_path, monkeypatch, probe_env):
-        """Forced-CPU must not clear an inherited ROCR mask; ROCr hides segfaulting agents below HIP."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         launches = _run_auto_load(
@@ -820,7 +779,7 @@ class TestEveryDeviceUncoveredDownstream:
         }
 
     def test_the_forced_cpu_server_reports_zero_vram(self, tmp_path, monkeypatch, probe_env):
-        """Masked-off server reports exactly False VRAM: training_vram checks is not False."""
+        """Must be exactly False: training_vram checks `is not False`."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         capture: dict = {}
@@ -832,7 +791,6 @@ class TestEveryDeviceUncoveredDownstream:
         assert capture["backend"]._gpu_offload_active is False
 
     def test_a_covered_host_still_classifies_normally(self, tmp_path, monkeypatch, probe_env):
-        """Only the gate forces zero VRAM; a covered host keeps the classifier's answer."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(
             [_device("gfx1030", free_mib = 12049), _device("gfx1031", free_mib = 12176)],
@@ -843,7 +801,7 @@ class TestEveryDeviceUncoveredDownstream:
         assert capture["backend"]._gpu_offload_active is not False
 
     def test_all_uncovered_names_the_devices_in_the_warning(self, tmp_path, monkeypatch, probe_env):
-        """CPU fallback warning must list present devices and that the build covers none (issue 7624)."""
+        """The CPU fallback warning must name the present devices (issue 7624)."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         # structlog, so caplog cannot see these records.
@@ -861,7 +819,7 @@ class TestEveryDeviceUncoveredDownstream:
     def test_partial_coverage_never_reaches_the_cpu_fallback(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """A normal issue 7624 host still pins its survivor and skips the CPU fallback's ungated probe."""
+        """A host with a surviving card must skip the CPU fallback's ungated probe."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         _ungated = []
@@ -882,7 +840,6 @@ class TestEveryDeviceUncoveredDownstream:
     def test_a_model_too_large_to_pin_still_masks_the_uncovered_card(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """Too-large models still mask the uncovered card, or the child dies enumerating it."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(_gfx103x_pair(), vendor = "amd")
         launches = _run_auto_load(
@@ -901,7 +858,7 @@ class TestEveryDeviceUncoveredDownstream:
     def test_full_coverage_leaves_a_fit_owned_launch_unmasked(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """Fully covered hosts write no mask on the unpinned --fit arm, so the pin is the gate's doing."""
+        """Fully covered hosts write no mask on the unpinned --fit arm."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(
             [_device("gfx1030", free_mib = 12049), _device("gfx1031", free_mib = 12176)],
@@ -921,8 +878,6 @@ class TestEveryDeviceUncoveredDownstream:
         assert _visibility(env) == {}
 
     def test_cuda_host_with_no_gpu_does_not_reprobe(self, tmp_path, monkeypatch, probe_env):
-        """The ROCm guard precedes the ungated re-probe, since on CUDA or CPU hosts it would cost
-        every load."""
         _apply_os(monkeypatch, "linux", is_rocm = False)
         torch = _fake_torch([], vendor = "nvidia")
         _probes = []
@@ -941,8 +896,6 @@ class TestEveryDeviceUncoveredDownstream:
 
 
 class TestArchCrashRetryEnv:
-    """Arch-crash respawn after an APU pin, which dies with invalid kernel image, must retry on the dGPU."""
-
     def _apu_then_dgpu(self, monkeypatch):
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
@@ -962,9 +915,6 @@ class TestArchCrashRetryEnv:
     def test_retry_on_a_discrete_card_drops_unified_memory_env(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """GGML_CUDA_ENABLE_UNIFIED_MEMORY is decided for the CRASHED set. Left
-        in place, the respawn on the dGPU keeps env that
-        _amd_apu_wants_unified_memory's own docstring says hurts discrete GPUs."""
         torch = self._apu_then_dgpu(monkeypatch)
         launches = _run_auto_load(
             monkeypatch,
@@ -984,7 +934,6 @@ class TestArchCrashRetryEnv:
     def test_the_no_binary_for_gpu_spelling_also_fires_the_retry(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The hipErrorNoBinaryForGpu wording must also fire the arch retry, not only InvalidImage."""
         torch = self._apu_then_dgpu(monkeypatch)
         launches = _run_auto_load(
             monkeypatch,
@@ -1000,7 +949,7 @@ class TestArchCrashRetryEnv:
     def test_a_user_set_unified_memory_value_survives_the_retry(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """setdefault keeps a pre-existing env value; on retry only what this launch set is withdrawn."""
+        """setdefault keeps an existing env value; the retry withdraws only what this launch set."""
         torch = self._apu_then_dgpu(monkeypatch)
         monkeypatch.setenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1")
         launches = _run_auto_load(
@@ -1017,8 +966,7 @@ class TestArchCrashRetryEnv:
         assert all(env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1" for env in _retry)
 
     def _big_then_small_discrete(self, monkeypatch):
-        """Both cards discrete, so neither pool reading is capped against system RAM and
-        the survivor is genuinely too small to hold what the crashed card held."""
+        """Both cards are discrete, so neither pool reading is capped against system RAM."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(set))
         monkeypatch.setattr(
@@ -1032,7 +980,6 @@ class TestArchCrashRetryEnv:
     def test_the_retry_reprices_the_spill_against_the_narrowed_pool(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """Retry must reprice the spill against the survivor pool, or the host guard misses an OOM."""
         torch = self._big_then_small_discrete(monkeypatch)
         capture = {}
         launches = _run_auto_load(
@@ -1053,7 +1000,6 @@ class TestArchCrashRetryEnv:
         ), "the retry did not reprice the spill against the narrowed pool"
 
     def _arch_retry_launches(self, tmp_path, monkeypatch, capture, **kwargs):
-        """Returns (first_argv, retry_argv) for the narrowed-pool retry, told apart by the mask."""
         torch = self._big_then_small_discrete(monkeypatch)
         launches = _run_auto_load(
             monkeypatch,
@@ -1076,10 +1022,9 @@ class TestArchCrashRetryEnv:
         [["--no-mmap"], ["--load-mode", "none"], ["--load-mode=none"], ["--no-direct-io"]],
         ids = ["no-mmap", "load-mode-none", "load-mode-none-equals", "no-direct-io"],
     )
-    def test_the_narrowed_retry_pages_an_unmapped_respawn(
+    def test_the_narrowed_retry_keeps_the_mode_of_an_unmapped_respawn(
         self, tmp_path, monkeypatch, probe_env, extra_args
     ):
-        """A narrowed retry must page an unmapped respawn, or the whole model is allocated in host RAM."""
         capture = {}
         first, retry = self._arch_retry_launches(
             tmp_path,
@@ -1090,7 +1035,31 @@ class TestArchCrashRetryEnv:
         )
 
         assert _unmapped_tokens(first) == list(extra_args), f"the fitting launch changed: {first}"
-        assert not _unmapped_tokens(retry), f"the respawn still loads unmapped: {retry}"
+        assert _unmapped_tokens(retry) == list(extra_args), f"the respawn lost its mode: {retry}"
+        assert "kept the load mode you chose" in (capture["backend"].last_load_warning or "")
+
+    def test_the_narrowed_retry_maps_what_windows_cannot_commit(
+        self, tmp_path, monkeypatch, probe_env
+    ):
+        priced = []
+
+        def _refusal(self, cmd, rows, *_a, **_kw):
+            priced.append([row[0] for row in rows])
+            return "no commit left" if priced[-1] == [1] else None
+
+        monkeypatch.setattr(LlamaCppBackend, "_windows_host_commit_refusal", _refusal)
+        capture: dict = {}
+        first, retry = self._arch_retry_launches(
+            tmp_path,
+            monkeypatch,
+            capture,
+            model_bytes = 30 * 1024**3,
+            intent_kwargs = {"extra_args": ["--no-mmap"]},
+        )
+
+        assert _unmapped_tokens(first) == ["--no-mmap"], first
+        assert [1] in priced, priced
+        assert not _unmapped_tokens(retry), retry
         assert "memory mapping instead" in (capture["backend"].last_load_warning or "")
 
     @pytest.mark.parametrize(
@@ -1101,8 +1070,7 @@ class TestArchCrashRetryEnv:
     def test_a_narrowed_retry_that_fits_keeps_the_mode_it_was_given(
         self, tmp_path, monkeypatch, probe_env, extra_args
     ):
-        """Control: a 4000 MiB survivor and 20 GB host hold the model, so both argvs keep the
-        unmapped mode."""
+        """The 4000 MiB survivor and 20 GB host can hold the model."""
         capture = {}
         first, retry = self._arch_retry_launches(
             tmp_path,
@@ -1116,11 +1084,9 @@ class TestArchCrashRetryEnv:
         assert _unmapped_tokens(retry) == list(extra_args), f"the respawn changed: {retry}"
         assert capture["backend"].last_load_warning is None
 
-    def test_the_retry_pages_an_unmapped_respawn_the_opt_out_silenced(
+    def test_the_opt_out_silences_the_warning_of_an_unmapped_respawn(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """UNSLOTH_ALLOW_HOST_OFFLOAD hides the retry's warning. It must not also hand
-        the respawn back the load mode that cannot complete."""
         monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
         capture = {}
         _first, retry = self._arch_retry_launches(
@@ -1131,12 +1097,12 @@ class TestArchCrashRetryEnv:
             intent_kwargs = {"extra_args": ["--no-mmap"]},
         )
 
-        assert not _unmapped_tokens(retry), f"the silenced respawn still loads unmapped: {retry}"
+        assert _unmapped_tokens(retry) == ["--no-mmap"], retry
         assert capture["backend"].last_load_warning is None
 
 
 def _unmapped_tokens(cmd):
-    """Lists the no-mmap and no-direct-io tokens in a cmd; copied from the placement test, not imported."""
+    """Copied from the placement test, not imported."""
     out = []
     for i, token in enumerate(cmd):
         if token in ("--no-mmap", "-no-mmap", "--no-direct-io", "-ndio"):
@@ -1151,7 +1117,7 @@ def _unmapped_tokens(cmd):
 
 
 class TestManualSplitLaunchesRespectTheGate:
-    """Manual split env re-emits the whole visible set, handing the child a card the gate dropped."""
+    """Manual split env re-emits the whole visible set, including a card the gate dropped."""
 
     def _manual_split(
         self,
@@ -1204,8 +1170,6 @@ class TestManualSplitLaunchesRespectTheGate:
         assert backend._arch_gate_dropped_tensor_split == (1.0, 1.0)
 
     def test_a_covered_host_records_no_drop(self, tmp_path, monkeypatch, probe_env):
-        """Recorded only when the gate drops a card; a covered host keeps the ratio live and records
-        nothing."""
         capture: dict = {}
         self._manual_split(
             monkeypatch,
@@ -1224,7 +1188,6 @@ class TestManualSplitLaunchesRespectTheGate:
     def test_a_later_load_does_not_inherit_the_dropped_ratio(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The recorded split excuse must clear on the next load, or a later Apply silently does nothing."""
         capture: dict = {}
         self._manual_split(
             monkeypatch,
@@ -1254,7 +1217,6 @@ class TestManualSplitLaunchesRespectTheGate:
         assert backend._arch_gate_dropped_tensor_split is None
 
     def test_the_dropped_tensor_mode_is_recorded_too(self, tmp_path, monkeypatch, probe_env):
-        """The dropped tensor mode must be recorded too, or every Apply reloads the same multi-GB model."""
         capture: dict = {}
         self._manual_split(
             monkeypatch,
@@ -1272,7 +1234,6 @@ class TestManualSplitLaunchesRespectTheGate:
         assert backend._arch_gate_dropped_tensor_parallel is True
 
     def test_a_covered_host_records_no_mode_drop(self, tmp_path, monkeypatch, probe_env):
-        """An unearned mode-drop record would dedupe a genuine layer-to-tensor change away."""
         capture: dict = {}
         self._manual_split(
             monkeypatch,
@@ -1289,8 +1250,6 @@ class TestManualSplitLaunchesRespectTheGate:
         assert capture["backend"]._arch_gate_dropped_tensor_parallel is False
 
     def test_a_forced_cpu_launch_records_both_drops(self, tmp_path, monkeypatch, probe_env):
-        """The forced-CPU arm strips mode and ratio, so it records both drops; no other arm goes
-        that far."""
         capture: dict = {}
         self._manual_split(
             monkeypatch,
@@ -1321,15 +1280,13 @@ class TestManualSplitLaunchesRespectTheGate:
         )
         assert len(launches) == 1
         cmd, env = launches[0]
-        # The mask re-indexes the survivor to ordinal 0, so a kept ratio weights the wrong device.
+        # The mask re-indexes the survivor to 0, so a kept ratio weights the wrong device.
         assert "--tensor-split" not in cmd
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
     def test_a_covered_host_keeps_its_ratio_and_its_order_pin(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The drop is the gate's doing. With every card covered the manual ratio
-        survives untouched and the launch keeps the PCI order pin it always had."""
         launches = self._manual_split(
             monkeypatch,
             tmp_path,
@@ -1346,7 +1303,7 @@ class TestManualSplitLaunchesRespectTheGate:
 
 
 class TestForcedCpuDropsTensorMode:
-    """Forced-CPU launch must carry no split flags; tensor mode with no visible device aborts the server."""
+    """Tensor mode with no visible device aborts the server."""
 
     def test_the_forced_cpu_launch_carries_no_split_flags(self, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, "linux", is_rocm = True)
@@ -1375,7 +1332,6 @@ class TestForcedCpuDropsTensorMode:
         assert capture["backend"]._tensor_parallel is False
 
     def test_a_covered_host_keeps_tensor_mode(self, tmp_path, monkeypatch, probe_env):
-        """Only the gate normalises tensor mode; manual launches are not blanket-dropped."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         torch = _fake_torch(
             [_device("gfx1030", free_mib = 12049), _device("gfx1031", free_mib = 12176)],
@@ -1432,7 +1388,6 @@ class TestGatedNarrowingDropsUnifiedMemory:
         assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
 
     def test_an_inherited_user_value_still_stands(self, tmp_path, monkeypatch, probe_env):
-        """Withdrawal takes back only what this launch set, so a user's own value survives."""
         torch = self._apu_and_dgpu(monkeypatch)
         launches = _run_auto_load(
             monkeypatch,
@@ -1447,7 +1402,6 @@ class TestGatedNarrowingDropsUnifiedMemory:
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
     def test_a_surviving_apu_keeps_it(self, tmp_path, monkeypatch, probe_env):
-        """Only a narrowing to discrete cards drops unified memory; a surviving APU keeps it."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
@@ -1477,8 +1431,6 @@ class TestGatedNarrowingDropsUnifiedMemory:
 
 
 class TestGatedNarrowingDropsDeadTensorMode:
-    """Narrowing to one survivor must drop --split-mode tensor too, or the MTP watchdog gets armed."""
-
     def _narrowed_tensor_load(
         self,
         monkeypatch,
@@ -1523,7 +1475,6 @@ class TestGatedNarrowingDropsDeadTensorMode:
         assert capture["backend"]._tensor_parallel is False
 
     def test_two_survivors_keep_it(self, tmp_path, monkeypatch, probe_env):
-        """Two surviving cards still split by tensor; a one-card narrowing drops tensor mode."""
         capture: dict = {}
         launches = self._narrowed_tensor_load(
             monkeypatch,
@@ -1543,8 +1494,6 @@ class TestGatedNarrowingDropsDeadTensorMode:
 
 
 class TestGatedNarrowingRechecksTheApuRamGuard:
-    """Preflight must price the narrowed survivor, not an uncovered APU the gate removed from the launch."""
-
     def _apu_and_dgpu(
         self,
         monkeypatch,
@@ -1596,7 +1545,6 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
     def test_a_surviving_apu_still_warns(self, tmp_path, monkeypatch, probe_env):
-        """The waiver needs every survivor discrete; an APU left in play keeps the warning."""
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []
         capture: dict = {}
@@ -1615,7 +1563,6 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         assert "only about 8 GB" in (capture["backend"].last_load_warning or "")
 
     def test_the_forced_cpu_host_still_warns(self, tmp_path, monkeypatch, probe_env):
-        """Gated-out cards mean RAM-resident weights; the shortfall warning still prices them."""
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []
         capture: dict = {}
@@ -1635,7 +1582,7 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
 
 
 class TestArchCrashRetryOntoAnApu:
-    """A respawn onto an APU must set GGML_CUDA_ENABLE_UNIFIED_MEMORY, which the first launch skipped."""
+    """A respawn onto an APU must set unified memory, which the first launch skipped."""
 
     def _dgpu_then_apu(self, monkeypatch):
         # APU is device 1: the dGPU is pinned first, so the retry hands back exactly the APU.
@@ -1672,10 +1619,14 @@ class TestArchCrashRetryOntoAnApu:
 
 
 class TestUnifiedMemoryOptOut:
-    """Opting out must remove GGML_CUDA_ENABLE_UNIFIED_MEMORY; ggml checks presence, so "0" is still on."""
+    """ggml checks GGML_CUDA_ENABLE_UNIFIED_MEMORY for presence, so "0" still enables it."""
 
-    def _strix_halo(self, monkeypatch):
-        _apply_os(monkeypatch, "linux", is_rocm = True)
+    def _strix_halo(
+        self,
+        monkeypatch,
+        os_key = "linux",
+    ):
+        _apply_os(monkeypatch, os_key, is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
         )
@@ -1700,6 +1651,7 @@ class TestUnifiedMemoryOptOut:
         intent_extra = None,
         mmproj_bytes = 0,
         server_caps = None,
+        os_key = "linux",
     ):
         backend = backend or LlamaCppBackend()
         backend._n_layers = 8
@@ -1710,7 +1662,7 @@ class TestUnifiedMemoryOptOut:
         return _run_auto_load(
             monkeypatch,
             tmp_path,
-            self._strix_halo(monkeypatch),
+            self._strix_halo(monkeypatch, os_key),
             None,
             returncode = returncode,
             output = output,
@@ -1725,7 +1677,6 @@ class TestUnifiedMemoryOptOut:
     def test_a_forced_full_offload_that_outgrows_the_carve_out_gets_it(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """Baseline: #5301 added the variable for exactly this hardware."""
         _cmd, env = self._load(tmp_path, monkeypatch)[0]
         assert "--gpu-layers" in _cmd and _cmd[_cmd.index("--gpu-layers") + 1] == "9"
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
@@ -1912,6 +1863,8 @@ class TestUnifiedMemoryOptOut:
         tmp_path,
         monkeypatch,
         server_caps = None,
+        env_extra = None,
+        os_key = "linux",
     ):
         """30 GiB base + 4 GiB projector outgrow the 32 GiB carve-out; the base does not."""
         launches = self._load(
@@ -1921,6 +1874,8 @@ class TestUnifiedMemoryOptOut:
             mmproj_bytes = 4 * GIB,
             intent_extra = {"is_vision": True, "mmproj_path": str(tmp_path / "mmproj.gguf")},
             server_caps = server_caps,
+            os_key = os_key,
+            env_extra = env_extra,
             returncode = 1,
             output = self._PROJECTOR_OOM,
         )
@@ -1939,13 +1894,18 @@ class TestUnifiedMemoryOptOut:
         assert cpu_pinned, [c for c, _e in launches]
         assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in e for e in cpu_pinned)
 
+    @pytest.mark.parametrize("os_key", ["linux", "windows"])
+    @pytest.mark.parametrize("inherited", [False, True])
     def test_the_text_only_retry_reprices_without_the_projector(
-        self, tmp_path, monkeypatch, probe_env
+        self, tmp_path, monkeypatch, probe_env, os_key, inherited
     ):
-        launches = self._vision_launches(tmp_path, monkeypatch)
+        flag = "GGML_CUDA_ENABLE_UNIFIED_MEMORY"
+        launches = self._vision_launches(
+            tmp_path, monkeypatch, os_key = os_key, env_extra = {flag: "1"} if inherited else {}
+        )
         text_only = [e for c, e in launches if "--mmproj" not in c]
         assert text_only, [c for c, _e in launches]
-        assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in e for e in text_only)
+        assert all(e.get(flag) == ("1" if inherited else None) for e in text_only)
 
     def test_an_inherited_projector_outlives_the_text_only_retry(
         self, tmp_path, monkeypatch, probe_env
@@ -2001,25 +1961,21 @@ class TestUnifiedMemoryOptOut:
     def test_a_falsy_user_value_is_not_passed_through(
         self, tmp_path, monkeypatch, probe_env, value
     ):
-        """setdefault kept the user's "0", which ggml then read as enabled."""
         _cmd, env = self._load(tmp_path, monkeypatch, {"GGML_CUDA_ENABLE_UNIFIED_MEMORY": value})[0]
         assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
 
     @pytest.mark.parametrize("value", ["1", "2", "true", "on"])
     def test_a_truthy_user_value_still_wins(self, tmp_path, monkeypatch, probe_env, value):
-        """Only off spellings are intercepted; anything else passes through."""
         _cmd, env = self._load(tmp_path, monkeypatch, {"GGML_CUDA_ENABLE_UNIFIED_MEMORY": value})[0]
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == value
 
     def test_the_disable_switch_keeps_it_unset(self, tmp_path, monkeypatch, probe_env):
-        """The switch users can find, mirroring UNSLOTH_DISABLE_DC_TUNING."""
         _cmd, env = self._load(tmp_path, monkeypatch, {"UNSLOTH_DISABLE_UNIFIED_MEMORY": "1"})[0]
         assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
 
     def test_the_disable_switch_also_clears_an_inherited_value(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The switch has to beat a stale inherited "1" too."""
         _cmd, env = self._load(
             tmp_path,
             monkeypatch,
@@ -2028,12 +1984,11 @@ class TestUnifiedMemoryOptOut:
         assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
 
     def test_a_non_one_disable_value_does_nothing(self, tmp_path, monkeypatch, probe_env):
-        """Exact "1", like the DC switch: firing on any value is the same trap."""
+        """Only an exact "1" disables, like the DC switch."""
         _cmd, env = self._load(tmp_path, monkeypatch, {"UNSLOTH_DISABLE_UNIFIED_MEMORY": "0"})[0]
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
     def test_the_opt_out_survives_a_retry_onto_an_apu(self, tmp_path, monkeypatch, probe_env):
-        """The retry re-adds the variable on an APU; it must not undo the opt-out."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {1})
@@ -2063,9 +2018,7 @@ class TestUnifiedMemoryOptOut:
 
 
 class TestArchCrashRetryDropsDeadTensorMode:
-    """Narrowing to one device makes --split-mode tensor a no-op still REPORTED as
-    active: tensor_parallel drives the UI and the MTP crash watchdog. Dropping
-    --tensor-split alone left both behind (#7624)."""
+    """A no-op tensor mode still drives the UI and the MTP crash watchdog (#7624)."""
 
     def test_a_single_gpu_retry_drops_split_mode_tensor(self, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, "linux", is_rocm = True)
@@ -2103,8 +2056,6 @@ class TestArchCrashRetryDropsDeadTensorMode:
             assert "tensor" not in _modes, f"the narrowed respawn kept tensor mode: {cmd}"
 
     def test_the_retry_records_what_it_normalized(self, tmp_path, monkeypatch, probe_env):
-        """The reactive retry records what it normalized, or every identical Apply reads the server
-        as new."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
@@ -2135,8 +2086,6 @@ class TestArchCrashRetryDropsDeadTensorMode:
 
 
 class TestArchCrashRetryRechecksTheApuRamGuard:
-    """The APU RAM guard must re-run on an arch-crash respawn, or an oversized load gets OOM-killed."""
-
     def _dgpu_then_apu(self, monkeypatch):
         # APU is device 1: the dGPU is pinned first, so the retry hands back exactly the APU.
         _apply_os(monkeypatch, "linux", is_rocm = True)
@@ -2181,7 +2130,6 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
         assert "only about 8 GB" in (capture["backend"].last_load_warning or "")
 
     def test_a_model_that_fits_still_retries_onto_the_apu(self, tmp_path, monkeypatch, probe_env):
-        """A shortfall warns but never blocks the retry; a model that fits retries as before."""
         torch = self._dgpu_then_apu(monkeypatch)
         calls: list = []
 
@@ -2206,7 +2154,7 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
 
     @staticmethod
     def _override_log(monkeypatch):
-        """Collect the pageable-override log line. structlog, so caplog cannot see it."""
+        """structlog, so caplog cannot see the log line."""
         lines: list = []
         monkeypatch.setattr(
             llama_cpp.logger,
@@ -2216,8 +2164,6 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
         return lines
 
     def _respawn_unmapped_and_oversized(self, tmp_path, monkeypatch, capture):
-        """The respawn lands on the APU, is oversized there, and was asked to load
-        without mmap -- the one shape where the override is what lets it finish."""
         torch = self._dgpu_then_apu(monkeypatch)
         return _run_auto_load(
             monkeypatch,
@@ -2234,10 +2180,9 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
             intent_kwargs = {"extra_args": ["--no-mmap"]},
         )
 
-    def test_the_opt_out_silences_the_retrys_apu_advisory_and_keeps_the_override(
+    def test_the_opt_out_silences_the_retrys_apu_advisory_and_keeps_the_mode(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """UNSLOTH_ALLOW_HOST_OFFLOAD silences the APU advisory only; the override still applies."""
         monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
         capture: dict = {}
         logged = self._override_log(monkeypatch)
@@ -2246,17 +2191,16 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
 
         _retry = [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
         assert _retry, "the arch-crash retry did not fire"
-        assert all("--no-mmap" not in cmd for cmd in _retry), _retry
+        assert all("--no-mmap" in cmd for cmd in _retry), _retry
         assert capture["backend"].last_load_warning is None, (
             "the opt-out left the retry's APU advisory in memory_warning: "
             f"{capture['backend'].last_load_warning}"
         )
-        assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+        assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
-    def test_without_the_opt_out_the_retrys_advisory_still_names_the_override(
+    def test_without_the_opt_out_the_retrys_advisory_still_names_the_mode(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The control: without the opt-out, the respawn still warns and names the override."""
         monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
         capture: dict = {}
 
@@ -2264,15 +2208,13 @@ class TestArchCrashRetryRechecksTheApuRamGuard:
 
         _retry = [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
         assert _retry, "the arch-crash retry did not fire"
-        assert all("--no-mmap" not in cmd for cmd in _retry), _retry
+        assert all("--no-mmap" in cmd for cmd in _retry), _retry
         warning = capture["backend"].last_load_warning or ""
         assert "only about 8 GB" in warning, warning
-        assert "memory mapping instead" in warning, warning
+        assert "kept the load mode you chose" in warning, warning
 
 
 class TestArchCrashRetryReplacesTheCrashedSelectionsWarning:
-    """The retry's RAM warning replaces the crashed selection's, since the first notice would outlive it."""
-
     def _apu_then_dgpu(self, monkeypatch, *, dgpu_free_mib):
         # APU outranks the dGPU so auto pins it and the APU guard asks; RAM stub keeps it on top.
         _apply_os(monkeypatch, "linux", is_rocm = True)
@@ -2334,8 +2276,6 @@ class TestArchCrashRetryReplacesTheCrashedSelectionsWarning:
     def test_a_shortfall_that_still_stands_survives_the_retry(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """Clearing the dead verdict must not silence a live one; a narrower respawn re-warns a real
-        spill."""
         torch = self._apu_then_dgpu(monkeypatch, dgpu_free_mib = 4000)
         capture: dict = {}
         launches = _run_auto_load(
@@ -2358,8 +2298,7 @@ class TestArchCrashRetryReplacesTheCrashedSelectionsWarning:
 
 
 class TestHsaOverrideGfxVersion:
-    """HSA_OVERRIDE_GFX_VERSION: the gate follows the presented arch the runtime reports, not raw
-    silicon."""
+    """The gate follows the arch the runtime reports, not raw silicon."""
 
     def test_a_spoofed_arch_is_gated_on_what_the_runtime_reports(
         self, tmp_path, monkeypatch, probe_env
@@ -2378,8 +2317,6 @@ class TestHsaOverrideGfxVersion:
 
 
 class TestAnInstallFromBeforeThisPr:
-    """An install without mapped_targets must behave exactly as before the fix, never dropping to CPU."""
-
     OLD_MARKER = {
         "release_tag": "b10107",
         "asset": "app-b10107-windows-x64-rocm-gfx110X.zip",
@@ -2393,7 +2330,7 @@ class TestAnInstallFromBeforeThisPr:
 
     def test_the_probe_keeps_every_device(self, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, "linux", is_rocm = True)
-        # Stub system RAM: the APU pool is capped by real free RAM, so 11152 is host-dependent.
+        # Stub system RAM: the APU pool is capped by real free RAM, so it is host-dependent.
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
         )
@@ -2413,7 +2350,6 @@ class TestAnInstallFromBeforeThisPr:
         ) == [(0, 12049), (1, 11152)]
 
     def test_the_launch_is_not_masked_onto_the_cpu(self, tmp_path, monkeypatch, probe_env):
-        """An old GPU install must not be gated to CPU by a marker the gate cannot read."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
@@ -2437,17 +2373,11 @@ class TestAnInstallFromBeforeThisPr:
         assert len(launches) == 1
         _cmd, env = launches[0]
         assert env.get("HIP_VISIBLE_DEVICES") != "-1", "an old install was gated onto the CPU"
-        # Not gated, and auto now prefers the dGPU that holds the model over the
-        # shared-pool iGPU (#7624). CUDA_VISIBLE_DEVICES is 0 because ROCr re-indexes
-        # the visible agents from zero; the physical pick is ROCR's.
+        # ROCr re-indexes the visible agents from zero, so CUDA_VISIBLE_DEVICES is 0.
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
 
 class TestArchForcedCpuFlagLifecycle:
-    """``_arch_gate_forced_cpu`` drives ``holds_no_vram``, so it has to be
-    per-load state: a CPU-masked launch that kept the flag would go on claiming
-    zero VRAM for the GPU load that replaces it."""
-
     def _host(self):
         return [
             _device("gfx1101", free_mib = 12049),
@@ -2499,8 +2429,6 @@ class TestArchForcedCpuFlagLifecycle:
 
 
 class TestTheForcedCpuFlagIsNotSticky:
-    """The forced-CPU flag must reset per load, or a VRAM-holding server is reported as holding none."""
-
     def _load(self, monkeypatch, tmp_path, targets, capture):
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
@@ -2522,8 +2450,6 @@ class TestTheForcedCpuFlagIsNotSticky:
         )
 
     def test_a_covered_load_after_a_gated_one_clears_it(self, tmp_path, monkeypatch, probe_env):
-        """Same instance reloads on a build that covers the dGPU with no unload; the gated flag must
-        clear."""
         gated: dict = {}
         self._load(monkeypatch, tmp_path, GFX103X, gated)
         assert gated["backend"]._arch_gate_forced_cpu is True
@@ -2538,7 +2464,6 @@ class TestTheForcedCpuFlagIsNotSticky:
         assert backend.holds_no_vram is False
 
     def test_the_publish_overwrites_a_stale_true(self, tmp_path, monkeypatch, probe_env):
-        """A covered launch must publish False over a stale True left on the same instance."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
@@ -2556,7 +2481,6 @@ class TestTheForcedCpuFlagIsNotSticky:
         assert covered["backend"].holds_no_vram is False
 
     def test_the_diffusion_state_path_clears_it(self):
-        """A diffusion runner holds VRAM, so its state block must reset the gate flag."""
         source = (
             Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
         ).read_text(encoding = "utf-8")
@@ -2564,7 +2488,6 @@ class TestTheForcedCpuFlagIsNotSticky:
         assert "self._arch_gate_forced_cpu = False" in block
 
     def test_the_flag_is_published_not_only_set(self):
-        """A branch that only assigns True can never clear a previous launch's value."""
         source = (
             Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
         ).read_text(encoding = "utf-8")
@@ -2604,9 +2527,6 @@ class TestInheritedSplitEnvGoesWithTheArgvStrip:
     def test_an_inherited_tensor_mode_cannot_survive_the_forced_cpu_strip(
         self, tmp_path, monkeypatch, probe_env
     ):
-        """The abort this strip prevents: llama.cpp fails the load with
-        "LLAMA_SPLIT_MODE_TENSOR needs >= 1 devices" once the mask hides every device,
-        and an inherited tensor mode reinstates it after the argv flag is gone."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
@@ -2648,7 +2568,6 @@ class TestInheritedSplitEnvGoesWithTheArgvStrip:
         assert "LLAMA_ARG_TENSOR_SPLIT" not in env
 
     def test_an_ordinary_load_keeps_them(self, tmp_path, monkeypatch, probe_env):
-        """Only the gate's branches clear these; an ordinary launch keeps inherited settings."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
@@ -2671,7 +2590,7 @@ _PROBED_CAPS = {"help_probe_ok": True, "flags": ["--mlock", "--no-mmap"]}
 
 
 class TestTheForcedCpuLaunchAppliesThePageLock:
-    """Residency must be judged on the post-gate devices, or a forced-CPU load skips the page-lock."""
+    """Residency must be judged on the post-gate devices."""
 
     def _run(self, tmp_path, monkeypatch, *, targets):
         _apply_os(monkeypatch, "linux", is_rocm = True)
@@ -2713,7 +2632,6 @@ class TestTheForcedCpuLaunchAppliesThePageLock:
         assert capture["backend"]._memory_mlock_applicable is True
 
     def test_a_covered_host_still_skips_it(self, tmp_path, monkeypatch, probe_env):
-        """Covered cards mean a fully offloaded launch, so the existing skip must stand."""
         launches, capture = self._run(tmp_path, monkeypatch, targets = GFX103X)
         assert launches
         cmd, env = launches[0]
@@ -2754,7 +2672,6 @@ class TestForcedCpuNeedsRealArchEvidence:
         assert backend._arch_gate_forced_cpu is False
 
     def test_an_unmarked_install_does_not_force_cpu(self, tmp_path, monkeypatch, probe_env):
-        """No marker means unknown coverage; the fail-open filter cannot empty anything."""
         backend = self._run(tmp_path, monkeypatch, targets = None, flaky = True)
         assert backend._arch_gate_forced_cpu is False
 
@@ -2764,8 +2681,6 @@ class TestForcedCpuNeedsRealArchEvidence:
 
 
 class TestTheApuRetryRecomputesThePageLock:
-    """The page-lock must be recomputed on the retry, since the devices, and so residency, changed."""
-
     def _dgpu_then_apu(self, monkeypatch):
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {1})
@@ -2785,7 +2700,7 @@ class TestTheApuRetryRecomputesThePageLock:
         )
         import utils.model_memory_settings as _mem_settings
 
-        # (keep_resident, no_ram_reserve) snapshot: should_mlock and apply_model_memory_policy both read it.
+        # The tuple is (keep_resident, no_ram_reserve).
         monkeypatch.setattr(_mem_settings, "get_model_memory_settings", lambda: (mlock, False))
 
         capture: dict = {}
@@ -2818,7 +2733,7 @@ class TestTheApuRetryRecomputesThePageLock:
             assert "--mlock" not in cmd
 
     def test_the_users_own_extra_args_survive_the_recompute(self, tmp_path, monkeypatch, probe_env):
-        """The recompute only adds the lock; removing it by scan would drop the user's next argv entry."""
+        """Removing the lock by argv scan would drop the user's next entry."""
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 200000)
@@ -2850,8 +2765,6 @@ class TestTheApuRetryRecomputesThePageLock:
 
 
 class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
-    """Launch behavior for the ROCm APU carve-out gate."""
-
     def _apu(self, monkeypatch, carve_out_bytes, ram_mib):
         _apply_os(monkeypatch, "linux", is_rocm = True)
         monkeypatch.setattr(
@@ -2897,6 +2810,28 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
     def test_a_small_carve_out_gets_it(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu(monkeypatch, 16 * GIB, 117_000)
         _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
+        assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
+
+    def test_linux_does_not_get_it_by_default(self, tmp_path, monkeypatch, probe_env):
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(tmp_path, monkeypatch, torch)[0]
+        assert "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env
+
+    def test_linux_still_gets_it_with_the_opt_in(self, tmp_path, monkeypatch, probe_env):
+        torch = self._apu(monkeypatch, 16 * GIB, 117_000)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_linux_declines_default_managed_memory",
+            staticmethod(lambda: sys.platform.startswith("linux")),
+        )
+        _cmd, env = self._load(
+            tmp_path, monkeypatch, torch, {"UNSLOTH_ENABLE_UNIFIED_MEMORY": "1"}
+        )[0]
         assert env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY") == "1"
 
     def test_a_carve_out_bigger_than_host_ram_does_not(self, tmp_path, monkeypatch, probe_env):
@@ -3027,3 +2962,80 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
             env_extra = {"UNSLOTH_DISABLE_UNIFIED_MEMORY": "1"},
         )
         assert all("GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env for _c, env in launches)
+
+
+class TestArchGateTensorDropsUnderStrictMode:
+    """UNSLOTH_TENSOR_SPLIT_FALLBACK=0 refuses an arch-gate drop of a requested tensor split (#24260)."""
+
+    def _one_survivor(self, monkeypatch, tmp_path, capture):
+        return TestGatedNarrowingDropsDeadTensorMode()._narrowed_tensor_load(
+            monkeypatch,
+            tmp_path,
+            GFX103X,
+            devices = [
+                _device("gfx1030", free_mib = 12049),
+                _device("gfx1036", free_mib = 12176),
+            ],
+            capture = capture,
+        )
+
+    def test_one_survivor_is_reported(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.delenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", raising = False)
+        capture: dict = {}
+        assert len(self._one_survivor(monkeypatch, tmp_path, capture)) == 1
+        assert "kernels for only one of the GPUs" in capture["backend"].last_load_warning
+
+    def test_one_survivor_fails_before_launch(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        capture: dict = {}
+        assert self._one_survivor(monkeypatch, tmp_path, capture) == []
+        assert isinstance(capture.get("error"), TensorSplitRefused)
+
+    def test_a_single_gpu_crash_retry_is_refused(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        _apply_os(monkeypatch, "linux", is_rocm = True)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
+        )
+        torch = _fake_torch(
+            [
+                _device("gfx1151", free_mib = 40000, is_integrated = 1),
+                _device("gfx1030", free_mib = 30000),
+            ],
+            vendor = "amd",
+        )
+        capture: dict = {}
+        launches = _run_auto_load(
+            monkeypatch,
+            tmp_path,
+            torch,
+            None,
+            returncode = 1,
+            output = "ROCm error: device kernel image is invalid",
+            capture = capture,
+            intent_kwargs = {"tensor_parallel": True},
+        )
+        assert not [cmd for cmd, env in launches if env.get("ROCR_VISIBLE_DEVICES") == "1"]
+        assert isinstance(capture.get("error"), TensorSplitRefused)
+
+    def test_a_forced_cpu_launch_is_refused(self, tmp_path, monkeypatch, probe_env):
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+        _apply_os(monkeypatch, "linux", is_rocm = True)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 60000)
+        )
+        capture: dict = {}
+        launches = _run_auto_load(
+            monkeypatch,
+            tmp_path,
+            _fake_torch(TestInheritedSplitEnvGoesWithTheArgvStrip()._host(), vendor = "amd"),
+            GFX103X,
+            returncode = None,
+            capture = capture,
+            intent_kwargs = {"gpu_memory_mode": "manual", "gpu_layers": 20, "tensor_parallel": True},
+        )
+        assert launches == []
+        assert "kernels for none of the GPUs" in str(capture.get("error"))

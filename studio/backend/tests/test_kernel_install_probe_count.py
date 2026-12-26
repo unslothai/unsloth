@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth install-kernels` spends no torch import on a check whose answer is already known."""
-
 from __future__ import annotations
 
 import os
@@ -18,10 +16,11 @@ if str(_BACKEND) not in sys.path:
 
 from utils import kernel_install  # noqa: E402
 
-# Where each check's extension lives in a fake site: (relative path, source).
 _PRESENT = {
     "xformers": [
         ("xformers/__init__.py", ""),
+        ("xformers/ops/__init__.py", ""),
+        ("xformers/ops/fmha.py", "def memory_efficient_attention():\n    pass\n"),
         ("xformers/_cpp_lib.py", "import torch\n\n\ndef _register_extensions():\n    pass\n"),
     ],
     "flash_attn": [("flash_attn_2_cuda.py", "")],
@@ -37,7 +36,6 @@ def _site(
     broken = False,
     torch_ok = True,
 ):
-    """A PYTHONPATH with a fake torch that records its import, plus *kernel*'s extension."""
     site = tmp_path / "site"
     (site / "torch").mkdir(parents = True)
     marker = tmp_path / "torch_imported"
@@ -49,7 +47,6 @@ def _site(
     for i, (rel, source) in enumerate(files):
         path = site / rel
         path.parent.mkdir(parents = True, exist_ok = True)
-        # The extension itself (last file) fails to load, after it imported torch.
         last = i == len(files) - 1
         path.write_text(
             source + ("raise ImportError('undefined symbol')\n" if broken and last else "")
@@ -60,7 +57,7 @@ def _site(
 
 def _run_check(name, env, tmp_path):
     return subprocess.run(
-        # -S: only the fake site, so a real xformers / torch in this venv cannot answer.
+        # -S: a real xformers or torch in this venv must not answer.
         [sys.executable, "-S", "-c", kernel_install._load_check(name)],
         env = env,
         cwd = tmp_path,
@@ -100,8 +97,51 @@ def test_main_probes_torch_only_when_a_kernel_needs_a_wheel(monkeypatch):
     assert kernel_install.main([]) == 0
     assert probes == []
 
-    # One kernel without a working copy: probed once, and later kernels reuse the answer.
     monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: None)
     monkeypatch.setattr(kernel_install, "package_installs_offline_env", lambda: False)
     assert kernel_install.main([]) == 0
     assert probes == [{"timeout": 120, "include_windows": True}]
+
+
+def test_xformers_without_its_attention_kernels_fails_the_check(tmp_path):
+    # xformers 0.0.36+ with an empty mslk registers but lacks attention; that is not loaded.
+    env, _ = _site(tmp_path, kernel = "xformers")
+    (tmp_path / "site" / "xformers" / "ops" / "fmha.py").write_text("")
+    assert _run_check("xformers", env, tmp_path) != 0
+
+
+# An mslk built for another torch fails natively, but xformers 0.0.36 retries it python-only.
+_NATIVE_ONLY_MSLK = (
+    "import os\n"
+    "if os.environ.get('MSLK_PYTHON_ONLY') != '1':\n"
+    "    raise OSError('libnvrtc.so.12: cannot open shared object file')\n"
+)
+
+
+@pytest.mark.parametrize(
+    "requires, mslk, loads",
+    [
+        ("mslk", _NATIVE_ONLY_MSLK, False),
+        ("mslk ; platform_system == 'Linux'", _NATIVE_ONLY_MSLK, False),
+        ("mslk", "", True),
+        ("mslk", None, False),
+        ("mslk ; extra == 'fast'", _NATIVE_ONLY_MSLK, True),
+        (None, _NATIVE_ONLY_MSLK, True),
+    ],
+)
+def test_xformers_check_needs_the_mslk_it_declares_to_load(tmp_path, requires, mslk, loads):
+    # A cu128 mslk beside a cu130 torch: xformers' own imports pass, `import unsloth` hides mslk.
+    env, _ = _site(tmp_path, kernel = "xformers")
+    (tmp_path / "site" / "xformers" / "__init__.py").write_text(
+        "import os\nos.environ['MSLK_PYTHON_ONLY'] = '1'\n"
+    )
+    dist = tmp_path / "site" / "xformers-0.0.36.dist-info"
+    dist.mkdir()
+    metadata = "Metadata-Version: 2.1\nName: xformers\nVersion: 0.0.36\n"
+    if requires is not None:
+        metadata += f"Requires-Dist: {requires}\n"
+    (dist / "METADATA").write_text(metadata)
+    if mslk is not None:
+        (tmp_path / "site" / "mslk").mkdir()
+        (tmp_path / "site" / "mslk" / "__init__.py").write_text(mslk)
+    assert (_run_check("xformers", env, tmp_path) == 0) is loads

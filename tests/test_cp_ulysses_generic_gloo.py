@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism on any Hugging Face attention model, through the model's own attention function
-(ALL_ATTENTION_FUNCTIONS, or the modeling module's eager_attention_forward): scaling, softcap, sliding window and
-attention sinks survive the exchange. Two gloo CPU ranks vs one process: the loss and every parameter gradient.
-
-Configs are the tiny test repos' (tiny_models.py: hf-internal-testing/tiny-random-Gemma3ForCausalLM,
-trl-internal-testing/tiny-Qwen3ForCausalLM, trl-internal-testing/tiny-GptOssForCausalLM) with random weights, a
-small vocabulary, and a window shorter than a shard so it crosses the seam. DeepSeek-V2 and MiniMax-M2 have no tiny
-repo: their configs are written out (_built_config)."""
+"""Ulysses on Hugging Face attention must preserve scaling, softcap, sliding window and sinks."""
 
 import os
 import tempfile
@@ -38,9 +31,6 @@ REPOS = {
 
 
 def _built_config(kind):
-    """Configs with no tiny hub repo: written out (random weights). DeepSeek-V2: multi-head latent attention,
-    query / key head dim 24 (nope 16 + rope 8) against value head dim 16, YaRN scaling, MoE after one dense layer.
-    MiniMax-M2: grouped query attention (4 heads / 2 kv heads) with q / k norms over all heads, MoE layers."""
     if kind == "deepseek_v2":
         from transformers import DeepseekV2Config
         return DeepseekV2Config(
@@ -75,7 +65,6 @@ def _built_config(kind):
             pad_token_id = 0,
         )
     from transformers.models.minimax_m2 import MiniMaxM2Config
-
     return MiniMaxM2Config(
         vocab_size = 96,
         hidden_size = 64,
@@ -104,11 +93,11 @@ def _config(kind):
     if kind in BUILT:
         try:
             return _built_config(kind)
-        except ImportError as e:  # an older transformers without the architecture
+        except ImportError as e:
             pytest.skip(f"{kind}: {e}")
     try:
         config = AutoConfig.from_pretrained(REPOS[kind])
-    except Exception as e:  # offline host without the tiny repo cached
+    except Exception as e:
         pytest.skip(f"{REPOS[kind]}: {e}")
     config.vocab_size = 96
     config.num_hidden_layers = 2
@@ -116,8 +105,7 @@ def _config(kind):
     config.use_cache = False
     config.pad_token_id = 0
     if kind in ("gemma3", "gemma2"):
-        # Gemma3: 2 heads / 1 kv head, so the kv head is replicated over cp 2, and the 1 / sqrt(256) scale
-        # (head_dim 8) is off the default the old path refused. Gemma2: attention logit softcapping.
+        # The kv head is replicated over cp 2, and head_dim 8 gives a non-default scale.
         config.layer_types = ["sliding_attention", "full_attention"]
         config.sliding_window = WINDOW
         config.attn_logit_softcapping = 0.05  # small enough to bend the random tiny logits
@@ -170,7 +158,6 @@ def _batch(packed):
 
 
 def _reference(model, ids, labels, lengths):
-    """One process: the whole rows, or every packed document as its own row."""
     if lengths is None:
         shift = F.pad(labels, (0, 1), value = -100)[:, 1:]
         count = shift.ne(-100).sum()
@@ -198,7 +185,11 @@ def _parity_worker(
     packed,
     out_dir,
     control = None,
+    chunk_rows = None,
 ):
+    if chunk_rows is not None:
+        os.environ["UNSLOTH_CP_DENSE_MASK_MAX_TOKENS"] = "0"
+        os.environ["UNSLOTH_CP_MASK_CHUNK_ROWS"] = str(chunk_rows)
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     model = _model(kind, implementation)
@@ -260,7 +251,11 @@ def _parity_worker(
     dist.all_reduce(loss.detach())
     uh._ulysses_hf_attention = original
     assert len(calls) == model.config.num_hidden_layers, calls
-    assert lengths_seen == {SEQ}, lengths_seen
+    if chunk_rows is None:
+        assert lengths_seen == {SEQ}, lengths_seen
+    else:
+        # Unpacked Gemma3 global layers take sdpa's is_causal path over the whole sequence.
+        assert chunk_rows in lengths_seen and lengths_seen <= {chunk_rows, SEQ}, lengths_seen
     assert inputs["input_ids"].shape[1] == SEQ // world
     worst = 0.0
     for name, param in model.named_parameters():
@@ -284,12 +279,11 @@ def _parity_worker(
 
 
 def _spawn(fn, world, *args):
-    # Fork keeps the conftest CUDA spoof (CPU-only CI). On a GPU host the parent's autograd threads make fork
-    # unsafe, so spawn CPU-only ranks there.
+    # A GPU parent's autograd threads make fork unsafe, so spawn.
     spawn = torch.cuda.is_available() or os.environ.get("UNSLOTH_TEST_GLOO_START") == "spawn"
     if not spawn and "fork" not in mp.get_all_start_methods():
         pytest.skip("needs the fork start method")
-    # Spawned ranks: GPU hidden (ROCm torch honours it too) and Unsloth's CPU backend allowed.
+    # Spawned ranks hide the GPU and allow Unsloth's CPU backend.
     hidden = {"CUDA_VISIBLE_DEVICES": "", "UNSLOTH_DISABLE_CPU_FALLBACK": None} if spawn else {}
     saved = {k: os.environ.get(k) for k in hidden}
     for k, v in hidden.items():
@@ -329,25 +323,24 @@ _OUT = os.environ.get("UNSLOTH_TEST_PARITY_OUT", "")
 @pytest.mark.parametrize(
     "kind, implementation, packed",
     [
-        ("gemma3", "eager", False),  # sliding window + non-default scale + replicated kv head
-        ("gemma2", "eager", False),  # attention logit softcapping + sliding window
-        ("gemma3", "sdpa", False),  # sliding window through sdpa's mask
-        ("gemma3", "eager", True),  # window and packed documents in one mask
-        ("qwen3", "sdpa", False),  # plain causal: sdpa's is_causal path
+        ("gemma3", "eager", False),  # sliding window, non-default scale, replicated kv head
+        ("gemma2", "eager", False),  # softcapping + sliding window
+        ("gemma3", "sdpa", False),  # sliding window via sdpa's mask
+        ("gemma3", "eager", True),
+        ("qwen3", "sdpa", False),
         ("qwen3", "sdpa", True),
-        ("gpt_oss", "eager", False),  # attention sinks (local heads' slice) + sliding window
-        ("deepseek_v2", "sdpa", False),  # MLA: query / key and value head dims differ, YaRN scale
+        ("gpt_oss", "eager", False),  # sinks + sliding window
+        ("deepseek_v2", "sdpa", False),
         ("deepseek_v2", "eager", False),
-        ("minimax_m2", "sdpa", False),  # GQA with q / k norms over all heads, MoE
+        ("minimax_m2", "sdpa", False),
     ],
 )
 def test_generic_ulysses_matches_one_process(kind, implementation, packed):
-    _config(kind)  # skip before forking when the repo is unavailable
+    _config(kind)
     if kind in BUILT and int(transformers.__version__.split(".")[0]) < 5:
         model = _model(kind, implementation)
         if not cp._supports_context_parallel(model, "ulysses"):
-            # A refusal before training, not a wrong gradient: transformers 4.x builds DeepSeek-V2's experts as
-            # per-expert modules, which the support check declines (_hybrid_config_blocker).
+            # Generic Ulysses declines transformers 4.x per-expert DeepSeek-V2 modules.
             pytest.skip(
                 f"{kind}: generic Ulysses is declined on transformers {transformers.__version__}: "
                 f"{cp._hybrid_config_blocker(model)}"
@@ -355,8 +348,21 @@ def test_generic_ulysses_matches_one_process(kind, implementation, packed):
     _spawn(_parity_worker, 2, kind, implementation, packed, _OUT)
 
 
+@pytest.mark.parametrize("world", [1, 2])
+@pytest.mark.parametrize(
+    "kind, packed",
+    [
+        ("gemma3", False),  # sliding window across chunks and seam
+        ("gemma3", True),
+        ("qwen3", True),
+    ],
+)
+def test_chunked_sdpa_mask_matches_one_process(kind, packed, world):
+    _config(kind)
+    _spawn(_parity_worker, world, kind, "sdpa", packed, "", None, 4)
+
+
 def _fullgraph_packed_worker(rank, world, kind, implementation, out_dir):
-    """fullgraph-compiled layers: a packed row with a padding tail traces with no graph break and matches one process."""
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     model = _model(kind, implementation)
@@ -394,15 +400,14 @@ def _fullgraph_packed_worker(rank, world, kind, implementation, out_dir):
         )
 
 
-# Qwen3's decoder layer traces whole in one process (Gemma3's does not: its own forward breaks the graph).
+# Qwen3's decoder layer traces whole in one process; Gemma3's own forward breaks the graph.
 @pytest.mark.parametrize("kind, implementation", [("qwen3", "sdpa"), ("qwen3", "eager")])
 def test_compiled_packed_ulysses_has_no_graph_break(kind, implementation):
     _config(kind)
     try:
         _spawn(_fullgraph_packed_worker, 2, kind, implementation, _OUT)
     except mp.ProcessRaisedException as error:
-        # torch 2.10's dynamo fails building a guard on transformers' sdpa path in the one-process
-        # reference itself (AttributeError on transformers.quantizers.auto), before any CP code runs.
+        # Before torch 2.13, dynamo can fail on transformers' sdpa path before any CP code runs.
         text = str(error)
         if (
             tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13)
@@ -429,7 +434,6 @@ def test_whole_sequence_mask_keeps_the_padding_tail_apart():
 
 
 def _compiled_rows_worker(rank, world, kind, implementation, out_dir):
-    """Per-layer compiled model, two same-shape packed rows with different documents: each must match one process."""
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     model = _model(kind, implementation)
@@ -479,8 +483,6 @@ def test_compiled_layers_follow_each_packed_row(kind, implementation):
     [("gemma3", "window_dropped"), ("gemma2", "softcap_dropped"), ("gpt_oss", "sinks_unsliced")],
 )
 def test_each_feature_is_load_bearing(kind, control):
-    """Negative controls: dropping the window or the softcap after the exchange, or handing every head's sinks
-    to a head shard, breaks parity, so the cases above prove the features are passed through."""
     _config(kind)
     with pytest.raises(Exception, match = "AssertionError|IndexError|RuntimeError|Mismatch"):
         _spawn(_parity_worker, 2, kind, "eager", False, "", control)
@@ -493,13 +495,11 @@ def test_windowed_hf_models_pass_the_ulysses_check_but_not_ring():
     assert "softcapping" in cp._unsupported_attention(softcapped, "ring")
     assert cp._unsupported_attention(softcapped, "ulysses", generic = True) is None
     assert "sliding" in cp._unsupported_attention(model.config, "ring")
-    assert "sliding" in cp._unsupported_attention(model.config, "ulysses")  # Unsloth's fast forward
+    assert "sliding" in cp._unsupported_attention(model.config, "ulysses")
     with pytest.raises(NotImplementedError, match = "sliding"):
         cp._check_cp_model(model, 2, "ring")
     cp._check_cp_model(model, 2, "ulysses")
-    # DPO / GRPO keep the Llama-style rule.
-    with pytest.raises(NotImplementedError):
-        cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
 
 
 def test_chunked_attention_stays_refused():
@@ -519,11 +519,11 @@ def test_unsloth_fast_forwards_are_not_generic():
     root.self_attn = Fast()
     assert not uh.is_hf_registry_attention(root.self_attn)
     assert not cp._generic_hf_attention(root)
-    assert cp._supports_context_parallel(root, "ulysses")  # the fast Llama path, as before
+    assert cp._supports_context_parallel(root, "ulysses")
 
 
 def test_ulysses_scope_restores_the_manager_when_packed_metadata_raises():
-    # Malformed lengths (empty here) raise while the packed metadata is built: the manager must not stay active.
+    # Empty lengths raise while packed metadata is built; the manager must not stay active.
     from unsloth.utils.packing import get_packed_info_from_kwargs
 
     manager = _manager(1, 0)

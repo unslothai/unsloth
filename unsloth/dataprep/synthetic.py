@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 __all__ = [
     "SyntheticDataKit",
@@ -173,8 +165,7 @@ class PipeCapture:
 
 
 def _deadline(timeout):
-    """Monotonic instant timeout seconds from now, or None for never; None must stay unbounded as
-    Event.wait treated it, since a first large-model load over a slow link needs that."""
+    """None means unbounded, as Event.wait treats it: slow first large-model loads need that."""
     return None if timeout is None else time.monotonic() + timeout
 
 
@@ -194,6 +185,11 @@ def _port_is_free(port):
         except OSError:
             return False
     return True
+
+
+def _bind_host(host):
+    """`host` without URL brackets: vLLM binds an IPv6 literal only in its bare form."""
+    return host[1:-1] if host.startswith("[") and host.endswith("]") else host
 
 
 def _client_host(host):
@@ -289,7 +285,6 @@ class SyntheticDataKit:
                 engine_args["dtype"] = dtype_val.name
             elif isinstance(dtype_val, str) and dtype_val.startswith("torch."):
                 engine_args["dtype"] = dtype_val.split(".")[-1]
-            # Only allow valid vLLM choices
             valid_dtypes = {"auto", "bfloat16", "float", "float16", "float32", "half"}
             if engine_args["dtype"] not in valid_dtypes:
                 engine_args["dtype"] = "auto"
@@ -300,6 +295,7 @@ class SyntheticDataKit:
 
         # Picked here, not before the model download, so a released fallback port is not left free for minutes.
         self.port = _pick_vllm_port(port)
+        host = _bind_host(host)
         self.client_host = _client_host(host)
         subprocess_commands = [
             "vllm",
@@ -318,7 +314,6 @@ class SyntheticDataKit:
                 continue
             which = str(value).replace("torch.", "")
             if which == "True":
-                # Ignore --enforce-eager True
                 subprocess_commands += [
                     "--" + flag,
                 ]
@@ -371,12 +366,7 @@ class SyntheticDataKit:
         timeout = 100.0,
         poll_interval = 1.0,
     ):
-        """Block until `/metrics` answers, or raise saying it never did.
-
-        Bounded by the clock, not by a count of attempts: `check_vllm_status`
-        allows each request 5 seconds, so 100 attempts against a stalled server
-        is ten minutes, not the hundred the message promises.
-        """
+        """Bounded by the clock, not attempts: check_vllm_status allows each request 5 seconds."""
         deadline = _deadline(timeout)
         while not self.check_vllm_status(self.port, self.client_host):
             if deadline is not None and time.monotonic() >= deadline:
@@ -391,8 +381,7 @@ class SyntheticDataKit:
         timeout,
         poll_interval = 1.0,
     ):
-        """Blocks until the server is ready or raises why not; readiness alone cannot see the child
-        die and would burn the whole timeout, so also poll exit status and the closed pipe."""
+        """Blocks until ready or raises; polls exit and closed pipe so a dead child fails fast."""
         deadline = _deadline(timeout)
         while True:
             # Cap each wait at the time left so readiness after the deadline is not reported as success.
@@ -413,13 +402,7 @@ class SyntheticDataKit:
             # Expiry is checked at the top, so a dead or closed child keeps its own message rather than being reported as a timeout.
 
     def _fail_vllm_server(self, what_happened):
-        """Terminate the server and raise, quoting what it managed to say.
-
-        This used to print and `return`, handing back a kit with no server.
-        Every `synthetic-data-kit` step then wrote no file and still exited 0,
-        so the first error to stop the notebook was a FileNotFoundError five
-        cells later, with the real traceback scrolled away.
-        """
+        """Raises rather than returns: later `synthetic-data-kit` steps would write no file and still exit 0."""
         stdout_tail = self.stdout_capture.tail(50)
         stderr_tail = self.stderr_capture.tail(50)
         terminate_tree(self.vllm_process)
@@ -509,7 +492,6 @@ class SyntheticDataKit:
         self.cleanup()
 
     def chunk_data(self, filename = None):
-        # Chunks data by max tokens and generation length
         assert filename is not None
         assert os.path.exists(filename)
         assert hasattr(self, "tokenizer")
@@ -535,7 +517,6 @@ class SyntheticDataKit:
             )
         input_ids = self.tokenizer(text, add_special_tokens = False).input_ids
 
-        # Get left and right boundaries
         length = len(input_ids)
         if length <= max_tokens:
             # Fits one window: the multi-chunk path would drop it or slice wrong tokens when shorter than overlap.

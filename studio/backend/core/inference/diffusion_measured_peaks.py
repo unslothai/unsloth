@@ -24,13 +24,12 @@ PHASE_DECODE_UNPADDED = "decode_unpadded"
 PHASE_UNPADDED = "unpadded"
 PHASES = (PHASE_PRE_DECODE, PHASE_DECODE, PHASE_DECODE_UNPADDED, PHASE_UNPADDED)
 _FILE_NAME = "diffusion_measured_peaks.json"
-# 2: non-txt2img workflows record under their own ``wf:`` key. Version 1 kept every workflow's max-wins peak on the
-# load key (an edit's larger peak inflated txt2img forever), so ``_migrate_v1`` keeps only what the phase format wrote.
+# v1 let an edit's peak inflate txt2img; v2 adds wf: keys.
 _VERSION = 2
 _WORKFLOW_KEY_PART = "|wf:"
 _MAX_ENTRIES = 512
 _MEGAPIXEL = 1024 * 1024
-# Smallest bucket: a quarter megapixel. Below it the activation is dominated by fixed costs.
+# Below a quarter megapixel the activation is dominated by fixed costs.
 _MIN_BUCKET_PIXELS = _MEGAPIXEL // 4
 
 _lock = threading.Lock()
@@ -74,7 +73,6 @@ def resolution_bucket(
     height: Optional[int],
     batch_size: int = 1,
 ) -> int:
-    """Pixels of the power-of-two megapixel bucket covering ``width x height x batch`` (at least 1/4 MP)."""
     pixels = max(1, int(width or 1024)) * max(1, int(height or 1024)) * max(1, int(batch_size or 1))
     if pixels <= _MIN_BUCKET_PIXELS:
         return _MIN_BUCKET_PIXELS
@@ -88,8 +86,6 @@ def model_key(
     frames: int = 1,
     device: Optional[str] = None,
 ) -> str:
-    """``device``: the GPU's name. Kernels and workspaces differ by card, so a heterogeneous host keeps one set of
-    peaks per card model instead of placing one GPU from another's measurement."""
     return "|".join(
         (
             str(family or "unknown").lower(),
@@ -114,7 +110,6 @@ _KERNEL_DISTS = (
 
 
 def runtime_stamp() -> str:
-    """The runtimes a peak depends on (kernel choice, workspaces): a store written under others is ignored."""
     if not _runtime:
         from importlib.metadata import version
 
@@ -124,7 +119,6 @@ def runtime_stamp() -> str:
                 parts.append(f"{dist}={version(dist)}")
             except Exception:  # noqa: BLE001
                 parts.append(f"{dist}=?")
-        # attention and quantization kernels (their workspaces are part of a peak); an absent one is left out
         for dist in _KERNEL_DISTS:
             try:
                 parts.append(f"{dist}={version(dist)}")
@@ -144,11 +138,7 @@ def _empty() -> dict:
 
 
 def _migrate_v1(entries: dict) -> dict:
-    """A version 1 store's entries on the version 2 scale. ``wf:`` keys and the phase tables only ever came from the
-    per-workflow format and stay as they are. A load key's whole-render peaks may hold another workflow's sample, so
-    a bucket keeps only the larger of its pre-decode / decode phases (each a whole-render peak of a phase-recorded
-    render, which ran under the per-workflow key); a bucket or entry with no phase is dropped and relearned, the
-    load placing from its seed or the flat estimate meanwhile, as on a fresh store."""
+    """v1 whole-render peaks may hold another workflow's sample, so only phase peaks are kept for load keys."""
     kept: dict = {}
     for key, entry in entries.items():
         if not isinstance(entry, dict):
@@ -207,15 +197,14 @@ def _read(path: Path, fresh: bool = False) -> dict:
 
 @contextlib.contextmanager
 def _file_lock(path: Path):
-    """Exclusive lock on ``<store>.lock`` across processes sharing the cache root (two Studio servers, a worker), so a
-    read / merge / replace cannot overwrite another process's higher peak. Advisory; held only for the merge."""
+    """Cross-process lock, so a merge cannot overwrite a higher peak."""
     path.parent.mkdir(parents = True, exist_ok = True)
     handle = open(str(path) + ".lock", "a+b")
     try:
         try:
             import fcntl
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        except ImportError:  # Windows
+        except ImportError:
             import msvcrt
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
@@ -255,11 +244,7 @@ def record(
     held: Optional[list] = None,
     phases: Optional[dict] = None,
 ) -> bool:
-    """Keep the max peak seen for this key and bucket, scaled to the bucket's ceiling so a smaller render in the bucket
-    still answers a full-size one (squared with ``quadratic``: SDPA math attention grows with pixels squared, and the
-    key's entry keeps scaling that way). Returns True when the stored value rose. ``held`` (a list) gets True appended
-    when the store holds at least this peak afterwards (raised, or already covered): False when nothing was persisted.
-    ``phases`` ({name: MiB}, capped at ``peak_mib``) are kept max-wins and never affect the return value."""
+    """``held`` gets True when the store holds at least this peak afterwards."""
     if (
         not enabled()
         or peak_mib is None
@@ -311,7 +296,7 @@ def record(
             if quadratic:
                 entry["quadratic"] = True
             if device_name:
-                entry["device"] = str(device_name)  # also in the key; kept for readers of the file
+                entry["device"] = str(device_name)
             if len(entries) > _MAX_ENTRIES:
                 for stale in list(entries)[: len(entries) - _MAX_ENTRIES]:
                     entries.pop(stale, None)
@@ -335,12 +320,7 @@ def lookup(
     device: Optional[str] = None,
     phase: Optional[str] = None,
 ) -> Optional[int]:
-    """Learned peak MiB (no margin) for a request of this size, or None when nothing was recorded.
-    ``device`` (GPU name) defaults to the current CUDA device, the one the planner snapshots. ``phase``
-    (one of ``PHASES``) reads that phase's peak instead of the whole render's: None when the entry has none.
-
-    The smallest recorded bucket at or above the request's bucket answers as is (an overestimate); with only smaller
-    buckets recorded, the largest one is scaled linearly by pixel count."""
+    """Learned peak MiB without margin, or None."""
     found = lookup_bucket(
         family = family,
         quant = quant,
@@ -356,8 +336,6 @@ def lookup(
 
 
 def identified(quant: Optional[str]) -> bool:
-    """False when the label or a part of it could not be identified (empty, a bare ``unknown`` format,
-    ``name:unknown``, a ``#unknown`` quant variant): such a load neither reads nor records a learned peak and keeps the static estimate."""
     parts = str(quant or "").split("|")
     return bool(parts[0]) and not any(
         part == "unknown" or part.endswith((":unknown", "#unknown")) for part in parts
@@ -376,9 +354,6 @@ def lookup_bucket(
     device: Optional[str] = None,
     phase: Optional[str] = None,
 ) -> Optional[tuple[int, int]]:
-    """``lookup`` plus the pixels the peak covers and whether it scales squared: (peak MiB, bucket pixels,
-    quadratic), or None. A ``graphs:on`` label (a load placed before it knows whether placement keeps the whole-step
-    graph or records per block) reads an envelope over the ``graphs:step`` and ``graphs:blocks`` entries."""
     if "graphs:on" in str(quant or "").split("|"):
         found = [
             lookup_bucket(
@@ -400,8 +375,7 @@ def lookup_bucket(
         found = [f for f in found if f is not None]
         if not found:
             return None
-        # one envelope over both modes (the placement can arm either): the larger peak over the smaller covered
-        # bucket, scaled squared if either mode is, sizes every later request at least as large as either mode would
+        # the placement can arm either mode, so the envelope must cover both
         return (
             max(f[0] for f in found),
             min(f[1] for f in found),
@@ -430,7 +404,6 @@ def lookup_bucket(
         return None
     quadratic = bool((entry or {}).get("quadratic"))
     batch = max(1, int(batch_size or 1))
-    # a math-attention entry holds single images (``record``): its buckets are per image, the batch scales linearly
     want = resolution_bucket(width, height, 1 if quadratic else batch)
     times = batch if quadratic else 1
     above = [b for b in peaks if b >= want]
@@ -451,8 +424,6 @@ def record_work(
     peak_mib: int,
     held: Optional[list] = None,
 ) -> bool:
-    """Persist a peak under an opaque calibration key (the video path's work = pixels x frames table); max wins.
-    ``held`` as in ``record``."""
     if not enabled() or key is None or peak_mib is None or int(peak_mib) <= 0 or int(work) <= 0:
         return False
     path = store_path()
@@ -482,7 +453,6 @@ def record_work(
 
 
 def work_peaks(key: Any) -> dict[int, int]:
-    """Persisted {work: peak MiB} for an opaque calibration key ({} when none or disabled)."""
     if not enabled() or key is None:
         return {}
     path = store_path()
@@ -505,9 +475,7 @@ _windows: dict[str, "weakref.WeakSet[_Window]"] = {}
 
 
 def open_window(device: Any) -> _Window:
-    """Register a peak measurement on ``device``. Resetting the peak is allocator-wide, so a second render arming on
-    the same card (image and video run on separate threads) spoils both: each one's window reads as overlapped. An
-    abandoned window drops out once nothing references it."""
+    """Peak reset is allocator-wide, so overlapping windows on one device spoil each other."""
     window = _Window()
     with _windows_lock:
         live = _windows.setdefault(str(device), weakref.WeakSet())
@@ -520,7 +488,6 @@ def open_window(device: Any) -> _Window:
 
 
 def close_window(device: Any, window: Optional[_Window]) -> bool:
-    """End a measurement; True when no other measurement on the card overlapped it."""
     if window is None:
         return True
     with _windows_lock:
@@ -531,8 +498,7 @@ def close_window(device: Any, window: Optional[_Window]) -> bool:
 
 
 class PeakProbe:
-    """CUDA peak above the allocation at ``start``; ``finish`` returns MiB or None (non-CUDA / unreadable, or another
-    measurement on the card reset the peak meanwhile)."""
+    """``finish`` returns MiB above ``start``, or None when unreadable or another measurement overlapped."""
 
     def __init__(self, device: Any) -> None:
         self.device = None
@@ -558,10 +524,30 @@ class PeakProbe:
         self.pre_decode = None
         self.decodes = 0
         self.phase_peaks: dict = {}
+        self.encode_peak = None
+        self.encodes = 0
+
+    def mark_encode(self) -> None:
+        """Prompt-encode peak, no reset; a second encode (split batch) interleaves phases, so none is reported."""
+        if self.device is None or self.base is None:
+            return
+        self.encodes += 1
+        if self.encodes > 1:
+            self.encode_peak = None
+            return
+        try:
+            import torch
+            peak = (
+                int(torch.cuda.max_memory_allocated(self.device))
+                + _range_peak_bytes(self.device)
+                - self.base
+            )
+        except Exception:  # noqa: BLE001
+            return
+        self.encode_peak = -(-peak // (1024 * 1024)) if peak > 0 else 0
 
     def mark_decode(self) -> None:
-        """Read the pre-decode peak without a reset (other measurements share the counters). A second decode (split
-        batch) interleaves phases, so no split is reported."""
+        """Reads the pre-decode peak without a reset (shared counters); a split batch reports no phase split."""
         if self.device is None or self.base is None:
             return
         self.decodes += 1
@@ -583,8 +569,7 @@ class PeakProbe:
             from .diffusion_cuda_graph import synchronize_outside_capture
 
             synchronize_outside_capture(self.device)
-            # Stable-range bytes sit outside the allocator: count their high-water mark (not what is still mapped:
-            # a model-offload range is unmapped before decode ends) so the peak stays on the stock scale.
+            # Off-allocator bytes: high-water, not mapped; offload unmaps before decode ends.
             peak = (
                 int(torch.cuda.max_memory_allocated(self.device))
                 + _range_peak_bytes(self.device)
@@ -597,7 +582,7 @@ class PeakProbe:
             return None
         mib = -(-peak // (1024 * 1024)) if peak > 0 else None
         if mib is not None and self.decodes == 1 and self.pre_decode is not None:
-            # the decode's own peak is unknown when it stayed under the earlier phases: the whole render bounds it
+            # the decode's own peak is unknown when earlier phases were higher: the whole render bounds it
             self.phase_peaks = {
                 PHASE_PRE_DECODE: max(1, min(int(self.pre_decode), mib)),
                 PHASE_DECODE: mib,
@@ -630,7 +615,6 @@ def _reset_range_peak(dev: Any) -> None:
 
 
 def current_device_name() -> Optional[str]:
-    """Name of the current CUDA device (None without CUDA); the planner's snapshot reads this device."""
     try:
         import torch
         if not torch.cuda.is_available():

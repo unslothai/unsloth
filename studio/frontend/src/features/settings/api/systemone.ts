@@ -3,7 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import {
-  formatFastApiDetail,
+  formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
 import type { DecisionResponse } from "../lib/decision-request";
@@ -12,7 +12,6 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 export type SystemOneDevice = "cpu" | "gpu";
 export type SystemOneBackend = "auto" | "llama.cpp" | "mlx" | "pytorch";
 
-/** The runtime name as the settings page shows it. */
 export function decisionRuntimeLabel(backend: string): string {
   return backend === "mlx" ? "MLX" : backend;
 }
@@ -75,6 +74,7 @@ export type SystemOneSettingsPatch = {
   device?: SystemOneDevice;
   backend?: SystemOneBackend;
   nativeCtx?: number;
+  inputModalities?: string[];
   expectedEnabled?: boolean;
   expectedModel?: string;
 };
@@ -171,10 +171,20 @@ function publishSystemOneSettings(settings: SystemOneSettings) {
 }
 
 function toApiPatch(patch: SystemOneSettingsPatch) {
-  const { expectedEnabled, expectedModel, nativeCtx, ...settings } = patch;
+  const {
+    expectedEnabled,
+    expectedModel,
+    nativeCtx,
+    inputModalities,
+    ...settings
+  } = patch;
   return {
     ...settings,
     ...(nativeCtx !== undefined && { native_ctx: nativeCtx }),
+    ...(inputModalities !== undefined && {
+      // biome-ignore lint/style/useNamingConvention: API schema
+      input_modalities: inputModalities,
+    }),
     ...(expectedEnabled !== undefined && {
       expected_enabled: expectedEnabled,
     }),
@@ -374,10 +384,7 @@ export async function runDecision(
       detail && typeof detail === "object"
         ? (detail as Record<string, unknown>)
         : {};
-    const message =
-      (typeof fields.message === "string" ? fields.message : null) ??
-      formatFastApiDetail(detail) ??
-      res.statusText;
+    const message = formatApiErrorBody(data) ?? res.statusText;
     const loading = res.status === 503 && fields.error_type === "model_loading";
     if (!loading || Date.now() > deadline || signal.aborted) {
       throw new DecisionError(message, res.status);

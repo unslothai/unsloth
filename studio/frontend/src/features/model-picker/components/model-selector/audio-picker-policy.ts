@@ -20,13 +20,10 @@ const NATIVE_AUDIO_TYPES = new Set([
 
 const TTS_CODECS = new Set(["snac", "csm", "bicodec", "dac"]);
 
-/** Hub evidence that a GGUF targets the GGUF audio runtime rather than llama.cpp. */
 const AUDIO_RUNTIME_EVIDENCE = /audio[-_.]?cpp/;
 
 const AUDIO_CPP_UMBRELLA_NAME = /^audio[-_.]?cpp[-_.]?gguf(?:$|[-_.])/i;
 
-/** The multi-model package repo itself, or a fork or mirror of it: its folders are the models, so
- *  the root never loads as one. */
 export function isAudioCppUmbrellaRepo(id: string): boolean {
   const parts = id.trim().split("/");
   if (parts.length !== 2) return false;
@@ -71,7 +68,6 @@ export function nativeAudioCheckpointIsLoadable(
   return !audioType || !NATIVE_AUDIO_TYPES.has(audioType) || exportType === "merged";
 }
 
-/** Community ASR runs via the Transformers Whisper sidecar or the GGUF audio runtime. */
 export function communityAudioRowIsRunnable({
   isStt,
   isTts,
@@ -113,7 +109,6 @@ export function communityAudioRowIsRunnable({
 
   if (audioType && NATIVE_AUDIO_TYPES.has(audioType)) return true;
 
-  // Only these codec families decode; Llasa is excluded. Keep in step with the comment above.
   const normalizedAudioType = (audioType ?? "").toLowerCase();
   if (["snac", "bicodec", "dac"].includes(normalizedAudioType)) return true;
   if (normalizedAudioType === "csm") return !isGguf;
@@ -121,7 +116,6 @@ export function communityAudioRowIsRunnable({
     /(?:^|[-_./])(orpheus|csm|spark-?tts|outetts|oute-?tts)(?:$|[-_./])/.test(value),
   );
   if (!family) return false;
-  // llama.cpp intentionally has no CSM decoder; CSM is Transformers-only.
   return !(isGguf && /(?:^|[-_./])csm(?:$|[-_./])/.test(family));
 }
 
@@ -147,8 +141,7 @@ function isAudioRuntimeGgufEvidence({
   );
 }
 
-/** A GGUF llama.cpp cannot decode, however it was found: CSM is Transformers-only, so it
- *  never loads in llama-server. Beside communityAudioRowIsRunnable's list to stay in step. */
+/** CSM GGUF never loads in llama-server; keep in step with communityAudioRowIsRunnable. */
 export function speechGgufIsUndecodable({
   isGguf,
   id,
@@ -166,10 +159,8 @@ export function speechGgufIsUndecodable({
     .some((value) => CSM_PATH_SEGMENT.test(value));
 }
 
-/** Separator class includes a backslash because Windows local paths arrive here. */
 const CSM_PATH_SEGMENT = /(?:^|[-_./\\])csm(?:$|[-_./\\])/;
 
-/** CSM checkpoint in a GGUF container; `audioType` comes from the checkpoint, not the path. */
 export function localAudioRowIsUndecodableGguf({
   audioType,
   exportType,
@@ -183,8 +174,6 @@ export function localAudioRowIsUndecodableGguf({
   return isGguf && (audioType ?? "").toLowerCase() === "csm";
 }
 
-/** Whether a chat-picker audio pick may route to the Audio page, which applies the same
- *  runnable checks; curated ids always route. */
 export function audioPickIsRoutable({
   id,
   task,
@@ -202,21 +191,20 @@ export function audioPickIsRoutable({
   isGguf: boolean;
   isCurated: boolean;
   isLocalCheckpoint?: boolean;
-  /** Task came from reading the GGUF's own architecture. */
   taskFromGgufArch?: boolean;
   baseModel?: string | null;
   tags?: readonly string[] | null;
   libraryName?: string | null;
   audioType?: string | null;
 }): boolean {
-  // Orpheus keeps the llama arch and runs on SNAC; CSM archs are unsupported; unknown rows fail closed.
+  // Orpheus keeps the llama arch and runs on SNAC; unknown codecs fail closed.
   if (taskFromGgufArch && isGguf && task === "text-to-speech") {
     const codec = (audioType ?? "").toLowerCase();
     if (codec === "csm" || !codec) return false;
     return ["snac", "bicodec", "dac"].includes(codec) || AUDIO_CPP_AUDIO_TYPES.has(codec);
   }
   if (isCurated) return true;
-  // Hub music / audio-to-audio tags also cover MusicGen, Stable Audio, codecs, enhancers: Audio runs none.
+  // Hub audio tags also cover models Audio cannot run.
   if (task === "audio-to-audio") return audioType === AUDIO_CPP_SEP_AUDIO_TYPE;
   if (task === "text-to-audio") {
     if (NATIVE_AUDIO_TYPES.has(audioType ?? "")) return true;
@@ -227,17 +215,13 @@ export function audioPickIsRoutable({
         isAudioRuntimeGgufEvidence({ id, baseModel, tags, libraryName, audioType }))
     );
   }
-  // A checkpoint from outputs/ has no Hub identity to judge, and the family-name heuristic would
-  // reject it on its directory name. Its task came from the backend reading the checkpoint,
-  // the stronger signal, and the Audio page lists it off that same tag.
+  // outputs/ checkpoints have no Hub identity, so trust the backend's task.
   if (isLocalCheckpoint) {
-    // A CSM GGUF on disk is as unrunnable as a cached one.
     if (speechGgufIsUndecodable({ isGguf, id, baseModel, tags })) return false;
     return (
       task === "text-to-speech" || task === "automatic-speech-recognition"
     );
   }
-  // Same Hub evidence the Audio page's own lists judge on.
   return communityAudioRowIsRunnable({
     isStt: task === "automatic-speech-recognition",
     isTts: task === "text-to-speech",
@@ -250,7 +234,22 @@ export function audioPickIsRoutable({
   });
 }
 
-/** The backend names on-device speech checkpoints it runs through mlx-audio by that library, Mac only. */
+export function mlxSpeechRow(
+  row: {
+    audio_type?: string | null;
+    audio_workflows?: readonly string[] | null;
+    partial?: boolean;
+  },
+  servesMlx: boolean,
+): boolean {
+  return (
+    servesMlx &&
+    !row.partial &&
+    row.audio_type === "audio_vlm" &&
+    row.audio_workflows?.includes("speak") === true
+  );
+}
+
 export function macMlxSttRowIsRunnable({
   isMac,
   isStt,
@@ -265,8 +264,6 @@ export function macMlxSttRowIsRunnable({
   return isMac && isStt && !isGguf && libraryName?.toLowerCase() === "mlx-audio";
 }
 
-/** The macOS audio runtime can execute TTS only through llama.cpp GGUF. Curated families may
- *  expose a non-GGUF canonical row because Audio resolves it to a published GGUF sibling. */
 export function macTtsHubRowIsRunnable({
   isMac,
   isTts,
@@ -327,8 +324,6 @@ export function taskPickerRowMatches({
   return format === "all" ? isRecommendable : matchesFormat;
 }
 
-/** A downloaded GGUF often reports only its base arch (Orpheus says `llama`); an exact curated
- *  Audio artifact overrides that, but only for its own Audio mode. */
 export function curatedAudioInventoryMatches({
   isActiveCatalogArtifact,
   catalogScope,
@@ -340,8 +335,7 @@ export function curatedAudioInventoryMatches({
   catalogTask: "tts" | "stt" | null | undefined;
   pickerTask: string | readonly string[] | null | undefined;
 }): boolean {
-  // An active id with no seed artifact is a fetched catalog row the page already scoped (a
-  // downloaded TF-GridNet reports audio-to-audio, which the Separate picker's tasks leave out).
+  // A null catalogScope here is a fetched catalog row the page already scoped.
   if (isActiveCatalogArtifact && catalogScope == null && pickerTask?.length) return true;
   if (
     !isActiveCatalogArtifact ||
@@ -357,7 +351,6 @@ export function curatedAudioInventoryMatches({
     : pickerTask === expected;
 }
 
-/** Only an exact catalog artifact may replace a text-generation fallback for a cached Audio GGUF. */
 export function curatedAudioInventoryTask({
   inventoryTask,
   isExactCatalogArtifact,
@@ -382,8 +375,6 @@ export function curatedAudioInventoryTask({
     : "automatic-speech-recognition";
 }
 
-/** Hidden infrastructure rows stay hidden unless the active task page passed their exact
- *  normalized artifact id as an explicit runtime contract. */
 export function allowedHiddenModelIdMatches(
   allowedHiddenModelIds: ReadonlySet<string> | undefined,
   ...modelIds: (string | null | undefined)[]
@@ -395,7 +386,6 @@ export function allowedHiddenModelIdMatches(
   );
 }
 
-/** An audio.cpp umbrella folder row lists only on a task page that passed its exact id. */
 export function umbrellaFolderRowAllowed(
   row: { repoId: string; umbrellaFolder?: boolean },
   allowedHiddenModelIds: ReadonlySet<string> | undefined,
@@ -406,24 +396,21 @@ export function umbrellaFolderRowAllowed(
   );
 }
 
-/** Backend tag for a diffusion GGUF the Images backend cannot assemble; both pickers hide these rows. */
 const UNSUPPORTED_DIFFUSION_TASK = "image-diffusion-unsupported";
 
-/** Fresh Hub rows carry their authoritative task in selection metadata, while
- *  downloaded/local rows retain their inventory task as a fallback. */
 export function taskForMediaPick(
   pipelineTag: string | null | undefined,
   inventoryTask: string | null | undefined,
 ): string | null {
-  // The on-device verdict is what the loader enforces, so it outranks the Hub tag.
+  // The loader enforces the on-device verdict over the Hub tag.
   if (inventoryTask === UNSUPPORTED_DIFFUSION_TASK) return inventoryTask;
-  // Cache inventory often reports Audio GGUFs as text-generation; the catalog task wins there.
+  // Cache inventory often calls Audio GGUFs text-generation.
   return pipelineTag && pipelineTag !== "text-generation"
     ? pipelineTag
     : (inventoryTask ?? pipelineTag ?? null);
 }
 
-/** STT sidecars cannot serve filesystem checkpoints yet (the API is Hub-only). */
+/** STT sidecars cannot serve filesystem checkpoints yet. */
 export function filesystemRowsSupportedForTask(
   pickerTask: string | readonly string[] | null | undefined,
   rowTask?: string | null,

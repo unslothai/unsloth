@@ -17,15 +17,17 @@ interface TransformersUpgradeCheckResponse {
   // biome-ignore lint/style/useNamingConvention: API schema
   requires_trust_remote_code?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
+  custom_code_fallback?: boolean | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
   latest_tier_active?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   forces_16bit?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
+  sidecar_keeps_4bit?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
   install_breaks_exact_resume?: boolean;
 }
 
-/** Pre-load half of the consent gate for callers without chat's `/validate`. The token rides
- * in the body; `options` pins the snapshot (and resume run) to answer about. */
 export async function checkTransformersUpgrade(
   modelName: string,
   hfToken?: string | null,
@@ -57,8 +59,12 @@ export async function checkTransformersUpgrade(
   return {
     upgrade,
     requiresTrustRemoteCode: Boolean(data.requires_trust_remote_code),
+    customCodeFallback: Boolean(
+      data.custom_code_fallback ?? data.requires_trust_remote_code,
+    ),
     latestTierActive: Boolean(data.latest_tier_active),
     forces16Bit: Boolean(data.forces_16bit),
+    sidecarKeeps4Bit: Boolean(data.sidecar_keeps_4bit),
     installBreaksExactResume: Boolean(data.install_breaks_exact_resume),
   };
 }
@@ -67,26 +73,28 @@ interface InstallLatestTransformersResponse {
   success: boolean;
   version: string;
   message: string;
-  /** Set even on a structured failure, so callers can restore their model state. */
   model_unloaded?: boolean;
-  /** On a version mismatch, the newer release Retry should use. */
   latest_version?: string | null;
-  /** On a version-mismatch failure: transformers main's current version. */
   latest_main_version?: string | null;
+  requires_consent?: boolean;
+  scan_status?: "clean" | "review" | "flagged" | null;
 }
 
-/** Synchronous, can take minutes. `forceCancelActive` carries the user's "stop N chats" answer;
- * without it the install 409s on those chats. */
 export async function installLatestTransformers(
   version: string,
   forceCancelActive = false,
+  auto = false,
 ): Promise<InstallLatestTransformersResponse> {
   const response = await authFetch(
     "/api/inference/install-latest-transformers",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version, force_cancel_active: forceCancelActive }),
+      body: JSON.stringify({
+        version,
+        force_cancel_active: forceCancelActive,
+        auto,
+      }),
     },
   );
   if (!response.ok) {

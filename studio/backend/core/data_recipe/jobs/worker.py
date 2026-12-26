@@ -17,6 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+# Before data-designer imports mcp.
+from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
+
+let_mcp_run_without_pywin32()
+
 from ..jsonable import to_jsonable, to_preview_jsonable_row
 from ..local_callable_validators import oxc_validator_session
 from .constants import EVENT_JOB_COMPLETED, EVENT_JOB_ERROR, EVENT_JOB_STARTED
@@ -29,6 +34,8 @@ from ..service import (
 )
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, recipe_datasets_root
+from utils.code_integrity import refused_library_message
+from utils.log_redaction import redact_log_text
 
 # Fresh spawned interpreter: re-apply main.py's process-wide network injections.
 from utils.native_tls import activate_native_tls
@@ -40,14 +47,10 @@ activate_happy_eyeballs()
 
 _ARTIFACT_ROOT = LazyPath(recipe_datasets_root)
 _RE_GITHUB_CURSOR = re.compile(r"\bcursor=[^\s,]+")
-_RE_SECRET_TOKEN = re.compile(
-    r"\b(?:(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|sk-unsloth-[A-Za-z0-9]+)"
-)
 
 
 def _sanitize_log_message(message: str) -> str:
-    message = _RE_GITHUB_CURSOR.sub("cursor=<redacted>", message)
-    return _RE_SECRET_TOKEN.sub("<redacted-token>", message)
+    return redact_log_text(_RE_GITHUB_CURSOR.sub("cursor=<redacted>", message))
 
 
 class _QueueLogHandler(logging.Handler):
@@ -94,10 +97,15 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
     """Subprocess entrypoint. Sends events to `event_queue`."""
     import os
 
+    # Read once at data_designer import; else each preview/batch blocks on a telemetry POST.
+    os.environ.setdefault("NEMO_TELEMETRY_ENABLED", "false")
+
     from utils.security.dataset_media import install as guard_dataset_media
+    from utils.security.fsspec_reference import install as guard_fsspec_references
 
     install_public_egress_guard()
     guard_dataset_media()
+    guard_fsspec_references()
     os.environ["PYTHONWARNINGS"] = "ignore"
 
     import warnings
@@ -212,15 +220,14 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
             {
                 "type": EVENT_JOB_ERROR,
                 "ts": time.time(),
-                "error": _sanitize_log_message(str(exc)),
+                "error": refused_library_message(exc, "Data Recipes")
+                or _sanitize_log_message(str(exc)),
                 "stack": _sanitize_log_message(traceback.format_exc(limit = 20)),
             }
         )
 
 
 def _unify_batch_schemas(base_dataset_path: Path) -> None:
-    """Unify all batch files to one schema; per-batch inference made mixed types (JSON text vs
-    object) unloadable."""
     parquet_dir = base_dataset_path / "parquet-files"
     parquet_files = drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
     if len(parquet_files) <= 1:
@@ -236,8 +243,7 @@ def _unify_batch_schemas(base_dataset_path: Path) -> None:
     staged = [path.with_name(path.name + ".unifying") for path in parquet_files]
     try:
         names = list(dict.fromkeys(name for schema in schemas for name in schema.names))
-        # Only differing columns change. Arrow-promotable ones are cast per file while writing; struct vs text
-        # needs every row at once (which fields turn into JSON text depends on all of them), so only those are held.
+        # Struct vs text needs every row at once, so only those columns are held in memory.
         targets: dict[str, Any] = {}
         rebuilt: dict[str, list[Any]] = {}
         for name in names:

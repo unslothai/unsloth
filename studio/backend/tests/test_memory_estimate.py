@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Load-Model memory estimate tests (POST /api/inference/estimate-memory) on synthetic GGUF headers."""
-
+import gzip
 import inspect
 import json
 import os
+import struct
 import sys
 import types as _types
 from pathlib import Path
 
 import pytest
+
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -82,7 +88,7 @@ _GIB = 1024**3
 
 @pytest.fixture(autouse = True)
 def _clear_estimate_caches():
-    """Both module caches outlive a test, so clear them each time or stale entries satisfy assertions."""
+    """Both module caches outlive a test, so stale entries could satisfy assertions."""
     ri._estimate_files_cache.clear()
     ri._estimate_config_cache.clear()
     yield
@@ -121,7 +127,7 @@ def _write_gguf_with_embeddings(
     fields: dict,
     name: str = "model.gguf",
 ) -> str:
-    """Carries token_embd.weight like real weights; metadata-only drafts are refused, not charged."""
+    """token_embd.weight is needed: metadata-only drafts are refused, not charged."""
     import numpy as np
     from gguf import GGUFWriter
 
@@ -144,13 +150,11 @@ def gqa_gguf(tmp_path) -> str:
 
 @pytest.fixture
 def dimless_gguf(tmp_path) -> str:
-    """A layer count with no KV dims, as real truncated GGUFs have; why kv_estimable is its own field."""
+    """A layer count with no KV dims, as real truncated GGUFs have."""
     return _write_gguf(tmp_path, "qwen3", {"block_count": 12}, name = "dimless.gguf")
 
 
 class TestOffloadedLayerFraction:
-    """Share of the weights the requested offload keeps on the GPU."""
-
     def test_auto_is_full(self):
         assert ri._gguf_offloaded_layer_fraction("auto", None, 12) == 1.0
         assert ri._gguf_offloaded_layer_fraction(None, 4, 12) == 1.0
@@ -188,8 +192,6 @@ class TestOffloadedLayerFraction:
 
 
 class TestGgufRuntimeBytes:
-    """The context-dependent half, priced off a real (synthetic) header."""
-
     def test_kv_grows_with_context(self, gqa_gguf):
         sizes = [ri._gguf_runtime_bytes(gqa_gguf, ctx).kv_bytes for ctx in (1024, 4096, 16384)]
         assert all(a < b for a, b in zip(sizes, sizes[1:])), sizes
@@ -219,12 +221,48 @@ class TestGgufRuntimeBytes:
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "pooling_type": pooling_type})
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch == priced_ubatch
 
+    @pytest.mark.parametrize("ctx_last_wins", [False, True])
+    def test_pooled_auto_context_stops_at_the_batch_ceiling(self, tmp_path, ctx_last_wins):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": 1}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(gguf, 0, ctx_last_wins = ctx_last_wins)
+        assert runtime.n_ctx == _POOLED_AUTO_MAX_CTX
+        assert runtime.n_ubatch == _POOLED_AUTO_MAX_CTX
+        assert runtime.compute_bytes < 2 * _GIB
+
+    @pytest.mark.parametrize(
+        "pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx",
+        [
+            (1, 32768, None, None, None, 32768),
+            (1, 0, ["-c", "32768"], None, None, 32768),
+            (1, 0, ["-c", "0"], None, None, 262144),
+            (1, 0, None, 4096, 4096, 262144),
+            (3, 0, None, None, None, 262144),
+        ],
+    )
+    def test_pooled_auto_ceiling_leaves_explicit_choices_alone(
+        self, tmp_path, pooling_type, max_seq, extras, n_batch, n_ubatch, expected_ctx
+    ):
+        fields = {**_GQA_FIELDS, "context_length": 262144, "pooling_type": pooling_type}
+        gguf = _write_gguf(tmp_path, "qwen3", fields)
+        runtime = ri._gguf_runtime_bytes(
+            gguf,
+            max_seq,
+            extras,
+            n_batch = n_batch,
+            n_ubatch = n_ubatch,
+            ctx_last_wins = True,
+        )
+        assert runtime.n_ctx == expected_ctx
+
     def test_undeclared_embedding_pooling_keeps_the_default_micro_batch(self, tmp_path):
         gguf = _write_gguf(tmp_path, "nomic-bert", _GQA_FIELDS)
         assert ri._gguf_runtime_bytes(gguf, 2048).n_ubatch is None
 
     def test_missing_dims_are_unknown_not_zero(self, dimless_gguf):
-        # kv_bytes == 0 means could not size; only the flag separates it from a real zero.
+        # kv_bytes == 0 can mean unsized; only kv_estimable tells it from a real zero.
         runtime = ri._gguf_runtime_bytes(dimless_gguf, 32768)
         assert runtime.kv_estimable is False
         assert runtime.kv_bytes == 0
@@ -234,7 +272,6 @@ class TestGgufRuntimeBytes:
         assert ri._gguf_offloaded_layer_fraction("manual", 0, runtime.layer_count) == 0.0
 
     def test_a_recurrent_model_keeps_its_layer_count(self, tmp_path):
-        """SSM models like Mamba have no attention dims, so their layer count must be kept."""
         mamba = _write_gguf(
             tmp_path,
             "mamba",
@@ -286,7 +323,6 @@ class TestKvGbWrapperCompatibility:
         assert ri._estimate_gguf_kv_gb(dimless_gguf, 32768) == 0.0
 
     def test_the_guard_keeps_the_larger_context_the_panel_does_not(self, gqa_gguf):
-        """The panel shows the smaller -c that launches; the guard reserves the larger one."""
         smaller = ["-c", "8192"]
         guard = ri._gguf_runtime_bytes(gqa_gguf, 131072, smaller)
         panel = ri._gguf_runtime_bytes(gqa_gguf, 131072, smaller, ctx_last_wins = True)
@@ -309,8 +345,6 @@ class TestKvGbWrapperCompatibility:
 
 
 class TestResidentFileGb:
-    """The weights term, obtained by subtracting the context term back out."""
-
     def test_subtracts_the_local_arm_context_term(self, gqa_gguf, monkeypatch):
         ctx_term = ri._estimate_gguf_kv_gb(gqa_gguf, 0, None)
         assert ctx_term > 0, "fixture must have a non-trivial context term to subtract"
@@ -325,10 +359,91 @@ class TestResidentFileGb:
         assert ri._gguf_resident_file_gb(config) is None
         assert ri._estimate_files_cache == {}
 
+    def test_tensor_parallel_subtraction_matches_required_gb_with_fa_and_ngl(
+        self, tmp_path, monkeypatch
+    ):
+        # Tensor parallel keeps flash-attn on under -ngl, so the subtraction must too.
+        model_path = _write_gguf(
+            tmp_path,
+            "llama",
+            {
+                "context_length": 262144,
+                "block_count": 40,
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "embedding_length": 2048,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+            },
+        )
+        weight_gb = 20.5
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "_get_gguf_size_bytes",
+            staticmethod(lambda _p: int(round(weight_gb * _GIB))),
+        )
+        monkeypatch.setattr(
+            ri,
+            "_launch_required_ubatch_for_config",
+            lambda _cfg, _args, _disable_vision: 2048,
+        )
+        config = SimpleNamespace(
+            identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            gguf_file = str(model_path),
+            is_gguf = True,
+            is_vision = True,
+            gguf_mmproj_file = None,
+        )
+        extra_args = [
+            "--fit",
+            "on",
+            "--ctx-checkpoints",
+            "26",
+            "-fa",
+            "on",
+            "-ngl",
+            "99",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+        ]
+        files_gb = ri._gguf_resident_file_gb(
+            config,
+            llama_extra_args = extra_args,
+            local_only = True,
+            tensor_parallel = True,
+        )
+        assert files_gb == pytest.approx(weight_gb, rel = 1e-4)
+
+    def test_remote_arm_forwards_tensor_parallel_to_compute_reserve(self, monkeypatch):
+        reserve_tp = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = True
+        )
+        reserve_layer = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = False
+        )
+        assert reserve_tp > 0
+        assert reserve_tp != reserve_layer
+
+        real_reserve = ri._remote_gguf_compute_reserve_gb
+        seen: list[bool] = []
+
+        def _spy_remote_reserve(*args, **kw):
+            seen.append(bool(kw.get("tensor_parallel", False)))
+            return real_reserve(*args, **kw)
+
+        monkeypatch.setattr(ri, "_remote_gguf_compute_reserve_gb", _spy_remote_reserve)
+        single_dev_reserve = real_reserve(max_seq_length = 0, tensor_parallel = True)
+        monkeypatch.setattr(
+            ri, "_estimate_gguf_required_gb", lambda cfg, **kw: 10.0 + single_dev_reserve
+        )
+        config = SimpleNamespace(identifier = "unsloth/remote-model", gguf_file = None, is_gguf = True)
+        assert ri._gguf_resident_file_gb(config, tensor_parallel = True) == pytest.approx(10.0)
+        assert seen == [True]
+
 
 class TestMemoryBreakdown:
-    """Composition of files + runtime into the panel's itemization."""
-
     WEIGHTS_GB = 4.0
     # Pinned: the synthetic header is tiny and would make the whole files total companions.
     MAIN_BYTES = 3 * 1024**3
@@ -483,7 +598,7 @@ class TestMemoryBreakdown:
 
 
 def _repo_config(**overrides) -> ModelConfig:
-    """Repo GGUF with gguf_file None even when cached; the estimate must not fetch the network for it."""
+    """gguf_file is None even when cached; the estimate must not fetch from the network for it."""
     fields = dict(
         identifier = "org/model-GGUF",
         display_name = "model (Q4_K_M)",
@@ -502,7 +617,6 @@ def _repo_config(**overrides) -> ModelConfig:
 
 
 def _local_config(gguf_path: str, **overrides) -> ModelConfig:
-    """A config that already names a real file: the local-folder / native-pick shape."""
     fields = dict(
         identifier = str(Path(gguf_path).parent),
         display_name = Path(gguf_path).name,
@@ -519,8 +633,6 @@ def _local_config(gguf_path: str, **overrides) -> ModelConfig:
 
 
 class TestLocalizedEstimateConfig:
-    """Point a repository-shaped config at the weights already on this disk."""
-
     def test_config_naming_a_real_file_is_returned_unchanged(self, gqa_gguf):
         # Identity: re-running companion detection could scan outside a native grant's directory.
         config = _local_config(gqa_gguf)
@@ -534,7 +646,7 @@ class TestLocalizedEstimateConfig:
         assert local.gguf_mmproj_file == str(projector)
 
     def test_repo_config_is_copied_never_mutated(self, gqa_gguf):
-        # The original config is shared via _estimate_config_cache and must not be mutated.
+        # The original config is shared via _estimate_config_cache.
         config = _repo_config()
         localized = ri._localized_estimate_config(config, gqa_gguf)
         assert localized is not config
@@ -621,8 +733,6 @@ class TestLocalizedEstimateConfig:
 
 
 class TestTokenFingerprint:
-    """Both TTL caches are keyed per token, since a gated repo resolves per token."""
-
     def test_absent_token_is_empty(self):
         assert ri._estimate_token_fingerprint(None) == ""
         assert ri._estimate_token_fingerprint("") == ""
@@ -682,7 +792,6 @@ class TestTokenFingerprint:
 
 
 def _estimate(fastapi_request = None, **kwargs):
-    """Call the route directly, bypassing the auth dependency."""
     return asyncio.run(
         ri.estimate_memory(
             EstimateMemoryRequest(**kwargs),
@@ -693,7 +802,6 @@ def _estimate(fastapi_request = None, **kwargs):
 
 
 def _request_with_slots(slots: int):
-    """A stand-in for the FastAPI request carrying the server's slot default."""
     return SimpleNamespace(
         app = SimpleNamespace(
             state = SimpleNamespace(
@@ -703,9 +811,507 @@ def _request_with_slots(slots: int):
     )
 
 
-class TestEstimateMemoryRoute:
-    """The three "cannot size this" answers, and what they must not do first."""
+_MOE_BLOCKS = 4
+_EMBD_BYTES = 64 * 64 * 4
+_ATTN_BYTES = 64 * 64 * 4
+_EXPS_BYTES = 8 * 128 * 64 * 4 + 8 * 64 * 64 * 4
 
+
+def _write_moe_gguf_with_tensors(tmp_path: Path, scales: bool = False) -> str:
+    """The tensor table is the whole file, so the estimate places each tensor."""
+    import numpy as np
+    from gguf import GGUFWriter
+
+    arch = "qwen3moe"
+    path = tmp_path / "moe.gguf"
+    writer = GGUFWriter(str(path), arch)
+    fields = {**_GQA_FIELDS, "block_count": _MOE_BLOCKS, "expert_count": 8, "expert_used_count": 2}
+    for key, value in fields.items():
+        writer.add_uint32(f"{arch}.{key}", int(value))
+    writer.add_tensor("token_embd.weight", np.zeros((64, 64), dtype = np.float32))
+    writer.add_tensor("output.weight", np.zeros((64, 64), dtype = np.float32))
+    for b in range(_MOE_BLOCKS):
+        writer.add_tensor(f"blk.{b}.attn_q.weight", np.zeros((64, 64), dtype = np.float32))
+        writer.add_tensor(
+            f"blk.{b}.ffn_gate_up_exps.weight", np.zeros((8, 128, 64), dtype = np.float32)
+        )
+        writer.add_tensor(f"blk.{b}.ffn_down_exps.weight", np.zeros((8, 64, 64), dtype = np.float32))
+        if scales:
+            for proj in ("gate_up", "down"):
+                writer.add_tensor(
+                    f"blk.{b}.ffn_{proj}_exps.scale", np.zeros((8,), dtype = np.float32)
+                )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return str(path)
+
+
+class TestExpertOffloadIsPlaced:
+    """#19795: -ot / --n-cpu-moe experts on the CPU leave the GPU figure, priced per tensor."""
+
+    @pytest.fixture(params = [False], ids = ["plain"])
+    def scales(self, request):
+        return request.param
+
+    @pytest.fixture
+    def estimate(self, monkeypatch, tmp_path, scales):
+        moe = _write_moe_gguf_with_tensors(tmp_path, scales = scales)
+        config = SimpleNamespace(identifier = "local/moe", gguf_file = moe, is_gguf = True)
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        monkeypatch.setattr(
+            ri, "_gguf_resident_file_gb", lambda cfg, **kw: os.path.getsize(moe) / _GIB
+        )
+        monkeypatch.setattr(ri, "_estimate_host_has_no_gpu", lambda: False)
+        for name in (
+            "LLAMA_ARG_OVERRIDE_TENSOR",
+            "LLAMA_ARG_N_CPU_FFN",
+            "GGML_OP_OFFLOAD_MIN_BATCH",
+        ):
+            monkeypatch.delenv(name, raising = False)
+
+        def run(**kw):
+            request = {
+                "model_path": moe,
+                "n_ctx": 4096,
+                "gpu_memory_mode": "manual",
+                "gpu_layers": 99,
+                **kw,
+            }
+            return _estimate(**request)
+
+        return run
+
+    @staticmethod
+    def _gpu_weights(resp):
+        assert resp.kv_on_gpu
+        return resp.gpu_bytes - (resp.kv_bytes - resp.kv_checkpoint_bytes) - resp.compute_bytes
+
+    def test_full_offload_keeps_only_token_embd_on_the_host(self, estimate):
+        resp = estimate()
+        table = 2 * _EMBD_BYTES + _MOE_BLOCKS * (_ATTN_BYTES + _EXPS_BYTES)
+        assert self._gpu_weights(resp) == table - _EMBD_BYTES
+        assert resp.moe_offload_unmodelled is False
+
+    @pytest.mark.parametrize(
+        "placement",
+        [
+            {"llama_extra_args": ["-ot", r"blk\.[0-1]\.ffn_.*_exps\.weight=CPU"]},
+            {"llama_extra_args": ["--override-tensor=blk\\.[01]\\.ffn_=CPU"]},
+            {"n_cpu_moe": 2},
+        ],
+        ids = ["ot", "ot_inline", "n_cpu_moe_field"],
+    )
+    def test_cpu_experts_leave_the_gpu_and_one_layer_is_staged(self, estimate, placement):
+        base = estimate()
+        resp = estimate(**placement)
+        assert resp.moe_offload_unmodelled is False
+        assert self._gpu_weights(resp) == self._gpu_weights(base) - 2 * _EXPS_BYTES
+        assert resp.compute_bytes == base.compute_bytes + _EXPS_BYTES
+        assert resp.gpu_bytes == base.gpu_bytes - _EXPS_BYTES
+        assert resp.total_bytes == base.total_bytes + _EXPS_BYTES
+
+    @pytest.mark.parametrize(
+        "no_staging",
+        [{"n_batch": 16, "n_ubatch": 16}, {"extra": ["--no-op-offload"]}],
+        ids = ["micro_batch_below_32", "no_op_offload"],
+    )
+    def test_nothing_is_staged_when_ops_stay_on_the_cpu(self, estimate, no_staging):
+        extra = no_staging.pop("extra", [])
+        base = estimate(llama_extra_args = extra, **no_staging)
+        resp = estimate(
+            llama_extra_args = ["-ot", r"blk\.[0-1]\.ffn_.*_exps=CPU", *extra], **no_staging
+        )
+        assert resp.compute_bytes == base.compute_bytes
+        assert resp.gpu_bytes == base.gpu_bytes - 2 * _EXPS_BYTES
+
+    @pytest.mark.parametrize(
+        "kw, staged",
+        [
+            ({"speculative_type": "auto"}, True),
+            ({"speculative_type": "off"}, True),
+            ({"speculative_type": "off", "n_parallel": 32}, True),
+            ({"speculative_type": "off", "llama_extra_args": ["--no-op-offload"]}, False),
+            ({"speculative_type": "off", "n_batch": 16, "n_ubatch": 16}, False),
+        ],
+        ids = ["auto", "off", "32_slots", "no_op_offload", "micro_batch_below_32"],
+    )
+    def test_a_head_on_the_host_is_staged_whenever_ops_offload(self, estimate, kw, staged):
+        kw = {"n_batch": 64, "n_ubatch": 64, **kw}
+        extra = kw.pop("llama_extra_args", [])
+        base = estimate(llama_extra_args = extra, **kw)
+        resp = estimate(llama_extra_args = [*extra, "-ot", r"output\.weight=CPU"], **kw)
+        assert resp.compute_bytes == base.compute_bytes + (_EMBD_BYTES if staged else 0)
+
+    def test_partial_offload_prices_the_layers_from_the_back(self, estimate):
+        resp = estimate(gpu_layers = 2)
+        # Two of five layers (output, block 3); blocks 0-2 stage one block at a time.
+        kv_share = int((resp.kv_bytes - resp.kv_checkpoint_bytes) * 2 / (_MOE_BLOCKS + 1))
+        weights = resp.gpu_bytes - kv_share - resp.compute_bytes
+        assert weights == _EMBD_BYTES + _ATTN_BYTES + _EXPS_BYTES
+
+    def test_a_cpu_pattern_python_cannot_compile_keeps_the_soft_note(self, estimate):
+        base = estimate()
+        resp = estimate(llama_extra_args = ["-ot", "blk(=CPU"])
+        assert resp.moe_offload_unmodelled is True
+        assert resp.gpu_bytes == base.gpu_bytes
+        posix = estimate(llama_extra_args = ["-ot", r"blk\.[[:digit:]]\.ffn_.*_exps=CPU"])
+        assert posix.moe_offload_unmodelled is False
+        assert posix.gpu_bytes < base.gpu_bytes
+
+    def test_a_device_override_counts_with_no_gpu_layers_while_a_gpu_stays_visible(self, estimate):
+        ot = ["-ot", r"token_embd\.weight=CUDA0"]
+        assert estimate(gpu_layers = 0).gpu_bytes == 0
+        assert estimate(gpu_layers = 0, llama_extra_args = ot).gpu_bytes == 0
+        resp = estimate(gpu_layers = 0, llama_extra_args = ["--device", "CUDA0", *ot])
+        assert resp.gpu_bytes == _EMBD_BYTES
+
+    def test_the_moe_cache_is_priced_up_to_the_host_experts(self, estimate):
+        ot = ["-ot", r"blk\.[0-1]\.ffn_.*_exps=CPU"]
+        base = estimate(llama_extra_args = ot)
+        # 64 MiB asked; the two host blocks' experts (768 KiB) are all it can hold.
+        cached = 2 * _EXPS_BYTES
+        resp = estimate(llama_extra_args = [*ot, "--moe-cache-mib", "64"])
+        assert resp.gpu_bytes == base.gpu_bytes + cached
+        assert resp.total_bytes == base.total_bytes + cached
+        auto = estimate(llama_extra_args = [*ot, "--moe-cache-mib", "auto"])
+        assert auto.gpu_bytes == base.gpu_bytes
+
+    @staticmethod
+    def _gpus(
+        monkeypatch,
+        *ids,
+        backend = "cuda",
+        **flags,
+    ):
+        import time
+
+        devices = [dict(index = i, visible_ordinal = o, **flags) for o, i in enumerate(ids)]
+        inventory = dict(available = True, backend = backend, devices = devices)
+        main = SimpleNamespace(_system_gpu_cache = (time.monotonic(), (inventory, inventory)))
+        monkeypatch.setitem(sys.modules, "main", main)
+
+    _AUTO_FIT = ["--fit", "on", "--moe-cache-mib"]
+
+    @pytest.mark.parametrize("flag", ["auto", "-1"])
+    def test_auto_moe_cache_keeps_only_the_dense_weights_on_the_gpu(
+        self, estimate, monkeypatch, flag
+    ):
+        self._gpus(monkeypatch, 0)
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = [*self._AUTO_FIT, flag])
+        # The fitter runs: every routed expert goes to host RAM; op offload stages one block.
+        assert resp.moe_offload_unmodelled is False
+        assert resp.gpu_bytes == base.gpu_bytes - (_MOE_BLOCKS - 1) * _EXPS_BYTES
+        assert resp.compute_bytes == base.compute_bytes + _EXPS_BYTES
+
+    def test_auto_moe_cache_needs_the_fitter(self, estimate, monkeypatch):
+        self._gpus(monkeypatch, 0)
+        base = estimate()
+        # Manual launches --fit off (and /load drops a --fit in extras), so llama.cpp ignores auto.
+        resp = estimate(llama_extra_args = [*self._AUTO_FIT, "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+        # Auto runs the fitter only when the model does not fit, which free VRAM decides at load.
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = ["--moe-cache-mib", "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+        resp = estimate(
+            gpu_memory_mode = "auto",
+            llama_extra_args = ["--fit", "on", "--moe-cache-mib", "auto", "--fit", "off"],
+        )
+        assert resp.gpu_bytes == base.gpu_bytes
+
+    @pytest.mark.parametrize(
+        "gpus, pin, cached",
+        [
+            ((0, 1), None, False),
+            ((0, 1), [1], True),
+            ((0, 1), [0, 1], False),
+            ((0,), None, True),
+            ((), None, False),
+        ],
+    )
+    def test_auto_moe_cache_is_single_device(self, estimate, monkeypatch, gpus, pin, cached):
+        self._gpus(monkeypatch, *gpus)
+        kw = dict(gpu_memory_mode = "auto", selected_gpu_ids = pin)
+        base = estimate(**kw)
+        resp = estimate(**kw, llama_extra_args = [*self._AUTO_FIT, "auto"])
+        assert (resp.gpu_bytes < base.gpu_bytes) is cached
+
+    @pytest.mark.parametrize(
+        "inventory",
+        [dict(backend = "vulkan"), dict(unified_memory = True), None],
+        ids = ["vulkan", "unified", "no_inventory"],
+    )
+    def test_auto_moe_cache_needs_a_known_discrete_gpu(self, estimate, monkeypatch, inventory):
+        if inventory is None:
+            monkeypatch.delitem(sys.modules, "main", raising = False)
+        else:
+            self._gpus(monkeypatch, 0, **inventory)
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = [*self._AUTO_FIT, "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+
+    @pytest.mark.parametrize("scales", [True], ids = ["scaled"], indirect = True)
+    def test_expert_scales_left_on_the_gpu_keep_the_layer_cached(self, estimate):
+        ot = ["-ot", r"blk\.[0-1]\.ffn_.*_exps\.weight=CPU"]
+        base = estimate(llama_extra_args = ot)
+        resp = estimate(llama_extra_args = [*ot, "--moe-cache-mib", "64"])
+        assert resp.gpu_bytes == base.gpu_bytes + 2 * _EXPS_BYTES
+
+    def test_a_vulkan_launch_keeps_the_gpu_with_no_layers(self, estimate, monkeypatch):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda *a: True))
+        resp = estimate(gpu_layers = 0, llama_extra_args = ["-ot", r"token_embd\.weight=Vulkan0"])
+        assert resp.gpu_bytes == _EMBD_BYTES
+
+    def test_a_device_pattern_python_cannot_compile_keeps_the_note(self, estimate):
+        resp = estimate(llama_extra_args = ["-ot", "blk(=CUDA0"])
+        assert resp.moe_offload_unmodelled is True
+
+
+class TestManualLayerEstimate:
+    @pytest.fixture
+    def model(self, monkeypatch, tmp_path, request):
+        import numpy as np
+        from gguf import GGUFWriter
+
+        variant = getattr(request, "param", None)
+        nextn = 1 if variant == "nextn" else 0
+        arch = "qwen35moe" if nextn else "qwen3"
+        path = tmp_path / "layers.gguf"
+        writer = GGUFWriter(str(path), arch)
+        for key, value in {
+            **_GQA_FIELDS,
+            "block_count": 4 + nextn,
+            "nextn_predict_layers": nextn,
+        }.items():
+            writer.add_uint32(f"{arch}.{key}", value)
+        for i in range(4 + nextn):
+            writer.add_tensor(f"blk.{i}.attn_q.weight", np.zeros(i + 1, dtype = np.float32))
+        writer.add_tensor("token_embd.weight", np.zeros(32, dtype = np.float32))
+        if variant != "tied":
+            writer.add_tensor("output.weight", np.zeros(16, dtype = np.float32))
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+        config = _local_config(str(path))
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a: config)
+        return str(path)
+
+    @pytest.fixture
+    def inventory(self, monkeypatch):
+        import time
+
+        # Picker is in PCI order. The inherited CUDA mask is in reverse order.
+        devices = [
+            dict(index = i, visible_ordinal = o, vram_free_bytes = free, vram_free_gb = 1)
+            for i, o, free in [(2, 1, 300), (5, 0, 100)]
+        ]
+        inventory = dict(
+            available = True,
+            gguf_gpu_ids_supported = True,
+            index_kind = "physical",
+            backend = "cuda",
+            devices = devices,
+        )
+        main = SimpleNamespace(_system_gpu_cache = (time.monotonic(), (inventory, inventory)))
+        monkeypatch.setitem(sys.modules, "main", main)
+        monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,2")
+        return inventory
+
+    def test_rocm_ratio_needs_a_pin_to_establish_the_launch_devices(self, model, inventory):
+        inventory["backend"] = "rocm"
+        settings = dict(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 4,
+            llama_extra_args = ["-ts", "1,1"],
+        )
+        unpinned = _estimate(**settings)
+        assert unpinned.available and unpinned.per_gpu is None
+        pinned = _estimate(**settings, selected_gpu_ids = [5, 2])
+        assert pinned.per_gpu_basis == "tensor_split"
+        assert [row.gpu_id for row in pinned.per_gpu] == [5, 2]
+
+    def test_manual_split_tracks_actual_offloaded_suffix_and_output(self, model, inventory):
+        # Extras win over the fields. The pin strips --device; --no-kv-offload keeps cache on CPU.
+        response = _estimate(
+            model_path = model,
+            n_ctx = 2048,
+            selected_gpu_ids = [5, 2],
+            tensor_split = [0, 1],
+            gpu_memory_mode = "manual",
+            gpu_layers = 1,
+            llama_extra_args = ["-ts", "1,1", "-ngl", "3", "-dev", "none", "-nkvo"],
+        )
+        assert response.available
+        assert response.per_gpu_basis == "tensor_split"
+        assert [r.model_dump() for r in response.per_gpu] == [
+            dict(gpu_id = 5, layer_count = 2, output_layer = False, weights_bytes = 28, cache_bytes = 0),
+            dict(gpu_id = 2, layer_count = 0, output_layer = True, weights_bytes = 64, cache_bytes = 0),
+        ]
+
+    def test_default_split_uses_raw_bytes_in_child_order(self, model, inventory):
+        # The mismatched ratio is dropped; 4 slots at 1:3 give GPU 5 block 1, GPU 2 the rest.
+        response = _estimate(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 4,
+            tensor_split = [1, 1, 1],
+        )
+        assert response.available
+        assert response.per_gpu_basis == "free_memory"
+        per_block = response.kv_bytes // 4
+        assert per_block > 0
+        assert [
+            (r.gpu_id, r.layer_count, r.weights_bytes, r.cache_bytes) for r in response.per_gpu
+        ] == [
+            (5, 1, 8, per_block),
+            (2, 2, 12 + 16 + 64, per_block * 2),
+        ]
+
+    @pytest.mark.parametrize("model", ["tied"], indirect = True)
+    @pytest.mark.parametrize("extra_args", [[], ["-nkvo"]], ids = ["device-kv", "host-kv"])
+    def test_partial_tied_output_aggregate_matches_rows(self, model, inventory, extra_args):
+        request = dict(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 2,
+            tensor_split = [1, 1],
+            selected_gpu_ids = [2, 5],
+            llama_extra_args = extra_args,
+        )
+        response = _estimate(**request)
+        block, output = response.per_gpu
+        assert block.weights_bytes == 16 and block.layer_count == 1
+        assert output.weights_bytes == 128 and output.output_layer
+        assert block.cache_bytes == (0 if extra_args else response.kv_bytes // 4)
+        assert output.cache_bytes == 0
+        assert response.gpu_bytes == 16 + 128 + block.cache_bytes + response.compute_bytes
+        assert (
+            response.total_bytes
+            == response.weights_bytes + response.kv_bytes + response.compute_bytes
+        )
+
+    def test_unknown_cache_keeps_the_aggregate_fallback(self, model, inventory):
+        request = dict(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 2,
+            selected_gpu_ids = [2, 5],
+            llama_extra_args = ["-ctk", "f32", "-ctv", "f16"],
+        )
+        estimated = _estimate(**request)
+        assert estimated.per_gpu[0].cache_bytes is None
+        inventory["devices"][0].pop("vram_free_bytes")
+        fallback = _estimate(**request)
+        assert fallback.per_gpu is None and estimated.gpu_bytes == fallback.gpu_bytes
+
+    def test_unpinned_explicit_ratio_sets_child_order_to_picker_order(self, model, inventory):
+        response = _estimate(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 4,
+            tensor_split = [1, 3],
+        )
+        assert [(r.gpu_id, r.layer_count) for r in response.per_gpu] == [(2, 1), (5, 2)]
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {"gpu_memory_mode": "auto"},
+            {"gpu_layers": None},
+            {"gpu_layers": 0},
+            {"tensor_parallel": True},
+            {"llama_extra_args": ["-sm", "row"]},
+            {"llama_extra_args": ["-ot", "blk.0.*=CPU"]},
+            {"llama_extra_args": ["--override-kv", "qwen3.block_count=int:2"]},
+            {"llama_extra_args": ["-ncffn", "1"]},
+            {"llama_extra_args": ["-dev", "CUDA1,CUDA0"]},
+            {"n_cpu_moe": 1},
+            {"selected_gpu_ids": [2, 9]},
+            {"selected_gpu_ids": [2]},
+        ],
+    )
+    def test_unmodelled_placements_keep_the_aggregate(self, model, inventory, settings):
+        request = dict(model_path = model, n_ctx = 2048, gpu_memory_mode = "manual", gpu_layers = 4)
+        response = _estimate(**{**request, **settings})
+        assert response.available and response.per_gpu is None and response.per_gpu_basis is None
+
+    @pytest.mark.parametrize("model", ["nextn"], indirect = True)
+    def test_auto_embedded_mtp_hides_rows_until_speculation_is_off(
+        self, model, inventory, monkeypatch
+    ):
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "probe_server_capabilities",
+            staticmethod(lambda: {"found": True, "mtp_token": "draft-mtp"}),
+        )
+        request = dict(
+            model_path = model,
+            n_ctx = 2048,
+            gpu_memory_mode = "manual",
+            gpu_layers = 5,
+            tensor_split = [1, 1],
+            selected_gpu_ids = [5, 2],
+        )
+        auto = _estimate(**request, speculative_type = "auto")
+        assert auto.available and auto.drafter_runtime_bytes > 0
+        assert auto.per_gpu is None
+        off = _estimate(**request, speculative_type = "off")
+        assert off.drafter_runtime_bytes == 0 and off.per_gpu is not None
+
+    def test_expired_free_snapshot_is_not_used_for_default_split(self, model, inventory):
+        import time
+
+        sys.modules["main"]._system_gpu_cache = (time.monotonic() - 60, (inventory, inventory))
+        request = dict(model_path = model, n_ctx = 2048, gpu_memory_mode = "manual", gpu_layers = 4)
+        assert _estimate(**request).per_gpu is None
+        assert _estimate(**request, tensor_split = [1, 1]).per_gpu_basis == "tensor_split"
+
+    def test_slider_uses_the_cached_layout_and_never_probes_devices(
+        self, model, inventory, monkeypatch
+    ):
+        import core.inference.offload_layout as layouts
+
+        calls = []
+        read = layouts.layout_from_gguf
+
+        def capture(*args, **kwargs):
+            calls.append(args)
+            return read(*args, **kwargs)
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("estimating a fixed split probed live device memory")
+
+        monkeypatch.setattr(layouts, "layout_from_gguf", capture)
+        monkeypatch.setattr(ri.LlamaCppBackend, "_get_gpu_memory", staticmethod(forbidden))
+        monkeypatch.setattr(ri.LlamaCppBackend, "vulkan_device_inventory", staticmethod(forbidden))
+        request = dict(
+            model_path = model, n_ctx = 2048, gpu_memory_mode = "manual", selected_gpu_ids = [2, 5]
+        )
+        assert _estimate(**request, gpu_layers = 4).per_gpu is not None
+        assert _estimate(**request, gpu_layers = 2).per_gpu is not None
+        assert len(calls) == 1
+
+    def test_unknown_free_is_not_derived_from_display_telemetry(self, model, inventory):
+        inventory["devices"][0].pop("vram_free_bytes")
+        request = dict(model_path = model, n_ctx = 2048, gpu_memory_mode = "manual", gpu_layers = 4)
+        assert _estimate(**request).per_gpu is None
+        assert _estimate(**request, tensor_split = [1, 1]).per_gpu is not None
+
+
+class TestEstimateMemoryRoute:
     def test_ollama_manifest_ref_is_refused_before_materializing(self, monkeypatch):
         # Fires every slider tick: must bail on the prefix with no disk write or resolution.
         def boom(*a, **kw):
@@ -771,7 +1377,6 @@ class TestEstimateMemoryRoute:
 
     @staticmethod
     def _mlx_target(monkeypatch, model_dir, **config):
-        """A resolved non-GGUF config on an MLX host, with its weights at *model_dir*."""
         monkeypatch.setattr(
             ri,
             "_cached_estimate_config",
@@ -782,7 +1387,6 @@ class TestEstimateMemoryRoute:
 
     @staticmethod
     def _record_breakdown(monkeypatch, **fields):
-        """Install a breakdown stub, returning the dict its call is recorded into."""
         import core.inference.mlx_memory as mlx_memory
 
         seen = {}
@@ -1085,6 +1689,9 @@ class TestEstimateMemoryRoute:
             "latest_tier_active_for",
             lambda name, token = None: asked.append((name, token)) or True,
         )
+        # The precision check reads the adapter and config next; keep both off the Hub.
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **kw: None)
+        monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: None)
         monkeypatch.setattr(
             ri,
             "_offline_guarded",
@@ -1092,7 +1699,7 @@ class TestEstimateMemoryRoute:
         )
         _estimate(model_path = "org/model", max_seq_length = 16384, load_in_4bit = True, hf_token = "tok")
         assert seen["load_in_4bit"] is False
-        assert asked == [("org/model", "tok")] and guarded == [tv.latest_tier_active_for]
+        assert asked == [("org/model", "tok")] and guarded == [tv.latest_tier_forces_16bit]
         monkeypatch.setattr(tv, "latest_tier_active_for", lambda *a, **kw: False)
 
         monkeypatch.setattr(
@@ -1340,7 +1947,6 @@ class TestEstimateMemoryRoute:
         estimate = lambda: _estimate(model_path = "org/model", max_seq_length = 4096)
         estimate()
         assert reserves[-1] is True
-        # The load speculates through mlx-vlm, which keeps no history without the snapshot store.
         monkeypatch.setattr(ri, "_mlx_estimate_speculates", lambda request, model_dir: True)
         estimate()
         assert reserves[-1] is False
@@ -1455,7 +2061,6 @@ class TestEstimateMemoryRoute:
         assert resp.reason == "not_downloaded"
 
     def test_a_repo_not_on_this_disk_is_refused_before_it_is_resolved(self, monkeypatch):
-        # Driven for real: an uncached remote id must not reach the Hub.
         def boom(*a, **kw):
             raise AssertionError("must not resolve a model that is not on this disk")
 
@@ -1466,7 +2071,6 @@ class TestEstimateMemoryRoute:
         assert resp.reason == "not_downloaded"
 
     def test_the_on_disk_check_reads_every_cache_root(self, tmp_path, monkeypatch):
-        # Must iterate all cache roots (configured, legacy, default), not just the configured one.
         primary, secondary = tmp_path / "a", tmp_path / "b"
         for d in (primary, secondary):
             d.mkdir()
@@ -1489,7 +2093,6 @@ class TestEstimateMemoryRoute:
         assert ri._estimate_target_is_on_this_disk(gqa_gguf) is True
 
     def test_the_cache_evictions_are_serialised(self):
-        # Runs in to_thread workers: concurrent eviction must not raise during min().
         for source in (
             inspect.getsource(ri._gguf_resident_file_gb),
             inspect.getsource(ri._cached_estimate_config),
@@ -1505,7 +2108,6 @@ class TestEstimateMemoryRoute:
     def test_the_route_never_reaps_processes_or_leaks_an_atexit_handler(
         self, monkeypatch, gqa_gguf
     ):
-        # Sizing backends must not reap llama-servers or register atexit handlers.
         import atexit
 
         from core.inference.llama_cpp import LlamaCppBackend
@@ -1550,13 +2152,14 @@ class TestEstimateMemoryRoute:
         assert param.default is True
         assert param.kind is inspect.Parameter.KEYWORD_ONLY
 
-    def test_expert_offload_from_the_extras_is_declared_unmodelled(self, monkeypatch, gqa_gguf):
-        config = SimpleNamespace(identifier = "local/model", gguf_file = gqa_gguf, is_gguf = True)
+    def test_an_override_without_a_tensor_table_is_declared_unmodelled(self, monkeypatch, tmp_path):
+        moe = _write_gguf(tmp_path, "qwen3moe", {**_GQA_FIELDS, "expert_count": 8})
+        config = SimpleNamespace(identifier = "local/model", gguf_file = moe, is_gguf = True)
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
         monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: 2.0)
 
         def flagged(**kw):
-            return _estimate(model_path = gqa_gguf, n_ctx = 8192, **kw).moe_offload_unmodelled
+            return _estimate(model_path = moe, n_ctx = 8192, **kw).moe_offload_unmodelled
 
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["--n-cpu-moe", "8"]) is True
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["-cmoe"]) is True
@@ -1564,7 +2167,10 @@ class TestEstimateMemoryRoute:
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["-ncmoe", "0"]) is False
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["--top-k", "40"]) is False
         assert flagged(gpu_memory_mode = "manual", llama_extra_args = ["-ncmoe", "8"]) is False
-        assert flagged(gpu_memory_mode = "manual", n_cpu_moe = 8) is True
+        assert flagged(gpu_memory_mode = "manual", llama_extra_args = ["-ot", "exps=CPU"]) is True
+        assert flagged(gpu_memory_mode = "manual", llama_extra_args = ["-ncffn", "4"]) is True
+        assert flagged(gpu_memory_mode = "manual", gpu_layers = 13, n_cpu_moe = 8) is True
+        assert flagged(gpu_memory_mode = "manual", gpu_layers = None, n_cpu_moe = 8) is False
 
     def test_the_device_count_uses_the_effective_split_mode(self, monkeypatch, gqa_gguf):
         config = SimpleNamespace(identifier = "local/model", gguf_file = gqa_gguf, is_gguf = True)
@@ -1627,10 +2233,9 @@ class TestEstimateMemoryRoute:
         assert resp.cache_type_kv == "q8_0"
         assert resp.layer_count == _GQA_FIELDS["block_count"]
         assert resp.gpu_layers == 6
-        assert resp.moe_offload_unmodelled is True
+        assert resp.moe_offload_unmodelled is False
 
     def test_cached_repo_is_priced_from_disk_not_from_a_listing(self, monkeypatch, gqa_gguf):
-        # Both remote-arm helpers raise, so reaching either fails the test.
         def _network(*a, **kw):
             raise AssertionError("estimate-memory must not price a cached repo remotely")
 
@@ -1718,8 +2323,6 @@ class TestFastVerifyAvailabilityRoute:
 
 
 class TestParallelSlotResolution:
-    """Blank Parallel Slots means the server default (four in a standard launch), so price it, not one."""
-
     @pytest.fixture(autouse = True)
     def _local_model(self, monkeypatch, gqa_gguf):
         config = SimpleNamespace(
@@ -1771,8 +2374,6 @@ class TestParallelSlotResolution:
 
 
 class TestNativeLeaseOperation:
-    """Leases are signed per operation and must be verified under a mintable name, not estimate-memory."""
-
     def test_the_route_verifies_the_validate_model_grant(self, monkeypatch):
         seen = {}
 
@@ -1804,8 +2405,6 @@ from core.inference.llama_cpp import (  # noqa: E402
 
 
 class TestDrafterAccounting:
-    """A drafter costs its KV cache and rollback state too, which grow with context, not only its file."""
-
     @pytest.fixture
     def config(self, gqa_gguf, tmp_path):
         drafter = tmp_path / "mtp-model.gguf"
@@ -1914,8 +2513,6 @@ class TestDrafterAccounting:
 
 
 class TestDeviceCount:
-    """A pinned layer split pays per-device overhead, not just tensor mode."""
-
     def test_a_pinned_layer_split_counts_its_cards(self):
         assert ri._guard_device_count([0, 1], None, tensor_parallel = False) == 2
         assert ri._guard_device_count([0, 1, 2], None, tensor_parallel = False) == 3
@@ -1934,8 +2531,6 @@ _HYBRID_FIELDS = {
 
 
 class TestBlankDraftDepth:
-    """Blank Draft Tokens is the default depth; pricing it as zero drops the rollback state."""
-
     @pytest.fixture
     def hybrid(self, tmp_path) -> str:
         return _write_gguf(tmp_path, "qwen3next", _HYBRID_FIELDS, name = "hybrid.gguf")
@@ -1987,9 +2582,23 @@ class TestBlankDraftDepth:
         per_copy = one.total_bytes - zero.total_bytes
         assert per_copy > 0, "fixture is not hybrid-Mamba; the test would prove nothing"
         assert blank.total_bytes > zero.total_bytes
-        # 2 on a GPU box, 3 without; not pinned so it passes with or without a card.
+        # The count is 2 on a GPU box and 3 without, so both are accepted.
         assert (blank.total_bytes - zero.total_bytes) // per_copy in (2, 3)
         assert blank.gpu_bytes > zero.gpu_bytes
+
+    def test_target_share_goes_through_the_replay_aware_helper(self, config, hybrid, monkeypatch):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        calls = []
+        real = LlamaCppBackend._target_spec_state_bytes
+
+        def spy(self, n_parallel, n_max):
+            calls.append((sys._getframe(1).f_code.co_name, n_parallel, n_max))
+            return real(self, n_parallel, n_max)
+
+        monkeypatch.setattr(LlamaCppBackend, "_target_spec_state_bytes", spy)
+        self._priced(config, hybrid, spec_draft_n_max = 3)
+        assert ("_gguf_memory_breakdown", 4, 3) in calls
 
     def test_an_explicit_depth_still_wins(self, config, hybrid):
         zero = self._priced(config, hybrid, spec_draft_n_max = 0)
@@ -2026,8 +2635,6 @@ class TestBlankDraftDepth:
 
 
 class TestQuantSubdirCompanions:
-    """Projector and drafter sit at the snapshot root above the quant dir, so search must walk up to it."""
-
     def test_a_projector_at_the_snapshot_root_is_found(self, tmp_path):
         quant_dir = tmp_path / "UD-Q4_K_XL"
         quant_dir.mkdir()
@@ -2056,11 +2663,8 @@ class TestQuantSubdirCompanions:
 
 
 class TestDrafterEdgeCases:
-    """The narrow drafter paths, each of which produced a wrong answer or a 500."""
-
     @pytest.fixture
     def bare_config(self, gqa_gguf):
-        """A model shipping no sidecar of any kind."""
         return SimpleNamespace(
             identifier = "local/model",
             gguf_file = gqa_gguf,
@@ -2104,14 +2708,18 @@ class TestDrafterEdgeCases:
 
 
 class TestSpeculativeModeTerms:
-    """Target terms follow the engaged mode, or DSpark/DFlash would bill a second KV copy."""
-
     @pytest.fixture
     def mla(self, tmp_path) -> str:
         return _write_gguf(
             tmp_path,
             "deepseek2",
-            {**_GQA_FIELDS, "attention.kv_lora_rank": 512},
+            # A real MLA GGUF has both head lengths; since #24377 a rank alone is plain K/V.
+            {
+                **_GQA_FIELDS,
+                "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
+            },
             name = "mla.gguf",
         )
 
@@ -2130,7 +2738,6 @@ class TestSpeculativeModeTerms:
 
     @pytest.fixture
     def priced_files(self, mla, tmp_path, monkeypatch):
-        """The files term as the real one behaves: drafter charged unless pinned."""
         drafter_bytes = os.path.getsize(mla)
 
         def _files(
@@ -2164,7 +2771,6 @@ class TestSpeculativeModeTerms:
     def test_a_gpu_drafter_is_charged_when_the_target_keeps_no_layers(
         self, mla, tmp_path, priced_files, monkeypatch
     ):
-        # A separate drafter ignores --gpu-layers (draft placement defaults to auto).
         monkeypatch.setattr(ri.LlamaCppBackend, "_spec_verify_rows_bytes", lambda *a, **k: 0)
         config = self._config(mla, tmp_path, "dspark")
         manual = dict(gpu_memory_mode = "manual", gpu_layers = 0, n_ctx = 131072)
@@ -2206,7 +2812,6 @@ class TestSpeculativeModeTerms:
     def test_verification_rows_follow_the_targets_layers(
         self, mla, tmp_path, priced_files, monkeypatch
     ):
-        """Target compute runs on the GPU with the target's layers, whichever device the drafter uses."""
         verify_rows = 7 * 1024 * 1024
         monkeypatch.setattr(
             ri.LlamaCppBackend, "_spec_verify_rows_bytes", lambda *a, **k: verify_rows
@@ -2222,7 +2827,6 @@ class TestSpeculativeModeTerms:
         )
 
     def test_extras_owning_the_spec_block_price_the_builds_depth(self, mla):
-        # Once extras name --spec-type no depth is emitted; the build default applies.
         config = SimpleNamespace(gguf_dspark_file = None)
         owned = ["--spec-type", "draft-mtp"]
         assert ri._estimate_draft_n_max(config, mla, requested = None, extras = owned) == 16
@@ -2256,8 +2860,6 @@ class TestSpeculativeModeTerms:
 
 
 class TestLaunchShapedPricing:
-    """Each case is a setting the panel resolves differently from load_model, enough to flip the verdict."""
-
     @pytest.fixture
     def swa(self, tmp_path) -> str:
         return _write_gguf(
@@ -2311,7 +2913,6 @@ class TestLaunchShapedPricing:
         assert windowed.drafter_runtime_bytes > windowed.kv_bytes - windowed.kv_checkpoint_bytes
 
     def test_a_cpu_device_selection_takes_the_weights_off_the_gpu(self, spec_config, swa):
-        """--device none keeps weights off the GPU whatever -ngl says, like the loader's gate."""
         priced = dict(n_ctx = 32768, cache_type_kv = "f16")
         on_gpu = ri._gguf_memory_breakdown(spec_config, swa, **priced)
         for flag in (["--device", "none"], ["--device", "cpu"], ["-dev", "none"]):
@@ -2321,7 +2922,6 @@ class TestLaunchShapedPricing:
         assert on_gpu.gpu_bytes > 0
 
     def test_context_checkpoints_are_charged_to_the_host_not_the_gpu(self, spec_config, swa):
-        """Context checkpoints live in host RAM (--cache-ram): count them in total_bytes, not gpu_bytes."""
         priced = dict(n_ctx = 131072, cache_type_kv = "f16")
         none = ri._gguf_memory_breakdown(spec_config, swa, ctx_checkpoints = 0, **priced)
         many = ri._gguf_memory_breakdown(spec_config, swa, ctx_checkpoints = 8, **priced)
@@ -2354,7 +2954,7 @@ class TestLaunchShapedPricing:
         ) == many.kv_checkpoint_bytes
 
     def test_one_card_is_priced_as_the_layer_load_it_launches(self, spec_config, swa):
-        # One card launches a layer load. KV stays q4_0: equality catches a reintroduced f16 gate.
+        # KV stays q4_0 so that the equality catches a reintroduced f16 gate.
         priced = dict(n_ctx = 32768, cache_type_kv = "q4_0", tensor_parallel = True, n_devices = 1)
         downgraded = ri._gguf_memory_breakdown(
             spec_config, swa, tensor_split_possible = False, **priced
@@ -2369,7 +2969,6 @@ class TestLaunchShapedPricing:
         assert downgraded.total_bytes == as_tensor.total_bytes
 
     def test_manual_auto_layers_is_priced_as_the_layer_load_it_launches(self, spec_config, swa):
-        # Auto layers use --fit, which drops tensor parallelism, so this prices a layer split.
         priced = dict(
             n_ctx = 32768,
             cache_type_kv = "q4_0",
@@ -2459,8 +3058,6 @@ class TestLaunchShapedPricing:
 
 
 class TestInheritedEnvironment:
-    """LLAMA_ARG_SPEC_* is scrubbed if Unsloth owns the spec; the projector path never scrubs."""
-
     @pytest.fixture
     def bare(self, gqa_gguf):
         return SimpleNamespace(
@@ -2533,7 +3130,6 @@ class TestInheritedEnvironment:
         assert ri._gguf_memory_breakdown(bare, gqa_gguf, n_ctx = 8192).gpu_bytes == by_flag.gpu_bytes
 
     def test_the_vulkan_pool_comes_from_the_probed_snapshot(self, monkeypatch):
-        # Vulkan: CUDA count sees no devices; use the cached /api/system inventory, never re-probe.
         fake_main = _types.ModuleType("main")
         monkeypatch.setitem(sys.modules, "main", fake_main)
         monkeypatch.setattr(ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda *a: True))
@@ -2561,8 +3157,6 @@ class TestInheritedEnvironment:
 
 
 class TestManualNormalizationAndRemoteDrafters:
-    """Two more places the panel described a command the loader would not send."""
-
     @pytest.fixture
     def bare(self, gqa_gguf):
         return SimpleNamespace(
@@ -2576,7 +3170,6 @@ class TestManualNormalizationAndRemoteDrafters:
         )
 
     def test_manual_prices_the_stripped_extras(self, bare, gqa_gguf, monkeypatch):
-        # -ncmoe disables pipeline parallelism; Manual strips it pre-launch, Auto keeps it.
         monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: 1.0)
         priced = dict(n_ctx = 32768, gpu_layers = 99, n_devices = 2)
 
@@ -2638,8 +3231,6 @@ class TestManualNormalizationAndRemoteDrafters:
 
 
 class TestSpeculationOffChargesNoDrafter:
-    """Modes that never emit --model-draft (OFF, ngram-simple, ngram) must not be charged a drafter file."""
-
     @pytest.fixture
     def config_with_a_sidecar(self, tmp_path):
         target = _write_gguf_with_embeddings(tmp_path, "qwen3", _GQA_FIELDS, name = "target.gguf")
@@ -2665,7 +3256,6 @@ class TestSpeculationOffChargesNoDrafter:
         assert quiet == pytest.approx(charged / 2, rel = 0.05)
 
     def test_a_drafting_mode_still_charges_it(self, config_with_a_sidecar):
-        """The guard against over-correcting: MTP must keep paying for its drafter."""
         with_mtp = ri._gguf_resident_file_gb(config_with_a_sidecar, speculative_type = "mtp")
         auto = ri._gguf_resident_file_gb(config_with_a_sidecar, speculative_type = "auto")
         assert with_mtp is not None and auto is not None
@@ -2673,8 +3263,6 @@ class TestSpeculationOffChargesNoDrafter:
 
 
 class TestAnUnloadableSidecarIsNotCharged:
-    """An mtp-*.gguf lacking token_embd.weight and nextn_shared_target_tensors is dropped, not priced."""
-
     def _config(self, tmp_path, sidecar):
         home = tmp_path / sidecar.stem
         home.mkdir()
@@ -2721,8 +3309,6 @@ class TestAnUnloadableSidecarIsNotCharged:
 
 
 class TestAProjectorOverrideIsTheOneCharged:
-    """A --mmproj in Advanced Arguments overrides Studio's projector (last wins), so price the one used."""
-
     @pytest.fixture
     def vision_config(self, tmp_path):
         target = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS, name = "target.gguf")
@@ -2766,8 +3352,6 @@ class TestAProjectorOverrideIsTheOneCharged:
 
 
 class TestAnEmbeddedMtpHeadIsPriced:
-    """An embedded NextN head has no file but allocates a draft cache, sized from nextn_predict_layers."""
-
     @pytest.fixture
     def nextn_model(self, tmp_path):
         gguf = _write_gguf(
@@ -2801,7 +3385,6 @@ class TestAnEmbeddedMtpHeadIsPriced:
         assert off.drafter_runtime_bytes == 0
 
     def test_a_model_without_a_head_is_unaffected(self, tmp_path):
-        """The guard against charging every model: no NextN key, nothing priced."""
         plain = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
         config = SimpleNamespace(
             identifier = "local/plain",
@@ -2818,8 +3401,6 @@ class TestAnEmbeddedMtpHeadIsPriced:
         assert priced.drafter_runtime_bytes == 0
 
     def test_a_draft_pin_does_not_move_the_embedded_head(self, nextn_model):
-        """--spec-draft-ngl 0 neither disables nor moves an embedded head, keeping the target's
-        placement."""
         gguf, config = nextn_model
         unpinned = ri._gguf_memory_breakdown(config, gguf, n_ctx = 131072)
         assert unpinned is not None
@@ -2832,7 +3413,6 @@ class TestAnEmbeddedMtpHeadIsPriced:
             assert pinned.drafter_runtime_bytes == unpinned.drafter_runtime_bytes, pin
 
     def test_a_cpu_placed_target_takes_the_embedded_head_with_it(self, nextn_model):
-        """An embedded head follows a CPU-placed target: at --gpu-layers 0 its cache belongs in host RAM."""
         gguf, config = nextn_model
         on_cpu = ri._gguf_memory_breakdown(
             config, gguf, n_ctx = 131072, gpu_memory_mode = "manual", gpu_layers = 0
@@ -2843,8 +3423,6 @@ class TestAnEmbeddedMtpHeadIsPriced:
 
 
 class TestACpuOnlyHostShowsNoGpuFootprint:
-    """CPU placement needs a probe that ran; an unfilled snapshot or a zero CUDA count is not evidence."""
-
     @pytest.fixture
     def priced(self, tmp_path):
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
@@ -2884,8 +3462,6 @@ class TestACpuOnlyHostShowsNoGpuFootprint:
 
 
 class TestAnInheritedContextIsPriced:
-    """A positive inherited LLAMA_ARG_CTX_SIZE is the child's length, so the estimate must read it."""
-
     @pytest.fixture
     def wide(self, tmp_path):
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
@@ -2916,7 +3492,6 @@ class TestAnInheritedContextIsPriced:
 
     @pytest.mark.parametrize("value", ["0", "", "not-a-number", "-5"])
     def test_a_useless_environment_value_falls_through(self, wide, monkeypatch, value):
-        """Zero is the one the launch itself drops, and the rest are not lengths."""
         gguf, config = wide
         monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", value)
         out = ri._gguf_memory_breakdown(config, gguf, n_ctx = 0)
@@ -2927,7 +3502,6 @@ class TestAnInheritedContextIsPriced:
     def test_an_explicit_zero_asks_for_native_and_beats_the_environment(
         self, wide, monkeypatch, flag
     ):
-        """An explicit -c 0 requests native context and beats an inherited LLAMA_ARG_CTX_SIZE."""
         gguf, config = wide
         monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "4096")
         out = ri._gguf_memory_breakdown(config, gguf, n_ctx = 0, llama_extra_args = flag)
@@ -2935,7 +3509,6 @@ class TestAnInheritedContextIsPriced:
         assert out.n_ctx == 262144, flag
 
     def test_without_that_zero_the_environment_still_answers(self, wide, monkeypatch):
-        """The guard against over-correcting: only an explicit zero bypasses it."""
         gguf, config = wide
         monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "4096")
         assert ri._gguf_memory_breakdown(config, gguf, n_ctx = 0).n_ctx == 4096
@@ -2949,14 +3522,11 @@ class TestAnInheritedContextIsPriced:
 
 
 class TestAnAutoContextIsMarkedShrinkable:
-    """Only contexts the loader can shrink should use a floor for memory warnings."""
-
     @pytest.fixture(autouse = True)
     def wide(self, tmp_path, monkeypatch):
         import utils.hardware as hardware
 
-        # The layer-split floor (8192). Metal reprices down to 256 instead; that path is
-        # TestTheContextFloorFollowsThePlacementPath's, and on a Mac runner it would be taken here.
+        # Pins the 8192 layer-split floor; on a Mac runner the Metal path would reprice down to 256.
         monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
         config = SimpleNamespace(
@@ -3000,7 +3570,6 @@ class TestAnAutoContextIsMarkedShrinkable:
     def test_an_unnamed_context_is_priced_at_the_fit_floor(
         self, wide, monkeypatch, request_fields, fit_ctx_supported, floor_ctx
     ):
-        """Use the loader's fit floor, not the smallest possible context."""
         self.fit_ctx_supported(monkeypatch, fit_ctx_supported)
         resp = _estimate(model_path = wide, **request_fields)
         assert resp.n_ctx == 262144
@@ -3113,7 +3682,6 @@ class TestAnAutoContextIsMarkedShrinkable:
 
     @pytest.mark.parametrize("selected_gpu_ids", [None, [0, 1]])
     def test_tensor_mode_takes_the_layer_fallback_floor(self, wide, monkeypatch, selected_gpu_ids):
-        """Tensor mode falls back to a layer split; floor priced as that split when larger."""
         devices = [(0, 0, 0), (1, 0, 0)]
         monkeypatch.setattr(ri, "_cached_inference_devices", lambda: devices)
         monkeypatch.setattr(ri, "_tensor_split_possible", lambda ids: True)
@@ -3139,8 +3707,6 @@ class TestAnAutoContextIsMarkedShrinkable:
 
 
 class TestTheContextFloorFollowsThePlacementPath:
-    """Auto placement stops shrinking at a floor that depends on the path the load takes."""
-
     @staticmethod
     def floor(monkeypatch, *, apple = False):
         import utils.hardware as hardware
@@ -3161,16 +3727,15 @@ class TestTheContextFloorFollowsThePlacementPath:
 
 
 class TestTheResolutionTriesOfflineFirst:
-    """A repo already on disk must be priced offline, so resolution tries forced-offline first."""
-
-    def test_the_first_attempt_runs_under_forced_offline(self, tmp_path, monkeypatch):
+    def test_the_first_attempt_reads_only_the_cache(self, tmp_path, monkeypatch):
         gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
         seen = []
 
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             seen.append("offline")
             yield True
 
@@ -3178,7 +3743,7 @@ class TestTheResolutionTriesOfflineFirst:
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         cfg = SimpleNamespace(identifier = "org/cached", gguf_file = gguf, is_gguf = True)
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(lambda **kw: cfg))
@@ -3190,7 +3755,6 @@ class TestTheResolutionTriesOfflineFirst:
     def test_an_offline_failure_falls_back_rather_than_blanking_the_row(
         self, tmp_path, monkeypatch
     ):
-        """A slow right answer beats a fast blank row."""
         gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
         calls = []
         cfg = SimpleNamespace(identifier = "org/cached", gguf_file = gguf, is_gguf = True)
@@ -3204,14 +3768,15 @@ class TestTheResolutionTriesOfflineFirst:
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             yield True
 
         monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(_from_identifier))
         ri._estimate_config_cache.clear()
@@ -3221,8 +3786,6 @@ class TestTheResolutionTriesOfflineFirst:
 
 
 class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
-    """An embedded head has no file, so an over-charge is invisible; no-MTP launches must allocate none."""
-
     def _config(self, gguf, identifier):
         return SimpleNamespace(
             identifier = identifier,
@@ -3245,14 +3808,12 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
         )
 
     def test_a_sub_3b_head_is_dropped_by_auto(self, head):
-        """Auto falls back to ngram-mod there, because MTP regresses below 3B."""
         big = ri._gguf_memory_breakdown(self._config(head, "org/Qwen3-8B"), head, n_ctx = 131072)
         small = ri._gguf_memory_breakdown(self._config(head, "org/Qwen3-1.7B"), head, n_ctx = 131072)
         assert big.drafter_runtime_bytes > 0
         assert small.drafter_runtime_bytes == 0
 
     def test_forcing_mtp_overrides_the_size_drop(self, head):
-        """The drop is Auto's judgement; an explicit request is not overruled."""
         forced = ri._gguf_memory_breakdown(
             self._config(head, "org/Qwen3-1.7B"), head, n_ctx = 131072, speculative_type = "mtp"
         )
@@ -3260,7 +3821,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
 
     @pytest.mark.parametrize("mode", ["dspark", "dflash"])
     def test_a_sidecar_mode_never_charges_the_embedded_head(self, head, mode):
-        """Those either open their own sidecar, charged as a file, or --spec-default."""
         out = ri._gguf_memory_breakdown(
             self._config(head, "org/Qwen3-8B"), head, n_ctx = 131072, speculative_type = mode
         )
@@ -3268,7 +3828,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
 
     @pytest.mark.parametrize("mode", [None, "mtp"])
     def test_a_binary_that_cannot_run_mtp_is_not_charged_for_it(self, head, monkeypatch, mode):
-        """No mtp_token means a --spec-default launch, whatever the mode asked, even when forced."""
         monkeypatch.setattr(
             ri.LlamaCppBackend,
             "probe_server_capabilities",
@@ -3280,7 +3839,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
         assert out.drafter_runtime_bytes == 0
 
     def test_an_unanswerable_probe_keeps_the_charge(self, head, monkeypatch):
-        """A probe that could not run is not evidence the build lacks the flag."""
         monkeypatch.setattr(
             ri.LlamaCppBackend,
             "probe_server_capabilities",
@@ -3290,7 +3848,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
         assert out.drafter_runtime_bytes > 0
 
     def test_extras_asking_for_another_mode_are_left_alone(self, head):
-        """Studio emits no spec block of its own once --spec-type is in the extras."""
         out = ri._gguf_memory_breakdown(
             self._config(head, "org/Qwen3-8B"),
             head,
@@ -3301,7 +3858,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
 
     @pytest.mark.parametrize("spec", ["draft-mtp", "mtp"])
     def test_extras_asking_for_mtp_engage_the_embedded_head(self, head, spec):
-        """An MTP extra engages the embedded NextN head, whose cache must count in the total."""
         out = ri._gguf_memory_breakdown(
             self._config(head, "org/Qwen3-8B"),
             head,
@@ -3311,7 +3867,6 @@ class TestTheEmbeddedHeadIsChargedOnlyWhenItEngages:
         assert out.drafter_runtime_bytes > 0
 
     def test_extras_asking_for_mtp_on_a_sub_3b_model_still_engage_it(self, head):
-        """An explicit request is not second-guessed by Auto's size rule."""
         out = ri._gguf_memory_breakdown(
             self._config(head, "org/Qwen3-1.7B"),
             head,
@@ -3351,7 +3906,6 @@ class TestTheCpuOnlyCheckIsActuallyReachable:
         assert ri._estimate_host_has_no_gpu() is False
 
     def test_a_cpu_only_host_cannot_take_a_tensor_split(self, snapshot, monkeypatch):
-        """The other caller of the same snapshot, which was also reading True here."""
         snapshot([])
         monkeypatch.setattr(ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda *a: True))
         assert ri._tensor_split_possible(None) is False
@@ -3376,8 +3930,6 @@ class TestTheCpuOnlyCheckIsActuallyReachable:
 
 
 class TestDraftCacheTypePrecedence:
-    """Launch order decides: extras beat the panel field, which beats the inherited environment."""
-
     @pytest.fixture
     def spec(self, tmp_path, monkeypatch):
         target = _write_gguf(
@@ -3457,8 +4009,6 @@ class TestDraftCacheTypePrecedence:
 
 
 class TestTheTensorSplitLatchesAreHonoured:
-    """load_model consults two in-process latches before planning, so the price must consult them too."""
-
     @pytest.fixture
     def two_card(self, tmp_path, monkeypatch):
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
@@ -3516,7 +4066,6 @@ class TestTheTensorSplitLatchesAreHonoured:
         assert downgraded.compute_bytes != as_tensor.compute_bytes
 
     def test_no_latch_leaves_tensor_pricing_alone(self, two_card, monkeypatch):
-        """The guard against the check firing on every load."""
         monkeypatch.setattr(
             ri.LlamaCppBackend,
             "_tensor_quant_kv_unsupported_binary",
@@ -3537,8 +4086,6 @@ class TestTheTensorSplitLatchesAreHonoured:
 
 
 class TestInheritedRemoteFilesAreMarkedUnsized:
-    """Inherited remote files cannot be sized without a network call, so report a marked lower bound."""
-
     @pytest.fixture
     def plain(self, tmp_path, monkeypatch):
         for key in (
@@ -3586,8 +4133,6 @@ class TestInheritedRemoteFilesAreMarkedUnsized:
 
 
 class TestFourMoreLaunchNormalizations:
-    """Each is a rule load_model applies before it sizes anything."""
-
     @pytest.fixture
     def basic(self, tmp_path):
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
@@ -3603,7 +4148,6 @@ class TestFourMoreLaunchNormalizations:
         )
 
     def test_a_gpu_pin_beats_a_stale_device_flag(self, basic):
-        """A GPU pin overrides a stale --device flag, which the launch strips as contradictory."""
         gguf, config = basic
         cpu_flag = ["--device", "none"]
         unpinned = ri._gguf_memory_breakdown(config, gguf, n_ctx = 8192, llama_extra_args = cpu_flag)
@@ -3614,7 +4158,6 @@ class TestFourMoreLaunchNormalizations:
         assert pinned.gpu_bytes > 0
 
     def test_a_remote_drafter_repo_is_not_listed_over_the_network(self, basic, monkeypatch):
-        """Sizing it means an hf_model_info per settings change; the marker replaces it."""
         gguf, config = basic
         called = []
         monkeypatch.setattr(
@@ -3665,7 +4208,6 @@ class TestFourMoreLaunchNormalizations:
         ],
     )
     def test_the_draft_cache_field_needs_both_flags(self, tmp_path, monkeypatch, caps, managed):
-        """The launcher emits the pair or neither, so one flag is not enough."""
         target = _write_gguf(
             tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144}, name = "t2.gguf"
         )
@@ -3707,8 +4249,62 @@ class TestFourMoreLaunchNormalizations:
         else:
             assert priced.drafter_runtime_bytes == default.drafter_runtime_bytes
 
+    @pytest.mark.parametrize("managed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, tmp_path, monkeypatch, managed):
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        target = _write_gguf(
+            tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144}, name = "t3.gguf"
+        )
+        drafter = tmp_path / "mtp3.gguf"
+        drafter.write_bytes(Path(target).read_bytes())
+        drafter_bytes = drafter.stat().st_size
+
+        def _files(
+            cfg,
+            *,
+            llama_extra_args = None,
+            **kw,
+        ):
+            pinned = _draft_on_cpu(list(llama_extra_args or ()))
+            return 1.0 + (0.0 if pinned else drafter_bytes / 1024**3)
+
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", _files)
+        caps = {"found": True, "mtp_token": "draft-mtp"}
+        if managed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "probe_server_capabilities",
+            classmethod(lambda cls, *a, **k: caps),
+        )
+        config = SimpleNamespace(
+            identifier = "org/Qwen3-8B",
+            gguf_file = target,
+            is_gguf = True,
+            gguf_variant = None,
+            gguf_mmproj_file = None,
+            gguf_mtp_file = str(drafter),
+            gguf_dspark_file = None,
+            gguf_dflash_file = None,
+        )
+        f16 = ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "f16")
+
+        def q4_on(vulkan):
+            monkeypatch.setattr(
+                ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: vulkan)
+            )
+            return ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "q4_0")
+
+        assert f16.drafter_runtime_bytes > 0
+        # Mirrored only on Vulkan, where it was measured to help.
+        assert q4_on(False).drafter_runtime_bytes == f16.drafter_runtime_bytes
+        if managed:
+            assert q4_on(True).drafter_runtime_bytes < f16.drafter_runtime_bytes
+        else:
+            assert q4_on(True).drafter_runtime_bytes == f16.drafter_runtime_bytes
+
     def test_slots_are_clamped_on_a_build_without_kv_unified(self, basic, monkeypatch):
-        """load_model drops to one slot there, before it sizes anything."""
         gguf, config = basic
         monkeypatch.setattr(
             ri.LlamaCppBackend,
@@ -3719,7 +4315,6 @@ class TestFourMoreLaunchNormalizations:
         assert out.n_parallel == 1
 
     def test_an_unprobed_build_keeps_the_requested_slots(self, basic, monkeypatch):
-        """A probe that could not run is not evidence the flag is missing."""
         gguf, config = basic
         monkeypatch.setattr(
             ri.LlamaCppBackend,
@@ -3731,8 +4326,6 @@ class TestFourMoreLaunchNormalizations:
 
 
 class TestMlxEstimateKvBits:
-    """Which requested KV widths reach the MLX planner, and which are dropped."""
-
     @pytest.mark.parametrize(
         "quant, bits, expected",
         [
@@ -3790,7 +4383,7 @@ def test_a_load_is_sized_once_until_its_files_change(monkeypatch, tmp_path):
     sized = lambda: mm._size_load(str(tmp_path), 4, None, True, True, (str(drafter), False))
     first = sized()
     (drafter / "config.json").write_text("{}")
-    assert sized() != first  # a changed local drafter is re-sized too
+    assert sized() != first
     offloaded = lambda fraction: mm._size_load(
         str(tmp_path), 4, None, True, None, None, (None, fraction)
     )
@@ -3838,7 +4431,7 @@ def test_offload_is_priced_by_what_unsloth_zoos_offload_takes(tmp_path, monkeypa
         class_predicate = lambda path, m: hasattr(m, "to_quantized") and "switch_mlp" in path,
     )
     weights = dict(tree_flatten(model.parameters()))
-    # A tensor the model does not instantiate, as Gemma 4 checkpoints carry and unsloth_zoo loads past.
+    # An uninstantiated tensor, as in Gemma 4 checkpoints, which unsloth_zoo loads past.
     mx.save_safetensors(
         str(tmp_path / "model.safetensors"), {**weights, "model.unused.scales": mx.zeros(4)}
     )
@@ -3853,7 +4446,6 @@ def test_offload_is_priced_by_what_unsloth_zoos_offload_takes(tmp_path, monkeypa
         delta = planner.offload_footprint(found, *applied) - experts
         assert mm._offloaded(str(tmp_path), config, fractions) == (delta, applied)
 
-    # Auto: the 50/50 rule on this load's own pricing; when nothing fits, all of it goes to disk.
     plan = lambda **kw: mm.mlx_offload_plan(str(tmp_path), max_ctx = 512, **kw)
     asked, decide = {}, planner.plan_offload
     monkeypatch.setattr(planner, "plan_offload", lambda **kw: asked.update(kw) or decide(**kw))
@@ -3873,7 +4465,7 @@ def test_offload_is_priced_by_what_unsloth_zoos_offload_takes(tmp_path, monkeypa
     )
 
     mm.mlx_offload_planner.cache_clear()
-    with monkeypatch.context() as patch:  # an unsloth_zoo that would not hand "auto" to Studio
+    with monkeypatch.context() as patch:
         patch.setattr(sys.modules["unsloth_zoo.mlx.loader"].FastMLXModel, "from_pretrained", print)
         assert mm.mlx_offload_planner() is None
     mm.mlx_offload_planner.cache_clear()
@@ -3910,7 +4502,6 @@ def test_auto_offload_is_planned_on_the_route_the_load_takes(monkeypatch):
         "ple": None if inventory["ple"] else 1.0,
         "experts": 0.5,
     }
-    # A drafter's weights and cache are priced with the context, so a plan making room for one sees them there.
     monkeypatch.setattr(
         mm,
         "_priced_at",
@@ -3959,7 +4550,6 @@ def test_auto_offload_is_planned_on_the_route_the_load_takes(monkeypatch):
     mm._clear_sizing_cache()
     mm.mlx_offload_plan("/x", budget_bytes = 1, max_ctx = 512, vision = True, drafter = ("/x", True))
     assert drafters == [("/x", True)] * 2 and costs == [6]  # the target alone costs 1
-    # One that cannot be sized is skipped by the load too: the target is still planned, alone.
     drafters.clear(), costs.clear()
     mm._clear_sizing_cache()
     unsizable = ("/unsizable", False)
@@ -4104,7 +4694,7 @@ def test_a_deepseek_v41_oq_quant_is_priced_as_unsloth_zoo_loads_it(tmp_path, mon
         key = re.sub(r"(experts)\.(\w+_proj)\.", lambda m: f"{m[1]}.{names[m[2]]}.", key)
         return re.sub(r"^(vision\.blocks\.\d+)\.mlp\.", r"\1.ffn.", key)
 
-    # bf16 as stored, beside the float32 the model is built in: a name sanitize misses keeps the latter.
+    # Stored as bf16 while the model is float32, so a name sanitize misses stays float32.
     params = {
         k: v.astype(mx.bfloat16)
         if v.dtype == mx.float32 and "hc_" not in k and "gate.bias" not in k
@@ -4154,7 +4744,7 @@ def test_a_deepseek_v41_oq_quant_is_priced_as_unsloth_zoo_loads_it(tmp_path, mon
     found = mm._offloadable(model_dir, priced)
     assert (found["expert_bytes"], found["experts"]) == (experts, None)
     assert mm.mlx_offloadable_parts(model_dir) == ("experts",)
-    # The view carrying that config lives exactly as long as the model mapping its shards.
+    # The config view must live exactly as long as the model mapping its shards.
     lazy = mm._lazy_checkpoint(model_dir, priced)
     (view,) = lazy._unsloth_mlx_config_view_paths
     assert os.path.isfile(os.path.join(view, "model.safetensors"))
@@ -4232,7 +4822,6 @@ def test_a_glm5_next_oq_quant_is_priced_as_unsloth_zoo_loads_it(tmp_path, monkey
     config["quantization"] = {"group_size": 64, "bits": 4, "mode": "affine"}
     params = dict(tree_flatten(model.parameters()))
 
-    # The layout omlx writes: its forget gate module, the fused convolution as `conv1d`, `vision_model`.
     def omlx(key):
         key = key.replace("vision_tower.", "vision_model.").replace(".qkv_conv.conv.", ".conv1d.")
         return re.sub(r"\.self_attn\.(f_b_proj|A_log|dt_bias)", r".self_attn.forget_gate.\1", key)
@@ -4279,7 +4868,6 @@ def _mlx_raise():
 
 
 def _plan_entry(**over):
-    """One cache plan entry: a growing key/value cache unless overridden."""
     return {
         "const": 0.0,
         "slope": 4096.0,
@@ -4315,8 +4903,24 @@ def _caption(
     return mm._cache_width_name(plan, bits, converted, "bf16", n_ctx, mm.MLX_PREFILL_CHUNK)
 
 
+def _snapshot_or_headers(repo, tmp_path):
+    fixture = (
+        Path(__file__).parent / "data" / "mlx_headers" / (repo.replace("/", "--") + ".json.gz")
+    )
+    if not fixture.exists():
+        return _local_snapshot(repo)
+    data = json.loads(gzip.decompress(fixture.read_bytes()))
+    for name, text in data["files"].items():
+        (tmp_path / name).write_text(text)
+    for name, shard in data["shards"].items():
+        header = shard["header"].encode()
+        with open(tmp_path / name, "wb") as f:
+            f.write(struct.pack("<Q", len(header)) + header)
+            extend_sparse(f, shard["size"])
+    return str(tmp_path)
+
+
 def _local_snapshot(repo):
-    """This repo's snapshot directory, skipping the test when it is not here."""
     hub = os.path.expanduser("~/.cache/huggingface/hub")
     hits = glob.glob(
         os.path.join(hub, "models--" + repo.replace("/", "--"), "snapshots", "*", "config.json")
@@ -4479,6 +5083,44 @@ def test_a_weightless_probe_never_runs_the_evaluations_its_model_asks_for(monkey
     assert mx.get_peak_memory() >= 2**28
 
 
+@_NEEDS_MLX
+@pytest.mark.parametrize("first_out", [0, 1])
+def test_evaluation_is_mlxs_own_once_the_last_weightless_forward_ends(first_out):
+    import threading
+
+    import mlx.core as mx
+
+    originals = (mx.eval, mx.async_eval)
+    opened = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    deferred = [None, None]
+
+    def probe(i):
+        with mm.weightless_forward():
+            opened[i].set()
+            release[i].wait(5)
+            before, weights = mx.get_active_memory(), mx.ones((64, 1024, 1024))
+            mx.eval(weights)
+            deferred[i] = mx.get_active_memory() - before < weights.nbytes
+
+    def wrapped():
+        return mx.eval is not originals[0] and mx.async_eval is not originals[1]
+
+    threads = [threading.Thread(target = probe, args = (i,)) for i in range(2)]
+    for thread, event in zip(threads, opened):
+        thread.start()
+        assert event.wait(5)
+    assert wrapped()
+    for i in (first_out, 1 - first_out):
+        release[i].set()
+        threads[i].join(5)
+        assert not threads[i].is_alive() and wrapped() is (i == first_out)
+    assert deferred == [True, True]
+    with pytest.raises(RuntimeError), mm.weightless_forward():
+        raise RuntimeError
+    assert mx.eval is originals[0] and mx.async_eval is originals[1]
+
+
 @pytest.mark.skipif(not _HAVE_MLX, reason = "resolves an mlx-vlm architecture")
 def test_a_text_model_only_mlx_vlm_builds_is_sized_on_mlx_vlm_and_served_as_text(monkeypatch):
     zoo, asked = _types.ModuleType("unsloth_zoo.mlx.loader"), []
@@ -4530,6 +5172,37 @@ class TestKvBytes:
         assert mm._declines_to_chunk(type("M", (), {"no_chunked_prefill": True}), object())
         assert mm._declines_to_chunk(object, type("T", (), {"no_chunked_prefill": True})())
         assert not mm._declines_to_chunk(object, object())
+
+    def test_a_policy_that_prefills_image_prompts_whole_declines_to_chunk(self):
+        class Gemma3:
+            def chunked_prefill_policy(
+                self,
+                *,
+                input_ids = None,
+                draft_model = None,
+                prefill_kwargs = None,
+                **kwargs,
+            ):
+                return not prefill_kwargs["has_image_tokens"]
+
+        class Always:
+            def chunked_prefill_policy(self, **kwargs):
+                return True
+
+        class Broken:
+            def chunked_prefill_policy(self, **kwargs):
+                raise RuntimeError("needs input_ids")
+
+        assert mm._declines_to_chunk(object, Gemma3())
+        assert mm._declines_to_chunk(object, type("W", (), {"language_model": Gemma3()})())
+        assert not mm._declines_to_chunk(object, Always())
+        assert not mm._declines_to_chunk(object, Broken())
+        assert mm._declines_to_chunk(object, type("W", (Always,), {"language_model": Gemma3()})())
+        token = mm._DROPS_VISION.set(True)
+        try:
+            assert not mm._declines_to_chunk(object, Gemma3())
+        finally:
+            mm._DROPS_VISION.reset(token)
 
     def test_a_cache_converted_before_prefill_is_never_charged_at_full_width(self):
         plan = [_GROWING, _RECURRENT]
@@ -4598,7 +5271,6 @@ class TestComputeBytes:
 
 
 def _unfused_route(monkeypatch, fuses):
-    """mlx and zoo stubs, so the unquantized route runs where MLX does not."""
     asked = []
     mx = SimpleNamespace(
         float32 = SimpleNamespace(size = 4),
@@ -4652,7 +5324,7 @@ def test_a_full_width_cache_pays_for_the_widest_call_mlx_does_not_fuse(monkeypat
 
 
 def test_a_tail_unfused_past_any_fixed_scan_is_still_priced(monkeypatch):
-    # NAX d512 with few heads: tails fuse only past 8160 queries, longer than a fixed scan reaches.
+    # NAX d512 with few heads fuses tails only past 8160 queries, beyond a fixed scan's reach.
     _unfused_route(monkeypatch, lambda L, S: L <= 8 or L > 8160)
     floor = mm._compute_bytes(_BONSAI[:3], 2, 16384, [_GROWING], 32768, None)
     priced = mm._compute_bytes(_BONSAI, 2, 16384, [_GROWING], 32768, None)
@@ -4680,14 +5352,12 @@ def test_a_windowed_model_and_an_unreachable_zoo_keep_the_old_price(monkeypatch)
 def _longest_unfused_d256_tail():
     from unsloth_zoo.mlx.nax import nax_available
 
-    # NAX fuses head_dim 256 from 1024 queries.
-    return 1023 if nax_available() else 2047
+    # NAX fuses half-precision head_dim 256 from 512 queries once batch x heads reaches 8.
+    return 511 if nax_available() else 2047
 
 
 @_NEEDS_MLX
 class TestTheQuantizedAttentionRouteIsTheOneZooTakes:
-    """unsloth-zoo routes each call between a score matrix and a dequantized copy of the cache."""
-
     GQA = (3584, 18944, 32, 8, 128, 0)
     MHA = (3584, 18944, 32, 32, 128, 0)
     WIDE = (3584, 18944, 16, 2, 256, 0)
@@ -4965,8 +5635,8 @@ class TestATurboQuantCacheIsSizedAsMlxVlmConvertsIt:
         "widths, scored_cells",
         [
             ((3584, 18944, 16, 4, 256, 256), 2047 * (3 * 2048 + 2047)),
-            # mlx's own kernel for this width starts above 8 queries.
-            ((3584, 18944, 32, 4, 64, 64), 8 * (16 * 2048 + 8)),
+            # Off NAX one KV head rules out mlx's split kernel; its own kernel here starts above 8 queries.
+            ((3584, 18944, 32, 1, 64, 64), 8 * (16 * 2048 + 8)),
         ],
     )
     def test_a_prefill_is_charged_its_dequantized_cache_and_any_scores(self, widths, scored_cells):
@@ -5028,7 +5698,6 @@ class TestATurboQuantCacheIsSizedAsMlxVlmConvertsIt:
     def test_a_model_whose_attention_cannot_read_the_converted_cache_is_priced_full_width(self):
         import mlx.core as mx
 
-        # moondream2 hands the fetched TurboQuant state straight to mx.fast.
         config = {
             "model_type": "moondream2",
             "text_config": {
@@ -5056,8 +5725,6 @@ class TestATurboQuantCacheIsSizedAsMlxVlmConvertsIt:
 
 @pytest.mark.skipif(not _HAVE_MLX, reason = "imports architecture modules")
 class TestProbeFollowsTheLoadersRoute:
-    """The estimator must not price a load path that cannot be taken."""
-
     def test_a_vision_model_is_never_priced_from_mlx_lms_copy_of_it(self):
         import importlib
 
@@ -5102,8 +5769,6 @@ class TestProbeFollowsTheLoadersRoute:
 
 @pytest.mark.skipif(not _HAVE_MLX, reason = "asks the installed runtime")
 class TestGenerationSettingsComeFromTheLoader:
-    """What a load prefills at is read off the runtime, except where Studio pins it."""
-
     def test_each_path_is_read_from_the_function_that_would_run_it(self, monkeypatch):
         import inspect
 
@@ -5137,7 +5802,6 @@ class TestGenerationSettingsComeFromTheLoader:
             assert mi.mlx_prefill_chunk(config = media) == mi.MLX_PREFILL_CHUNK_FALLBACK
 
     def test_the_step_priced_and_the_store_that_pins_it_answer_together(self, monkeypatch):
-        """The estimate is only right while these two read the same capability."""
         import importlib
 
         from core.inference.mlx_inference import (
@@ -5255,8 +5919,6 @@ def test_an_ordinary_vision_model_is_not_mistaken_for_a_diffusion_one():
 
 @_NEEDS_MLX
 class TestDiffusionRouting:
-    """The markers gate a build; mlx-vlm's own predicate is the verdict."""
-
     @staticmethod
     def _resolving(
         monkeypatch,
@@ -5397,7 +6059,7 @@ class TestPricingALoad:
         room = lambda offload: mm.mlx_headroom(
             str(tmp_path), budget_bytes = price + (2 << 30) + 5, n_ctx = 8192, offload = offload
         )
-        assert room((None, 0.5)) == 5  # the room keeps the same margin free as the fit
+        assert room((None, 0.5)) == 5
 
     def test_a_quantizing_load_is_priced_below_the_shards(self, tmp_path):
         config = self._checkpoint(tmp_path)
@@ -5409,7 +6071,13 @@ class TestPricingALoad:
             "quantize_embeddings" in inspect.signature(_resolve_mlx_quantization_spec).parameters
         )
         assert (wide, quantized) == (2_886_144, 813_568 if embeddings_quantized else 1_001_984)
-        assert quantized < wide < mm._shard_bytes(str(tmp_path), config) == 2_888_265
+        # mlx's safetensors header length varies by release.
+        assert (
+            quantized
+            < wide
+            < mm._shard_bytes(str(tmp_path), config)
+            == (tmp_path / "model.safetensors").stat().st_size
+        )
 
     def test_engram_mlx_vlm_reads_from_disk_is_not_priced(self, tmp_path, monkeypatch):
         import mlx.core as mx
@@ -5430,7 +6098,6 @@ class TestPricingALoad:
             str(tmp_path), dict(config, **change), q
         )
         config = {"model_type": "deepseek_v41"}
-        # Quantized at load, the table becomes a resident one.
         held = 64 * 128 * mm._runtime_dtype().size
         assert price(quantization = {"bits": 2}) == os.path.getsize(path) - 64 * 128 * 4
         assert (price(), price(model_type = "deepseek_v4")) == (held, 2 * held)
@@ -5465,6 +6132,22 @@ class TestPricingALoad:
                 return mm.mlx_weight_bytes(str(tmp_path), dict(config, model_type = "toy"))
 
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
+        assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
+
+        class Drops(nn.Module):
+            def sanitize(self, weights):
+                return {
+                    k: v
+                    for k, v in weights.items()
+                    if hasattr(self, "vision_tower") or "vision" not in k
+                }
+
+        def dropping(*_):
+            model = Drops()
+            model.language_model, model.vision_tower = nn.Linear(64, 64), nn.Linear(64, 32)
+            return model
+
+        monkeypatch.setattr(mm, "_whole_model", dropping)
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
     def test_shards_that_name_nothing_the_architecture_has_are_not_priced_from_it(self, tmp_path):
@@ -5556,8 +6239,6 @@ class TestALoadWithNoFootprintToQuote:
 
 
 class TestShardsTheLoaderReads:
-    """Which safetensors beside a config actually become weights."""
-
     _VISION = {"model_type": "llava", "vision_config": {"hidden_size": 8}}
 
     def _spread(self, tmp_path, config):
@@ -5575,6 +6256,42 @@ class TestShardsTheLoaderReads:
         adapter_only.mkdir()
         (adapter_only / "adapter_model.safetensors").write_bytes(b"x" * 100)
         assert mm.mlx_shard_files(str(adapter_only), {"model_type": "llama"}) == []
+
+    def test_local_saved_dtype_comes_from_weight_headers(self, tmp_path):
+        def shard(name, dtype):
+            header = json.dumps({"layer.weight": {"dtype": dtype}}).encode()
+            (tmp_path / name).write_bytes(len(header).to_bytes(8, "little") + header)
+
+        config = tmp_path / "config.json"
+        config.write_text('{"torch_dtype": "bfloat16"}')
+        shard("model-00001.safetensors", "F16")
+        shard("model-00002.safetensors", "F16")
+        shard("adapter_model.safetensors", "F32")
+        assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) == "float16"
+        shard("model-00002.safetensors", "BF16")
+        assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) is None
+        shard("model-00002.safetensors", "F16")
+        config.write_text('{"quantization": {"bits": 4}}')
+        assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) is None
+
+    def test_stray_fp32_tensors_do_not_hide_the_saved_16bit_dtype(self, tmp_path):
+        header = json.dumps(
+            {"a.weight": {"dtype": "F16"}, "norm.weight": {"dtype": "F32"}}
+        ).encode()
+        (tmp_path / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+        (tmp_path / "config.json").write_text("{}")
+        assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) == "float16"
+
+    def test_the_priced_load_follows_the_saved_dtype_opt_in(self):
+        from types import SimpleNamespace
+
+        import routes.inference as ri
+
+        request = SimpleNamespace(
+            load_in_4bit = True, mlx_preserve_dtype = True, engine = "auto", hf_token = None
+        )
+        local = SimpleNamespace(is_local = True, is_lora = False, is_gguf = False, audio_type = None)
+        assert ri._mlx_estimate_load_in_4bit(local, request) is False
 
     def test_the_vision_loader_reads_the_index_before_the_directory(self, tmp_path):
         assert self._spread(tmp_path, self._VISION) == [
@@ -5655,9 +6372,9 @@ class TestShardsTheLoaderReads:
             mm.mlx_shard_files(str(tmp_path), self._VISION)
 
 
-# mlx 0.32.4 leaves head_dim 256 prefill unfused below NAX, and tails under 1024 queries on NAX.
+# mlx leaves head_dim 256 prefill unfused below NAX, and short tails on NAX.
 _UNFUSED_HEAD_DIM_256_SCORES = {
-    "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit": {True: 1_298_923_560, False: 2_682_961_960}
+    "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit": {True: 1_916_689_812, False: 2_400_014_208}
 }
 
 
@@ -5769,11 +6486,11 @@ _UNFUSED_HEAD_DIM_256_SCORES = {
     ],
 )
 def test_a_real_checkpoint_is_priced_to_the_byte(
-    repo, n_ctx, kv_bits, weights, kv, compute, layers, caption
+    repo, n_ctx, kv_bits, weights, kv, compute, layers, caption, tmp_path
 ):
     _on_bfloat16_chip()
     breakdown = mm.mlx_memory_breakdown(
-        _local_snapshot(repo), n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits
+        _snapshot_or_headers(repo, tmp_path), n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits
     )
     assert breakdown is not None
     assert (breakdown.weights_bytes, breakdown.kv_bytes) == (weights, kv)
@@ -5799,12 +6516,8 @@ def test_the_caption_names_a_width_the_real_conversion_reaches(kv_bits, caption)
 
 
 class TestTheContextSearch:
-    """The search itself, priced by a stub so it runs where MLX and the checkpoints do not."""
-
     @staticmethod
     def _linear(monkeypatch, unpriceable = ()):
-        """A byte per token, so every expected answer below is readable off the budget."""
-
         def _priced(sizing, n_ctx):
             return None if n_ctx in unpriceable else SimpleNamespace(total_bytes = n_ctx)
 

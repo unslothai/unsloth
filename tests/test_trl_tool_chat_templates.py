@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL GRPO tools= / environment_factory= on Unsloth-edited chat templates.
-
-TRL matches chat templates by exact string, so an unsloth/* repo whose template carries fixes is
-rejected with "Unrecognized chat template". The patch must accept such a template only when it
-renders like a TRL-known one, reuse that family's parser / training template, and leave every
-other outcome of TRL unchanged.
-"""
+"""TRL matches chat templates by exact string, so edited unsloth/* ones are rejected."""
 
 from __future__ import annotations
 
@@ -32,7 +26,6 @@ MODULE_PATH = (
 )
 NAMES = ("add_response_schema", "get_training_chat_template")
 
-# What unsloth/Qwen3-* ships: same rendering, different source (here a comment and a None guard).
 UNSLOTH_QWEN3 = "{#- Chat template fixes by Unsloth #}\n" + trl_utils.qwen3_chat_template.replace(
     "{%- if message.content is string %}",
     "{%- if message.content is defined and message.content is string %}",
@@ -42,7 +35,7 @@ PLAIN = "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %
 
 
 def _tokenizer(template):
-    # One token per byte, so token ids keep the text (TRL's prefix check compares ids).
+    # One token per byte, since TRL's prefix check compares ids.
     alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
     backend = Tokenizer(BPE({c: i for i, c in enumerate(alphabet)}, []))
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
@@ -105,13 +98,31 @@ def test_training_template_follows_the_matching_family(patched):
     assert tokenizer.chat_template == UNSLOTH_QWEN3
 
 
+def test_repaired_template_keeps_the_training_family_of_its_original(patched):
+    from unsloth._chat_template_repairs import repaired_chat_template
+    _, originals = patched
+    known = {
+        value
+        for name, value in vars(trl_utils).items()
+        if name.endswith("_chat_template")
+        and not name.endswith("_training_chat_template")
+        and isinstance(value, str)
+        and repaired_chat_template(value) != value
+    }
+    if not known:
+        pytest.skip("this TRL knows no template that Unsloth repairs")
+    for template in known:
+        want = originals["get_training_chat_template"](_tokenizer(template))
+        got = trl_utils.get_training_chat_template(_tokenizer(repaired_chat_template(template)))
+        assert got == want
+
+
 def test_known_templates_and_unrelated_failures_are_untouched(patched):
     _, originals = patched
     known = _tokenizer(trl_utils.qwen3_chat_template)
     expected = _parser(originals["add_response_schema"](_tokenizer(trl_utils.qwen3_chat_template)))
     assert _parser(trl_utils.add_response_schema(known)) == expected
 
-    # Renders no tool calls, so it matches no family and TRL's own error must surface.
     with pytest.raises(ValueError, match = "Unrecognized chat template"):
         trl_utils.add_response_schema(_tokenizer(PLAIN))
 
@@ -146,7 +157,6 @@ def test_patch_is_idempotent_and_rebinds_trainer_imports(patched):
 
 
 def test_template_refusing_parallel_tool_calls_still_matches(patched):
-    # Llama 3.1/3.2 raise on parallel tool calls; an edited copy must still match its family.
     if "only supports single tool-calls" not in trl_utils.llama3_2_chat_template:
         pytest.skip("this TRL's Llama 3.2 template accepts parallel tool calls")
     _, originals = patched
@@ -163,14 +173,33 @@ def test_template_refusing_parallel_tool_calls_still_matches(patched):
 
 
 def test_template_ignoring_enable_thinking_does_not_borrow_qwen3(patched):
-    # Qwen3-4B-Instruct-2507 lacks qwen3's empty <think> for enable_thinking=False.
     branch = "{%- if enable_thinking is defined and enable_thinking is false %}"
     assert branch in UNSLOTH_QWEN3
     ignores = UNSLOTH_QWEN3.replace(branch, "{%- if false %}", 1)
-    with pytest.raises(ValueError):
-        trl_utils.get_training_chat_template(_tokenizer(ignores))
-    with pytest.raises(ValueError, match = "Unrecognized chat template"):
-        trl_utils.add_response_schema(_tokenizer(ignores))
+    # TRL >= 1.19 has qwen3_instruct_2507_v2 for this; older TRL must refuse. Never qwen3's own.
+    instruct_2507 = {
+        getattr(trl_utils, name)
+        for name in ("qwen3_instruct_2507_training_chat_template", "qwen3_instruct_2507_v2_training_chat_template")
+        if hasattr(trl_utils, name)
+    }
+    try:
+        got = trl_utils.get_training_chat_template(_tokenizer(ignores))
+    except ValueError:
+        got = None
+    assert got not in {
+        getattr(trl_utils, name, None) for name in ("qwen3_training_chat_template", "qwen3_v2_training_chat_template")
+    }
+    if hasattr(trl_utils, "qwen3_instruct_2507_v2_chat_template"):
+        assert got in instruct_2507
+        tokenizer = _tokenizer(ignores)
+        trl_utils.add_response_schema(tokenizer)
+        reference = _tokenizer(trl_utils.qwen3_instruct_2507_v2_chat_template)
+        trl_utils.add_response_schema(reference)
+        assert _parser(tokenizer) == _parser(reference)
+    else:
+        assert got is None
+        with pytest.raises(ValueError, match = "Unrecognized chat template"):
+            trl_utils.add_response_schema(_tokenizer(ignores))
 
 
 def test_vision_template_keeps_its_own_training_family(patched):
@@ -191,26 +220,72 @@ def test_named_template_sets_are_left_to_trl(patched):
     tokenizer.chat_template = {"default": UNSLOTH_QWEN3, "tool_use": PLAIN}
     with pytest.raises(ValueError, match = "Unrecognized chat template"):
         trl_utils.add_response_schema(tokenizer)
-    # A lone entry is what transformers uses for every call, so it is matched like a plain template.
+    # transformers uses a lone entry for every call.
     tokenizer.chat_template = {"tool_use": UNSLOTH_QWEN3}
     trl_utils.add_response_schema(tokenizer)
     assert any(value is not None for value in _parser(tokenizer))
 
 
-def test_typed_tool_arguments_pick_the_right_training_family(patched):
-    # Qwen3.6 writes JSON true / null, Qwen3.5 Python True / None; integer-only probes miss it.
-    if not (hasattr(trl_utils, "qwen3_6_chat_template") and hasattr(trl_utils, "qwen3_5_think_chat_template")):
-        pytest.skip("this TRL lacks the Qwen3.5 / 3.6 templates")
+REASONS = {"role": "assistant", "reasoning_content": "Three groups.", "content": "12."}
+
+
+@pytest.mark.parametrize("name", ["gemma4", "gemma4_v5", "nemotron_3_nano"])
+def test_reasoning_of_an_ordinary_reply_breaks_a_tie(patched, name):
+    if not hasattr(trl_utils, f"{name}_training_chat_template"):
+        pytest.skip("this TRL has no such training template")
+    pytest.importorskip("unsloth", exc_type = ImportError)
+    chat = [{"role": "user", "content": "What is 3 times 4?"}, REASONS]
+    edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, f"{name}_chat_template")
+    tokenizer = _tokenizer(edited)
+    training = trl_utils.get_training_chat_template(tokenizer)
+    text = tokenizer.apply_chat_template(chat, tokenize = False)
+    assert ("Three groups." in text) == (name != "gemma4")
+    assert tokenizer.apply_chat_template(chat, chat_template = training, tokenize = False) == text
+
+
+def test_a_family_with_other_reasoning_is_kept_when_it_is_the_only_one(patched):
     module, _ = patched
     tokenizer = _tokenizer(PLAIN)
-    for name in ("qwen3_6_chat_template", "qwen3_5_think_chat_template"):
+    same = "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}{{ '\\n' }}{% endfor %}"
+    writes = PLAIN.replace("{{ m['content'] }}", "{{ m['reasoning_content'] }}{{ m['content'] }}")
+    drops = PLAIN.replace("messages %}", "messages %}{#- again #}")
+
+    def found(**templates):
+        class Trl:
+            pass
+
+        for name, template in templates.items():
+            setattr(Trl, f"{name}_chat_template", template)
+        module._matches.clear()
+        return [name for name, _ in module._matching_families(Trl, tokenizer, writes, "conversation")]
+
+    assert found(a = same, b = drops) == ["a_chat_template", "b_chat_template"]
+    assert found(a = same, b = "{#- again #}" + writes) == ["b_chat_template"]
+
+
+def test_typed_tool_arguments_pick_the_right_training_family(patched):
+    # Qwen3.6 writes JSON true / null, Qwen3.5 Python True / None.
+    if not (hasattr(trl_utils, "qwen3_6_chat_template") and hasattr(trl_utils, "qwen3_5_think_chat_template")):
+        pytest.skip("this TRL lacks the Qwen3.5 / 3.6 templates")
+    module, originals = patched
+    tokenizer = _tokenizer(PLAIN)
+    names = ("qwen3_6_chat_template", "qwen3_5_think_chat_template")
+    for name, other in (names, names[::-1]):
         edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, name)
         found = [n for n, _ in module._matching_families(trl_utils, tokenizer, edited, "conversation")]
-        assert found == [name]
+        assert name in found and other not in found
+        # TRL >= 1.18 qwen3_6_v2 shares qwen3_6's training template.
+        trainings = set()
+        for match in found:
+            known = getattr(trl_utils, match)
+            training = originals["get_training_chat_template"](_tokenizer(known))
+            trainings.add(known if training is None else training)
+        assert len(trainings) == 1
+        assert trl_utils.get_training_chat_template(_tokenizer(edited)) == trainings.pop()
 
 
 def _child_accepts(processing_class, originals):
-    # What AsyncGRPO's rollout worker does without Unsloth: skip TRL's match only when a parser is already set.
+    # Mimics AsyncGRPO's worker without Unsloth: it matches only if no parser is set.
     processing_class = pickle.loads(pickle.dumps(processing_class))
     if all(getattr(processing_class, name, None) is None for name in ("response_template", "response_schema")):
         originals["add_response_schema"](processing_class)
@@ -239,8 +314,7 @@ def test_rollout_copy_without_tools_needs_no_family(patched):
     assert child.chat_template == PLAIN
     assert _parser(tokenizer) == (None, None)
     if not hasattr(child, "parse_response"):
-        return  # transformers 4.x: TRL's worker cannot parse any completion, Unsloth or not
-    # The worker parses every completion, tools or not.
+        return  # transformers 4.x: TRL's worker cannot parse any completion.
     prompt = child.apply_chat_template(
         [{"role": "user", "content": "hi"}], add_generation_prompt = True, return_dict = False
     )
@@ -261,10 +335,33 @@ def test_rollout_processor_gets_its_tokenizers_parser(patched):
 
     tokenizer = _tokenizer(UNSLOTH_QWEN3)
     trl_utils.add_response_schema(tokenizer)
-    # A tokenizer that already carries a parser (Gemma 4 repos ship one), inside a processor that does not.
     processor = Processor.__new__(Processor)
     processor.tokenizer = tokenizer
     processor.chat_template = UNSLOTH_QWEN3
     handed = module.with_response_parser(processor, True)
     assert handed is not processor and _parser(handed) == _parser(tokenizer)
     assert _parser(processor) == (None, None)
+
+
+def test_rollout_copy_passes_the_workers_training_template_check(patched):
+    # unsloth/Qwen3-* render like both qwen3 and qwen3_v2.
+    if not hasattr(trl_utils, "qwen3_v2_chat_template"):
+        pytest.skip("this TRL ships a single Qwen3 template, so there is no duplicate family to resolve")
+    module, originals = patched
+    edited = "{#- Chat template fixes by Unsloth #}\n" + trl_utils.qwen3_v2_chat_template
+    tokenizer = _tokenizer(edited)
+    handed = module.with_response_parser(module.with_trl_known_chat_template(tokenizer), True)
+    child = _child_accepts(handed, originals)
+    assert not trl_utils.is_chat_template_prefix_preserving(child)
+    expected = trl_utils.get_training_chat_template(_tokenizer(edited))
+    assert expected in (trl_utils.qwen3_training_chat_template, trl_utils.qwen3_v2_training_chat_template)
+    assert originals["get_training_chat_template"](child) == expected
+    reference = originals["add_response_schema"](_tokenizer(trl_utils.qwen3_chat_template))
+    assert _parser(child) == _parser(reference)
+    assert tokenizer.chat_template == edited
+
+
+def test_rollout_copy_keeps_a_template_no_family_renders(patched):
+    module, _ = patched
+    tokenizer = _tokenizer(PLAIN)
+    assert module.with_trl_known_chat_template(tokenizer) is tokenizer

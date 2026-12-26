@@ -19,8 +19,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PackageIcon } from "@hugeicons/core-free-icons";
+import { PackageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   upgradeDialogActions,
@@ -39,6 +40,12 @@ export function TransformersUpgradeDialog() {
   const upgrade = useTransformersUpgradeDialogStore((s) => s.upgrade);
   const phase = useTransformersUpgradeDialogStore((s) => s.phase);
   const errorMessage = useTransformersUpgradeDialogStore((s) => s.errorMessage);
+  const autoInstallNotice = useTransformersUpgradeDialogStore(
+    (s) => s.autoInstallNotice,
+  );
+  const installBlocked = useTransformersUpgradeDialogStore(
+    (s) => s.installBlocked,
+  );
   const trustRemoteCodeFallback = useTransformersUpgradeDialogStore(
     (s) => s.trustRemoteCodeFallback,
   );
@@ -52,6 +59,7 @@ export function TransformersUpgradeDialog() {
     upgrade,
     phase,
     trustRemoteCodeFallback,
+    installBlocked,
   });
   const installing = phase === "installing";
 
@@ -59,7 +67,6 @@ export function TransformersUpgradeDialog() {
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        // Escape/overlay dismiss must not abandon an in-flight install.
         if (!next && !installing) resolve(false);
       }}
     >
@@ -88,6 +95,8 @@ export function TransformersUpgradeDialog() {
                       {fromMain ? " (development build)" : ""}. Updating takes
                       about a minute.
                     </>
+                  ) : installBlocked ? (
+                    <>, which needs a newer transformers release.</>
                   ) : devOnly ? (
                     <>
                       , which only the transformers development build supports.
@@ -101,6 +110,12 @@ export function TransformersUpgradeDialog() {
                     : null}
                 </AlertDialogDescription>
               </div>
+
+              {autoInstallNotice && phase !== "error" ? (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                  {autoInstallNotice}
+                </p>
+              ) : null}
 
               {phase === "error" && errorMessage ? (
                 <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
@@ -123,13 +138,12 @@ export function TransformersUpgradeDialog() {
           {installable ? (
             <>
               {customCode ? (
-                // Installing forces 16-bit, so this is a 4-bit run's only path; the code scan follows.
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild={true}>
                     <Button variant="outline">
                       Other
                       <HugeiconsIcon
-                        icon={ArrowDown01Icon}
+                        icon={ChevronDownStandardIcon}
                         className="size-4"
                       />
                     </Button>
@@ -145,7 +159,6 @@ export function TransformersUpgradeDialog() {
                 disabled={installing}
                 className={cn(installing && "pointer-events-none")}
                 onClick={(event) => {
-                  // Keep the dialog open; the store closes it on success.
                   event.preventDefault();
                   void install();
                 }}

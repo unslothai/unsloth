@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """GPU cases run in a subprocess: the patch rebinds bitsandbytes' Optimizer8bit.step and sync_gpu."""
 
@@ -116,7 +103,7 @@ def test_step_matches_stock_and_drops_only_non_paged_syncs(optim_name):
 
 @pytest.mark.skipif(not _gpu_ready(), reason = "bitsandbytes optimizers need a CUDA device")
 def test_step_on_a_side_stream_keeps_every_sync():
-    # bitsandbytes launches on the legacy default stream, so off it the per-parameter sync is the only ordering.
+    # bitsandbytes launches on the legacy default stream; off it, per-parameter sync is the only ordering.
     stock = _run("stock", "AdamW8bit", "stream")
     patched = _run("patched", "AdamW8bit", "stream")
     if not patched["wrapped"]:
@@ -177,8 +164,48 @@ def test_patch_is_idempotent_and_skips_a_bitsandbytes_without_sync_gpu(monkeypat
     fixes.patch_bitsandbytes_optimizer_step_sync()
     assert optimizer.Optimizer8bit.step is patched
 
-    # An older bitsandbytes (inline torch.cuda.synchronize, no sync_gpu helper) is left untouched.
     old = _fake_bnb(monkeypatch, tmp_path, _OLD_STEP)
     before = old.Optimizer8bit.step
     fixes.patch_bitsandbytes_optimizer_step_sync()
     assert old.Optimizer8bit.step is before
+
+
+_COUNTING_STEP = """
+calls = []
+
+def sync_gpu(t):
+    calls.append(t)
+
+class Optimizer8bit:
+    is_paged = False
+
+    def __init__(self, params):
+        self.param_groups = [{"params": params}]
+
+    def step(self, closure=None):
+        for p in self.param_groups[0]["params"]:
+            sync_gpu(p)
+"""
+
+
+def test_bnb_optimizer_sync_env_keeps_every_sync(monkeypatch, tmp_path):
+    """CPU only: the CUDA stream checks are faked."""
+    import torch
+
+    stream = object()
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device = None: stream)
+    monkeypatch.setattr(torch.cuda, "default_stream", lambda device = None: stream)
+    monkeypatch.delenv("UNSLOTH_BNB_OPTIMIZER_SYNC", raising = False)
+    fixes = _load_fixes()
+    optimizer = _fake_bnb(monkeypatch, tmp_path, _COUNTING_STEP)
+    fixes.patch_bitsandbytes_optimizer_step_sync()
+    params = [types.SimpleNamespace(device = torch.device("cuda", 0)) for _ in range(3)]
+    opt = optimizer.Optimizer8bit(params)
+
+    opt.step()
+    assert optimizer.calls == []
+    for value, want in (("1", 3), ("0", 0), ("", 0)):
+        optimizer.calls.clear()
+        monkeypatch.setenv("UNSLOTH_BNB_OPTIMIZER_SYNC", value)
+        opt.step()
+        assert len(optimizer.calls) == want, value

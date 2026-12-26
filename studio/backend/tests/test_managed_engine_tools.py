@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import test_sf_client_tools_passthrough as route_test
 from core.inference.engine_adapters import ADAPTERS, tool_parser_for_template
 from core.inference.managed_engine import validate_model
+from core.inference.orchestrator import InferenceOrchestrator
 from routes import inference as api
 
 
@@ -125,6 +126,20 @@ def native(monkeypatch):
                 ],
             }
         ]
+        if body.get("return_progress"):
+            chunks[:0] = [
+                {
+                    "model": "sf-model",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+                    "prompt_progress": {
+                        "total": 8192,
+                        "cache": 0,
+                        "processed": processed,
+                        "time_ms": processed,
+                    },
+                }
+                for processed in (2048, 4096)
+            ]
         if not finished:
             chunks += [
                 {
@@ -164,10 +179,10 @@ def native(monkeypatch):
                     ],
                 },
             ]
-        chunks += [
-            {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-            {"id": "native-id", "choices": [], "usage": usage},
-        ]
+        last = {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
+        if getattr(backend, "native_timings", None):
+            last["timings"] = backend.native_timings
+        chunks += [last, {"id": "native-id", "choices": [], "usage": usage}]
         return httpx.Response(
             200,
             text = "".join("data: " + json.dumps(e) + "\n\n" for e in chunks) + "data: [DONE]\n\n",
@@ -287,6 +302,25 @@ def test_a_tool_request_cap_is_fitted_to_the_window(native, monkeypatch, stream)
     assert requests[-1]["max_tokens"] == 2000 and len(counted) == counts
 
 
+@pytest.mark.parametrize("engine", ["tabbyapi", "strata"])
+def test_server_engines_keep_image_parts_with_client_tools(native, monkeypatch, engine):
+    backend, requests = native
+    backend.models["sf-model"].update(engine = engine, is_vision = True)
+    backend._managed_engine.engine = engine
+    monkeypatch.setattr(api, "_decode_and_resize_image", lambda *args: object())
+    image = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"},
+    }
+    messages = [
+        route_test.ChatMessage(role = "user", content = [{"type": "text", "text": "hi"}, image])
+    ]
+    run(route_test._request(messages = messages, tools = [route_test.LOOKUP_TOOL], enable_tools = False))
+
+    content = requests[-1]["messages"][-1]["content"]
+    assert isinstance(content, list) and image in content
+
+
 def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch):
     from core.inference import studio_tool_loop
 
@@ -316,7 +350,34 @@ def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch)
     assert api.active_generations.count() == 0
 
 
-def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
+def test_non_stream_tool_loop_rejects_empty_provider_error(native, monkeypatch):
+    from fastapi import HTTPException
+    from routes import managed_engine_chat
+
+    async def failed_stream(*args, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(managed_engine_chat, "stream_with_studio_tools", failed_stream)
+    payload = route_test._request(
+        stream = False, enable_tools = True, enabled_tools = ["python"], permission_mode = "off"
+    )
+    with pytest.raises(HTTPException) as exc:
+        run(payload)
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"error": {}}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, "", {}, {"message": "Engine connection lost."}, 503],
+    ids = ["done-only", "empty-string", "empty-object", "provider-error", "numeric-error"],
+)
+@pytest.mark.parametrize("monitor", [True, False], ids = ["monitored", "unmonitored"])
+def test_headerless_tool_stream_synthesizes_stop_only_on_success(
+    native, monkeypatch, error, monitor
+):
     from core.inference import studio_tool_loop
     from routes import managed_engine_chat
 
@@ -333,6 +394,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
                     "choices": [{"index": 0, "delta": {"content": "3973"}}],
                 }
             ]
+            if error is not None:
+                chunks.append({"error": error})
         else:
             call = '<tool_call>{"name": "python", "arguments": {"code": "print(3973)"}}</tool_call>'
             chunks = [
@@ -355,6 +418,8 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         lambda **kwargs: client(transport = httpx.MockTransport(handle), **kwargs),
     )
     monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **k: "3973")
+    if not monitor:
+        monkeypatch.setattr(api.api_monitor, "start", lambda **kwargs: "")
 
     class _Headerless(route_test._Request):
         headers: dict = {}
@@ -380,7 +445,10 @@ def test_done_only_stream_end_still_emits_finish_reason(native, monkeypatch):
         for choice in event.get("choices", [])
         if choice.get("finish_reason")
     ]
-    assert finishes == ["stop"]
+    assert [event["error"] for event in result if "error" in event] == (
+        [error] if error is not None else []
+    )
+    assert finishes == (["stop"] if error in (None, "") else [])
 
 
 def test_run_automatically_streams_arm_the_no_sandbox_gate(native, monkeypatch):
@@ -727,6 +795,106 @@ def test_reaping_a_crashed_engine_drops_its_claim_and_sharers(monkeypatch):
     assert calls == []
 
 
+def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
+    backend, _ = native
+    backend.native_timings = {"predicted_n": 3, "predicted_ms": 33.3, "predicted_per_second": 90.0}
+    history = [
+        {"role": "user", "content": "search cats"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "web_search", "arguments": '{"query":"cats"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "Cats are mammals."},
+    ]
+    events = run(
+        route_test._request(
+            messages = history,
+            stream = True,
+            stream_options = {"include_usage": True},
+            enable_tools = False,
+        )
+    )
+    usage = [e for e in events if e.get("usage")]
+    assert len(usage) == 1
+    assert usage[0]["timings"] == backend.native_timings
+
+
+def _prefill(events):
+    return [e["processed"] for e in events if e.get("type") == "generation_progress"]
+
+
+def test_prompt_progress_reaches_the_chat_on_every_tool_round(native, monkeypatch):
+    backend, requests = native
+    backend._managed_engine.prompt_progress = True
+    monkeypatch.setattr("core.inference.studio_tool_loop.execute_tool", lambda *a, **k: "3973")
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: True)
+    events = run(route_test._request(stream = True, enable_tools = True, enabled_tools = ["python"]))
+    assert [body.get("return_progress") for body in requests] == [True, True]
+    assert _prefill(events) == [2048, 4096, 2048, 4096]
+    assert not any("prompt_progress" in event for event in events)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_prompt_progress_reaches_an_api_caller_only_when_asked(native, monkeypatch, asked):
+    backend, requests = native
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: False)
+    backend._managed_engine.prompt_progress = True
+    extra = {"return_progress": True} if asked else {}
+    events = run(
+        route_test._request(
+            tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False, **extra
+        )
+    )
+    assert requests[0]["return_progress"] is True
+    raw = [e["prompt_progress"]["processed"] for e in events if "prompt_progress" in e]
+    assert raw == ([2048, 4096] if asked else [])
+    assert _prefill(events) == []
+
+
+def test_an_engine_without_prompt_progress_is_not_asked_for_it(native):
+    _, requests = native
+    run(route_test._request(tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False))
+    assert "return_progress" not in requests[0]
+
+
+@pytest.mark.parametrize("engine, asked", [("strata", True), ("vllm", False)])
+def test_plain_chat_reports_prompt_progress(monkeypatch, engine, asked):
+    from core.inference import engine_transport
+    from core.inference.managed_engine import ManagedEngine
+
+    payloads = []
+
+    def stream(url, headers, payload, cancelled):
+        payloads.append(payload)
+        if payload.get("return_progress"):
+            yield {
+                "choices": [{"index": 0, "delta": {}}],
+                "prompt_progress": {"total": 8192, "cache": 0, "processed": 2048, "time_ms": 500},
+            }
+        yield {"choices": [{"index": 0, "delta": {"content": "hi"}}]}
+
+    monkeypatch.setattr(engine_transport, "stream_chat_events", stream)
+    managed = ManagedEngine(engine)
+    managed.base_url, managed.model, managed.context = "http://engine", "m", 32768
+    managed.count_tokens = lambda *a, **k: (10, "m")
+    backend = object.__new__(InferenceOrchestrator)
+    backend._managed_engine = managed
+    samples = []
+    messages = [{"role": "user", "content": "hi"}]
+    assert list(backend.generate_chat_response(messages, perf_callback = samples.append)) == ["hi"]
+    assert payloads[0].get("return_progress", False) is asked
+    assert [s["prompt_progress"]["processed"] for s in samples] == ([2048] if asked else [])
+    list(backend.generate_chat_response(messages))
+    assert "return_progress" not in payloads[1]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_tool_responses_report_the_public_model_id(native, stream):
     backend, requests = native
@@ -866,3 +1034,46 @@ def test_memory_replay_reaches_plain_managed_chat(native, monkeypatch, stream, e
     assert "update_memory" in text
     assert "Memory updated: personal.language" in text
     assert "What do you remember?" in text
+
+
+def test_managed_engine_searches_an_mcp_catalog_too_big_for_its_window(
+    native, tmp_path, monkeypatch
+):
+    import test_mcp_servers as mcp_test
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    run(route_test._request(mcp_enabled = True, permission_mode = "off", thread_id = "t1"))
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search"]
+
+
+def test_managed_engine_keeps_a_tool_an_earlier_search_loaded(native, tmp_path, monkeypatch):
+    import test_mcp_servers as mcp_test
+    from core.inference.tools import cached_mcp_tools
+    from models.inference import ChatMessage
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    big = next(s for s in cached_mcp_tools()[0] if "query" in s["function"]["name"])
+    name = big["function"]["name"]
+    search = {
+        "id": "s1",
+        "type": "function",
+        "function": {"name": "mcp_tool_search", "arguments": "{}"},
+    }
+    history = [
+        ChatMessage(role = "user", content = "query rows"),
+        ChatMessage(role = "assistant", content = None, tool_calls = [search]),
+        ChatMessage(
+            role = "tool",
+            tool_call_id = "s1",
+            name = "mcp_tool_search",
+            content = f"  schema: {json.dumps(big)}",
+        ),
+        ChatMessage(role = "assistant", content = "Loaded."),
+        ChatMessage(role = "user", content = "now run it"),
+    ]
+    run(
+        route_test._request(
+            messages = history, mcp_enabled = True, permission_mode = "off", thread_id = "t1"
+        )
+    )
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search", name]

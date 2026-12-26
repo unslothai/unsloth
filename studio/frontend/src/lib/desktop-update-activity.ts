@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The update stops the backend while the app stays mounted under the update screen.
 let backendDownForUpdate = false;
 
 export function isBackendDownForDesktopUpdate(): boolean {
   return backendDownForUpdate;
 }
 
-/** Holds the flag until `resync` settles, since recovery spawns a backend without waiting. */
+const enginesUpdating = new Set<string>();
+
+export function trackEngineUpdate(owner: string, active: boolean): void {
+  if (active) enginesUpdating.add(owner);
+  else enginesUpdating.delete(owner);
+}
+
+export function engineUpdateInFlight(): boolean {
+  return enginesUpdating.size > 0;
+}
+
+/** Recovery spawns a backend without waiting; hold the flag. */
 export function followDesktopUpdateScreen(
   isUpdating: boolean,
   wasUpdating: boolean,
@@ -28,7 +38,6 @@ export function followDesktopUpdateScreen(
   };
 }
 
-/** Whether a failed read never reached a backend the update stopped; the flag is latched at issue. */
 export function isSilencedDesktopUpdateFailure(
   error: unknown,
   downWhenIssued: boolean,

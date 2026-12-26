@@ -37,10 +37,17 @@ import {
   DownloadActionButton,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
 } from "./download-card";
 import { QuantOptionsMenu } from "./gguf-download-card";
+import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
 import { useCardDelete } from "./use-card-delete";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import {
   isRepoDownloadProgress,
   useDownloadCardState,
@@ -66,16 +73,21 @@ export function SafetensorsDownloadCard({
   partialTransport = null,
   partialResumable = false,
   companionPrefetch = false,
+  holdsFolders = false,
   modelFormat,
   isActive,
   isLoadingThisModel,
   cachePath,
   knownBytes,
   onRun,
+  onConfigure,
+  configureIntent,
   onRunCheckpoint,
   runPending = false,
   onChange,
   assetRuntime,
+  checkMlxUpdate = false,
+  loadId,
 }: {
   repoId: string;
   isDownloaded: boolean;
@@ -83,16 +95,23 @@ export function SafetensorsDownloadCard({
   partialTransport?: string | null;
   partialResumable?: boolean;
   companionPrefetch?: boolean;
+  /** Precision folders are cached though the root is not: Delete still applies. */
+  holdsFolders?: boolean;
   modelFormat?: ModelInventoryFormat | null;
   isActive: boolean;
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
   onRun?: () => void;
+  onConfigure?: () => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
+  /** A downloaded MLX root checkpoint: offer Update when the Hub has newer weights. */
+  checkMlxUpdate?: boolean;
+  loadId?: string | null;
 }) {
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
@@ -153,9 +172,21 @@ export function SafetensorsDownloadCard({
       ? knownBytes
       : info?.weightsBytes ?? info?.totalBytes ?? null;
   const [deleteRepoOpen, setDeleteRepoOpen] = useState(false);
+  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
+  const deleteImpact = useDeleteImpact(
+    deleteRepoOpen && Boolean(repoId),
+    repoId ?? "",
+  );
   const { deleting, runDelete } = useCardDelete({
     action: () =>
-      deleteCachedModel(repoId, undefined, hfToken || undefined, cachePath ?? undefined),
+      deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        cachePath ?? undefined,
+        false,
+        listedDependents(deleteImpact),
+      ),
     resourceName: "model",
     successMessage: () => `Deleted ${repoId}`,
     onSuccess: () => {
@@ -226,7 +257,26 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && !checkpoint && onConfigure ? onConfigure : null,
+  );
+  const mlxRootStale = useMlxRootUpdate(
+    repoId,
+    loadId,
+    checkMlxUpdate && installed && !checkpoint && !isPartial,
+  );
+  const showUpdateAction =
+    mlxRootStale &&
+    !hubPlan &&
+    !downloading &&
+    !repoPeerActive &&
+    !cancelling &&
+    !downloadAction.starting &&
+    !isActive &&
+    !isLoadingThisModel &&
+    !runPending;
+  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
   const canDelete =
     hasCachedFiles &&
     !downloading &&
@@ -234,12 +284,6 @@ export function SafetensorsDownloadCard({
     !isActive &&
     !isLoadingThisModel &&
     !runPending;
-
-  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
-  const deleteImpact = useDeleteImpact(
-    deleteRepoOpen && Boolean(repoId),
-    repoId ?? "",
-  );
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -255,7 +299,7 @@ export function SafetensorsDownloadCard({
             }}
             title="Delete cached model?"
             deleting={deleting}
-            blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+            {...deleteConfirmGate(deleteImpact)}
             onConfirm={() => void runDelete()}
             description={
               <>
@@ -313,10 +357,8 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
-                omitted here. Managed HF-cache repos only. */}
             {(isDownloaded ||
-              ((isPartial || companionPrefetch) && !downloading)) &&
+              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
               <QuantOptionsMenu
                 repoId={repoId}
@@ -324,14 +366,21 @@ export function SafetensorsDownloadCard({
                 downloaded={isDownloaded}
                 canDelete={canDelete}
                 onDelete={() => setDeleteRepoOpen(true)}
-                showPin={false}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"
               />
             )}
           </div>
         </div>
-        {showDownloadAction && !showRunAction && <CardDivider />}
+        {(showDownloadAction || showUpdateAction) && !showRunAction && <CardDivider />}
+        {showUpdateAction && (
+          <MlxUpdateAction
+            repoId={repoId}
+            variant={null}
+            expectedBytes={modelTotalBytes ?? 0}
+            cachePath={cachePath}
+          />
+        )}
         {showDownloadAction && (
           <DownloadActionButton
             downloading={downloadAction.downloading}
@@ -355,6 +404,7 @@ export function SafetensorsDownloadCard({
             label={`Configure and run ${checkpoint?.filename ?? repoId}`}
             onClick={run}
             loading={runPending}
+            onConfigure={checkpoint ? undefined : onConfigure}
           />
         )}
       </DownloadCard>

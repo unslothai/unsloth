@@ -21,19 +21,20 @@ import datetime
 import functools
 import logging
 import os
+import re
+import threading
+import time
 
 import torch
 
-# Writer flag of the gather in progress: a nested save (save_pretrained_merged -> save_pretrained,
-# or on a submodule) must neither gather again nor reshard what rank 0 swapped in.
+# Writer flag of the gather in progress: a nested save must neither gather again nor reshard.
 _ACTIVE = []
-# Per gather in progress: id of each packed 4-bit weight staged on the CPU -> the device it was
-# gathered on, where `merge_4bit_lora_layer_by_layer` merges it.
+# Per gather: id of each packed 4-bit weight staged on the CPU -> the device it was gathered on.
 _STAGED_4BIT = []
 
 
 def _install_table_provenance():
-    # Best effort: also loaded standalone outside the unsloth package, with no provenance hook.
+    # This file is also loaded standalone, outside the unsloth package.
     try:
         from .frozen_table_provenance import install
     except ImportError:
@@ -70,6 +71,48 @@ def _fsdp_module_class():
         return None
 
 
+def _class_before_fully_shard(obj):
+    """The class fully_shard replaced with its synthesized FSDP<Class>, else None."""
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(obj, FSDPModule):
+        return None
+    for cls in type(obj).__mro__[1:]:
+        if cls is FSDPModule or issubclass(cls, FSDPModule):
+            continue
+        if not cls.__module__.startswith("torch."):
+            return cls
+    return None
+
+
+_CUSTOM_OBJECT_SAVE_FLAG = "_unsloth_fsdp2_original_class"
+
+
+def install_custom_object_save_unwrap():
+    """Keeps torch's FSDP<Class> out of the auto_map that save_pretrained writes for trust_remote_code models."""
+    try:
+        import transformers.modeling_utils as mu
+    except Exception:
+        return False
+    current = mu.__dict__.get("custom_object_save")
+    if current is None or getattr(current, _CUSTOM_OBJECT_SAVE_FLAG, False):
+        return current is not None
+    import functools
+
+    @functools.wraps(current)
+    def custom_object_save(obj, *args, **kwargs):
+        cls = _class_before_fully_shard(obj)
+        if cls is not None:
+            # custom_object_save reads only __module__, __class__ and _auto_class
+            stand_in = object.__new__(cls)
+            stand_in.__dict__["_auto_class"] = getattr(obj, "_auto_class", None)
+            obj = stand_in
+        return current(obj, *args, **kwargs)
+
+    setattr(custom_object_save, _CUSTOM_OBJECT_SAVE_FLAG, True)
+    mu.custom_object_save = custom_object_save
+    return True
+
+
 def _dtensor_class():
     try:
         from torch.distributed.tensor import DTensor
@@ -99,6 +142,76 @@ def _dist():
 _SAVE_COUNTER = {}
 
 
+# Rank 0 hosts the default TCPStore: a guard thread delays its exit, up to a cap, until every rank has read it.
+_HANDSHAKE_PREFIX = "unsloth_fsdp2_handshake_done_"
+_STORE_GUARD = {
+    "lock": threading.Lock(),
+    "store": None,
+    "count": 0,
+    "deadline": 0.0,
+    "thread": None,
+}
+
+
+def _exit_wait_seconds():
+    try:
+        return max(0.0, float(os.environ.get("UNSLOTH_FSDP2_SAVE_EXIT_WAIT", 300)))
+    except ValueError:
+        return 300.0
+
+
+def _keep_store_for_readers(store, world):
+    delay = 0.002
+    while True:
+        with _STORE_GUARD["lock"]:
+            key = _HANDSHAKE_PREFIX + str(_STORE_GUARD["count"])
+        try:
+            done = store.add(key, 0) >= world
+        except Exception:
+            done = True
+        with _STORE_GUARD["lock"]:
+            if (
+                _STORE_GUARD["store"] is not store  # the process group was re-initialized
+                or (done and key == _HANDSHAKE_PREFIX + str(_STORE_GUARD["count"]))
+                or time.monotonic() >= _STORE_GUARD["deadline"]
+            ):
+                if _STORE_GUARD["thread"] is threading.current_thread():
+                    _STORE_GUARD["thread"] = None
+                return
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+
+
+def _handshake_done(dist, store):
+    """Every rank, after its last store access of a writer handshake (any outcome)."""
+    with _STORE_GUARD["lock"]:
+        if _STORE_GUARD["store"] is not store:
+            # A new process group: a guard still running for the old store does not cover this one.
+            _STORE_GUARD.update(store = store, count = 0, thread = None)
+        _STORE_GUARD["count"] += 1
+        key = _HANDSHAKE_PREFIX + str(_STORE_GUARD["count"])
+    try:
+        store.add(key, 1)
+        world = dist.get_world_size()
+        if dist.get_rank() != 0 or world < 2:
+            return
+    except Exception:
+        return
+    with _STORE_GUARD["lock"]:
+        _STORE_GUARD["deadline"] = time.monotonic() + _exit_wait_seconds()
+        if _STORE_GUARD["thread"] is not None:
+            return
+        # Not a daemon: interpreter shutdown joins it, so rank 0 outlives every reader.
+        thread = threading.Thread(
+            target = _keep_store_for_readers,
+            args = (store, world),
+            name = "unsloth_fsdp2_store_guard",
+            daemon = False,
+        )
+        _STORE_GUARD["thread"] = thread
+        thread.start()
+
+
 def _save_timeout():
     try:
         return datetime.timedelta(
@@ -126,8 +239,7 @@ def _root_mesh(mesh):
 
 
 def _same_mesh(a, b):
-    """Same device type, dim names and rank layout. DTensor ops may hand back an equal mesh from an earlier
-    init_device_mesh of the same shape (torch caches specs by mesh equality), so identity is not enough."""
+    """Same device type, dim names and ranks; torch caches equal meshes, so compare by value."""
     if a is b:
         return True
     try:
@@ -181,8 +293,7 @@ def mesh_writer_rank(model):
                 if isinstance(p, DTensor) and p.device_mesh not in meshes:
                     meshes.append(p.device_mesh)
             if meshes:
-                # The dp mesh too: unsharded parameters (eval forward, no reshard) or every
-                # parameter in ignored_params leave only tp DTensors, one writer per tp group.
+                # The dp mesh too: unsharded parameters (eval forward, no reshard) may leave only tp DTensors.
                 for dp_mesh in (
                     *map(_unit_mesh, fsdp2_units(model)),
                     _recorded_mesh(model),
@@ -207,8 +318,7 @@ def mesh_writer_rank(model):
 
 @contextlib.contextmanager
 def writes_off_rank0(model, writer_rank):
-    """transformers 5 save_pretrained writes only on global rank 0 (should_save_on_this_rank,
-    transformers/distributed/mixin.py); let a sub-mesh writer write for the block."""
+    """transformers 5 save_pretrained writes only on global rank 0: let a sub-mesh writer write too."""
     patched = []
     if writer_rank != 0 and isinstance(model, torch.nn.Module):
         for module in model.modules():
@@ -224,13 +334,21 @@ def writes_off_rank0(model, writer_rank):
             module.__dict__.pop("should_save_on_this_rank", None)
 
 
+class WriterFailed(RuntimeError):
+    """Raised on a rank that waited for the FSDP2 writer when the writer's save failed."""
+
+
+def _failure_text(failed):
+    return f"{type(failed).__name__}: {failed}"[:2000]
+
+
 def _wait_for_writer(
     dist,
     writer,
     writer_rank = 0,
+    failed = None,
 ):
-    """Store key, not a barrier: other ranks wait so no later collective overtakes the write, and a
-    long export can outlast the collective timeout; keyed per writer rank."""
+    """A store key, not a barrier: a long export can outlast the collective timeout."""
     _SAVE_COUNTER[writer_rank] = _SAVE_COUNTER.get(writer_rank, 0) + 1
     count = _SAVE_COUNTER[writer_rank]
     key = (
@@ -243,18 +361,151 @@ def _wait_for_writer(
     except Exception:
         store = None
     if store is None:
-        dist.barrier()
+        from .tp_native import _flag_device
+
+        flag = torch.tensor(
+            [int(writer and failed is not None)], dtype = torch.int32, device = _flag_device()
+        )
+        dist.all_reduce(flag, op = dist.ReduceOp.MAX)
+        if flag.item() and failed is None:
+            raise WriterFailed(
+                f"Unsloth: the FSDP2 save failed on rank {writer_rank}, the rank that writes; "
+                "see that rank's error."
+            )
         return
     if writer:
-        store.set(key, "done")
-    else:
+        try:
+            store.set(key, "done" if failed is None else "failed:" + _failure_text(failed))
+        finally:
+            _handshake_done(dist, store)
+        return
+    try:
         store.wait([key], _save_timeout())
+        if failed is not None:
+            return  # this rank's own error is already on its way out
+        value = store.get(key)
+    finally:
+        _handshake_done(dist, store)
+    if value != b"done":
+        detail = value.decode("utf-8", errors = "replace").removeprefix("failed:")
+        raise WriterFailed(
+            f"Unsloth: the FSDP2 save failed on rank {writer_rank}, the rank that writes: {detail}"
+        )
+
+
+def _writers_in_turn(
+    dist,
+    writers,
+    action,
+    group = None,
+    name = "unsloth_fsdp2_turn",
+):
+    """Every rank of `group` must call this; `writers` (global ranks) run `action` one after another."""
+    me = dist.get_rank()
+    ranks = (
+        tuple(dist.get_process_group_ranks(group))
+        if group is not None
+        else tuple(range(dist.get_world_size()))
+    )
+    counter = (name, ranks)
+    _SAVE_COUNTER[counter] = _SAVE_COUNTER.get(counter, 0) + 1
+    prefix = f"{name}_{ranks[0]}_{len(ranks)}_{_SAVE_COUNTER[counter]}"
+    keys = [f"{prefix}_w{r}" for r in writers]
+    own = None
+    try:
+        store = dist.distributed_c10d._get_default_store()
+    except Exception:
+        store = None
+    if store is None:
+        from .tp_native import _flag_device
+
+        for r in writers:
+            if r == me:
+                try:
+                    action()
+                except BaseException as exc:
+                    own = exc
+            dist.barrier(group = group)
+        flag = torch.tensor([int(own is not None)], dtype = torch.int32, device = _flag_device(group))
+        dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = group)
+        if own is not None:
+            raise own
+        if flag.item():
+            raise WriterFailed(
+                "Unsloth: the FSDP2 save failed on a rank that writes; see that rank's error."
+            )
+        return
+    values = []
+    try:
+        if me in writers:
+            index = writers.index(me)
+            if index:
+                store.wait([keys[index - 1]], _save_timeout())
+            try:
+                action()
+            except BaseException as exc:
+                own = exc
+            store.set(keys[index], "done" if own is None else "failed:" + _failure_text(own))
+        store.wait(keys, _save_timeout())
+        if own is not None:
+            raise own
+        values = [store.get(key) for key in keys]
+    finally:
+        # Every rank of the world runs this equally often, so it counts toward rank 0's store guard.
+        _handshake_done(dist, store)
+    for r, value in zip(writers, values):
+        if value != b"done":
+            detail = value.decode("utf-8", errors = "replace").removeprefix("failed:")
+            raise WriterFailed(
+                f"Unsloth: the FSDP2 save failed on rank {r}, a rank that writes: {detail}"
+            )
+
+
+# fsdp2_qlora.ShardedAbsmax entries ({holder name: entry} in a module's __dict__) and holder suffix.
+_ABSMAX_KEY = "_unsloth_fsdp2_absmax"
+_ABSMAX_SUFFIX = "_unsloth_absmax"
+
+
+def _is_absmax_holder(name, param):
+    """A 4-bit weight's sharded absmax (fsdp2_qlora): saved through its QuantState, never itself."""
+    return getattr(param, _ABSMAX_KEY, None) is not None or name.rsplit(".", 1)[-1].endswith(
+        _ABSMAX_SUFFIX
+    )
+
+
+@contextlib.contextmanager
+def _full_absmax(
+    model,
+    enabled = True,
+    device = None,
+    keep = True,
+):
+    """Every rank must enter (collective gathers); scales a load rewrote go back into the shards."""
+    entries = []
+    if enabled and isinstance(model, torch.nn.Module):
+        seen = set()
+        for module in model.modules():
+            for entry in (module.__dict__.get(_ABSMAX_KEY) or {}).values():
+                if id(entry) not in seen and entry.is_sharded():
+                    seen.add(id(entry))
+                    entries.append(entry)
+    done = []
+    try:
+        for entry in entries:
+            entry.materialize(device = device, keep = keep)
+            done.append(entry)
+        yield len(done)
+    finally:
+        for entry in reversed(done):
+            entry.release()
 
 
 def _gather_full(param, DTensor):
-    """All ranks: the full tensor of a sharded parameter. Packed 4-bit bytes travel as uint8, so no
-    float copy kernel can rewrite NaN bit patterns inside them."""
+    """Full tensor on all ranks; packed 4-bit bytes travel as uint8 so NaN patterns survive."""
     local = param.to_local()
+    if type(local).__name__ == "ShardableFloat8Tensor":
+        from .fsdp2_float8 import gather_full_float8
+        return gather_full_float8(param, DTensor)
     mesh_type = param.device_mesh.device_type
     if local.device.type == "cpu" and mesh_type != "cpu":
         # CPUOffloadPolicy keeps shards on the host; NCCL can only gather device tensors.
@@ -285,8 +536,7 @@ def _gather_full(param, DTensor):
 
 
 def _quant_state_on_cpu(quant_state, device = "cpu"):
-    """A copy of a bitsandbytes QuantState on `device` (the CPU by default). `QuantState.to` moves in
-    place (its nested state too), and the live one must stay where the sharded weight computes with it."""
+    """`QuantState.to` moves in place, and the live one must stay where the sharded weight computes."""
     if not hasattr(quant_state, "to"):
         return quant_state
     state = copy.copy(quant_state)
@@ -297,8 +547,7 @@ def _quant_state_on_cpu(quant_state, device = "cpu"):
 
 
 def _restage_4bit(weight, device):
-    """The packed Params4bit `weight` on `device`, with its own copy of the QuantState there. Every
-    other attribute is carried over as is, which is what PEFT's 4-bit merge rebuilds the weight from."""
+    """Params4bit weight on device, with QuantState copy; other attributes kept for PEFT merge."""
     from bitsandbytes.nn import Params4bit
 
     moved = torch.Tensor._make_subclass(Params4bit, weight.data.to(device), False)
@@ -309,10 +558,42 @@ def _restage_4bit(weight, device):
     return moved
 
 
+# Must match fsdp2_qlora.PACKED_ORIGIN.
+_PACKED_ORIGIN = "_unsloth_fsdp2_packed_origin"
+
+
+def _rebuild_packed(param, full):
+    origin = getattr(param, "__dict__", {}).get(_PACKED_ORIGIN)
+    if origin is None:
+        return None
+    cls, meta, owner = origin
+    new = torch.nn.Parameter(full, requires_grad = param.requires_grad)
+    for key, value in meta.items():
+        if isinstance(value, torch.Tensor) and value.device != full.device:
+            value = value.to(full.device)
+        try:
+            setattr(new, key, value)
+        except Exception:
+            pass
+    if cls is not torch.nn.Parameter and issubclass(cls, torch.nn.Parameter):
+        try:
+            new.__class__ = cls
+        except TypeError:
+            pass
+        if not hasattr(new, "module"):
+            try:
+                new.module = owner
+            except Exception:
+                pass
+    return new
+
+
 def _rebuild(param, full, module):
-    """A full parameter that looks like the one FSDP2 sharded (Params4bit keeps its QuantState)."""
     quant_state = getattr(param, "quant_state", None)
     if quant_state is None:
+        packed = _rebuild_packed(param, full)
+        if packed is not None:
+            return packed
         return torch.nn.Parameter(full, requires_grad = param.requires_grad)
     from bitsandbytes.nn import Params4bit
 
@@ -323,9 +604,7 @@ def _rebuild(param, full, module):
         and full.is_contiguous()
     )
     if as_uint8:
-        # FSDP2 packs the 4-bit bytes in the compute dtype only to shard them. Saved (merged_4bit
-        # requantizes with the weight's own quant_storage) they are the uint8 bitsandbytes writes
-        # without FSDP2, so the checkpoint matches a single-GPU one and its quantization_config.
+        # Saved as the uint8 bitsandbytes writes without FSDP2, so the checkpoint matches a single-GPU one.
         full = full.reshape(-1).view(torch.uint8).reshape(-1, 1)
     new = torch.Tensor._make_subclass(Params4bit, full, False)
     for key in (
@@ -352,16 +631,9 @@ def fsdp2_gathered(
     offload_to_cpu = True,
     include = None,
     offload_4bit = False,
+    skip = None,
 ):
-    """Yields None for a model FSDP2 does not shard (nothing happens). Otherwise every rank must
-    enter; rank 0 sees whole parameters (and yields True), the other ranks yield False and should
-    not write. `trainable_only` gathers just the trainable parameters (enough for an adapter save),
-    plus those `include(name, param)` selects (frozen ones the save still writes).
-    `offload_to_cpu` may be a predicate `(name, param) -> bool`.
-    Packed 4-bit weights stay on their device (a merge dequantizes them there) unless `offload_4bit`:
-    they then go, with a CPU copy of their QuantState, to the CPU right after each one is gathered, so
-    rank 0 never holds the whole quantized base on its accelerator. A merge brings them back one layer
-    at a time (`merge_4bit_lora_layer_by_layer`)."""
+    """Every rank must enter; `trainable_only` gathers just the trainable parameters (plus `include`d ones)."""
     _install_table_provenance()  # adapter saves write frozen_tables.json when the model has frozen tables
     if _ACTIVE:
         yield _ACTIVE[-1]
@@ -382,16 +654,41 @@ def fsdp2_gathered(
         for name, param in module._parameters.items():
             if param is not None:
                 owners.setdefault(id(param), []).append((module, name))
+    layouts = {}
+    if any("_unsloth_tp_layouts" in module.__dict__ for module in model.modules()):
+        from .tp_native import _full_layout, _param_layouts
+        layouts = _param_layouts(model)
     replaced = {}
     staged = {}
     seen = set()
     pushed = False
+    failure = None
+    scales = contextlib.ExitStack()
     try:
+        # Must match on every rank: the absmax gather is collective.
+        scales.enter_context(
+            _full_absmax(
+                model,
+                enabled = not trainable_only
+                or (
+                    include is not None
+                    and any(
+                        getattr(param, "quant_state", None) is not None
+                        and not param.requires_grad
+                        and not _is_absmax_holder(name, param)
+                        and include(name, param)
+                        for name, param in model.named_parameters()
+                    )
+                ),
+                device = "cpu" if offload_4bit and offload_to_cpu is True else None,
+                keep = writer,
+            )
+        )
         for name, param in model.named_parameters():
             if id(param) in seen:
                 continue
             seen.add(id(param))
-            if not isinstance(param, DTensor):
+            if not isinstance(param, DTensor) or _is_absmax_holder(name, param):
                 continue
             if (
                 trainable_only
@@ -399,10 +696,19 @@ def fsdp2_gathered(
                 and not (include and include(name, param))
             ):
                 continue
+            if skip and name in skip:
+                if writer:
+                    empty = torch.empty(tuple(param.shape), dtype = param.dtype, device = "meta")
+                    module = owners[id(param)][0][0]
+                    replaced[id(param)] = (param, _rebuild(param, empty, module))
+                continue
             full = _gather_full(param, DTensor)
             if not writer:
                 del full
                 continue
+            # A tensor parallel shard of a fused layer (the experts' gate and up projections) holds a part of each half.
+            if id(param) in layouts:
+                full = _full_layout(full, param, None, layouts[id(param)])
             module = owners[id(param)][0][0]
             offload = offload_to_cpu(name, param) if callable(offload_to_cpu) else offload_to_cpu
             quant_state = getattr(param, "quant_state", None)
@@ -428,6 +734,11 @@ def fsdp2_gathered(
         pushed = True
         with writes_off_rank0(model, writer_rank if writer else 0):
             yield writer
+    except BaseException as exc:
+        failure = _as_whole_base_needed(exc) if skip and writer else exc
+        if failure is not exc:
+            raise failure
+        raise
     finally:
         if pushed:
             _ACTIVE.pop()
@@ -437,8 +748,9 @@ def fsdp2_gathered(
             for module, name in owners[key]:
                 module._parameters[name] = old
         replaced.clear()
+        scales.close()
         if dist is not None:
-            _wait_for_writer(dist, writer, writer_rank)
+            _wait_for_writer(dist, writer, writer_rank, failed = failure)
 
 
 def _is_4bit_base(base_layer):
@@ -450,12 +762,7 @@ def _is_4bit_base(base_layer):
 
 
 def offload_all_but_4bit_merge_operands(model):
-    """`offload_to_cpu` for a merged 4-bit save: PEFT merges a LoRA layer where its packed 4-bit base
-    weight stays (its GPU), so only the adapter weights of those layers stay there too. Everything
-    else (embeddings, unquantized towers, LoRA on unquantized layers with their base) goes to the CPU.
-    With `lora_bias = True` the merge adds lora_B's bias into the base bias, so that bias stays too.
-    Selected by parameter name, not identity: `fsdp2_gathered` reshards first, and a parameter an eval
-    forward left unsharded is a different object from the DTensor the gather then sees."""
+    """Selects by name: a parameter an eval forward left unsharded is a different object after the reshard."""
     prefixes = []
     exact = set()
     modules = model.named_modules() if isinstance(model, torch.nn.Module) else ()
@@ -502,16 +809,84 @@ def _merges_onto_dequantized_4bit(model):
     return bool(_model_type_needs_dequant_merge_base(model))
 
 
-def merged_save_gather_options(model, save_method):
-    """`fsdp2_gathered` options for save_pretrained_merged / push_to_hub_merged.
+def weights_read_from_the_checkpoint(model):
+    """Frozen weights a merged_16bit LoRA save reads from the 16-bit checkpoint, so they are not gathered."""
+    try:
+        from peft.tuners.lora import LoraLayer
+        from peft.utils import ModulesToSaveWrapper
 
-    merged_16bit reads its base weights from the 16-bit checkpoint and only the LoRA weights from the
-    model, so the packed 4-bit base goes to the CPU like everything else.
-    merged_4bit stages the packed base on the CPU too, keeps the adapters of 4-bit layers on their
-    device, and `merge_4bit_lora_layer_by_layer` brings one packed layer at a time back there to merge.
-    Either way rank 0's accelerator holds one gathered layer above its shards, not the whole base.
-    A merged_16bit that dequantizes the live 4-bit base (`_merges_onto_dequantized_4bit`) and other
-    export methods keep the previous placement."""
+        from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+        from .inkling2 import is_inkling2_config
+        from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
+        from .qat_expert_stacks import _MERGE_BASE_HOOK
+    except Exception:
+        return frozenset()
+    if (
+        not isinstance(model, torch.nn.Module)
+        or _merges_onto_dequantized_4bit(model)
+        or is_gguf_packed_model(model)
+        or is_gguf_dense_load(model)
+        or is_inkling2_config(getattr(model, "config", None))
+        or getattr(model, "_unsloth_reap_report", None)
+        or any({MERGED_WEIGHT_HOOK, _MERGE_BASE_HOOK} & vars(m).keys() for m in model.modules())
+    ):
+        return frozenset()
+    live = set()  # modules whose own weights the merge takes from the model
+    for name, module in model.named_modules():
+        if isinstance(module, LoraLayer):
+            # An adapter that is switched off or already merged leaves its layer to the live weight.
+            active = set(getattr(module, "active_adapters", None) or ())
+            if getattr(module, "merged_adapters", None) or not active & set(module.lora_A):
+                live.add(f"{name}." if name else "")
+        elif isinstance(module, (torch.nn.Embedding, ModulesToSaveWrapper)):
+            live.add(f"{name}.")
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            table = getattr(model, getter)()
+        except Exception:
+            continue
+        live.update(f"{name}." for name, module in model.named_modules() if module is table)
+    live = tuple(live)
+    names = {
+        name
+        for name, param in model.named_parameters()
+        # Norms, biases and scales are small, and trained ones are written from the model.
+        if param.dim() >= 2
+        and not param.requires_grad
+        and ".lora_" not in name
+        and not name.startswith(live)
+    }
+    return frozenset(names)
+
+
+class WholeBaseNeeded(RuntimeError):
+    """The writer's save read a weight `fsdp2_gathered(skip = ...)` left without data."""
+
+
+# torch's own messages, not a path or a repository such as meta-llama/...
+_READ_WITHOUT_DATA = re.compile(r"(?<![\w./-])[Mm]eta(?![\w/-]|\.\w)")
+
+
+def _as_whole_base_needed(error):
+    """WholeBaseNeeded if `error` comes from a weight without data; the writer decides, the other ranks must follow."""
+    cause = error
+    while cause is not None:
+        if _READ_WITHOUT_DATA.search(str(cause)):
+            needed = WholeBaseNeeded(
+                "Unsloth: this merge reads base weights that stayed on the cards."
+            )
+            needed.__cause__ = error
+            return needed
+        cause = cause.__cause__ or cause.__context__
+    return error
+
+
+def needs_the_whole_base(error):
+    return WholeBaseNeeded.__name__ in f"{type(error).__name__}: {error}"
+
+
+def merged_save_gather_options(model, save_method):
+    """A merged_16bit that dequantizes the live 4-bit base keeps that base on its device."""
     if save_method in _MERGED_4BIT_METHODS:
         return dict(offload_to_cpu = offload_all_but_4bit_merge_operands(model), offload_4bit = True)
     if save_method == "merged_16bit" and not _merges_onto_dequantized_4bit(model):
@@ -520,11 +895,7 @@ def merged_save_gather_options(model, save_method):
 
 
 def merge_4bit_lora_layer_by_layer(model):
-    """Writer, inside `fsdp2_gathered` with packed 4-bit weights staged on the CPU: merges each LoRA
-    layer over such a base with PEFT's own `merge`, one layer at a time, on the device that weight
-    was gathered on (where the merge ran before, so the requantized bytes are the same), then stages
-    the merged weight back on the CPU. PEFT's `merge_and_unload` afterwards finds those layers merged
-    and only unloads them. Returns the merged layers (see `unmerge_flags`); [] outside such a gather."""
+    """Call inside `fsdp2_gathered`, before PEFT's `merge_and_unload`, which then only unloads these layers."""
     staged = _STAGED_4BIT[-1] if _STAGED_4BIT else None
     if not staged or not isinstance(model, torch.nn.Module):
         return []
@@ -560,8 +931,7 @@ def merge_4bit_lora_layer_by_layer(model):
 
 
 def unmerge_flags(merged):
-    """Undo `merge_4bit_lora_layer_by_layer`'s bookkeeping when the export fails before it unloads:
-    the gather puts the sharded (unmerged) base weights back, so the layers must not claim a merge."""
+    """A failed export gets its unmerged sharded base weights back, so the layers must not claim a merge."""
     for module, before in merged:
         module.merged_adapters[:] = before
 
@@ -586,6 +956,7 @@ def _gathered_host_bytes(
     include = None,
     offload_to_cpu = True,
     offload_4bit = False,
+    skip = None,
 ):
     """Bytes `fsdp2_gathered` with these options leaves in the writer's host RAM: every selected
     sharded parameter it moves to the CPU, at its full (global) size."""
@@ -597,9 +968,11 @@ def _gathered_host_bytes(
     total = 0
     seen = set()
     for name, param in model.named_parameters():
-        if id(param) in seen or not isinstance(param, DTensor):
+        if id(param) in seen or not isinstance(param, DTensor) or _is_absmax_holder(name, param):
             continue
         seen.add(id(param))
+        if skip and name in skip:
+            continue
         if trainable_only and not param.requires_grad and not (include and include(name, param)):
             continue
         offload = offload_to_cpu(name, param) if callable(offload_to_cpu) else offload_to_cpu
@@ -612,9 +985,8 @@ def _gathered_host_bytes(
 
 
 def _cgroup_available_bytes():
-    """Bytes left under this process's cgroup memory limits (v2 memory.max - memory.current over the
-    cgroup and its parents, v1 memory.limit_in_bytes - memory.usage_in_bytes), or None without one.
-    A container (Docker, Kubernetes, Kaggle, Colab) is killed at its limit, not at host RAM."""
+    """Bytes left under the cgroup v1/v2 limits, or None: a container is killed at its limit, not at host RAM."""
+    from .._cgroup_path import cgroup_path_in_mount
 
     def read(path):
         try:
@@ -633,6 +1005,7 @@ def _cgroup_available_bytes():
     for line in lines:
         hierarchy, controllers, path = (line.split(":", 2) + ["", ""])[:3]
         if hierarchy == "0" and controllers == "":
+            path = cgroup_path_in_mount("/sys/fs/cgroup", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup", *parts[:depth])
@@ -643,7 +1016,8 @@ def _cgroup_available_bytes():
                 if limit is not None and used is not None:
                     left.append(limit - used)
         elif "memory" in controllers.split(","):
-            # A limit may sit on any ancestor (/job over /job/worker): every level counts, as in v2.
+            # A limit may sit on any ancestor cgroup, so every level counts.
+            path = cgroup_path_in_mount("/sys/fs/cgroup/memory", path)
             parts = [p for p in path.split("/") if p]
             for depth in range(len(parts), -1, -1):
                 base = os.path.join("/sys/fs/cgroup/memory", *parts[:depth])
@@ -655,7 +1029,6 @@ def _cgroup_available_bytes():
 
 
 def _host_available_bytes():
-    """Host RAM this process could still allocate, or None when it cannot be read."""
     available = None
     try:
         import psutil
@@ -677,17 +1050,83 @@ def _host_available_bytes():
     return available
 
 
-def _accelerator_convert_bytes(gathered):
-    # The gathered weights stay alive while the convert allocates their quantized copies (int8 of
-    # 16-bit weights is half their size, int4 a quarter), so both must fit at once.
-    return gathered + gathered // 2
+def _accelerator_convert_bytes(
+    gathered,
+    baked = 0,
+    extra = 0,
+):
+    # Gathered weights stay alive beside their quantized copies (at most half size); baked stacks are full-size.
+    baked = min(max(baked, 0), gathered)
+    return gathered + (gathered - baked) // 2 + baked + max(extra, 0)
+
+
+# Peak temporaries of one stack's bake, per byte of the stack; stacks bake one at a time.
+_QAT_BAKE_WORKSPACE = 8
+_QAT_BAKE_WORKSPACE_FP4 = 16
+
+
+def _qat_bake_workspace(quantizer):
+    name = type(quantizer).__name__
+    return _QAT_BAKE_WORKSPACE_FP4 if name.startswith(("NVFP4", "MX")) else _QAT_BAKE_WORKSPACE
+
+
+def _qat_bake_extra_bytes(model, host_offload = None):
+    """Bake bytes beyond the gathered weights: replicated stacks' copies plus the largest stack's workspace."""
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    replicated, workspace = 0, 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name, (quantizer, _) in plan.items():
+            param = module._parameters.get(name)
+            if param is None or id(param) in seen:
+                continue
+            seen.add(id(param))
+            sharded = _is_dtensor_param(param)
+            if host_offload is not None and not (
+                bool(host_offload) if sharded else param.device.type == "cpu"
+            ):
+                continue
+            size = param.numel() * param.element_size()
+            workspace = max(workspace, _qat_bake_workspace(quantizer) * size)
+            if not sharded:
+                replicated += size
+    return replicated + workspace
+
+
+def _is_dtensor_param(param):
+    DTensor = _dtensor_class()
+    return DTensor is not None and isinstance(param, DTensor)
+
+
+def _qat_baked_stack_bytes(model):
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    total = 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name in plan:
+            param = module._parameters.get(name)
+            # Only sharded parameters are gathered (`_gathered_host_bytes`).
+            if param is None or id(param) in seen or not _is_dtensor_param(param):
+                continue
+            seen.add(id(param))
+            total += param.numel() * param.element_size()
+    return total
 
 
 def gather_on_accelerator_if_it_fits(model):
-    """`fsdp2_gathered` options for an export that quantizes the weights in place, where they sit
-    (torchao's QAT convert). On one GPU they sit on the GPU, so the writer keeps the gathered weights
-    on its accelerator when they fit there (with 1 GiB or 10% of the card spare), and the checkpoint
-    is the one a single GPU writes. Otherwise they go to the CPU as for any other export."""
+    """`fsdp2_gathered` options for an export that converts the weights in place, on the device where they sit."""
     on_cpu = dict(offload_to_cpu = True, offload_4bit = True, converts_in_place = True)
     if not isinstance(model, torch.nn.Module):
         return on_cpu
@@ -714,7 +1153,9 @@ def gather_on_accelerator_if_it_fits(model):
     except Exception:
         return on_cpu
     need = _accelerator_convert_bytes(
-        _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True)
+        _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True),
+        _qat_baked_stack_bytes(model),
+        _qat_bake_extra_bytes(model),
     )
     if need + max(_GIB, total // 10) > free:
         if mesh_writer_rank(model) == (_dist().get_rank() if _dist() is not None else 0):
@@ -723,8 +1164,7 @@ def gather_on_accelerator_if_it_fits(model):
                 f"{free / _GIB:.1f} GiB free on {device}, so it is gathered to the CPU and converted "
                 f"one module at a time on {device}."
             )
-        # Not on the CPU: CUDA computes torchao's `scale = max / 7.5` as max * (1 / 7.5), the CPU
-        # divides, and for fp32 weights the two differ in the last bit of most scales.
+        # Not converted on the CPU: for fp32 weights its torchao scales differ from CUDA's in the last bit.
         return dict(on_cpu, convert_on = device)
     return dict(offload_to_cpu = False, offload_4bit = False, converts_in_place = True)
 
@@ -734,7 +1174,6 @@ def _host_ram_refusal(
     need,
     what = "gathered weights",
 ):
-    """None when `need` gathered bytes fit this host's available RAM, else the refusal message."""
     if os.environ.get("UNSLOTH_FSDP2_EXPORT_SKIP_RAM_CHECK", "0") == "1":
         return None
     available = _host_available_bytes()
@@ -761,8 +1200,7 @@ def _share_from_writer(
     tag,
     payload = None,
 ):
-    """The writer's `payload` on every rank, passed through the default store (not a collective,
-    so a rank may wait for it as long as an export takes). Without a store, None off the writer."""
+    """Uses the default store, not a collective, so a rank may wait as long as an export takes."""
     from . import _store_codec
 
     try:
@@ -775,11 +1213,18 @@ def _share_from_writer(
     counter[tag] = counter.get(tag, 0) + 1
     key = f"unsloth_fsdp2_export_r{writer_rank}_{tag}_{counter[tag]}"
     if writer:
-        store.set(key, _store_codec.encode(payload))
+        try:
+            store.set(key, _store_codec.encode(payload))
+        finally:
+            _handshake_done(dist, store)
         return payload
-    store.wait([key], _save_timeout())
     try:
-        return _store_codec.decode(store.get(key))
+        store.wait([key], _save_timeout())
+        value = store.get(key)
+    finally:
+        _handshake_done(dist, store)
+    try:
+        return _store_codec.decode(value)
     except ValueError:
         return (
             ("error", "the writer left an unreadable result in the store")
@@ -790,18 +1235,44 @@ def _share_from_writer(
 
 @contextlib.contextmanager
 def _module_tree_kept(model):
-    """Puts back every submodule an export swapped out in place (torchao's QAT convert replaces
-    each fake-quantized Linear), and the config's quantization_config, so the writer's model stays
-    the sharded model the other ranks hold. The swapped-in modules only carried gathered weights."""
+    """Restores submodules and config the export swapped, so the writer's model matches the other ranks'."""
     saved = [(module, dict(module._modules)) for module in model.modules()]
+    # The export empties the MoE QAT hook plans; the writer must keep fake quantizing afterwards.
+    from . import qat_expert_stacks
+
+    qat_hooks = qat_expert_stacks._HOOKS
+    plans = [
+        (m, dict(m.__dict__[qat_hooks]), dict(m._parameters))
+        for m in model.modules()
+        if m.__dict__.get(qat_hooks)
+    ]
+    # Bakes into copies, never into a parameter the writer keeps training (replicated or aliased stacks).
+    bake_scope = qat_expert_stacks.bake_out_of_place()
     config = getattr(model, "config", None)
     missing = object()
     quantization_config = (
         config.__dict__.get("quantization_config", missing) if config is not None else missing
     )
+    thinker = getattr(config, "thinker_config", None)
+    tied_configs = []
+    seen_configs = set()
+    for cfg in (
+        config,
+        getattr(config, "text_config", None),
+        thinker,
+        getattr(thinker, "text_config", None),
+    ):
+        if cfg is not None and id(cfg) not in seen_configs:
+            seen_configs.add(id(cfg))
+            tied_configs.append((cfg, cfg.__dict__.get("tie_word_embeddings", missing)))
+    bake_scope.__enter__()
     try:
         yield
     finally:
+        bake_scope.__exit__(None, None, None)
+        for module, plan, params in plans:
+            module.__dict__[qat_hooks].update(plan)
+            module._parameters.update(params)
         for module, children in saved:
             current = module._modules
             if current.keys() != children.keys() or any(
@@ -814,12 +1285,15 @@ def _module_tree_kept(model):
                 config.__dict__.pop("quantization_config", None)
             else:
                 config.__dict__["quantization_config"] = quantization_config
+        for cfg, prior_tied in tied_configs:
+            if prior_tied is missing:
+                cfg.__dict__.pop("tie_word_embeddings", None)
+            else:
+                cfg.__dict__["tie_word_embeddings"] = prior_tied
 
 
 @contextlib.contextmanager
 def _torchao_convert_device(device):
-    """While set, unsloth's in-place torchao QAT convert moves each module it converts to `device`,
-    converts it there and moves it back (`_convert_torchao_model`)."""
     if device is None:
         yield
         return
@@ -842,21 +1316,28 @@ def fsdp2_export_on_writer(
     offload_4bit = False,
     convert_on = None,
     converts_in_place = False,
+    skip = None,
 ):
-    """Every rank must call it. The writer checks gathered weights fit its host RAM (all ranks
-    refuse if not), gathers to CPU, alone runs the single-process export; others wait on the
-    store; all return or raise with the writer."""
+    """Every rank must call it: the writer alone exports, the others wait, and all return or raise together."""
     dist = _dist()
     rank = dist.get_rank() if dist is not None else 0
     writer_rank = mesh_writer_rank(model)
     writer = rank == writer_rank
     refusal = None
     if writer:
-        need = _gathered_host_bytes(model, trainable_only, include, offload_to_cpu, offload_4bit)
+        need = _gathered_host_bytes(
+            model, trainable_only, include, offload_to_cpu, offload_4bit, skip
+        )
         what = "gathered weights"
         if converts_in_place:
             need, what = (
-                _accelerator_convert_bytes(need),
+                _accelerator_convert_bytes(
+                    need,
+                    _qat_baked_stack_bytes(model) if isinstance(model, torch.nn.Module) else 0,
+                    _qat_bake_extra_bytes(model, offload_to_cpu)
+                    if isinstance(model, torch.nn.Module)
+                    else 0,
+                ),
                 "gathered weights and their converted copy",
             )
         refusal = _host_ram_refusal(method, need, what)
@@ -879,12 +1360,14 @@ def fsdp2_export_on_writer(
             offload_to_cpu = offload_to_cpu,
             include = include,
             offload_4bit = offload_4bit,
+            skip = skip,
         ) as gathered_writer:
             if gathered_writer is not False:
                 try:
                     with _module_tree_kept(model), _torchao_convert_device(convert_on):
                         outcome = ("ok", run())
                 except BaseException as e:
+                    e = _as_whole_base_needed(e) if skip else e
                     error = e
                     outcome = ("error", f"{type(e).__name__}: {e}")
                 if dist is not None:
@@ -896,6 +1379,14 @@ def fsdp2_export_on_writer(
             _share_from_writer(
                 dist, True, writer_rank, "result", ("error", f"{type(e).__name__}: {e}")
             )
+        elif not writer and dist is not None and isinstance(e, WriterFailed):
+            # Read the failed writer's result so the next export's store keys line up across ranks.
+            failed = _share_from_writer(dist, False, writer_rank, "result")
+            if failed is not None and failed[0] == "error":
+                raise RuntimeError(
+                    f"Unsloth: `{method}` failed on rank {writer_rank}, the FSDP2 rank that "
+                    "exports: " + failed[1]
+                ) from e
         raise
     if error is not None:
         raise error
@@ -931,9 +1422,7 @@ _DCP_FUNCTIONS = (
 
 
 def _drops_frozen_weights(kwargs):
-    """Only adapter-only state dicts (accelerate's `adapter_only` path, or an explicit
-    `ignore_frozen_params`) may skip the QuantState: they never keep the frozen 4-bit weights. A full
-    DCP checkpoint still needs it to dequantize them."""
+    """Only adapter-only state dicts may skip the QuantState: a full checkpoint needs it to dequantize."""
     if _ADAPTER_ONLY[0]:
         return True
     return bool(getattr(kwargs.get("options", None), "ignore_frozen_params", False))
@@ -949,8 +1438,7 @@ def _linear4bit_class():
 
 
 def _has_sharded_4bit(args, kwargs):
-    """A Linear4bit whose weight FSDP2 made a DTensor: DCP cannot resolve `weight.absmax` on it at all,
-    so keeping bitsandbytes' entries only raises (Trainer.save_model -> accelerate get_state_dict)."""
+    """DCP cannot resolve `weight.absmax` on a Linear4bit whose weight is a DTensor."""
     model = args[0] if args else kwargs.get("model", None)
     DTensor = _dtensor_class()
     if DTensor is None or not isinstance(model, torch.nn.Module):
@@ -1009,10 +1497,7 @@ def _wrap_accelerate_adapter_only():
 
 
 def install_dcp_frozen_table_state_dict():
-    """Frozen lookup tables (UNSLOTH_FROZEN_TABLE=ram / disk) are read from their own checkpoint files: never in a
-    torch.distributed.checkpoint model state dict (saved or loaded), and their checkpoint names are no module
-    attributes (get_model_state_dict would raise AttributeError). Wraps the model state dict functions to hide them
-    (fsdp2_native.frozen_tables_hidden); needs nothing but torch. Idempotent."""
+    """Hides frozen lookup tables from DCP: their checkpoint names are not module attributes, so DCP would raise."""
     try:
         import torch.distributed.checkpoint.state_dict as dcp_state_dict
     except Exception:
@@ -1040,13 +1525,7 @@ def install_dcp_frozen_table_state_dict():
 
 
 def install_dcp_bnb_state_dict():
-    """torch.distributed.checkpoint resolves every state dict key as an attribute path, and
-    bitsandbytes' `weight.absmax` / `weight.quant_state.bitsandbytes__nf4` entries are not one
-    (AttributeError in `_get_fqns`). That breaks every FSDP2 Trainer adapter checkpoint of a 4-bit
-    model. Inside adapter-only DCP calls (`_drops_frozen_weights`) Linear4bit reports just its weight
-    and bias; the QuantState is unchanged in memory. A full DCP state dict of a sharded 4-bit model is
-    built the same way and then gets bitsandbytes' entries back under their usual keys
-    (`_add_quant_state_entries`), which loading drops again. Other DCP calls are untouched."""
+    """DCP resolves keys as attribute paths, which bitsandbytes' `weight.absmax` / `quant_state` entries are not."""
     install_dcp_frozen_table_state_dict()  # with or without bitsandbytes
     try:
         import torch.distributed.checkpoint.state_dict as dcp_state_dict
@@ -1072,6 +1551,28 @@ def install_dcp_bnb_state_dict():
     def _wrap(fn, name):
         def _body(*args, **kwargs):
             adapter_only = _drops_frozen_weights(kwargs)
+            model = args[0] if args else kwargs.get("model")
+            # Sharded absmax must be whole while QuantState entries are written or restored; optimizer calls never do.
+            needs_scales = not adapter_only and "optimizer" not in name
+            options = kwargs.get("options", None)
+            offload = bool(getattr(options, "cpu_offload", False))
+            # A full, CPU-offloaded state dict lands on rank 0 only: the others just take part.
+            keep = not (
+                name.startswith("get_")
+                and offload
+                and bool(getattr(options, "full_state_dict", False))
+                and _dist() is not None
+                and _dist().get_rank() != 0
+            )
+            with _full_absmax(
+                model,
+                enabled = needs_scales,
+                device = "cpu" if offload else None,
+                keep = keep,
+            ):
+                return _dcp_body(adapter_only, *args, **kwargs)
+
+        def _dcp_body(adapter_only, *args, **kwargs):
             full_4bit = not adapter_only and _has_sharded_4bit(args, kwargs)
             if not (adapter_only or full_4bit):
                 if name.startswith("set_") and _has_native_replicated_4bit(args, kwargs):
@@ -1102,8 +1603,7 @@ def install_dcp_bnb_state_dict():
 
 
 def _linear4bit_entries(model):
-    """(state dict key prefix, module) of every bitsandbytes Linear4bit with a QuantState, keyed the way
-    torch.distributed.checkpoint names them (no torch.compile `_orig_mod.` segment)."""
+    """Prefixes follow DCP's key names, which have no torch.compile `_orig_mod.` segment."""
     Linear4bit = _linear4bit_class()
     if Linear4bit is None:
         return []
@@ -1119,10 +1619,7 @@ def _linear4bit_entries(model):
 
 
 def _add_quant_state_entries(model, state_dict, options):
-    """A full (not adapter-only) DCP state dict of a sharded 4-bit model: DCP cannot name bitsandbytes'
-    `weight.absmax` / `weight.quant_state.*` entries (they are not attribute paths of a DTensor), so
-    they are built without them and added here, next to each packed weight the dict holds. Without them
-    the packed bytes cannot be dequantized after a reload. The QuantState is replicated on every rank."""
+    """DCP cannot name the QuantState entries; without them the packed bytes cannot be dequantized after a reload."""
     if not isinstance(state_dict, dict) or not isinstance(model, torch.nn.Module):
         return
     cpu = bool(getattr(options, "cpu_offload", False))
@@ -1142,33 +1639,58 @@ def _as_bytes(tensor):
     return tensor.detach().contiguous().reshape(-1).view(torch.uint8)
 
 
-def _same_packed_bytes(live, loaded, broadcast_dist):
-    """Whether the packed 4-bit bytes being loaded equal the live (possibly sharded) weight's. Every
-    rank gathers the live weight (a collective); with `broadcast_dist` only rank 0 holds `loaded`,
-    decides, and sends the verdict, so all ranks agree."""
+_BYTE_CHECK_CHUNK = 64 << 20
+
+
+def _equal_bytes(a, b):
+    """Compares bounded slices across devices so a host checkpoint never lands whole on the accelerator."""
+    if a.numel() != b.numel():
+        return False
+    if a.device == b.device:
+        return torch.equal(a, b)
+    for start in range(0, a.numel(), _BYTE_CHECK_CHUNK):
+        end = start + _BYTE_CHECK_CHUNK
+        if not torch.equal(a[start:end].to(b.device), b[start:end]):
+            return False
+    return True
+
+
+def _same_packed_bytes(live, loaded, dist, broadcast):
+    """All ranks gather, only ranks holding loaded data compare, and one collective shares the verdict."""
     DTensor = _dtensor_class()
+    mesh = None
     if DTensor is not None and isinstance(live, DTensor):
+        mesh = live.device_mesh
         live = _gather_full(live, DTensor)
-    if DTensor is not None and isinstance(loaded, DTensor):
-        loaded = loaded.full_tensor()
     same = False
-    if isinstance(loaded, torch.Tensor):
-        a, b = _as_bytes(live), _as_bytes(loaded)
-        same = a.numel() == b.numel() and torch.equal(a.cpu(), b.cpu())
-    if broadcast_dist is not None:
+    error = None
+    if not broadcast or dist.get_rank() == 0:
+        # Errors here count as a mismatch in the verdict, so peers fail instead of hanging.
+        try:
+            if DTensor is not None and isinstance(loaded, DTensor):
+                loaded = loaded.full_tensor()
+            if isinstance(loaded, torch.Tensor) and "meta" not in (
+                live.device.type,
+                loaded.device.type,
+            ):
+                same = _equal_bytes(_as_bytes(live), _as_bytes(loaded))
+        except Exception as caught:
+            error, same = caught, False
+    if broadcast:
         verdict = [same]
-        broadcast_dist.broadcast_object_list(verdict, src = 0)
+        dist.broadcast_object_list(verdict, src = 0)
         same = bool(verdict[0])
-    return same
+    elif dist is not None and mesh is not None:
+        differs = torch.tensor([0 if same else 1], dtype = torch.int32, device = live.device)
+        mesh_all_reduce(differs, mesh, dist)
+        same = int(differs.item()) == 0
+    if error is not None:
+        raise error
+    return bool(same)
 
 
 def _restore_quant_state(model, state_dict, options):
-    """Loading a full DCP state dict: the saved QuantState entries (`_add_quant_state_entries`) are
-    copied into each live QuantState in place, so the packed bytes DCP loads are dequantized with the
-    scales they were saved with. A saved QuantState that does not fit the live one (other shape,
-    blocksize, quant type or nesting) raises instead of pairing the bytes with the wrong scales, as
-    does one without its packed weight unless strict=False (DCP keeps the live bytes then). With
-    `broadcast_from_rank0` only rank 0 holds the entries and sends them to the others."""
+    """Copies saved QuantStates into the live ones; a misfit raises, as wrong scales would corrupt the weights."""
     entries = _linear4bit_entries(model)
     if not entries:
         return
@@ -1177,8 +1699,7 @@ def _restore_quant_state(model, state_dict, options):
     if not isinstance(state_dict, dict):
         state_dict = {}
     if broadcast:
-        # An object broadcast, not a tensor one: a CPU tensor cannot go through an NCCL group, and
-        # broadcast_object_list stages on whatever device the group's backend needs.
+        # Object broadcast: CPU tensors cannot use NCCL; objects stage on the backend's device.
         has = [
             any(
                 k == prefix + "weight" or k.startswith(prefix + "weight.")
@@ -1192,6 +1713,7 @@ def _restore_quant_state(model, state_dict, options):
     from bitsandbytes.functional import QuantState
 
     strict = bool(getattr(options, "strict", True)) if options is not None else True
+    owns = not broadcast or dist.get_rank() == 0
     orphans = []
     for prefix, module in entries:
         live = module.weight.quant_state
@@ -1203,15 +1725,17 @@ def _restore_quant_state(model, state_dict, options):
         }
         loads_weight = head[:-1] in state_dict
         if broadcast:
-            payload = [(loads_weight, {k: v.detach().cpu() for k, v in saved.items()})]
+            # Only rank 0 holds entries; peer placeholders are replaced, never copied to host.
+            payload = [None]
+            if owns:
+                payload = [(loads_weight, {k: v.detach().cpu() for k, v in saved.items()})]
             dist.broadcast_object_list(payload, src = 0)
             loads_weight, saved = payload[0]
         if not saved:
             if loads_weight:
-                # Pre-QuantState checkpoints: live scales apply only when the saved packed bytes
-                # match the live ones.
+                # Pre-QuantState checkpoints: live scales apply only if the saved bytes match.
                 same = _same_packed_bytes(
-                    module.weight, state_dict.get(head[:-1]), dist if broadcast else None
+                    module.weight, state_dict.get(head[:-1]) if owns else None, dist, broadcast
                 )
                 if not same:
                     raise ValueError(
@@ -1280,7 +1804,7 @@ def _restore_quant_state(model, state_dict, options):
         with torch.no_grad():
             for _, a, b in pairs:
                 b.copy_(a.to(b.device))
-    if orphans and (not broadcast or dist.get_rank() == 0):
+    if orphans and owns:
         import warnings
         warnings.warn(
             f"Unsloth: skipped the 4-bit quantization state of {', '.join(orphans)}: the state dict "
@@ -1304,8 +1828,7 @@ _QUANT_STATE_KEYS = frozenset(
 
 
 def _without_quant_state_entries(name, args, kwargs):
-    """Loading: the entries `_add_quant_state_entries` wrote are restored into the live QuantState
-    (`_restore_quant_state`) and then dropped, as DCP would reject them as unexpected keys."""
+    """Restores the saved QuantState entries, then drops them, as DCP would reject them as unexpected keys."""
     model = args[0] if args else kwargs.get("model")
     if not isinstance(model, torch.nn.Module):
         return args, kwargs
@@ -1349,8 +1872,7 @@ def _in_backward():
 
 
 def model_mesh(model):
-    """The device mesh `model` is sharded over: the one shard_model recorded, else its first DTensor
-    parameter's; None when neither exists (the default world group applies)."""
+    """None means the default world group."""
     mesh = model.__dict__.get("_unsloth_fsdp2_mesh", None)
     if mesh is not None:
         return mesh
@@ -1447,8 +1969,7 @@ def _like_param(p, local):
 
 
 def _fsdp_managed_param_ids(model):
-    """ids of FSDP2-managed params, or None when no FSDP2 state is readable (treat all DTensors as FSDP2's).
-    A readable state managing no params (every trainable param ignored) gives an empty set."""
+    """None if the FSDP state is unreadable (all DTensors count); empty if none are managed."""
     ids = set()
     found = False
     for unit in fsdp2_units(model):
@@ -1473,8 +1994,7 @@ def _fsdp_managed_param_ids(model):
 
 
 def _tp_shard_outside(param, mesh, dist):
-    """True when param's mesh meets the dp `mesh` only at this rank, so its local shard is replicated
-    over `mesh`; any other overlap would average different shards."""
+    """True if its mesh meets `mesh` only at this rank; other overlap averages unlike shards."""
     if mesh is None:
         return False
     try:
@@ -1487,8 +2007,9 @@ def _tp_shard_outside(param, mesh, dist):
 
 
 def _fsdp_grad_sync_deferred(model, cache):
-    """True when every FSDP2 param group has set_requires_gradient_sync(False), i.e. a non-final
-    micro-batch. False when no group is found (sync every backward)."""
+    """True on non-final micro-batches: whole replicated gradients can wait for the last one."""
+    if model.__dict__.get("_unsloth_ga_no_sync"):
+        return True
     states = cache.get("fsdp_states")
     if states is None:
         states = []
@@ -1555,10 +2076,14 @@ def reduce_unsharded_trainable_grads(model):
     for name, param in model.named_parameters():
         if id(param) in seen or not param.requires_grad:
             continue
+        if getattr(param, "_unsloth_ep", None) is not None:
+            continue
         if isinstance(param, DTensor):
             if managed is False:
                 managed = _fsdp_managed_param_ids(model)
-            if managed is None or id(param) in managed or not _tp_shard_outside(param, mesh, dist):
+            if not getattr(param, "_unsloth_fsdp2_float32_replicate", False) and (
+                managed is None or id(param) in managed or not _tp_shard_outside(param, mesh, dist)
+            ):
                 continue
         seen.add(id(param))
         if getattr(param, "_unsloth_grad_all_reduce", False):

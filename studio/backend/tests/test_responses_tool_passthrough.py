@@ -4,6 +4,7 @@
 """Client-side function-calling pass-through for /v1/responses; no running server or GPU is needed."""
 
 import os
+import re
 import sys
 import asyncio
 from types import SimpleNamespace
@@ -180,11 +181,6 @@ def _namespaced_forecast_call_chunk():
     }
 
 
-# =====================================================================
-# Request model — tools / tool_choice / parallel_tool_calls
-# =====================================================================
-
-
 class TestResponsesRequestTools:
     def test_flat_function_tool_accepted(self):
         req = ResponsesRequest(
@@ -272,9 +268,9 @@ class TestResponsesMultiTurnInput:
         assert req.input[2].call_id == "call_abc"
         assert req.input[2].output == '{"temp": 12}'
 
-    def test_function_call_output_missing_call_id_rejected(self):
-        with pytest.raises(ValidationError):
-            ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+    def test_function_call_output_missing_call_id_accepted(self):
+        item = ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+        assert item.call_id is None
 
     def test_function_call_output_accepts_content_array(self):
         item = ResponsesFunctionCallOutputInputItem(
@@ -381,20 +377,14 @@ class TestToolsTranslation:
             ]
         )
 
+        description = out[0]["function"].pop("description")
+        assert description.startswith("Edit files by passing one complete patch")
+        assert description.endswith("\n\nThe input must match this Lark grammar:\n" + grammar)
         assert out == [
             {
                 "type": "function",
                 "function": {
                     "name": "apply_patch",
-                    "description": (
-                        "Edit files by passing one complete patch in the input field. "
-                        "Every added content line must start with +. Example:\n"
-                        "*** Begin Patch\n"
-                        "*** Add File: path/to/file.txt\n"
-                        "+first line\n"
-                        "*** End Patch\n\n"
-                        "The input must match this Lark grammar:\n" + grammar
-                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -410,6 +400,27 @@ class TestToolsTranslation:
                 },
             }
         ]
+
+    def test_codex_apply_patch_description_teaches_update_file_hunks(self):
+        out = _translate_responses_tools_to_chat(
+            [
+                {
+                    "type": "custom",
+                    "name": "apply_patch",
+                    "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"},
+                }
+            ]
+        )
+        lines = out[0]["function"]["description"].splitlines()
+        hunk = lines[lines.index("*** Update File: path/to/app.py") + 1]
+        assert hunk.startswith("@@ ") and not re.match(r"@@ -\d", hunk)
+        assert any(line.startswith(" ") for line in lines)
+        assert any(line.startswith("-") for line in lines)
+        assert "Never put line numbers" in out[0]["function"]["description"]
+        assert (
+            "starts with *** Begin Patch and ends with *** End Patch"
+            in out[0]["function"]["description"]
+        )
 
     def test_unrelated_custom_tools_stay_unsupported(self):
         assert (
@@ -697,6 +708,93 @@ class TestNormaliseResponsesInputWithTools:
         assert msgs[1].tool_calls[0]["function"]["name"] == "mcp__weather__get_forecast"
         assert msgs[2].tool_call_id == "call_wx"
 
+    def test_codex_goal_context_output_without_call_id_becomes_user_context(self):
+        from .test_chat_template_tool_arguments import _MinistralImageTokenizer
+        for stream in (False, True):
+            payload = ResponsesRequest.model_validate(
+                {
+                    "stream": stream,
+                    "input": [
+                        {"role": "user", "content": "Set a goal."},
+                        {
+                            "type": "function_call",
+                            "call_id": "call_goal",
+                            "namespace": "goals",
+                            "name": "create_goal",
+                            "arguments": '{"objective":"Make the tests pass."}',
+                        },
+                        {"type": "function_call_output", "call_id": "call_goal", "output": "ok"},
+                        {
+                            "type": "function_call_output",
+                            "id": "fco_1",
+                            "name": "goal_objective",
+                            "namespace": "agent",
+                            "output": "Make the tests pass.",
+                        },
+                    ],
+                }
+            )
+
+            msgs = _normalise_responses_input(payload)
+
+            chat_req = _build_chat_request(payload, msgs, stream = stream)
+            messages = _build_openai_passthrough_body(chat_req)["messages"]
+            _MinistralImageTokenizer().apply_chat_template(messages)
+            assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+            assert messages[0]["content"] == (
+                "Set a goal.\n\n<external_goal_objective>Make the tests pass.</external_goal_objective>"
+            )
+            assert messages[2]["tool_call_id"] == "call_goal"
+            assert messages[2]["content"] == "ok"
+
+    def test_context_after_an_assistant_reply_joins_the_next_user_turn(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"type": "function_call_output", "output": "first"},
+                {"type": "function_call_output", "output": "second"},
+                {"role": "user", "content": "Continue."},
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user", "assistant", "user"]
+        assert msgs[0].content == "Hi"
+        assert msgs[2].content == (
+            "<external_context>first</external_context>\n\n"
+            "<external_context>second</external_context>\n\nContinue."
+        )
+
+    def test_context_output_without_call_id_keeps_content_parts(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "hi"},
+                {
+                    "type": "function_call_output",
+                    "output": [
+                        {"type": "input_text", "text": "note"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+                    ],
+                },
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user"]
+        assert msgs[0].model_dump(exclude_none = True)["content"] == [
+            {"type": "text", "text": "hi"},
+            {"type": "text", "text": "<external_context>"},
+            {"type": "text", "text": "note"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAA", "detail": "auto"},
+            },
+            {"type": "text", "text": "</external_context>"},
+        ]
+
     def test_custom_tool_call_round_trip_maps_to_local_function(self):
         patch = "*** Begin Patch\n*** Add File: café.txt\n+héllo\n*** End Patch"
         payload = ResponsesRequest(
@@ -777,8 +875,7 @@ class TestNormaliseResponsesInputWithTools:
         assert msgs[1].role == "user"
 
     def test_developer_message_after_user_is_still_hoisted(self):
-        """Late developer messages are hoisted into one leading system message; strict templates
-        reject two."""
+        """Strict templates reject two system messages, so late developer messages are hoisted."""
         payload = ResponsesRequest(
             input = [
                 {"role": "user", "content": "Hello"},
@@ -1821,8 +1918,7 @@ class TestResponsesNonStreamingAdapter:
         *,
         observations = None,
     ):
-        """Drive the wrapper over an in-process chat completion: its own monitor row is
-        suppressed and a ``ChatCompletion`` has no ``timings`` field to carry them out."""
+        """The wrapper's own monitor row is suppressed, and ChatCompletion has no timings field."""
         import routes.inference as inf_mod
         from models.inference import (
             ChatCompletion,
@@ -1877,8 +1973,7 @@ class TestResponsesNonStreamingAdapter:
         return asyncio.run(run())
 
     def test_in_process_engine_timings_reach_the_monitor(self, monkeypatch):
-        """A local non-streamed /v1/responses never reached the Throughput tile: the
-        wrapper read decode_ms off the body, which a ChatCompletion cannot carry."""
+        """Asserted because pydantic drops undeclared fields such as timings."""
         from models.inference import ChatCompletion
 
         # Asserted, not assumed: pydantic drops undeclared fields, so a body lookup finds nothing.
@@ -2306,6 +2401,7 @@ class TestResponsesStreamAdapter:
                 _request_reasoning_kwargs = (
                     lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
                 ),
+                _window_thinking_budget = lambda *_args, **_kwargs: None,
             ),
         )
 
@@ -2385,8 +2481,7 @@ class TestResponsesStreamAdapter:
         assert entry["context_length"] == 4096
 
     def test_final_chunk_timings_reach_the_monitor(self, monkeypatch):
-        """Responses recorded usage but never timings, so a local request never reached
-        the Throughput tile. The final chunk can carry timings with no usage of its own."""
+        """The final chunk can carry timings with no usage of its own."""
         import routes.inference as inf_mod
 
         chunks = [
@@ -2908,9 +3003,7 @@ class TestResponsesStreamAdapter:
         assert not plain.studio_tool_history
 
     def test_studio_tool_history_is_folded_on_the_direct_stream(self, monkeypatch):
-        """This half of /v1/responses builds the passthrough body itself, so it has to fold the
-        way openai_chat_completions does. Otherwise the same thread on the same model answers
-        non-streaming and ships role="tool" to a toolless template when streamed."""
+        """The direct stream builds its own passthrough body, so it must fold tool history too."""
         import routes.inference as inf_mod
 
         captured = {}
@@ -2984,6 +3077,94 @@ class TestResponsesStreamAdapter:
         assert not any(a == "user" and b == "user" for a, b in zip(roles, roles[1:])), roles
         assert "we said 3407" in json.dumps(captured["body"]["messages"])
 
+    def _streamed_messages(
+        self,
+        monkeypatch,
+        request,
+        *,
+        supports_tools = False,
+    ):
+        import routes.inference as inf_mod
+
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode())
+            content = 'data: {"choices": [{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(
+                200, content = content.encode(), headers = {"content-type": "text/event-stream"}
+            )
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            inf_mod.httpx,
+            "AsyncClient",
+            lambda *a, **kw: real_async_client(transport = httpx.MockTransport(handler)),
+        )
+        monkeypatch.setattr(
+            inf_mod,
+            "get_llama_cpp_backend",
+            lambda: SimpleNamespace(
+                is_loaded = True,
+                is_vision = False,
+                context_length = 4096,
+                base_url = "http://llama.test",
+                supports_tools = supports_tools,
+                supports_tool_passthrough = supports_tools,
+                _request_reasoning_kwargs = (
+                    lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
+                ),
+            ),
+        )
+        payload = ResponsesRequest.model_validate(
+            {"stream": True, "model": "org/M-GGUF", **request}
+        )
+
+        async def run():
+            response = await _responses_stream(
+                payload, _normalise_responses_input(payload), self._Request()
+            )
+            return await self._collect(response)
+
+        asyncio.run(run())
+        return [m for m in captured["body"]["messages"] if m["role"] != "system"]
+
+    @pytest.mark.parametrize("multipart", [False, True])
+    def test_adjacent_user_inputs_reach_the_template_as_one_turn(self, monkeypatch, multipart):
+        texts = ["The code is CLEMENTINE.", "The room is 42.", "What are the code and room?"]
+        items = [
+            {"role": "user", "content": [{"type": "input_text", "text": t}] if multipart else t}
+            for t in texts
+        ]
+        messages = self._streamed_messages(monkeypatch, {"input": items})
+
+        assert [m["role"] for m in messages] == ["user"]
+        sent = json.dumps(messages[0]["content"])
+        assert sent.index("CLEMENTINE") < sent.index("42") < sent.index("code and room")
+
+    def test_assistant_and_tool_turns_still_separate_user_inputs(self, monkeypatch):
+        items = [
+            {"role": "user", "content": "The code is CLEMENTINE."},
+            {"role": "assistant", "content": "Noted."},
+            {"role": "user", "content": "Look it up."},
+            {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "CLEMENTINE"},
+            {"role": "user", "content": "What is the code?"},
+        ]
+        tools = [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
+        messages = self._streamed_messages(
+            monkeypatch, {"input": items, "tools": tools}, supports_tools = True
+        )
+
+        assert [m["role"] for m in messages] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "tool",
+            "user",
+        ]
+
     def test_saved_memory_reaches_the_direct_stream(self, monkeypatch):
         import routes.inference as inf_mod
         from core import chat_memory
@@ -3021,7 +3202,7 @@ class TestResponsesStreamAdapter:
         monkeypatch.setattr(
             chat_memory,
             "context",
-            lambda thread_id, limit: {
+            lambda thread_id, limit, thread = None: {
                 "text": "remembered: tabs" if thread_id else "",
                 "omitted": 0,
             },
@@ -3134,6 +3315,7 @@ class TestResponsesStreamAdapter:
             "input_tokens": 2,
             "output_tokens": 3,
             "total_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
         }
 
 
@@ -3355,8 +3537,6 @@ class TestCodexStyleRequestShapes:
         assert [c["id"] for c in msgs[3].tool_calls] == ["c2"]
 
     def test_unknown_content_part_type_accepted(self):
-        """Unknown content-part types (e.g. future input_audio) validate as
-        ResponsesUnknownContentPart so the request doesn't 422."""
         req = ResponsesRequest(
             input = [
                 {
@@ -3373,8 +3553,6 @@ class TestCodexStyleRequestShapes:
         assert parts[1].type == "input_audio"
 
     def test_codex_full_shape_roundtrip(self):
-        """End-to-end: developer + user + assistant(output_text) +
-        function_call + function_call_output + reasoning in one request."""
         payload = ResponsesRequest(
             instructions = "Base instructions.",
             input = [
@@ -3433,8 +3611,7 @@ class TestCodexStyleRequestShapes:
         assert msgs[4].content == "It's 20°C."
 
     def test_single_output_text_part_flattens_to_string(self):
-        """A single output_text part flattens to a string so legacy chat templates avoid multimodal
-        paths."""
+        """A flat string keeps legacy chat templates off multimodal paths."""
         payload = ResponsesRequest(
             input = [
                 {
@@ -3450,10 +3627,6 @@ class TestCodexStyleRequestShapes:
 
 
 class TestTranslatedMessagesValidate:
-    """Messages from _normalise_responses_input satisfy ChatMessage's
-    role-shape validator so the downstream /v1/chat/completions
-    pass-through doesn't reject them."""
-
     def test_round_trip_multi_turn(self):
         payload = ResponsesRequest(
             input = [
@@ -3652,6 +3825,7 @@ class TestResponsesStreamHealing:
         call_idx = item_added[0][1]["output_index"]
         msg_idx = item_added[1][1]["output_index"]
         assert call_idx < msg_idx
+        assert item_added[0][1]["item"]["call_id"] != "call_0"
         text = "".join(
             payload["delta"] for name, payload in events if name == "response.output_text.delta"
         )
@@ -3698,8 +3872,7 @@ class TestResponsesStreamHealing:
         assert output[2]["content"][0]["text"] == " after."
 
     def test_parallel_cap_drops_native_after_healed(self, monkeypatch):
-        # parallel_tool_calls=false: the healed call takes the one slot, so a later native call
-        # (index 0 survives _drop_parallel_tool_call_deltas) must not open a second item.
+        # The healed call takes the one slot, so a later native call must not open a second item.
         TestResponsesStreamAdapter._install_stream_mock(
             monkeypatch,
             [
@@ -4000,6 +4173,7 @@ def test_upstream_rejection_fails_the_stream_with_a_string_code(monkeypatch, sta
         monkeypatch, handler = lambda request: httpx.Response(status, content = body.encode())
     )
     assert error["code"] == code
+    assert error["message"] == "llama-server error: " + json.loads(body)["error"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -4257,8 +4431,45 @@ class TestResponsesInProcessStream:
 
     @pytest.mark.parametrize("entry", [None, {"is_audio": True, "audio_type": "tts"}])
     def test_only_a_text_model_in_the_orchestrator_streams_through_chat(self, monkeypatch, entry):
-        # An NPU model's provider proxy keeps its own cancel event, so the stream cannot see a
-        # Stop; chat answers a TTS model with a finished clip, not a text stream.
+        # An NPU proxy's own cancel event hides Stop from the stream; chat answers TTS with a clip.
         with pytest.raises(HTTPException) as err:
             self._run(monkeypatch, self._CHUNKS, entry = entry)
         assert err.value.status_code == 400
+
+
+def test_parallel_function_call_outputs_reach_the_model_in_call_order():
+    def request(*output_ids):
+        outputs = {"call_paris": "12 C and rainy", "call_london": "1 C and snowy"}
+        return ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Weather in Paris and London?"},
+                {
+                    "type": "function_call",
+                    "call_id": "call_paris",
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_london",
+                    "name": "get_weather",
+                    "arguments": '{"city": "London"}',
+                },
+                *[
+                    {"type": "function_call_output", "call_id": call_id, "output": outputs[call_id]}
+                    for call_id in output_ids
+                ],
+            ],
+            tools = [{"type": "function", "name": "get_weather", "parameters": {"type": "object"}}],
+        )
+
+    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
+        payload = request(*arrival)
+        chat_req = _build_chat_request(payload, _normalise_responses_input(payload), stream = False)
+        body = _build_openai_passthrough_body(chat_req, backend_ctx = 4096)
+
+        assert [
+            (message["tool_call_id"], message["content"])
+            for message in body["messages"]
+            if message["role"] == "tool"
+        ] == [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 blocks whose attention runs the strided cuDNN / INT8 processor (diffusion_flux3_attn) share one rotation +
-act quant of the block input across Q / K / V and the MLP input (diffusion_flux_convrot_fused._f3_attn_ff), as the
-stock and QK-RoPE processors do. CPU: the int8 pieces run the plain modules, the INT8 attention kernel a plain SDPA,
-so the shared path must match the unshared one bit for bit."""
+"""The int8 pieces and INT8 attention run plain on CPU, so shared and unshared must match bit for bit."""
 
 from __future__ import annotations
 
@@ -125,9 +122,6 @@ def test_gate_accepts_the_strided_processor(env):
 @pytest.mark.parametrize("kind", ["mode", "single"])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_strided_block_shares_one_quant_and_matches(env, kind, route, compiled):
-    """One quant of the block input for Q / K / V and the MLP input (before: Q / K / V, then the MLP input alone),
-    attention through the strided processor's own method (the INT8 kernel on the INT8 route), output bit for bit the
-    unpatched block's."""
     calls = env
     cls, call = _case(kind)
     block = _block(cls, route)
@@ -154,7 +148,6 @@ def test_strided_block_shares_one_quant_and_matches(env, kind, route, compiled):
 
 
 def test_below_the_int8_floor_the_block_runs_the_stock_attention(env):
-    """A call the strided processor hands to the stock processor keeps the stock mirror, still on the shared quant."""
     calls = env
     cls, call = _case("mode")
     block = _block(cls, "int8")
@@ -169,8 +162,6 @@ def test_below_the_int8_floor_the_block_runs_the_stock_attention(env):
 
 @pytest.mark.parametrize("route", ["cudnn", "int8", "stock"])
 def test_strided_call_is_its_projections_then_the_projected_method(env, route):
-    """``__call__`` and ``unsloth_projected_attention`` run the same ops below the projections; the method declines
-    exactly the calls ``__call__`` hands to the stock processor."""
     torch.manual_seed(1)
     attn = f3.Flux3Attention(query_dim = DIM, heads = HEADS, dim_head = HD).eval()
     proc = _strided("int8" if route == "stock" else route)

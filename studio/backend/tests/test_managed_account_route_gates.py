@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-only and UI-session-only gates that a managed account or an API key must not get past."""
-
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -64,11 +63,11 @@ def imports(monkeypatch):
 
     ran = []
 
-    def run_import(source):
+    def import_source(source, **_kwargs):
         ran.append(source)
         return type("Summary", (), {})()
 
-    monkeypatch.setattr(external_import, "run_import", run_import)
+    monkeypatch.setattr(external_import.sync, "import_source", import_source)
     return ran
 
 
@@ -99,7 +98,6 @@ def test_the_owner_can_still_pass_rpc():
 
 
 def _launch_gate(monkeypatch, stored_by_account):
-    """routes.inference._refuse_managed_custom_projector with override rows per account."""
     from routes import inference
     from utils import openai_auto_switch_settings
 
@@ -107,8 +105,10 @@ def _launch_gate(monkeypatch, stored_by_account):
         load_id,
         alias_id = None,
         variant = None,
+        *,
+        folder_fallback = True,
     ):
-        # As the real resolver: a managed account without its own row falls back to the owner's.
+        # As the real resolver: a managed account without its own row gets the owner's.
         row = stored_by_account.get("owner" if is_owner_context() else "managed")
         if not row and not is_owner_context():
             row = stored_by_account.get("owner")
@@ -139,7 +139,7 @@ def test_a_managed_account_cannot_load_with_rpc(monkeypatch):
 
 
 def test_a_managed_accounts_own_override_is_not_the_owners_choice(monkeypatch):
-    # A managed account can save per-model overrides; that row must not count as one the owner chose.
+    # A managed account's own override row must not count as one the owner chose.
     path_args = ["--chat-template-file", "/etc/hostname"]
     gate = _launch_gate(monkeypatch, {"managed": {"llama_extra_args": path_args}})
     with pytest.raises(HTTPException) as refused:
@@ -153,7 +153,7 @@ def test_a_path_the_owner_saved_still_replays_for_a_managed_account(monkeypatch)
     assert gate(path_args) is None
 
 
-# Data Recipes: a saved recipe runs its stdio MCP command later, from the UI.
+# A saved recipe runs its stdio MCP command later, from the UI.
 
 _STDIO_PAYLOAD = {
     "recipe": {
@@ -171,18 +171,34 @@ _HTTP_PAYLOAD = {
 }
 
 
+def _shaped_like(real, fake):
+    """Binds to the real signature, so a call it would reject still fails here."""
+    signature = inspect.signature(real)
+
+    def stub(*args, **kwargs):
+        signature.bind(*args, **kwargs)
+        return fake(*args, **kwargs)
+
+    return stub
+
+
 @pytest.fixture
 def recipe_store(monkeypatch):
     from routes.data_recipe import library
 
     saved = []
     monkeypatch.setattr(
-        library.db, "upsert_recipe", lambda record, base: saved.append(record) or record
+        library.db,
+        "upsert_recipe",
+        _shaped_like(library.db.upsert_recipe, lambda record, *_: saved.append(record) or record),
     )
     monkeypatch.setattr(
         library.db,
         "import_legacy",
-        lambda recipes, executions: saved.extend(recipes) or {"recipes": len(recipes)},
+        _shaped_like(
+            library.db.import_legacy,
+            lambda recipes, *_: saved.extend(recipes) or {"recipes": len(recipes)},
+        ),
     )
     return saved
 
@@ -227,9 +243,6 @@ def test_recipes_without_stdio_and_ui_sessions_still_save(recipe_store):
     assert len(recipe_store) == 3
 
 
-# MCP servers: an API key cannot touch a stdio row, so it cannot delete one either.
-
-
 @pytest.fixture
 def mcp_rows(monkeypatch):
     from routes import mcp_servers
@@ -266,9 +279,6 @@ def test_mcp_deletes_still_work_for_ui_sessions_and_http_rows(mcp_rows):
     delete("http", True)
     delete("stdio", False)
     assert deleted == ["http", "stdio"]
-
-
-# Provider capability catalogs are per credential.
 
 
 def test_capability_cache_does_not_answer_one_key_with_anothers_catalog(monkeypatch):

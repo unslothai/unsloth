@@ -5,19 +5,19 @@ import { ActionBarPrimitive } from "@assistant-ui/react";
 import type { FC, PropsWithChildren } from "react";
 import { UserMessageTime } from "./user-message-time";
 
-/** Use the message's full width, independently of the bubble's 80% limit. */
 export const UserMessageFooter: FC<PropsWithChildren> = ({ children }) => (
   <div className="aui-user-message-footer mt-1 flex min-h-8 w-full min-w-0 flex-wrap items-center justify-end gap-y-1">
     {children}
   </div>
 );
 
-export const UserMessageActionBar: FC<PropsWithChildren> = ({ children }) => (
+/** showTime: false if time shows elsewhere. */
+export const UserMessageActionBar: FC<PropsWithChildren<{ showTime?: boolean }>> = ({ children, showTime = true }) => (
   <ActionBarPrimitive.Root
     autohide="always"
     className="aui-user-action-bar-root contents text-chat-icon-fg"
   >
-    <UserMessageTime />
+    {showTime ? <UserMessageTime /> : null}
     <div className="aui-user-action-controls flex shrink-0 gap-1 [&_button]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover">
       {children}
     </div>

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image-to-video: the family table, the request rules, the detector refusals, and the class swap
-that serves a first frame through the loaded pipeline (video_i2v)."""
-
 from __future__ import annotations
 
 import pytest
@@ -25,9 +22,6 @@ def _fam(name):
     fam = detect_video_family("", override = name)
     assert fam is not None, name
     return fam
-
-
-# ── family table ────────────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -60,15 +54,11 @@ def test_text_only_families_take_no_frame(name):
 
 
 def test_i2v_class_is_never_the_t2v_class():
-    # A family naming its own t2v class as the i2v one would "swap" to the same class and pass the image to a
-    # __call__ that ignores it, unless that class takes the frame itself (Cosmos3OmniPipeline's image=).
+    # An i2v class equal to t2v would ignore the image, unless its __call__ takes the frame itself.
     for fam in _FAMILIES:
         if fam.i2v_pipeline_class:
             assert fam.i2v_pipeline_class != fam.pipeline_class or not fam.i2v_fits_first_frame
             assert fam.i2v_pipeline_class.endswith("Pipeline")
-
-
-# ── request validation ──────────────────────────────────────────────────────────────────────────
 
 
 def test_first_frame_accepted_only_where_declared():
@@ -95,15 +85,12 @@ def test_text_to_video_requests_are_never_judged():
         validate_video_keyframe_conditioning(fam, None, has_keyframes = False)
 
 
-# ── i2v defaults ────────────────────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "name,aspect,expected",
     [
         ("wan2.2-ti2v-5b", (1920, 1080), (1280, 704)),
         ("wan2.2-ti2v-5b", (832, 1104), (704, 1280)),
-        # Square is equally far from both TI2V presets; the family default (first) wins the tie.
+        # Square ties between both TI2V presets; the family default (first) wins.
         ("wan2.2-ti2v-5b", (512, 512), (1280, 704)),
         ("ltx-2", (1920, 1080), (1216, 704)),
         ("ltx-2", (3, 2), (768, 512)),
@@ -130,9 +117,6 @@ def test_ltx23_takes_comfyui_image_crf_and_ltx20_keeps_the_pipeline_default():
     assert video_i2v_call_kwargs(_fam("wan2.2-ti2v-5b"), "Wan-AI/Wan2.2-TI2V-5B-Diffusers") == {}
 
 
-# ── detector refusals ───────────────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "ids",
     [
@@ -146,7 +130,7 @@ def test_ltx23_takes_comfyui_image_crf_and_ltx20_keeps_the_pipeline_default():
 )
 def test_ltx_video_09_is_refused_not_built_as_ltx2(ids):
     fam = detect_video_family("/".join(ids))
-    assert fam is not None and fam.name == "ltx-2"  # what the detector claims it as
+    assert fam is not None and fam.name == "ltx-2"
     message = video_checkpoint_refusal(fam, *ids)
     assert message and "LTX-Video 0.9" in message
 
@@ -159,7 +143,7 @@ def test_ltx_video_09_is_refused_not_built_as_ltx2(ids):
         ("unsloth/LTX-2.3-GGUF", "distilled/ltx-2.3-22b-distilled-Q4_K_M.gguf"),
         ("unsloth/LTX-2-FP8",),
         ("Lightricks/LTX-Video-2",),
-        # A folder named after the old model holding an LTX-2.3 file: the filename names LTX-2.
+        # The folder names the old model, but the filename names LTX-2.
         ("/models/ltx-video", "ltx-2.3-22b-dev-Q4_K_M.gguf"),
     ],
 )
@@ -226,9 +210,6 @@ def test_load_validation_refuses_before_any_load():
         backend.validate_load_request(
             "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_i2v", model_kind = "pipeline"
         )
-
-
-# ── the class swap over a real (tiny) diffusers Wan pipeline ────────────────────────────────────
 
 
 def _tiny_wan_pipe():
@@ -299,14 +280,14 @@ def test_class_swap_runs_i2v_over_the_same_modules_and_restores_t2v():
     params_before = {
         n: (p.data_ptr(), p.dtype, p.device) for n, p in pipe.transformer.named_parameters()
     }
-    # Studio state set on the pipeline instance must be visible to the i2v call and survive it.
+    # Studio state on the pipeline instance must be visible to the i2v call and survive it.
     pipe._unsloth_marker = "kept"
 
     t2v_a = _render(torch, pipe)
 
     image = Image.new("RGB", (32, 32), (200, 40, 40))
     with first_frame_pipeline(pipe, "WanImageToVideoPipeline") as i2v:
-        assert i2v is pipe  # the same object: nothing was copied
+        assert i2v is pipe
         assert type(pipe).__name__ == "WanImageToVideoPipeline"
         assert pipe._unsloth_marker == "kept"
         assert pipe.config.expand_timesteps is True
@@ -314,7 +295,7 @@ def test_class_swap_runs_i2v_over_the_same_modules_and_restores_t2v():
         pipe._unsloth_written_during_i2v = 1
 
     assert type(pipe) is t2v_cls
-    # The overlay (config, processors, image-encoder slots) is gone; the render's own writes stay.
+    # The class-swap overlay must be removed, while the render's own writes stay.
     assert "image_encoder" not in pipe.__dict__ and "image_processor" not in pipe.__dict__
     assert pipe.__dict__["_internal_dict"] is before_dict["_internal_dict"]
     assert pipe.__dict__["video_processor"] is before_dict["video_processor"]
@@ -325,7 +306,6 @@ def test_class_swap_runs_i2v_over_the_same_modules_and_restores_t2v():
         n: (p.data_ptr(), p.dtype, p.device) for n, p in pipe.transformer.named_parameters()
     } == params_before
 
-    # Text-to-video after an image-to-video render is bit-identical to before it.
     t2v_b = _render(torch, pipe)
     assert (t2v_a == t2v_b).all()
     assert not (i2v_out == t2v_a).all()
@@ -352,7 +332,7 @@ def test_class_swap_is_a_noop_without_a_class():
 
 
 def test_from_pipe_would_upcast_which_is_why_it_is_not_used():
-    """from_pipe would upcast shared modules to float32 unless torch_dtype is passed, so it is not used."""
+    """from_pipe upcasts shared modules to float32 unless torch_dtype is passed."""
     torch, pipe = _tiny_wan_pipe()
     import diffusers
 
@@ -525,12 +505,47 @@ def test_model_offload_sends_the_vae_back_when_the_first_frame_encode_raises():
     assert pipe.vae.__dict__["encode"] is _boom
 
 
+@pytest.mark.parametrize("first_frame", [False, True])
+def test_a_real_clip_that_fails_sends_its_transformer_back(monkeypatch, first_frame):
+    hooks = pytest.importorskip("accelerate.hooks")
+    from PIL import Image
+
+    from core.inference.diffusion_memory import offload_after_failed_render
+    from core.inference.video_i2v import first_frame_pipeline
+
+    torch, pipe = _tiny_wan_pipe()
+    onloaded = set()
+    pre_forward, init_hook = hooks.CpuOffload.pre_forward, hooks.CpuOffload.init_hook
+
+    def _on(hook, module, *args, **kwargs):
+        onloaded.add(type(module).__name__)
+        return pre_forward(hook, module, *args, **kwargs)
+
+    def _off(hook, module):
+        onloaded.discard(type(module).__name__)
+        return init_hook(hook, module)
+
+    monkeypatch.setattr(hooks.CpuOffload, "pre_forward", _on)
+    monkeypatch.setattr(hooks.CpuOffload, "init_hook", _off)
+    pipe.enable_model_cpu_offload(device = "cpu")
+    image = {"image": Image.new("RGB", (32, 32), (200, 40, 40))} if first_frame else {}
+
+    def _boom(*_):
+        raise RuntimeError("CUDA out of memory")
+
+    with first_frame_pipeline(pipe, "WanImageToVideoPipeline" if first_frame else None):
+        handle = pipe.transformer.blocks[0].register_forward_pre_hook(_boom)
+        with pytest.raises(RuntimeError, match = "out of memory"):
+            _render(torch, pipe, **image)
+        handle.remove()
+        assert "WanTransformer3DModel" in onloaded
+        offload_after_failed_render(pipe, "model")
+        assert not onloaded
+        _render(torch, pipe, **image)
+
+
 def test_availability_follows_the_module_not_a_reused_id(monkeypatch):
-    """i2v_pipeline_available cached by id(diffusers). Once a replaced module is collected, its id can
-    be handed to the next one, and the next module then inherits the first one's answer: a fake
-    diffusers without WanImageToVideoPipeline made a later fake that has it read as unavailable,
-    an order-dependent "needs diffusers' WanImageToVideoPipeline" in test_video_backend. Forcing the
-    ids to collide reproduces that deterministically."""
+    """A cache keyed by id(diffusers) can answer for a collected module whose id was reused."""
     import builtins
     import sys
     import types
@@ -550,6 +565,5 @@ def test_availability_follows_the_module_not_a_reused_id(monkeypatch):
     setattr(with_class, name, type(name, (), {}))
     monkeypatch.setitem(sys.modules, "diffusers", with_class)
     assert vi.i2v_pipeline_available(name) is True
-    # And the answer for the module that is current is still cached, not recomputed each call.
     monkeypatch.delattr(with_class, name)
     assert vi.i2v_pipeline_available(name) is True

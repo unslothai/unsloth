@@ -24,13 +24,13 @@ interface BranchMessage {
 
 const REWIND_COMMAND = "/rewind";
 const PREVIEW_MAX_CHARS = 80;
+// A cut by UTF-16 units can keep the first half of an emoji.
+const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 
-/** Exactly `/rewind`, ignoring surrounding whitespace and case. */
 export function isRewindCommand(text: string): boolean {
   return text.trim().toLowerCase() === REWIND_COMMAND;
 }
 
-/** The chosen user message and every later user message on the branch, oldest first. */
 export function collectRewindTurnIds(
   branch: readonly BranchMessage[],
   userMessageId: string,
@@ -43,7 +43,6 @@ export function collectRewindTurnIds(
     .map((message) => message.id);
 }
 
-/** Omitted without a user message, so a turn with none sends nothing new. */
 export function userMessageIdRequestField(
   userMessageId: string | undefined,
 ): { user_message_id?: string } {
@@ -62,22 +61,29 @@ function messageText(content: unknown): string {
     .join(" ");
 }
 
-/** One line per user message on the branch, newest first; an empty preview is attachment-only. */
+export function userPromptText(content: unknown): string {
+  return messageText(content).replace(/\s+/g, " ").trim();
+}
+
+export function userPromptPreview(singleLineText: string): string {
+  const cut = singleLineText.slice(0, PREVIEW_MAX_CHARS - 1);
+  return singleLineText.length > PREVIEW_MAX_CHARS
+    ? `${cut.replace(TRAILING_HIGH_SURROGATE, "").trimEnd()}…`
+    : singleLineText;
+}
+
+/** An empty preview is attachment-only. */
 export function rewindPickerEntries(
   branch: readonly BranchMessage[],
 ): { id: string; preview: string; text: string }[] {
   return branch
     .filter((message) => message.role === "user")
     .map((message) => {
-      const line = messageText(message.content).replace(/\s+/g, " ").trim();
+      const line = userPromptText(message.content);
       return {
         id: message.id,
-        // Untruncated, for the confirm dialog's line-clamped quote.
         text: line,
-        preview:
-          line.length > PREVIEW_MAX_CHARS
-            ? `${line.slice(0, PREVIEW_MAX_CHARS - 1).trimEnd()}…`
-            : line,
+        preview: userPromptPreview(line),
       };
     })
     .reverse();

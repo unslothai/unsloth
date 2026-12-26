@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A render prop lets the same element object be returned, so React skips unchanged messages.
-// Component choice must match the old `components` map fallback chain.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -27,12 +24,11 @@ test("a message that is not being edited goes to its role's component", () => {
 });
 
 test("a system message that is not being edited renders nothing", () => {
-  // The old map resolved system messages to assistant-ui's default, which renders null.
   assert.equal(threadMessageKind("system", false), "none");
 });
 
 test("user and assistant are the only roles that paint a row", () => {
-  // storage/studio_db.py keeps the same role pair for fork dividers; update both together.
+  // storage/studio_db.py keeps this role pair for fork dividers; update both.
   const roles = ["user", "assistant", "system"] as const;
   assert.deepEqual(
     roles.filter((role) => rendersAsRow(role, false)),
@@ -47,7 +43,6 @@ test("the slot hands back one shared element rather than a new one per render", 
   const first = slot();
   const second = slot();
 
-  // Identity, not equality: React skips only the very same element object.
   assert.equal(first, second);
   assert.notEqual(first, createElement(Component));
 });
@@ -57,6 +52,5 @@ test("the slot's element carries no props", () => {
   const element = proplessSlot(Component)();
 
   assert.equal(element.type, Component);
-  // RenderChildrenWithAccessor only memoizes a PROPLESS element.
   assert.deepEqual(Object.keys(element.props as object), []);
 });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The python tool must be executed, so the verdict is a token on disk, not the reply text."""
-
 from __future__ import annotations
 
 import ast
@@ -14,7 +12,7 @@ SRC = PAYLOAD.read_text(encoding = "utf-8")
 
 
 def _func(name: str) -> ast.FunctionDef:
-    """Matches the method, not the module-level subprocess helper that shares its name."""
+    """A module-level helper shares a method's name."""
     tree = ast.parse(SRC)
     for cls in ast.walk(tree):
         if not isinstance(cls, ast.ClassDef):
@@ -37,15 +35,14 @@ def test_the_assertion_exists_and_is_driven_from_the_run():
 
 
 def test_the_python_tool_is_the_one_requested():
-    """`enabled_tools` omitted means ALL local tools, which would let the model
-    satisfy this with `terminal` and say nothing about `python`."""
+    """Omitting enabled_tools enables terminal too."""
     body = _body()
     assert "enable_tools = True" in body
     assert 'enabled_tools = ["python"]' in body
 
 
 def test_the_permission_mode_is_one_the_local_python_tool_survives():
-    """Only permission_mode off survives a local python tool: ask, auto and the default all return 400."""
+    """With a local python tool, ask, auto and default permission modes return 400."""
     body = _body()
     assert 'permission_mode = "off"' in body
     assert 'permission_mode = "ask"' not in body
@@ -53,8 +50,6 @@ def test_the_permission_mode_is_one_the_local_python_tool_survives():
 
 
 def test_the_token_is_minted_per_run_and_not_hardcoded():
-    """A fixed token would be satisfied by a file an EARLIER run left in the
-    sandbox, which is a green tick for code that did not run this time."""
     body = _body()
     assert "secrets_module.token_hex" in body
     call = next(
@@ -68,7 +63,6 @@ def test_the_token_is_minted_per_run_and_not_hardcoded():
 
 
 def test_the_verdict_is_read_off_the_filesystem_and_not_off_the_reply():
-    """The verdict comes from a file on disk, since a check on the reply passes a narrated run."""
     func = _func("assert_code_execution")
 
     guarded_by_written = False
@@ -104,21 +98,16 @@ def test_the_verdict_is_read_off_the_filesystem_and_not_off_the_reply():
 
 
 def test_the_search_reads_content_rather_than_only_a_filename():
-    """The search checks file content, not only the filename, since a small model may reword the
-    path but the token's bytes cannot be faked on disk."""
     body = _body()
     assert "read_text" in body
     assert "token in body" in body
 
 
 def test_it_looks_under_the_studio_home_sandbox_and_not_a_stray_root():
-    """Sandboxes sit under the studio home (UNSLOTH_STUDIO_HOME), not a fixed ~/studio_sandbox."""
     body = _body()
     assert 'self.studio_home / "sandbox"' in body
 
 
 def test_the_cpu_fallback_records_the_assertion_rather_than_omitting_it():
-    """The CPU fallback must record code_execution explicitly, because a skipped assertion with no
-    record is indistinguishable from one that never existed."""
     run = _body("execute")
     assert '"code_execution",' in run, "the non-GPU branch must record code_execution explicitly"

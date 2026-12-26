@@ -8,13 +8,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 import * as streamdown from "streamdown";
 import * as streamdownMath from "@streamdown/math";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type * as ComposerDraftPreviewModule from "../src/components/assistant-ui/composer-draft-preview.tsx";
 import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts";
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
 import * as inertComponents from "../src/components/markdown/inert-components.ts";
 import type * as MarkdownPreviewModule from "../src/components/markdown/markdown-preview.tsx";
+import * as cjkEmphasis from "../src/lib/cjk-emphasis.ts";
+import * as escapedInlineMath from "../src/lib/escaped-inline-math.ts";
+import * as latex from "../src/lib/latex.ts";
 import * as markdownDataImages from "../src/lib/markdown-data-images.ts";
 import * as markdownPlugins from "../src/lib/markdown-plugins.ts";
 import * as safeMarkdownUrl from "../src/lib/safe-markdown-url.ts";
@@ -40,6 +43,7 @@ const shared = {
   react: React,
   "react/jsx-runtime": jsxRuntime,
   streamdown,
+  "@/lib/cjk-emphasis": cjkEmphasis,
   "@/lib/markdown-data-images": markdownDataImages,
 };
 const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
@@ -50,6 +54,10 @@ const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
       codePlugin: createCodePlugin(),
     },
     "@streamdown/math": streamdownMath,
+    "./dollar-math": {
+      dollarMath: streamdownMath.createMathPlugin({ singleDollarTextMath: true }),
+      withDollarMath: latex.preprocessLaTeX,
+    },
     "@/components/assistant-ui/mermaid-plugin": mermaidPlugin,
     "@/lib/markdown-plugins": markdownPlugins,
     "@/lib/open-link": { openLink: () => false },
@@ -70,11 +78,15 @@ const { ComposerDraftPreview } = loadWithStubs<
   ),
   {
     ...shared,
+    "@streamdown/math": streamdownMath,
+    "katex/dist/katex.min.css": {},
     "@/features/chat": {
       useChatPreferencesStore: (select: (state: object) => unknown) =>
         select({ plainTextComposer: false }),
     },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/escaped-inline-math": escapedInlineMath,
+    "@/lib/latex": latex,
     "./markdown-table": markdownTable,
   },
 );
@@ -107,6 +119,15 @@ test("markdown previews keep placeholders and generic types as text", () => {
   }
 });
 
+test("markdown previews show bold next to Japanese and Korean", () => {
+  for (const [name, render] of Object.entries(SURFACES)) {
+    const html = render("睡眠には**「休息」**が大切です。이는 **대체율(MRTS)**과 같다.");
+    assert.match(html, /data-streamdown="strong"[^>]*>「休息」</, name);
+    assert.match(html, /data-streamdown="strong"[^>]*>대체율\(MRTS\)</, name);
+    assert.doesNotMatch(html, /\*\*/, name);
+  }
+});
+
 test("markdown previews still render rich markdown", () => {
   const html = SURFACES.preview(
     "Press <kbd>Ctrl</kbd>, see [the docs](https://unsloth.ai).\n\n| a |\n| - |\n| x<br>y |\n\n```rust\nlet v: Vec<T> = vec![];\n```\n\n$$x^2$$",
@@ -123,6 +144,29 @@ test("markdown previews still render rich markdown", () => {
     SURFACES.composerDraft("Press <kbd>Ctrl</kbd>."),
     /<kbd[^>]*>Ctrl<\/kbd>/,
   );
+});
+
+test("composer draft preview renders LaTeX like assistant replies", () => {
+  const draft = SURFACES.composerDraft;
+  for (const md of [
+    "Energy is $E = mc^2$.",
+    "$$\n\\frac{1}{3}\n$$",
+    "Solve \\(x^2 = r^2\\).",
+    "\\[\\sum_i i\\]",
+    "Value \\$a_i\\$ here.",
+  ]) {
+    assert.match(draft(md), /class="katex"/, md);
+  }
+  for (const md of [
+    "Costs $5 today and $10 tomorrow.",
+    "Run echo $HOME and $PATH.",
+    "Inline `$E = mc^2$` and:\n\n```tex\n$$x^2$$\n```",
+  ]) {
+    assert.doesNotMatch(draft(md), /class="katex"/, md);
+  }
+  const mixed = draft("For $x_{<i}$ use Vec<T> with <placeholder>.");
+  assert.match(mixed, /class="katex"/);
+  assert.match(mixed, /Vec&lt;T&gt; with &lt;placeholder&gt;/);
 });
 
 test("markdown previews keep blocking data: images", () => {
@@ -199,6 +243,6 @@ test("Hub model cards are wired to the literal-tag pipeline", () => {
   assert.ok(rehypePlugins, `${path}: Streamdown has no rehypePlugins`);
   assert.match(
     initializers.get(rehypePlugins) ?? rehypePlugins,
-    /withLiteralUnknownTags\(\s*README_ALLOWED_TAGS,/,
+    /withLiteralUnknownTags\(\s*README_ALLOWED_TAGS,[\s\S]*\{\s*dataImages:\s*true\s*\}/,
   );
 });

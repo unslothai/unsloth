@@ -85,7 +85,7 @@ esac
 [ -n "$_UV_OVERRIDE_TMPDIR" ] && rm -rf "$_UV_OVERRIDE_TMPDIR" 2>/dev/null || true
 rm -rf "$WORK3"
 
-# _UV_OVERRIDE_TMPDIR must be cleared before the exit trap so an inherited value never reaches rm -rf.
+# Clear _UV_OVERRIDE_TMPDIR before the exit trap, so an inherited value never reaches rm -rf.
 _init_line=$(grep -n '^_UV_OVERRIDE_TMPDIR=""' "$INSTALL_SH" | head -n1 | cut -d: -f1)
 _trap_line=$(grep -n '^trap _on_install_exit EXIT' "$INSTALL_SH" | head -n1 | cut -d: -f1)
 { [ -n "$_init_line" ] && [ -n "$_trap_line" ] && [ "$_init_line" -lt "$_trap_line" ]; } \
@@ -159,7 +159,7 @@ else
         || bad "bootstrap: caller-provided UV_OVERRIDE was replaced"
     unset UV_OVERRIDE
 
-    check_bootstrap_skip() {  # label, os, arch, sibling override, skip torch
+    check_bootstrap_skip() {
         _skip_label="$1"
         OS="$2"
         _ARCH="$3"
@@ -180,8 +180,7 @@ else
     rm -rf "$WORK4"
 fi
 
-# A checkout's override file pins that checkout's transformers. Applied to a released wheel
-# with other pins, every MLX resolve conflicts and drops to the pip fallback.
+# A checkout's override file pins that checkout's transformers; released wheels then conflict on MLX.
 SELECT=$(awk '
     /^_OVERRIDES_FILE=""$/ { grab = 1 }
     grab { print }

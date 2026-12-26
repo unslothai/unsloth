@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Detects Windows code integrity refusals (Smart App Control, WDAC, AppLocker) in failed launches"""
 
 from __future__ import annotations
 
+import functools
 import re
+import sys
 
 
 _REASON_SAC_OR_POLICY = "Smart App Control or an Application Control policy blocked the image"
@@ -26,10 +27,9 @@ _BLOCK_STATUS_CODES = {
 _BLOCK_WINERRORS = {
     577: _REASON_INVALID_HASH_WINERROR,
     1260: _REASON_ADMIN_POLICY,
-    4551: "code integrity blocked the image",
+    4551: _REASON_SAC_OR_POLICY,
 }
 
-# 0xC0E90002 is SAC or WDAC, so only 1260 and the AppLocker wording prove admin.
 _ADMIN_POLICY_REASONS = frozenset({_REASON_ADMIN_POLICY})
 _SMART_APP_CONTROL_REASONS = frozenset({_REASON_SMART_APP_CONTROL})
 
@@ -41,20 +41,41 @@ _BAD_IMAGE_RE = re.compile(
     r"is either not designed to run on Windows or it contains an error", re.IGNORECASE
 )
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
-_ADMIN_POLICY_TEXT_RE = re.compile(
-    r"(application control policy has blocked|blocked by group policy)",
-    re.IGNORECASE,
-)
+_ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
+_POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
 
 
 def is_bad_image_text(error: object) -> bool:
-    """True when Windows reported a Bad Image, whatever the cause."""
     text = error if isinstance(error, str) else str(error)
     return bool(text) and _BAD_IMAGE_RE.search(text) is not None
 
 
+def smart_app_control_is_on() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+@functools.lru_cache(maxsize = 1)
+def _local_violation_text() -> str:
+    """A failed import carries only Windows' translated 4551 text, no code."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        text = ctypes.FormatError(4551).strip().rstrip(".").lower()
+    except Exception:  # noqa: BLE001
+        return ""
+    return "" if "<" in text else text
+
+
 def code_integrity_block_reason(error: object) -> str | None:
-    """Return a human reason when ``error`` is a code integrity refusal, else None."""
     winerror = getattr(error, "winerror", None)
     if isinstance(winerror, int):
         reason = _BLOCK_WINERRORS.get(winerror)
@@ -84,8 +105,15 @@ def code_integrity_block_reason(error: object) -> str | None:
         return _REASON_SMART_APP_CONTROL
     if _ADMIN_POLICY_TEXT_RE.search(text):
         return _REASON_ADMIN_POLICY
+    local = _local_violation_text()
+    if _POLICY_VIOLATION_TEXT_RE.search(text) or (local and local in text.lower()):
+        return _REASON_SAC_OR_POLICY
     # "Bad Image" alone is not a block: a corrupt DLL prints it too.
     return None
+
+
+def is_policy_refusal(error: object) -> bool:
+    return code_integrity_block_reason(error) == _REASON_SAC_OR_POLICY
 
 
 def code_integrity_user_message(binary: str, reason: str) -> str:
@@ -127,3 +155,28 @@ def code_integrity_user_message(binary: str, reason: str) -> str:
         "workaround. If this device is managed by an administrator, the policy is "
         "theirs to change and turning off Smart App Control will not help."
     )
+
+
+def refused_library_message(error: BaseException, feature: str) -> str | None:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        reason = (
+            code_integrity_block_reason(current)
+            if isinstance(current, (ImportError, OSError))
+            else None
+        )
+        # An invalid hash can be a damaged file, so "try again" is no answer to it.
+        if reason is not None and reason not in _INVALID_HASH_REASONS:
+            path = getattr(current, "path", None) or getattr(current, "filename", None)
+            name = getattr(current, "name", None) or path
+            name = re.split(r"[\\/]", str(name))[-1] if name else ""
+            library = f"a library ({name})" if name else "a library"
+            return (
+                f"{feature} is not available: Windows blocked {library} that it needs. This comes from Smart App "
+                "Control or another Application Control policy, not from a broken install. Windows can allow a file "
+                "after it has checked it, so try again in a few minutes. The rest of Unsloth still works."
+            )
+        current = current.__cause__ or current.__context__
+    return None

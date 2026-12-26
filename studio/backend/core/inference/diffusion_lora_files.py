@@ -1,31 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA and LyCORIS LoKR files on Anima, Krea 2 and MOSS-Image, plus Ideogram 4's key layouts. LoKR runs as
-``KronLinear`` slots sharing PEFT's adapter names: :func:`set_adapter_weights` / :func:`unload_adapters` replace
-diffusers' adapter calls."""
-
 from __future__ import annotations
 
+import contextlib
 import os
 import re
-import weakref
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 
 logger = get_logger(__name__)
 
 KRON_ATTR = "_unsloth_kron_adapters"
-# Adapter names whose file held LoKR modules only: diffusers has no PEFT adapter of that name to set.
+# Adapters whose file held only LoKR modules, so diffusers has no PEFT adapter of that name.
 KRON_ONLY_ATTR = "_unsloth_kron_only"
-# ``(weakref to parameter, requires_grad)`` of every LoRA-loadable component, taken before the first adapter of a set.
-# PEFT freezes the base weights it injects into and unloading leaves them frozen, while torch.matmul picks its kernel
-# from requires_grad even under no_grad (a non-contiguous 3-D input folds into mm, else runs bmm: other bits on CUDA).
-# Weak, so a quantize after a load-time bake still frees the dense weights it replaced.
+# Marks base weights to re-enable grad on unload: PEFT leaves them frozen, which changes torch.matmul's kernel.
 REQUIRES_GRAD_ATTR = "_unsloth_lora_requires_grad"
 _PREFIXES = ("diffusion_model.", "model.diffusion_model.", "transformer.")
-# Kohya / SimpleTuner keys: the reference layer path with its dots written as underscores.
+# Kohya / SimpleTuner keys write the layer path's dots as underscores.
 _KOHYA_PREFIXES = ("lora_unet_", "lycoris_")
 _LOKR_SUFFIXES = (
     "lokr_w1",
@@ -37,14 +30,29 @@ _LOKR_SUFFIXES = (
     "lokr_t2",
 )
 NORMALIZED_FAMILIES = ("anima", "krea-2", "moss-image")
+QWEN21_FAMILY = "qwen-image-2.1"
+# ai-toolkit fuses [gate; up] rows in img_mlp.gate_up; PEFT would drop them with only a log line.
+_QWEN21_GATE_UP_KEY = re.compile(r"\.img_mlp\.gate_up\.(?:lora_(?:A|B|down|up)\.|alpha$)")
+_QWEN21_GATE_UP = re.compile(
+    r"^(.*\.img_mlp\.)gate_up\.(lora_[AB]\.(?:weight|bias)|lora_magnitude_vector(?:\.weight)?|dora_scale)$"
+)
+ZIMAGE_FAMILY = "z-image"
+# diffusers leaves a native fused qkv unsplit (so PEFT drops it), and diffusers raises on a native out.
+ZIMAGE_NATIVE_LORA_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_NATIVE_LORA"
+_ZIMAGE_NATIVE = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(qkv|out)\.(lora_(?:A|B|down|up)\.weight)$"
+)
+_ZIMAGE_SPLIT = re.compile(
+    r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)?"
+    r"((?:layers|noise_refiner|context_refiner)\.\d+\.attention\.)(to_[qkv]|to_out)[._]"
+)
 IDEOGRAM4_FAMILY = "ideogram-4"
-# Ideogram 4's checkpoint module names, which diffusers' converter reads under ``diffusion_model.`` only. The fused
-# ``attention.qkv`` / ``attention.o`` mark the layout: diffusers' own names share ``feed_forward`` / ``adaln_modulation``.
+# The fused qkv / o mark the layout: diffusers' own names share feed_forward / adaln_modulation.
 _IDEOGRAM4_NATIVE = re.compile(
     r"(layers\.\d+\.(?:attention\.(?:qkv|o)|feed_forward\.w[123]|adaln_modulation))\.(.+)"
 )
 _IDEOGRAM4_FUSED = re.compile(r"layers\.\d+\.attention\.(?:qkv|o)\..+")
-# musubi-tuner's kohya spelling: the same path with underscores, under ``lora_unet_``.
 _IDEOGRAM4_KOHYA = re.compile(
     r"lora_unet_layers_(\d+)_(attention_qkv|attention_o|feed_forward_w[123]|adaln_modulation)\.(.+)"
 )
@@ -63,34 +71,165 @@ def read_lora_file(path: str) -> dict:
     return load_file(str(path))
 
 
-# "0": a rewritten file ignores its diffusers lora_adapter_metadata (every module at scale 1, as before).
+# "0": a rewritten file ignores its diffusers lora_adapter_metadata.
 REWRITE_METADATA_ENV = "UNSLOTH_DIFFUSION_LORA_REWRITE_METADATA"
 _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 
 def read_lora_metadata(path: str) -> Optional[dict]:
-    """The transformer's ``LoraConfig`` kwargs diffusers reads from the header on a path load, or None."""
-    import json
-
     from safetensors import safe_open
-
     try:
         with safe_open(str(path), framework = "pt") as handle:
-            raw = (handle.metadata() or {}).get(_METADATA_KEY)
-        metadata = json.loads(raw) if raw else None
+            metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    if not isinstance(metadata, dict):
+    return component_lora_config(metadata, "transformer.")
+
+
+def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
+    import json
+
+    try:
+        saved = json.loads((metadata or {}).get(_METADATA_KEY) or "null")
+    except ValueError:
         return None
-    # Every normalised family loads under the "transformer" prefix, so diffusers keeps only those keys.
-    config = {
-        k[len("transformer.") :]: v for k, v in metadata.items() if k.startswith("transformer.")
-    }
+    if not isinstance(saved, dict):
+        return None
+    config = {k[len(prefix) :]: v for k, v in saved.items() if k.startswith(prefix)}
     return config if "lora_alpha" in config else None
 
 
+# safetensors' own cap on the JSON header it will parse.
+_MAX_HEADER_BYTES = 100_000_000
+
+
+def _is_unset(value: Any) -> bool:
+    """True when dropping a newer PEFT's config field changes nothing."""
+    return value is None or value is False or (isinstance(value, (dict, list, str)) and not value)
+
+
+def _lora_config_fields() -> Optional[frozenset]:
+    import dataclasses
+    try:
+        from peft import LoraConfig
+        return frozenset(field.name for field in dataclasses.fields(LoraConfig))
+    except Exception:  # noqa: BLE001 - no PEFT (or not a dataclass): leave the header to diffusers
+        return None
+
+
+def _read_header(path: str) -> Optional[dict]:
+    import json
+    import struct
+
+    try:
+        size = os.path.getsize(str(path))
+        with open(str(path), "rb") as handle:
+            prefix = handle.read(8)
+            if len(prefix) != 8:
+                return None
+            (length,) = struct.unpack("<Q", prefix)
+            if length > _MAX_HEADER_BYTES or 8 + length > size:
+                return None
+            header = json.loads(handle.read(length))
+    except Exception:  # noqa: BLE001 - unreadable header: the plain load reports it itself
+        return None
+    return header if isinstance(header, dict) else None
+
+
+def compatible_lora_header(path: str) -> Optional[dict]:
+    """Drops unset fields this PEFT lacks, which diffusers' LoraConfig(**metadata) would fail on."""
+    import json
+
+    fields = _lora_config_fields()
+    if fields is None:
+        return None
+    header = _read_header(path)
+    if header is None:
+        return None
+    try:
+        metadata = json.loads(header["__metadata__"][_METADATA_KEY])
+    except Exception:  # noqa: BLE001 - no metadata: nothing for LoraConfig to reject
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    dropped = [
+        key
+        for key, value in metadata.items()
+        if "." in key and key.split(".", 1)[1] not in fields and _is_unset(value)
+    ]
+    if not dropped:
+        return None
+    logger.info(
+        "diffusion.lora: %s ignores unset LoRA options this PEFT lacks: %s",
+        os.path.basename(str(path)),
+        ", ".join(sorted(dropped)),
+    )
+    header["__metadata__"][_METADATA_KEY] = json.dumps(
+        {k: v for k, v in metadata.items() if k not in dropped}, indent = 2, sort_keys = True
+    )
+    return header
+
+
+def _write_with_header(path: str, out: str, header: dict) -> None:
+    """Data offsets count from the header's end, so only the header changes."""
+    import json
+    import shutil
+    import struct
+
+    blob = json.dumps(header, separators = (",", ":")).encode("utf-8")
+    blob += b" " * (-len(blob) % 8)
+    with open(str(path), "rb") as src, open(out, "wb") as dst:
+        (length,) = struct.unpack("<Q", src.read(8))
+        src.seek(8 + length)
+        dst.write(struct.pack("<Q", len(blob)))
+        dst.write(blob)
+        shutil.copyfileobj(src, dst, 16 << 20)
+
+
+@contextlib.contextmanager
+def _native_layers_as_linears(root: Any) -> Iterator[None]:
+    """PEFT wraps only nn.Linear, so native int8 layers get stand-ins while it injects."""
+    import torch
+    from .diffusion_native_quant import is_native_linear
+
+    held: dict = {}
+    for name, module in list(root.named_modules()) if isinstance(root, torch.nn.Module) else ():
+        if not is_native_linear(module):
+            continue
+        stand_in = torch.nn.Linear(1, 1, bias = False)
+        stand_in.in_features, stand_in.out_features = module.in_features, module.out_features
+        one = torch.zeros(1, 1, dtype = module.compute_dtype, device = module.weight_q.device)
+        stand_in.weight = torch.nn.Parameter(
+            one.expand(module.out_features, module.in_features), requires_grad = False
+        )
+        stand_in.bias = module.bias
+        parent = root.get_submodule(name.rpartition(".")[0])
+        setattr(parent, name.rpartition(".")[2], stand_in)
+        held[stand_in] = module
+    try:
+        yield
+    finally:
+        for parent in list(root.modules()) if held else ():
+            for attr, child in list(parent.named_children()):
+                if child in held:
+                    setattr(parent, attr, held[child])
+
+
+def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
+    header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
+    with _native_layers_as_linears(getattr(pipe, "transformer", None)):
+        if header is None:
+            pipe.load_lora_weights(source, adapter_name = name)
+            return
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix = "unsloth_lora_") as tmp:
+            copy = os.path.join(tmp, os.path.basename(str(source)))
+            _write_with_header(str(source), copy, header)
+            pipe.load_lora_weights(copy, adapter_name = name)
+
+
 def _pattern_value(patterns: Any, stem: str, default: Any) -> Any:
-    """PEFT's ``get_pattern_key`` rule: the first key that matches the end of ``stem`` on a dot boundary."""
+    """PEFT's get_pattern_key rule: the first matching key wins."""
     for key, value in (patterns or {}).items():
         if re.match(rf"(.*\.)?({key})$", stem):
             return value
@@ -98,9 +237,7 @@ def _pattern_value(patterns: Any, stem: str, default: Any) -> Any:
 
 
 def _metadata_scale(metadata: dict, stem: str, rank: int) -> float:
-    """PEFT's ``scaling`` for module ``stem`` under this config."""
     import math
-
     alpha = float(_pattern_value(metadata.get("alpha_pattern"), stem, metadata["lora_alpha"]))
     return alpha / (math.sqrt(rank) if metadata.get("use_rslora") else rank)
 
@@ -120,7 +257,6 @@ def _lokr_stem(key: str) -> Optional[str]:
 
 
 def split_lokr(state: dict) -> tuple[dict, dict]:
-    """``(lokr, rest)``: LoKR tensors by module stem (each with its ``.alpha``), and every other tensor."""
     lokr: dict[str, dict] = {}
     for key, value in state.items():
         stem = _lokr_stem(key)
@@ -143,7 +279,7 @@ def normalize_lora(
     family: Optional[str],
     metadata: Optional[dict] = None,
 ) -> dict:
-    """Plain LoRA tensors as ``lora_A`` / ``lora_B``, ``.alpha`` (else ``metadata``'s scale) folded into ``lora_B``."""
+    """.alpha, or else metadata's scale, is folded into lora_B."""
     import torch
 
     renamed: dict = {}
@@ -158,15 +294,17 @@ def normalize_lora(
     for stem, alpha in alphas.items():
         a = renamed.get(stem + ".lora_A.weight")
         if a is not None:
-            scales[stem] = float(alpha) / int(a.shape[0])
-    if metadata is not None and not metadata.get("use_dora"):
+            rank = int(a.shape[0])
+            scales[stem] = (float(alpha) or rank) / rank  # kohya reads alpha 0 as alpha = rank
+    # DoRA too: its norm reads W + scaling * B @ A, so folding scaling into B is equivalent.
+    if metadata is not None:
         for key, a in renamed.items():
             if key.endswith(".lora_A.weight") and key[: -len(".lora_A.weight")] not in scales:
                 stem = key[: -len(".lora_A.weight")]
                 scales[stem] = _metadata_scale(metadata, _strip(stem), int(a.shape[0]))
     for stem, scale in scales.items():
         if renamed.get(stem + ".lora_B.weight") is None:
-            continue  # an alpha with no low-rank pair (some converters write it for every module)
+            continue
         if scale != 1.0:
             # PEFT scales the whole lora_B output, its bias included
             for key in (stem + ".lora_B.weight", stem + ".lora_B.bias"):
@@ -181,8 +319,7 @@ def normalize_lora(
 
 
 def _anima_embedding(state: dict) -> dict:
-    """An ``llm_adapter.embed`` pair is a Linear delta ``B @ A`` on the ``[vocab, dim]`` embedding
-    table; PEFT's embedding LoRA computes ``(B' @ A').T``, so ``A' = B.T`` and ``B' = A.T``."""
+    """PEFT's embedding LoRA computes (B' @ A').T, so A' = B.T and B' = A.T."""
     out = dict(state)
     for key in [k for k in state if ".llm_adapter.embed.lora_A.weight" in k]:
         stem = key[: -len(".lora_A.weight")]
@@ -195,10 +332,20 @@ def _anima_embedding(state: dict) -> dict:
 
 
 _MOSS_QKV = re.compile(r"^(.*\.proj\.)qkv\.(lora_[AB])\.weight$")
+# SimpleTuner fuses to_q / to_k / to_v as rows q, k, v; under grouped-query attention k and v are narrower.
+_KREA2_QKV = ("to_q", "to_k", "to_v")
+_KREA2_FUSED_QKV = re.compile(r"^(.*\.attn\.)to_qkv\.(.+)$")
+_KREA2_FUSED_STEM = re.compile(r"^(.*\.attn\.)to_qkv$")
+_MAGNITUDE_SUFFIXES = ("dora_scale", "lora_magnitude_vector", "lora_magnitude_vector.weight")
+_FACTOR_SUFFIXES = (
+    "lora_A.weight",
+    "lora_B.weight",
+    "lora_down.weight",
+    "lora_up.weight",
+) + _LOKR_SUFFIXES
 
 
 def _moss_fused_qkv(state: dict) -> dict:
-    """The fused ``proj.qkv`` as the in-tree ``proj.q`` / ``k`` / ``v``: ``A`` is shared, ``B``'s rows split."""
     out: dict = {}
     for key, value in state.items():
         match = _MOSS_QKV.match(key)
@@ -216,9 +363,227 @@ def _moss_fused_qkv(state: dict) -> dict:
     return out
 
 
+def _krea2_module(root: Any, key: str) -> Any:
+    from .diffusion_single_file_converters import krea2_checkpoint_to_diffusers
+    try:
+        name = next(iter(krea2_checkpoint_to_diffusers({key + ".weight": None})))[: -len(".weight")]
+    except ValueError:
+        name = key
+    return root.get_submodule(name)
+
+
+def _krea2_is_reference_path(key: str) -> bool:
+    from .diffusion_single_file_converters import krea2_checkpoint_to_diffusers
+    try:
+        krea2_checkpoint_to_diffusers({key + ".weight": None})
+    except ValueError:
+        return False
+    return True
+
+
+def _krea2_qkv_widths(root: Any, attn: str) -> tuple[int, ...]:
+    return tuple(
+        int(_base_layer(root.get_submodule(attn + name)).weight.shape[0]) for name in _KREA2_QKV
+    )
+
+
+def _dora_magnitude_is_initial(root: Any, stem: str, magnitude: Any) -> bool:
+    """Initial magnitude: base weight norm per output row (PEFT) or input column (LyCORIS wd_on_out=False)."""
+    if root is None:
+        return False
+    from . import diffusion_lora_quant_merge as quant
+
+    try:
+        layer = _base_layer(_krea2_module(root, _strip(stem)))
+        kind = quant._weight_kind(layer.weight)
+    except (AttributeError, ValueError):
+        return False
+    if kind is None:
+        return False
+    # An int8 weight has no norm of its own, and a rotated one the wrong column norms.
+    w = quant._dequant(layer, kind, quant._group(layer), layer.weight.device).flatten(1)
+    m = magnitude.detach().float().flatten()
+    for norm in (w.norm(dim = 1), w.norm(dim = 0)):
+        if m.numel() == norm.numel() and bool(
+            ((m - norm.to(m.device)).abs() <= 1e-2 * norm.abs().to(m.device) + 1e-6).all()
+        ):
+            return True
+    return False
+
+
+def _is_untrained(
+    state: dict,
+    stem: str,
+    root: Any = None,
+) -> bool:
+    """A trained DoRA magnitude rescales the layer even with a zero B @ A."""
+    own = {k[len(stem) + 1 :]: v for k, v in state.items() if k.startswith(stem + ".")}
+    factors = [v for k, v in own.items() if k in _FACTOR_SUFFIXES]
+    if not factors or all(bool(t.any()) for t in factors):
+        return False
+    if any(k.endswith(".bias") and bool(v.any()) for k, v in own.items()):
+        return False
+    return all(
+        _dora_magnitude_is_initial(root, stem, v)
+        for k, v in own.items()
+        if k in _MAGNITUDE_SUFFIXES
+    )
+
+
+def krea2_drop_unused_projections(state: dict, root: Any = None) -> dict:
+    """Fusing trainers also save unused separate projections; a trained one beside a fused one is refused."""
+    fused = {m.group(1) for m in map(_KREA2_FUSED_QKV.match, state) if m is not None}
+    if not fused:
+        return state
+    drop: set = set()
+    for attn in fused:
+        for name in _KREA2_QKV:
+            stem = attn + name
+            keys = [k for k in state if k.startswith(stem + ".")]
+            if not keys:
+                continue
+            if not _is_untrained(state, stem, root):
+                raise ValueError(
+                    f"{stem} is trained beside the fused {attn}to_qkv; the file holds two deltas for one layer"
+                )
+            drop.update(keys)
+    return {k: v for k, v in state.items() if k not in drop}
+
+
+def krea2_fused_qkv(root: Any, state: dict) -> dict:
+    """lora_A and alpha are shared; lora_B, its bias and a DoRA magnitude split by rows."""
+    import torch
+
+    out: dict = {}
+    for key, value in state.items():
+        match = _KREA2_FUSED_QKV.match(key)
+        if match is None:
+            out[key] = value
+            continue
+        attn, suffix = match.groups()
+        if suffix in ("lora_A.weight", "alpha"):
+            for name in _KREA2_QKV:
+                out[f"{attn}{name}.{suffix}"] = value
+            continue
+        if suffix == "dora_scale":
+            # diffusers' Krea-2 loader filters every dora_scale key, so a split one would load as plain LoRA.
+            raise ValueError(
+                f"{key}: a fused q/k/v DoRA saved as dora_scale is not supported (the magnitudes would be dropped)"
+            )
+        if suffix not in ("lora_B.weight", "lora_B.bias") + _MAGNITUDE_SUFFIXES:
+            raise ValueError(f"{key}: a fused q/k/v tensor this loader cannot split")
+        widths = _krea2_qkv_widths(root, _strip(attn))
+        if value.dim() == 0 or int(value.shape[0]) != sum(widths):
+            raise ValueError(
+                f"{key} has {int(value.shape[0]) if value.dim() else 0} rows, but q / k / v here are {widths}"
+            )
+        for name, piece in zip(_KREA2_QKV, torch.split(value, list(widths))):
+            out[f"{attn}{name}.{suffix}"] = piece.contiguous()
+    return out
+
+
+def _qwen21_split_gate_up(state: dict) -> dict:
+    """Both halves share the input factor A."""
+    out: dict = {}
+    for key, value in state.items():
+        match = _QWEN21_GATE_UP.match(key)
+        if match is None:
+            out[key] = value
+            continue
+        stem, suffix = match.groups()
+        if suffix == "dora_scale":
+            raise ValueError(
+                f"{key}: a fused gate_up DoRA saved as dora_scale is not supported (the magnitudes would be dropped)"
+            )
+        if suffix.startswith("lora_A."):
+            for name in ("gate_layer", "proj"):
+                out[f"{stem}{name}.{suffix}"] = value
+            continue
+        if value.dim() == 0:
+            raise ValueError(f"{key}: a fused gate_up tensor must have an output-row dimension")
+        rows = int(value.shape[0])
+        if rows % 2:
+            raise ValueError(
+                f"{key}: a fused gate_up LoRA with an odd row count ({rows}) cannot be split into gate_layer and proj"
+            )
+        half = rows // 2
+        out[f"{stem}gate_layer.{suffix}"] = value[:half].contiguous()
+        out[f"{stem}proj.{suffix}"] = value[half:].contiguous()
+    return out
+
+
+def _module_names(root: Any) -> set:
+    return {n for n, _ in root.named_modules(remove_duplicate = False) if n}
+
+
+def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
+    """diffusers mis-splits some underscores, so each name is looked up among the model's module paths."""
+    if not any(k.startswith("lora_unet_") for k in raw):
+        return None
+    import torch
+
+    try:
+        from diffusers.loaders.lora_conversion_utils import (
+            _convert_non_diffusers_qwen_lora_to_diffusers,
+        )
+    except ImportError:
+        return None
+
+    names = _module_names(pipe.transformer)
+    probe = {
+        k: torch.ones(()) if k.endswith(".alpha") else torch.zeros(1, 1)
+        for k in raw
+        if k.startswith("lora_unet_")
+    }
+    try:
+        mapped = _convert_non_diffusers_qwen_lora_to_diffusers(probe)
+        stems = {k[len("transformer.") :].rsplit(".lora_", 1)[0] for k in mapped}
+        if stems <= names:
+            return None
+    except Exception:  # noqa: BLE001 - its converter refuses the names: resolve them here
+        pass
+    flat: dict = {}
+    for module in names:
+        flat.setdefault(module.replace(".", "_"), set()).add(module)
+    out: dict = {}
+    for key, value in raw.items():
+        if not key.startswith("lora_unet_"):
+            out[key] = value
+            continue
+        stem, _, suffix = key[len("lora_unet_") :].partition(".")
+        hits = flat.get(stem, ())
+        if len(hits) != 1:
+            raise ValueError(f"LoRA key {key} names no single layer of this Qwen-Image-2.1 model")
+        out[f"diffusion_model.{next(iter(hits))}.{suffix}"] = value
+    return out
+
+
+def _load_qwen21(pipe: Any, path: str, name: str) -> None:
+    raw = read_lora_file(path)
+    if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
+        # A zero alpha is kohya's alpha = rank; diffusers would scale by 0.
+        filled = _fill_missing_alphas(path)
+        if filled is not None:
+            raw = filled
+        renamed = _qwen21_kohya_rename(pipe, raw)
+        source = renamed if renamed is not None else (path if filled is None else raw)
+        _load_lora_weights(pipe, source, name)
+        _require_loaded(pipe, name)
+        return
+    normalized = normalize_lora(raw, QWEN21_FAMILY, _rewrite_metadata(path))
+    fused = sum(1 for k in normalized if k.endswith(".img_mlp.gate_up.lora_A.weight"))
+    _load_lora_weights(pipe, _qwen21_split_gate_up(normalized), name)
+    if not _adapter_loaded(pipe, name):
+        raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
+    logger.info(
+        "diffusion.lora: %s splits %d fused img_mlp.gate_up module(s) into gate_layer + proj",
+        name,
+        fused,
+    )
+
+
 def _kron_delta(x: Any, w1: Any, w2: Any, rows: Optional[tuple[int, int]]) -> Any:
-    """``x @ kron(w1, w2)[rows].T`` without the dense product: row ``i * b1 + k`` and column ``j * b2 + l`` of the
-    Kronecker product is ``w1[i, j] * w2[k, l]``, so two small matmuls on a reshaped input give it."""
+    """Row i * b1 + k, column j * b2 + l of kron(w1, w2) is w1[i, j] * w2[k, l]."""
     a1, a2 = w1.shape
     b1, b2 = w2.shape
     lead = x.shape[:-1]
@@ -230,8 +595,7 @@ def _kron_delta(x: Any, w1: Any, w2: Any, rows: Optional[tuple[int, int]]) -> An
 def _module_class():
     from torch import nn
     class KronLinear(nn.Module):
-        """A Linear plus LoKR deltas, a module rather than a hook (fused int8 paths and compiled forwards skip hooks).
-        Each 0-d ``scale`` buffer is filled in place, so compiled code and CUDA graphs need no retrace."""
+        """A module, not a hook: fused int8 paths and compiled forwards skip hooks."""
 
         def __init__(self, base_layer):
             super().__init__()
@@ -332,8 +696,7 @@ class KronAdapter:
             setattr(parent, attr, wrapper.base_layer)
 
 
-# A Kronecker factor is never larger than the layer it builds (16384 x 16384), so a low-rank pair whose product is
-# bigger is malformed: refuse it before multiplying, as a ~400 KB pair can otherwise ask for tens of GB.
+# Caps a malformed low-rank pair: a tiny file can otherwise ask for tens of GB.
 _MAX_KRON_FACTOR_ELEMENTS = 1 << 28
 
 
@@ -348,8 +711,7 @@ def _low_rank_product(a: Any, b: Any, stem: str) -> Any:
 
 
 def _kron_factors(parts: dict) -> tuple[Any, Any, float]:
-    """``(w1, w2, alpha_scale)`` like the reference runtime: a factor stored as a low-rank pair is its product, and
-    ``alpha / rank`` applies only when one is (rank = that pair's inner size)."""
+    """alpha / rank applies only when a factor is stored as a low-rank pair."""
     import torch
 
     dim = None
@@ -378,7 +740,7 @@ def _device_of(module: Any) -> Any:
 
 
 def _dtype_of(module: Any) -> Any:
-    """The compute dtype of a layer: a quantized weight reports its storage dtype, so fall back to its bias or bf16."""
+    """A quantized weight reports its storage dtype, so fall back to its bias or bf16."""
     import torch
 
     for name in ("weight", "bias"):
@@ -398,9 +760,14 @@ def _lokr_targets(
 ) -> list[tuple[Any, Any, Optional[tuple[int, int]]]]:
     key = _strip(stem)
     if family == "krea-2":
-        from .diffusion_single_file_converters import krea2_checkpoint_to_diffusers
-        name = next(iter(krea2_checkpoint_to_diffusers({key + ".weight": None})))[: -len(".weight")]
-        return [(pipe.transformer, pipe.transformer.get_submodule(name), None)]
+        root = pipe.transformer
+        match = _KREA2_FUSED_STEM.match(key)
+        if match is None:
+            return [(root, _krea2_module(root, key), None)]
+        modules = [root.get_submodule(match.group(1) + n) for n in _KREA2_QKV]
+        widths = _krea2_qkv_widths(root, match.group(1))
+        starts = [sum(widths[:i]) for i in range(len(widths))]
+        return [(root, m, (s, s + w)) for m, s, w in zip(modules, starts, widths)]
     if family == "moss-image":
         root = pipe.transformer
         match = re.match(r"^(.*\.proj\.)qkv$", key)
@@ -434,7 +801,15 @@ def _attach_lokr(pipe: Any, name: str, lokr: dict, family: Optional[str]) -> int
     try:
         for stem, parts in lokr.items():
             w1, w2, scale = _kron_factors(parts)
-            for root, module, rows in _lokr_targets(pipe, stem, family):
+            targets = _lokr_targets(pipe, stem, family)
+            spans = [rows for _, _, rows in targets if rows is not None]
+            if spans and int(w1.shape[0] * w2.shape[0]) != max(end for _, end in spans):
+                # The per-target check below only sees each slice: a fused adapter of another height would pass it.
+                raise ValueError(
+                    f"LoKR module {_strip(stem)} has {int(w1.shape[0] * w2.shape[0])} rows, but the fused "
+                    f"projection it splits into here has {max(end for _, end in spans)}"
+                )
+            for root, module, rows in targets:
                 base = _base_layer(module)
                 if isinstance(base, nn.Embedding):  # 2-D like a Linear, but its input is token ids
                     raise ValueError(
@@ -461,8 +836,7 @@ def _attach_lokr(pipe: Any, name: str, lokr: dict, family: Optional[str]) -> int
 
 
 def _anima_unreachable(pipe: Any, paths: list, names: dict) -> set:
-    """Splits whose Anima rename names no registered submodule: ``_lokr_targets`` would raise for each.
-    One batched rename; an output collision returns nothing ruled out (every split is then tried)."""
+    """Splits whose Anima rename hits no registered module; on an output collision none are ruled out."""
     import torch
 
     try:
@@ -498,7 +872,6 @@ def _resolve_kohya_stem(
     family: Optional[str],
     names: Optional[dict] = None,
 ) -> str:
-    """The one dotted path, of every way to re-split ``stem``'s underscores, that names a layer of this model."""
     tokens = stem.split("_")
     if len(tokens) > 16:
         raise ValueError(f"LoRA key {stem} names no layer of this model")
@@ -536,7 +909,14 @@ def _dotted_kohya_keys(pipe: Any, state: dict, family: Optional[str]) -> dict:
         stem, _, suffix = key[len(prefix) :].partition(".")
         if stem not in paths:
             paths[stem] = _resolve_kohya_stem(pipe, stem, family, names)
-        out[f"diffusion_model.{paths[stem]}.{suffix}"] = value
+        path = paths[stem]
+        # diffusers converts only reference-layout names under diffusion_model.
+        lead = (
+            "transformer."
+            if family == "krea-2" and not _krea2_is_reference_path(path)
+            else "diffusion_model."
+        )
+        out[f"{lead}{path}.{suffix}"] = value
     return out
 
 
@@ -544,10 +924,14 @@ def _adapter_loaded(pipe: Any, name: str) -> bool:
     return any(name in names for names in (pipe.get_list_adapters() or {}).values())
 
 
+def _require_loaded(pipe: Any, name: str) -> None:
+    """diffusers silently drops keys outside the components it loads into; refuse a file that attached nothing."""
+    if callable(getattr(pipe, "get_list_adapters", None)) and not _adapter_loaded(pipe, name):
+        raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
+
+
 def _ideogram4_renames(keys: list) -> dict:
-    """``key -> diffusion_model. key`` for an Ideogram 4 file naming the checkpoint modules another way: musubi-tuner's
-    ``lora_unet_layers_0_attention_qkv.lora_down.weight``, or a ``transformer.`` prefix on the fused names (its
-    convert_lora.py with ``--diffusers_prefix transformer``). Empty when nothing needs renaming."""
+    """Maps kohya keys, and transformer.-prefixed ones in a fused qkv / o file, to diffusion_model. names."""
     fused = any(
         k.startswith("transformer.") and _IDEOGRAM4_FUSED.fullmatch(k[len("transformer.") :])
         for k in keys
@@ -566,8 +950,6 @@ def _ideogram4_renames(keys: list) -> dict:
 
 
 def ideogram4_native_lora(state: dict, metadata: Optional[dict] = None) -> Optional[dict]:
-    """The ``diffusion_model.`` layout diffusers' Ideogram 4 converter splits into ``to_q`` / ``to_k`` / ``to_v``, with
-    ``.alpha`` (else ``metadata``'s scale) folded into ``lora_B``; None when no key needs renaming."""
     renames = _ideogram4_renames(list(state))
     if not renames:
         return None
@@ -583,23 +965,83 @@ def _lora_keys(path: str) -> list:
 
 
 def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
-    """diffusers converts only the ``diffusion_model.`` spelling of the checkpoint names: it raises on the
-    ``transformer.`` one and loads none of the kohya one, so both are renamed first."""
+    """diffusers raises on ``transformer.`` checkpoint names and loads none of the kohya ones, so rename both."""
     source: Any = path
     if _ideogram4_renames(_lora_keys(path)):
-        metadata = None
-        if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() not in (
-            "0",
-            "off",
-            "false",
-            "no",
-        ):
-            metadata = read_lora_metadata(path)
-        source = ideogram4_native_lora(read_lora_file(path), metadata)
-    pipe.load_lora_weights(source, adapter_name = name)
-    # diffusers drops keys outside the components it loads into without an error.
+        source = ideogram4_native_lora(read_lora_file(path), _rewrite_metadata(path))
+    else:
+        filled = _fill_missing_alphas(path)
+        if filled is not None:
+            source = filled
+    _load_lora_weights(pipe, source, name)
     if not _adapter_loaded(pipe, name):
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
+
+
+def _zimage_native_blocks(keys: list) -> Optional[set]:
+    """None when a block has both native and split to_* names, which would be two deltas."""
+    native = {m.group(1) for m in map(_ZIMAGE_NATIVE.match, keys) if m is not None}
+    if not native:
+        return None
+    split = {m.group(1) for m in map(_ZIMAGE_SPLIT.match, keys) if m is not None}
+    return None if native & split else native
+
+
+def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
+    normalized = normalize_lora(state, ZIMAGE_FAMILY, metadata)
+    out: dict = {}
+    for key, value in normalized.items():
+        stem = "diffusion_model." + _strip(key) if key.startswith(_PREFIXES) else key
+        match = re.match(r"^(.*\.attention\.)(qkv|out)\.(lora_[AB]\.(?:weight|bias))$", stem)
+        if match is None:
+            if re.search(r"\.attention\.(?:qkv|out)\.", stem) and not stem.endswith(".alpha"):
+                raise ValueError(
+                    f"{key}: a fused Z-Image attention tensor this loader cannot split"
+                )
+            out[stem] = value
+            continue
+        attn, module, suffix = match.groups()
+        if module == "out":
+            out[f"{attn}to_out.0.{suffix}"] = value
+        elif suffix.startswith("lora_A."):
+            for name in ("to_q", "to_k", "to_v"):
+                out[f"{attn}{name}.{suffix}"] = value
+        else:
+            rows = int(value.shape[0]) if value.dim() else 0
+            if rows == 0 or rows % 3:
+                raise ValueError(
+                    f"{key}: a fused qkv LoRA with {rows} rows cannot be split into q / k / v"
+                )
+            for name, piece in zip(("to_q", "to_k", "to_v"), value.chunk(3, dim = 0)):
+                out[f"{attn}{name}.{suffix}"] = piece.contiguous()
+    return out
+
+
+def _load_zimage(pipe: Any, path: str, name: str) -> bool:
+    if (os.environ.get(ZIMAGE_NATIVE_LORA_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        keys = _lora_keys(path)
+    except Exception:  # noqa: BLE001 - not safetensors: diffusers reports the error
+        return False
+    blocks = _zimage_native_blocks(keys)
+    if blocks is None:
+        return False
+    _load_lora_weights(
+        pipe, zimage_native_lora(read_lora_file(path), _rewrite_metadata(path)), name
+    )
+    _require_loaded(pipe, name)
+    logger.info(
+        "diffusion.lora: %s maps fused attention qkv / out to to_q / to_k / to_v / to_out.0 in %d block(s)",
+        name,
+        len(blocks),
+    )
+    return True
 
 
 def _lora_components(pipe: Any) -> list:
@@ -611,34 +1053,277 @@ def _lora_components(pipe: Any) -> list:
 
 
 def _remember_requires_grad(pipe: Any) -> None:
-    if REQUIRES_GRAD_ATTR in pipe.__dict__:
-        return  # an adapter of this set is already loaded: the flags were taken before the first one
-    pipe.__dict__[REQUIRES_GRAD_ATTR] = [
-        (weakref.ref(param), param.requires_grad)
-        for root in _lora_components(pipe)
-        for param in root.parameters()
-    ]
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.requires_grad:
+                setattr(param, REQUIRES_GRAD_ATTR, True)
 
 
 def _restore_requires_grad(pipe: Any) -> None:
-    for ref, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
-        param = ref()
-        if param is not None and param.requires_grad != flag and param.is_leaf:
-            param.requires_grad_(flag)
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.__dict__.pop(REQUIRES_GRAD_ATTR, False) and param.is_leaf:
+                param.requires_grad_(True)
+
+
+def _rewrite_metadata(path: str) -> Optional[dict]:
+    if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    return read_lora_metadata(path)
+
+
+def check_alphas(path: str, name: str) -> None:
+    """diffusers' converters loop forever on a negative ``.alpha``, so refuse it first."""
+    import math
+
+    from safetensors import safe_open
+
+    try:
+        handle = safe_open(str(path), framework = "pt")
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+        return
+    with handle:
+        for key in handle.keys():
+            if not key.endswith(".alpha"):
+                continue
+            values = handle.get_tensor(key).float().flatten().tolist()
+            bad = next((v for v in values if not (math.isfinite(v) and v >= 0)), None)
+            if not values or bad is not None:
+                raise ValueError(
+                    f"{name}: {key} is {bad if values else 'empty'}; a LoRA alpha must be a positive number "
+                    "(the adapter is scaled by alpha / rank)"
+                )
+
+
+def _fill_missing_alphas(path: str) -> Optional[dict]:
+    """Converters KeyError on a missing alpha and zero the LoRA on alpha 0, so both become the rank."""
+    import torch
+
+    from safetensors import safe_open
+
+    try:
+        with safe_open(str(path), framework = "pt") as handle:
+            keys = list(handle.keys())
+            has_metadata = _METADATA_KEY in (handle.metadata() or {})
+            zero = {
+                k
+                for k in keys
+                if k.endswith(".alpha") and not handle.get_tensor(k).float().abs().max().item() > 0
+            }
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+        return None
+    present = set(keys) - zero
+    fill = {}
+    for k in keys:
+        for down in (".lora_down.weight", ".lora_A.weight"):
+            stem = k[: -len(down)]
+            # a PEFT-style module with no alpha is left to its metadata / the converter default
+            if k.endswith(down) and stem + ".alpha" not in present:
+                if down == ".lora_down.weight" or stem + ".alpha" in zero:
+                    fill[stem] = k
+    if not fill or has_metadata:
+        return None
+    state = read_lora_file(path)
+    for stem, down in fill.items():
+        state[stem + ".alpha"] = torch.tensor(float(state[down].shape[0]))
+    return state
+
+
+FLUX3_FAMILIES = ("flux.3-klein", "flux.3-klein-base")
+# Mirrors diffusers' single-file converter; its LoRA converter renames only the block projections.
+_FLUX3_EXACT = {
+    "time_in.in_layer": "timestep_embedder.linear_1",
+    "time_in.out_layer": "timestep_embedder.linear_2",
+    "ref_time_in.in_layer": "target_timestep_embedder.linear_1",
+    "ref_time_in.out_layer": "target_timestep_embedder.linear_2",
+    "final_layer.image.linear": "proj_out",
+    "final_layer.image.adaLN_modulation.1": "norm_out.linear",
+}
+# The checkpoint's final adaLN rows are [shift; scale], diffusers' norm_out [scale; shift].
+_FLUX3_SWAPPED = "final_layer.image.adaLN_modulation.1"
+_FLUX3_PREFIXES = (
+    ("emb_in.", "x_embedders."),
+    ("txt_in.", "context_embedder."),
+    ("content_mode_blocks.", "mode_blocks."),
+    ("single_blocks.", "single_transformer_blocks."),
+)
+_FLUX3_LEAVES = (
+    ("q_proj", "attn.to_q"),
+    ("k_proj", "attn.to_k"),
+    ("v_proj", "attn.to_v"),
+    ("attn_out", "attn.to_out.0"),
+    ("mlp_in", "ff.linear_in"),
+    ("mlp_out", "ff.linear_out"),
+)
+_LORA_SUFFIXES = (
+    "lora_A.weight",
+    "lora_B.weight",
+    "lora_B.bias",
+    "lora_down.weight",
+    "lora_up.weight",
+    "alpha",
+)
+
+
+def flux3_module_name(stem: str) -> tuple[str, bool]:
+    if stem in _FLUX3_EXACT:
+        return _FLUX3_EXACT[stem], stem == _FLUX3_SWAPPED
+    name = stem
+    for old, new in _FLUX3_PREFIXES:
+        if name == old[:-1]:
+            name = new[:-1]
+            break
+        if name.startswith(old):
+            name = new + name[len(old) :]
+            break
+    if name.endswith(".lin"):
+        name = name[: -len(".lin")] + ".linear"
+    for old, new in _FLUX3_LEAVES:
+        if name.endswith("." + old):
+            name = name[: -len(old)] + new
+            break
+    return name, False
+
+
+def _flux3_kohya_stem(flat: str, names: set) -> tuple[str, bool]:
+    tokens = flat.split("_")
+    if len(tokens) > 16:
+        raise ValueError(f"LoRA key {flat} names no layer of this FLUX.3 model")
+    found = set()
+    for mask in range(1 << (len(tokens) - 1)):
+        path = tokens[0] + "".join(
+            ("." if mask >> i & 1 else "_") + token for i, token in enumerate(tokens[1:])
+        )
+        target = flux3_module_name(path)
+        if target[0] in names:
+            found.add(target)
+    if len(found) != 1:
+        raise ValueError(f"LoRA key {flat} names no single layer of this FLUX.3 model")
+    return next(iter(found))
+
+
+def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
+    suffix = next((s for s in _LORA_SUFFIXES if key.endswith("." + s)), None)
+    if suffix is None:
+        return None
+    stem = key[: -len(suffix) - 1]
+    for prefix, layout in (
+        ("lora_unet_", "kohya"),
+        ("model.diffusion_model.", "bfl-model"),
+        ("diffusion_model.", "bfl"),
+        ("transformer.", "diffusers"),
+    ):
+        if stem.startswith(prefix):
+            return layout, stem[len(prefix) :], suffix
+    return None
+
+
+def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
+    """None when diffusers' own loader already reads the whole file."""
+    import torch
+
+    split = {key: _flux3_split(key) for key in raw}
+    if any(v is None for v in split.values()):
+        return None  # DoRA scales, full deltas and unknown prefixes are left to diffusers' loader.
+    names = _module_names(pipe.transformer)
+
+    def plain_bfl(module: str) -> bool:
+        target, swap = flux3_module_name(module)
+        if swap or target not in names:
+            return False
+        try:
+            from diffusers.loaders.lora_conversion_utils import (
+                _convert_non_diffusers_flux3_lora_to_diffusers,
+            )
+        except ImportError:
+            return False
+        (converted,) = _convert_non_diffusers_flux3_lora_to_diffusers(
+            {f"diffusion_model.{module}.lora_A.weight": None}
+        )
+        return converted == f"transformer.{target}.lora_A.weight"
+
+    if all(
+        suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
+        # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
+        and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
+        for layout, module, suffix in split.values()
+    ):
+        return None
+    renamed: dict = {}
+    swapped: set = set()
+    resolved: dict = {}
+    for key, (layout, module, suffix) in split.items():
+        if (layout, module) not in resolved:
+            if layout == "kohya":
+                target = _flux3_kohya_stem(module, names)
+            else:
+                target = flux3_module_name(module)
+                if target[0] not in names:
+                    raise ValueError(f"LoRA key {key} names no layer of this FLUX.3 model")
+            resolved[(layout, module)] = target
+        target, swap = resolved[(layout, module)]
+        if swap:
+            swapped.add(target)
+        out_key = f"transformer.{target}.{suffix}"
+        if out_key in renamed:
+            raise ValueError(f"LoRA key {key} names a layer another key already adapts ({target})")
+        renamed[out_key] = raw[key]
+    normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], _rewrite_metadata(path))
+    for target in swapped:
+        for key in (f"transformer.{target}.lora_B.weight", f"transformer.{target}.lora_B.bias"):
+            t = normalized.get(key)
+            if t is not None:
+                shift, scale = t.chunk(2, dim = 0)
+                normalized[key] = torch.cat((scale, shift), dim = 0).contiguous()
+    return normalized
+
+
+def _load_flux3(pipe: Any, path: str, name: str) -> None:
+    try:
+        raw = read_lora_file(path)
+    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+        raw = None
+    native = None if raw is None else _flux3_native_lora(pipe, raw, path)
+    _load_lora_weights(pipe, path if native is None else native, name)
+    _require_loaded(pipe, name)
 
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
-    """One file under ``name``: plain LoRA via ``pipe.load_lora_weights``, LoKR modules as ``KronLinear`` slots."""
+    from .diffusion_lora_addmm import install as _install_lora_addmm
+    from .diffusion_lora_addmm import prepare as _prepare_lora_sum
+
+    _install_lora_addmm()
+    _prepare_lora_sum()
     _remember_requires_grad(pipe)
+    if family not in NORMALIZED_FAMILIES:
+        check_alphas(path, name)  # the normalised families fold alpha themselves
     if family == IDEOGRAM4_FAMILY:
         _load_ideogram4(pipe, path, name)
         return
+    if family == QWEN21_FAMILY:
+        _load_qwen21(pipe, path, name)
+        return
+    if family in FLUX3_FAMILIES:
+        _load_flux3(pipe, path, name)
+        return
+    if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
+        return
     if family not in NORMALIZED_FAMILIES:
-        pipe.load_lora_weights(path, adapter_name = name)
+        filled = _fill_missing_alphas(path)
+        _load_lora_weights(pipe, path if filled is None else filled, name)
+        _require_loaded(pipe, name)
         return
     raw = read_lora_file(path)
-    lokr, rest = split_lokr(_dotted_kohya_keys(pipe, raw, family))
-    plain = normalize_lora(rest, family)
+    dotted = _dotted_kohya_keys(pipe, raw, family)
+    if family == "krea-2":
+        dotted = krea2_drop_unused_projections(dotted, pipe.transformer)
+    lokr, rest = split_lokr(dotted)
+
+    def normalized(metadata: Optional[dict] = None) -> dict:
+        out = normalize_lora(rest, family, metadata)
+        return krea2_fused_qkv(pipe.transformer, out) if family == "krea-2" else out
+
+    plain = normalized()
     if not any(".lora_" in k for k in plain):
         plain = {}
     if plain:
@@ -652,16 +1337,15 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         ):
             metadata = read_lora_metadata(path)
             if metadata is not None:
-                plain = normalize_lora(rest, family, metadata)
+                plain = normalized(metadata)
         # PEFT injects only into bare Linears: unwrap LoKR while it runs, then rewrap whatever sits there now.
         wrappers = _unwrap_kron(pipe)
         try:
-            pipe.load_lora_weights(path if unchanged else plain, adapter_name = name)
+            _load_lora_weights(pipe, path if unchanged else plain, name)
         finally:
             _rewrap_kron(wrappers)
             if wrappers:
                 _refresh_group_offload(_kron_roots(pipe))
-        # diffusers drops keys outside the components it loads into without an error.
         if not _adapter_loaded(pipe, name):
             raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
     if lokr:
@@ -684,8 +1368,7 @@ def _kron_roots(pipe: Any) -> list:
 
 
 def _refresh_group_offload(roots: list) -> None:
-    """Re-apply group offloading on ``roots`` (as diffusers does after PEFT injection): groups list their tensors when
-    applied, so LoKR buffers added or dropped since would be missed."""
+    """Group offloading lists tensors when applied, so re-apply it after LoKR buffers change."""
     if not roots:
         return
     from diffusers.hooks.group_offloading import _maybe_remove_and_reapply_group_offloading
@@ -720,7 +1403,6 @@ def kron_names(pipe: Any) -> tuple[str, ...]:
 
 
 def set_adapter_weights(pipe: Any, names: list, weights: list) -> None:
-    """``pipe.set_adapters`` for both kinds; a LoKR-only name has no PEFT adapter to set."""
     set_kron_weights(pipe, dict(zip(names, weights)))
     kron_only = pipe.__dict__.get(KRON_ONLY_ATTR, set())
     pairs = [(n, w) for n, w in zip(names, weights) if n not in kron_only]
@@ -735,7 +1417,6 @@ def kron_only_selection(pipe: Any) -> bool:
 
 
 def set_kron_weights(pipe: Any, weights: dict) -> None:
-    """Every LoKR adapter's weight (name -> weight; an omitted name is 0, as a pinned PEFT scale is)."""
     for adapter_name, adapters in pipe.__dict__.get(KRON_ATTR, {}).items():
         for adapter in adapters:
             adapter.set_weight(float(weights.get(adapter_name, 0.0)))
@@ -750,6 +1431,6 @@ def unload_adapters(pipe: Any) -> None:
     try:
         pipe.unload_lora_weights()
     finally:
-        # Without this an attach + detach does not reproduce the render before it (HiDream-I1's to_out).
+        # Without this an attach + detach does not reproduce the render before it.
         _restore_requires_grad(pipe)
     _refresh_group_offload(roots)

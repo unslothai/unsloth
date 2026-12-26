@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding under DDP (gloo, world 2): gradients stay synced and replicas stay bitwise equal.
-
-Stepping a weight through a float32 copy must never change the weight's .data dtype: that resets its
-AccumulateGrad node, which holds DDP's allreduce hook, so from the next backward the ranks would train on
-their own gradients and drift apart."""
+"""A .data dtype change resets AccumulateGrad, which holds DDP's allreduce hook."""
 
 import hashlib
 import importlib.util
@@ -25,7 +21,7 @@ ROOT = str(Path(__file__).resolve().parents[1])
 
 
 def _init(rank, world, port):
-    # Not the shared gloo helpers: importing those hides the GPU from spawned ranks, and the CUDA cases need it.
+    # Not the shared gloo helpers: importing them hides the GPU from spawned ranks.
     import datetime
 
     import torch.distributed as dist
@@ -62,9 +58,10 @@ def _digest(tensors):
     return h.hexdigest()[:16]
 
 
-def _worker(rank, world, port, out, root, device, optim, fused):
+def _worker(rank, world, port, out, root, device, optim, fused, fused_bnb):
     try:
         os.environ["UNSLOTH_BF16_SR_FUSED"] = fused
+        os.environ["UNSLOTH_BF16_SR_FUSED_BNB"] = fused_bnb
         os.environ.pop("UNSLOTH_BF16_STOCHASTIC_ROUNDING", None)
         dist = _init(rank, world, port)
         path = os.path.join(root, "unsloth/optimizers/bf16_stochastic_rounding.py")
@@ -83,7 +80,7 @@ def _worker(rank, world, port, out, root, device, optim, fused):
         else:
             opt = torch.optim.AdamW(params, lr = 1e-3, weight_decay = 0.01)
         assert sr.enable_bf16_stochastic_rounding(opt, seed = 7, verbose = False) == len(params)
-        g = torch.Generator().manual_seed(100 + rank)  # different data per rank
+        g = torch.Generator().manual_seed(100 + rank)
         steps = []
         for _ in range(STEPS):
             x = torch.randn(8, 16, generator = g).to(device = device, dtype = torch.bfloat16)
@@ -100,6 +97,7 @@ def _worker(rank, world, port, out, root, device, optim, fused):
                     "steps": gathered,
                     "fused": opt.__dict__.get("_unsloth_sr_fused_steps", 0),
                     "rounds": opt.__dict__.get("_unsloth_sr_triton_rounds", 0),
+                    "bnb_fused": opt.__dict__.get("_unsloth_sr_bnb_fused_steps", 0),
                 }
             )
         dist.destroy_process_group()
@@ -107,33 +105,53 @@ def _worker(rank, world, port, out, root, device, optim, fused):
         out.put({"error": traceback.format_exc()[-3000:]})
 
 
+# (device, optim, FUSED, FUSED_BNB, one-pass AdamW steps, round-kernel rounds, one-kernel bnb steps)
 CASES = [
-    pytest.param("cpu", "adamw", "1", 0, 0, id = "cpu-adamw-float32-route"),
+    pytest.param("cpu", "adamw", "1", "1", 0, 0, 0, id = "cpu-adamw-float32-route"),
     pytest.param(
-        "cuda", "adamw", "1", STEPS * 4, 0, id = "cuda-adamw-one-pass", marks = pytest.mark.gpu
+        "cuda", "adamw", "1", "1", STEPS * 4, 0, 0, id = "cuda-adamw-one-pass", marks = pytest.mark.gpu
     ),
-    pytest.param("cuda", "adamw", "0", 0, 0, id = "cuda-adamw-float32-route", marks = pytest.mark.gpu),
     pytest.param(
-        "cuda", "adamw8bit", "1", 0, STEPS * 4, id = "cuda-bitsandbytes", marks = pytest.mark.gpu
+        "cuda", "adamw", "0", "1", 0, 0, 0, id = "cuda-adamw-float32-route", marks = pytest.mark.gpu
+    ),
+    pytest.param(
+        "cuda",
+        "adamw8bit",
+        "1",
+        "1",
+        0,
+        0,
+        STEPS * 4,
+        id = "cuda-bitsandbytes",
+        marks = pytest.mark.gpu,
+    ),
+    pytest.param(
+        "cuda",
+        "adamw8bit",
+        "1",
+        "0",
+        0,
+        STEPS * 4,
+        0,
+        id = "cuda-bitsandbytes-float32-copy",
+        marks = pytest.mark.gpu,
     ),
 ]
 
 
-@pytest.mark.parametrize("device, optim, fused, fused_steps, rounds", CASES)
+@pytest.mark.parametrize("device, optim, fused, fused_bnb, fused_steps, rounds, bnb_fused", CASES)
 def test_ddp_replicas_stay_synced_with_stochastic_rounding(
-    device, optim, fused, fused_steps, rounds
+    device, optim, fused, fused_bnb, fused_steps, rounds, bnb_fused
 ):
     if device == "cuda":
         if not has_real_cuda():
             pytest.skip("requires CUDA (both ranks share one GPU over gloo)")
         if sys.platform == "win32":
-            # Windows gloo crashes a spawned rank on GPU-tensor collectives before any assertion
-            # (0xC0000005 on ROCm, base and head alike); the CPU case covers the fix there.
             pytest.skip("gloo collectives on GPU tensors are not supported on Windows")
         pytest.importorskip("triton")
     if optim == "adamw8bit":
         pytest.importorskip("bitsandbytes")
-    results = _spawn(_worker, ROOT, device, optim, fused)
+    results = _spawn(_worker, ROOT, device, optim, fused, fused_bnb)
     assert len(results) == 1 and "error" not in results[0], results
     r = results[0]
     ranks = r["steps"]
@@ -141,4 +159,4 @@ def test_ddp_replicas_stay_synced_with_stochastic_rounding(
         assert a[2] and b[2], f"weights left bfloat16 at step {step}"
         assert a[0] == b[0], f"gradients not synced at step {step}: {a[0]} vs {b[0]}"
         assert a[1] == b[1], f"replicas differ after step {step}"
-    assert r["fused"] == fused_steps and r["rounds"] == rounds, r
+    assert r["fused"] == fused_steps and r["rounds"] == rounds and r["bnb_fused"] == bnb_fused, r

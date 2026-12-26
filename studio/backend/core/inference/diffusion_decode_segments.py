@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Run each image VAE decode in one expandable allocator segment (Linux CUDA, native allocator): its growing
-activations and cuDNN workspaces otherwise each map a new fixed segment (SDXL 1024^2: 11.3 -> 10.1 GiB reserved).
-UNSLOTH_DIFFUSION_DECODE_EXPANDABLE=0 turns it off.
-
-Denoise-phase-sized streamed placements use expandable segments for the whole load (``engage_streamed``): fixed
-segments cached ~1.9 GiB of churn (FLUX.3 Klein int8, L4 6 GiB), evicting resident blocks every render.
-UNSLOTH_DIFFUSION_STREAMED_EXPANDABLE=0 turns it off."""
+"""Expandable allocator segments (Linux CUDA, native) for image VAE decode, streamed placements and video loads."""
 
 from __future__ import annotations
 
@@ -18,6 +12,7 @@ import threading
 from typing import Any, Iterator, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 DECODE_EXPANDABLE_ENV = "UNSLOTH_DIFFUSION_DECODE_EXPANDABLE"
 STREAMED_EXPANDABLE_ENV = "UNSLOTH_DIFFUSION_STREAMED_EXPANDABLE"
@@ -28,8 +23,9 @@ _lock = threading.Lock()
 _depth = 0
 _usable: Optional[bool] = None
 _restore: Optional[str] = None
-# settings restored by release_streamed; None = not engaged
 _streamed: Optional[str] = None
+# owners of the streamed engagement; the last release restores the settings
+_owners: set = set()
 STATS = {"engaged": 0, "skipped": 0, "streamed": 0}
 
 
@@ -55,7 +51,7 @@ def _conf_keys(value: str) -> dict:
 
 
 def _allocator_configured() -> bool:
-    """Options a runtime setting would reset; a bare ``expandable_segments:True`` (unsloth_zoo, after CUDA init) is not."""
+    """Options a runtime setting would reset; a bare ``expandable_segments:True`` is not one."""
     for name in _ALLOC_CONF_VARS:
         keys = _conf_keys(os.environ.get(name) or "")
         if any(k != "expandable_segments" for k in keys):
@@ -98,7 +94,7 @@ def _decide(torch: Any) -> bool:
 
 
 def _live_settings(torch: Any) -> Optional[str]:
-    """Live settings string (torch >= 2.6, runtime sets included) if expandable segments are off and nothing else is set."""
+    """Needs torch >= 2.6; None unless expandable segments are off and nothing else is set."""
     if _allocator_configured():
         return None
     try:
@@ -107,7 +103,7 @@ def _live_settings(torch: Any) -> Optional[str]:
         last = live["PYTORCH_CUDA_ALLOC_CONF"]
         if live["expandable_segments"] is not False or not isinstance(last, str):
             return None
-        # Setting the flag resets max_split_size / roundup / gc threshold: a string setting any option is left alone.
+        # Setting the flag resets max_split_size / roundup / gc threshold.
         if any(k != "expandable_segments" for k in _conf_keys(last)):
             return None
     except Exception:  # noqa: BLE001
@@ -116,7 +112,7 @@ def _live_settings(torch: Any) -> Optional[str]:
 
 
 def _put_back(torch: Any, live: str) -> None:
-    """A set that does not name the flag leaves it as is, so switch it off first, then restore the exact string."""
+    """A set that does not name the flag leaves it as is, so switch it off first."""
     setter = _setter(torch)
     if "expandable_segments" not in _conf_keys(live):
         setter("expandable_segments:False")
@@ -135,8 +131,9 @@ def _cuda_tensor(z: Any) -> bool:
 def _busy(torch: Any) -> bool:
     try:
         compiler = getattr(torch, "compiler", None)
-        if compiler is not None and compiler.is_compiling():
-            return True
+        if compiler is not None and compiler.is_compiling():  # per-thread below
+            if torch is not sys.modules.get("torch") or _thread_compiling():
+                return True
         return bool(torch.cuda.is_current_stream_capturing())
     except Exception:  # noqa: BLE001
         return True
@@ -193,9 +190,9 @@ def streamed_enabled() -> bool:
     )
 
 
-def engage_streamed() -> bool:
-    """Expandable segments until ``release_streamed`` (Linux CUDA, native allocator). True if engaged."""
-    global _usable, _streamed
+def engage_streamed(owner: str = "image") -> bool:
+    """The caller must release with ``release_streamed(owner)``. True if engaged."""
+    global _usable, _streamed, _owners
     if not streamed_enabled():
         return False
     torch = _torch()
@@ -203,6 +200,7 @@ def engage_streamed() -> bool:
         return False
     with _lock:
         if _streamed is not None:
+            _owners.add(owner)
             return True
         if _usable is None:
             _usable = _decide(torch)
@@ -217,16 +215,20 @@ def engage_streamed() -> bool:
             _usable = False
             return False
         _streamed = live
+        _owners = {owner}
         STATS["streamed"] += 1
     return True
 
 
-def release_streamed() -> bool:
+def release_streamed(owner: str = "image") -> bool:
     global _usable, _streamed
     torch = _torch()
     with _lock:
-        if _streamed is None or torch is None or _depth > 0:
+        if _streamed is None or torch is None or _depth > 0 or owner not in _owners:
             return False
+        _owners.discard(owner)
+        if _owners:
+            return True
         try:
             _put_back(torch, _streamed)
         except Exception:  # noqa: BLE001

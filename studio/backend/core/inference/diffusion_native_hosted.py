@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offloaded int8 denoiser read from the hosted int8 checkpoint as native Linears.
-
-Offload hooks cannot move torchao weights, so an offloaded load used to fetch the dense bf16 shards and quantise them
-at load (LTX-2.5: 36 GB staged, ~100 s of build, then a 23 GB cache write). The hosted file already holds per-row int8
-codes and float32 scales of the same ConvRot-rotated weights, which is exactly what ``NativeWeightOnlyLinear`` stores:
-this reads them into native Linears with the same layer set, rotation and activation path as the runtime build.
-
-Wan2.2-T2V-A14B's hosted int8 pair is an older torchao W8A8 ``.pt`` pickle (no rotation, per-row scales, per-token
-int8 activations): ``_load_native_from_pickle`` reads it into the same native Linears unrotated. Its codes are the
-resident torchao load's, not the runtime ConvRot build's, so its frames differ from the native cache's."""
+"""Reads hosted int8 checkpoints as native Linears, since offload hooks cannot move torchao weights."""
 
 from __future__ import annotations
 
@@ -22,7 +13,7 @@ NATIVE_HOSTED_ENV = "UNSLOTH_VIDEO_NATIVE_HOSTED"
 _QDATA = "._weight_qdata"
 _SCALE = "._weight_scale"
 _ZERO_POINT = "._weight_zero_point"
-# Int8Tensor payloads that would change the activation math (static / pre-scaled activations): refused.
+# Int8Tensor payloads that would change the activation math: refused.
 _ACT_PAYLOADS = (
     "._weight_act_quant_scale",
     "._weight_act_quant_zero_point",
@@ -36,28 +27,35 @@ def native_hosted_enabled() -> bool:
 
 
 def native_hosted_family(fam: Any) -> bool:
-    """Whether ``fam`` opted in (ConvRot safetensors or an unrotated W8A8 pickle) and the switch is on."""
     return bool(getattr(fam, "native_offload_from_hosted_int8", False)) and native_hosted_enabled()
 
 
 def native_hosted_pickle(fam: Any) -> bool:
-    """Whether ``fam``'s hosted int8 file is a torchao W8A8 pickle (reading it needs a real torchao)."""
+    """Whether fam's hosted int8 file is a torchao W8A8 pickle, which needs a real torchao to read."""
     return bool(getattr(fam, "native_offload_hosted_int8_pickle", False))
 
 
-def _log(logger: Any, level: str, msg: str) -> None:
+def _log(
+    logger: Any,
+    level: str,
+    msg: str,
+    tag: str = "video.native_hosted",
+) -> None:
     if logger is not None:
-        getattr(logger, level)("video.native_hosted: %s", msg)
+        getattr(logger, level)("%s: %s", tag, msg)
 
 
 def hosted_metadata(path: str) -> Optional[dict]:
-    """The checkpoint's ``unsloth_metadata``, or None. Header only."""
+    """``safe_open`` maps the whole file: raises when system memory cannot hold that."""
     try:
         from safetensors import safe_open
         with safe_open(str(path), framework = "pt") as handle:
             raw = (handle.metadata() or {}).get("unsloth_metadata")
         return json.loads(raw) if raw else None
-    except Exception:  # noqa: BLE001 - unreadable: not usable
+    except Exception as exc:  # noqa: BLE001 - unreadable: not usable
+        from .diffusion_batched import is_host_memory_error
+        if is_host_memory_error(exc):
+            raise
         return None
 
 
@@ -106,9 +104,11 @@ def load_native_from_hosted(
     config_kwargs: Optional[dict] = None,
     base: Optional[str] = None,
     logger: Any = None,
+    tag: str = "video.native_hosted",
+    keep_fp32: bool = False,
+    compute_dtype: Any = None,
 ) -> Any:
-    """The native ``component`` built from hosted ``path``, or None (the caller falls back to the dense build). Never
-    raises. Refuses unless the file holds exactly the layers, rotation and activation path the runtime build makes."""
+    """None means the caller falls back to the dense build; raises only an allocation failure."""
     if not str(path).endswith(".safetensors"):
         return _load_native_from_pickle(
             path,
@@ -120,6 +120,7 @@ def load_native_from_hosted(
             config_kwargs = config_kwargs,
             base = base,
             logger = logger,
+            compute_dtype = compute_dtype,
         )
     try:
         import time
@@ -129,8 +130,14 @@ def load_native_from_hosted(
         t0 = time.perf_counter()
         meta = hosted_metadata(path)
         problem = metadata_refusal(meta, spec, family = family, component = component)
+        if not problem and base:
+            # A fine-tune's shapes load the official codes strict=True, so refuse another base here.
+            from .diffusion_prequant import _same_base_model
+            ckpt_base = meta.get("base_model_id")
+            if not ckpt_base or not _same_base_model(str(ckpt_base), str(base)):
+                problem = f"checkpoint base {ckpt_base!r}, not {base!r}"
         if problem:
-            _log(logger, "info", f"hosted int8 checkpoint not used ({problem})")
+            _log(logger, "info", f"hosted int8 checkpoint not used ({problem})", tag = tag)
             return None
         from accelerate import init_empty_weights
         from safetensors.torch import load_file
@@ -146,13 +153,13 @@ def load_native_from_hosted(
         with init_empty_weights(include_buffers = False):
             model = transformer_cls.from_config(config)
         group = int(spec["rot_group"])
-        # The runtime build's layer set (its require_bf16 holds: the whole load is bf16, checked above).
+        # Must match the runtime build's layer set.
         filter_fn = make_filter_fn(int(spec["min_features"]), tuple(spec["exclude_name_tokens"]))
         wanted = {name for name, mod in model.named_modules() if name and filter_fn(mod, name)}
         from .prequant_safetensors import UNSLOTH_ROOT_PREFIX
 
         state = load_file(str(path))
-        # Root-level tensors are stored prefixed (the torchao unflatten splits keys on dots).
+        # Root-level tensors are stored prefixed: the torchao unflatten splits keys on dots.
         for key in [k for k in state if k.startswith(UNSLOTH_ROOT_PREFIX)]:
             state[key[len(UNSLOTH_ROOT_PREFIX) :]] = state.pop(key)
         quantised = {key[: -len(_QDATA)] for key in state if key.endswith(_QDATA)}
@@ -162,6 +169,7 @@ def load_native_from_hosted(
                 "info",
                 f"hosted int8 checkpoint not used ({len(quantised)} quantised layers, the native build makes "
                 f"{len(wanted)}; e.g. {sorted(quantised ^ wanted)[:2]})",
+                tag = tag,
             )
             return None
         if any(key.endswith(_ACT_PAYLOADS) for key in state):
@@ -169,6 +177,7 @@ def load_native_from_hosted(
                 logger,
                 "info",
                 "hosted int8 checkpoint not used (it carries static activation scales)",
+                tag = tag,
             )
             return None
         modules = dict(model.named_modules())
@@ -179,6 +188,7 @@ def load_native_from_hosted(
                 logger,
                 "info",
                 "hosted int8 checkpoint not used (its rotated layers differ from the native build's)",
+                tag = tag,
             )
             return None
         parts: dict = {}
@@ -199,10 +209,11 @@ def load_native_from_hosted(
                     logger,
                     "info",
                     f"hosted int8 checkpoint not used ({fqn}: unexpected payload layout)",
+                    tag = tag,
                 )
                 return None
             parts[fqn + ".weight"] = HostedInt8Parts(codes, scale, zero)
-        # The torchao load checks the same recorded digests: corruption after build must not render.
+        # Corruption after the build must not render.
         if not _verify_packed_fingerprint(parts, meta, logger = logger, path = path):
             return None
         del parts
@@ -216,7 +227,7 @@ def load_native_from_hosted(
                 int(lin.out_features),
                 bias = lin.bias is not None,
                 device = "meta",
-                dtype = torch.bfloat16,
+                dtype = compute_dtype or torch.bfloat16,
             )
             codes = state.pop(fqn + _QDATA)
             scale = state.pop(fqn + _SCALE).to(torch.float32).reshape(-1).contiguous()
@@ -237,16 +248,34 @@ def load_native_from_hosted(
             state[fqn + ".weight_scale"] = scale.view(torch.int32)
         from .prequant_safetensors import _unviewed
 
-        # No-copy aliases: a view's base survives offload's ``.data =`` re-point and keeps the whole file mapped.
+        # No-copy aliases: a view's base survives offload re-pointing ``.data`` and keeps the whole file mapped.
         state = {key: _unviewed(value) for key, value in state.items()}
         model.load_state_dict(state, strict = True, assign = True)
         del state
         if any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers())):
-            _log(logger, "warning", "hosted int8 checkpoint left meta tensors; not used")
+            _log(logger, "warning", "hosted int8 checkpoint left meta tensors; not used", tag = tag)
             return None
-        if any(p.dtype != torch.bfloat16 for p in model.parameters() if p.is_floating_point()):
-            _log(logger, "info", "hosted int8 checkpoint not used (a non-bf16 dense tensor)")
+        # ``keep_fp32``: float32 also where a bf16 from_pretrained keeps it (``_keep_in_fp32_modules``).
+        kept = (
+            set(getattr(transformer_cls, "_keep_in_fp32_modules", None) or ())
+            if keep_fp32
+            else set()
+        )
+        if any(
+            p.dtype != torch.bfloat16
+            and not (p.dtype == torch.float32 and kept & set(name.split(".")))
+            for name, p in model.named_parameters()
+            if p.is_floating_point()
+        ):
+            _log(
+                logger, "info", "hosted int8 checkpoint not used (a non-bf16 dense tensor)", tag = tag
+            )
             return None
+        if compute_dtype is not None:
+            _hold_in_compute_dtype(model, compute_dtype, kept)
+        from .diffusion_int8_text_input import unpack_float_inputs
+
+        unpack_float_inputs(model, "int8", family, logger = logger)
         model.eval()
         try:
             model._unsloth_runtime_quant = "int8"
@@ -262,11 +291,84 @@ def load_native_from_hosted(
             "info",
             f"read {len(quantised)} int8 ConvRot layers of {component} from the hosted checkpoint as native "
             f"Linears in {time.perf_counter() - t0:.1f} s (no dense shards, no runtime quantise)",
+            tag = tag,
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
-        _log(logger, "warning", f"hosted int8 read failed: {type(exc).__name__}: {str(exc)[:200]}")
+        # Out of memory must surface: the dense load + quantise would need more.
+        raise_if_allocation_failure(exc)
+        _log(
+            logger,
+            "warning",
+            f"hosted int8 read failed: {type(exc).__name__}: {str(exc)[:200]}",
+            tag = tag,
+        )
         return None
+
+
+# PyTorch's CPU allocator raises a plain RuntimeError, not an OutOfMemory class.
+_HOST_ALLOC_FAILURE = ("can't allocate memory", "cannot allocate memory", "defaultcpuallocator")
+
+
+def is_allocation_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` or anything in its cause chain is a host or CUDA allocation failure."""
+    from .diffusion_batched import is_host_memory_error, is_oom_error
+
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, MemoryError) or getattr(cur, "errno", None) == 12:
+            return True
+        text = str(cur).lower()
+        if any(marker in text for marker in _HOST_ALLOC_FAILURE):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return is_oom_error(exc) or is_host_memory_error(exc)
+
+
+def raise_if_allocation_failure(exc: BaseException) -> None:
+    """Re-raise allocation failures: hosted readers must not fall back to a dense load, which needs more memory."""
+    if is_allocation_failure(exc):
+        raise exc
+
+
+def _hold_in_compute_dtype(
+    model: Any,
+    compute_dtype: Any,
+    kept: set,
+    *,
+    by_param: bool = False,
+) -> None:
+    """``by_param``: ``kept`` also matches parameter names, as diffusers does (Wan's ``scale_shift_table``)."""
+    import torch
+    for name, module in model.named_modules():
+        keep = bool(kept & set(name.split("."))) if name else False
+        want = torch.float32 if keep else compute_dtype
+        for pname, param in list(module.named_parameters(recurse = False)):
+            if by_param and not keep and pname in kept:
+                if param.is_floating_point() and param.dtype != torch.float32:
+                    setattr(
+                        module,
+                        pname,
+                        torch.nn.Parameter(param.detach().to(torch.float32), requires_grad = False),
+                    )
+                continue
+            if param.is_floating_point() and param.dtype != want:
+                setattr(
+                    module,
+                    pname,
+                    torch.nn.Parameter(param.detach().to(want), requires_grad = False),
+                )
+        for bname, buf in list(module.named_buffers(recurse = False)):
+            if (
+                buf is not None
+                and buf.is_floating_point()
+                and buf.dtype != want
+                and bname != "rot_h"
+                and bname not in getattr(module, "_non_persistent_buffers_set", ())
+            ):
+                module._buffers[bname] = buf.to(want)
 
 
 _PICKLE_ACT_QUANT = "_int8_symm_per_token_reduced_range_quant"
@@ -278,11 +380,7 @@ def _is_zero(t: Any) -> bool:
 
 
 def int8_weight_parts(name: str, value: Any) -> Optional[tuple]:
-    """``(codes [n, k] int8, scale [n])`` of a torchao W8A8 weight, None for a plain tensor; raises on other layouts.
-
-    Reads the v1 ``LinearActivationQuantizedTensor`` (torchao <= 0.17) and the v2 ``Int8Tensor`` the legacy pickle
-    decoder rebuilds on torchao >= 0.18. Anything this cannot describe exactly (asymmetric, weight-only, static
-    activation scales, a non per-row block, a non per-token activation) raises."""
+    """(codes [n, k] int8, scale [n]) of a torchao W8A8 weight, None if plain; raises on other layouts."""
     import torch
 
     kind = type(value).__name__
@@ -342,9 +440,9 @@ def _load_native_from_pickle(
     config_kwargs: Optional[dict],
     base: Optional[str],
     logger: Any,
+    compute_dtype: Any = None,
 ) -> Any:
-    """``load_native_from_hosted`` for a hosted torchao W8A8 ``.pt``: the same checks as the resident torchao read
-    (format, scheme, base, filter, component, fingerprint), plus the runtime build's layer set. Never raises."""
+    """Torchao W8A8 .pt reader: the resident torchao read's checks plus the runtime build's layer set; never raises."""
     try:
         import time
 
@@ -374,7 +472,7 @@ def _load_native_from_pickle(
         from .diffusion_native_quant import native_linear_class
         from .diffusion_transformer_quant import make_filter_fn
 
-        # mmap: a full read holds both 14 GB experts as anonymous memory before offload pins its copies.
+        # mmap: a full read holds both experts as anonymous memory before offload pins its copies.
         ckpt = pq._read_prequant_for(str(path), "cpu", logger, host_copy_follows = True)
         if not pq._validate_checkpoint(
             ckpt,
@@ -444,7 +542,7 @@ def _load_native_from_pickle(
                 int(lin.out_features),
                 bias = lin.bias is not None,
                 device = "meta",
-                dtype = torch.bfloat16,
+                dtype = compute_dtype or torch.bfloat16,
             )
             layer = cls(stand_in, "int8", act_int8 = True, rot_group = 0, codes = codes, scale = scale)
             setattr(parent, leaf, layer)
@@ -455,7 +553,7 @@ def _load_native_from_pickle(
         if any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers())):
             _log(logger, "warning", "hosted int8 checkpoint left meta tensors; not used")
             return None
-        # The class's fp32 modules (Wan: time_embedder, scale_shift_table, norm2) stay fp32; other non-bf16 is refused.
+        # The class's fp32 modules stay fp32; other non-bf16 is refused.
         keep_fp32 = set(getattr(transformer_cls, "_keep_in_fp32_modules", None) or ())
         stray = [
             name
@@ -471,6 +569,8 @@ def _load_native_from_pickle(
                 f"hosted int8 checkpoint not used (non-bf16 dense tensor {stray[0]})",
             )
             return None
+        if compute_dtype is not None and compute_dtype != torch.bfloat16:
+            _hold_in_compute_dtype(model, compute_dtype, keep_fp32, by_param = True)
         model.eval()
         try:
             model._unsloth_runtime_quant = "int8"
@@ -489,5 +589,6 @@ def _load_native_from_pickle(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
+        raise_if_allocation_failure(exc)
         _log(logger, "warning", f"hosted int8 read failed: {type(exc).__name__}: {str(exc)[:200]}")
         return None

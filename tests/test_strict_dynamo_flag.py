@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Strict Dynamo regions (block compile's first call, the prefix grouper's checked call) turn suppress_errors off,
-and still run on torch builds without that flag (AMD's ROCm torch 2.11): patching a missing flag raised, which
-block compile took as a compile failure and demoted every block to the stock forward."""
-
 import pathlib
 import re
 import types
@@ -31,7 +27,6 @@ def test_strict_region_turns_suppress_errors_off(module, monkeypatch):
 
 @pytest.mark.parametrize("module", [BC, PG], ids = ["block_compile", "prefix_grouper"])
 def test_strict_region_runs_without_the_flag(module, monkeypatch):
-    # A config without the flag, whose patch() raises the way torch's does for an unknown key.
     def patch(**changes):
         raise AttributeError(f"torch._dynamo.config.{next(iter(changes))} does not exist")
 

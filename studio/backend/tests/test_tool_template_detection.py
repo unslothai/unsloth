@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool detection reads Jinja syntax and deliberately over-approximates; it must never raise."""
-
 from __future__ import annotations
 
 import sys
@@ -16,6 +14,7 @@ if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
 from core.inference.template_capabilities import (  # noqa: E402
+    show_tools,
     template_supports_tools,
 )
 
@@ -32,7 +31,6 @@ def _published(name):
 
 
 def _renders_catalog(template, **context):
-    """Ground truth: does rendering this actually put a tool name in the output?"""
     environment = Environment(extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"])
     output = environment.from_string(template).render(tools = list(TOOLS), **context)
     return "get_weather" in output
@@ -41,9 +39,7 @@ def _renders_catalog(template, **context):
 @pytest.mark.parametrize(
     ("name", "detected"),
     [
-        # Aliases the catalog and renders the alias; no marker matched. The bug.
         ("granite-3.3", True),
-        # Namespace field filled inside the guard, rendered outside; the marker scan said yes.
         ("lfm2-tool", True),
         # Names a `tools` variable but never renders anything derived from it.
         ("phi-4-mini", False),
@@ -54,8 +50,6 @@ def test_published_templates(name, detected):
 
 
 def test_lfm2_really_does_render_its_catalog():
-    """Pins the ground truth rather than the detector. LiquidAI/LFM2-1.2B-Tool is a
-    tool-calling model, and reporting it tool-less is the bug this file is about."""
     environment = Environment(extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"])
     rendered = environment.from_string(_published("lfm2-tool")).render(
         tools = list(TOOLS),
@@ -67,7 +61,6 @@ def test_lfm2_really_does_render_its_catalog():
 
 
 def test_granite_really_does_render_its_catalog():
-    """Pins Jinja's real rendering, not the detector, so it outlives detector changes."""
     environment = Environment(extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"])
     rendered = environment.from_string(_published("granite-3.3")).render(
         tools = list(TOOLS),
@@ -122,7 +115,7 @@ def test_guard_spellings(template, detected):
         ("{% set ns = namespace(c=none) %}{% set ns.c = tools %}{{ ns.c|tojson }}", True),
         ("{% set ns = namespace(c=none) %}{% set ns.c = messages %}{{ ns.c|tojson }}", False),
         ("{% set a, b = tools, none %}{{ a|tojson }}", True),
-        # Skipping the branch leaves the catalog bound, so a rebinding inside must not leak.
+        # A rebinding inside a skippable branch must not leak; the catalog stays bound.
         ("{% if legacy %}{% set tools = none %}{% endif %}{{ tools|tojson }}", True),
         ("{% if legacy %}{% set tools = none %}{% else %}{{ tools|tojson }}{% endif %}", True),
         (
@@ -148,7 +141,6 @@ def test_guard_spellings(template, detected):
             False,
         ),
         ("{% if x %}{% set tools = none %}{% else %}prose{% endif %}{{ tools|tojson }}", True),
-        # Undefined after `{% endfor %}`, so it carries nothing out.
         ("{% for t in tools %}{% endfor %}{{ t|tojson }}", False),
         (
             "{% for t in tools %}{% endfor %}{% for t in messages %}{{ t.content }}{% endfor %}",
@@ -233,7 +225,6 @@ def test_names_carrying_the_catalog(template, detected):
     ],
 )
 def test_positives_match_a_real_render(template):
-    """Every case claimed positive here really does emit a tool name."""
     assert _renders_catalog(template, item = {}, message = {}, messages = [], legacy = False)
     assert template_supports_tools(template) is True
 
@@ -247,21 +238,18 @@ def test_positives_match_a_real_render(template):
     ],
 )
 def test_known_over_approximations_answer_yes(template):
-    """Over-approximations answer yes: a wrongly shown tool control is re-checked, not wrongly hidden."""
+    """A wrongly shown tool control is re-checked, not wrongly hidden."""
     assert not _renders_catalog(template, item = {}, message = {}, messages = [])
     assert template_supports_tools(template) is True
 
 
 def test_a_guarded_branch_counts_even_without_naming_the_catalog():
-    """`{% if tools %}<prose>{% endif %}` renders no schema but is still telling the
-    model it has tools, so it counts. Asserted because it looks like a false positive
-    and is not one."""
     template = "{% if tools %}You may call tools.{% endif %}"
     assert not _renders_catalog(template)
     assert template_supports_tools(template) is True
 
 
-# Named, not generated: Windows refuses PYTEST_CURRENT_TEST over 32767 chars.
+# Named ids: Windows refuses PYTEST_CURRENT_TEST over 32767 chars.
 @pytest.mark.parametrize(
     "template",
     [
@@ -277,18 +265,17 @@ def test_a_guarded_branch_counts_even_without_naming_the_catalog():
     ],
 )
 def test_hostile_templates_never_raise(template):
-    """Runs on the GGUF metadata read and llama-server launch, so it must never raise."""
     assert template_supports_tools(template) in (True, False)
 
 
 @pytest.mark.parametrize("template", [None, 123, b"bytes", {"default": "x"}, [{"name": "x"}]])
 def test_non_string_templates_are_turned_away(template):
-    """Unhashable template maps and lists: the type check must sit outside the cache."""
+    """Unhashable inputs: the type check must sit outside the cache."""
     assert template_supports_tools(template) is False
 
 
 def test_a_string_subclass_cannot_escape_the_fail_closed_branch():
-    """Only exact str passes: a str subclass's own __hash__ or __contains__ could run unguarded."""
+    """A str subclass's own __hash__ or __contains__ could run unguarded."""
 
     class NoHash(str):
         __hash__ = None
@@ -311,16 +298,13 @@ def test_a_string_subclass_cannot_escape_the_fail_closed_branch():
     ],
 )
 def test_line_endings_and_byte_order_marks_do_not_change_the_verdict(template):
-    """Line endings and a BOM must not change the verdict; detection reads syntax, not bytes."""
     base = template_supports_tools(template)
     assert template_supports_tools(template.replace("\n", "\r\n")) is base
     assert template_supports_tools("﻿" + template) is base
 
 
 def test_the_generation_tag_still_parses():
-    """`{% generation %}` marks the assistant span for training masks and is not a
-    real Jinja tag. Without the extension the template fails to parse and the
-    fail-closed branch would turn tools off. HuggingFaceTB/SmolLM3-3B needs this."""
+    """Without the extension `{% generation %}` fails to parse, turning tools off."""
     template = (
         "{% if tools %}{{ tools|tojson }}{% endif %}"
         "{% generation %}{{ message.content }}{% endgeneration %}"
@@ -329,7 +313,6 @@ def test_the_generation_tag_still_parses():
 
 
 def test_unrelated_conditions_do_not_degrade():
-    """Unrelated guards must not fork state per condition; Qwen3-Coder-30B catches any blow-up."""
     template = (
         "".join("{%% if flag%d %%}plain{%% endif %%}" % index for index in range(300))
         + "{% if tools %}{{ tools|tojson }}{% endif %}"
@@ -343,3 +326,69 @@ def test_the_cache_is_keyed_on_the_template_text():
     assert template_supports_tools(template) is True
     assert template_supports_tools("".join([template])) is True
     assert template_supports_tools.cache_info().hits >= 1
+
+
+# Never reads `tools`; the leading newline is deliberate.
+OWN_NAMES = (
+    "\n{% generation %}{% if code_tools is defined or json_tools is defined %}<tools>"
+    "{% for t in json_tools %}{{ t | string }}{% endfor %}{% endif %}{% endgeneration %}"
+    "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% endfor %}"
+    "{% if add_generation_prompt %}[assistant]{% endif %}"
+)
+
+
+def _render(template, **context):
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+    asked = [{"role": "user", "content": "hi"}]
+    return compile_runtime_chat_template(template, trim_blocks = True).render(
+        messages = asked, add_generation_prompt = True, **context
+    )
+
+
+def test_a_template_with_its_own_name_for_tools_gets_them():
+    shown = show_tools(OWN_NAMES)
+    assert "get_weather" not in _render(OWN_NAMES, tools = TOOLS)
+    assert "get_weather" in _render(shown, tools = TOOLS)
+    assert _render(shown) == _render(OWN_NAMES)
+    own = [{"name": "mine"}]
+    assert _render(shown, tools = TOOLS, json_tools = own) == _render(OWN_NAMES, json_tools = own)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        *(_published(name) for name in ("granite-3.3", "lfm2-tool")),
+        "{% if tools %}{{ tools }}{% endif %}{{ json_tools }}",
+        "{% if tools and not xml_tools %}{% set xml_tools = tools %}{% endif %}{{ xml_tools }}",
+        "{% set my_tools = [] %}{{ my_tools }}{{ messages }}",
+        "{% if show_tools_hint %}hint{% endif %}{{ messages }}",
+        "{{ messages[0].content }}",
+        "{% if json_tools %}",
+        {"default": OWN_NAMES},
+        None,
+    ],
+)
+def test_every_other_template_stays_as_it_is(template):
+    assert show_tools(template) is None
+
+
+def test_the_template_the_model_runs_with_shows_the_tools(monkeypatch):
+    import transformers
+
+    from core.inference import llama_cpp
+    from core.inference.chat_template_helpers import resolve_native_chat_template
+
+    backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+    backend._chat_template, backend._model_identifier = OWN_NAMES, "m"
+    assert backend._effective_chat_template(None) == show_tools(OWN_NAMES)
+    assert backend._effective_chat_template(OWN_NAMES) == OWN_NAMES
+
+    class Loaded:
+        chat_template = OWN_NAMES
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return cls()
+
+    monkeypatch.setattr(transformers, "AutoTokenizer", Loaded)
+    assert resolve_native_chat_template({}, "org/model") == show_tools(OWN_NAMES)

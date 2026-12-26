@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit attention pick (sage, flash, cuDNN, native, INT8 On) is what runs, or the status says what ran instead
-and why. Routes, probes and kernels are stubs; the module census is real."""
+"""Routes, probes and kernels are stubs; the module census is real."""
 
 from __future__ import annotations
 
@@ -21,8 +20,6 @@ N_BLOCKS = 4
 
 
 class _Proc:
-    """A diffusers-style attention processor: the dispatcher backend it calls with."""
-
     def __init__(self):
         self._attention_backend = None
         self._parallel_config = None
@@ -79,7 +76,7 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(A, "_sage_version_too_old", lambda: None)
     monkeypatch.setattr(A, "_cudnn_attention_supported", lambda: True)
     monkeypatch.setattr(A, "_cuda_capability", lambda: (8, 9))
-    # the INT8 routes: each would take every module it is let at, so a call that should not run shows in the census
+    # Counts each INT8 route call: one that should not run shows up in the census.
     calls = {"auto": 0, "dispatch": 0, "requested": 0}
 
     def route_all(pipe, label):
@@ -135,7 +132,6 @@ def _load(
     target = None,
     int8_policy = None,
 ):
-    """What a load does: select, apply, then the status entry read off the modules."""
     target = target or _target()
     backend = A.select_attention_backend(target, requested, speed_active = True)
     engaged = A.apply_attention_backend(
@@ -145,9 +141,6 @@ def _load(
         {"attention_backend": A.attention_resolved_entry(requested, engaged, pipe, target = target)}
     )
     return engaged, A.annotate_attention_resolved(record, pipe)["attention_backend"]
-
-
-# ---------------------------------------------------------------- explicit sage wins, auto may race
 
 
 @pytest.mark.parametrize("build", ["pip", "hub"])
@@ -174,9 +167,6 @@ def test_auto_still_races_and_the_status_counts_the_winner(monkeypatch, _isolate
     assert engaged == I8.BACKEND and _isolated["auto"] == 1
     assert entry["source"] == "auto" and entry["value"] == I8.BACKEND
     assert entry["modules"] == N_BLOCKS and entry["routed"] == {I8.BACKEND: N_BLOCKS}
-
-
-# ---------------------------------------------------------------- sage cannot run: what ran and why
 
 
 def test_sage_missing_says_sdpa_ran_and_why(monkeypatch, _isolated):
@@ -249,14 +239,11 @@ def test_sage_on_another_platform_is_unsupported(monkeypatch, device, rocm, wher
     assert "needs an NVIDIA CUDA GPU" in entry["reason"] and where in entry["reason"]
 
 
-# ---------------------------------------------------------------- INT8 On, and never a backend with 0 modules
-
-
 def test_int8_on_over_explicit_sage_says_int8_ran(monkeypatch, _isolated):
     _sage_pip(monkeypatch)
     pipe = _pipe()
     engaged, entry = _load(pipe, "sage", int8_policy = "on")
-    # On layers the kernel over the pick, by design; the status says so instead of "sage, applied"
+    # On layers the INT8 kernel over the explicit pick by design, so status says so.
     assert engaged == I8.BACKEND and _isolated["dispatch"] == 1
     assert entry["value"] == I8.BACKEND and entry["status"] == "fell_back"
     assert (
@@ -311,9 +298,6 @@ def test_live_entry_follows_modules_that_moved(monkeypatch):
     live = A.live_attention_entry(entry, pipe, I8.BACKEND)
     assert live["value"] == "_native_cudnn" and live["modules"] == N_BLOCKS
     assert A.live_attention_entry(live, pipe, I8.BACKEND) is live
-
-
-# ---------------------------------------------------------------- the other explicit picks
 
 
 def test_explicit_native_and_cudnn_are_honored(_isolated):
@@ -371,7 +355,7 @@ def test_status_builders_use_the_census_entry():
 
 @pytest.mark.parametrize("response", ["DiffusionStatusResponse", "VideoStatusResponse"])
 def test_the_census_survives_the_status_response_model(response):
-    # the status routes return through the response model, which drops any field it does not declare
+    # Status routes return via the response model, which drops undeclared fields.
     import models.inference as M
 
     pipe = _pipe()
@@ -393,12 +377,8 @@ def test_the_census_survives_the_status_response_model(response):
     assert entry["routed"] == {"native": 1, "sage_hub": 3}
 
 
-# ---------------------------------------------------------------- no graph break, recompile or tensor op added
-
-
 class _CompiledDit(_Dit):
-    """A DiT whose forward reads each processor's backend and runs diffusers' attention dispatch, like the stock
-    processors: a status read that changed anything a traced forward reads would show as a recompile."""
+    """Any status read that changes what a traced forward reads would cause a recompile."""
 
     def forward(self, x):
         from diffusers.models.attention_dispatch import dispatch_attention_fn
@@ -453,7 +433,6 @@ def test_status_reads_add_no_graph_break_recompile_or_tensor_op(monkeypatch):
             return func(*args, **(kwargs or {}))
 
     with _Ops() as mode:
-        # everything the status path runs between renders: entry, census, live re-read, decline lookup
         entry = build_resolved_record(
             {"attention_backend": A.attention_resolved_entry("sage", None, pipe, target = _target())}
         )
@@ -467,3 +446,193 @@ def test_status_reads_add_no_graph_break_recompile_or_tensor_op(monkeypatch):
     compiled(x)
     assert (cnt.frame_count, cnt.op_count) == (frames, ops), "a status read recompiled the DiT"
     assert sum(counters["graph_break"].values()) == 0
+
+
+def _auto_cudnn_runs(monkeypatch):
+    monkeypatch.setattr(A, "_cudnn_serves_pipe", lambda *a, **k: True)
+    monkeypatch.setattr(A, "_native_dispatches_cudnn", lambda *a, **k: False)
+    monkeypatch.setattr(A, "_native_flash_measured_faster", lambda *a, **k: False)
+    monkeypatch.setattr(A, "available_sdpa_kernels", lambda *a, **k: (A.SDPA_FLASH, A.SDPA_CUDNN))
+
+
+def _load_like_studio(
+    pipe,
+    requested,
+    *,
+    speed = True,
+    int8_policy = "off",
+):
+    """Mirrors the image and video _load paths; keep it in sync with them."""
+    target = _target()
+    backend = A.select_attention_backend(target, requested, speed_active = speed)
+    engaged = A.apply_attention_backend(
+        pipe,
+        backend,
+        target = target,
+        requested = requested,
+        speed_active = speed,
+        int8_policy = int8_policy,
+        fallback = A.explicit_pick_fallback(target, requested, speed_active = speed),
+    )
+    record = build_resolved_record(
+        {"attention_backend": A.attention_resolved_entry(requested, engaged, pipe, target = target)}
+    )
+    return engaged, A.annotate_attention_resolved(record, pipe)["attention_backend"]
+
+
+@pytest.mark.parametrize(
+    "name, alias",
+    [
+        ("_native_flash", "flash_sdpa"),
+        (" _NATIVE_FLASH ", "flash_sdpa"),
+        ("_native_cudnn", "cudnn"),
+        ("_flash_3_hub", "flash3"),
+        ("flash_4_hub", "flash4"),
+        ("sage_hub", "sage"),
+        ("flash", "flash"),
+        ("auto", "auto"),
+    ],
+)
+def test_diffusers_dispatcher_names_fold_onto_studio_aliases(name, alias):
+    assert A.normalize_attention_backend(name) == alias
+
+
+def test_unknown_name_still_refused():
+    with pytest.raises(ValueError, match = "Unsupported attention_backend"):
+        A.normalize_attention_backend("_native_bogus")
+
+
+def test_explicit_native_flash_runs_flash_sdpa(monkeypatch, _isolated):
+    _auto_cudnn_runs(monkeypatch)
+    pipe = _pipe()
+    engaged, entry = _load_like_studio(pipe, "_native_flash")
+    assert engaged == "_native_flash"
+    assert entry["status"] == "applied" and entry["value"] == "_native_flash"
+    assert entry["routed"] == {"_native_flash": N_BLOCKS}
+
+
+@pytest.mark.parametrize("requested", ["flash", "flash2", "flash3", "_flash_3_hub", "flash4"])
+def test_unusable_flash_pick_falls_back_to_flash_sdpa(monkeypatch, _isolated, requested):
+    _auto_cudnn_runs(monkeypatch)
+    pipe = _pipe()
+    pipe.transformer.fail_on = {"flash", "_flash_3_hub"}
+    engaged, entry = _load_like_studio(pipe, requested)
+    # _native_flash is FlashAttention through torch SDPA: not bare native, not cuDNN.
+    assert engaged == "_native_flash"
+    assert pipe.transformer.set_calls[-1] == "_native_flash"
+    assert entry["value"] == "_native_flash" and entry["routed"] == {"_native_flash": N_BLOCKS}
+    if requested in ("flash3", "_flash_3_hub", "flash4"):  # sm89 stub: FA3 needs sm90, FA4 sm100+
+        assert entry["status"] == "unsupported" and "GPU and this one is sm89" in entry["reason"]
+    else:
+        assert entry["status"] == "fell_back"
+        assert "could not set it" in entry["reason"] and "is not available" in entry["reason"]
+        decline = A.attention_decline(pipe)
+        assert decline["engaged"] == "_native_flash"
+    assert _isolated == {"auto": 0, "dispatch": 0, "requested": 0}
+
+
+def test_flash_fallback_without_flash_sdpa_takes_cudnn(monkeypatch, _isolated):
+    _auto_cudnn_runs(monkeypatch)
+    monkeypatch.setattr(A, "available_sdpa_kernels", lambda *a, **k: (A.SDPA_CUDNN,))
+    pipe = _pipe()
+    pipe.transformer.fail_on = {"flash"}
+    engaged, entry = _load_like_studio(pipe, "flash")
+    assert engaged == "_native_cudnn" and entry["status"] == "fell_back"
+    assert entry["routed"] == {"_native_cudnn": N_BLOCKS}
+
+
+def test_unusable_sage_keeps_the_automatic_cudnn_pick(monkeypatch, _isolated):
+    _auto_cudnn_runs(monkeypatch)
+    _sage_missing(monkeypatch)
+    pipe = _pipe()
+    engaged, entry = _load_like_studio(pipe, "sage")
+    assert engaged == "_native_cudnn"
+    assert entry["status"] == "fell_back" and "sageattention is not installed" in entry["reason"]
+    assert entry["routed"] == {"_native_cudnn": N_BLOCKS}
+
+
+def test_flash_without_flash_attn_and_speed_off_stays_native(monkeypatch, _isolated):
+    _auto_cudnn_runs(monkeypatch)
+    pipe = _pipe()
+    pipe.transformer.fail_on = {"flash"}
+    engaged, entry = _load_like_studio(pipe, "flash", speed = False)
+    assert engaged is None and entry["value"] == "native" and entry["status"] == "fell_back"
+    assert "_native_cudnn" not in pipe.transformer.set_calls
+
+
+@pytest.mark.parametrize(
+    "requested", [None, "", "auto", "AUTO", "native", "sdpa", "unsloth_int8", "bogus"]
+)
+@pytest.mark.parametrize("speed", [True, False])
+def test_no_fallback_for_studio_or_native_picks(monkeypatch, requested, speed):
+    _auto_cudnn_runs(monkeypatch)
+    assert A.explicit_pick_fallback(_target(), requested, speed_active = speed) is None
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_no_fallback_off_nvidia(monkeypatch, device):
+    assert A.explicit_pick_fallback(_target(device = device), "flash", speed_active = True) is None
+
+
+@pytest.mark.parametrize(
+    "requested", [None, "auto", "native", "sdpa", "cudnn", "sage", "unsloth_int8"]
+)
+@pytest.mark.parametrize("speed", [True, False])
+def test_default_and_working_picks_unchanged_by_the_fallback(monkeypatch, requested, speed):
+    _auto_cudnn_runs(monkeypatch)
+    _sage_pip(monkeypatch)
+    results = []
+    for with_fallback in (False, True):
+        pipe = _pipe()
+        target = _target()
+        backend = A.select_attention_backend(target, requested, speed_active = speed)
+        kwargs = dict(target = target, requested = requested, speed_active = speed)
+        if with_fallback:
+            kwargs["fallback"] = A.explicit_pick_fallback(target, requested, speed_active = speed)
+        engaged = A.apply_attention_backend(pipe, backend, **kwargs)
+        entry = A.attention_resolved_entry(requested, engaged, pipe, target = target)
+        procs = [
+            (str(m.processor._attention_backend), getattr(m.processor, "_unsloth_int8", False))
+            for m in pipe.transformer.blocks
+        ]
+        results.append(
+            (engaged, entry, pipe.transformer.set_calls, procs, A.attention_decline(pipe))
+        )
+    assert results[0] == results[1]
+
+
+def test_h3_fallback_keeps_the_strided_processors(monkeypatch):
+    """MiniMax-H3: a bare native fallback drops the fused QK-RoPE strided processors."""
+    import core.inference.video_minimax_h3_attn as H
+
+    _auto_cudnn_runs(monkeypatch)
+    monkeypatch.setattr(H, "_capability", lambda device = None: (8, 9))
+    target = _target()
+    for pick in ("flash", "sage"):
+        fallback = A.explicit_pick_fallback(target, pick, speed_active = True)
+        fallback = H.h3_attention_backend(fallback, requested = None, target = target)
+        assert fallback == "_native_flash" and H.strided_install_backend(fallback)
+    # a Blackwell card keeps the cuDNN pick for sage and flash SDPA for flash: both strided
+    monkeypatch.setattr(H, "_capability", lambda device = None: (12, 0))
+    for pick, want in (("flash", "_native_flash"), ("sage", "_native_cudnn")):
+        fallback = A.explicit_pick_fallback(target, pick, speed_active = True)
+        fallback = H.h3_attention_backend(fallback, requested = None, target = target)
+        assert fallback == want and H.strided_install_backend(fallback)
+    explicit = A.select_attention_backend(target, "_native_flash", speed_active = True)
+    explicit = H.h3_attention_backend(explicit, requested = "_native_flash", target = target)
+    assert explicit == "_native_flash" and H.strided_install_backend(explicit)
+    assert not H.strided_install_backend(None)
+
+
+@pytest.mark.parametrize("model", ["DiffusionLoadRequest", "VideoLoadRequest"])
+def test_routes_accept_diffusers_names(model):
+    import models.inference as M
+
+    cls = getattr(M, model)
+    fields = (
+        {"model_path": "org/repo"} if "model_path" in cls.model_fields else {"repo_id": "org/repo"}
+    )
+    assert cls(**fields, attention_backend = "_native_flash").attention_backend == "flash_sdpa"
+    assert cls(**fields, attention_backend = "_Native_Cudnn").attention_backend == "cudnn"
+    with pytest.raises(Exception):
+        cls(**fields, attention_backend = "_native_bogus")

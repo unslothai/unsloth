@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fully downloaded model must load its tokenizer / processor offline (hand-built hub cache)."""
-
 from __future__ import annotations
 
 import ast
@@ -25,7 +23,6 @@ def _fake_cache(
     subfolders = ("tokenizer",),
     no_exist_marker = True,
 ) -> pathlib.Path:
-    """A completed download; the ``.no_exist`` marker (an online 404) does not rescue a repo-id load."""
     repo_dir = root / ("models--" + REPO.replace("/", "--"))
     (repo_dir / "refs").mkdir(parents = True)
     (repo_dir / "refs" / "main").write_text(SHA, encoding = "utf-8")
@@ -151,8 +148,6 @@ def test_modular_tokenizer_and_processor_specs_are_pointed_at_the_snapshot(tmp_p
 
 
 def test_the_h3_modular_build_hands_the_offline_sources_to_load_components():
-    """The H3 build needs a real Modular Diffusers pipeline to reach, so read the call site: the
-    per-component source override has to be spelled on load_components."""
     backend_root = pathlib.Path(offline_source.__file__).resolve().parents[2]
     tree = ast.parse((backend_root / "core/inference/video.py").read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
@@ -161,7 +156,7 @@ def test_the_h3_modular_build_hands_the_offline_sources_to_load_components():
                 call
                 for call in ast.walk(node)
                 if isinstance(call, ast.Call)
-                # Through the strict wrapper, which forwards every keyword to pipe.load_components.
+                # The strict wrapper forwards every keyword to pipe.load_components.
                 and getattr(call.func, "id", None) == "load_components_strict"
             ]
             assert calls, "no load_components call"
@@ -201,12 +196,21 @@ def test_the_krea_tokenizer_and_its_fallback_open_the_snapshot_offline(
     assert [pathlib.Path(s) for s in sources] == [snapshot, snapshot]
 
 
-def test_an_online_krea_tokenizer_load_still_uses_the_repo_id(monkeypatch, tmp_path, online):
+def test_an_online_krea_tokenizer_load_stages_the_subfolder_with_the_token(
+    monkeypatch, tmp_path, online
+):
+    """By repo id, transformers 5.x's config fallback drops token= and a gated repo 401s."""
+    import huggingface_hub
     from core.inference import diffusion_krea2
 
-    _fake_cache(tmp_path)
+    snapshot = _fake_cache(tmp_path)
     _live_cache(monkeypatch, tmp_path)
     sources: list = []
+    fetches: list = []
+
+    def _snapshot_download(repo_id, **kwargs):
+        fetches.append((repo_id, kwargs))
+        return str(snapshot)
 
     class _AutoTokenizer:
         @staticmethod
@@ -214,9 +218,13 @@ def test_an_online_krea_tokenizer_load_still_uses_the_repo_id(monkeypatch, tmp_p
             sources.append(source)
             return SimpleNamespace()
 
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _snapshot_download)
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoTokenizer = _AutoTokenizer))
-    diffusion_krea2.load_krea2_tokenizer(REPO, local_files_only = False)
-    assert sources == [REPO]
+    diffusion_krea2.load_krea2_tokenizer(REPO, hf_token = "hf_x", local_files_only = False)
+    assert sources == [str(snapshot)]
+    assert fetches == [
+        (REPO, {"allow_patterns": ["tokenizer/*"], "cache_dir": str(tmp_path), "token": "hf_x"})
+    ]
 
 
 def _write_real_tokenizer(folder: pathlib.Path) -> None:
@@ -232,8 +240,7 @@ def _write_real_tokenizer(folder: pathlib.Path) -> None:
 
 
 def test_a_downloaded_krea_tokenizer_really_loads_offline(monkeypatch, tmp_path, online):
-    """Real transformers, real files, no network: on transformers 5.x the repo-id load raises even
-    with the .no_exist marker present, which is the Krea-2-Turbo failure the benchmark hit."""
+    """On transformers 5.x the repo-id load raises offline even with the .no_exist marker."""
     pytest.importorskip("transformers")
     from core.inference import diffusion_krea2
 

@@ -27,6 +27,7 @@ import {
   normalizeSttContextLength,
   sttContextBody,
 } from "../src/features/settings/stores/stt-context.ts";
+import { sttVocabularyHeader } from "../src/features/settings/stores/stt-vocabulary.ts";
 import {
   installLocalStorageFake,
   readSrc,
@@ -99,8 +100,7 @@ test("existing saves default to Auto and a fixed choice persists across hydratio
   assert.equal(useVoiceSettingsStore.getState().sttContextLength, 0);
 });
 
-// Run the actual request builders with a fake transport, avoiding the browser runtime
-// imported by the full dictation adapter. This checks the emitted requests, including Auto=0.
+// The full dictation adapter imports the browser runtime.
 function requestFunction<T>(
   path: string,
   name: string,
@@ -125,6 +125,7 @@ test("loads, microphone/upload audio, sources and reference clips send the saved
   const scope = {
     useVoiceSettingsStore,
     sttContextBody,
+    sttVocabularyHeader,
     authFetch: async (url: string, init: RequestInit) => {
       requests.push({ url, init });
       return new Response(JSON.stringify({ text: "hello" }));
@@ -278,6 +279,7 @@ test("an incomplete raw transcription preserves its error without committing par
     {
       useVoiceSettingsStore,
       sttContextBody,
+      sttVocabularyHeader,
       resolveModelDictationLanguage: () => undefined,
       sttModelVariant: () => null,
       sttRequestError,

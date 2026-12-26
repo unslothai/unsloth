@@ -1,16 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CUTLASS race cache key hashes the prebuilt library once per process, not once per weight shape.
-
-The plan asks for the key once per int8 weight shape (39 times in a FLUX.3 klein INT8 load), and each ask read and
-hashed the whole library again: 2.9 to 3.3 s of every L4 load. Runs anywhere: the library is a temp file and the
-card is faked."""
-
 from __future__ import annotations
 
 import builtins
 import os
+import sys
 
 import pytest
 
@@ -84,10 +79,15 @@ def test_no_library_still_keys_on_the_sources(monkeypatch):
     assert g8._cut_cache_key(0)
 
 
-def test_the_key_hashes_the_same_bytes_as_before(lib):
+def test_the_key_hashes_the_library_bytes(lib):
+    """Another build of the library must give another key."""
     import hashlib
 
-    h = hashlib.sha256(open(g8.__file__, "rb").read())
-    h.update(open(cut.__file__, "rb").read())
+    before = g8._cut_cache_key(0).rsplit("|", 1)[-1]
+    h = hashlib.sha256(f"race-format={g8._RACE_FORMAT}\n".encode())
+    for module in (g8, cut, sys.modules["core.inference.diffusion_triton_prefetch"]):
+        h.update(
+            g8._code(module.__file__, g8._RACE_SOURCES[module.__name__.rsplit(".", 1)[-1]]).encode()
+        )
     h.update(lib.read_bytes())
-    assert g8._cut_cache_key(0).endswith("|" + h.hexdigest()[:20])
+    assert before == h.hexdigest()[:20]

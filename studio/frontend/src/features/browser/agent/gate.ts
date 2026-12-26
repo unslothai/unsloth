@@ -14,6 +14,8 @@ export type Question = {
   host: string;
   name: string;
   detail: string;
+  text?: string;
+  grant?: string;
 };
 
 /** `linked`: allowed only because the page links there, so its site isn't approved for addresses the model makes up. */
@@ -29,7 +31,6 @@ export type SitePolicy = { allowedDomains: string[]; blockedDomains: string[] };
 
 export function hostOfUrl(url: string): string {
   try {
-    // "evil.com." is evil.com to DNS, so it meets evil.com's rules.
     return new URL(url).hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
   } catch {
     return "";
@@ -47,7 +48,6 @@ export function siteOfUrl(url: string): string {
   }
 }
 
-// As web_access_policy._matches_domain: whole hostnames, so www.example.com covers only itself.
 const matches = (host: string, domain: string) => {
   const bare = domain.toLowerCase().replace(/^\*?\./, "").replace(/\.+$/, "");
   return host === bare || host.endsWith(`.${bare}`);
@@ -55,13 +55,12 @@ const matches = (host: string, domain: string) => {
 
 function policyHost(url: string): string {
   try {
-    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[(.*)\]$/, "$1");
   } catch {
     return "";
   }
 }
 
-/** The request's website policy, applied to every page the agent opens or submits to. */
 export function policyBlocks(url: string, policy: SitePolicy): string | null {
   const host = policyHost(url);
   if (!host) return "that is not a web address";
@@ -72,7 +71,6 @@ export function policyBlocks(url: string, policy: SitePolicy): string | null {
   return null;
 }
 
-/** The website policy, then the user's Agent permissions: why the agent may not be on `url`, or null. */
 export function navigationBlocks(url: string, policy: SitePolicy, permissions: AgentPermissions): string | null {
   const blocked = policyBlocks(url, policy);
   if (blocked) return blocked;
@@ -89,12 +87,10 @@ export type NavigationContext = {
   /** The page the agent is on: moving within a site needs no new OK. */
   currentUrl: string;
   knownHosts: ReadonlySet<string>;
-  /** Links on the page the agent last read: following one carries nothing the model made up. */
   pageLinks: ReadonlySet<string>;
   userText: string;
 };
 
-// Hosts that give anyone a subdomain (from the public suffix list's private section).
 const SHARED_HOSTS = [
   "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com",
   "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
@@ -105,7 +101,6 @@ const SHARED_HOSTS = [
 
 const NAMED_TLDS = new Set(["com", "org", "net", "edu", "gov"]);
 
-// Words of a request, not a site's name: "summarize my notes" must not approve a made-up notes.com.
 const ORDINARY_WORDS = new Set(
   (
     "about account accounts address after again also answer answers article articles back before best blog book books " +
@@ -123,28 +118,18 @@ const ORDINARY_WORDS = new Set(
 
 function mentioned(host: string, text: string): boolean {
   const lower = text.toLowerCase();
-  // example.com in "look at example.com", as a whole name (not e.com inside it).
   const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // A dot after it only as the sentence's end: example.com.evil.test names another host.
   if (new RegExp(`(^|[^a-z0-9.-])(www\\.)?${escaped}($|[^a-z0-9.-]|\\.(?![a-z0-9-]))`).test(lower)) return true;
-  // The site's name ("search wikipedia" for wikipedia.org), but not on a shared host, where each
-  // subdomain is someone else's: "github" must not approve collector.github.io.
-  // Only on the big generic TLDs: "wikipedia" must not approve a made-up wikipedia.xyz.
   if (SHARED_HOSTS.some((suffix) => host.endsWith(`.${suffix}`))) return false;
   const labels = host.split(".");
-  // Only the site itself: a brand's subdomains can carry anyone's data (docs.google.com/forms,
-  // script.google.com), so "google" approves google.com and nothing under it.
   if (labels.length !== 2) return false;
   const [name, tld] = labels;
   if (!NAMED_TLDS.has(tld ?? "")) return false;
-  // A word of its own, not a label inside some other hostname.
   const word = name?.replace(/[^a-z0-9-]/g, "");
   if (!word || word.length < 4 || ORDINARY_WORDS.has(word)) return false;
   return new RegExp(`(^|[^a-z0-9.-])${word}($|[^a-z0-9.-]|\\.(?![a-z0-9-]))`).test(lower);
 }
 
-/** A new site needs the user's OK unless they named it or the page links to it: a made-up address
- *  is how a hijacked agent would carry what it read to someone else. */
 export function gateNavigation(url: string, context: NavigationContext): Gate {
   let parsed: URL;
   try {
@@ -170,18 +155,15 @@ export function gateNavigation(url: string, context: NavigationContext): Gate {
   return ask;
 }
 
-// Fields whose contents are the user's to type: the agent never fills them.
 const SECRET_AUTOCOMPLETE = /\b(current-password|new-password|one-time-code|cc-[a-z-]+)\b/;
 const SECRET_NAME = /\b(password|passcode|card ?number|cvc|cvv|security code|ssn|social security)\b/i;
 
-// What a button does when its words say it spends, sends, publishes, signs in or deletes.
 const CONSEQUENTIAL =
-  /\b(buy|purchase|order|checkout|check out|pay|payment|donate|subscribe|send|post|publish|tweet|reply|comment|share|delete|remove|erase|transfer|book|reserve|sign ?up|register|log ?in|sign ?in|authori[sz]e|allow|accept|agree|confirm|install|unsubscribe|cancel)\b/i;
+  /\b(buy|purchase|order|checkout|check out|pay|payment|donate|subscribe|send|post|publish|tweet|reply|comment|share|delete|remove|erase|transfer|withdraw|bid|book|reserve|sign ?up|register|log ?in|sign ?in|authori[sz]e|allow|approve|accept|agree|confirm|submit|apply now|merge|deploy|deactivate|install|unsubscribe|cancel)\b/i;
 
 const CONSEQUENTIAL_LINK = /\b(buy|purchase|order now|checkout|check out|pay|donate|delete|unsubscribe|subscribe)\b/i;
 
-// The same verbs in the languages Studio ships in (src/i18n/locales). Whole words where words are
-// spaced; anywhere in Chinese, Japanese and Korean, where a verb sits inside a longer run.
+// Localized verbs from src/i18n/locales: whole words if spaced; substrings in CJK text.
 const SPACED_WORDS = [
   "comprar", "compra", "pagar", "pague", "eliminar", "borrar", "excluir", "apagar", "enviar", "transferir", "suscribirse", "assinar", "confirmar", "publicar", "finalizar compra",
   "acheter", "payer", "commander", "supprimer", "envoyer", "virement", "transférer", "s'abonner", "confirmer", "publier", "se connecter", "s'inscrire",
@@ -205,7 +187,6 @@ const LOCALIZED = new RegExp(
 
 export type ElementAction = "click" | "type" | "select" | "submit";
 
-/** `submit`: the action will submit the element's form (a submit button, or Enter in a field). */
 export function gateElement(
   action: ElementAction,
   info: ElementInfo,
@@ -234,24 +215,33 @@ export function gateElement(
     if (blocked) return { kind: "block", reason: blocked };
   }
   if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
-  // Only a filled password makes it a sign-in; with the field empty, it still asks as any form send.
+  const grant = action === "submit" && info.submitter ? info.submitter : (info.label ?? info.name);
   if (submits && info.formHasPassword && info.formPasswordFilled) {
-    return { kind: "ask", ask: "signIn", host, name: "", prompt: `Sign in on ${host}?`, detail: describe(info) };
+    return { kind: "ask", ask: "signIn", host, name: "", grant, prompt: `Sign in on ${host}?`, detail: describe(info) };
   }
   if (submits && (info.formHasPassword || info.formMethod === "post")) {
-    return { kind: "ask", ask: "submit", host, name: "", prompt: `Submit this form on ${host}?`, detail: describe(info) };
+    return { kind: "ask", ask: "submit", host, name: "", grant, prompt: `Submit this form on ${host}?`, detail: describe(info) };
   }
-  // A link mostly just opens a page ("Sign in" goes to the sign-in form), so fewer words count there.
-  // Enter in a field presses the form's default button: its words count as a click on it would.
   const label = action === "submit" && info.submitter ? info.submitter : info.name;
-  const consequential = (info.role === "link" ? CONSEQUENTIAL_LINK : CONSEQUENTIAL).test(label) || LOCALIZED.test(label);
-  // Selecting a checkbox, radio or switch is a click on it; a select is a click too: on a checkbox
-  // its name, on a dropdown the chosen option (passed as the name), since a page can act on change.
+  const leads = info.role === "link" && !/^javascript:/i.test(info.href) && !(/#!?$/.test(info.href) && samePage(info.href, pageUrl));
+  const consequential = (leads ? CONSEQUENTIAL_LINK : CONSEQUENTIAL).test(label) || LOCALIZED.test(label);
   const clicks = action === "click" || submits || action === "select";
   if (clicks && consequential) {
     return { kind: "ask", ask: "click", host, name: clip(label), prompt: `Click “${clip(label)}” on ${host}?`, detail: describe(info) };
   }
   return ALLOW;
+}
+
+const samePage = (a: string, b: string) => a.split("#")[0] === b.split("#")[0];
+
+const MESSAGE = /\b(message|chat|write|say something|ask)\b/i;
+
+export function gateEnter(info: ElementInfo, pageUrl: string, permissions: AgentPermissions): Gate {
+  if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
+  if (info.submitter || (info.tag === "input" && !MESSAGE.test(info.name) && !CONSEQUENTIAL.test(info.name) && !LOCALIZED.test(info.name))) return ALLOW;
+  const host = siteOfUrl(pageUrl) || "this site";
+  const name = info.label ?? info.name;
+  return { kind: "ask", ask: "submit", host, name: "", grant: `Enter ${name}`, prompt: `Submit this form on ${host}?`, detail: `Enter: ${describe({ ...info, name })}` };
 }
 
 const clip = (value: string) => (value.length > 60 ? `${value.slice(0, 59)}…` : value);

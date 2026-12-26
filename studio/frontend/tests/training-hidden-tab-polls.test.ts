@@ -70,6 +70,7 @@ test("training metrics skip hidden ticks, refetch on return, status keeps pollin
       react,
       "@/features/auth": { hasAuthToken: () => true },
       "@/features/hub": { useHfTokenStore: store },
+      "@/i18n": { translate: (key: string) => key },
       "@/lib/native-notifications": {
         notifyNative: async () => {},
         safeNotificationLabel: (v: unknown) => v,
@@ -90,6 +91,9 @@ test("training metrics skip hidden ticks, refetch on return, status keeps pollin
       "../lib/training-status-request": {
         isTrainingStatusRequestCurrent: () => true,
         trainingStatusRequestKey: () => "key",
+      },
+      "../lib/training-status-poll-owner": {
+        registerTrainingStatusPoller: () => () => {},
       },
       "../lib/training-stream-scope": {
         createTrainingStreamScope: () => ({ jobId: "job-1" }),

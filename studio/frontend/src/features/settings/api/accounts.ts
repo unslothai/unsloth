@@ -12,6 +12,7 @@ export interface StudioAccount {
   role: "owner" | "user";
   is_active: boolean;
   created_at: string;
+  setup_status?: "pending" | "expired" | "password_not_set" | null;
   // null = every model; set by the owner per account.
   model_allowlist?: string[] | null;
   login_alias?: string | null;

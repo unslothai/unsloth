@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs inside the Unreal Editor (copied into a project's Content/Python). Models hand-writing a pawn, input and
-vehicle physics in Blueprint rarely get a playable game; this adds Epic's tested Blueprint templates mid-session."""
+"""Unreal Editor tools adding Epic's tested Blueprint templates; hand-written games rarely play."""
 
 import json
 import os
@@ -123,7 +122,7 @@ def _keep_always_loaded(actor) -> bool:
     try:
         actor.set_editor_property("is_spatially_loaded", False)
         return actor.get_editor_property("is_spatially_loaded") is False
-    except Exception:  # not a World Partition level, or an engine without the property
+    except Exception:
         return False
 
 
@@ -175,9 +174,7 @@ class GameTemplateTools(unreal.ToolsetDefinition):
         copied, mounts = 0, []
         for entry in sorted(os.listdir(os.path.join(src, "Content"))):
             copied += _copy_tree(os.path.join(src, "Content", entry), os.path.join(content, entry))
-            if not entry.startswith(
-                "__"
-            ):  # __ExternalActors__ / __ExternalObjects__ belong to the levels
+            if not entry.startswith("__"):
                 mounts.append("/Game/" + entry)
         resources = os.path.join(_templates_dir(), "TemplateResources")
         for mount, level in _shared_packs(src):
@@ -259,13 +256,12 @@ class GameTemplateTools(unreal.ToolsetDefinition):
             raise RuntimeError(
                 f"Nothing to stand on at ({x}, {y}); add a floor or road there first"
             )
-        fields = hit.to_tuple()  # (blocking, initial_overlap, time, distance, location, impact_point, ..., hit_actor, ...)
+        fields = hit.to_tuple()
         ground = fields[5]
         ground_actor = (
             fields[9] if len(fields) > 9 and isinstance(fields[9], unreal.Actor) else None
         )
-        z = ground.z + 120.0  # capsule half height (~92 cm) plus clearance
-        # A fresh start: the Open World template's own start never reaches the Play In Editor world.
+        z = ground.z + 120.0
         start = actors.spawn_actor_from_class(
             unreal.PlayerStart, unreal.Vector(x, y, z), unreal.Rotator(0.0, 0.0, yaw)
         )

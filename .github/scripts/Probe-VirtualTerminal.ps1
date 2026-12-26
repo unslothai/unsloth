@@ -54,7 +54,6 @@ $result = [ordered]@{
     nativeConsoleMode   = $null
 }
 
-# Get-ComputerInfo is slow and missing on older 5.1 builds.
 try {
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
     $result.osCaption = [string]$os.Caption
@@ -63,14 +62,12 @@ try {
 
 try { $result.isOutputRedirected = [Console]::IsOutputRedirected } catch { $result.isOutputRedirected = "THREW: $($_.Exception.GetType().Name)" }
 
-# Throws under StrictMode on hosts without the property; $false is correct there.
 try {
     $result.supportsVt = [bool]$Host.UI.SupportsVirtualTerminal
 } catch {
     $result.supportsVtError = "$($_.Exception.GetType().Name): $($_.Exception.Message)"
 }
 
-# Emitted rather than compiled: Add-Type on 5.1 runs csc.exe, which this lane must not trigger.
 try {
     if (-not ('ProbeVtNative' -as [type])) {
         $asmName = New-Object System.Reflection.AssemblyName 'ProbeVtNativeAsm'

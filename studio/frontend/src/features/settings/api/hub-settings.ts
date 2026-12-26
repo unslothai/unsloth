@@ -14,6 +14,8 @@ export type HubSettings = {
   datasetsServerFollowsEndpoint: boolean;
   source: HubSource;
   activeSource: HubSource;
+  pageBase: string | null;
+  pageBaseRelay: string | null;
 };
 
 type ApiHubSettings = {
@@ -24,6 +26,10 @@ type ApiHubSettings = {
   source: HubSource;
   // biome-ignore lint/style/useNamingConvention: API schema
   active_source: HubSource;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  page_base?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  page_base_relay?: string | null;
 };
 
 function fromApi(settings: ApiHubSettings): HubSettings {
@@ -32,6 +38,8 @@ function fromApi(settings: ApiHubSettings): HubSettings {
     datasetsServerFollowsEndpoint: settings.datasets_server_follows_endpoint,
     source: settings.source,
     activeSource: settings.active_source,
+    pageBase: settings.page_base ?? null,
+    pageBaseRelay: settings.page_base_relay ?? null,
   };
 }
 
@@ -45,7 +53,6 @@ export async function loadHubSettings(): Promise<HubSettings> {
 
 async function followSavedEndpoints(): Promise<void> {
   await fetchDeviceType({ force: true }).catch(() => undefined);
-  // Backoffs were recorded against the old endpoints.
   markRemoteNetworkOnline();
 }
 
@@ -62,19 +69,16 @@ export async function updateHubSource(source: HubSource): Promise<HubSettings> {
   }
   const saved = fromApi(await res.json());
   clearDownloadTransportCapabilitiesCache();
-  // Its event also refreshes the hub's mounted transport toggle.
   await loadDownloadTransportSettings({ refresh: true }).catch(() => undefined);
   await followSavedEndpoints();
   return saved;
 }
 
-/** Granted once per install, and it saves the choice. Fails closed. */
 export async function claimHubSourceNotice(): Promise<boolean> {
   try {
     const res = await authFetch(
       "/api/settings/hub/source-notice",
       { method: "POST" },
-      // A retried claim whose first attempt landed would come back denied.
       { retryNetworkErrors: false },
     );
     if (!res.ok) return false;

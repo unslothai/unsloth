@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""NF4 GEMV reduces before scaling, so it is checked against fp32 and must not lose to bitsandbytes."""
-
 import pytest
 import torch
+
+# GPU CI selects -m "gpu or slow", so this file needs the gpu mark.
+pytestmark = pytest.mark.gpu
 
 if not torch.cuda.is_available():
     pytest.skip("needs a CUDA GPU", allow_module_level = True)
@@ -15,7 +16,7 @@ from unsloth.kernels import nf4_gemv
 from unsloth.kernels.nf4_gemv import gemv_nf4
 from unsloth.kernels.utils import _fast_gemv_ctypes
 
-SHAPES = [(4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096)]
+SHAPES = [(4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096), (8192, 3072), (9728, 2560)]
 DTYPES = [torch.float16, torch.bfloat16]
 
 
@@ -57,18 +58,27 @@ def _rel_err(a, ref):
     return ((a.float() - ref).abs().max() / ref.abs().max()).item()
 
 
-# bf16 output rounding alone is about 4e-3 relative; bitsandbytes lands at the same level.
+# bf16 output rounding alone is about 4e-3 relative.
 TOL = {torch.float16: 2e-3, torch.bfloat16: 1.2e-2}
 
 
-@pytest.fixture(params = [None, "narrow", "bytes", "words"], ids = ["auto", "narrow", "bytes", "words"])
+@pytest.fixture(
+    params = [None, "narrow", "one row", "bytes", "words"],
+    ids = ["auto", "narrow", "one row", "bytes", "words"],
+)
 def kernel(request, monkeypatch):
-    # Auto pick, each forced kernel form, and "narrow": the T4 / L4 large-weight config on this GPU.
+    # "narrow" forces the T4 / L4 large-weight config on this GPU.
     if request.param == "narrow":
         capability = torch.cuda.get_device_capability()
         monkeypatch.setattr(nf4_gemv, "_NARROW_CAPS", (capability,))
         nf4_gemv._gemv_config.cache_clear()
         request.addfinalizer(nf4_gemv._gemv_config.cache_clear)
+    elif request.param == "one row":
+        monkeypatch.setattr(
+            nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())}
+        )
+        nf4_gemv._one_row_tile.cache_clear()
+        request.addfinalizer(nf4_gemv._one_row_tile.cache_clear)
     else:
         monkeypatch.setattr(nf4_gemv, "_FORCE_KERNEL", request.param)
     return request.param
@@ -124,8 +134,6 @@ def _utils_with_kernels():
 
 @pytest.mark.parametrize("nested", [True, False], ids = ["nested", "flat"])
 def test_decode_plan_reruns_match_the_kernel(nested):
-    """Eager decode repeats the launch planned on each weight's first call. With weights
-    interleaved as in a decoder, every rerun equals a fresh gemv_nf4 launch bit for bit."""
     from unsloth.kernels import triton_launch
 
     utils = _utils_with_kernels()
@@ -139,13 +147,11 @@ def test_decode_plan_reruns_match_the_kernel(nested):
             got = utils.fast_gemv(X, q, s)
             want = gemv_nf4(X, *_args(q, s))
             assert torch.equal(got, want), (step, i)
-    if triton_launch._ENABLED:
+    if triton_launch._ENABLED and not triton_launch._HIP:
         assert all(getattr(s, "_unsloth_gemv_plan", None) for _, s in weights)
 
 
 def test_decode_plan_is_rebuilt_or_bypassed_when_inputs_change():
-    """New absmax (QuantState.to), another activation dtype, or an activation that is not 16 byte
-    aligned would not fit the planned launch: each must still give the kernel's own result."""
     import copy
     import pickle
 
@@ -165,6 +171,28 @@ def test_decode_plan_is_rebuilt_or_bypassed_when_inputs_change():
     assert getattr(pickle.loads(pickle.dumps(s)), "_unsloth_gemv_plan", None) is None
 
 
+@pytest.mark.parametrize("bsz", [1, 3])
+@pytest.mark.parametrize("field", ["offset", "code", "state2.absmax", "state2.code"])
+def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field, bsz):
+    utils = _utils_with_kernels()
+    q, s = _quant(512, 256, torch.bfloat16)
+    X = torch.randn(bsz, 1, 256, dtype = torch.bfloat16, device = "cuda")
+
+    def run():
+        if bsz == 1:
+            return utils.fast_gemv(X, q, s).clone()
+        return utils._gemv_rows(X, q, s, None, max_rows = 4).clone()
+
+    for _ in range(2):
+        before = run()
+    owner, name = (s.state2, field[7:]) if field.startswith("state2.") else (s, field)
+    setattr(owner, name, getattr(owner, name) * 2)
+    got = run()
+    assert not torch.equal(got, before)
+    s._unsloth_gemv_plan = s._unsloth_gemv_rows = None
+    assert torch.equal(got, run())
+
+
 def _linear4bit(
     n,
     k,
@@ -179,11 +207,21 @@ def _linear4bit(
     return proj.to("cuda")
 
 
+def _close_to_batch_1(got, one, dtype):
+    # Cancellation can magnify fp32 roundings in small outputs, so bound by the row's largest.
+    diff = (got.float() - one.float()).abs()
+    return (
+        diff.max() <= 2 * torch.finfo(dtype).eps * one.float().abs().max()
+        and (diff > 0).float().mean() < 0.01
+    )
+
+
 @pytest.mark.parametrize("nested", [True, False], ids = ["nested", "flat"])
-@pytest.mark.parametrize("bsz", [2, 3, 8])
-@pytest.mark.parametrize("shape", [(1024, 4096), (4096, 14336), (1000, 192)], ids = str)
-def test_rows_kernel_is_the_batch_1_kernel_per_row(shape, bsz, nested, kernel):
-    """Strided out, as fast_swiglu_inference passes up[:, :, :hd]."""
+# 2 to 4 rows share one program per tile; 5, 6, 8 and 10 run groups of 1, 3, 4 and 2 rows.
+@pytest.mark.parametrize("bsz", [2, 3, 4, 5, 6, 8, 10])
+@pytest.mark.parametrize("shape", [(1024, 4096), (4096, 14336), (1000, 192), (4097, 576)], ids = str)
+def test_rows_kernel_matches_the_batch_1_kernel_per_row(shape, bsz, nested, kernel):
+    """fp fusion can contract a multi-row binary differently from batch 1."""
     from unsloth.kernels.nf4_gemv import gemv_nf4_rows
 
     q, s = _quant(*shape, torch.bfloat16, nested = nested)
@@ -192,7 +230,8 @@ def test_rows_kernel_is_the_batch_1_kernel_per_row(shape, bsz, nested, kernel):
     wide = torch.zeros(bsz, 1, shape[0] + 64, dtype = torch.bfloat16, device = "cuda")
     gemv_nf4_rows(X, *a[:-1], wide[:, :, : shape[0]])
     for i in range(bsz):
-        assert torch.equal(wide[i, :, : shape[0]], gemv_nf4(X[i : i + 1].contiguous(), *a)[0]), i
+        one = gemv_nf4(X[i : i + 1].contiguous(), *a)[0]
+        assert _close_to_batch_1(wide[i, :, : shape[0]], one, torch.bfloat16), i
     assert not wide[:, :, shape[0] :].any()
 
 
@@ -208,6 +247,8 @@ def test_small_decode_batches_skip_the_dequantize(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 4)
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    # T4 rule (fp16, up to 16 rows, no per-shape choice), whatever the test GPU.
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     first = utils.fast_linear_forward(proj, X)
     assert _rel_err(first.view(bsz, -1), ref) < TOL[torch.bfloat16]
@@ -246,11 +287,10 @@ def test_one_row_into_a_taller_out_writes_only_that_row():
 
 
 def test_planned_rows_are_reused_without_an_out(monkeypatch):
-    # fast_geglu_inference calls the gate and up projections with out = None.
     utils = _utils_with_kernels()
     from unsloth.kernels import triton_launch
 
-    if not triton_launch._ENABLED:
+    if not triton_launch._ENABLED or triton_launch._HIP:
         pytest.skip("plans are kept only with the direct launcher (off on HIP)")
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 4)
     proj = _linear4bit(1024, 4096)
@@ -354,6 +394,10 @@ def test_rows_or_dequantize_is_fixed_per_architecture(monkeypatch, arch, env, wi
         monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", env)
         monkeypatch.setattr(utils, "_GEMV_MAX_ROWS", int(env))
     monkeypatch.setattr(torch.version, "hip", None)
+    # Also drop the ROCm version tag: is_rocm_torch falls back to it.
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
     proj = _linear4bit(1024, 4096)
     W, W_quant = utils.get_lora_parameters_bias(proj)[:2]
@@ -364,7 +408,6 @@ def test_rows_or_dequantize_is_fixed_per_architecture(monkeypatch, arch, env, wi
 
 
 def test_rows_above_the_cap_skip_straight_to_dequantize(monkeypatch):
-    # A100 batch 4 decoded 10% slower when a strided X was unpacked and copied before the cap said no.
     utils = _utils_with_kernels()
     monkeypatch.setattr(utils, "_gemv_rows_cap", lambda device: 2)
     monkeypatch.setattr(utils, "_unpack_quant_state", lambda *a: pytest.fail("unpacked"))
@@ -400,7 +443,6 @@ def test_small_tiles_keep_the_table_load():
 @pytest.mark.parametrize("dtype", DTYPES, ids = str)
 @pytest.mark.parametrize("shape", [(1000, 192), (2048, 256), (2048, 512), (1536, 8960)], ids = str)
 def test_small_and_odd_k_tiles_match_fp32(shape, dtype, rows, kernel):
-    """K <= 256 (table load), K = 512 (gather) and an odd K = 8960 (masked tail)."""
     from unsloth.kernels.nf4_gemv import gemv_nf4_rows
 
     if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
@@ -438,6 +480,7 @@ def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
     monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM", {X.device.index: 4})
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", True)
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     monkeypatch.setattr(utils, "fast_dequantize", lambda *a, **k: pytest.fail("dequantized"))
     calls = []
     real = utils.bnb.matmul_4bit
@@ -480,8 +523,8 @@ def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
         monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_DEVICE", {})
     else:
         monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+        monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "unaligned_k":
-        # K not a multiple of the 64 blocksize.
         proj = _linear4bit(1024, 4128, dtype = dtype)
         X = torch.randn(bsz, 1, 4128, dtype = dtype, device = "cuda")
     if case == "misaligned_x":
@@ -519,24 +562,30 @@ def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
         "list_state2",
     ],
 )
-def test_t4_batch_4_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(case, monkeypatch):
+def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(case, monkeypatch):
     utils = _utils_with_kernels()
     _bnb_gemm_utils()
     monkeypatch.setattr(utils, "_GEMV_ROWS_CAP", {})
     monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM", {})
+    # Fakes an older T4 handoff so that its routing is still tested.
+    monkeypatch.setattr(utils, "_GEMV_ROWS_BNB_FROM_BY_ARCH", {(7, 5): 4})
     monkeypatch.setattr(utils, "_GEMV_MAX_ROWS", 4)
     if case == "env_override":
         monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", "4")
     else:
         monkeypatch.delenv("UNSLOTH_GEMV_MAX_ROWS", raising = False)
-    # Only the routing cache sees the faked architecture; Triton must still compile for the real GPU.
+    # Only the routing cache sees the faked arch; Triton must still compile for the real GPU.
     with monkeypatch.context() as routing:
         routing.setattr(torch.version, "hip", None)
+        routing.setattr(
+            torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+        )
         arch = (8, 0) if case == "other_arch" else (7, 5)
         routing.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
     monkeypatch.setattr(utils, "_BNB_GEMM_4BIT", case != "switch_off")
     monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(utils, "_bnb_gemm_4bit_device_rule", lambda device: (16, False, False))
     if case == "compiling":
         monkeypatch.setattr(utils, "_is_compiling", lambda: True)
     dtype = torch.bfloat16 if case == "bf16" else torch.float16
@@ -572,15 +621,17 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
         monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(utils, "_BNB_GEMM_4BIT_RULE", {})
+    # Stub bitsandbytes' per-shape choice (sm89): this test is about the arch gate only.
+    monkeypatch.setattr(utils, "_bnb_picks_fused", lambda X, q, rows: True)
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(8, 4096, dtype = torch.float16, device = "cuda")
-    listed = [
-        torch.cuda.get_device_capability(i) in utils._BNB_GEMM_4BIT_ARCHS
-        for i in range(torch.cuda.device_count())
-    ]
+    monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
+    listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count())]
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     with torch.no_grad():
         ok = utils._bnb_gemm_4bit_ok(X, proj.weight.data, proj.weight.quant_state)
-    # Decided once for the process: off when no visible GPU is listed, so the decode loop skips the check.
     assert utils._BNB_GEMM_4BIT == (env != "0" and (env == "1" or any(listed)))
     assert ok == (env != "0" and (env == "1" or listed[X.device.index]))
     assert (torch.bfloat16 in utils._BNB_GEMM_4BIT_DTYPES) == (env == "1")
@@ -604,7 +655,6 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
     ],
 )
 def test_eager_gemv_gate_per_platform(monkeypatch, hip, triton_version, env, eager):
-    """CUDA always; HIP from Triton 3.6; UNSLOTH_TRITON_GEMV_EAGER=0 / =1 overrides, others ignored."""
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(nf4_gemv, "_TRITON_VERSION", triton_version)
     if env is None:
@@ -616,8 +666,6 @@ def test_eager_gemv_gate_per_platform(monkeypatch, hip, triton_version, env, eag
 
 @pytest.mark.parametrize("env", [None, "0"], ids = ["default", "switch_off"])
 def test_rocm_batch_1_decode_takes_the_triton_gemv(monkeypatch, env):
-    """A faked ROCm torch with Triton 3.6 (Triton's own launch path, as on HIP): batch-1 decode
-    takes the Triton GEMV unless switched off, and decode rows still dequantize."""
     from unsloth.kernels import triton_launch, utils
 
     if not utils._USE_NF4_KERNELS:
@@ -660,8 +708,6 @@ def test_rocm_batch_1_decode_takes_the_triton_gemv(monkeypatch, env):
 @pytest.mark.parametrize("dtype", DTYPES, ids = str)
 @pytest.mark.parametrize("shape", SHAPES + [(12288, 4096), (256, 256)], ids = str)
 def test_eager_decode_route_matches_dequantize_matmul(shape, dtype, nested):
-    """Checks the route eager batch-1 decode takes on this GPU (Triton GEMV on ROCm with Triton
-    3.6+) against dequantize + fp32 matmul on Llama 3 8B and Qwen3 8B shapes; reruns must match."""
     from unsloth.kernels import utils
 
     if torch.version.hip and nf4_gemv._TRITON_VERSION >= nf4_gemv._HIP_EAGER_MIN_TRITON:
@@ -677,3 +723,32 @@ def test_eager_decode_route_matches_dequantize_matmul(shape, dtype, nested):
     assert _rel_err(got, ref) < TOL[dtype]
     for _ in range(2):
         assert torch.equal(utils.fast_gemv(X, q, s), got)
+
+
+@pytest.mark.parametrize("switch", [True, False], ids = ["on", "off"])
+def test_one_row_tile_is_for_one_row(switch, monkeypatch):
+    monkeypatch.setattr(nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())})
+    monkeypatch.setattr(nf4_gemv, "_ONE_ROW_TILE", switch)
+    monkeypatch.setattr(nf4_gemv, "_TRITON_37", True)
+    nf4_gemv._one_row_tile.cache_clear()
+    nf4_gemv._gemv_config.cache_clear()
+    seen, launch = [], nf4_gemv.launch
+
+    def record(kernel, grid, args, nptrs, constexprs, *rest, **kw):
+        seen.append((constexprs["BLOCK_N"], constexprs["BLOCK_K"], constexprs["M_ROWS"]))
+        return launch(kernel, grid, args, nptrs, constexprs, *rest, **kw)
+
+    monkeypatch.setattr(nf4_gemv, "launch", record)
+    q, s = _quant(9728, 2560, torch.float16)
+    for rows in (1, 3):
+        X = torch.randn(rows, 1, 2560, dtype = torch.float16, device = "cuda")
+        out = torch.empty(rows, 1, 9728, dtype = torch.float16, device = "cuda")
+        nf4_gemv.gemv_nf4_rows(X, *_args(q, s)[:-1], out)
+        W = F.dequantize_4bit(q, s).float()
+        assert _rel_err(out, X.float() @ W.t()) < TOL[torch.float16]
+    nf4_gemv._one_row_tile.cache_clear()
+    nf4_gemv._gemv_config.cache_clear()
+    old = nf4_gemv._gemv_config(9728, 2560, 64, nf4_gemv._capability(X.device.index), True, None)[
+        2:4
+    ]
+    assert seen == [(8, 512, 1) if switch else (*old, 1), (*old, 3)]

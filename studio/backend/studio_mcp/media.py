@@ -19,13 +19,10 @@ from studio_mcp.caller import Caller
 from studio_mcp.forward import forward
 from studio_mcp.outputs import ToolOutput
 
-# Agents put inline media straight into the model's context; past this a link is kinder.
 INLINE_CAP = 1536 * 1024
 MEDIA_PREFIXES = ("/v1/", "/api/inference/")
 THUMB_SIDE = 1024
-# inline: the media itself when small; preview: a small image plus a link; link: only the link.
 ReturnMedia = Literal["inline", "preview", "link"]
-# Every link the MCP mints lasts about an hour, whatever the UI's own links last.
 MCP_LINK_TTL_S = 3600
 _TOKEN = re.compile(r"^[A-Za-z0-9_.:-]{1,512}$")
 SIGNED_BASES = {
@@ -48,8 +45,7 @@ def resource_link(
     name: str,
     mime: Optional[str] = None,
 ) -> Union[ResourceLink, TextContent]:
-    """A resource link to ``url``. A chat call has no outer request, so its links are origin-relative,
-    which a ResourceLink cannot hold: those come back as the link in plain text instead."""
+    """Origin-relative links (no scheme) come back as text: a ResourceLink cannot hold them."""
     if not urlsplit(url).scheme:
         return TextContent(type = "text", text = f"{name}: {url}")
     return ResourceLink(type = "resource_link", uri = url, name = name, mimeType = mime)

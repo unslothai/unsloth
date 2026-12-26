@@ -7,21 +7,15 @@ export type GpuRenderingSetting = "auto" | "on" | "off";
 
 export interface GpuRenderingStatus {
   setting: GpuRenderingSetting;
-  /** False on macOS, where WebKit always renders with the GPU. */
   configurable: boolean;
   restartRequired: boolean;
-  /** GPU rendering crashed at launch, so this launch fell back to CPU rendering. */
   fallbackActive: boolean;
-  /** Name of the environment variable that overrides the setting. */
   envOverride: string | null;
-  /** Runtime WebKitGTK version; set on Linux Wayland below 2.54.2 only. */
   oldWebkitWarning: string | null;
-  /** NVIDIA driver branch; set on Linux X11 below 610, where On keeps compositing off. */
   oldDriverWarning: string | null;
-  /** This launch's web view paints on the CPU (Linux). Missing from older shells. */
   cpuPainting?: boolean;
-  /** WebKitGTK before 2.54, which composites with TextureMapper (Linux). Missing from older shells. */
   legacyCompositor?: boolean;
+  compositingOff?: boolean;
 }
 
 export async function loadGpuRendering(): Promise<GpuRenderingStatus> {
@@ -36,7 +30,6 @@ export async function updateGpuRendering(
   return invoke<GpuRenderingStatus>("set_gpu_rendering", { value });
 }
 
-/** False when a quit is already pending; otherwise the app quits through its usual confirmations. */
 export async function relaunchToApplyGpuRendering(): Promise<boolean> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<boolean>("relaunch_to_apply_gpu_rendering");
@@ -48,10 +41,7 @@ function nextFrame(): Promise<void> {
   });
 }
 
-/**
- * Tells the desktop shell the window has painted, which ends the GPU startup
- * watch. Waits two frames so the first frame after show() has been drawn.
- */
+/** Call after show(): ends the GPU startup watch. */
 export async function notifyRendererReady(): Promise<void> {
   if (!isTauri) return;
   try {
@@ -60,6 +50,6 @@ export async function notifyRendererReady(): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("renderer_ready");
   } catch {
-    // Older shells lack the command, and the shell has its own ready path.
+    // Older shells lack this command.
   }
 }

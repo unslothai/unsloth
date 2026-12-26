@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only base_precision tests for config validation, auto policy and the fp8 filter; no model load."""
-
 from __future__ import annotations
 
 import pytest
@@ -33,6 +31,16 @@ def _not_rocm(monkeypatch):
     """Pin the ROCm gate off: these cases simulate NVIDIA tiers, which an AMD host would leak."""
     for _mod in (common, dit):
         monkeypatch.setattr(_mod, "torch_is_rocm", lambda: False)
+
+
+_GB = 1 << 30
+
+
+@pytest.fixture(autouse = True)
+def _ample_host_ram(monkeypatch):
+    """Pin host RAM high so the runner's real RAM does not decide the GPU-tier cases."""
+    import core.inference.diffusion_prequant_cache as prequant_cache
+    monkeypatch.setattr(prequant_cache, "_host_memory_bytes", lambda: (256 * _GB, 256 * _GB))
 
 
 def test_base_precision_validation():
@@ -115,7 +123,6 @@ def test_resolve_base_precision_explicit_int8_gates_on_torchao(monkeypatch):
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "int8"
 
-    # The gate is int8-specific: explicit bf16/fp8 pass through regardless of torchao (fp8 on an sm89 GPU).
     import torch
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 9))
@@ -132,7 +139,7 @@ def test_bf16_unsupported_reason(monkeypatch):
     assert bf16_unsupported_reason("sdxl") is None
     assert bf16_unsupported_reason("") is None
 
-    # Pre-Ampere cards emulate bf16 and report is_bf16_supported() True, so the gate is SM >= 8.
+    # Pre-Ampere cards report is_bf16_supported() True, so the gate is SM >= 8.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
@@ -234,7 +241,6 @@ def test_family_train_infos_empties_dit_modes_on_non_bf16(monkeypatch):
 
 
 def test_family_train_infos_drops_base_specs_on_a_dit_block(monkeypatch, dit_train_host):
-    # FamilyFacts renders vram_note only with no chips, so per-base chips must be cleared too.
     from core.training.diffusion_train_common import _DIT_TRAIN_FAMILIES, family_train_infos
 
     unblocked = {info["name"]: info for info in family_train_infos()}
@@ -288,24 +294,38 @@ def test_repo_is_prequantized_alias_is_same_object():
     assert dit._repo_is_prequantized is repo_is_prequantized
 
 
-def test_pick_auto_precision_policy_table():
-    p = dit._pick_auto_precision
+def test_pick_auto_precision_policy_table(monkeypatch):
+    # Measured below 1.5x but outside the fp8-over-bf16 set, so each band gives its plain pick.
+    monkeypatch.setattr(dit, "_AUTO_FP8_MEASURED", dit._AUTO_FP8_MEASURED | {"measured"})
+
+    def p(*args):
+        args = args + (True,) * (7 - len(args))
+        return dit._pick_auto_precision(*args, "measured")
 
     assert p(True, "cuda", 140, 23.8, (10, 0), True) == "nf4"
     assert p(False, "cpu", 140, 23.8, (10, 0), True) == "nf4"
     assert p(False, "cuda", None, 23.8, (10, 0), True) == "nf4"
 
-    # Compiled bf16 measured faster than torchao float8 at LoRA shapes.
     assert p(False, "cuda", 140, 23.8, (10, 0), True) == "bf16"
     assert p(False, "cuda", 140, 23.8, (8, 0), True) == "bf16"
     assert p(False, "cuda", 140, 23.8, (10, 0), False) == "bf16"
 
-    # 30 > 23.8 * 1.15 (int8 band) but not > 23.8 * 1.5 (bf16 band).
-    assert p(False, "cuda", 30, 23.8, (10, 0), True) == "int8"
-    assert p(False, "cuda", 30, 23.8, (10, 0), True, False) == "nf4"
+    assert p(False, "cuda", 30, 23.8, (10, 0), True) == "fp8"
+    assert p(False, "cuda", 30, 23.8, (8, 9), True) == "fp8"
+    assert p(False, "cuda", 30, 23.8, (12, 0), True, False) == "fp8"
+    assert p(False, "cuda", 30, 23.8, (8, 6), True) == "int8"
+    assert p(False, "cuda", 30, 23.8, (8, 0), True) == "int8"
+    assert p(False, "cuda", 30, 23.8, None, True) == "int8"
+    assert p(False, "cuda", 30, 23.8, (10, 0), False) == "int8"
+    assert p(False, "cuda", 30, 23.8, (10, 0), False, False) == "nf4"
     assert p(False, "cuda", 140, 23.8, (10, 0), True, False) == "bf16"
-    assert p(False, "cuda", 25, 23.8, (10, 0), True) == "nf4"
+    assert p(False, "cuda", 25, 23.8, (10, 0), True) == "fp8"
+    assert p(False, "cuda", 21.5, 23.8, (8, 9), True) == "fp8"
+    assert p(False, "cuda", 21.4, 23.8, (8, 9), True) == "nf4"
+    assert p(False, "cuda", 25, 23.8, (8, 6), True) == "nf4"
+    assert p(False, "cuda", 25, 23.8, (10, 0), False) == "nf4"
     assert p(False, "cuda", 10, 23.8, (10, 0), True) == "nf4"
+    assert p(True, "cuda", 30, 23.8, (8, 9), True) == "nf4"
 
 
 def test_resolve_base_precision_passes_explicit_through():
@@ -340,12 +360,24 @@ def test_resolve_auto_int8_band_gates_on_torchao(monkeypatch):
             return (10, 0)
 
     monkeypatch.setattr(torch, "cuda", _FakeCuda)
+    monkeypatch.setattr(dit, "_auto_run_compiles", lambda cfg: True)
+    monkeypatch.setattr(dit, "_auto_fp8_probe_ok", lambda device: True)
 
+    # flux.1's fp8 base is unmeasured, so Auto keeps the torchao int8 gate for it.
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: False)
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "nf4"
-
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "int8"
+    spec = dit._SPECS["flux.2-klein"]
+    monkeypatch.setattr(dit, "_dense_bf16_gb", lambda spec, base_model: 23.8)
+    monkeypatch.setattr(dit, "has_functional_torchao", lambda: False)
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
+    monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
+    monkeypatch.setenv("UNSLOTH_DIT_AUTO_FP8", "0")
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "int8"
+    monkeypatch.setattr(dit, "has_functional_torchao", lambda: False)
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "nf4"
 
 
 def test_resolve_auto_uses_klein_variant_size(monkeypatch):
@@ -363,6 +395,8 @@ def test_resolve_auto_uses_klein_variant_size(monkeypatch):
             return (10, 0)
 
     monkeypatch.setattr(torch, "cuda", _FakeCuda)
+    monkeypatch.setattr(dit, "_auto_run_compiles", lambda cfg: True)
+    monkeypatch.setattr(dit, "_auto_fp8_probe_ok", lambda device: True)
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
 
     four_b = _cfg(
@@ -376,12 +410,14 @@ def test_resolve_auto_uses_klein_variant_size(monkeypatch):
         mixed_precision = "bf16",
     )
 
+    assert dit._resolve_base_precision(four_b, spec, "cuda") == "fp8"
+    assert dit._resolve_base_precision(nine_b, spec, "cuda") == "fp8"
+    monkeypatch.setenv("UNSLOTH_DIT_AUTO_FP8", "0")
     assert dit._resolve_base_precision(four_b, spec, "cuda") == "bf16"
     assert dit._resolve_base_precision(nine_b, spec, "cuda") == "nf4"
 
 
 def test_resolve_auto_int8_band_treats_stub_as_absent(monkeypatch):
-    # Windows-ROCm torchao stub (find_spec ok, quantize_ no-op): the int8 band must fall to nf4.
     import torch
 
     spec = dit._SPECS["flux.1"]
@@ -398,11 +434,12 @@ def test_resolve_auto_int8_band_treats_stub_as_absent(monkeypatch):
 
     monkeypatch.setattr(torch, "cuda", _FakeCuda)
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: False)
+    # Explicit fp8 refuses the stub, so Auto must not pick the frozen fp8 base there either.
+    monkeypatch.setattr(dit, "is_stubbed", lambda name: name == "torchao")
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "nf4"
 
 
 def _fake_cuda_with_free_gb(monkeypatch, free_gb: float):
-    """Point torch.cuda at a GPU reporting ``free_gb`` free, so the auto pick is deterministic."""
     import torch
 
     class _FakeCuda:
@@ -416,6 +453,9 @@ def _fake_cuda_with_free_gb(monkeypatch, free_gb: float):
 
     monkeypatch.setattr(torch, "cuda", _FakeCuda)
     monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
+    # Stubs a compiled run, so the bf16-band fp8 pick applies whatever this host's Triton.
+    monkeypatch.setattr(dit, "_auto_run_compiles", lambda cfg: True)
+    monkeypatch.setattr(dit, "_auto_fp8_probe_ok", lambda device: True)
 
 
 @pytest.mark.parametrize(
@@ -428,12 +468,26 @@ def _fake_cuda_with_free_gb(monkeypatch, free_gb: float):
     ],
 )
 def test_auto_sizes_flux2_klein_9b_off_its_own_weights(monkeypatch, base_model):
-    # Family dense_bf16_gb (8.1) is the 4B; 9B dense is 18.2 GB, so 20 GB free must pick nf4.
+    # The family dense_bf16_gb is the 4B's size; the 9B must be sized from its own weights.
     spec = dit._SPECS["flux.2-klein"]
     _fake_cuda_with_free_gb(monkeypatch, 20.0)
     cfg = _cfg(base_model = base_model, base_precision = "auto", mixed_precision = "bf16")
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
+    monkeypatch.setenv("UNSLOTH_DIT_AUTO_FP8", "0")
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "nf4"
     assert dit._dense_bf16_gb(spec, base_model) > 2 * spec.dense_bf16_gb
+
+
+def test_klein_9b_near_the_8bit_band_falls_back_to_nf4_on_a_small_host(monkeypatch):
+    # The fp8 base loads the dense bf16 base on the host, which a 16 GB host cannot hold.
+    import core.inference.diffusion_prequant_cache as prequant_cache
+
+    spec = dit._SPECS["flux.2-klein"]
+    _fake_cuda_with_free_gb(monkeypatch, 20.0)
+    cfg = _cfg(base_model = "unsloth/FLUX.2-klein-9B", base_precision = "auto", mixed_precision = "bf16")
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
+    monkeypatch.setattr(prequant_cache, "_host_memory_bytes", lambda: (16 * _GB, 12 * _GB))
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "nf4"
 
 
 def test_auto_still_picks_bf16_for_the_klein_4b_default(monkeypatch):
@@ -444,11 +498,13 @@ def test_auto_still_picks_bf16_for_the_klein_4b_default(monkeypatch):
         base_precision = "auto",
         mixed_precision = "bf16",
     )
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
+    monkeypatch.setenv("UNSLOTH_DIT_AUTO_FP8", "0")
     assert dit._resolve_base_precision(cfg, spec, "cuda") == "bf16"
 
 
 def test_the_klein_4b_bf16_band_edge_does_not_move(monkeypatch):
-    # Band edge is dense_gb * 1.5: 8.1 -> 12.15 keeps int8; 7.8 -> 11.70 would flip to bf16.
+    # 12 GB free sits between the 1.5x edges of 7.8 and 8.1 GB dense; the 4B must stay 8.1.
     spec = dit._SPECS["flux.2-klein"]
     _fake_cuda_with_free_gb(monkeypatch, 12.0)
     cfg = _cfg(
@@ -456,11 +512,10 @@ def test_the_klein_4b_bf16_band_edge_does_not_move(monkeypatch):
         base_precision = "auto",
         mixed_precision = "bf16",
     )
-    assert dit._resolve_base_precision(cfg, spec, "cuda") == "int8"
+    assert dit._resolve_base_precision(cfg, spec, "cuda") == "fp8"
 
 
 def test_dense_bf16_gb_keeps_every_base_without_an_override_exactly_where_it_was():
-    # Only klein 9B is overridden; the shared family table differs (7.8 vs 8.1), never read through.
     for name in ("flux.1", "qwen-image", "z-image", "krea-2", "flux.2-dev", "flux.2-klein"):
         spec = dit._SPECS[name]
         for base in ("some/unknown-base", spec.family, ""):
@@ -531,7 +586,7 @@ def test_fp8_module_filter():
 def _real_cuda():
     import torch
 
-    # Other suites in a worker can leave torch.cuda.is_available() spoofed True; the C call asks the driver.
+    # Other suites can leave torch.cuda.is_available() spoofed True; the C call asks the driver.
     return torch.cuda.is_available() and getattr(torch._C, "_cuda_getDeviceCount", lambda: 0)() > 0
 
 
@@ -543,7 +598,7 @@ def _block_model(bias = False):
             super().__init__()
             self.ff = nn.Linear(64, 64, bias = bias)
             self.norm1 = nn.Module()
-            self.norm1.linear = nn.Linear(64, 64 * 6, bias = True)  # AdaLN: M = batch rows
+            self.norm1.linear = nn.Linear(64, 64 * 6, bias = True)
 
     class Model(nn.Module):
         _repeated_blocks = ["Block"]
@@ -617,7 +672,7 @@ def test_mx_input_hook_mirrors_autocast():
     import torch
 
     x = torch.ones(2, 4)
-    assert dit._autocast_mx_input(None, (x,)) is None  # CPU / no autocast: untouched
+    assert dit._autocast_mx_input(None, (x,)) is None
     if not _real_cuda():
         pytest.skip("needs CUDA autocast")
     xc = x.cuda()
@@ -650,7 +705,6 @@ def test_lowp_apply_without_torchao_is_a_noop_with_warning(monkeypatch, mode):
 
 
 def _fake_mx_backend(monkeypatch, *, with_linear_cls = True):
-    """A torchao 0.18-shaped MX API without the GPU: records the swaps."""
     import sys
     from types import SimpleNamespace
 
@@ -693,17 +747,16 @@ def test_mxfp8_swaps_biased_and_unbiased_block_linears_once(monkeypatch):
     params = [id(p) for p in m.parameters()]
     assert dit._apply_mxfp8_training(m, None, "flux.1") is True
     swapped = sorted(n for n, x in m.named_modules() if type(x) is linear_cls)
-    # Biased block linears included; AdaLN (norm1.linear), top-level and final_layer stay bf16.
     assert swapped == ["blocks.0.ff", "blocks.1.ff"]
     assert m.blocks[0].ff.wgrad_with_hp is True and quantized == []
-    assert [id(p) for p in m.parameters()] == params  # the Parameters stay
+    assert [id(p) for p in m.parameters()] == params
     hooks = len(m.blocks[0].ff._forward_pre_hooks)
     assert dit._apply_mxfp8_training(m, None, "flux.1") is True
     assert len(m.blocks[0].ff._forward_pre_hooks) == hooks == 1
 
 
 def test_mxfp8_torchao_0_17_keeps_biased_linears_dense(monkeypatch):
-    # Without MXFP8Linear the quantize_ weight wrapper is the only path, and it drops F.linear's bias (pytorch/ao#4846).
+    # Without MXFP8Linear, quantize_ drops F.linear's bias (pytorch/ao#4846).
     _, quantized = _fake_mx_backend(monkeypatch, with_linear_cls = False)
     m = _block_model(bias = True)
     events = []
@@ -727,14 +780,12 @@ def test_fp8_quantizes_each_frozen_base_weight_once():
     }
     assert dit._convert_fp8(m, "flux.1") is True
     swapped = {fqn: mod for fqn, mod in m.named_modules() if isinstance(mod, FrozenFp8Linear)}
-    # Only the repeated blocks' big linears; the AdaLN rows stay bf16 like the int8 / MX paths.
     assert sorted(swapped) == ["blocks.0.ff", "blocks.1.ff"]
     for fqn, mod in swapped.items():
         assert mod.weight.dtype == torch.float8_e4m3fn and not isinstance(mod.weight, nn.Parameter)
         assert mod._studio_lowp == "fp8" and mod.bias is not None and not mod.bias.requires_grad
         deq = mod.weight.float() * mod.weight_scale.t()
         assert ((deq - ref[fqn]).norm() / ref[fqn].norm()).item() < 0.04
-    # The bf16 weight is gone: no frozen base Parameter left on a converted path, so its memory is freed.
     assert not any(n.endswith("ff.weight") for n, _ in m.named_parameters())
 
 
@@ -794,7 +845,7 @@ def _lowp_gpu_ready(mode):
 @pytest.mark.parametrize("mode", ["fp8", "mxfp8"])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_lowp_backward_on_odd_token_counts(mode, compiled):
-    """Token counts not divisible by 16 / 32 (LTX-2 192x320 = 60) raised in the frozen grad_weight GEMM."""
+    """60 tokens is not divisible by 16 or 32, which the grad_weight GEMM must survive."""
     import torch
 
     if not _lowp_gpu_ready(mode):
@@ -826,7 +877,7 @@ def test_lowp_backward_on_odd_token_counts(mode, compiled):
     apply = dit._apply_fp8_training if mode == "fp8" else dit._apply_mxfp8_training
     events = []
     applied = apply(m, events.append, "flux.1")
-    # torchao 0.17 on torch 2.11 (the installer's pairing) refuses MX training on any GPU; the fallback is the test.
+    # torchao 0.17 on torch 2.11 refuses MX training on any GPU, so the test skips.
     if not applied and mode == "mxfp8" and any("unavailable" in str(e) for e in events):
         pytest.skip(f"this torch / torchao cannot run mxfp8 training: {events}")
     assert applied is True, events
@@ -850,7 +901,6 @@ def test_lowp_backward_on_odd_token_counts(mode, compiled):
         assert m.blocks[0].ff.weight.grad is None
 
 
-# ── _should_compile fp8 branch ────────────────────────────────────────────────
 def test_should_compile_fp8_branch():
     cfg = _cfg(compile_transformer = "auto")
     assert dit._should_compile(cfg, False, "cuda", "fp8") is True
@@ -865,8 +915,6 @@ def test_train_precision_modes_no_cuda(monkeypatch):
 
 
 def test_train_precision_modes_gates_int8_fp8_on_torchao(monkeypatch):
-    # int8/mxfp8 are only advertised when torchao is FUNCTIONAL: their explicit paths import it with no fallback.
-    # fp8 runs on torch's own _scaled_mm, so only the GPU decides.
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -968,14 +1016,13 @@ def test_quoted_local_base_is_unquoted_before_the_trust_gate(tmp_path):
     for pasted in (f'"{base}"', f"'{base}'", f'  "{base}" '):
         req = DiffusionTrainingStartRequest(base_model = pasted, data_dir = "d", output_dir = "o")
         assert req.base_model == str(base)
-        common._assert_trusted_base_model(req.base_model)  # no raise
+        common._assert_trusted_base_model(req.base_model)
     for written in ("unsloth/sdxl-base", str(base), '"half', 'a"b"', "\"x'"):
         req = DiffusionTrainingStartRequest(base_model = written, data_dir = "d", output_dir = "o")
         assert req.base_model == written
 
 
 def test_single_file_training_base_names_the_checkpoint(tmp_path):
-    # #9605: still refused, but the refusal says why, echoing only the caller's own path.
     models = tmp_path / "stable-diffusion"
     models.mkdir()
     ckpt = models / "sd_xl_base_1.0.safetensors"
@@ -994,10 +1041,8 @@ def test_single_file_training_base_names_the_checkpoint(tmp_path):
     sidecar = tmp_path / "sidecar-only"
     sidecar.mkdir()
     (sidecar / "._sd_xl.safetensors").write_bytes(b"\x00\x05\x16\x07" + b"\x00" * 28)
-    # Only the wrapper goes: a name that really ends in a space keeps it.
     req = DiffusionTrainingStartRequest(base_model = f'"{models} "', data_dir = "d", output_dir = "o")
     assert req.base_model == f"{models} "
-    # The SDXL repo ships a root checkpoint beside model_index.json.
     component = tmp_path / "unet"
     component.mkdir()
     (component / "config.json").write_text("{}")
@@ -1042,7 +1087,7 @@ def test_dit_accelerator_missing_reason_and_info_hide_train_without_a_gpu(monkey
         else:
             assert info["precision_modes"] != [] or name not in _DIT_TRAIN_FAMILIES
 
-    # MPS alone does not clear it: the trainer would run on the CPU, where the 4-bit load refuses.
+    # MPS alone does not clear it: the trainer would run on CPU, where the 4-bit load refuses.
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     assert "GPU" in (dit_accelerator_missing_reason("flux.1") or "")
     monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
@@ -1050,8 +1095,7 @@ def test_dit_accelerator_missing_reason_and_info_hide_train_without_a_gpu(monkey
 
 
 def test_dit_accelerator_gate_survives_a_torch_without_every_probe(monkeypatch):
-    """torch.mps.is_available() is absent before torch 2.5 but the floor is 2.4; a shared try/except
-    would turn that AttributeError into no block, letting CPU-only hosts pass."""
+    """torch 2.4 lacks torch.mps.is_available(); a shared try/except would let CPU-only hosts pass."""
     import torch
 
     from core.training.diffusion_train_common import dit_accelerator_missing_reason
@@ -1075,8 +1119,11 @@ def test_dit_accelerator_gate_survives_a_torch_without_every_probe(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["fp8", "mxfp8"])
 def test_lowp_probe_failure_falls_back_before_touching_the_model(monkeypatch, mode):
-    # An arch whose float8 / MX GEMM fails (unverified sm89 / sm120 paths) must fall back to bf16 at load, not mid-run.
-    def broken_probe(convert, transformer):
+    def broken_probe(
+        convert,
+        transformer,
+        device = None,
+    ):
         raise RuntimeError("CUBLAS_STATUS_NOT_SUPPORTED")
 
     monkeypatch.setattr(dit, "_probe_lowp", broken_probe)
@@ -1094,7 +1141,7 @@ def test_lowp_probe_skips_off_cuda_and_raises_on_a_failing_gemm():
     import torch
 
     calls = []
-    dit._probe_lowp(lambda probe: calls.append(probe), _block_model())  # CPU model: no probe
+    dit._probe_lowp(lambda probe: calls.append(probe), _block_model())
     assert calls == []
     if not _real_cuda():
         pytest.skip("needs CUDA")
@@ -1106,7 +1153,7 @@ def test_lowp_probe_skips_off_cuda_and_raises_on_a_failing_gemm():
         dit._probe_lowp(failing_convert, _block_model().cuda())
     model = _block_model().cuda()
     cpu_state, cuda_state = torch.get_rng_state(), torch.cuda.get_rng_state()
-    dit._probe_lowp(lambda probe: None, model)  # a working GEMM passes
+    dit._probe_lowp(lambda probe: None, model)
     # The seed is set before conversion: the probe must not move the training draws.
     assert torch.equal(torch.get_rng_state(), cpu_state)
     assert torch.equal(torch.cuda.get_rng_state(), cuda_state)
@@ -1141,3 +1188,54 @@ def test_training_access_facts_follow_no_token_mirror_with_cached_vendor_shard(
     assert fetched == mirror
     assert facts["gated"] is False
     assert mirror in facts["note"]
+
+
+def _fake_cuda(monkeypatch, free_gb, capability):
+    import torch
+
+    class _FakeCuda:
+        @staticmethod
+        def mem_get_info():
+            return (int(free_gb * 1e9), int(80 * 1e9))
+
+        @staticmethod
+        def get_device_capability():
+            return capability
+
+    monkeypatch.setattr(torch, "cuda", _FakeCuda)
+    monkeypatch.setattr(dit, "has_functional_torchao", lambda: True)
+    monkeypatch.setattr(dit, "_auto_run_compiles", lambda cfg: True)
+    monkeypatch.setattr(dit, "_auto_fp8_probe_ok", lambda device: True)
+
+
+@pytest.mark.parametrize(
+    "capability, expected",
+    [((8, 9), "fp8"), ((9, 0), "fp8"), ((12, 0), "fp8"), ((8, 6), "int8"), ((8, 0), "int8")],
+)
+def test_auto_band_picks_frozen_fp8_on_sm89_plus(monkeypatch, capability, expected):
+    monkeypatch.delenv("UNSLOTH_DIT_AUTO_FP8", raising = False)
+    _fake_cuda(monkeypatch, 16.4, capability)
+    cfg = _cfg(base_model = "Tongyi-MAI/Z-Image", base_precision = "auto", mixed_precision = "bf16")
+    assert dit._resolve_base_precision(cfg, dit._SPECS["z-image"], "cuda") == expected
+
+
+def test_auto_fp8_skips_rocm_and_keeps_the_bf16_band(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DIT_AUTO_FP8", raising = False)
+    cfg = _cfg(base_model = "Tongyi-MAI/Z-Image", base_precision = "auto", mixed_precision = "bf16")
+    _fake_cuda(monkeypatch, 21.9, (8, 9))
+    assert dit._resolve_base_precision(cfg, dit._SPECS["z-image"], "cuda") == "fp8"
+    _fake_cuda(monkeypatch, 40.0, (8, 9))
+    assert (
+        dit._resolve_base_precision(
+            _cfg(base_precision = "auto", mixed_precision = "bf16"), dit._SPECS["flux.1"], "cuda"
+        )
+        == "bf16"
+    )
+    _fake_cuda(monkeypatch, 16.4, (9, 4))
+    monkeypatch.setattr(dit, "torch_is_rocm", lambda: True)
+    assert dit._resolve_base_precision(cfg, dit._SPECS["z-image"], "cuda") not in ("fp8", "int8")
+
+
+def test_auto_fp8_does_not_trigger_block_swap():
+    cfg = _cfg(base_model = "Tongyi-MAI/Z-Image", base_precision = "auto", mixed_precision = "bf16")
+    assert dit._auto_block_swap_wanted(cfg, "fp8", "cuda") is False

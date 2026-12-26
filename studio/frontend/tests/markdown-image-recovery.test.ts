@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
+import * as apiBase from "../src/lib/api-base.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 function renderer(stubs: Record<string, unknown> = {}) {
@@ -37,6 +38,7 @@ function renderer(stubs: Record<string, unknown> = {}) {
   const slots: unknown[] = [];
   let cursor = 0;
   const context = {
+    ...apiBase,
     exports: {} as { render: (props: Record<string, unknown>) => any },
     memo: (fn: unknown) => fn,
     React: {
@@ -65,7 +67,6 @@ function renderer(stubs: Record<string, unknown> = {}) {
     Download01Icon: "download",
     backendPathUrl: (url: string) => url,
     desktopSignedMediaPath: () => null,
-    protectedBackendPath: () => null,
     ...stubs,
   };
   runInNewContext(code, context);
@@ -116,9 +117,12 @@ test("a backend image never takes the loopback src Desktop blocks; a fetched one
   assert.equal(render({ src: signed }).src, signed);
   const state = { status: "loaded", url: "blob:media", blob: {} };
   const useSandboxImage = () => ({ state });
-  // Signed media on Desktop, and an unsigned backend file that needs the session.
-  for (const fetch of ["desktopSignedMediaPath", "protectedBackendPath"]) {
-    const fetched = renderer({ useSandboxImage, [fetch]: (u: string) => u });
-    assert.equal(fetched({ src: signed }).src, "blob:media", fetch);
-  }
+  const desktop = renderer({ useSandboxImage, desktopSignedMediaPath: (u: string) => u });
+  assert.equal(desktop({ src: signed }).src, "blob:media");
+  // An unsigned gallery file needs the session.
+  const fetched = renderer({ useSandboxImage, backendPathUrl: loopback });
+  assert.equal(fetched({ src: "/api/inference/images/gallery/img-1/file" }).src, "blob:media");
+  // Other backend routes never load (#19197): their query could reach a third party.
+  const other = renderer({ useSandboxImage, backendPathUrl: loopback });
+  assert.equal(other({ src: "/api/hub/modelscope/api/models?search=x" }).src, undefined);
 });

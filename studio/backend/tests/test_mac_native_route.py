@@ -1,0 +1,343 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import core.inference.diffusion as diffusion_module  # noqa: E402
+from core.inference import diffusion_device as devmod  # noqa: E402
+from core.inference import diffusion_engine_router as r  # noqa: E402
+from core.inference import diffusion_memory as dm  # noqa: E402
+from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
+from core.inference.diffusion_families import detect_family  # noqa: E402
+
+from .test_diffusion_routes import client  # noqa: E402, F401
+
+MIB = 1024**2
+# Metal's recommended working set per RAM size, MiB.
+WORKING_SET = {8: 5461, 16: 10922, 18: 12288, 24: 16384, 32: 21845, 36: 27648, 48: 36864}
+# Repo, file, MiB on the Hub.
+KLEIN = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 3497)
+KLEIN_Q2 = (KLEIN[0], "flux-3-image-klein-UD-Q2_K_XL.gguf", 2498)
+QWEN21 = ("unsloth/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf", 4005)
+QWEN21_Q3 = (QWEN21[0], "qwen-image-2.1-Q3_K_M.gguf", 3022)
+QWEN_Q5 = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q5_0.gguf", 13734)
+FLUX_Q2 = ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q2_K.gguf", 3837)
+QWEN = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 12683)
+# The INT8 text encoder and the VAE PyTorch loads beside them, MiB in memory.
+COMPANIONS = {KLEIN[0]: (5004, 160), QWEN21[0]: (8917, 644), QWEN[0]: (8559, 242)}
+
+
+def _target(backend = "mps"):
+    return DiffusionDeviceTarget(
+        device = backend,
+        dtype = torch.bfloat16,
+        backend = backend,
+        vendor = "apple" if backend == "mps" else "nvidia",
+        supports_model_cpu_offload = backend == "cuda",
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
+    )
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    for name in (
+        "UNSLOTH_DIFFUSION_ENGINE",
+        "UNSLOTH_DIFFUSION_SD_CPP",
+        "UNSLOTH_DIFFUSION_SD_CPP_MPS",
+        "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT",
+        dm.UNIFIED_OVERSIZE_ENV,
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "0")
+    monkeypatch.setattr("utils.host_memory.cgroup_memory_budgets", lambda *_a, **_k: [])
+
+    def use(
+        gb,
+        sizes = (KLEIN, KLEIN_Q2, QWEN21, QWEN21_Q3, QWEN, QWEN_Q5, FLUX_Q2),
+        backend = "mps",
+        free = None,
+    ):
+        answer = lambda *_a, **_k: _target(backend)  # noqa: E731
+        monkeypatch.setattr(devmod, "resolve_diffusion_device_target", answer)
+        monkeypatch.setattr(r, "resolve_diffusion_device_target", answer)
+        total = gb * 1024
+        room = total - 4096 if free is None else free
+        monkeypatch.setattr(dm, "_system_memory_mib", lambda: (total, room))
+        monkeypatch.setattr(dm, "_metal_working_set_mib", lambda: (WORKING_SET[gb], 0))
+        hub = {(repo, name): mib * MIB for repo, name, mib in sizes}
+        monkeypatch.setattr(r, "native_binary_installed", lambda **_: True)
+        monkeypatch.setattr(r, "ensure_sd_server_binary", lambda **_: "/x/sd-server")
+        monkeypatch.setattr(r, "ensure_sd_cpp_binary", lambda **_: None)
+        monkeypatch.setattr(r, "_server_binary_runnable", lambda *_a, **_k: True)
+        monkeypatch.setattr(r, "usable_or_recorded_failure", lambda binary, *_a: binary)
+        monkeypatch.setattr(r, "sd_cpp_binary_runs_family", lambda *_a: True)
+        try:
+            from core.inference import mac_native_route as route
+        except ImportError:
+            return
+        monkeypatch.setattr(route, "resolve_diffusion_device_target", answer)
+        monkeypatch.setattr(route, "_GGUF_BYTES", {})
+        monkeypatch.setattr(route, "_hub_bytes", lambda repo, name, _t: hub.get((repo, name), 0))
+        monkeypatch.setattr("core.inference.gpu_residency._cached_pick", lambda *_a: None)
+
+    return use
+
+
+def _outgrows(pick, **kwargs):
+    from core.inference.mac_native_route import gguf_outgrows_mac
+    kwargs.setdefault("model_kind", "gguf")
+    return gguf_outgrows_mac(detect_family(pick[0]), pick[0], pick[1], **kwargs)
+
+
+@pytest.mark.parametrize(
+    "gb, pick, native",
+    [
+        (16, KLEIN, True),
+        (18, KLEIN, True),
+        (24, KLEIN, False),
+        (16, QWEN21, True),
+        (24, QWEN21, True),
+        (32, QWEN21, False),
+        (48, QWEN21, False),
+        # They fit PyTorch with 4 GiB in use, by a few hundred MiB.
+        (24, QWEN21_Q3, False),
+        (24, FLUX_Q2, False),
+        (36, QWEN_Q5, False),
+        # The native engine would read the image model from the disk in every step.
+        (8, KLEIN, False),
+        (8, KLEIN_Q2, False),
+        (16, QWEN, False),
+        (18, QWEN, False),
+        (24, QWEN, True),
+        (32, QWEN, True),
+    ],
+)
+def test_the_rule_per_mac(mac, gb, pick, native):
+    mac(gb)
+    assert _outgrows(pick) is native
+
+
+@pytest.mark.parametrize(
+    "gb, pick, refused",
+    [
+        (16, KLEIN, True),
+        (18, KLEIN, True),
+        (16, QWEN21, True),
+        (24, QWEN21, True),
+        (24, QWEN21_Q3, False),
+        (36, QWEN_Q5, False),
+    ],
+)
+def test_only_what_the_pytorch_load_refuses_with_4_gib_in_use_moves(
+    mac, monkeypatch, gb, pick, refused
+):
+    mac(gb, free = (gb - 4) * 1024)
+    repo, name, mib = pick
+    encoder, vae = COMPANIONS[repo]
+    monkeypatch.setattr(diffusion_module, "file_size_mib", lambda _path: mib)
+    fam = detect_family(repo)
+    backend = diffusion_module.DiffusionBackend()
+    monkeypatch.setattr(backend, "_companion_cache_bytes", lambda *_a, **_k: vae * MIB)
+    monkeypatch.setattr(backend, "_text_encoder_cache_bytes", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        backend, "_precast_text_encoder_mib", lambda *_a, **_k: (encoder, ("text_encoder",), True)
+    )
+    plan = backend._plan_memory(
+        _target(),
+        name,
+        fam.base_repo,
+        fam,
+        None,
+        False,
+        kind = "gguf",
+        repo_id = repo,
+        text_encoder_quant = "int8",
+    )
+    plan = backend._resident_sized_plan(plan, fam, fam.base_repo, _target(), "gguf")
+    assert _outgrows(pick) is refused
+    if not refused:
+        dm.raise_on_unified_memory_shortfall(plan, family = fam.name)
+        return
+    with pytest.raises(dm.UnifiedMemoryShortfallError, match = "of memory for its weights"):
+        dm.raise_on_unified_memory_shortfall(plan, family = fam.name)
+
+
+def test_every_family_with_a_hosted_int8_encoder_has_its_exact_size():
+    from core.inference import diffusion_families as families
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import te_prequant_sources_for_base
+    from core.inference.mac_native_route import _HOSTED_COMPANIONS_MIB
+
+    hosted = set()
+    for fam in families._FAMILIES:
+        if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
+            continue
+        mode, _auto = resolve_te_quant_request(None, fam.te_quant_auto)
+        if te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = _target()):
+            hosted.add(fam.name)
+    assert hosted == set(_HOSTED_COMPANIONS_MIB)
+
+
+def _body(pick, **more):
+    return {"model_path": pick[0], "gguf_filename": pick[1], "model_kind": "gguf", **more}
+
+
+def _engine(name, seen):
+    def begin_load(model_path, **kwargs):
+        seen.append(name)
+        return {"loaded": False, "loading": True, "repo_id": model_path}
+
+    return SimpleNamespace(
+        begin_load = begin_load,
+        unload = lambda *_a, **_k: None,
+        preflight_base_access = lambda *_a, **_k: None,
+        status = lambda: {"loaded": False, "repo_id": None},
+        load_progress = lambda: {"phase": None},
+        download_plan = lambda *_a, **_k: seen.append(name) or {"entries": [], "total_bytes": 0},
+        _state = None,
+    )
+
+
+@pytest.fixture
+def real_choice(monkeypatch):
+    """The real engine choice, before the ``client`` fixture replaces it."""
+    kept = {n: getattr(r, n) for n in ("select_and_activate_engine", "predict_engine")}
+
+    def restore(seen):
+        engines = {n: _engine(n, seen) for n in ("diffusers", "sd_cpp")}
+        for name, fn in kept.items():
+            monkeypatch.setattr(r, name, fn)
+        monkeypatch.setattr(r, "engine_for", engines.__getitem__)
+        monkeypatch.setattr(
+            r, "get_active_diffusion_engine", lambda: engines[r._active_engine_name]
+        )
+        torch_engine = diffusion_module.get_diffusion_backend()
+        torch_engine.download_plan = engines["diffusers"].download_plan
+        monkeypatch.setattr(
+            "core.inference.sd_cpp_backend.get_sd_cpp_backend", lambda: engines["sd_cpp"]
+        )
+
+    return restore
+
+
+@pytest.mark.parametrize(
+    "gb, pick, engine", [(16, KLEIN, "sd_cpp"), (24, QWEN21, "sd_cpp"), (32, QWEN21, "diffusers")]
+)
+def test_the_plan_and_the_load_take_the_engine_that_fits(
+    real_choice,
+    client,
+    mac,
+    gb,
+    pick,
+    engine,  # noqa: F811
+):
+    seen: list = []
+    real_choice(seen)
+    mac(gb)
+    plan = client.post("/api/inference/images/download-plan", json = _body(pick))
+    assert plan.status_code == 200, plan.text
+    load = client.post("/api/inference/images/load", json = _body(pick))
+    assert load.status_code == 200, load.text
+    assert seen == [engine, engine]
+
+
+def test_load_anyway_still_takes_pytorch(real_choice, client, mac, monkeypatch):  # noqa: F811
+    seen: list = []
+    real_choice(seen)
+    mac(16)
+    body = _body(KLEIN, allow_oversized_load = True)
+    for route in ("download-plan", "load"):
+        answer = client.post(f"/api/inference/images/{route}", json = body)
+        assert answer.status_code == 200, answer.text
+    assert seen == ["diffusers", "diffusers"]
+    assert _outgrows(KLEIN) is True
+    monkeypatch.setenv(dm.UNIFIED_OVERSIZE_ENV, "1")
+    assert _outgrows(KLEIN) is False
+
+
+def test_pytorch_keeps_what_only_it_can_do_and_what_the_user_picked(mac, monkeypatch):
+    mac(16)
+    fam = detect_family(KLEIN[0])
+    assert _outgrows(KLEIN, load_blocker = "a picked precision") is False
+    assert _outgrows(KLEIN, model_kind = "pipeline") is False
+    for custom in ("someone/my-klein", "/models/my-klein"):
+        assert _outgrows(KLEIN, base_repo = custom) is False
+    for published in (fam.base_repo, "unsloth/flux-3-image-klein-FP8"):
+        assert _outgrows(KLEIN, base_repo = published) is True
+    assert (
+        r.predict_engine(fam, model_kind = "gguf", engine = "diffusers", outgrows_mac = True)
+        == "diffusers"
+    )
+    monkeypatch.setattr("core.inference.diffusion_lora.supports_lora", lambda **_: False)
+    assert _outgrows(KLEIN, with_loras = True) is False
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
+    assert r.predict_engine(fam, model_kind = "gguf", outgrows_mac = True) == "diffusers"
+
+
+def test_the_switch_an_unread_size_and_other_devices_keep_pytorch(mac, monkeypatch):
+    mac(16, sizes = ())
+    assert _outgrows(KLEIN) is False
+    mac(16, backend = "cuda")
+    assert _outgrows(KLEIN) is False
+    assert r.predict_engine(detect_family(KLEIN[0]), model_kind = "gguf", outgrows_mac = True) == (
+        "diffusers"
+    )
+    mac(16)
+    assert _outgrows(KLEIN) is True
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0")
+    assert _outgrows(KLEIN) is False
+
+
+def test_the_live_reading_is_what_it_was(mac):
+    mac(24, free = 20480)
+    memory = dm.snapshot_device_memory(_target())
+    assert (memory.free_mib, memory.total_mib, memory.metal_working_set_mib) == (20480, 24576, None)
+    mac(16, free = 9000)
+    memory = dm.snapshot_device_memory(_target())
+    assert (memory.free_mib, memory.total_mib, memory.metal_working_set_mib) == (9000, 10922, 10922)
+
+
+def test_every_engine_choice_that_knows_the_file_passes_the_answer():
+    root = Path(__file__).resolve().parents[1]
+    for rel in (
+        "routes/inference.py",
+        "core/inference/gpu_residency.py",
+        "core/inference/media_locality.py",
+    ):
+        source = (root / rel).read_text(encoding = "utf-8")
+        for call in ast.walk(ast.parse(source)):
+            if not isinstance(call, ast.Call):
+                continue
+            names = {getattr(call.func, "id", None), *(getattr(a, "id", None) for a in call.args)}
+            if names & {"predict_engine", "select_and_activate_engine"}:
+                assert "outgrows_mac" in ast.unparse(call), f"{rel}:{call.lineno}"
+
+
+def test_a_stalled_hub_keeps_pytorch_and_never_holds_the_load(mac, monkeypatch):
+    import httpx
+    import huggingface_hub
+    from core.inference import hub_reachability as hub
+    from core.inference import mac_native_route as route
+
+    ask = route._hub_bytes
+    mac(16)
+    monkeypatch.setattr(route, "_hub_bytes", ask)
+    monkeypatch.setattr(hub, "_UNREACHABLE", {})
+    asked = []
+
+    def stalled(_self, _repo, **kwargs):
+        asked.append(kwargs["timeout"])
+        raise httpx.ReadTimeout("stalled")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", stalled)
+    assert [_outgrows(KLEIN), _outgrows(KLEIN)] == [False, False]
+    assert asked == [hub.METADATA_TIMEOUT_SECONDS]

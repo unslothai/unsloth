@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in dynamic-activation torchao DiT quant; needs torch.compile (eager ~30x slower); torch and
-torchao imported lazily; probes best-effort, GGUF fallback"""
-
 from __future__ import annotations
 
 import contextlib as _contextlib
@@ -15,7 +12,6 @@ import sys as _sys
 import threading as _threading
 from typing import Any, Callable, Optional
 
-# stdlib-only module (no torch), so this stays inside the "imported lazily" promise above.
 from core._torchao_stub import is_stubbed, torch_is_rocm
 from .diffusion_native_quant import (
     int8_act_disabled,
@@ -33,7 +29,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .family_profile import AutoPrefer as _AutoPrefer
 from .family_profile import profile_table as _profile_table
 
-# Also runs in the spawned smoke-probe child, which imports this module and nothing else of the backend.
+# Also runs in the spawned smoke-probe child, which imports no other backend module.
 install_torchao_int_mm_patch()
 
 TQ_INT8 = "int8"
@@ -44,42 +40,38 @@ TQ_AUTO = "auto"
 TQ_SCHEMES = (TQ_INT8, TQ_FP8, TQ_NVFP4, TQ_MXFP8)
 TQ_MODES = (TQ_AUTO,) + TQ_SCHEMES
 
-# Schemes whose torchao path asserts bf16 weights: skip non-bf16 Linears.
+# torchao asserts bf16 weights for these schemes.
 _REQUIRE_BF16_SCHEMES = (TQ_FP8, TQ_MXFP8)
 
-# Per-ROW fp8 is REQUIRED on outlier-heavy DiTs; stamped into prequant metadata.
+# Outlier-heavy DiTs need per-row fp8; stamped into prequant metadata.
 FP8_GRANULARITY = "per_row"
 
-# torchao ``activation_value_lb``: keeps an all-zero activation row off scale 0 (NaN, black frames); not calibrated.
+# Keeps an all-zero activation row off scale 0 (NaN, black frames).
 FP8_ACTIVATION_VALUE_LB = 1e-12
 
-# Skip linears below this feature size: a small FLOP share, so leaving them bf16 costs ~nothing.
 DEFAULT_MIN_LINEAR_FEATURES = 512
 
-# int8-only exclusions: _int_mm needs M > 16; AdaLN/timestep/pooled embedders run at M = 1.
+# _int_mm needs M > 16; AdaLN, timestep and pooled embedders run at M = 1.
 _INT8_EXCLUDE_NAME_TOKENS = (
-    "norm",  # AdaLN modulation .linear
-    "_mod",  # Qwen img_mod / txt_mod
-    "modulation",  # Flux.2 double/single_stream_modulation
+    "norm",
+    "_mod",
+    "modulation",
     "timestep_embed",
     "guidance_embed",
     "time_text_embed",  # pooled-text + timestep; NOT context_embedder
     "pooled",
-    # Krea 2 time_embed.linear_2 (M = batch); time_mod_proj is caught by "_mod", and the rest fall under min_features.
+    # Krea 2 time_embed.linear_2 (M = batch)
     "time_embed",
 )
 
 
-# int8 PER-FAMILY exclusions, on top of _INT8_EXCLUDE_NAME_TOKENS: ``FamilyProfile.int8_exclude_tokens`` on the
-# registry rows (small-M text / audio streams, measured quality levers; the reasons sit next to the data). Baked into
-# published int8 artifacts and validated at load, so tests/test_diffusion_family_data_freeze.py pins every value.
+# Baked into published int8 artifacts and validated at load (test_diffusion_family_data_freeze.py).
 _INT8_FAMILY_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "int8_exclude_tokens", quant = True
 )
 _QWENIMAGE_INT8_EXCLUDES = _INT8_FAMILY_EXCLUDE_NAME_TOKENS["qwen-image"]
 
-# Applied ONLY inside ``int8_text_stream_scope(True)`` (streamed builds); hosted artifacts still validate since their
-# exclusions are a superset. The scope is part of the prequant-cache key.
+# Applied only inside ``int8_text_stream_scope(True)``; the scope is part of the prequant-cache key.
 _INT8_FAMILY_RUNTIME_QUANT_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "int8_runtime_quant_tokens", quant = True
 )
@@ -108,7 +100,6 @@ def int8_text_stream_enabled() -> bool:
 
 
 def runtime_quant_tokens_for_scheme(scheme: str, family: Optional[str] = None) -> tuple[str, ...]:
-    """Baked int8 exclusions quantised anyway; () outside ``int8_text_stream_scope(True)``."""
     if scheme != TQ_INT8 or not _TEXT_STREAM_SCOPE.get() or not int8_text_stream_enabled():
         return ()
     return _INT8_FAMILY_RUNTIME_QUANT_TOKENS.get(str(family or "").strip().lower(), ())
@@ -117,8 +108,6 @@ def runtime_quant_tokens_for_scheme(scheme: str, family: Optional[str] = None) -
 _INT8_FAMILY_STREAMED_WO_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "int8_streamed_weight_only_tokens", quant = True
 )
-# Kill switches (=0): UNSLOTH_DIFFUSION_INT8_MODULATION keeps modulations bf16, UNSLOTH_DIFFUSION_INT8_GEMV uses
-# torchao's forward, UNSLOTH_DIFFUSION_INT8_MOD_OUTLIERS keeps no dense outlier columns.
 INT8_MODULATION_ENV = "UNSLOTH_DIFFUSION_INT8_MODULATION"
 
 
@@ -127,8 +116,6 @@ DEFAULT_MOD_OUTLIERS = 8
 
 
 def int8_modulation_mode() -> str:
-    """``wo`` (default) int8 weight-only; ``w8a8`` dynamic int8 activations, row-padded; ``w8a8rot`` the same behind a
-    ConvRot rotation (both diagnostic); ``off``."""
     raw = (_os.environ.get(INT8_MODULATION_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no", "none"):
         return "off"
@@ -136,7 +123,6 @@ def int8_modulation_mode() -> str:
 
 
 def int8_mod_outliers() -> int:
-    """Timestep-embedding outlier channels the weight-only modulations keep dense (0 = none)."""
     raw = (_os.environ.get(INT8_MOD_OUTLIERS_ENV) or "").strip()
     try:
         return max(0, min(16, int(raw))) if raw else DEFAULT_MOD_OUTLIERS
@@ -147,14 +133,12 @@ def int8_mod_outliers() -> int:
 def streamed_weight_only_tokens_for_scheme(
     scheme: str, family: Optional[str] = None
 ) -> tuple[str, ...]:
-    """Name tokens a streamed int8 build stores weight-only; () outside ``int8_text_stream_scope(True)``."""
     if scheme != TQ_INT8 or not _TEXT_STREAM_SCOPE.get() or int8_modulation_mode() == "off":
         return ()
     return _INT8_FAMILY_STREAMED_WO_TOKENS.get(str(family or "").strip().lower(), ())
 
 
 def _weight_only_config() -> Any:
-    """torchao int8 weight-only (Int8Tensor, per-row weight scale, no activation quant) or None on an old torchao."""
     from torchao.quantization import Int8WeightOnlyConfig
 
     if "version" not in _inspect.signature(Int8WeightOnlyConfig).parameters:
@@ -165,8 +149,6 @@ def _weight_only_config() -> Any:
 
 
 def streamed_weight_only_layout(scheme: str, family: Optional[str] = None) -> dict:
-    """What a streamed build stores for the weight-only modulations (the prequant-cache key carries it): {} outside the
-    scope, else the name tokens, the mode and the dense outlier-channel count."""
     tokens = streamed_weight_only_tokens_for_scheme(scheme, family)
     if not tokens:
         return {}
@@ -216,11 +198,6 @@ def quantize_streamed_weight_only(
     device: Any = None,
     logger: Any = None,
 ) -> tuple[str, ...]:
-    """Quantise the still-dense Linears named by ``streamed_weight_only_tokens_for_scheme``; returns their fqns.
-    Host-placed Linears are quantised on CUDA ``device`` and moved back.
-    Weight-only (default): the timestep-embedding outlier channels stay dense beside the int8 codes and the fused GEMV
-    runs them (``diffusion_int8_gemv``). An artifact loaded with them already weight-only only gets the GEMV forward.
-    Best effort: any failure leaves them dense (the build is still valid, only bigger)."""
     layout = streamed_weight_only_layout(scheme, family)
     if not layout:
         return ()
@@ -302,26 +279,64 @@ def quantize_streamed_weight_only(
     return tuple(names)
 
 
-# ALL-scheme PER-FAMILY exclusions (``FamilyProfile.quant_exclude_tokens``): unlike the int8 table above, these also
-# apply to fp8 / mxfp8 / nvfp4, whose scaled_mm paths otherwise quantise every eligible Linear.
 _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
 
+_FP8_FAMILY_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_exclude_tokens", quant = True
+)
 
-# Int8 PER-FAMILY row PADDING (``FamilyProfile.int8_pad_tokens``), the alternative to excluding a small-M Linear.
-# ``_int_mm``'s floor is a GEMM shape constraint, not a numerical one: padding the activation up to 32 rows, running
-# the matmul and slicing the result back returns the caller's rows BITWISE unchanged (torchao's int8 dynamic path
-# scales activations per row, so the pad rows cannot reach them -- see diffusion_quant_pad for why that is asserted
-# rather than assumed). A family with a PUBLISHED int8 checkpoint moves from exclude to pad only with a rebuild and
-# republish, since _validate_checkpoint compares the baked exclusion set against exclude_tokens_for_scheme.
+_FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_weight_only_tokens", quant = True
+)
+
+
+def apply_fp8_weight_only(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str] = None,
+    *,
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Dequantises the family's fp8 weight-only Linears to dense bf16, so hosted and runtime builds match bitwise."""
+    if scheme != TQ_FP8:
+        return ()
+    tokens = _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS.get(str(family or "").strip().lower(), ())
+    if not tokens:
+        return ()
+    import torch
+
+    done = []
+    for fqn, module in transformer.named_modules():
+        weight = getattr(module, "weight", None)
+        if (
+            not isinstance(module, torch.nn.Linear)
+            or type(weight).__name__ != "Float8Tensor"
+            or not any(token in fqn for token in tokens)
+        ):
+            continue
+        with torch.no_grad():
+            dense = weight.dequantize().contiguous()
+        module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        done.append(fqn)
+    if done and logger is not None:
+        logger.info(
+            "diffusion.transformer_quant: %d fp8 linears weight-only on %s (%s)",
+            len(done),
+            family,
+            ", ".join(done),
+        )
+    return tuple(done)
+
+
+# Moving a published family from exclude to pad needs a rebuild: load validates the baked exclusions.
 _INT8_FAMILY_PAD_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "int8_pad_tokens", quant = True
 )
 
 
 def pad_tokens_for_scheme(scheme: str, family: Optional[str] = None) -> tuple[str, ...]:
-    """int8 only, disjoint from the exclude tokens; includes a streamed build's runtime-quantised text stream."""
     if scheme != TQ_INT8:
         return ()
     key = str(family or "").strip().lower()
@@ -354,10 +369,9 @@ def apply_small_m_padding(
     return wrapped
 
 
-# Per-family int8 ConvRot (``FamilyProfile.int8_convrot``): (group, rotated fqn suffixes); not an exclusion, so plain
-# artifacts still validate.
+# Per-family int8 ConvRot is not an exclusion, so plain artifacts still validate.
 _INT8_FAMILY_CONVROT_SPECS = _profile_table("int8_convrot", quant = True)
-# A spec with group 0 (ltx-2.5) only names a HOSTED rotated build: no runtime rotation, so no entry here.
+# Group 0 (ltx-2.5) names a hosted rotated build: no runtime rotation.
 _INT8_FAMILY_CONVROT: dict[str, tuple[int, tuple[str, ...]]] = {
     name: (spec.group, spec.suffixes)
     for name, spec in _INT8_FAMILY_CONVROT_SPECS.items()
@@ -370,13 +384,11 @@ _INT8_FAMILY_CONVROT_FILENAME: dict[str, str] = {
 _INT8_FAMILY_CONVROT_REPO: dict[str, str] = {
     name: spec.repo for name, spec in _INT8_FAMILY_CONVROT_SPECS.items() if spec.repo
 }
-# Variant repos that also host a rotated build (``<Model>-INT8-ConvRot.safetensors``), listed for the same reason.
 _INT8_FAMILY_CONVROT_VARIANT_REPOS: dict[str, tuple[str, ...]] = {
     name: spec.variant_repos
     for name, spec in _INT8_FAMILY_CONVROT_SPECS.items()
     if spec.variant_repos
 }
-# Families whose int8 runs ConvRot unless the env turns it off; the rest stay opt-in (``=1``).
 _INT8_FAMILY_CONVROT_DEFAULT_ON: frozenset[str] = frozenset(
     name for name, spec in _INT8_FAMILY_CONVROT_SPECS.items() if spec.default_on
 )
@@ -389,8 +401,6 @@ INT8_CONVROT_ENV = "UNSLOTH_DIFFUSION_INT8_CONVROT"
 
 
 def int8_convrot_enabled(family: Optional[str] = None) -> bool:
-    """``UNSLOTH_DIFFUSION_INT8_CONVROT``: ``1`` turns ConvRot on for every family with a table entry, ``0`` turns it
-    off everywhere (the kill switch); unset follows the family default."""
     raw = (_os.environ.get(INT8_CONVROT_ENV) or "").strip().lower()
     if raw in ("1", "on", "true", "yes"):
         return True
@@ -400,7 +410,6 @@ def int8_convrot_enabled(family: Optional[str] = None) -> bool:
 
 
 def convrot_drops_plain_hosted(scheme: str, family: Optional[str] = None) -> bool:
-    """True when an int8 load must skip the family's unrotated hosted files (``ConvRotSpec.hosted_plain``)."""
     if scheme != TQ_INT8:
         return False
     key = str(family or "").strip().lower()
@@ -410,7 +419,7 @@ def convrot_drops_plain_hosted(scheme: str, family: Optional[str] = None) -> boo
 def convrot_spec_for_scheme(
     scheme: str, family: Optional[str] = None
 ) -> tuple[int, tuple[str, ...]]:
-    """The family's int8 ConvRot table entry, regardless of the opt-in flag."""
+    """The family's int8 ConvRot entry, regardless of the opt-in flag."""
     if scheme != TQ_INT8:
         return 0, ()
     return _INT8_FAMILY_CONVROT.get(str(family or "").strip().lower(), (0, ()))
@@ -423,7 +432,6 @@ def convrot_prequant_filename(scheme: str, family: Optional[str] = None) -> Opti
 
 
 def convrot_prequant_repo(scheme: str, family: Optional[str] = None) -> Optional[str]:
-    """The repo the family's rotated int8 artifact is published to, or None."""
     if scheme != TQ_INT8:
         return None
     return _INT8_FAMILY_CONVROT_REPO.get(str(family or "").strip().lower())
@@ -432,7 +440,6 @@ def convrot_prequant_repo(scheme: str, family: Optional[str] = None) -> Optional
 def convrot_prequant_variant_repo(
     scheme: str, family: Optional[str], repo_id: Optional[str]
 ) -> bool:
-    """Whether ``repo_id`` is a variant repo that hosts the family's rotated int8 build under its own name."""
     if scheme != TQ_INT8 or not repo_id:
         return False
     key = str(repo_id).strip().lower()
@@ -443,7 +450,6 @@ def convrot_prequant_variant_repo(
 def convrot_fqns(
     transformer: Any, filter_fn: Any, group: int, suffixes: tuple[str, ...]
 ) -> tuple[str, ...]:
-    """Quantized Linears matching ``suffixes`` with width divisible by ``group`` (LoRA ``base_layer`` stays exact)."""
     from .diffusion_convrot import rotatable_fqns
 
     rotatable, _ = rotatable_fqns(transformer, filter_fn, group)
@@ -460,7 +466,7 @@ def apply_runtime_convrot(
     target: Any = None,
     logger: Any = None,
 ) -> tuple[str, ...]:
-    """Rotate BEFORE quantize_; a later failure leaves an exact dense model, so fallback stays correct."""
+    """Rotate BEFORE quantize_; a later failure leaves an exact dense model."""
     group, suffixes = convrot_spec_for_scheme(scheme, family)
     if not group or not int8_convrot_enabled(family):
         return ()
@@ -501,8 +507,7 @@ def apply_runtime_convrot(
     return rotated
 
 
-# nvfp4 raises on an empty activation (``FamilyProfile.nvfp4_zero_row_tokens``); HunyuanVideo-1.5's attention trim
-# hits it every t2v render.
+# nvfp4 raises on an empty activation, which HunyuanVideo-1.5's attention trim produces on every t2v render.
 _NVFP4_FAMILY_ZERO_ROW_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "nvfp4_zero_row_tokens", quant = True
 )
@@ -514,8 +519,7 @@ def zero_row_tokens_for_scheme(scheme: str, family: Optional[str] = None) -> tup
     return _NVFP4_FAMILY_ZERO_ROW_NAME_TOKENS.get(str(family or "").strip().lower(), ())
 
 
-# Weight subclasses whose activation quantiser asserts a contiguous input (torchao ``to_mx`` "unsupported",
-# ``nvfp4_quantize`` "Only support contiguous data for now"), and whose dispatch has no op for a stride-0 view.
+# torchao's activation quantisers for these weights assert a contiguous input.
 _CONTIGUOUS_INPUT_WEIGHTS = frozenset({"MXTensor", "NVFP4Tensor"})
 
 
@@ -526,16 +530,14 @@ def _contiguous_input_pre_hook(module: Any, args: tuple) -> Optional[tuple]:
 
 
 def guard_contiguous_activations(module: Any, *, logger: Any = None) -> int:
-    """Hand MX / NVFP4 Linears a contiguous activation. A broadcast input such as ``temb.expand(B, S, D)`` (FLUX.3's
-    per-token modulation, any adaLN fed an expanded embedding) is a stride-0 view; torchao's MX and NVFP4 activation
-    quantisers assert contiguity and crash at the first denoise step. ``contiguous()`` is a no-op for the contiguous
-    inputs every other call passes, and dynamo traces the pre-hook into the compiled graph. Idempotent; returns how
-    many Linears it hooked."""
     named = getattr(module, "named_modules", None)
     if not callable(named):
         return 0
     hooked = 0
     for _name, sub in named():
+        if callable(getattr(type(sub), "dequantized_weight", None)):
+            # Reading ``weight`` on packed Linears decodes the layer.
+            continue
         weight = getattr(sub, "weight", None)
         if type(weight).__name__ not in _CONTIGUOUS_INPUT_WEIGHTS or getattr(
             sub, "_unsloth_contig_hook", False
@@ -561,9 +563,9 @@ def apply_zero_row_guard(
     *,
     logger: Any = None,
 ) -> tuple[str, ...]:
-    """Guard zero-row-reachable quantized Linears; call AFTER quantization (else the first t2v render crashes). Every
-    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights."""
+    """Call AFTER quantization."""
     guard_contiguous_activations(transformer, logger = logger)
+    apply_fp8_weight_only(transformer, scheme, family, logger = logger)
     tokens = zero_row_tokens_for_scheme(scheme, family)
     if not tokens:
         return ()
@@ -586,14 +588,7 @@ def exclude_tokens_for_scheme(
     *,
     baked: bool = False,
 ) -> tuple[str, ...]:
-    """Name tokens to exclude from quantisation for ``scheme`` (optionally family-specific). int8
-    (M>16) skips the M=1 modulation / conditioning-embedder projections
-    (_INT8_EXCLUDE_NAME_TOKENS) plus per-family small-M text streams
-    (_INT8_FAMILY_EXCLUDE_NAME_TOKENS); other schemes (scaled_mm) exclude nothing.
-    ``family=None`` preserves the historical behaviour. Shared by the runtime path and the
-    offline prequant builder so they never drift (else an int8 checkpoint bakes the small-M
-    projections and crashes at the first denoise on Flux / Qwen). ``FamilyProfile.quant_exclude_tokens`` applies
-    to every scheme. Streamed builds drop runtime tokens; ``baked`` keeps the published-artifact list."""
+    """Name tokens to skip when quantising; for int8, ``baked`` keeps the published-artifact list."""
     key = str(family or "").strip().lower()
     every_scheme = _FAMILY_QUANT_EXCLUDE_NAME_TOKENS.get(key, ())
     if scheme == TQ_INT8:
@@ -602,19 +597,23 @@ def exclude_tokens_for_scheme(
         if runtime:
             family_tokens = tuple(t for t in family_tokens if t not in runtime)
         return _INT8_EXCLUDE_NAME_TOKENS + family_tokens + every_scheme
+    if scheme == TQ_FP8:
+        return every_scheme + fp8_accuracy_exclude_tokens(family)
     return every_scheme
+
+
+def fp8_accuracy_exclude_tokens(family: Optional[str]) -> tuple[str, ...]:
+    return _FP8_FAMILY_EXCLUDE_NAME_TOKENS.get(str(family or "").strip().lower(), ())
 
 
 _SCHEME_DIVISIBLE: dict[str, int] = {TQ_FP8: 16, TQ_NVFP4: 16, TQ_MXFP8: 32}
 
 
 def divisible_for_scheme(scheme: str) -> int:
-    """The in/out feature alignment ``scheme``'s GEMM requires, 0 when it has none."""
     return _SCHEME_DIVISIBLE.get(scheme, 0)
 
 
-# int8 leads: full-rate on consumer cards (which halve fp8 FP32 accumulate).
-# nvfp4 reaches auto only via ``_FAMILY_AUTO_PREFER``.
+# int8 leads: full-rate on consumer cards, which halve fp8 FP32 accumulate.
 _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
     (
         (10, 0),
@@ -623,20 +622,57 @@ _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
     ((8, 9), (TQ_INT8, TQ_FP8)),  # Ada sm_89 / Hopper sm_90
     ((8, 0), (TQ_INT8,)),  # Ampere sm_80 / sm_86
 )
+# Blackwell Ultra (sm_103 only, matched exactly): its tensor cores drop nearly all dense INT8 throughput.
+_SM103_CAP = (10, 3)
+# Families where fp8 passed the accuracy gate against bf16; only they try fp8 first, as that changes output.
+_SM103_FP8_FIRST_FAMILIES = frozenset(
+    {
+        "flux.1",
+        "flux.2-klein",
+        "flux.2-dev",
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "z-image",
+        "krea-2",
+        "lumina-2",
+        "qwen-image",
+        "wan2.2-ti2v-5b",
+    }
+)
+# Families whose mxfp8 passed the accuracy gate; they try it before int8 when fp8 fails.
+_SM103_MXFP8_BEFORE_INT8_FAMILIES = frozenset(
+    {
+        "flux.1",
+        "flux.2-klein",
+        "flux.2-dev",
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "z-image",
+        "krea-2",
+    }
+)
 
-# Families whose activation ranges break specific schemes at the MODEL level (``FamilyProfile.scheme_deny``; the smoke
-# probe only proves the GEMM runs). The deny also applies to an EXPLICIT request; a passing NVFP4 gate record lifts an
-# nvfp4 deny per base. Measurements next to the data (qwen-image).
+
+def _sm103_order(order: list[str], family_key: str) -> list[str]:
+    mxfp8_first = family_key in _SM103_MXFP8_BEFORE_INT8_FAMILIES
+    rank = {
+        TQ_FP8: 0,
+        TQ_NVFP4: 1,
+        TQ_MXFP8: 2 if mxfp8_first else 3,
+        TQ_INT8: 3 if mxfp8_first else 2,
+    }
+    return sorted(order, key = lambda scheme: rank.get(scheme, 4))
+
+
+# Model-level denies, also for explicit requests; a passing NVFP4 gate record lifts an nvfp4 deny per base.
 _FAMILY_SCHEME_DENY: dict[str, frozenset[str]] = _profile_table("scheme_deny", quant = True)
 
 
-# ``FamilyProfile.auto_prefer``: a family's head of the ``auto`` order, ahead of ``_AUTO_LADDER``.
 _FAMILY_AUTO_PREFER: dict[str, _AutoPrefer] = _profile_table("auto_prefer", quant = True)
 
 _FAMILY_AUTO_SKIP: dict[str, frozenset[str]] = _profile_table("auto_scheme_skip", quant = True)
 
 
-# AUTO keeps bf16 while it fits (image AUTO rule in diffusion_families); INT8 when bf16 would offload.
 _FAMILY_AUTO_BF16_WHEN_RESIDENT: dict[str, str] = _profile_table(
     "auto_bf16_when_resident", quant = True
 )
@@ -646,7 +682,23 @@ def auto_bf16_when_resident_reason(family: Optional[str]) -> Optional[str]:
     return _FAMILY_AUTO_BF16_WHEN_RESIDENT.get(str(family or "").strip().lower())
 
 
-# Hosted-checkpoint auto order: int8 from Turing up (``torch._int_mm`` has no capability gate), then fp8, then bf16.
+def auto_bf16_when_resident_cap_reason(
+    family: Optional[str], capability: Optional[tuple[int, int]]
+) -> Optional[str]:
+    if capability is None:
+        return None
+    return _CAP_AUTO_BF16_WHEN_RESIDENT.get((str(family or "").strip().lower(), tuple(capability)))
+
+
+# qwen-image-2.1 is deliberately absent: int8 wins there on sm_100.
+_SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this GPU (sm_100)"
+_CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
+    ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
+    ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+    ("ltx-2.5", (10, 0)): _SM100_INT8_SLOWER,
+}
+
+
 _HOSTED_AUTO_FLOORS: tuple[tuple[str, tuple[int, int]], ...] = (
     (TQ_INT8, (7, 5)),
     (TQ_FP8, (8, 9)),
@@ -656,7 +708,6 @@ _HOSTED_AUTO_FLOORS: tuple[tuple[str, tuple[int, int]], ...] = (
 def hosted_auto_scheme_order(
     family: Optional[str], cap: Optional[tuple[int, int]]
 ) -> tuple[str, ...]:
-    """Hosted schemes auto tries for ``family`` at ``cap``, best first; () means bf16. Deny / auto-skip tables apply."""
     if cap is None:
         return ()
     skip = _FAMILY_AUTO_SKIP.get(str(family or "").strip().lower(), frozenset())
@@ -667,8 +718,7 @@ def hosted_auto_scheme_order(
     )
 
 
-# Schemes denied for TRAINING on top of the inference table (``FamilyProfile.train_scheme_deny``): the inference
-# evidence is rendering evidence, not evidence that a LoRA converges on those frozen linears.
+# Training-only denies: rendering evidence does not show that a LoRA converges on frozen linears.
 _FAMILY_TRAIN_SCHEME_DENY: dict[str, frozenset[str]] = _profile_table(
     "train_scheme_deny", quant = True
 )
@@ -686,7 +736,7 @@ def _nvfp4_gate_passed(family, base_repo) -> bool:
 
 
 def _nvfp4_gate_backend_ok(family, base_repo, device: Any) -> bool:
-    """Whether a passing gate record was measured on the backend this device selects; failure keeps the deny."""
+    """False on failure, which keeps the deny."""
     if not nvfp4_diffusion_enabled():
         return False
     try:
@@ -696,8 +746,7 @@ def _nvfp4_gate_backend_ok(family, base_repo, device: Any) -> bool:
         backend = str(select_nvfp4_backend(device)).strip().lower()
         if backend not in nvfp4_gate_backends(family, base_repo):
             return False
-        # Auto takes a gated head only on a flashinfer whose kernels the record covers; an unreadable version is not
-        # covered. Silent: auto then runs another scheme, and the warning belongs to a load that runs those kernels.
+        # An unreadable flashinfer version is not covered by the gate record.
         return (
             backend != "flashinfer"
             or nvfp4_gate_flashinfer_mismatch(family, base_repo, backend_active = True) is None
@@ -707,7 +756,7 @@ def _nvfp4_gate_backend_ok(family, base_repo, device: Any) -> bool:
 
 
 def _nvfp4_backend_is(device: Any, name: str) -> bool:
-    """Whether ``select_nvfp4_backend`` picks ``name`` for ``device``; failure drops the head."""
+    """False on failure, which drops the head."""
     if not nvfp4_diffusion_enabled():
         return False
     try:
@@ -722,7 +771,6 @@ def _family_denied(
     scheme: str,
     base_repo: Optional[str] = None,
 ) -> bool:
-    """Whether the deny table rules ``scheme`` out; a gate record lifts nvfp4 per BASE, not per family."""
     if scheme not in _FAMILY_SCHEME_DENY.get(str(family or "").strip().lower(), ()):
         return False
     if scheme == TQ_NVFP4 and _nvfp4_gate_passed(family, base_repo):
@@ -731,7 +779,6 @@ def _family_denied(
 
 
 def _nvfp4_gate_failure(family) -> Optional[str]:
-    """The measured gate failure behind a family's nvfp4 deny, or None; lazy, the video registry imports late."""
     try:
         from .video_families import nvfp4_gate_failure
         return nvfp4_gate_failure(family)
@@ -744,7 +791,6 @@ def _family_train_denied(
     scheme: str,
     base_repo: Optional[str] = None,
 ) -> bool:
-    """``_family_denied`` plus training-only denies (always a superset); nvfp4 is denied for every family."""
     if scheme == TQ_NVFP4:
         return True
     key = str(family or "").strip().lower()
@@ -754,9 +800,6 @@ def _family_train_denied(
 
 
 def nvfp4_gated_base(family: Optional[str]) -> Optional[str]:
-    """A base of ``family`` whose passing NVFP4 gate record lifts the family deny, or None. For a load whose base is
-    not known yet (a GGUF pick resolves it from its card tag at load time), so a network-free check can judge the
-    scheme the way the loader will if the pick turns out to be that base."""
     if not family:
         return None
     try:
@@ -781,7 +824,6 @@ def family_denies_scheme(
     scheme: str,
     base_repo: Optional[str] = None,
 ) -> bool:
-    """Whether the deny list rules ``scheme`` out for ``family``, so a refusal can tell it from a missing kernel."""
     return _family_denied(family, scheme, base_repo)
 
 
@@ -792,7 +834,6 @@ def explain_unusable_scheme(
     *,
     prequant_missing: bool = False,
 ) -> str:
-    """Why an EXPLICIT ``scheme`` got None: family deny, unusable torchao, or a GPU without the kernels."""
     if nvfp4_blocked(scheme):
         return nvfp4_disabled_message()
     if family_denies_scheme(family, scheme, base_repo):
@@ -829,27 +870,203 @@ def explain_unusable_scheme(
     return f"'{scheme}' is not usable for family '{family}' on this GPU"
 
 
-# The reason torchao cannot be used AT ALL, resolved once. None means it imports.
+def _precision_card_key(device: Any, ordinal: Optional[int]) -> Optional[str]:
+    """Must not initialise CUDA; None when the card cannot be told."""
+    if device is None:
+        return None
+    device = str(device)
+    if device != "cuda":
+        return device
+    if ordinal is not None:
+        return f"cuda:{ordinal}"
+    torch = _sys.modules.get("torch")
+    try:
+        if torch is not None and torch.cuda.is_initialized():
+            return f"cuda:{torch.cuda.current_device()}"
+    except Exception:  # noqa: BLE001 -- an unreadable index reads no probe verdict
+        pass
+    return None
+
+
+_PRECISION_PERSISTED_TABLES: dict[str, Optional[dict[str, bool]]] = {}
+
+
+def _probed_unusable(scheme: str, card: Optional[str]) -> bool:
+    if card is None:
+        return False
+    cached = _SMOKE_CACHE.get((scheme, card))
+    if cached is not None:
+        return cached is False
+    if card not in _PRECISION_PERSISTED_TABLES:
+        _PRECISION_PERSISTED_TABLES[card] = _persisted_probe_table(card)
+    table = _PRECISION_PERSISTED_TABLES[card]
+    return isinstance(table, dict) and table.get(scheme) is False
+
+
+def _denied_precision_reason(family: Optional[str], scheme: str, base_repo: Optional[str]) -> str:
+    if scheme == TQ_NVFP4:
+        failure = _nvfp4_gate_failure(family)
+        if failure is not None:
+            return f"Measured and failed the NVFP4 accuracy gate for this model: {failure}"
+        return "No NVFP4 accuracy-gate record covers this model yet, so NVFP4 is not offered for it"
+    return (
+        f"{scheme.upper()} is ruled out for this model by the measured accuracy gate (black frames or "
+        "below the quality bar), whatever the GPU"
+    )
+
+
+def torchao_probe_governs(
+    scheme: str,
+    target: Any,
+    *,
+    model_kind: Optional[str] = "pipeline",
+    offload: Optional[bool] = None,
+    modular: bool = False,
+    family: Optional[str] = None,
+) -> bool:
+    """False when the load could take a native path that skips the probe, or when that is unknown."""
+    if target is None:
+        return False
+    try:
+        if model_kind != "pipeline":
+            return True
+        if scheme in NATIVE_QUANT_SCHEMES and not modular and native_quant_host(target):
+            return False
+        if fp16_card_native_host(target, scheme):
+            return False
+        if (
+            offload is not False
+            and scheme in NATIVE_OFFLOAD_SCHEMES
+            and native_offload_host(target)
+        ):
+            return False
+        if scheme == TQ_FP8 and str(family or "").strip().lower() == "minimax-h3":
+            # MiniMax-H3 runs its hosted fp8 codes stored where torchao's fp8 GEMM fails.
+            from .video_minimax_h3_native_quant import h3_hosted_fp8_storage_host
+            if h3_hosted_fp8_storage_host(target):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return False
+
+
+def precision_target(device: Any, dtype: Any, ordinal: Optional[int]) -> Any:
+    try:
+        import torch
+
+        from .diffusion_device import diffusion_device_target_from_torch_device
+
+        if not isinstance(dtype, torch.dtype):
+            dtype = getattr(torch, str(dtype or "").replace("torch.", ""), None)
+        if not isinstance(dtype, torch.dtype) or device is None:
+            return None
+        device = str(device)
+        if device == "cuda" and ordinal is not None:
+            device = f"cuda:{int(ordinal)}"
+        return diffusion_device_target_from_torch_device(device, dtype)
+    except Exception:  # noqa: BLE001 -- no target, no probe verdicts
+        return None
+
+
+def plan_precision_options(
+    family: Optional[str],
+    *,
+    model_kind: Optional[str],
+    repo_id: Optional[str],
+    base_repo: Optional[str],
+    gpu_ordinal: Optional[int],
+    target: Any = None,
+    offload: Optional[bool] = None,
+    modular: bool = False,
+) -> Optional[dict[str, Optional[str]]]:
+    if not family:
+        return None
+    try:
+        if model_kind == "pipeline":
+            base = repo_id or base_repo
+        else:
+            base = base_repo or nvfp4_gated_base(family)
+        return precision_options(
+            family,
+            base,
+            "cuda" if gpu_ordinal is not None else None,
+            ordinal = gpu_ordinal,
+            target = target,
+            model_kind = model_kind,
+            offload = offload,
+            modular = modular,
+        )
+    except Exception:  # noqa: BLE001 -- a plan never fails over its precision hints
+        return None
+
+
+def precision_options(
+    family: Optional[str],
+    base_repo: Optional[str] = None,
+    device: Any = None,
+    *,
+    ordinal: Optional[int] = None,
+    target: Any = None,
+    model_kind: Optional[str] = "pipeline",
+    offload: Optional[bool] = None,
+    modular: bool = False,
+) -> dict[str, Optional[str]]:
+    """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off."""
+    options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
+    try:
+        if target is not None:
+            card = _precision_card_key(
+                getattr(target, "device", None), getattr(target, "ordinal", None)
+            )
+        else:
+            card = _precision_card_key(device, ordinal)
+    except Exception:  # noqa: BLE001 -- no card, no probe verdicts
+        card = None
+    for scheme in TQ_SCHEMES:
+        try:
+            if nvfp4_blocked(scheme):
+                # Switched off, the gate lift is unreadable: only a measured failure outlives the switch.
+                if (
+                    family
+                    and family_denies_scheme(family, scheme, base_repo)
+                    and _nvfp4_gate_failure(family)
+                ):
+                    options[scheme] = _denied_precision_reason(family, scheme, base_repo)
+            elif family and family_denies_scheme(family, scheme, base_repo):
+                options[scheme] = _denied_precision_reason(family, scheme, base_repo)
+            elif _probed_unusable(scheme, card) and torchao_probe_governs(
+                scheme,
+                target,
+                model_kind = model_kind,
+                offload = offload,
+                modular = modular,
+                family = family,
+            ):
+                options[scheme] = (
+                    f"{scheme.upper()} failed this GPU's kernel probe: the GEMM this scheme needs did not run here"
+                )
+        except Exception:  # noqa: BLE001 -- an unanswerable lookup rules nothing out
+            options[scheme] = None
+    return options
+
+
+# None = not resolved yet; (None,) = torchao imports.
 _TORCHAO_UNAVAILABLE: Optional[tuple[Optional[str]]] = None
 
 
 def torchao_unavailable_reason() -> Optional[str]:
-    """A torchao that fails to import must not read as a GPU lacking kernels; the smoke probe
-    swallows it."""
+    """An import failure must not read as a GPU lacking kernels."""
     global _TORCHAO_UNAVAILABLE
     if _TORCHAO_UNAVAILABLE is not None:
         return _TORCHAO_UNAVAILABLE[0]
     reason: Optional[str] = None
     if is_stubbed("torchao"):
-        # the Windows-ROCm stub imports fine and quantises nothing, so the import test below passes
         reason = "this platform ships a torchao stub whose quantize_ is a no-op"
     else:
         try:
             from torchao.quantization import quantize_  # noqa: F401
         except Exception as exc:  # noqa: BLE001 - any import failure means the same thing here
             import logging
-
-            # Full text to server log; client gets paths stripped (it is returned as the 409 detail).
             logging.getLogger(__name__).warning(
                 "torchao is unusable: %s: %s", type(exc).__name__, exc
             )
@@ -863,18 +1080,14 @@ _ABS_PATH_RE = _re.compile(r"(?:[A-Za-z]:)?[\\/](?:[^\s'\"()<>|]*[\\/])+[^\s'\"(
 
 
 def _strip_paths(text: str) -> str:
-    """``text`` with server filesystem paths replaced by ``<path>``. Refusal reasons reach an
-    authenticated caller as a 409 body: the reason a load was refused is the caller's business,
-    where this machine keeps its site-packages is not."""
+    """Refusal reasons reach the caller, who must not see this machine's paths."""
     return _ABS_PATH_RE.sub("<path>", text)
 
 
-# Cache of (scheme, device) -> bool so the quantise+matmul smoke test runs once.
 _SMOKE_CACHE: dict[tuple[str, str], bool] = {}
 
 
 def _smoke_cache_device_key(device: str, ordinal: Optional[int] = None) -> str:
-    """``device`` qualified with the current CUDA index, or ``ordinal`` when given."""
     if device != "cuda":
         return device
     if ordinal is not None:
@@ -899,7 +1112,7 @@ _DATACENTER_GPU_TOKENS = frozenset(
         "H100",
         "H800",
         "H20",
-        "GH200",  # Grace-Hopper superchip
+        "GH200",
         "A100",
         "A800",
         "A30",
@@ -915,17 +1128,15 @@ _DATACENTER_GPU_TOKENS = frozenset(
         "V100",
         "P100",
         "P40",
-        "T4",  # legacy data center
+        "T4",
     }
 )
 
 
-# professional parts the backend treats as datacenter-class, matched as phrases since the marker spans tokens
 _PROFESSIONAL_GPU_MARKERS = ("RTX PRO 6000", "RTX 6000 ADA")
 
 
 def _is_consumer_gpu(device: Any = None) -> bool:
-    """Heuristic on the device name; defaults to consumer, which costs nothing on data-center parts."""
     try:
         import re
 
@@ -942,8 +1153,6 @@ def _is_consumer_gpu(device: Any = None) -> bool:
 
 
 def normalize_transformer_quant(value: Optional[str]) -> Optional[str]:
-    """Lower/strip a requested transformer quant; None / "" / "none" / "off" -> None. Raises
-    ValueError for an unsupported value so a bad request is rejected cheaply."""
     if value is None:
         return None
     normalized = str(value).strip().lower().replace("-", "_")
@@ -958,12 +1167,10 @@ def normalize_transformer_quant(value: Optional[str]) -> Optional[str]:
     return normalized
 
 
-# GGUF substitutes dense base weights; pipeline rewrites in place; single-file keeps stored precision.
 DENSE_QUANT_KINDS: tuple[str, ...] = ("gguf", "pipeline")
 
 
 def dense_quant_supported_kind(model_kind: Optional[str]) -> bool:
-    """Whether ``model_kind`` can reach the dense transformer-quant path at all."""
     return (model_kind or "").strip().lower() in DENSE_QUANT_KINDS
 
 
@@ -977,13 +1184,10 @@ def dense_quant_unsupported_kind_reason(model_kind: Optional[str]) -> str:
 # Both Ideogram branches must use the same precision.
 DENOISER_ATTRS: tuple[str, ...] = ("transformer", "unconditional_transformer")
 
-# Some dense DiTs retain norms or embedders in fp32. Other parameter dtypes are not dense sources.
 _DENSE_PARAM_DTYPE_NAMES = ("bfloat16", "float32")
 
 
 class DenoiserView:
-    """Expose ``pipe.<attr>`` as ``pipe.transformer`` for the quantisation helpers."""
-
     def __init__(self, pipe: Any, attr: str) -> None:
         object.__setattr__(self, "_pipe", pipe)
         object.__setattr__(self, "_attr", attr)
@@ -999,7 +1203,6 @@ class DenoiserView:
 
 
 def denoiser_modules(pipe: Any) -> tuple[tuple[str, Any], ...]:
-    """The ``(attribute, module)`` denoisers present on ``pipe``, in conversion order."""
     found = []
     for attr in DENOISER_ATTRS:
         module = getattr(pipe, attr, None)
@@ -1008,12 +1211,10 @@ def denoiser_modules(pipe: Any) -> tuple[tuple[str, Any], ...]:
     return tuple(found)
 
 
-# Records a quantised source that a loader widened to a dense dtype.
 SOURCE_PRECISION_ATTR = "_unsloth_source_precision"
 
 
 def mark_source_precision(module: Any, precision: str) -> Any:
-    """Record the precision from which a loader dequantised ``module``."""
     try:
         setattr(module, SOURCE_PRECISION_ATTR, precision)
     except Exception:  # noqa: BLE001 -- a marker must never fail the load it describes
@@ -1021,7 +1222,6 @@ def mark_source_precision(module: Any, precision: str) -> Any:
     return module
 
 
-# safetensors header dtype strings (read before anything is instantiated).
 _NARROW_STORED_DTYPES: dict[str, str] = {
     "F8_E4M3": "fp8",
     "F8_E5M2": "fp8",
@@ -1035,7 +1235,6 @@ _NARROW_STORED_DTYPES: dict[str, str] = {
 
 
 def _cached_snapshot_dir(repo_id: str) -> Any:
-    """``repo_id``'s already-cached snapshot, Studio's live cache first (the loaders pass it as ``cache_dir``)."""
     from pathlib import Path
 
     from huggingface_hub import snapshot_download
@@ -1054,7 +1253,7 @@ def _cached_snapshot_dir(repo_id: str) -> Any:
 
 
 def stored_denoiser_precision(local_dir: Optional[str]) -> Optional[str]:
-    """Reads shard headers under a local snapshot only, since from_pretrained widens fp8 to bf16 on load."""
+    """Reads shard headers, since from_pretrained widens fp8 to bf16 on load."""
     if not local_dir:
         return None
     try:
@@ -1085,8 +1284,6 @@ def stored_denoiser_precision(local_dir: Optional[str]) -> Optional[str]:
 
 
 def _module_quantised_marker(module: Any, *, allow_float16: bool = False) -> Optional[str]:
-    """Explain why ``module`` is not a dense bf16 source, or return None. ``allow_float16``: an fp16 pipeline on an
-    fp16-only card (``fp16_card_int8_host``), whose dense weights were cast to float16 on load."""
     if getattr(module, "_unsloth_runtime_quant", None):
         return "it is already quantised by this loader"
     source = getattr(module, SOURCE_PRECISION_ATTR, None)
@@ -1112,7 +1309,6 @@ def _module_quantised_marker(module: Any, *, allow_float16: bool = False) -> Opt
 
 
 def dense_quant_blocker(pipe: Any, *, allow_float16: bool = False) -> Optional[str]:
-    """Explain why a pipeline cannot be quantised in place, or return None."""
     denoisers = denoiser_modules(pipe)
     if not denoisers:
         return (
@@ -1128,8 +1324,6 @@ def dense_quant_blocker(pipe: Any, *, allow_float16: bool = False) -> Optional[s
 
 
 def transformer_is_quantised(module: Any) -> bool:
-    """Whether any Linear weight has been replaced by a torchao tensor subclass, or any Linear by a
-    torchao-free weight-only twin (``diffusion_native_quant``)."""
     try:
         import torch
         for sub in module.modules():
@@ -1149,8 +1343,6 @@ def transformer_is_quantised(module: Any) -> bool:
 
 
 def dense_transformer_supported(target: Any) -> bool:
-    """Whether the dense-source quant path is usable for ``target``: a CUDA device with bf16 dtype
-    (the only config any torchao dynamic scheme accelerates). Cheap loader pre-check."""
     if getattr(target, "device", None) != "cuda":
         return False
     # The Windows-ROCm torchao stub's quantize_ is a no-op: the probe would pass falsely.
@@ -1167,7 +1359,6 @@ def dense_transformer_supported(target: Any) -> bool:
 
 
 def dense_transformer_unsupported_reason(target: Any) -> str:
-    """Why ``dense_transformer_supported`` rejected the target."""
     if getattr(target, "device", None) == "cuda" and torch_is_rocm():
         return (
             "the dense torchao quant schemes are NVIDIA tensor-core paths (int8 sm_80+, fp8 "
@@ -1179,7 +1370,7 @@ def dense_transformer_unsupported_reason(target: Any) -> str:
     return "this device cannot run a dense torchao quant (it needs a CUDA GPU in bf16)"
 
 
-# ``auto`` never lands here: weight-only measured no speed win on gfx1151, only memory.
+# ``auto`` never picks these: weight-only saves memory, not time, on gfx1151.
 NATIVE_QUANT_SCHEMES = (TQ_INT8, TQ_FP8)
 
 
@@ -1194,10 +1385,7 @@ def _mps_bf16(target: Any) -> bool:
 
 
 def native_quant_host(target: Any) -> bool:
-    """Whether ``target`` is a bf16 GPU whose torchao path is closed for a platform reason: a ROCm torch
-    (the NVIDIA-shaped capability ladder misclassifies it, and gfx1151 refuses fp8 ``_scaled_mm``), the
-    Windows-ROCm torchao stub, or Apple Silicon MPS (no ``_int_mm`` and no fp8; int8 weight-only runs on the
-    Metal ``_weight_int8pack_mm`` kernel). False on every NVIDIA, XPU and CPU host, which keep the torchao path."""
+    """bf16 GPU whose torchao path is closed: ROCm, the Windows-ROCm stub, or Apple Silicon MPS."""
     if _mps_bf16(target):
         return True
     if getattr(target, "device", None) != "cuda":
@@ -1233,7 +1421,6 @@ def native_quant_scheme(
     *,
     offload: bool = False,
 ) -> Optional[str]:
-    """Not ``select_transformer_quant_scheme``: that also feeds hosted prequant planners (torchao checkpoints)."""
     scheme = normalize_transformer_quant(requested)
     if scheme not in NATIVE_QUANT_SCHEMES:
         return None
@@ -1241,7 +1428,7 @@ def native_quant_scheme(
         offload and scheme in NATIVE_OFFLOAD_SCHEMES and native_offload_host(target)
     ):
         return None
-    # MPS cannot cast to fp8 before torch 2.15; checkpoint fp8 codes take ``comfy_fp8_storage`` instead.
+    # MPS cannot cast to fp8 before torch 2.15.
     if _mps_bf16(target) and scheme != TQ_INT8:
         return None
     if _family_denied(family, scheme):
@@ -1260,8 +1447,6 @@ def fp16_card_int8_enabled() -> bool:
 
 
 def fp16_card_int8_host(target: Any) -> bool:
-    """A Turing NVIDIA card running the pipeline in fp16 or fp32 (no bf16): torchao refuses it, but the torchao-free
-    int8 linear runs there (``torch._int_mm`` is cuBLASLt int8 with no capability gate). False on every bf16 GPU."""
     if getattr(target, "device", None) != "cuda" or not fp16_card_int8_enabled():
         return False
     if torch_is_rocm() or is_stubbed("torchao"):
@@ -1281,7 +1466,6 @@ def fp16_card_int8_scheme(
     requested: Optional[str],
     family: Optional[str] = None,
 ) -> Optional[str]:
-    """``int8`` for an explicit int8 request on an ``fp16_card_int8_host``, else None (AUTO is unchanged)."""
     if normalize_transformer_quant(requested) != TQ_INT8 or not fp16_card_int8_host(target):
         return None
     if _family_denied(family, TQ_INT8):
@@ -1302,8 +1486,6 @@ def fp16_card_fp8_scheme(
     requested: Optional[str],
     family: Optional[str] = None,
 ) -> Optional[str]:
-    """``fp8`` for an explicit fp8 request on an ``fp16_card_int8_host``, else None. Weight-only (no fp8 matmul
-    below sm_89); ``UNSLOTH_DIFFUSION_FP16_CARD_FP8=0`` restores the refusal."""
     if normalize_transformer_quant(requested) != TQ_FP8 or not fp16_card_fp8_enabled():
         return None
     if not fp16_card_int8_host(target) or _family_denied(family, TQ_FP8):
@@ -1318,14 +1500,64 @@ def fp16_card_fp8_scheme(
 
 
 _FAMILY_TURING_AUTO_INT8: dict[str, str] = _profile_table("turing_auto_int8", quant = True)
+_FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_auto_int8_variants", quant = True
+)
 
 
-def turing_auto_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16)."""
-    reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_int8_auto_eager", quant = True
+)
+
+
+def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) -> Optional[str]:
+    tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
+    if not tail:
+        return None
+    for variant, reason in variants:
+        if variant.rsplit("/", 1)[-1].strip().lower() == tail:
+            return reason
+    return None
+
+
+# These need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
+
+
+def turing_auto_int8_reason(
+    target: Any,
+    family: Optional[str],
+    base: Optional[str] = None,
+) -> Optional[str]:
+    key = str(family or "").strip().lower()
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _variant_reason(
+        _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
+    )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
+    if _only_named_like_a_release(base):
+        return None
     return reason
+
+
+def turing_int8_auto_eager_reason(
+    target: Any, family: Optional[str], base: Optional[str], engaged: Optional[str]
+) -> Optional[str]:
+    if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    key = str(family or "").strip().lower()
+    return _variant_reason(_FAMILY_TURING_INT8_AUTO_EAGER.get(key, ()), base)
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
@@ -1346,14 +1578,10 @@ def fp16_card_native_scheme(
 
 
 def fp16_card_int8_act(target: Any) -> bool:
-    """W8A8 for the explicit-int8 Turing build; ``int8_storage_host`` (also true there) answers only for checkpoint
-    int8 storage, which stays weight-only."""
     return fp16_card_int8_host(target) and not int8_act_disabled()
 
 
-# Checkpoint int8 codes on a GPU with no Studio int8 runtime (pre-Ampere fp16, XPU) stay int8, widened per layer.
-# Unset: offloaded plans only (resident, the expanded DiT is faster); 1: resident too; 0: always expand.
-# A float32 CPU target stores them unless 0: the expanded copy is 4 bytes a weight, the per-layer widen inside step noise.
+# No int8 runtime (pre-Ampere, XPU): keep int8 codes. Unset: offload or fp32 CPU; 1: resident too; 0: never.
 INT8_STORAGE_ENV = "UNSLOTH_DIFFUSION_INT8_STORAGE"
 
 
@@ -1362,7 +1590,6 @@ def _int8_storage_setting() -> str:
 
 
 def int8_storage_host(target: Any) -> bool:
-    """Whether ``target`` keeps checkpoint int8 codes as weight-only storage (no int8 GEMM)."""
     if _int8_storage_setting() in ("0", "off", "false", "no"):
         return False
     device = getattr(target, "device", None)
@@ -1399,7 +1626,6 @@ def native_int8_act(target: Any) -> bool:
     # MPS has no ``_int_mm``: W8A8 would only add the activation quant.
     if _mps_bf16(target):
         return False
-    # storage only (int8_storage_scheme): never an int8 GEMM, unless the host also runs a native W8A8 path
     if int8_storage_host(target) and not (native_quant_host(target) or native_offload_host(target)):
         return False
     if native_quant_host(target):
@@ -1412,12 +1638,38 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
+# These read the hosted int8 ConvRot file, never a quantise at load.
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
+    {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
+)
+RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
+# No hosted int8 file: the load-time build loses the cold start unless the build cache serves it.
+RDNA_AUTO_W8A8_CACHED_BUILD = frozenset({"krea-2"})
+RDNA_AUTO_CACHED_BUILD_ENV = "UNSLOTH_DIFFUSION_RDNA_AUTO_CACHED_BUILD"
+
+
+def _rdna_auto_cached_build_ok() -> bool:
+    if (_os.environ.get(RDNA_AUTO_CACHED_BUILD_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    try:
+        from . import diffusion_prequant_cache
+        from .diffusion_native_cache import resident_cache_enabled
+        return bool(resident_cache_enabled() and diffusion_prequant_cache.enabled())
+    except Exception:  # noqa: BLE001 - an unreadable cache state keeps bf16
+        return False
+
+
+def _rdna_auto_row_switched_off(name: str) -> bool:
+    env = RDNA_AUTO_W8A8_ROW_SWITCHES.get(name)
+    return bool(env) and (_os.environ.get(env) or "").strip().lower() in ("0", "off", "false", "no")
 
 
 def _rdna_compile_tier_proven(target: Any) -> bool:
-    """Whether the compiled RDNA int8 tier may be chosen on this host. Linux: yes (measured there; the regional compile
-    probe still runs when the tier engages). Elsewhere (Windows ROCm) only once that probe has passed on this card,
-    so a failed or unanswerable probe keeps the eager weight-only path. Kill switch UNSLOTH_DIFFUSION_ROCM_COMPILE=0."""
     if _sys.platform.startswith("linux"):
         return True
     try:
@@ -1427,36 +1679,184 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
-    reason = _FAMILY_RDNA_AUTO_W8A8.get(str(family or "").strip().lower())
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
+        return None
+    if _rdna_auto_row_switched_off(name):
+        return None
+    if name in RDNA_AUTO_W8A8_CACHED_BUILD and not _rdna_auto_cached_build_ok():
+        return None
+    if (
+        name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name, picked = False):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
 
+RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
+RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
+# Quantise these on the card from host-resident dense shards: the fp32 rotation is far too slow on the host.
+RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
 
-def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only)."""
-    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+
+def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
+    if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
+        return None
+    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target, family):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
+CUDA_W8A8_HOST_QUANT_ON_CARD_ENV = "UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD"
+
+
+def cuda_w8a8_host_quant_device(target: Any, scheme: Optional[str], act_int8: Any) -> Any:
+    """Opt-in: on-card rounding moves pixels."""
+    if not act_int8 or normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if not native_offload_host(target):
+        return None
+    raw = (_os.environ.get(CUDA_W8A8_HOST_QUANT_ON_CARD_ENV) or "").strip().lower()
+    if raw not in ("1", "true", "yes", "on"):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
+FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
+FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV = "UNSLOTH_FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES"
+
+
+def _fp16_card_on_card_family(family: Optional[str]) -> bool:
+    key = str(family or "").strip().lower()
+    if key in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return True
+    raw = (_os.environ.get(FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV) or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(key) and (
+        key in _FAMILY_TURING_AUTO_INT8 or key in _FAMILY_TURING_AUTO_INT8_VARIANTS
+    )
+
+
+def fp16_card_w8a8_host_quant_device(
+    target: Any, family: Optional[str], scheme: Optional[str]
+) -> Any:
+    if normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if not _fp16_card_on_card_family(family):
+        return None
+    if fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8 or not fp16_card_int8_act(target):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
+def _rdna_explicit_w8a8_arch_measured(
+    target: Any,
+    family: Optional[str] = None,
+    *,
+    picked: bool = True,
+) -> bool:
+    try:
+        import torch
+
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_card_measured,
+            rocm_image_hosted_int8_enabled,
+        )
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        name = str(family or "").strip().lower()
+        if picked and arch in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS.get(name, frozenset()):
+            return True
+        return bool(
+            name
+            and rocm_image_hosted_int8_enabled()
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, name, picked = picked)
+        )
+    except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+        return False
+
+
+RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
+
+
+def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RDNA_COMPILE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001 - the first image compiles, as before
+        return False
+
+
+def rdna_explicit_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    *,
+    picked: bool = True,
+) -> Optional[str]:
+    name = str(family or "").strip().lower()
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(name)
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    picked = picked or name in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS
+    if not _rdna_explicit_w8a8_arch_measured(target, family, picked = picked):
         return None
     return reason
 
 
 def rdna_explicit_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Why an explicit int8 request on this ROCm RDNA card compiles its denoiser from render 1, else None (eager).
-    Weight-only int8 stays the scheme unless the family's AUTO table measured W8A8 faster (``rdna_auto_w8a8_reason``,
-    or ``rdna_explicit_w8a8_reason`` for explicit requests only);
-    eager int8 is slower than bf16 on gfx1151 for every measured family. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    """Why an explicit request for int8 compiles from render 1: eager int8 is slower than bf16 on gfx1151."""
     if not _rocm_cuda(target) or not native_quant_host(target):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
@@ -1466,6 +1866,118 @@ def rdna_explicit_int8_reason(target: Any, family: Optional[str]) -> Optional[st
     if not _rdna_compile_tier_proven(target):
         return None
     return "an explicit int8 request on RDNA is measured compiled"
+
+
+RDNA_EAGER_W8A8_REASON = "eager int8 W8A8 on the RDNA Triton kernels measured faster than eager weight-only int8 on gfx1151 Windows"
+
+
+def _rdna_triton_w8a8_ready(target: Any) -> bool:
+    try:
+        import torch
+
+        from . import diffusion_native_w8a8_rdna as rdna
+
+        ordinal = getattr(target, "ordinal", None)
+        device = torch.device("cuda", int(ordinal)) if isinstance(ordinal, int) else None
+        return bool(rdna.prepare(device))
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the weight-only build
+        return False
+
+
+def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Runs the hosted int8 ConvRot file on eager Triton kernels; never a W8A8 quantise at load."""
+    if _sys.platform.startswith("linux"):
+        return None
+    name = str(family or "").strip().lower()
+    if name not in _FAMILY_RDNA_EXPLICIT_W8A8 and name not in _FAMILY_RDNA_AUTO_W8A8:
+        return None
+    if name in RDNA_EXPLICIT_W8A8_COMPILED_ONLY:
+        return None
+    if not _rocm_cuda(target) or not native_quant_host(target) or int8_act_disabled():
+        return None
+    if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
+        return None
+    if not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    # Last: the only gate that touches the card.
+    if not _rdna_triton_w8a8_ready(target):
+        return None
+    return RDNA_EAGER_W8A8_REASON
+
+
+# "0" keeps explicit int8 video on ROCm weight-only, quantised from the dense shards.
+ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
+ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
+# "0" keeps offloaded AUTO video loads on ROCm on the dense shards.
+ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
+# A 16 GB RX 9060 XT ran later LTX-2.5 clips slower with the hosted file.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1201"})
+ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB = 28
+
+
+def rocm_video_hosted_int8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_discrete_w8a8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_DISCRETE_W8A8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_offload_hosted_auto_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
+            return False
+        total = torch.cuda.get_device_properties(ordinal).total_memory
+        return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
+        return False
+
+
+def rdna_video_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    requested: Optional[str],
+    *,
+    offload_auto: bool = False,
+) -> Optional[str]:
+    norm = normalize_transformer_quant(requested)
+    if norm != TQ_INT8 and not (
+        offload_auto and norm == TQ_AUTO and rocm_video_offload_hosted_auto_enabled()
+    ):
+        return None
+    if not rocm_video_hosted_int8_enabled() or not _rocm_cuda(target):
+        return None
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    if not _rdna_video_w8a8_arch_measured(target):
+        return None
+    return reason
+
+
+def rdna_video_explicit_w8a8_reason(
+    target: Any, family: Optional[str], requested: Optional[str]
+) -> Optional[str]:
+    if normalize_transformer_quant(requested) != TQ_INT8 or not rocm_video_hosted_int8_enabled():
+        return None
+    if not _rocm_cuda(target):
+        return None
+    return rdna_explicit_w8a8_reason(target, family)
 
 
 def select_transformer_quant_scheme(
@@ -1478,8 +1990,6 @@ def select_transformer_quant_scheme(
     require_prequant: frozenset[str] = frozenset({TQ_NVFP4}),
     has_prequant: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
-    """Auto walks the ladder past failing smoke tests; an explicit scheme is honored or None, not
-    swapped."""
     requested = normalize_transformer_quant(requested)
     if requested is None or not dense_transformer_supported(target):
         return None
@@ -1490,7 +2000,7 @@ def select_transformer_quant_scheme(
         if not _scheme_supported(requested, device, unproven_ok = unproven_ok):
             return None
         return requested
-    cap = _capability()
+    cap = _target_capability(target)
     if cap is None:
         return None
     for scheme in _auto_scheme_order(family, device, cap, base_repo):
@@ -1506,9 +2016,7 @@ def explicit_scheme_cached_ok(
     requested: Optional[str],
     family: Optional[str] = None,
 ) -> bool:
-    """``select_transformer_quant_scheme(...) == requested`` for an explicit scheme, read from ``_SMOKE_CACHE`` only:
-    never spawns the smoke probe, so a caller that must not touch the GPU (training active) can ask. Unprobed counts
-    as supported, like ``unproven_ok``; a probed failure does not."""
+    """Never spawns the smoke probe; an unprobed scheme counts as supported."""
     requested = normalize_transformer_quant(requested)
     if requested in (None, TQ_AUTO) or not dense_transformer_supported(target):
         return False
@@ -1519,10 +2027,8 @@ def explicit_scheme_cached_ok(
 
 
 def dense_quant_host_capable(target: Any) -> bool:
-    """Non-allocating: reads only the smoke cache, so an unprobed scheme counts as usable."""
     if not dense_transformer_supported(target):
         return False
-    # No inductor means no fast path to advertise (host-level only).
     from .diffusion_speed import compile_eligible
 
     if not compile_eligible(target, is_gguf = False, family = None, probe = False):
@@ -1568,11 +2074,10 @@ def auto_scheme_candidates(
     require_prequant: frozenset[str] = frozenset({TQ_NVFP4}),
     has_prequant: Optional[Callable[[str], bool]] = None,
 ) -> tuple[str, ...]:
-    """Every scheme auto would accept, best first, so a caller can reach one with a hosted checkpoint."""
     if not dense_transformer_supported(target):
         return ()
     device = str(getattr(target, "device", "cuda"))
-    cap = _capability()
+    cap = _target_capability(target)
     if cap is None:
         return ()
     return tuple(
@@ -1589,7 +2094,6 @@ def _auto_scheme_order(
     cap: tuple[int, int],
     base_repo: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Schemes ``auto`` would try here, best first, before deny list and smoke probe; empty below every tier."""
     tier: tuple[str, ...] = ()
     for floor, schemes in _AUTO_LADDER:
         if cap >= floor:
@@ -1597,9 +2101,10 @@ def _auto_scheme_order(
             break
     if not tier:
         return ()
+    key = str(family or "").strip().lower()
     prefer = _FAMILY_AUTO_PREFER.get(str(family or "").strip().lower())
     if prefer is not None and (prefer.gated or prefer.backend) and not nvfp4_diffusion_enabled():
-        # Switch off: drop gated/backend rows before their gate record or backend probe (imports flashinfer).
+        # Skip gated/backend rows before their backend probe, which imports flashinfer.
         prefer = None
     head: tuple[str, ...] = ()
     if prefer is not None and cap >= prefer.floor:
@@ -1612,15 +2117,16 @@ def _auto_scheme_order(
                     head = prefer.schemes
     order: list[str] = []
     skip = _FAMILY_AUTO_SKIP.get(str(family or "").strip().lower(), frozenset())
-    # Filtered here so the NVFP4 switch reaches every reader of the order.
     for scheme in without_nvfp4(head + tier):
         if scheme not in order and scheme not in skip:
             order.append(scheme)
+    if tuple(cap) == _SM103_CAP and key in _SM103_FP8_FIRST_FAMILIES:
+        order = _sm103_order(order, key)
     return tuple(order)
 
 
 def auto_scheme_candidates_cached(target: Any, family: Optional[str] = None) -> tuple[str, ...]:
-    """Answers from _SMOKE_CACHE alone, with no probe, since probing can spawn a child or allocate VRAM."""
+    """Reads only _SMOKE_CACHE: probing can spawn a child or allocate VRAM."""
     if not dense_transformer_supported(target):
         return ()
     ordinal = getattr(target, "ordinal", None)
@@ -1635,6 +2141,11 @@ def auto_scheme_candidates_cached(target: Any, family: Optional[str] = None) -> 
         if _auto_offers_scheme(scheme, family, None, frozenset({TQ_NVFP4}), None)
         and _SMOKE_CACHE.get((scheme, card), True)
     )
+
+
+def _target_capability(target: Any) -> Optional[tuple[int, int]]:
+    ordinal = getattr(target, "ordinal", None)
+    return _capability() if ordinal is None else _capability(ordinal)
 
 
 def _capability(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
@@ -1652,7 +2163,6 @@ def _scheme_supported(
     *,
     unproven_ok: bool = False,
 ) -> bool:
-    """CUDA + (for fp8) the fp8 dtype + a cached quantise+matmul smoke test for ``scheme``."""
     if nvfp4_blocked(scheme):
         return False
     try:
@@ -1663,15 +2173,12 @@ def _scheme_supported(
             return False
     except Exception:
         return False
-    # Resolve in a throwaway child: the first CUDA allocation costs ~700 MiB never returned.
-    # Key is card-qualified; a spawn starts on ordinal 0, so pass the card explicitly.
+    # Probe in a throwaway child: the first CUDA allocation costs ~700 MiB never returned.
     card = _smoke_cache_device_key(device)
     if (scheme, card) not in _SMOKE_CACHE:
         with _CHILD_PROBE_LOCK:
-            # Re-checked under the lock: concurrent plans must not each spawn a child.
             if (scheme, card) not in _SMOKE_CACHE:
                 table = _persisted_probe_table(card)
-                # The load's early kick already ran this child (None: it gave no table, so probe in-process).
                 early_ran = card in _PREWARMED_TABLES
                 prewarmed = _PREWARMED_TABLES.pop(card, None)
                 if table is None or scheme not in table:
@@ -1684,18 +2191,14 @@ def _scheme_supported(
                     if scheme in table:
                         if table[scheme] is None:
                             return unproven_ok
-                        # The child ran the same probe. Missing entries still fall through below.
                         return table[scheme]
     return _smoke_probe(scheme, device, unproven_ok = unproven_ok)
 
 
-# Bounded so a wedged child cannot hang the route; a timeout is no verdict (fall back in-process).
 _CHILD_PROBE_TIMEOUT = 180.0
 
-# Latched once spawn is shown not to work here, so the fallback is paid once.
 _CHILD_PROBE_UNAVAILABLE = False
 
-# Consecutive spawn OSErrors (transient, retried); reset by the first spawn that works.
 _CHILD_PROBE_SPAWN_ERROR_LIMIT = 3
 _CHILD_PROBE_SPAWN_ERRORS = 0
 
@@ -1703,7 +2206,6 @@ _CHILD_PROBE_LOCK = _threading.Lock()
 
 
 def _child_probe_table(device: str) -> Optional[dict[str, Optional[bool]]]:
-    """One child probes every scheme so its CUDA context dies with it; None if no child ran."""
     global _CHILD_PROBE_UNAVAILABLE, _CHILD_PROBE_SPAWN_ERRORS
     if _CHILD_PROBE_UNAVAILABLE:
         return None
@@ -1724,7 +2226,6 @@ def _child_probe_table(device: str) -> Optional[dict[str, Optional[bool]]]:
         with native_path_secret_removed_for_child_start():
             # Inside the scrub: the resource tracker outlives children and would keep the lease secret.
             queue = ctx.Queue()
-            # Same entrypoint as the inference worker: scrubs the lease secret and binds lifetime.
             proc = ctx.Process(
                 target = run_without_native_path_secret,
                 args = (
@@ -1738,13 +2239,12 @@ def _child_probe_table(device: str) -> Optional[dict[str, Optional[bool]]]:
                 daemon = True,
             )
             proc.start()
-        # PDEATHSIG is Linux-only and the Windows job object can fail; this record is the backup.
         _adopt_probe_pid(proc.pid)
         _CHILD_PROBE_SPAWN_ERRORS = 0
     except Exception as exc:  # noqa: BLE001 - no child here: probe in-process instead
         import logging
 
-        # OSError is transient: latching would pin the ~800 MiB in-process probe until restart.
+        # OSError is transient: do not latch the in-process probe until restart.
         transient = isinstance(exc, OSError)
         if transient:
             _CHILD_PROBE_SPAWN_ERRORS += 1
@@ -1791,7 +2291,6 @@ def _child_probe_table(device: str) -> Optional[dict[str, Optional[bool]]]:
 
 
 def prewarm_probe_table(device: str = "cuda") -> bool:
-    """Resolves the card's probe table at boot; UNSLOTH_DIFFUSION_PROBE_PREWARM=0 disables it."""
     if (_os.environ.get("UNSLOTH_DIFFUSION_PROBE_PREWARM") or "").strip().lower() in (
         "0",
         "false",
@@ -1829,14 +2328,10 @@ def prewarm_probe_table(device: str = "cuda") -> bool:
 
 
 PROBE_OVERLAP_ENV = "UNSLOTH_DIFFUSION_PROBE_OVERLAP"
-# card -> the early kick's child table (None: no table); consumed by _scheme_supported, dropped by the load's join.
 _PREWARMED_TABLES: dict[str, Optional[dict[str, Optional[bool]]]] = {}
 
 
 def start_probe_table_prewarm(device: str) -> Optional[tuple]:
-    """Start the scheme probe's child on a daemon thread so it overlaps the load's imports (~4-5 s cold), only when
-    ``_scheme_supported`` would spawn it anyway (no cached or persisted verdict). Returns a handle for
-    ``join_probe_table_prewarm``, or None. ``UNSLOTH_DIFFUSION_PROBE_OVERLAP=0`` keeps the serial probe."""
     if (_os.environ.get(PROBE_OVERLAP_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
@@ -1846,7 +2341,6 @@ def start_probe_table_prewarm(device: str) -> Optional[tuple]:
 
         if not torch.cuda.is_available():
             return None
-        # Keyed in the caller's thread, under its device scope, exactly as _scheme_supported keys it.
         card = _smoke_cache_device_key(str(device))
     except Exception:  # noqa: BLE001 - no early probe; the load probes as before
         return None
@@ -1855,8 +2349,7 @@ def start_probe_table_prewarm(device: str) -> Optional[tuple]:
         return None
 
     def _run() -> None:
-        # Never queue behind another probe: the join must bound this thread by one child's own deadline, so a held
-        # lock means the load's serial probe runs instead.
+        # Never queue behind another probe: the join must stay bounded.
         if not _CHILD_PROBE_LOCK.acquire(blocking = False):
             return
         try:
@@ -1872,7 +2365,6 @@ def start_probe_table_prewarm(device: str) -> Optional[tuple]:
             # Kept when None too: the load must not spawn a second child after a failed one.
             _PREWARMED_TABLES[card] = table
             if table is not None:
-                # Cached as the serial probe would, so the boot warm and later plans spawn no second child.
                 for name, verdict in table.items():
                     if verdict is not None:
                         _SMOKE_CACHE[(name, card)] = verdict
@@ -1892,9 +2384,7 @@ def start_probe_table_prewarm(device: str) -> Optional[tuple]:
 
 
 def join_probe_table_prewarm(handle: Optional[tuple], *, discard: bool = False) -> None:
-    """Wait for an early probe (its child, and so its CUDA context, is gone after this); ``discard`` drops a table
-    the load never consumed so it cannot outlive the load that started it. Untimed: the thread never waits on the
-    probe lock and ``_child_probe_table`` closes its child at ``_CHILD_PROBE_TIMEOUT``, so it always ends."""
+    """Untimed: the thread never waits on the probe lock and its child has a timeout."""
     if not handle:
         return
     thread, card = handle
@@ -1905,7 +2395,6 @@ def join_probe_table_prewarm(handle: Optional[tuple], *, discard: bool = False) 
 
 
 def _persisted_probe_table(card: str) -> Optional[dict[str, bool]]:
-    """A previous process's clean child table for this card and stack, or None."""
     try:
         from . import diffusion_probe_cache
         return diffusion_probe_cache.load(card)
@@ -1921,9 +2410,6 @@ _NTSTATUS_ERROR_FLOOR = 0xC0000000
 
 
 def _crashed_child_verdict(proc: Any, device: str) -> Optional[dict[str, Optional[bool]]]:
-    """Return an all-false table after a fatal probe crash, otherwise None. The child may die before
-    identifying the scheme, and every scheme shares ``quantize_``, so disable the table rather
-    than repeating a proven-fatal probe in the backend."""
     try:
         exitcode = proc.exitcode if proc is not None else None
     except Exception:  # noqa: BLE001 -- no handle left: nothing proven, fall back as before
@@ -1951,8 +2437,6 @@ def _crashed_child_verdict(proc: Any, device: str) -> Optional[dict[str, Optiona
 
 
 def _adopt_probe_pid(pid: Optional[int]) -> None:
-    """Record the probe child against this process's lifetime, so the shutdown sweep and the next
-    startup can both reach it. Best-effort: a probe must not fail over its bookkeeping."""
     try:
         from utils.process_lifetime import adopt_pid
         adopt_pid(pid)
@@ -1969,8 +2453,6 @@ def _forget_probe_pid(pid: Optional[int]) -> None:
 
 
 def _probe_child_alive(proc: Any) -> bool:
-    """Whether the child is KNOWN to be running: a missing or never-started handle raises here, and
-    that is not a survivor."""
     try:
         return bool(proc is not None and proc.is_alive())
     except Exception:  # noqa: BLE001
@@ -1978,7 +2460,6 @@ def _probe_child_alive(proc: Any) -> bool:
 
 
 def _close_probe_child(proc: Any, queue: Any) -> bool:
-    """Keeps the lifetime record unless death is confirmed, as it is the only handle on held VRAM."""
     try:
         pid = proc.pid if proc is not None else None
     except Exception:  # noqa: BLE001
@@ -2014,7 +2495,6 @@ def _close_probe_child(proc: Any, queue: Any) -> bool:
 
 
 def _select_probe_card(device: str) -> None:
-    """Makes the ordinal current so argument-less CUDA calls act on the card the tensors live on."""
     ordinal = device.partition(":")[2]
     if not ordinal.isdigit():
         return
@@ -2026,8 +2506,19 @@ def _select_probe_card(device: str) -> None:
 
 
 def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
-    """Probes every scheme even after one fails: verdicts are independent, and CUDA setup is paid once."""
+    try:
+        from . import diffusion_fp8_unit_scale
+        diffusion_fp8_unit_scale._PROBE_CHILD = True
+    except Exception:  # noqa: BLE001
+        pass
     _select_probe_card(device)
+    try:
+        import torch
+
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
+    except Exception:  # noqa: BLE001 - the probes answer for a torch that does not load
+        pass
     table: dict[str, Optional[bool]] = {}
     for scheme in schemes:
         try:
@@ -2046,30 +2537,27 @@ def _smoke_probe(
     *,
     unproven_ok: bool = False,
 ) -> bool:
-    """Half the input is zero rows: fp8 scale 0 gives NaN there unless activation_value_lb floors it."""
+    """Half the input is zero rows: fp8 scale 0 gives NaN unless activation_value_lb floors it."""
     # Keyed by CARD: on a heterogeneous host one GPU's verdict must not stand for another.
     key = (scheme, _smoke_cache_device_key(device))
     if key in _SMOKE_CACHE:
         return _SMOKE_CACHE[key]
     ok = _run_smoke_probe(scheme, device)
     if ok is None:
-        # OOM is NOT cached nor a verdict: the probe runs before the arbiter evicts the chat model.
+        # OOM is not cached: the probe runs before the arbiter evicts the chat model.
         return unproven_ok
     _SMOKE_CACHE[key] = ok
     return ok
 
 
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
-    """The probe body, uncached: True, False, or None for an allocator failure, which is not a
-    verdict on the scheme (see ``_smoke_probe``). Split out so the out-of-process child runs the
-    exact same code the in-process fallback does and the two verdicts cannot drift."""
     try:
         import torch
         from torchao.quantization import quantize_
 
         lin = torch.nn.Linear(512, 512, bias = False).to(device = device, dtype = torch.bfloat16)
         quantize_(lin, _make_quant_config(scheme), filter_fn = make_filter_fn(0))
-        # M stays 32 (scaled_mm wants 16-aligned dims); the zero rows go inside it, not after it.
+        # M stays 32: scaled_mm wants 16-aligned dims.
         x = torch.randn(32, 512, device = device, dtype = torch.bfloat16)
         x[16:] = 0
         with torch.no_grad():
@@ -2081,7 +2569,6 @@ def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
 
 
 def _is_out_of_memory(exc: BaseException) -> bool:
-    """torch.OutOfMemoryError is a RuntimeError, not MemoryError; the message text is the backstop."""
     try:
         import torch
         named = tuple(
@@ -2100,12 +2587,10 @@ def _is_out_of_memory(exc: BaseException) -> bool:
 
 
 def _resolve_fast_accum(fast_accum: Optional[bool]) -> bool:
-    """Auto (None) is fast accumulate: a large win on RTX 6000 Ada, free on B200."""
     return True if fast_accum is None else bool(fast_accum)
 
 
 # Disable torchao's process-wide inductor config: it changes results, not just speed.
-# UNSLOTH_TORCHAO_INDUCTOR_CONFIG=1 restores it for A/B benchmarking.
 _TORCHAO_INDUCTOR_CONFIG_ENV = "UNSLOTH_TORCHAO_INDUCTOR_CONFIG"
 
 
@@ -2119,8 +2604,6 @@ def _torchao_may_set_inductor_config() -> bool:
 
 
 def _quiet_config(cls: Any, **kwargs: Any) -> Any:
-    """Build a torchao config with ``set_inductor_config = False`` when the class accepts it. Guarded by
-    signature, not version: the mx_formats configs lack the kwarg and never call the setter anyway."""
     if not _torchao_may_set_inductor_config():
         try:
             if "set_inductor_config" in _inspect.signature(cls).parameters:
@@ -2128,7 +2611,7 @@ def _quiet_config(cls: Any, **kwargs: Any) -> Any:
         except (
             TypeError,
             ValueError,
-        ):  # C-implemented or otherwise unintrospectable: leave it alone
+        ):
             pass
     return cls(**kwargs)
 
@@ -2144,8 +2627,6 @@ def _install_fp8_unit_scale(fast_accum: Optional[bool] = None) -> None:
 
 
 def _make_quant_config(scheme: str, fast_accum: Optional[bool] = None) -> Any:
-    """The torchao dynamic-activation config for ``scheme`` (lazy imports per branch).
-    ``fast_accum`` applies to fp8 only: None auto-detects by GPU class, True/False force it."""
     from torchao.quantization import (
         Float8DynamicActivationFloat8WeightConfig,
         Int8DynamicActivationInt8WeightConfig,
@@ -2154,8 +2635,6 @@ def _make_quant_config(scheme: str, fast_accum: Optional[bool] = None) -> Any:
     if scheme == TQ_INT8:
         return _quiet_config(Int8DynamicActivationInt8WeightConfig)
     if scheme == TQ_FP8:
-        # Per-ROW granularity is REQUIRED: per-tensor scale collapses on outliers (Z-Image).
-        # activation_value_lb floors the scale: an all-zero row otherwise gives NaN.
         from torchao.quantization import PerRow
 
         _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
@@ -2188,16 +2667,14 @@ def _make_quant_config(scheme: str, fast_accum: Optional[bool] = None) -> Any:
 
         from .diffusion_nvfp4_weight_quant import install_nvfp4_weight_quant_patch
 
-        # Before quantize_: the load-time weight pass stays on torchao (eager); compiled activations use the kernel.
+        # Must run before quantize_.
         install_nvfp4_act_quant_patch()
-        # Weight scales per UNSLOTH_NVFP4_WEIGHT_QUANT.
         install_nvfp4_weight_quant_patch()
 
-        # Select the CUTLASS FP4 path, not the default Triton kernel (which needs MSLK): on a Blackwell box with
-        # CUTLASS FP4 but no MSLK the default fails the smoke probe and falls back to GGUF.
+        # The default Triton kernel needs MSLK; use_triton_kernel=False selects CUTLASS FP4.
         try:
             return _quiet_config(NVFP4DynamicActivationNVFP4WeightConfig, use_triton_kernel = False)
-        except TypeError:  # older torchao without the knob
+        except TypeError:
             return _quiet_config(NVFP4DynamicActivationNVFP4WeightConfig)
     if scheme == TQ_MXFP8:
         import torch
@@ -2209,13 +2686,11 @@ def _make_quant_config(scheme: str, fast_accum: Optional[bool] = None) -> Any:
                 weight_dtype = torch.float8_e4m3fn,
             )
         except (TypeError, AttributeError):
-            # TypeError: older torchao; AttributeError: torch without float8_e4m3fn.
             return _quiet_config(MXDynamicActivationMXWeightConfig)
     raise ValueError(f"unknown transformer quant scheme '{scheme}'")
 
 
 def linear_compute_dtype(module: Any) -> Any:
-    """Manual-cast ``_unsloth_compute_dtype`` if set, else the weight dtype."""
     import torch
 
     cast = getattr(module, "_unsloth_compute_dtype", None)
@@ -2229,7 +2704,6 @@ FP16_CARD_QUANT_STORAGE_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_QUANT_STORAGE"
 
 
 def fp16_card_quant_storage_enabled() -> bool:
-    """fp16-card native quant reads bf16 as stored instead of widening to float32; env ``=0`` widens."""
     raw = (_os.environ.get(FP16_CARD_QUANT_STORAGE_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
@@ -2242,8 +2716,7 @@ def make_filter_fn(
     require_divisible: int = 0,
     require_dtype: Any = None,
 ):
-    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul later.
-    ``require_dtype``: keep only Linears computing in that dtype (by compute dtype, not stored bf16 weight)."""
+    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul later."""
 
     def filter_fn(module: Any, fqn: str = "") -> bool:
         try:
@@ -2293,13 +2766,11 @@ def quantize_transformer(
     offload: bool = False,
     act_int8: Optional[bool] = None,
 ) -> Optional[str]:
-    """Quantise ``pipe.transformer`` in place, returning the scheme or None (GGUF); ``base_repo`` picks the NVFP4 policy."""
     native = native_quant_scheme(target, mode, family = family, offload = offload)
     fp16_card_scheme = fp16_card_native_scheme(target, mode, family) if native is None else None
     fp16_card = fp16_card_scheme is not None
     if fp16_card:
         native = fp16_card_scheme
-        # native_int8_act is False on fp16 CUDA targets; int8 here is W8A8, fp8 weight-only.
         act_int8 = fp16_card_int8_act(target) if native == TQ_INT8 else False
     if native is not None:
         mps = _mps_bf16(target)
@@ -2357,6 +2828,9 @@ def quantize_transformer(
             require_bf16 = scheme in _REQUIRE_BF16_SCHEMES,
             require_divisible = divisible,
         )
+        from .diffusion_int8_text_input import without_float_inputs
+
+        filter_fn = without_float_inputs(filter_fn, scheme, family)
         rotated = apply_runtime_convrot(
             transformer, scheme, family, filter_fn, target = target, logger = logger
         )
@@ -2373,7 +2847,6 @@ def quantize_transformer(
         apply_zero_row_guard(transformer, scheme, family, logger = logger)
         try:
             transformer._unsloth_runtime_quant = scheme
-            # What diffusion_prequant_cache needs to persist this exact build.
             transformer._unsloth_runtime_quant_info = {
                 "scheme": scheme,
                 "family": family,
@@ -2390,12 +2863,29 @@ def quantize_transformer(
                 transformer._unsloth_runtime_quant_info.update(
                     getattr(transformer, "_unsloth_weight_only_layout", None) or {}
                 )
+            if scheme == TQ_NVFP4:
+                from .diffusion_nvfp4_weight_quant import resolve_method
+                transformer._unsloth_runtime_quant_info["nvfp4_weight_quant"] = resolve_method()
+                # 4over6 compares fp32 reductions, so CPU and CUDA builds differ in a few blocks.
+                transformer._unsloth_runtime_quant_info["nvfp4_quant_device"] = _nvfp4_quant_device(
+                    transformer
+                )
         except Exception:  # noqa: BLE001 - marker is best-effort
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - leave the transformer dense -> GGUF fallback
         _warn(logger, scheme, exc)
         return None
+
+
+def _nvfp4_quant_device(transformer: Any) -> Optional[str]:
+    kinds = set()
+    for module in transformer.modules():
+        weight = getattr(module, "weight", None)
+        if type(weight).__name__ == "NVFP4Tensor":
+            qdata = getattr(weight, "qdata", None)
+            kinds.add(getattr(getattr(qdata, "device", None), "type", None))
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def _quantize_native(
@@ -2409,20 +2899,22 @@ def _quantize_native(
     scale_dtype: Any = None,
     compute_dtype: Any = None,
 ) -> Optional[str]:
-    """``compute_dtype``: the pipeline dtype on an fp16-only card (fp16 / fp32); None keeps the bf16 filter."""
     transformer = getattr(pipe, "transformer", None)
     if transformer is None:
         return None
     try:
         from .diffusion_native_quant import apply_native_weight_quant
 
-        # require_bf16 keeps deliberate fp32 linears (Wan, Hunyuan). Baked list: W8A8's small-M branch would recompile.
+        # require_bf16 keeps deliberate fp32 linears (Wan, Hunyuan).
         filter_fn = make_filter_fn(
             min_features,
             exclude_name_tokens = exclude_tokens_for_scheme(scheme, family, baked = True) + ("lora_",),
             require_bf16 = compute_dtype is None,
             require_dtype = compute_dtype,
         )
+        if act_int8:
+            from .diffusion_int8_text_input import without_float_inputs
+            filter_fn = without_float_inputs(filter_fn, scheme, family)
         if not apply_native_weight_quant(
             transformer,
             scheme,
@@ -2434,8 +2926,6 @@ def _quantize_native(
             return None
         if compute_dtype is not None:
             from .diffusion_manual_cast import undo_same_width_manual_cast_
-
-            # The Linears left dense (bf16 read as stored for a float16 build) become what a float16 load holds.
             undone = undo_same_width_manual_cast_(transformer)
             if undone and logger is not None:
                 logger.info(
@@ -2445,8 +2935,6 @@ def _quantize_native(
                 )
         if scale_dtype is not None:
             from .diffusion_native_quant import probe_mps_int8pack
-
-            # Timed on this chip, not assumed from the device type.
             probe_mps_int8pack(transformer, scale_dtype, logger = logger)
         try:
             transformer._unsloth_runtime_quant = scheme
@@ -2460,8 +2948,7 @@ def _quantize_native(
 
 
 def _hop_device(device: Any) -> Any:
-    """CUDA ``torch.device`` to quantise host-placed Linears on, else None. An unindexed "cuda" resolves to this
-    thread's current card here: the upload thread does not inherit it and would default to cuda:0."""
+    """Resolve an unindexed "cuda" here: the upload thread would default to cuda:0."""
     if device is None:
         return None
     try:
@@ -2478,7 +2965,6 @@ def _hop_device(device: Any) -> Any:
 
 
 def _hop_each(modules: list, work: Any, fn: Callable[[Any], None]) -> None:
-    """``fn`` on each module, host-placed ones on ``work``; a raise leaves every module on its home device."""
     if work is None:
         for module in modules:
             fn(module)
@@ -2509,12 +2995,11 @@ def _hop_each(modules: list, work: Any, fn: Callable[[Any], None]) -> None:
 
 
 def _upload_staged(module: Any, work: Any) -> bool:
-    """``module.to(work)`` via pinned copies (pageable H2D is 1-2 GB/s on cloud hosts); False = nothing moved."""
     import torch
 
     try:
         tensors = list(module._parameters.items()) + list(module._buffers.items())
-    except AttributeError:  # not an nn.Module
+    except AttributeError:
         return False
     if any(
         t is not None and (type(t.data) is not torch.Tensor or not t.data.is_contiguous())
@@ -2539,9 +3024,7 @@ def _upload_staged(module: Any, work: Any) -> bool:
 
 
 def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any]) -> None:
-    """Upload module i + 1 on a helper thread while ``fn`` runs on module i."""
     from concurrent.futures import ThreadPoolExecutor
-
     pending = None
     with ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "quant-hop") as pool:
         try:
@@ -2578,9 +3061,6 @@ def quantize_runtime_leftovers(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    """Quantise the dense Linears an artifact baked under ``baked_excludes`` that this runtime quantises
-    (``runtime_quant_tokens_for_scheme``); host-placed Linears are quantised on ``device`` and moved back. Returns the
-    count."""
     runtime = runtime_quant_tokens_for_scheme(scheme, family)
     if not runtime or not isinstance(baked_excludes, (list, tuple)):
         return 0
@@ -2628,7 +3108,6 @@ def quantize_runtime_leftovers(
 
 
 def _first_weight_dtype(module: Any) -> Any:
-    """The dtype the dense model was loaded in: a parameter left high precision by the quant filter (norms, embeds)."""
     try:
         import torch
         for param in module.parameters():

@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type CachedModelRepo,
   getInferenceStatus,
+  listCachedModels,
   listGgufVariants,
   loadModel,
   streamChatCompletions,
@@ -13,7 +15,10 @@ import {
   parseExternalModelId,
 } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { buildTitleRequest } from "@/features/chat/utils/chat-title";
+import {
+  buildShortRequest,
+  resolveExternalRouting,
+} from "@/features/chat/utils/chat-title";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
 import {
@@ -23,28 +28,54 @@ import {
   subscribeJobListeners,
   useDownloadManagerStore,
 } from "@/features/hub/download-manager/download-manager-controller";
-import { modelIdsMatch } from "@/features/hub/lib/model-identity";
+import {
+  modelIdsMatch,
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { isTranslationHeldSlot } from "@/lib/translation-models";
+import { detectTranslateLanguage } from "./detect-language";
 import {
-  isTranslationHeldSlot,
-  isTranslationOnlyRepo,
-} from "@/lib/translation-models";
-import {
+  CHAT_TRANSLATE_MODEL,
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
-  HY_MT2_SAMPLING,
   TRANSLATE_CONTEXT_TOKENS,
   TRANSLATE_MAX_TOKENS,
   type TranslateModelId,
   type TranslateSampling,
   dedicatedTranslateModel,
   translateMessages,
+  translateModelSampling,
   translatePromptModel,
 } from "./models";
 import { quantOnDisk } from "./quant-on-disk";
 import {
+  type NameSpelling,
+  annotateNames,
+  findNames,
+  nameInsideName,
+  nameSpelling,
+  namesAreCapitalised,
+  spellingWithin,
+  stripTags,
+} from "./translate-names";
+import {
+  type OverlapOptions,
+  type PartRequest,
+  runParts,
+  translateOverlap,
+} from "./translate-overlap";
+import {
+  parseSubtitles,
+  translateSubtitles,
+  translateTextList,
+} from "./translate-subtitles";
+import {
+  type TranslateChunk,
   type TranslatePromptOptions,
+  joinPassage,
   restoreChunkWhitespace,
   splitForTranslation,
   stripLeadingReasoning,
@@ -76,6 +107,7 @@ export type TranslateRunOptions = {
   prompt: TranslatePromptOptions;
   modelId: TranslateModelId;
   custom: CustomTranslateModel | null;
+  sampling?: { temperature?: number; top_p?: number };
   signal: AbortSignal;
   onPhase: (phase: TranslatePhase) => void;
   onOutput: (output: string) => void;
@@ -111,19 +143,48 @@ function isServing(
 
 type LocalModel = {
   repo: string;
-  /** Null for a model with no quants to pick from; the load fetches whatever it needs. */
   variant: string | null;
   sizeBytes: number;
+  fp8?: true;
 };
 
-/** Disk first: a quant already on disk needs no Hub listing. `remote: false` never asks the Hub. */
+type CachedModelsListing = () => Promise<readonly CachedModelRepo[]>;
+
+export function sharedCachedModelsListing(
+  signal?: AbortSignal,
+): CachedModelsListing {
+  let listing: Promise<readonly CachedModelRepo[]> | null = null;
+  return () => (listing ??= listCachedModels(undefined, signal));
+}
+
+async function repoOnDisk(
+  repo: string,
+  list: CachedModelsListing,
+): Promise<boolean | null> {
+  try {
+    const wanted = repo.toLowerCase();
+    const row = (await list()).find(
+      (entry) => entry.repo_id.toLowerCase() === wanted,
+    );
+    return row !== undefined && row.partial !== true;
+  } catch {
+    return null;
+  }
+}
+
 export async function translateModelDownloaded(
   model: LocalModel,
   signal?: AbortSignal,
-  options?: { remote?: boolean },
+  options?: { remote?: boolean; cachedModels?: CachedModelsListing },
 ): Promise<boolean | null> {
   const quant = model.variant?.toLowerCase();
-  if (!quant) return null;
+  if (!quant)
+    return model.fp8
+      ? repoOnDisk(
+          model.repo,
+          options?.cachedModels ?? (() => listCachedModels(undefined, signal)),
+        )
+      : null;
   return quantOnDisk(
     quant,
     async (localOnly) =>
@@ -134,7 +195,7 @@ export async function translateModelDownloaded(
 }
 
 async function downloadModel(
-  model: LocalModel & { variant: string },
+  model: LocalModel,
   hfToken: string | null,
   signal: AbortSignal,
   onPhase: (phase: TranslatePhase) => void,
@@ -146,14 +207,14 @@ async function downloadModel(
   const kind = DOWNLOAD_KIND.MODEL;
   const jobKey = jobKeyOf(kind, model.repo, model.variant);
   const ours = (variant: string | null) =>
-    (variant ?? "").toLowerCase() === model.variant.toLowerCase();
+    (variant ?? "").toLowerCase() === (model.variant ?? "").toLowerCase();
   onPhase({
     kind: "downloading",
     downloadedBytes: 0,
     totalBytes: model.sizeBytes,
   });
 
-  // A job still cancelling from an earlier Stop would be joined, and its cancellation end this run.
+  // Joining a cancelling job would let its cancellation end this run.
   await new Promise<void>((resolve, reject) => {
     const cancelling = () =>
       useDownloadManagerStore.getState().jobs[jobKey]?.state === "cancelling";
@@ -217,7 +278,6 @@ async function downloadModel(
         });
       }),
     );
-    // Stop means stop: the user asked for a translation, not for a model in the background.
     const onAbort = () => {
       cancelJob();
       finish(signal.reason ?? new DOMException("Aborted", "AbortError"));
@@ -235,7 +295,6 @@ async function downloadModel(
       .then(
         (outcome) => {
           if (outcome === "started" && signal.aborted) cancelJob();
-          // "conflict" and "busy" are settled in the Hub's download card; "error" already toasted.
           if (outcome !== "started")
             finish(new TranslateRunError("downloadFailed"));
         },
@@ -249,7 +308,7 @@ async function ensureLocalModel(
   signal: AbortSignal,
   onPhase: (phase: TranslatePhase) => void,
 ): Promise<string> {
-  // A bare repo id matches any loaded quant of it, so the picked quant is part of the id.
+  // A bare repo id matches any loaded quant.
   const requestModel = model.variant
     ? `${model.repo}:${model.variant}`
     : model.repo;
@@ -263,15 +322,17 @@ async function ensureLocalModel(
     return requestModel;
 
   const hfToken = useHfTokenStore.getState().token || null;
-  // An unreadable listing is left to the load, which fetches a missing file itself.
-  const { variant } = model;
-  if (variant && (await translateModelDownloaded(model, signal)) === false) {
+  // An unreadable listing is left to the load, which fetches missing files.
+  if (
+    (model.variant || model.fp8) &&
+    (await translateModelDownloaded(model, signal)) === false
+  ) {
     signal.throwIfAborted();
-    await downloadModel({ ...model, variant }, hfToken, signal, onPhase);
+    await downloadModel(model, hfToken, signal, onPhase);
   }
   signal.throwIfAborted();
   onPhase({ kind: "loading" });
-  // A dropped fetch does not stop the server's load; this cancel id does, and never unloads a resident model.
+  // A dropped fetch leaves the server loading; this id cancels it without unloading a resident model.
   const loadRequestId = createNavigationNonce();
   let sent = false;
   const cancelLoad = () => {
@@ -291,7 +352,7 @@ async function ensureLocalModel(
         max_seq_length: TRANSLATE_CONTEXT_TOKENS,
         load_in_4bit: true,
         is_lora: false,
-        // Beside the chat model under Keep multiple models loaded; the server ignores this when off.
+        // The server ignores this when Keep multiple models loaded is off.
         alongside: true,
         load_request_id: loadRequestId,
       },
@@ -310,10 +371,13 @@ async function ensureLocalModel(
 }
 
 async function chatModel(signal: AbortSignal): Promise<string> {
-  const picked = useChatRuntimeStore.getState().params.checkpoint;
+  const { params, loadedModels, activeGgufVariant } =
+    useChatRuntimeStore.getState();
+  const picked = params.checkpoint;
   if (isExternalModelId(picked)) return picked;
-  // The slot serving Chat's pick, which is not the primary under Keep multiple models loaded.
-  const status = await getInferenceStatus(signal, picked || undefined);
+  // Two loaded quants of a repo share its bare id; only the quant's name is exact.
+  const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
+  const status = await getInferenceStatus(signal, served || undefined);
   if (
     !status.active_model ||
     status.is_audio ||
@@ -322,10 +386,11 @@ async function chatModel(signal: AbortSignal): Promise<string> {
   ) {
     throw new TranslateRunError("noChatModel");
   }
-  return status.active_model;
+  // Pinned: a quant loaded mid-translation would take the bare repo id.
+  const pinned = pinnedCheckpoint(served, activeGgufVariant);
+  return pinned !== picked ? pinned : status.active_model;
 }
 
-/** A provider's model by its own id, never the internal `external::...` one. */
 export function translateModelName(requestModel: string): string {
   return parseExternalModelId(requestModel)?.modelId ?? requestModel;
 }
@@ -347,19 +412,34 @@ async function baseRequest(
       enable_thinking: false,
     };
   }
-  const base = await buildTitleRequest(requestModel, "", "");
+  const base = await buildShortRequest(requestModel, "", "");
   if (!base) throw new TranslateRunError("unavailable");
-  // A provider's own minimum can sit above this cap.
+  // A provider's own minimum can exceed this cap.
   return {
     ...base,
     max_tokens: Math.max(base.max_tokens ?? 0, TRANSLATE_MAX_TOKENS),
   };
 }
 
-export async function runTranslation(
-  options: TranslateRunOptions,
-): Promise<{ output: string; model: string }> {
-  const { text, prompt, modelId, signal, onPhase, onOutput } = options;
+type TranslateSetup = Omit<TranslateRunOptions, "text" | "onOutput">;
+
+type Complete = (
+  source: string,
+  request?: Partial<PartRequest> & { names?: readonly NameSpelling[] },
+) => Promise<string>;
+
+function connectionOverlap(requestModel: string): OverlapOptions | undefined {
+  const routing = resolveExternalRouting(requestModel);
+  if (routing.kind !== "external") return undefined;
+  return { key: requestModel, limit: translateOverlap(routing.provider) };
+}
+
+async function prepareTranslation(options: TranslateSetup): Promise<{
+  complete: Complete;
+  model: string;
+  requestModel: string;
+}> {
+  const { prompt, modelId, signal, onPhase } = options;
   onPhase({ kind: "preparing" });
   const dedicated = dedicatedTranslateModel(modelId);
   const custom = modelId === CUSTOM_TRANSLATE_MODEL ? options.custom : null;
@@ -378,51 +458,228 @@ export async function runTranslation(
     ? await ensureLocalModel(local, signal, onPhase)
     : (custom?.id ?? (await chatModel(signal)));
   const promptModel = translatePromptModel(modelId, custom);
-  const sampling =
-    dedicated?.sampling ??
-    (custom && isTranslationOnlyRepo(custom.id) ? HY_MT2_SAMPLING : null);
-  const base = await baseRequest(sampling, requestModel);
+  const base = await baseRequest(
+    translateModelSampling(modelId, custom),
+    requestModel,
+  );
+  // Only fields already sent: some providers reject temperature.
+  for (const [key, value] of Object.entries(options.sampling ?? {})) {
+    if (key in base) Object.assign(base, { [key]: value });
+  }
 
-  const chunks = splitForTranslation(text);
-  const parts = chunks.filter((chunk) => chunk.text).length;
-  let output = "";
-  let part = 0;
-  for (const chunk of chunks) {
-    signal.throwIfAborted();
-    if (!chunk.text) {
-      output += chunk.after;
-      onOutput(output);
-      continue;
-    }
-    part += 1;
-    onPhase({ kind: "translating", part, parts });
+  const complete: Complete = async (source, request) => {
     let raw = "";
     let finishReason: string | null = null;
     const stream = streamChatCompletions(
       {
         ...base,
-        messages: translateMessages(promptModel, chunk.text, prompt),
+        messages: translateMessages(promptModel, source, {
+          ...prompt,
+          names: request?.names,
+        }),
       },
-      signal,
+      request?.signal ?? signal,
+      undefined,
+      false,
+      { useChatModel: modelId === CHAT_TRANSLATE_MODEL },
     );
     for await (const event of stream) {
       const choice = event.choices?.[0];
-      // A later usage chunk has no finish reason; it must not erase this one.
+      // A later usage chunk has no finish reason; keep the earlier one.
       finishReason = choice?.finish_reason ?? finishReason;
-      const delta = deltaText(choice?.delta?.content);
+      const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
-      onOutput(output + stripLeadingReasoning(raw).trimStart());
+      request?.onText?.(stripLeadingReasoning(raw).trimStart());
     }
-    // Either stop leaves a partial passage: never one to save as a finished translation.
+    // Partial output must never be saved as a finished translation.
     if (finishReason === "length") throw new TranslateRunError("cutOff");
     if (finishReason === "content_filter")
       throw new TranslateRunError("filtered");
-    output += restoreChunkWhitespace(chunk, stripLeadingReasoning(raw));
-    onOutput(output);
-  }
-  return {
-    output,
-    model: dedicated?.label ?? custom?.name ?? translateModelName(requestModel),
+    return stripLeadingReasoning(raw);
   };
+  return {
+    complete,
+    model: dedicated?.label ?? custom?.name ?? translateModelName(requestModel),
+    requestModel,
+  };
+}
+
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
+
+async function spellNames(
+  text: string,
+  complete: Complete,
+  known: Map<string, string | null>,
+  signal: AbortSignal,
+): Promise<{ names: NameSpelling[]; unused: Map<string, string> }> {
+  const found = findNames(text);
+  // Full names first, so surnames are checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
+  const names: NameSpelling[] = [];
+  const unused = new Map<string, string>();
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
+      let target: string | null = null;
+      try {
+        target = nameSpelling(source, await complete(source));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof TranslateRunError)) throw error;
+      }
+      probes.set(source, target);
+    }
+    return probes.get(source) ?? null;
+  };
+  for (const source of ordered) {
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other) ? [target] : [],
+    );
+    const spelled = await ask(source);
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading or another referent; don't use it.
+      unused.set(source, spelled);
+      continue;
+    } else {
+      known.set(source, spelled);
+    }
+    if (spelled) names.push({ source, target: spelled });
+  }
+  return { names, unused };
+}
+
+export async function runTranslation(
+  options: TranslateRunOptions,
+): Promise<{ output: string; model: string }> {
+  const { text, signal, onPhase, onOutput } = options;
+  const { complete, model, requestModel } = await prepareTranslation(options);
+  const subtitles = parseSubtitles(text);
+  const keepNames =
+    options.prompt.keepNames === true &&
+    namesAreCapitalised(
+      options.prompt.sourceCode ??
+        detectTranslateLanguage(
+          subtitles
+            ? subtitles.cues.map((cue) => stripTags(cue.text)).join("\n")
+            : text,
+        ),
+    );
+  // Kept names carry over from one passage to the next.
+  const overlap = keepNames ? undefined : connectionOverlap(requestModel);
+  const spellings = new Map<string, string | null>();
+  let leftOut = new Map<string, string>();
+  const annotated = new Set<string>();
+  let output = "";
+  if (subtitles) {
+    output = await translateSubtitles(
+      subtitles,
+      async (source, request) =>
+        complete(source, {
+          ...request,
+          names: keepNames
+            ? await spellNames(source, complete, spellings, signal).then(
+                ({ names, unused }) => {
+                  leftOut = unused;
+                  return names;
+                },
+              )
+            : [],
+        }),
+      {
+        signal,
+        overlap,
+        onPhase,
+        onOutput,
+        annotate: keepNames
+          ? (cue, source) =>
+              annotateNames(
+                cue,
+                findNames(source).flatMap((name) => {
+                  const target = spellings.get(name);
+                  return target && !leftOut.has(name)
+                    ? [{ source: name, target }]
+                    : [];
+                }),
+                annotated,
+                findNames(source).flatMap((name) => {
+                  const target = leftOut.get(name);
+                  return target ? [target] : [];
+                }),
+              )
+          : undefined,
+      },
+    );
+  } else {
+    const chunks = splitForTranslation(text);
+    const passages = chunks.filter((chunk) => chunk.text);
+    const parts = passages.length;
+    const takePassage = runParts({
+      parts,
+      signal,
+      overlap,
+      start: async (index, request) => {
+        const source = passages[index].text;
+        const { names, unused } = keepNames
+          ? await spellNames(source, complete, spellings, signal)
+          : { names: [], unused: new Map<string, string>() };
+        return annotateNames(
+          await request((sent) => complete(source, { ...sent, names })),
+          names,
+          annotated,
+          [...unused.values()],
+        );
+      },
+    });
+    let part = 0;
+    let previous: TranslateChunk | undefined;
+    for (const chunk of chunks) {
+      signal.throwIfAborted();
+      if (!chunk.text) {
+        output += chunk.after;
+        onOutput(output);
+        continue;
+      }
+      part += 1;
+      onPhase({ kind: "translating", part, parts });
+      const translated = await takePassage(part - 1, (partial) =>
+        onOutput(joinPassage(output, partial, previous, chunk)),
+      );
+      output = joinPassage(
+        output,
+        restoreChunkWhitespace(chunk, translated),
+        previous,
+        chunk,
+      );
+      previous = chunk;
+      onOutput(output);
+    }
+  }
+  return { output, model };
+}
+
+export async function runTextListTranslation(
+  options: TranslateSetup & { texts: readonly string[] },
+): Promise<string[]> {
+  const { complete, requestModel } = await prepareTranslation(options);
+  return translateTextList(options.texts, complete, {
+    signal: options.signal,
+    overlap: connectionOverlap(requestModel),
+    onPhase: options.onPhase,
+  });
 }

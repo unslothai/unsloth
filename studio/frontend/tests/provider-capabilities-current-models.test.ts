@@ -13,6 +13,7 @@ registerBundlerResolver();
 
 const {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
@@ -28,8 +29,83 @@ const {
   resolveExternalReasoningEffort,
 } = await import("../src/features/chat/provider-capabilities.ts");
 
+test("OpenRouter Mistral 5 offers only supported controls before the catalog loads", () => {
+  for (const id of [
+    "mistralai/mistral-5-nano-20261217",
+    "mistralai/mistral-5-flash-20261217",
+    "mistralai/mistral-5-nano",
+    "mistralai/mistral-5-flash",
+    "~mistralai/mistral-5-flash:floor",
+  ]) {
+    const caps = getExternalReasoningCapabilities("openrouter", id);
+    assert.equal(caps.reasoningAlwaysOn, true, id);
+    assert.equal(caps.supportsReasoningOff, false, id);
+    assert.equal(caps.reasoningStyle, "reasoning_effort", id);
+    assert.deepEqual(caps.reasoningEffortLevels, ["low", "high", "max"], id);
+    assert.equal(caps.defaultEffort, "high", id);
+    assert.deepEqual(getProviderCapabilities("openrouter", undefined, id), {
+      temperature: false, topP: true, topK: false, minP: false,
+      repetitionPenalty: false, presencePenalty: true,
+    }, id);
+  }
+  assert.equal(getProviderCapabilities("openrouter", undefined, "mistralai/mistral-5-nano-custom")?.temperature, true);
+  assert.equal(getProviderCapabilities("custom", undefined, "mistralai/mistral-5-nano")?.temperature, true);
+});
+
+test("Gemini image replies are enabled for the native Vertex endpoint", () => {
+  const model = "gemini-3.1-flash-image";
+  const vertex = "https://aiplatform.googleapis.com/v1/publishers/google/models";
+  assert.equal(providerSupportsBuiltinImageGeneration("vertex", model, vertex), true);
+  assert.equal(providerSupportsBuiltinImageGeneration("vertex", model, "https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/global/endpoints/openapi"), false);
+  assert.equal(providerSupportsBuiltinImageGeneration("gemini", model, "https://generativelanguage.googleapis.com"), true);
+  assert.equal(providerSupportsBuiltinImageGeneration("gemini", model, "https://example.com"), false);
+});
+
 test("Gemini Lite image output stays within its published limit", () => {
   assert.equal(getExternalMaxOutputTokens("gemini", "gemini-3.1-flash-lite-image"), 4096);
+});
+
+test("Gemini 4 and 3.7/3.8 Flash omit presencePenalty and clamp reasoning to low..high", () => {
+  for (const model of [
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+  ]) {
+    const caps = getProviderCapabilities("gemini", undefined, model);
+    assert.equal(caps?.presencePenalty, false, model);
+    assert.equal(caps?.temperature, true, model);
+    const reasoning = getExternalReasoningCapabilities("gemini", model);
+    assert.equal(reasoning.supportsReasoning, true, model);
+    assert.equal(reasoning.supportsReasoningOff, false, model);
+    assert.deepEqual([...reasoning.reasoningEffortLevels], ["low", "medium", "high"], model);
+    assert.equal(getExternalMaxOutputTokens("gemini", model), 65536, model);
+  }
+  assert.equal(getProviderCapabilities("gemini", undefined, "gemini-2.5-flash")?.presencePenalty, true);
+  assert.equal(getProviderCapabilities("gemini", undefined, "gemini-3.5-flash")?.presencePenalty, true);
+});
+
+test("Gemini 3.6 Flash and 3.x Flash Lite omit presencePenalty but keep minimal", () => {
+  for (const model of [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+  ]) {
+    assert.equal(
+      getProviderCapabilities("gemini", undefined, model)?.presencePenalty,
+      false,
+      model,
+    );
+    const reasoning = getExternalReasoningCapabilities("gemini", model);
+    assert.deepEqual(
+      [...reasoning.reasoningEffortLevels],
+      ["minimal", "low", "medium", "high"],
+      model,
+    );
+  }
 });
 
 test("Gemini Nano Banana 2.1 supports Search grounding", () => {
@@ -46,8 +122,6 @@ const {
 const { codeToolCanRun, selectCodeToolNames } = await import(
   "../src/features/chat/api/code-tool-placement.ts"
 );
-
-// Capability tables are prefix-based, so an un-widened prefix silently drops a control.
 
 test("Claude 5 and Opus 4.8 expose the adaptive effort ladder", () => {
   for (const model of [
@@ -84,7 +158,29 @@ test("Opus 5.5 cannot turn thinking off, Sonnet 5.5 can", () => {
   assert.equal(sonnet.supportsReasoningOff, true);
 });
 
-test("fast mode is offered on Opus 5 / 4.8 and nowhere else", () => {
+test("Codex fast mode applies to subscription models only", () => {
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), true);
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), false);
+  assert.equal(providerSupportsFastMode("openai_codex", null), false);
+  assert.equal(providerSupportsFastMode("openai", "gpt-6-astra"), false);
+});
+
+test("Codex fast mode follows the plan catalog when it says", async () => {
+  const { setProviderModelCapabilities } = await import("../src/features/chat/external-providers.ts");
+  setProviderModelCapabilities("openai_codex", {
+    "gpt-6-astra": { fast: false },
+    "gpt-5.4-mini": { fast: true },
+  });
+  try {
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), false);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), true);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.5"), true);
+  } finally {
+    setProviderModelCapabilities("openai_codex", undefined);
+  }
+});
+
+test("Anthropic fast mode is offered on Opus 5 / 4.8 only", () => {
   for (const model of ["claude-opus-5", "claude-opus-4-8-2026-02-01"]) {
     assert.equal(providerSupportsFastMode("anthropic", model), true, model);
   }
@@ -137,7 +233,7 @@ test("a narrower local ladder clamps to the nearest rung, not to the weakest", (
 });
 
 test("the xhigh -> max alias still wins over the neighbour search", () => {
-  // Claude 4.6 renamed the rung rather than dropping it: same level, not a clamp.
+  // Claude 4.6 renamed this rung, so it is not a clamp.
   assert.equal(
     clampReasoningEffortToLevels("xhigh", ["low", "medium", "high", "max"]),
     "max",
@@ -260,7 +356,6 @@ test("the gpt-5.1 and gpt-5.2 ladders drop minimal for none", () => {
     assert.equal(caps.supportsReasoningOff, false, model);
     assert.deepEqual([...caps.reasoningEffortLevels], levels, model);
   }
-  // Bare gpt-5 keeps the old ladder, so the splits must not swallow it.
   const five = getExternalReasoningCapabilities("openai", "gpt-5");
   assert.equal(five.supportsReasoningOff, false);
   assert.deepEqual(
@@ -270,7 +365,7 @@ test("the gpt-5.1 and gpt-5.2 ladders drop minimal for none", () => {
 });
 
 test("the chat-latest aliases advertise no reasoning at all", () => {
-  // Chat aliases are non-reasoning; advertising reasoning makes the Responses API reject every turn.
+  // Chat aliases are non-reasoning; advertising it makes the Responses API reject every turn.
   for (const model of [
     "gpt-5-chat-latest",
     "gpt-5.1-chat-latest",
@@ -436,12 +531,12 @@ test("a connection override cannot raise a documented per-model cap", () => {
   assert.equal(getExternalMaxOutputTokens("openai", "gpt-5.6-sol", 999999), 128000);
   assert.equal(getExternalMaxOutputTokens("anthropic", "claude-opus-5", 999999), 128000);
   assert.equal(getExternalMaxOutputTokens("openai", "gpt-5.6-sol", 8192), 8192);
-  // a vLLM server hosting an id borrowed from OpenAI has no documented cap of its own
+  // A vLLM server hosting an id borrowed from OpenAI has no documented cap.
   assert.equal(getExternalMaxOutputTokens("vllm", "gpt-5.6-sol", 131072), 131072);
 });
 
 test("earlier Claude 4 and 3.7 Sonnet keep a Thinking control the backend can serve", () => {
-  // models.dev has no entry for these, so the catalog alone left the picker with no control.
+  // models.dev has no entry for these, so the catalog alone gives no Thinking control.
   for (const id of [
     "claude-opus-4-1-20250805",
     "claude-opus-4-20250514",
@@ -494,7 +589,7 @@ test("the Claude sampling panel offers only what the backend sends Anthropic", (
   );
 });
 
-// Claiming a sandbox the backend lacks sends code_execution to a connection that runs nothing.
+// Claiming a sandbox the backend lacks sends code_execution where nothing runs it.
 test("hosted Code is only claimed where the backend registry hosts code_execution", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(
@@ -549,6 +644,17 @@ test("preserve thinking is available only for explicit llama.cpp and vLLM connec
   }
 });
 
+test("MiniMax M4 exposes five effort levels and its documented output limit", () => {
+  const caps = getExternalReasoningCapabilities("minimax", "MiniMax-M4");
+  assert.equal(caps.supportsReasoning, true);
+  assert.equal(caps.reasoningStyle, "reasoning_effort");
+  assert.equal(caps.supportsReasoningOff, false);
+  assert.deepEqual(caps.reasoningEffortLevels, ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(resolveExternalReasoningEffort({ caps, providerType: "minimax", current: "medium" }), "max");
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4"), 262144);
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4", 4096), 4096);
+});
+
 test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they were (#8735)", () => {
   const k3 = getExternalReasoningCapabilities("kimi", "kimi-k3");
   assert.equal(k3.supportsReasoning, true);
@@ -587,5 +693,18 @@ test("a saved Search choice survives selecting or reloading Kimi K3", () => {
     "utf8",
   );
   assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  assert.equal(page.match(/const isKimi = kimiSearchExcludesThinking\(/g)?.length, 2);
+  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
+  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+});
+
+test("a fresh load starts at the model's own effort default when it is offered", () => {
+  const qwen4 = ["low", "high", "xhigh"] as const;
+
+  // Without a default, the global medium clamps down to low.
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, null, true), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", true), "high");
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
+  assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });
