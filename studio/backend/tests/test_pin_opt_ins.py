@@ -2512,9 +2512,7 @@ def test_prompt_switches_need_a_launch_that_keeps_256_mib_free(tmp_path, linux, 
         {"args": _from_ram("2048", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
         {"args": _from_ram("2048", "Qwen4-235B-A22B-UD-Q4_K_XL.gguf")},
         {"args": ["-m", Q4_GGUF, *CACHE, "--load-mode", "none"]},
-        {
-            "args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "2048"]
-        },  # mapped experts were not measured
+        {"args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "2048"]},
         {"args": [*_from_ram("2048"), "--mlock"]},
         {"args": [*_from_ram("2048"), "--moe-cache-mib", "0"]},
         {"args": ["-m", Q4_GGUF, "--load-mode", "none", "--ubatch-size", "2048"]},
@@ -2569,7 +2567,7 @@ def test_iq3_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         env_of(_but(launch, ubatch = "512")),
         env_of(_but(launch, more = tuple(DFLASH))),
         env_of(launch, backend = "rocm"),
-        env_of(launch, old),  # without the prompt switches these limits would only cost speed
+        env_of(launch, old),
     ):
         assert got.get(POOL) != room[POOL] and not {CHAIN, EXPERTS_AT} & set(got), got
     limits = lambda env: (env.get(POOL), env.get(GRAPHS))
@@ -2702,7 +2700,6 @@ def test_qwen4_step_kernels_switch_and_user_values(tmp_path, x86, monkeypatch):
         ((), STEP_CUDA, STEP - STEP_COPIES),
         (("LLAMA_RS_PENDING_FIRST",), STEP_CUDA[:2], STEP - STEP_COPIES),
         (("LLAMA_RS_PENDING_FIRST",), (), set()),
-        # a longer name of a later build is not this switch
         (("LLAMA_RS_PENDING_FIRST_MAX",), ("GGML_CUDA_HC_STEP_FUSE_LOG",), set()),
     ],
 )
@@ -2771,7 +2768,6 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
 
 def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
     binary = _build(tmp_path, EXPERT_LIBS)
-    # Timed on top of all four: one of them off turns the expert switches off too.
     for name in STEP:
         left = STEP - (STEP_COPIES if name in STEP_COPIES else {name})
         assert _step(binary, CACHED, env = {name: "0"}) == left
@@ -2837,5 +2833,4 @@ def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, ar
         got = _step(binary, [*args, *drafter], env = dict(env), free = (free,))
         want = {*STEP, *EXPERTS_CUDA[:3]} if on else set()
         assert got & {*STEP, *EXPERTS_CUDA} == want
-        # RTX 30 was timed with 24 GB only.
         assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP

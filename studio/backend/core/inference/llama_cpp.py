@@ -15952,7 +15952,6 @@ class _PromptFreeFloor(NamedTuple):
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
-    # Only with a build that reads this switch and while it is not turned off.
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
 
@@ -16469,7 +16468,7 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 _PROMPT_ROOM_ENVS = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
-# Measured (pool, graph reserve) MiB that must stay free on 12 to 16 GB cards; less can end under 256 MiB.
+# Measured (pool, graph reserve) MiB for 12 to 16 GB cards; less can end under 256 MiB free.
 _PROMPTS_FROM_RAM = {
     "qwen4-35b-a3b-ud-q4_k_xl": {"1024": (288, 224), "1536": (384, 384), "2048": (384, 384)},
     "qwen4-35b-a3b-ud-iq3_xxs": {"1024": (296, 384), "1536": (384, 384)},
@@ -16809,7 +16808,7 @@ def _prompt_free_floor_argv(
     return None
 
 
-# Not timed, so off: MTP on RTX 30 and Windows. One switch turns all of them off, also the ones below.
+# Untimed on RTX 30 with MTP, and never on Windows. The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
@@ -16836,7 +16835,7 @@ def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# With 12 and 16 GB: UD-Q4_K_XL at a micro-batch of 1024 wrote no faster, 2048 was not timed.
+# On 12 and 16 GB: UD-Q4_K_XL at micro-batch 1024 was no faster; 2048 was not timed.
 _QWEN4_STEP_SMALL_CARDS = {
     "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
     "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
@@ -16853,8 +16852,6 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# Any quant: llama.cpp itself skips what it cannot join, e.g. BF16 products.
-# Timed only here (compute capability, free MiB, drafts); 89 = RTX 40, 86 = RTX 30.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
@@ -16873,7 +16870,6 @@ def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_step_pair(
     when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
 ) -> bool:
-    """Tested only together, so both or neither."""
     lib_dir = _llama_lib_dir(cmd[0])
     return (
         when(cmd, env)
@@ -17257,7 +17253,6 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
-    # They take up to 40 MiB, so a launch that ends under 256 MiB free gets neither.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -17288,7 +17283,6 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cuda_sms = frozenset({89}),
     ),
-    # A kept expert cache, read in place only by builds that place it.
     _PinOptIn(
         "LLAMA_MOE_EXPERTS_AT",
         "UNSLOTH_MOE_EXPERTS_AT",
