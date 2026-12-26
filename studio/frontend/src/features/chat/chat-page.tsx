@@ -3434,6 +3434,8 @@ export function ChatPage({
   const newChatIdentityBlankedRef = useRef<string | null>(null);
   if (search.new && activeThreadId === null) {
     newChatIdentityBlankedRef.current = search.new;
+  } else if (newChatIdentityBlankedRef.current !== search.new) {
+    newChatIdentityBlankedRef.current = null;
   }
   // Re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);
