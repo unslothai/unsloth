@@ -431,6 +431,44 @@ def _check_environment_pin():
 
 
 @dataclass(frozen = True)
+class RuntimeKey:
+    """Immutable selected identity; unrelated registry edits do not alter it."""
+
+    profile_id: str
+    approval_generation: int
+    instance_id: str
+    canonical_root: str
+    relative_executable: str
+    bundle_digest: str
+
+    @property
+    def executable(self) -> Path:
+        return Path(self.canonical_root) / self.relative_executable
+
+
+def get_named_runtime_key(profile_id: str) -> RuntimeKey:
+    """Cheap identity read, not a filesystem/integrity probe or a capacity claim."""
+    if not _uuid_key(profile_id):
+        raise ValueError("Invalid named runtime ID")
+    _check_environment_pin()
+    registry = read_registry()
+    entry = registry["entries"].get(profile_id)
+    if entry is None:
+        raise RuntimeError("Selected llama.cpp runtime is unavailable")
+    instance_id = entry["active_instance_id"]
+    instance = registry["instances"][instance_id]
+    return RuntimeKey(
+        profile_id = profile_id,
+        approval_generation = entry["approval_generation"],
+        instance_id = instance_id,
+        canonical_root = instance["canonical_root"],
+        relative_executable = instance["approved_relative_exe"],
+        bundle_digest = instance["bundle_digest"],
+    )
+
+
+
+@dataclass(frozen = True)
 class ProbeEvidence:
     state: str
     build: int | None = None
@@ -449,6 +487,7 @@ class LocalApprovalPreview:
     candidate: BundleCandidate
     label: str
     expected_revision: int
+    profile_id: str | None = None
 
 
 @dataclass(frozen = True)
@@ -458,6 +497,7 @@ class _PendingPreview:
     label: str
     expected_revision: int
     expires: float
+    profile_id: str | None
 
 
 class LocalRuntimeApprovals:
@@ -474,10 +514,15 @@ class LocalRuntimeApprovals:
         self._lock = threading.Lock()
         self._pending = {}
 
-    def preview(self, session, raw_root, label, expected_revision):
+    def preview(self, session, raw_root, label, expected_revision, *, profile_id = None):
         binding = _owner_binding(session)
         _, registry = _expected_state(expected_revision)
-        validated_label = _unique_label(registry, label)
+        if profile_id is not None:
+            if not _uuid_key(profile_id) or profile_id not in registry["entries"]:
+                raise ValueError("Unknown runtime ID")
+            if registry["entries"][profile_id]["kind"] != "local":
+                raise ValueError("Managed runtimes cannot be edited as local folders")
+        validated_label = _unique_label(registry, label, exclude = profile_id)
         candidate = inspect_local_bundle(raw_root)
         ref = secrets.token_urlsafe(32)
         ref_digest = hashlib.sha256(ref.encode("ascii")).digest()
@@ -489,9 +534,9 @@ class LocalRuntimeApprovals:
             if len(self._pending) >= _MAX_PENDING_PREVIEWS:
                 raise RuntimeError("Too many pending runtime previews; retry later")
             self._pending[ref_digest] = _PendingPreview(
-                binding, candidate, validated_label, expected_revision, now + self._ttl
+                binding, candidate, validated_label, expected_revision, now + self._ttl, profile_id
             )
-        return LocalApprovalPreview(ref, candidate, validated_label, expected_revision)
+        return LocalApprovalPreview(ref, candidate, validated_label, expected_revision, profile_id)
 
     def _consume(self, session, reference):
         binding = _owner_binding(session)
@@ -534,12 +579,26 @@ class LocalRuntimeApprovals:
         last_probe = evidence.record()
         self._check_bundle(pending.candidate)
         _check_environment_pin()
-        profile_id, instance_id = str(uuid.uuid4()), str(uuid.uuid4())
         candidate = pending.candidate
+        profile_id = pending.profile_id or str(uuid.uuid4())
+        previous = registry["entries"].get(profile_id)
+        old_instance_id = previous["active_instance_id"] if previous is not None else None
+        old_instance = registry["instances"].get(old_instance_id)
+        same = old_instance is not None and (
+            old_instance["canonical_root"],
+            old_instance["approved_relative_exe"],
+            old_instance["bundle_digest"],
+        ) == (candidate.canonical_root, candidate.relative_executable, candidate.bundle_digest)
+        instance_id = old_instance_id if same else str(uuid.uuid4())
+        generation = previous["approval_generation"] if previous is not None else 0
+        if not same:
+            generation += 1
+            if old_instance_id is not None:
+                del registry["instances"][old_instance_id]
         registry["entries"][profile_id] = {
             "kind": "local",
             "label": pending.label,
-            "approval_generation": 1,
+            "approval_generation": generation,
             "active_instance_id": instance_id,
             "history": [],
         }

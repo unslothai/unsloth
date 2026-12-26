@@ -402,3 +402,80 @@ def test_failed_probe_leaves_profile_unregistered(registry_db, signed_owner, tmp
             "session", preview.reference, lambda _: profiles.ProbeEvidence(state = "failed")
         )
     assert profiles.read_registry()["entries"] == {}
+
+def test_local_revalidation_retains_key_but_approved_replacement_advances_generation(
+    registry_db, signed_owner, tmp_path
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+
+    def probe(_):
+        return profiles.ProbeEvidence(state = "ready")
+
+    preview = service.preview("session", str(root), "a", 0)
+    profile_id = service.confirm("session", preview.reference, probe)
+    key = profiles.get_named_runtime_key(profile_id)
+    same = service.preview("session", str(root), "a", 1, profile_id = profile_id)
+    assert service.confirm("session", same.reference, probe) == profile_id
+    assert profiles.get_named_runtime_key(profile_id) == key
+
+    service.rename(profile_id, "Renamed", 2)
+    assert profiles.get_named_runtime_key(profile_id) == key
+    replacement = tmp_path / "new-bundle"
+    _native_server(replacement / stock.llama_server_binary_name())
+    newer = service.preview("session", str(replacement), "Renamed", 3, profile_id = profile_id)
+    assert service.confirm("session", newer.reference, probe) == profile_id
+    new_key = profiles.get_named_runtime_key(profile_id)
+    assert new_key.profile_id == key.profile_id
+    assert new_key.approval_generation == key.approval_generation + 1
+    assert new_key.instance_id != key.instance_id
+    assert new_key.canonical_root == str(replacement.resolve())
+    assert root.is_dir()
+
+    service.unregister(profile_id, 4)
+    with pytest.raises(RuntimeError, match = "unavailable"):
+        profiles.get_named_runtime_key(profile_id)
+    assert replacement.is_dir()
+
+
+def test_key_read_never_probes_and_environment_pin_prevents_named_execution(
+    registry_db, signed_owner, tmp_path, monkeypatch
+):
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+    profile_id = service.confirm(
+        "session", preview.reference, lambda _: profiles.ProbeEvidence(state = "ready")
+    )
+    monkeypatch.setattr(
+        profiles, "inspect_local_bundle", lambda *_: pytest.fail("key read must not scan files")
+    )
+    key = profiles.get_named_runtime_key(profile_id)
+    monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", "stock-pin")
+    with pytest.raises(RuntimeError, match = "environment"):
+        profiles.get_named_runtime_key(profile_id)
+    monkeypatch.setenv(stock.MANAGED_LLAMA_CPP_PATH_MARKER, "1")
+    assert profiles.get_named_runtime_key(profile_id) == key
+
+
+def test_edit_rejects_unknown_profile_before_folder_inspection(
+    registry_db, signed_owner, monkeypatch
+):
+    from utils import llama_runtime_profiles as profiles
+
+    service = profiles.LocalRuntimeApprovals()
+    monkeypatch.setattr(
+        profiles, "inspect_local_bundle", lambda *_: pytest.fail("unknown profile scan")
+    )
+    with pytest.raises(ValueError, match = "Unknown runtime"):
+        service.preview(
+            "session", "path", "a", 0, profile_id = "8bc009db-22e5-445a-a88d-c451ca7ddc72"
+        )
