@@ -27458,13 +27458,12 @@ def _python_source_encoding(code: str) -> "str | None":
 
 
 _LAST_VALUE_RUNNER = os.path.join(_SANDBOX_SITE_DIR, "_unsloth_last_value.py")
-# Their number of characters would read as the result.
+# These return None or a character count, which is not a result.
 _CALLS_WITHOUT_A_VALUE = frozenset({"print", "write", "writelines", "write_text", "write_bytes"})
 _LAST_VALUE_MAX_BYTES = 12_000_000
 
 
 def _ends_with_a_value(code: str) -> bool:
-    """Whether the last statement is an expression, whose value a notebook would show."""
     try:
         tree, _ = _parse_python(code)
     except (ValueError, RecursionError, MemoryError):
@@ -27477,7 +27476,6 @@ def _ends_with_a_value(code: str) -> bool:
 
 
 def _last_value(path: str, written: os.stat_result) -> str:
-    """What `_unsloth_last_value` left behind the script, if this is still the file Studio wrote."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:

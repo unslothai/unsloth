@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs a script whose last statement is a value and leaves that value behind it, as a comment in its file.
-
-Studio starts it only for such a script and shows the value only if the script printed nothing. It
-imports only what is built in or loaded at every start: any other module would hide a file of that
-name beside the script."""
-
+# Only built-in or always-loaded modules: a file beside the script could shadow any other.
 import _ast
 import builtins
 import sys
@@ -51,13 +46,13 @@ try:
 except SystemExit:
     raise
 except BaseException as error:
-    # Without this file's own frame, so the traceback reads as if the script ran alone.
+    # Drop this file's frame, so the traceback reads as if the script ran alone.
     error.__traceback__ = error.__traceback__.tb_next
     sys.excepthook(type(error), error, error.__traceback__)
     sys.exit(1)
 
 value = main.__dict__.pop(_NAME, None)
-# Studio would drop the value of a script that printed, and its repr may print or be slow.
+# Studio drops a printed script's value; repr may print or be slow, and a forked child must not write.
 if quiet and value is not None and getpid() == pid:
     try:
         text = value if isinstance(value, str) else repr(value)

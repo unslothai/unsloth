@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A script that prints nothing and ends with a value shows that value, as a notebook does."""
-
 import os
 import re
 import sys
@@ -84,7 +82,7 @@ def test_a_traceback_reads_as_if_the_script_ran_alone(run, last):
     def without_name(text):
         return re.sub(r'File ".*studio_exec_\w+\.py"', "File", text)
 
-    # An assignment of the same expression takes the ordinary way; its own columns differ.
+    # The assigned form takes the ordinary path; only the column markers differ.
     ran, plain = (without_name(run(head + code)) for code in (last, f"y = {last}"))
     drop = re.compile(r"^\s*[~^ ]+$\n?", re.M)
     first = last.splitlines()[0]
@@ -93,7 +91,6 @@ def test_a_traceback_reads_as_if_the_script_ran_alone(run, last):
 
 
 def test_no_module_is_loaded_that_a_file_of_the_user_could_shadow(run):
-    # Built-in modules come before any file.
     s = "__import__('sys')"
     names = f"sorted(set({s}.modules) - {{'__main__', *{s}.builtin_module_names}})"
     assert run(names) == run(f"print({names})").rstrip("\r\n")
