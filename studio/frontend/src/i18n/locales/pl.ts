@@ -5332,6 +5332,7 @@ export const pl = {
       modelLabel: "Model",
       modelTooltip: "Model bazowy, który chcesz dostroić.",
       methodLabel: "Metoda",
+      methodNeedsTextDataset: "Wymaga zbioru tekstowego, bez obrazów i dźwięku",
       methodTooltip:
         "Sposób trenowania modelu. LoRA i QLoRA aktualizują małe adaptery zamiast wszystkich wag.",
       trainAsLabel: "Trenuj jako",
@@ -6067,8 +6068,8 @@ export const pl = {
         grpoGroupSize: "Rozmiar batcha razy akumulacja gradientu musi być wielokrotnością generacji GRPO na prompt.",
         grpoPatternRequired: "Każda nagroda regex wymaga prawidłowego wzorca.",
         grpoCompletionLength: "Maksymalna długość odpowiedzi GRPO musi być mniejsza niż długość kontekstu.",
-        grpoTextOnly: "GRPO trenuje modele tekstowe na GPU na zbiorze tekstowym; wybierz model tekstowy (nie na Macu).",
-        preferenceTextOnly: "DPO, ORPO i KTO trenują modele tekstowe na GPU ze zbioru tekstowego; wybierz model tekstowy (nie na Macu).",
+        grpoTextOnly: "GRPO trenuje modele tekstowe i wizyjne na GPU na zbiorze tekstowym, bez obrazów, dźwięku i strumieniowania (nie na Macu).",
+        preferenceTextOnly: "DPO, ORPO i KTO trenują modele tekstowe i wizyjne na GPU na zbiorze tekstowym, bez obrazów, dźwięku i strumieniowania (nie na Macu).",
         preferenceBeta: "Beta musi być większa od 0 i co najwyżej 10.",
         preferenceKtoBatchSize: "KTO wymaga rozmiaru partii co najmniej 2.",
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
@@ -8812,8 +8813,6 @@ export const pl = {
     loadingSelectedGguf: "Wczytywanie wybranego lokalnego modelu GGUF.",
     loadingDroppedGguf: "Wczytywanie upuszczonego lokalnego modelu GGUF.",
     replacingWithDroppedGguf: "Zastępowanie upuszczonym lokalnym modelem GGUF.",
-    imageSnippet: "Obraz",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nowy czat w projekcie „{name}”",
       chats: "Czaty",
