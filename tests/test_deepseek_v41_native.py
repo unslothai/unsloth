@@ -472,7 +472,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     assert experts.gate_up_proj.numel() * experts.gate_up_proj.element_size() * 4 == bf16_bytes
     with torch.no_grad():
         got = packed(input_ids = ids).logits
-    # The weights are exact. The product may differ in its last digits on a CPU without AVX-512.
+    # The weights are exact. The product may differ in its last digits: on AMD CPUs with 2 threads by 1.9e-6.
     for mine, theirs in zip(packed.model.layers, model.model.layers):
         for name in ("gate_up_proj", "down_proj"):
             weight = getattr(mine.mlp.experts, name).dequantize(torch.float32)
