@@ -338,9 +338,9 @@ def test_status_flag_false_when_nothing_loaded():
 def test_external_connection_refuses_inpaint_mask_fields(client, monkeypatch, field):
     import routes.inference as inference_routes
 
-    looked_up = []
+    # Another computer running Unsloth takes these, so the connection is looked up before the refusal.
     monkeypatch.setattr(
-        inference_routes.providers_db, "get_provider", lambda pid: looked_up.append(pid)
+        inference_routes.providers_db, "get_provider", lambda pid: {"provider_type": "openai"}
     )
     response = client.post(
         "/api/inference/images/generate",
@@ -351,7 +351,6 @@ def test_external_connection_refuses_inpaint_mask_fields(client, monkeypatch, fi
         response.json()["detail"]
         == "An external image connection only supports text to image and image edits."
     )
-    assert looked_up == []
 
 
 class _PilInpaintPipe(_FakeInpaintPipe):

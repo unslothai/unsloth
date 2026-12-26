@@ -1435,7 +1435,7 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
         in helper
     )
     for rel, catalog in (
-        ("features/images/images-page.tsx", "IMAGE_CATALOG"),
+        ("features/images/images-page.tsx", "currentMediaCatalog().image"),
         ("features/video/video-page.tsx", "VIDEO_CATALOG"),
     ):
         src = _read(rel)
