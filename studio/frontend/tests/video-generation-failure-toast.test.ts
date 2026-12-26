@@ -44,6 +44,18 @@ test("fixed backend text and an empty error keep the logged-failure title", asyn
   }
 });
 
+test("a MiniMax-H3 memory refusal is shown whole, with the clip that fits", async () => {
+  const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
+  const refusal =
+    "MiniMax-H3 needs about 36 GB available system RAM at this VRAM tier; 29 GB is available. " +
+    "A clip of 5 s at 1344x768 fits. Or load the GGUF artifact instead.";
+  assert.deepEqual(videoFailureToast(`Video generation failed. ${refusal}`), {
+    title: "Video generation failed.",
+    errorType: null,
+    detail: refusal,
+  });
+});
+
 test("a failure whose cause mentions cancelled still shows", async () => {
   const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
   const failure = videoFailureToast(

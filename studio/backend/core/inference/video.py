@@ -4550,6 +4550,7 @@ def _h3_sink_decode_vae_gb(
     *,
     references: Any = None,
     rows: int = 1,
+    below_gib: Optional[float] = None,
 ) -> Optional[float]:
     """GB for a decode streamed to a host uint8 clip; None means the full-clip price."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
@@ -4567,13 +4568,39 @@ def _h3_sink_decode_vae_gb(
 
         # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
         total = trusted_mem_get_info(torch.device(state.device))[1]
-        if _torch_is_rocm(torch) or total >= H3_12GB_TIER_GPU_GIB * 1024**3:
+        if _torch_is_rocm(torch) or total >= (below_gib or H3_12GB_TIER_GPU_GIB) * 1024**3:
             return None
         if not h3_decode_streams_to_host(pipe, fps):
             return None
     except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
         return None
     return _h3_vae_device_gb(pipe)
+
+
+def _h3_small_host_clip_budget(state: Any, residency: Any, sink_vae_gb: Any, **fit: Any) -> int:
+    """Budget of a clip whose decode streams to RAM, never above the default clip's; 0 outside a small PC.
+
+    The full-clip price sends blocks back into RAM that a small PC does not have. ``sink_vae_gb`` is a
+    reader, asked only for larger clips.
+    """
+    from .video_minimax_h3 import h3_clip_beyond_default_gb, h3_small_host
+    try:
+        if not (_h3_released_floor_applies() and h3_small_host()):
+            return 0
+        if h3_clip_beyond_default_gb(fit["width"], fit["height"], fit["frames"]) <= 0:
+            return 0
+        vae_gb = sink_vae_gb()
+        if vae_gb is None:
+            return 0
+        fam = state.family
+        width, height = fam.ui_default_resolution
+        usual = {**fit, "width": width, "height": height, "frames": fam.default_num_frames}
+        return min(
+            _h3_residency_budget_bytes(residency, state.device, sink_vae_gb = vae_gb, **fit),
+            _h3_residency_budget_bytes(residency, state.device, **usual),
+        )
+    except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
+        return 0
 
 
 def _h3_dense_denoiser_resident_bytes(
@@ -8662,9 +8689,9 @@ def _failure_reason(exc: BaseException) -> str:
 
 def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, Any]] = None) -> str:
     try:
-        from .video_minimax_h3 import H3NativeMemoryRefusal
+        from .video_minimax_h3 import H3MemoryRefusal
 
-        if isinstance(exc, H3NativeMemoryRefusal):
+        if isinstance(exc, H3MemoryRefusal):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"
@@ -20200,7 +20227,9 @@ class VideoBackend:
 
                 if state.engine == "diffusers" and fam.modular_workflow and state.device != "cpu":
                     from .video_minimax_h3 import (
+                        H3_SMALL_HOST_CLIP_GPU_GIB,
                         H3_TEXT_ENCODER_BF16_GB,
+                        H3MemoryRefusal,
                         estimate_h3_diffusers_vram_gb,
                         h3_reference_mpixel_frames,
                     )
@@ -20235,7 +20264,25 @@ class VideoBackend:
                             sink_vae_gb = sink_vae_gb,
                         )
 
-                        def check_host_ram(released_bytes: int) -> None:
+                        residency = getattr(state, "h3_residency", None)
+
+                        @functools.cache
+                        def streamed_vae_gb() -> Optional[float]:
+                            if sink_vae_gb is not None:
+                                return sink_vae_gb
+                            return _h3_sink_decode_vae_gb(
+                                state,
+                                out_fps,
+                                references = references,
+                                rows = batch_rows,
+                                below_gib = H3_SMALL_HOST_CLIP_GPU_GIB,
+                            )
+
+                        def host_ram_refusal(
+                            released_bytes: int,
+                            clip: tuple[int, int, int],
+                            fits: Any = None,
+                        ) -> Optional[str]:
                             from .video_minimax_h3 import (
                                 h3_clip_beyond_default_gb,
                                 h3_host_ram_shortfall,
@@ -20243,11 +20290,11 @@ class VideoBackend:
 
                             # A conditioner read from its file has no host copy.
                             if state.te_from_file:
-                                return
+                                return None
                             whole_set_resident = state.offload_policy == "none" and bool(
                                 getattr(state, "denoiser_pinned", False)
                             )
-                            shortfall = h3_host_ram_shortfall(
+                            return h3_host_ram_shortfall(
                                 max(0.0, available_vram_gb),
                                 text_encoder_gb = h3_te_resident_gb(
                                     state.text_encoder_quant,
@@ -20259,22 +20306,69 @@ class VideoBackend:
                                 ),
                                 text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                                 whole_set_resident = whole_set_resident,
-                                shared_render_gb = _h3_shared_render_gb(state, width, height, frames)
+                                shared_render_gb = _h3_shared_render_gb(state, *clip)
                                 if whole_set_resident
                                 else 0.0,
                                 released_gb = released_bytes / 1e9
                                 if _h3_released_floor_applies()
                                 else 0.0,
                                 clip_gb = h3_clip_beyond_default_gb(
-                                    width, height, frames * batch_rows
+                                    clip[0], clip[1], clip[2] * batch_rows
                                 ),
                                 budgeted_pins = _h3_released_floor_applies()
                                 and bool(getattr(residency, "budgeted_pins", False)),
+                                fits = fits,
+                            )
+
+                        def plan_clip(clip: tuple[int, int, int]) -> tuple[int, int]:
+                            """Card bytes for blocks, and the host copies that gives back."""
+                            fit = dict(fit_kwargs, width = clip[0], height = clip[1], frames = clip[2])
+                            budget = max(
+                                0, _h3_residency_budget_bytes(residency, state.device, **fit)
+                            )
+                            planned = residency.planned_release_bytes(budget)
+                            # Before any copy was given back, ``planned`` is 0 whatever the budget.
+                            if (
+                                residency.released_bytes
+                                and host_ram_refusal(planned, clip) is not None
+                            ):
+                                streamed = _h3_small_host_clip_budget(
+                                    state, residency, streamed_vae_gb, **fit
+                                )
+                                if streamed > budget:
+                                    return streamed, residency.planned_release_bytes(streamed)
+                            return budget, planned
+
+                        def clip_that_fits() -> Optional[tuple[int, int, int]]:
+                            if fit_kwargs is None or not _h3_released_floor_applies():
+                                return None
+                            lengths = {
+                                snap_num_frames(fam, round(seconds * out_fps))
+                                for seconds in fam.duration_presets
+                            }
+                            usual = fam.ui_default_resolution
+                            if height > width:
+                                usual = usual[::-1]
+                            clips = [
+                                (width, height, n)
+                                for n in sorted(lengths, reverse = True)
+                                if n < frames
+                            ]
+                            if usual[0] * usual[1] < width * height:
+                                clips.append((*usual, frames))
+                            for clip in clips:
+                                if host_ram_refusal(plan_clip(clip)[1], clip) is None:
+                                    return clip
+                            return None
+
+                        def check_host_ram(released_bytes: int) -> None:
+                            shortfall = host_ram_refusal(
+                                released_bytes, (width, height, frames), clip_that_fits
                             )
                             if shortfall is not None:
-                                raise RuntimeError(shortfall)
+                                raise H3MemoryRefusal(shortfall)
 
-                        residency = getattr(state, "h3_residency", None)
+                        fit_kwargs = None
                         if residency is not None and getattr(state, "denoiser_streamed", False):
                             # Resident blocks are demotable, so they count as available.
                             fit_kwargs = dict(
@@ -20296,16 +20390,21 @@ class VideoBackend:
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
-                            budget = max(
-                                0,
-                                _h3_residency_budget_bytes(residency, state.device, **fit_kwargs),
-                            )
-                            # The fit copies blocks that leave the card back into host RAM: refuse before that.
+                            # A refusal comes before the fit moves a block.
                             if available_vram_gb + 0.25 >= required_vram_gb:
-                                planned = residency.planned_release_bytes(budget)
-                                if planned < residency.released_bytes:
+                                asked = (width, height, frames)
+                                unknown = not residency.released_bytes
+                                budget, planned = plan_clip(asked)
+                                if residency.released_bytes:
                                     check_host_ram(planned)
                                 residency.fit(budget)
+                                if (
+                                    unknown
+                                    and residency.released_bytes
+                                    and host_ram_refusal(residency.released_bytes, asked)
+                                    is not None
+                                ):
+                                    residency.fit(plan_clip(asked)[0])
                         if (
                             available_vram_gb + 0.25 < required_vram_gb
                             and getattr(state, "denoiser_pinned", False)
@@ -20340,7 +20439,7 @@ class VideoBackend:
                                 and h3_references_set_floor(width, height, frames, reference_volume)
                                 else ""
                             )
-                            raise RuntimeError(
+                            raise H3MemoryRefusal(
                                 f"MiniMax-H3 needs about {required_vram_gb:.1f} GB available "
                                 f"VRAM for {width}x{height} at {frames} frames{with_references}; "
                                 f"{max(0.0, available_vram_gb):.1f} GB is available. Lower the resolution "

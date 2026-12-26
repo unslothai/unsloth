@@ -359,7 +359,8 @@ def _render(
 
     def checked(*args, **kwargs):
         message = check(*args, **kwargs)
-        if message is None and residency.moves:
+        # Without ``fits`` it only asks which smaller clip a refusal can name.
+        if message is None and residency.moves and kwargs.get("fits"):
             raise _Admitted
         return message
 

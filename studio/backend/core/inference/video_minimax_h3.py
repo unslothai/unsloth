@@ -425,7 +425,9 @@ def h3_host_ram_shortfall(
     released_gb: float = 0.0,
     clip_gb: float = 0.0,
     budgeted_pins: bool = False,
+    fits: Any = None,
 ) -> Optional[str]:
+    """``fits()`` names a smaller clip that this PC renders, as (width, height, frames), or None."""
     required_host_gb = estimate_h3_diffusers_host_ram_gb(
         available_vram_gb,
         text_encoder_gb = text_encoder_gb,
@@ -441,10 +443,19 @@ def h3_host_ram_shortfall(
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
         need, free = h3_whole_gb(required_host_gb, host_capacity_gb)
+        advice = h3_gguf_host_advice(h3_gguf_host_room_bytes())
+        clip = fits() if fits is not None else None
+        if clip is not None:
+            width, height, frames = clip
+            gguf = (
+                " Or" + advice.replace("Load", "load", 1)
+                if advice.startswith(" Load the GGUF")
+                else ""
+            )
+            advice = f" A clip of {frames / H3_FPS:.0f} s at {width}x{height} fits.{gguf}"
         return (
             f"MiniMax-H3 needs about {need} GB available "
-            f"system RAM at this VRAM tier; {free} GB is "
-            f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+            f"system RAM at this VRAM tier; {free} GB is available.{advice}"
         )
     return None
 
@@ -636,6 +647,8 @@ H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
 # Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
+# Larger clips in a 32 GB PC were measured on 16 GB cards; a bigger card keeps its plan.
+H3_SMALL_HOST_CLIP_GPU_GIB = 17.0
 # 8 and 10 GB cards render only with the streamed decode's price.
 H3_8GB_TIER_GPU_GIB = 7.5
 # "0" charges every decode as a whole clip on the card and drops the 8 GB row.
@@ -2394,8 +2407,12 @@ def vulkan_device_is_amd(description: Optional[str]) -> bool:
     return any(token in text for token in ("radv", "amd", "radeon"))
 
 
-class H3NativeMemoryRefusal(RuntimeError):
-    """The message is built only from fixed text and sizes."""
+class H3MemoryRefusal(RuntimeError):
+    """The message is built only from fixed text and sizes, so it is shown in full."""
+
+
+class H3NativeMemoryRefusal(H3MemoryRefusal):
+    pass
 
 
 def h3_native_offloaded_render_flags(
