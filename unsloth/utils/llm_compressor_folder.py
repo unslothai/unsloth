@@ -220,7 +220,7 @@ def llm_compressor_folder(transformers_version, allow_download = True):
             f"{needs} and downloads are switched off (offline mode, or no automatic installs)",
         )
     print(
-        f"Unsloth: Fetching llm-compressor {release} for this export: about 1 MB, once, into {place}. "
+        f"Unsloth: Fetching llm-compressor {release} for this export, once: about 1 MB to download, 9 MB in {place}. "
         "Your installed packages stay as they are.",
         flush = True,
     )
