@@ -83,6 +83,9 @@ test("tables, sequences and codes never cost over half more than the room they a
     ["qzjxkvbwyp ", 7.1],
     ["gct ", 2],
     ["gctgctgct ", 6],
+    [" \t \t \t \t1\n", 10],
+    ["900\t\t\t\t\t\t\t\t\n", 12],
+    [`900${" ".repeat(128)}\n`, 12],
     ["ይህ የኪራይ ውል ነው። ", 33],
     ["ຜູ້ເຊົ່າຈ່າຍຄ່າເຊົ່າ ", 53],
     ["🏠💶📅✅🔑🧾 ", 22],
@@ -144,6 +147,19 @@ test("a longer file does not bring back typed text that was cut", () => {
   const longer = withLongerFiles(usual, messages, 60_000);
   assert.ok(longer[0].content.includes(file));
   assert.deepEqual(words(longer), words(usual));
+});
+
+test("a longer file keeps the typed text that is there, also around a mark like the one for a cut", () => {
+  const typed = `${Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("")}\n[…]\nConclusion.`;
+  const attachments = ["a.txt", "b.txt"].map((name) => ({ name, content: [{ type: "text", text: "The rent is due. ".repeat(1_800) }] }));
+  const messages = [say("user", typed, { attachments })];
+  const usual = sideChatHistory(messages);
+  const words = ([{ content }]: { content: string }[]) => content.match(/w\d+/g)!;
+  const longer = withLongerFiles(usual, messages, 60_000);
+  assert.notEqual(longer, usual);
+  assert.ok(words(usual).length > 100);
+  assert.deepEqual(words(longer), words(usual));
+  assert.ok(longer[0].content.endsWith("\n[…]\nConclusion."));
 });
 
 test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {

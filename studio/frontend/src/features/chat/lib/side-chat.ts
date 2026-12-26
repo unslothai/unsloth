@@ -72,19 +72,20 @@ function typedLeft(message: MessageLike, usual: string): string {
   const typed = typedText(message);
   if (usual.endsWith(typed)) return typed;
   if (usual.startsWith(files)) return usual.slice(files.length).trimStart();
-  return usual.slice(usual.lastIndexOf(CUT) + CUT.length);
+  // The typed text can have such a mark of its own, so the first one with only typed text behind it counts.
+  return usual.split(CUT).map((_, index, parts) => parts.slice(index + 1).join(CUT)).find((left) => typed.endsWith(left)) ?? "";
 }
 
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
-/** Errs high: short words cost a token per four letters and at least one, long ones, those with no vowel but a (codes, sequences) and Cyrillic one per two, a gap one, rarer scripts, maths and emoji two a character, anything else one. */
+/** Errs high: short words cost a token per four letters and at least one, long ones, those with no vowel but a (codes, sequences) and Cyrillic one per two, spaces one per sixteen, rarer scripts, maths and emoji two a character, anything else (tabs too) one. */
 export function tokensAtMost(text: string): number {
   let tokens = text.length;
-  for (const [run, latin = "", cyrillic = "", rare = ""] of text.matchAll(
-    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|\s+/g,
+  for (const [run, latin = "", cyrillic = "", rare = "", spaces = ""] of text.matchAll(
+    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|( +)/g,
   ))
-    tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2) - run.length;
+    tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2, spaces.length / 16) - run.length;
   return tokens;
 }
 
