@@ -272,13 +272,13 @@ test("every pipeline tag the Images picker lists reads as image generation", () 
 
 test("recommendedMeta asks the catalog about a curated pipeline", () => {
   const text = declarationText("recommendedMeta");
-  // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads the 30 GB Wan pipeline as 5.9 GB.
+  // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads diffusion pipelines.
   const curatedAt = text.indexOf("catalogFit(");
   const estimatorAt = text.indexOf("estimateLoadingVram");
   assert.ok(curatedAt >= 0, "recommendedMeta ignores the curated fit");
   assert.ok(estimatorAt >= 0, "recommendedMeta no longer estimates VRAM at all");
   assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-  // A task load uses one device and torch's inventory: gpuFor is loadScopedGpu on the row's card.
+  // A task load uses one device and torch's inventory.
   assert.match(text, /rowGpu = gpuFor\(r\.id\);[\s\S]*artifactBudget\(rowGpu\)/);
 });
 
