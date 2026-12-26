@@ -406,6 +406,7 @@ _MOE = {
         layer_types = ["sliding_attention", "full_attention"],
     ),
     "qwen3": {},
+    "falcon": {},
 }
 
 
@@ -429,6 +430,8 @@ def _tiny(
     )
     moe = dict(moe_intermediate_size = 32, num_experts = 3, num_experts_per_tok = 2)
     moe = _MOE.get(kind, moe)
+    if kind == "falcon":
+        del shared["head_dim"]  # computed
     config = transformers.AutoConfig.for_model(kind, **(shared | moe | more))
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config).to(dtype)
@@ -684,6 +687,37 @@ def test_experts_with_other_names_load_after_an_export_of_the_whole_model(
     assert got.keys() == want.keys()
     _same(*({k: v for k, v in x.items() if ".experts." in k} for x in (got, want)))
     _loads_right(model, tmp_path / "o")
+
+
+@pytest.mark.parametrize("from_files", [True, False])
+def test_a_subclass_of_linear_that_only_multiplies_is_quantized(tmp_path, monkeypatch, from_files):
+    """Falcon's `lm_head` is one too: unlisted, the loader waits for its scale and the model says NaN."""
+    _llm_compressor(), _transformers_5()
+    model = _tiny(tmp_path / "m", "falcon", tie_word_embeddings = False)
+    assert shards.own_linears(model) == []
+    tensors, config = _run(
+        monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", from_files = from_files
+    )
+    assert sum(x.endswith("weight_scale") for x in tensors) == 2 * 4
+    assert config["quantization_config"]["ignore"] == ["lm_head"]
+    _loads_right(model, tmp_path / "o")
+
+
+def test_the_index_of_a_variant_has_the_names_of_the_source(tmp_path, monkeypatch):
+    _llm_compressor()
+    transformers = _transformers_5()
+    _tiny(tmp_path / "m", "mixtral")
+    save = transformers.PreTrainedModel.save_pretrained
+    small = lambda self, *args, **kwargs: save(self, *args, **{**kwargs, "max_shard_size": "20KB"})
+    monkeypatch.setattr(transformers.PreTrainedModel, "save_pretrained", small)
+    tensors, _ = _run(
+        monkeypatch,
+        *(tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--variant", "fp8"),
+        from_files = False,
+    )
+    index = json.loads((tmp_path / "o" / "model.safetensors.index.fp8.json").read_text())
+    assert index["weight_map"].keys() == tensors.keys()
+    assert any(".experts.0.w3." in name for name in tensors)
 
 
 def test_experts_that_only_load_as_stacks_are_not_split(tmp_path, monkeypatch):

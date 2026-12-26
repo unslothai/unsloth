@@ -612,14 +612,40 @@ def _in_bf16(config):
     return config
 
 
+def _is_plain(kind):
+    """True if this subclass of `Linear` computes what `Linear` does, as Falcon's; routers and grouped layers do not."""
+    import torch
+
+    if kind.forward is torch.nn.Linear.forward:
+        return True
+    try:
+        with torch.random.fork_rng(devices = []), torch.no_grad():
+            layer = torch.nn.Linear(3, 2, device = "cpu", dtype = torch.bfloat16)
+            x = torch.randn(4, 3, device = "cpu", dtype = torch.bfloat16)
+            want = layer(x)
+            layer.__class__ = kind
+            got = layer(x)
+        return got.dtype == want.dtype and torch.allclose(got, want, atol = 0.05)
+    except Exception:
+        return False
+
+
 def own_linears(model):
-    """Subclasses of `Linear` with a forward of their own (routers, grouped layers): loaders only know quantized plain ones."""
+    """Subclasses of `Linear` that compute something else: loaders only know quantized plain ones."""
+    import torch
+
+    kinds = {type(m) for m in model.modules() if isinstance(m, torch.nn.Linear)}
+    own = {kind for kind in kinds if not _is_plain(kind)}
+    return [name for name, module in model.named_modules() if type(module) in own]
+
+
+def _in_16_bits(model, quantized):
+    """compressed-tensors only lists layers of a class it quantized: not Llama 4's router, nor `lm_head` beside FalconLinear."""
     import torch
     return [
         name
         for name, module in model.named_modules()
-        if isinstance(module, torch.nn.Linear)
-        and type(module).forward is not torch.nn.Linear.forward
+        if isinstance(module, torch.nn.Linear) and not quantized(name)
     ]
 
 
@@ -670,7 +696,9 @@ def names_of_the_source(model, folder, out):
         save_file(tensors, f"{path}.new", metadata = {"format": "pt"})
         del tensors
         os.replace(f"{path}.new", path)
-    for path in (os.path.join(out, x) for x in os.listdir(out) if x.endswith(".index.json")):
+    # With a variant: model.safetensors.index.<variant>.json
+    indexes = [x for x in os.listdir(out) if re.fullmatch(r"model.*\.index(\..+)?\.json", x)]
+    for path in (os.path.join(out, x) for x in indexes):
         with open(path, encoding = "utf-8") as file:
             index = json.load(file)
         index["weight_map"] = {new.get(k, k): v for k, v in index["weight_map"].items()}
@@ -689,7 +717,14 @@ def complete_ignore(model, folder, out):
     keys = _Files(folder).where
     names = [f"{x}.weight" for x in ignore if not x.startswith("re:")]
     more = [name.removesuffix(".weight") for name in _loaded_names(model, names)]
-    more += _both_names(_Names(keys, _loaded_names(model, keys)), own_linears(model))
+    names = _Names(keys, _loaded_names(model, keys))
+    scales = [entry[0] for file in model_files(out) for entry in _entries(file)]
+    scales = {x for x in scales if x.endswith(".weight_scale")}
+    scales |= _loaded_names(model, scales).keys()
+    quantized = lambda name: any(
+        f"{x}_scale" in scales for x in (f"{name}.weight", names.find(f"{name}.weight"))
+    )
+    more += _both_names(names, _in_16_bits(model, quantized))
     config["quantization_config"]["ignore"] = list(dict.fromkeys([*ignore, *more]))
     with open(path, "w", encoding = "utf-8") as file:
         json.dump(config, file, indent = 2)
@@ -736,8 +771,8 @@ def _write_config(model, files, folder, out, todo, more_ignore):
             module.quantization_status = QuantizationStatus.COMPRESSED
     compressor = ModelCompressor.from_pretrained_model(model)
     names = _Names(files.where, _loaded_names(model, files.where))
-    # compressed-tensors leaves subclasses of `Linear` out of its list.
-    ignore = [*(compressor.quantization_config.ignore or ()), *own_linears(model)]
+    ignore = list(compressor.quantization_config.ignore or ())
+    ignore += _in_16_bits(model, todo.__contains__)
     compressor.quantization_config.ignore = list(
         dict.fromkeys([*_both_names(names, ignore), *more_ignore])
     )
