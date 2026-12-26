@@ -325,25 +325,38 @@ export function titleCheckpoint(
     : "";
 }
 
-/** Newest stamped answer's model; an external one only if every turn up to it reached it unedited. */
-export function refreshTitleSource(
+/** A stopped or failed reply has no responseDetails; text in it still proves its model was reached. */
+function repliedWith(message: MessageRecord): string {
+  const answered = answeringCheckpoint(message.metadata);
+  if (answered) return answered;
+  const stamp = message.metadata?.modelStamp as { modelId?: unknown } | undefined;
+  return typeof stamp?.modelId === "string" && textOf(message) ? stamp.modelId : "";
+}
+
+export interface TitleSource {
+  checkpoint: string;
+  turns: readonly MessageRecord[];
+}
+
+/** Models to ask, best first. A connection is only shown its own unedited replies and the prompts they answered. */
+export function refreshTitleSources(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
-): { checkpoint: string; turns: readonly MessageRecord[] } {
-  for (let i = branch.length - 1; i >= 0; i--) {
-    if (branch[i].role !== "assistant") continue;
-    const answeredWith = answeringCheckpoint(branch[i].metadata);
-    if (!answeredWith) continue;
-    const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
-    if (parseExternalModelId(checkpoint) === null) return { checkpoint, turns: branch };
-    const turns = branch.slice(0, i + 1);
-    const reachedIt = (m: MessageRecord) =>
-      !revisionOf(m.metadata) &&
-      (m.role !== "assistant" || answeringCheckpoint(m.metadata) === checkpoint);
-    if (turns.every(reachedIt)) return { checkpoint, turns };
-    break;
-  }
-  return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };
+): TitleSource[] {
+  const replies = branch.map((m) => (m.role === "assistant" ? repliedWith(m) : ""));
+  const checkpoint = replies.filter(Boolean).at(-1) ?? "";
+  const local = titleCheckpoint("", activeCheckpoint);
+  const sources = local ? [{ checkpoint: local, turns: branch }] : [];
+  const providerId = parseExternalModelId(checkpoint)?.providerId;
+  if (!providerId) return sources;
+
+  const reached = replies.map((reply) => parseExternalModelId(reply)?.providerId === providerId);
+  const turns = branch.filter(
+    (m, i) => !revisionOf(m.metadata) && (reached[i] || (m.role === "user" && reached[i + 1])),
+  );
+  const external = { checkpoint, turns };
+  const sawWholeChat = turns.length === replies.lastIndexOf(checkpoint) + 1;
+  return sawWholeChat ? [external] : [...sources, external];
 }
 
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);
@@ -513,6 +526,12 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   return fallbackTitleFromUserText(title.charAt(0).toUpperCase() + title.slice(1));
 }
 
+/** Each request starts a Claude Code process, so these chats use the local title. */
+export function isClaudeAgentCheckpoint(checkpoint: string): boolean {
+  const routing = resolveExternalRouting(checkpoint);
+  return routing.kind === "external" && routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE;
+}
+
 export function buildTitleRefreshRequest(
   checkpoint: string,
   excerpt: string,
@@ -525,16 +544,9 @@ export async function buildTitleRequest(
   prompt: string,
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
 ): Promise<OpenAIChatCompletionsRequest | null> {
-  const routing = resolveExternalRouting(checkpoint);
-  // Each request starts a Claude Code process, so use the local title.
-  if (
-    routing.kind === "external" &&
-    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
-  ) {
-    return null;
-  }
+  if (isClaudeAgentCheckpoint(checkpoint)) return null;
   const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
-  if (request && routing.kind === "local") request.unsloth_background = true;
+  if (request && parseExternalModelId(checkpoint) === null) request.unsloth_background = true;
   return request;
 }
 
