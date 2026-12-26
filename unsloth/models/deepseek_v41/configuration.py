@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""DeepSeek-V4.1 configs. Field names are the released config.json's (deepseek-ai/DeepSeek-V4.1-Flash-1017);
-defaults are the released shapes. Plain ``__init__`` classes so they load on transformers 4.57 and 5.x alike.
-
-RoPE is kept in our own fields (``rope_theta``, ``compress_rope_theta``, ``rope_yarn_*``) rather than
-``rope_scaling`` / ``rope_parameters``, whose handling differs between transformers versions. The released
-``rope_scaling`` (YaRN) is read once in ``__init__``.
-"""
+"""Plain __init__ classes and own RoPE fields load on transformers 4.57 and 5.x alike."""
 
 from transformers.configuration_utils import PretrainedConfig
 
@@ -44,8 +28,7 @@ class DeepseekV41TextConfig(PretrainedConfig):
     keys_to_ignore_at_inference = ["past_key_values"]
     # TRL / MoE helpers read num_experts; transformers' MoE code reads num_local_experts.
     attribute_map = {"num_experts": "n_routed_experts", "num_local_experts": "n_routed_experts"}
-    # TP: query heads sharded, the single shared KV head replicated, o_a_proj sharded by whole groups so o_b_proj
-    # reduces rowwise. Needs num_attention_heads % tp == 0 and o_groups % tp == 0.
+    # Tensor parallel needs num_attention_heads % tp == 0 and o_groups % tp == 0.
     base_model_tp_plan = {
         "layers.*.self_attn.q_b_proj": "colwise",
         "layers.*.self_attn.sinks": "colwise",
@@ -55,8 +38,7 @@ class DeepseekV41TextConfig(PretrainedConfig):
         "layers.*.mlp.experts.down_proj": "rowwise",
         "layers.*.mlp.experts": "moe_tp_experts",
     }
-    # PP: KV / index sources share group state with later layers, so stages start only at
-    # modeling.pipeline_safe_cut_points(config).
+    # Pipeline stages may start only at modeling.pipeline_safe_cut_points(config).
     base_model_pp_plan = {
         "embed_tokens": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "pre_mix"], ["hidden_states", "pre_mix"]),
@@ -229,9 +211,7 @@ class DeepseekV41TextConfig(PretrainedConfig):
 
 
 def _drop_unloadable_fp8_config(kwargs):
-    """The release's FP8 quantization_config (ue8m0 32x32 blocks, fp4 experts) on a transformers whose FP8 quantizer
-    cannot read it: those versions load the release through convert.py, dequantized, so the config must not ask
-    for FP8 (or make Unsloth's loader treat the model as pre-quantized and skip a requested 4-bit load)."""
+    """When transformers cannot read the release's FP8, convert.py dequantizes it: do not ask for FP8."""
     qc = kwargs.get("quantization_config")
     if qc is None:
         return
@@ -245,8 +225,7 @@ def _drop_unloadable_fp8_config(kwargs):
 
 
 class DeepseekV41Config(PretrainedConfig):
-    """The released composite config: ``text_config`` drives the language model; ``vision_config`` is kept as a
-    plain dict (the vision tower is not built by the text CausalLM)."""
+    """vision_config stays a plain dict: the text CausalLM does not build the vision tower."""
 
     model_type = "deepseek_v41"
     sub_configs = {"text_config": DeepseekV41TextConfig}
