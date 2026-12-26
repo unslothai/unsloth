@@ -21,6 +21,14 @@ _CARRIERS = [
     "git -c core.sshCommand='{}' ls-remote ssh://a/b",
     "git -c core.pager='{}' log",
     "git clone -c core.sshCommand='{}' ssh://a/b dst",
+    "git clone --config core.sshCommand='{}' ssh://a/b dst",
+    "git clone --config=core.sshCommand='{}' ssh://a/b dst",
+    "git rebase -x'{}' main",
+    "git difftool -y -x '{}' HEAD",
+    "git difftool --extcmd='{}' HEAD",
+    "GIT_SSH_COMMAND='{}' git fetch",
+    "env GIT_PAGER='{}' git -p log",
+    "export GIT_EXTERNAL_DIFF='{}'; git diff",
     "git -c protocol.ext.allow=always ls-remote 'ext::{}'",
     "cd repo && /usr/bin/git fetch --upload-pack='{}'",
     "X=1 timeout 5 git fetch --upload-pack='{}'",
@@ -46,6 +54,11 @@ def test_a_command_inside_a_git_option_is_screened(carrier):
         "git fetch -u origin main",
         "git switch -c kill",
         "git grep -c core.pager=chmod",
+        "git clean -n -x",
+        "GIT_EDITOR=true git rebase --continue",
+        "GIT_SSH=/usr/bin/ssh git fetch",
+        "GIT_SSH_COMMAND='\"C:/Program Files/Git/usr/bin/ssh.exe\" -4' git fetch",
+        "echo GIT_PAGER=chmod",
         "git -c user.name='Kill Bill' commit -m 'chmod the script'",
         "git -c core.pager=cat log --oneline",
         "git -c core.editor=true rebase --continue",
@@ -78,3 +91,17 @@ def test_a_python_argv_list_is_screened_too(blocked):
     argv = ["git", "ls-remote", "--upload-pa=" + ("chmod +x a" if blocked else "true"), "test"]
     message = tools._check_code_safety(f"import subprocess\nsubprocess.run({json.dumps(argv)})")
     assert ("chmod" in (message or "")) is blocked
+
+
+def test_a_leading_ssh_does_not_hide_a_second_command():
+    for value in ("ssh; chmod +x a", "chmod +x /ssh", '\\"$(chmod +x a)/ssh\\"'):
+        command = f'git -c core.sshCommand="{value}" fetch'
+        assert "chmod" in tools._find_blocked_commands(command, posix = True), command
+
+
+def test_too_many_git_commands_are_refused_instead_of_screened():
+    command = "git fetch " + " ".join(f"--upload-pack=x{i}" for i in range(4000))
+    assert tools._find_blocked_commands(command, posix = True)
+    assert tools._git_exec_payloads(command.split()) is None
+    assert tools._check_code_safety(f"import subprocess\nsubprocess.run({command.split()!r})")
+    assert tools._git_exec_payloads(["git", *["--upload-pack=x"] * 4000]) == ["x"]
