@@ -108,7 +108,6 @@ def _answer_text(value: Any, column: Any = None) -> str:
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
     if isinstance(value, dict) and value.get("content") is None:
-        # Arrow fills missing fields in a struct with null.
         answer = value.get("value")
         if answer is None:
             answer = value.get("text")
@@ -1138,7 +1137,8 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:
