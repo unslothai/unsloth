@@ -645,10 +645,9 @@ export function useRecipeExecutions({
     setPreviewRows,
     setFullRows,
     setFullRunName,
-    setRunErrors,
+    setRunErrors: setStoreRunErrors,
     setRunSettings,
-    setPreviewLoading,
-    setFullLoading,
+    setRunLoading,
     setExecutions,
     upsertExecution,
     selectExecution,
@@ -673,8 +672,7 @@ export function useRecipeExecutions({
       setFullRunName: state.setFullRunName,
       setRunErrors: state.setRunErrors,
       setRunSettings: state.setRunSettings,
-      setPreviewLoading: state.setPreviewLoading,
-      setFullLoading: state.setFullLoading,
+      setRunLoading: state.setRunLoading,
       setExecutions: state.setExecutions,
       upsertExecution: state.upsertExecution,
       selectExecution: state.selectExecution,
@@ -682,6 +680,24 @@ export function useRecipeExecutions({
     })),
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
+
+  // A run outlives the page it was started on; only the recipe on screen may be touched.
+  const whenOpen = useCallback(
+    (update: () => void): void => {
+      if (useRecipeExecutionsStore.getState().recipeId === recipeId) {
+        update();
+      }
+    },
+    [recipeId],
+  );
+  const setRunErrors = useCallback(
+    (errors: string[]): void => whenOpen(() => setStoreRunErrors(errors)),
+    [setStoreRunErrors, whenOpen],
+  );
+  const handlePreviewSuccess = useCallback(
+    (): void => whenOpen(() => onPreviewSuccess?.()),
+    [onPreviewSuccess, whenOpen],
+  );
 
   const upsertAndPersist = useCallback(
     (record: RecipeExecutionRecord): void => {
@@ -698,7 +714,7 @@ export function useRecipeExecutions({
   useEffect(() => {
     let cancelled = false;
 
-    resetForRecipe();
+    resetForRecipe(recipeId);
 
     // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
     if (
@@ -718,10 +734,13 @@ export function useRecipeExecutions({
         }
 
         setExecutions(records);
-        const resumable = findResumableExecution(records);
+        const resumable = findResumableExecution(
+          useRecipeExecutionsStore.getState().executions,
+        );
         if (!resumable?.jobId) {
           return;
         }
+        selectExecution(resumable.id);
 
         trackRecipeExecution({
           label: executionLabel(resumable.kind),
@@ -732,7 +751,7 @@ export function useRecipeExecutions({
           notify: false,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
       } catch (error) {
         // biome-ignore lint/suspicious/noConsole: hydration failures are non-blocking diagnostics
@@ -746,10 +765,11 @@ export function useRecipeExecutions({
       cancelled = true;
     };
   }, [
+    handlePreviewSuccess,
     initialRunRows,
-    onPreviewSuccess,
     recipeId,
     resetForRecipe,
+    selectExecution,
     setExecutions,
     setPreviewRows,
     setRunErrors,
@@ -784,11 +804,9 @@ export function useRecipeExecutions({
       restorePrevious?: (() => Promise<void>) | null;
     }): Promise<boolean> => {
       const { kind, payload, rows, settings, runName, restorePrevious } = input;
-      const setLoading =
-        kind === "preview" ? setPreviewLoading : setFullLoading;
       const label = executionLabel(kind);
 
-      setLoading(true);
+      setRunLoading(recipeId, kind, true);
       const baseExecution = createBaseExecutionRecord({
         recipeId,
         kind,
@@ -799,7 +817,7 @@ export function useRecipeExecutions({
 
       upsertAndPersist(baseExecution);
       onExecutionStart?.();
-      setRunDialogOpen(false);
+      whenOpen(() => setRunDialogOpen(false));
 
       let jobCreated = false;
       let shouldRestorePrevious = false;
@@ -828,7 +846,7 @@ export function useRecipeExecutions({
           notify: true,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
         shouldRestorePrevious = tracked.terminal;
         return tracked.success;
@@ -850,19 +868,19 @@ export function useRecipeExecutions({
         if (shouldRestorePrevious && restorePrevious) {
           await restorePrevious();
         }
-        setLoading(false);
+        setRunLoading(recipeId, kind, false);
       }
     },
     [
       currentSignature,
+      handlePreviewSuccess,
       onExecutionStart,
-      onPreviewSuccess,
       recipeId,
-      setFullLoading,
-      setPreviewLoading,
       setRunDialogOpen,
       setRunErrors,
+      setRunLoading,
       upsertAndPersist,
+      whenOpen,
     ],
   );
 
