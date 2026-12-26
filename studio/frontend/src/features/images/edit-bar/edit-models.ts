@@ -75,6 +75,15 @@ export function editModels(
 
 export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): EditModel => ({ kind: "arriving", id, label, detail, ready });
 
+/** Never a connected model in place of a local pick: the picture would leave this computer, and may cost money. */
+export function chosenModel(models: readonly EditModel[], picked: string | null, known: boolean): EditModel | null {
+  const own = models.find((option) => option.id === picked);
+  if (own) return own;
+  const first = models[0];
+  if (!first || (first.kind === "connected" && (!known || picked?.startsWith("local:")))) return null;
+  return first;
+}
+
 function readPick(): string | null {
   try {
     return localStorage.getItem(PICK_KEY);
@@ -103,7 +112,7 @@ export function useEditModels(busy: boolean) {
     () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected)],
     [arriving, status, downloaded, connected],
   );
-  const model = models.find((option) => option.id === picked) ?? models[0] ?? null;
+  const model = chosenModel(models, picked, known);
   const pick = (id: string) => {
     setPicked(id);
     try {
@@ -132,9 +141,22 @@ export function maxReferences(model: EditModel | null): number {
   return Math.max(0, conditioning.max_condition_images - 1);
 }
 
+/** Where the picture comes from: a gallery picture, or the file itself when the gallery does not have it. */
+export interface EditSource {
+  galleryId?: string;
+  original?: string;
+  temporaryChat?: string;
+}
+
+export const sourceFields = ({ galleryId, original, temporaryChat }: EditSource = {}) => ({
+  source_image_id: galleryId,
+  source_image: galleryId ? undefined : original,
+  temporary_chat: temporaryChat,
+});
+
 export function editRequest(
   model: ReadyEditModel,
-  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; exact?: boolean; galleryId?: string },
+  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; exact?: boolean; from?: EditSource },
 ): DiffusionGenerateRequest {
   const conditioning = conditioningOf(model);
   const limits = sizeLimitsFrom(conditioning);
@@ -162,7 +184,7 @@ export function editRequest(
     reference_images: references.length > 0 ? references : undefined,
     seed: Math.floor(Math.random() * 2 ** 32),
     seed_is_random: true,
-    source_image_id: ask.galleryId,
+    ...sourceFields(ask.from),
     live_preview: true,
     // A rewrite could lose the colours and marks the prompt names.
     ...(ask.exact && model.kind === "loaded" && model.status.supports_prompt_upsampler ? { enhance_prompt: false } : {}),
