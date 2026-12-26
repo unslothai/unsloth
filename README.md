@@ -131,6 +131,11 @@ Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/downlo
 
 ### Unsloth Desktop (recommended)
 
+#### Homebrew (macOS / Linux):
+```bash
+brew install --cask unsloth
+```
+
 <table>
   <tr>
     <td><b>Platform</b></td>
@@ -170,11 +175,6 @@ curl -fsSL https://unsloth.ai/install.sh | sh
 #### Windows:
 ```powershell
 irm https://unsloth.ai/install.ps1 | iex
-```
-
-#### Homebrew:
-```bash
-brew install --cask unsloth
 ```
 
 #### Docker
