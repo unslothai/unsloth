@@ -105,17 +105,18 @@ export function useNativeAttachmentDrain(
         while (!disposed) {
           const intents = store[`take${kind}Attachments`](targetKey);
           if (intents.length === 0) break;
+          const temporary = useChatRuntimeStore.getState().incognito;
+          const threadId = temporary ? aui.threadListItem().getState().remoteId : null;
+          const temporaryEnded = () => {
+            if (!temporary || useChatRuntimeStore.getState().incognito) return false;
+            return !threadId || isThreadIncognito(threadId) || aui.threadListItem().getState().remoteId !== threadId;
+          };
           for (const [index, intent] of intents.entries()) {
+            if (temporaryEnded()) break;
             if (disposed) {
               requeue(intents.slice(index));
               return;
             }
-            const temporary = useChatRuntimeStore.getState().incognito;
-            const threadId = temporary ? aui.threadListItem().getState().remoteId : null;
-            const temporaryEnded = () => {
-              if (!temporary || useChatRuntimeStore.getState().incognito) return false;
-              return !threadId || isThreadIncognito(threadId) || aui.threadListItem().getState().remoteId !== threadId;
-            };
             let file: File;
             try {
               file = await nativeAttachmentIntentToFile(intent);
@@ -129,14 +130,13 @@ export function useNativeAttachmentDrain(
               cancelQueuedSend();
               continue;
             }
-            // A chat switch mid-read must not steal the file.
+            if (temporaryEnded()) {
+              cancelQueuedSend();
+              break;
+            }
             if (disposed || latest.current.targetKey !== targetKey) {
               requeue(intents.slice(index));
               return;
-            }
-            if (temporaryEnded()) {
-              cancelQueuedSend();
-              continue;
             }
             try {
               await aui.composer().addAttachment(file);
@@ -150,7 +150,7 @@ export function useNativeAttachmentDrain(
             if (!wasAttachmentAddCancelled(file)) continue;
             if (temporaryEnded()) {
               cancelQueuedSend();
-              continue;
+              break;
             }
             // Same owner and key means destination refused; retry once.
             const sameDestination =

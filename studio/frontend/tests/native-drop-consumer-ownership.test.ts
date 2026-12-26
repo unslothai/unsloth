@@ -557,12 +557,13 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
   });
   for (const stage of ["native read", "adapter add"] as const)
     test(`${kind} dropped on a temporary chat does not land in the ordinary one that follows during ${stage}`, async () => {
-      const h = harness(kind, stage, { temporary: true });
+      const h = harness(kind, stage, { temporary: true, names: ["first", "second"] });
       try {
         await h.suspended;
         h.turnTemporaryOff();
         await h.finishRead();
         assert.deepEqual([h.attached, h.pending(original.key), h.cancelled], [[], [], [original.key]]);
+        assert.equal(h.reads, 1);
       } finally {
         h.cleanup();
       }
