@@ -633,7 +633,7 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { useDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
+import { keepDraftMemoryOff, useDraftMemoryOff, useSharedDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
@@ -4591,6 +4591,10 @@ const Composer: FC<{
     shareDraft,
     composerText + composerAttachmentSignature,
   );
+  useSharedDraftMemoryOff(
+    shareDraft && !incognito && threadListItemRemoteId !== undefined,
+    composerText + composerAttachmentSignature,
+  );
   const effectiveMenuSide = menuSide ?? "bottom";
 
   // While this thread's docs index, hold the send so retrieval covers all of them.
@@ -5552,12 +5556,17 @@ const Composer: FC<{
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
       temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
+      memoryOffFor:
+        !threadListItemRemoteId && useChatRuntimeStore.getState().draftMemoryOff.includes("")
+          ? draftThreadIdRef.current
+          : null,
     };
     const aboveTyped = (text: string) =>
       [unsentText, text === unsentText ? "" : text].filter((part) => part.trim()).join("\n\n");
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: () => {
         justSentRef.current = null;
+        if (unsentFrom.memoryOffFor && !unsentFrom.temporary) keepDraftMemoryOff(unsentFrom.memoryOffFor);
         if (!stillOnScreen(unsentFrom.composer)) {
           const { draftKey } = unsentFrom;
           if (!draftKey || unsentFrom.temporary) return;
@@ -5639,6 +5648,7 @@ const Composer: FC<{
     referenceThreadId,
     stillOnScreen,
     threadListItemId,
+    threadListItemRemoteId,
   ]);
 
   const interceptSend = useCallback(
