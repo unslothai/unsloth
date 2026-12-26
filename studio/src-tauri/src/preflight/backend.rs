@@ -167,8 +167,7 @@ fn backend_capability_stale_reason(health: &BackendHealth) -> Option<String> {
     }
 }
 
-/// Deliberately NOT part of `backend_capability_stale_reason`: only the desktop spawn sets
-/// the secret, so this is always true of a terminal-started backend. Apply only where we restart.
+/// Apply only where we restart: terminal backends always trip it.
 fn backend_native_lease_stale_reason(health: &BackendHealth) -> Option<String> {
     if health.native_path_leases_supported != Some(true) {
         return Some("native_path_leases_unsupported".to_string());
