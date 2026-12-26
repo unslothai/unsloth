@@ -5916,7 +5916,8 @@ def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn,
 
 def test_a_question_embeds_for_a_moment_and_leaves_the_rest(conn, monkeypatch):
     turns = _gap_thread("moment", 20, tag = "moment")
-    monkeypatch.setattr(conversation_archive, "_QUESTION_EMBED_S", 0)
+    # Below zero: the clock of Windows may not move during a batch.
+    monkeypatch.setattr(conversation_archive, "_QUESTION_EMBED_S", -1)
     calls = _counting_encoder(monkeypatch)
     ready = []
     for _question in range(3):
