@@ -140,9 +140,7 @@ def test_a_checkpoint_resumes_on_another_layout(saved, resumed, tmp_path):
     close(merged(again, "weights"), merged(whole, "weights"), 5e-5, "resumed weights")
 
 
-@pytest.mark.parametrize(
-    "optim", ["sgd", "adamw_torch_fused"]
-)  # the fused one unscales in its step
+@pytest.mark.parametrize("optim", ["sgd", "adamw_torch_fused"])
 @pytest.mark.parametrize("clip", [1.0, 0.0], ids = ["clip", "no_clip"])
 @pytest.mark.parametrize("overflow", [False, True], ids = ["finite", "overflow"])
 def test_a_loss_scale_covers_both_parts_of_the_gradient(

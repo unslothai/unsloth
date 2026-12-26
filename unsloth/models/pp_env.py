@@ -2545,7 +2545,6 @@ def pp_trainer_setup(trainer):
             optimizer = make_optimizer(*args, **kwargs)
             inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
             if not getattr(inner, "_unsloth_pp_tied_split", False):
-                # The first stage steps this weight, so the groups stay those of one process.
                 copy = stage.tied_copy()
                 for group in inner.param_groups if copy is not None else ():
                     keep = [p is not copy for p in group["params"]]

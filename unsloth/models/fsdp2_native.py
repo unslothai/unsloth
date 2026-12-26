@@ -7040,7 +7040,7 @@ def checkpoint_state_by_name(root, checkpoint):
 
     copy = tied_copy_of(root)
     for name, param in tensors:
-        if param is copy:  # one weight in the checkpoint: the first stage sends it
+        if param is copy:
             continue
         owner = owner_of(name)
         if owner in absent:

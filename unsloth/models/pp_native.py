@@ -187,7 +187,7 @@ class PPConfig:
     frozen_table_memo_slots: Optional[int] = None
     # Train a multimodal checkpoint on text, without its towers; None refuses such a checkpoint.
     text_only: Optional[bool] = None
-    # Tied embeddings: the caller (pp_env.py) runs send_tied_grad before and send_tied_weight after each step.
+    # The caller (pp_env.py) runs send_tied_grad before and send_tied_weight after each step.
     sync_tied: bool = False
 
 
@@ -266,7 +266,6 @@ def pipeline_stage_of(model):
 
 
 def tied_copy_of(model):
-    """The last stage's copy of a trained tied embedding, which the first stage steps and saves; else None."""
     stage = pipeline_stage_of(model)
     return None if stage is None else stage.tied_copy()
 
