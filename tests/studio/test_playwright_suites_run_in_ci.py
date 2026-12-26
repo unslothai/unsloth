@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standalone Playwright drivers run only when a workflow names them; this checks every one is named."""
-
 import re
 from fnmatch import fnmatch
 from pathlib import Path
@@ -15,24 +13,20 @@ DRIVERS = sorted((REPO / "tests" / "studio").glob("playwright_*.py"))
 NOT_IN_CI = {
     # Needs the Tauri desktop shell, which no Linux runner here builds.
     "playwright_tauri_python_tool_images.py",
-    # Needs dataset/model resolution via huggingface_hub; UI workflows boot API-only.
+    # Needs huggingface_hub dataset/model resolution; UI workflows boot API-only.
     "playwright_train_pickers.py",
-    # Measurement harness, no budget; verdict covered by test_autoscroll_harness_contract.py.
     "playwright_thread_weight.py",
-    # Measurement harness, no budget; non-staling parts in reasoning-grid-collapse.test.ts
     "playwright_collapse_layout.py",
-    # WebKit half: not installed in Frontend CI; thread-fast-copy.test.ts covers gate branches
+    # WebKit is not installed in Frontend CI; thread-fast-copy.test.ts covers gate branches.
     "playwright_thread_fast_copy.py",
 }
 
 
 def _uncommented(text: str) -> str:
-    """Strips comments so a disabled invocation stops counting as coverage."""
     return "\n".join(re.sub(r"(?:^|(?<=\s))#.*", "", line) for line in text.splitlines())
 
 
 def _invoked(name: str, text: str) -> bool:
-    """Matches an interpreter invocation of name; a bare substring also hits prose mentions."""
     pattern = (
         rf"(?:^|[\s;&|(])(?:python3?|node|bash|sh)\s+(?:-\S+\s+)*[^\s;&|<>'\"]*{re.escape(name)}\b"
     )
@@ -40,7 +34,7 @@ def _invoked(name: str, text: str) -> bool:
 
 
 def _executable_text(path: Path) -> str:
-    """Only step run bodies and uses refs; trigger paths name files without running them."""
+    """Trigger paths name files without running them."""
     document = yaml.safe_load(path.read_text(encoding = "utf-8"))
     if not isinstance(document, dict):
         return ""
@@ -58,7 +52,6 @@ def _executable_text(path: Path) -> str:
 
 
 def _ci_text() -> str:
-    """A helper counts only once something that runs names it, followed transitively through helpers."""
     helpers = [
         path
         for directory in ((REPO / ".github" / "scripts"), (REPO / ".github" / "actions"))
@@ -121,7 +114,6 @@ def test_mcp_argument_driver_launches_the_managed_studio_python():
 
 
 def test_the_exemptions_are_still_exempt_and_still_exist():
-    """An exemption that outlives its file, or its reason, quietly shrinks the check."""
     names = {driver.name for driver in DRIVERS}
     missing = sorted(NOT_IN_CI - names)
     assert not missing, f"NOT_IN_CI names files that no longer exist: {missing}"
@@ -160,12 +152,10 @@ def test_the_ui_smoke_npm_install_enforces_the_script_allowlist():
 
 
 def test_the_linux_job_still_drives_all_three_browser_engines():
-    """Asserted on the job, since repo-wide checks stay green when only this job loses its calls."""
     document = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-ui-smoke.yml").read_text(encoding = "utf-8")
     )
     job = document["jobs"]["ui-smoke"]
-    # Uncommented lines of steps calling the helper; an install step names all three engines.
     runs = _uncommented(
         "\n".join(
             str(step.get("run", ""))
@@ -175,14 +165,12 @@ def test_the_linux_job_still_drives_all_three_browser_engines():
         )
     )
     steps = [s for s in job["steps"] if "run-studio-indicator-browser.sh" in str(s.get("run", ""))]
-    # Beside the other suites, so its verdict only counts if a later step waits for it.
     assert len(steps) == 1 and steps[0]["background"] is True
     after = job["steps"][job["steps"].index(steps[0]) + 1 :]
     waits = [s for s in after if steps[0]["id"] in (s.get("wait") or ())]
     # GitHub rejects a workflow whose `wait:` step has an `if:`.
     assert len(waits) == 1 and "if" not in waits[0]
     assert "continue-on-error" not in steps[0] and "continue-on-error" not in waits[0]
-    # Each engine must be a bare argument to the helper (they run from a port/engine loop).
     assert (
         "run-studio-indicator-browser.sh" in runs
     ), "the ui-smoke job no longer invokes the cross-browser indicator helper at all"
@@ -205,7 +193,6 @@ def test_the_linux_job_still_drives_all_three_browser_engines():
 
 
 def test_no_build_gate_sits_behind_a_browser_smoke():
-    """Browser smokes must come after the build gates, since a failing step skips every later one."""
     document = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-frontend-ci.yml").read_text(encoding = "utf-8")
     )
@@ -227,7 +214,6 @@ def test_no_build_gate_sits_behind_a_browser_smoke():
 
 
 def test_the_scan_reads_the_workflows_it_claims_to():
-    """A scan that read nothing would pass both checks above on anything."""
     assert len(DRIVERS) > 10, f"only found {len(DRIVERS)} drivers; the glob is wrong"
     text = _ci_text()
     assert "run-studio-indicator-browser.sh" in text
@@ -236,7 +222,6 @@ def test_the_scan_reads_the_workflows_it_claims_to():
         "reading .github/scripts"
     )
     assert "actions/install-unsloth-local" in text
-    # From inside the action's body, proving the walk opened the action.
     assert "The POSIX `install.sh --local --no-torch` bootstrap" in text, (
         "the composite action's own contents are not in the text, so a driver launched "
         "from inside one would read as an orphan"
@@ -244,7 +229,6 @@ def test_the_scan_reads_the_workflows_it_claims_to():
 
 
 def test_every_smoke_report_is_covered_by_the_failure_upload():
-    """A bare logs/playwright-* glob misses the settings smoke's JSON report, so each path is named."""
     workflow = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-frontend-ci.yml").read_text(encoding = "utf-8")
     )
@@ -270,7 +254,7 @@ def test_every_smoke_report_is_covered_by_the_failure_upload():
 
 
 def test_a_continue_on_error_smoke_can_still_upload_its_report():
-    """continue-on-error hides a smoke's failure from failure(), so name each such smoke in the upload."""
+    """continue-on-error hides a smoke's failure from failure()."""
     workflow = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-frontend-ci.yml").read_text(encoding = "utf-8")
     )

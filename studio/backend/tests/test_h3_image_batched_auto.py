@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image's batched forward is an Auto decision, on CPU with the tiny random release (fp32):
-
-- Auto runs a k-image call as one batched forward only where a race verdict for this load, shape and k serves
-  (speed promoted, rows engaged, every row exact); a missing, losing, inexact or other-size verdict keeps today's
-  render; ``UNSLOTH_H3_IMAGE_BATCHED`` 1 / 0 overrides every verdict;
-- the race times one k-image call with the batched forward off against on, promotes by the shared rule and checks
-  every row bit for bit against the off arm and the first / last rows against their solo renders; a size whose
-  batched arm cannot run all rows as one call is skipped, not judged;
-- the engine's race endpoint races this family (it refused it before) instead of the request-sharing race."""
-
 from __future__ import annotations
 
 import sys
@@ -85,7 +75,6 @@ def resident(h3i, pipe):
 
 @pytest.fixture
 def store(h3r, pipe, monkeypatch):
-    """An in-memory verdict store for a fake loaded state holding ``pipe`` (CPU has no card identity)."""
     table: dict = {}
     state = types.SimpleNamespace(pipe = pipe)
     monkeypatch.setattr(h3r, "state_of", lambda p: state if p is pipe else None)
@@ -103,7 +92,7 @@ def store(h3r, pipe, monkeypatch):
 
 
 SIZE = 256
-CANVAS = [256, 256]  # the canvas the pipe reports at 256x256 (min_generation_area 1024)
+CANVAS = [256, 256]
 
 
 def _render(
@@ -162,11 +151,11 @@ def test_auto_with_a_serving_verdict_batches_and_every_row_equals_its_solo(h3i, 
     "verdict",
     [
         _serving(4),  # another k: 3 images were never raced
-        _serving(3, promoted = False),  # a measured loss
+        _serving(3, promoted = False),
         _serving(3, rows_exact = False),
         _serving(3, solo_exact = False),
         _serving(3, engaged = False),
-        _serving(3, canvas = [512, 512]),  # raced at another canvas
+        _serving(3, canvas = [512, 512]),
     ],
 )
 def test_auto_keeps_one_after_another_without_a_serving_verdict_for_this_call(
@@ -174,7 +163,6 @@ def test_auto_keeps_one_after_another_without_a_serving_verdict_for_this_call(
 ):
     store[(SIZE, SIZE, _steps(h3i), int(verdict["size"]))] = verdict
     _render(resident, [4, 5, 6])
-    # no row shares a block call (a canvas mismatch is only seen after set-up: batch 1 each, in lockstep)
     assert max(resident._unsloth_h3_last_stats.get("batched") or [1]) == 1
 
 
@@ -191,7 +179,6 @@ def test_auto_never_serves_smaller_layout_groups_than_the_raced_call(h3i, reside
         min_generation_area = 1024,
         output_type = "latent",
     )
-    # two layouts would split into two batches of 2, a size the verdict for 4 never measured
     assert max(resident._unsloth_h3_last_stats.get("batched") or [1]) == 1
 
 
@@ -220,14 +207,11 @@ def test_the_auto_cap_is_the_measured_size_or_one(h3i, monkeypatch):
     assert b.batch_cap(4, 100.0, 0.1, 1.0) == 1
     assert b.batch_cap(4, 100.0, 0.1, 1.0, measured = 2) == 1
     assert b.batch_cap(4, 100.0, 0.1, 1.0, measured = 4) == 4
-    # the measurement stands in for the default token budget (2048x2048 is 4108 rows per image) ...
     assert b.batch_cap(4, 100.0, 0.1, 1.0, seq = 4108, measured = 4) == 4
-    # ... but not for the room: a raced batch that does not fit now runs batch 1, never a shape nobody raced
     assert b.batch_cap(4, 2.5, 0.1, 1.0, measured = 4) == 1
     monkeypatch.setenv(b.BATCH_TOKENS_ENV, "9000")
     assert b.batch_cap(4, 100.0, 0.1, 1.0, seq = 4108, measured = 4) == 1
     monkeypatch.delenv(b.BATCH_TOKENS_ENV)
-    # forced on keeps today's budget; a race arm measures the real batch
     monkeypatch.setenv(b.BATCHED_ENV, "1")
     assert b.batch_cap(4, 100.0, 0.1, 1.0, seq = 4108) == 1
     monkeypatch.delenv(b.BATCHED_ENV)
@@ -402,14 +386,12 @@ def test_the_engine_races_this_family_instead_of_refusing_it(h3r, monkeypatch):
     assert report["kind"] == "h3_image_batched_forward"
     assert seen["state"] is engine._state and seen["width"] == 1024 and seen["sizes"] == (2, 4)
     assert seen["steps"] == 6 and seen["guidance"] is None
-    # the backend registers itself, so a pipe call finds the loaded state that holds it
     engine._state.pipe = object()
     assert h3r.state_of(engine._state.pipe) is engine._state
 
 
 def test_a_race_arm_follows_the_render_onto_the_render_thread(h3i):
-    """Studio runs CUDA renders on a persistent render thread that copies the caller's context
-    (diffusion_render_thread.run); a thread-local arm never reached the pipe there."""
+    """CUDA renders run on a thread with a copied context, which a thread-local arm never reaches."""
     import contextvars
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -419,7 +401,6 @@ def test_a_race_arm_follows_the_render_onto_the_render_thread(h3i):
         with b.forced_arm(b.MODE_ON):
             ctx = contextvars.copy_context()
             seen = pool.submit(ctx.run, b.batched_mode).result()
-            # a request rendering beside the race (no copied context) keeps Auto
             other = []
             t = threading.Thread(target = lambda: other.append(b.batched_mode()))
             t.start()

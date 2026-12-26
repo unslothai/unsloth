@@ -1,4 +1,4 @@
-"""Works on the inner tokenizer of a multimodal processor, since MLX processors lack padding_side."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import os
@@ -22,7 +22,6 @@ def _only(found, what):
 
 
 def _assign(name):
-    """The one top-level `<name> = ...` in get_chat_template."""
     return _only(
         [
             node
@@ -35,7 +34,6 @@ def _assign(name):
 
 
 def _unwrap_branch():
-    """The top-level `if ...` whose body claims the processor."""
     return _only(
         [
             node
@@ -52,7 +50,6 @@ def _unwrap_branch():
 
 
 def _reattach_branch():
-    """The top-level `if _processor is not None:` that restores it before return."""
     return _only(
         [
             node
@@ -77,8 +74,6 @@ class _ProcessorMixin:
 
 
 class _FakeTokenizer:
-    """A tokenizer as this function sees one: special tokens, no `.tokenizer`."""
-
     def __init__(
         self,
         eos_token = "<eos>",
@@ -91,8 +86,6 @@ class _FakeTokenizer:
 
 
 class _FakeProcessor(_ProcessorMixin):
-    """A processor as this function sees one: a `.tokenizer`, plus the loader's mirror."""
-
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
         for token in ("bos_token", "eos_token", "pad_token"):
@@ -101,8 +94,6 @@ class _FakeProcessor(_ProcessorMixin):
 
 
 class _FakeTokenizerBackend(_FakeTokenizer):
-    """A tokenizer backend may expose `.tokenizer` without being a processor."""
-
     def __init__(self):
         super().__init__()
         self.tokenizer = object()
@@ -134,7 +125,7 @@ def test_processor_is_unwrapped_to_its_inner_tokenizer():
 
 
 def test_old_tokenizer_is_the_inner_tokenizer_not_the_processor():
-    # pad_token is None on the MLX processor, so binding old_tokenizer before the unwrap blanks tokens.
+    # pad_token is None on the MLX processor, so bind old_tokenizer after the unwrap.
     tokenizer = _FakeTokenizer()
     assert _unwrap(_FakeProcessor(tokenizer))["old_tokenizer"] is tokenizer
 
@@ -165,7 +156,7 @@ def test_processor_is_returned_carrying_the_new_tokenizer_and_template():
 
 
 def test_a_remapped_eos_reaches_the_processors_mirrored_copy():
-    # chatml/gemma_chatml remap eos; the collators and saves read the processor's copy, so it must follow.
+    # chatml/gemma_chatml remap eos, and collators and saves read the processor's copy.
     processor = _FakeProcessor(_FakeTokenizer(eos_token = "<eos>", eos_token_id = 1))
     rebuilt = _FakeTokenizer(eos_token = "<|im_end|>", eos_token_id = 107)
     _reattach(processor, rebuilt)

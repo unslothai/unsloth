@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The automatic int8 LoRA base under DDP: two gloo ranks train on the same base, whatever differs between them, and a
-resumed run keeps it. In int8 they compute what one process with the int8 base computes."""
 
 from __future__ import annotations
 
@@ -119,7 +117,6 @@ def test_int8_under_ddp_matches_int8_in_one_process(ranks, one):
     ddp = ranks[0]["int8"]
     assert ddp["losses"] == pytest.approx(one["int8"]["losses"], rel = 1e-5)
     assert _far(ddp["grads"], one["int8"]["grads"]) < 1e-4
-    # The int8 base is told apart from the 16-bit one.
     assert _far(ddp["grads"], one["bf16"]["grads"]) > 1e-3
     assert _far(ranks[0]["no_room"]["grads"], one["bf16"]["grads"]) < 1e-4
 
@@ -127,7 +124,7 @@ def test_int8_under_ddp_matches_int8_in_one_process(ranks, one):
 @pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 @pytest.mark.parametrize("no_room_on", [None, 1])
 def test_context_parallel_trains_on_int8_like_one_process(no_room_on):
-    """2 rows of 16 tokens cut in two: 16 tokens per GPU reach the floor, and one GPU without room keeps both out."""
+    """16 tokens per GPU reach the floor, and one GPU without room keeps both out."""
     from test_parallel_cp_compose_gloo import _spawn
 
     env = dict(UNSLOTH_INT8_LORA_MIN_HIDDEN = "0", UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "16")
@@ -144,7 +141,7 @@ def test_context_parallel_trains_on_int8_like_one_process(no_room_on):
         assert res["int8"]["layers"] == layers and bool(res["int8"]["forwards"]) == bool(layers)
         assert res["int8"]["record"] == {"int8_layers": layers}
         assert res["losses"][0] == pytest.approx(one["losses"][0], rel = 1e-5), rank
-        # Rounding of bfloat16 attention on half a row, as in tests/test_cp_low_precision_gloo.py.
+        # bfloat16 attention rounds on half a row, hence the loose bound.
         far = _far(*({k: v.tolist() for k, v in side["grads"].items()} for side in (res, one)))
         assert far < 5e-2, (rank, far)
 
@@ -154,7 +151,7 @@ LAYERS = 10
 
 @pytest.fixture
 def packed(monkeypatch):
-    """A 4-bit model of 10 layers, two Linear each, that fits whole on this rank; `other` is what rank 1 votes."""
+    """`other` is what rank 1 votes."""
     import torch
 
     from tests.test_int8_lora_nf4_auto import _Lora, _nf4_linear
@@ -233,7 +230,7 @@ def test_4bit_resume_keeps_the_recorded_layers(packed):
 
 @pytest.mark.parametrize("theirs, base", [((0, 512), "int8"), ((0, 4096), "off"), ((1, 0), "off")])
 def test_mixed_cards_follow_the_strictest_one(packed, monkeypatch, theirs, base):
-    """2,048 tokens here. The other card: (int8 not possible, tokens int8 needs to win on it)."""
+    """The other card: (int8 not possible, tokens int8 needs to win on it)."""
     from unsloth.models import int8_lora_ddp
 
     def highest(ddp, values):
@@ -263,7 +260,7 @@ def test_a_backend_other_than_ddp_keeps_the_loaded_base(packed):
 
 @pytest.mark.parametrize("sharded", [True, False])
 def test_context_parallel_counts_the_tokens_of_one_gpu(packed, monkeypatch, sharded):
-    """2 rows of 1,024 tokens: SFT cuts them before the vote, DPO and GRPO after it, where a GPU trains half of them."""
+    """SFT cuts rows before the vote, DPO and GRPO after it, where a GPU trains half of them."""
     from unsloth.models import float8_training as f8t
 
     seen = []

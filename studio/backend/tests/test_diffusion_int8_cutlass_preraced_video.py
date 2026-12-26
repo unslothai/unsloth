@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video loads start from the shipped pre-raced CUTLASS verdicts too (CPU, fakes only).
-
-A video load arms no deferred race, so every int8 weight shape without a stored verdict races at load. Seeding only image loads meant a table carrying the
-video shapes would still never reach a video-first user. Inside the video backend's load (``video_load_scope``) an
-exactly matching table now seeds them; ``PRERACED_VIDEO_ENV=0``, the global kill switch and a load outside the scope
-race as before."""
-
 from __future__ import annotations
 
 import logging
@@ -46,7 +39,6 @@ def _video_load(
     recs,
     logger = None,
 ):
-    """What the video backend's load does: no ``defer.allow()``, inside ``video_load_scope``."""
     g8._CUT_TRITON_ON[index] = True
 
     @pre.video_load_scope
@@ -65,7 +57,6 @@ def test_a_video_load_serves_the_shipped_winners_without_a_load_time_race(
     with caplog.at_level(logging.INFO):
         plan = _video_load(0, [_rec()], logger = logging.getLogger("t"))
     assert raced == [] and plan[_key()] == {512: None, 4224: 8, 16384: 2}
-    # nothing deferred either: a video load runs its first render on the winners
     assert defer.status()["state"] == "none" and not g8._CUT_DEFER_KEYS
     assert g8._cutlass_tile(0, *_call(4176)) == 8
     assert table[CKEY] == {SKEY: SEED_HIT}
@@ -106,7 +97,6 @@ def test_the_video_kill_switch_drops_seeds_a_video_load_made(monkeypatch, card):
     raced = _load(monkeypatch, table)
     _video_load(0, [_rec()])
     assert raced == [] and table[CKEY][SKEY] == SEED_HIT
-    # the global switch is the one that unseeds (``PRERACED_VIDEO_ENV`` only stops new video seeds)
     _restart(monkeypatch, kill = True)
     _video_load(0, [_rec()])
     assert raced and pre.provenance_key(CKEY) not in table
@@ -141,8 +131,7 @@ def test_the_video_backend_load_runs_inside_the_scope():
     assert "preraced_video_load_scope" in names
 
 
-# MiniMax-H3 video int8 weight shapes (bias flag last): the 1-row text stream and the 864x480 / 960x544 x 124 frame
-# token counts race them at 512 and 4096 rows (16384 on the larger FFN), so a video-first load seeds all five.
+# The last field is the bias flag.
 _H3_VIDEO = (
     (28672, 5376, False),
     (5376, 14336, False),
@@ -175,7 +164,7 @@ def test_the_tables_carry_the_minimax_h3_video_shapes(name):
         assert shape in race, (name, shape)
         xs_name, ws_name, hit = race[shape]
         assert (xs_name, ws_name) == ("torch.float32", "torch.bfloat16"), (name, shape)
-        # a decided verdict at every race point: a tile id or None (Triton won), never a skipped / unseen marker
+        # None means Triton won; a tile id or None is required.
         assert set(hit) == {512, 4096, 16384}, (name, shape)
         assert all(v is None or (type(v) is int and v >= 0) for v in hit.values()), (
             name,

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Per-conversation chat settings, snapshotted onto the thread and reapplied on reopen.
-
 import { normalizeSavedMinP } from "../lib/min-p-policy.ts";
 import type {
   PermissionMode,
@@ -18,7 +16,6 @@ import {
   sanitizeRagSource,
 } from "./mirrored-chat-settings.ts";
 
-/** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
 
 // Both inference APIs accept up to 64 server IDs of at most 256 characters.
@@ -45,7 +42,6 @@ export const THREAD_SAMPLING_EDIT_MARKERS = {
 
 const editMarkerKeys = [
   ...Object.values(THREAD_SAMPLING_EDIT_MARKERS),
-  // Deep research was switched on here over the chat's tools, which keep their values for afterwards.
   "researchOverTools",
 ] as const;
 type ThreadEditMarker = (typeof editMarkerKeys)[number];
@@ -67,7 +63,6 @@ export interface ThreadScopedSettings
   mcpEnabledForChat?: boolean;
   mcpChatServerIds?: string[];
   permissionMode?: ThreadPermissionMode;
-  /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
   fullAccess?: boolean;
   ragEnabled?: boolean;
   ragSource?: RagSource;
@@ -82,7 +77,6 @@ export interface ThreadScopedSettings
   minPMode?: MinPMode;
   repetitionPenalty?: number;
   presencePenalty?: number;
-  /** null is the cleared pin, and is the only thread-scoped value that is not undefined. */
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
@@ -135,13 +129,13 @@ const THREAD_SCOPED_ENUM_VALUES = {
   Record<keyof ThreadScopedSettings, readonly string[]>
 >;
 
-// Bounds match the ge/le PATCH /api/chat/threads/{id} enforces.
+// Bounds match PATCH /api/chat/threads/{id}.
 const THREAD_SCOPED_NUMBER_BOUNDS = {
   ragTopK: { min: 1, max: 50, integer: true },
   ragAutoInjectMinScore: { min: 0, max: 1, integer: false },
   temperature: { min: 0, max: 2, integer: false },
   topP: { min: 0, max: 1, integer: false },
-  // -1 disables top-k and is what default.yaml resolves to, so the floor is -1, not 0.
+  // -1 disables top-k and is what default.yaml resolves to, so the floor is -1.
   topK: { min: -1, max: 100, integer: true },
   minP: { min: 0, max: 1, integer: false },
   repetitionPenalty: { min: 1, max: 2, integer: false },
@@ -156,7 +150,7 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
 
 const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
 
-// Not length-capped: truncating a prompt would silently change what the chat runs with.
+// Not length-capped: truncating a prompt would change what the chat runs with.
 const THREAD_SCOPED_STRING_KEYS = [
   "systemPrompt",
   "systemVariables",
@@ -188,7 +182,7 @@ export function isThreadScopedSettingKey(
   return THREAD_SCOPED_SETTING_KEY_SET.has(key);
 }
 
-// Not stored globally: it would turn one chat's permission level into every browser's default.
+// Storing it globally would make one chat's permission level every browser's default.
 const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
   "confirmToolCalls",
 ]);
@@ -201,7 +195,6 @@ export function isThreadOwnedSettingKey(key: string): boolean {
   );
 }
 
-// Derived from permissionMode, so they must travel with it (codeToolsOn reads the last).
 const PERMISSION_MIRROR_KEYS = [
   "confirmToolCalls",
   "bypassPermissions",
@@ -209,7 +202,6 @@ const PERMISSION_MIRROR_KEYS = [
   "codeToolsDeclinedUnderFullAccess",
 ] as const;
 
-/** `live` with `own`'s thread-scoped settings and permission mirrors; the model fields stay live. */
 export function withRunThreadScopedSettings<T extends { params: object }>(
   live: T,
   own: T,
@@ -223,7 +215,6 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
-  // Kept outside the snapshot keys, so the run carries the sending chat's own explicitly.
   for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId", "pillsUnderResearch"]) {
     if (key in source) next[key] = source[key];
   }

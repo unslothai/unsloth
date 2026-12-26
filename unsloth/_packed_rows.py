@@ -5,6 +5,8 @@
 several processes run this check too."""
 
 import logging
+import os
+import sys
 
 from .utils.packing import _stateful_mixer_kind, splits_rows_per_document
 
@@ -180,21 +182,45 @@ def _packed_rows_verdict(
     return verdict
 
 
-def _dpo_padding_free_allowed(model):
+def _split_before_check(model, arguments):
+    if all(
+        os.environ.get(x, "1").strip() in ("", "1") for x in ("UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE")
+    ):
+        return
+    from .models.tp_env import split_before_forward
+    split_before_forward(model, {**arguments, **(arguments.get("kwargs") or {})})
+
+
+def _check_failed(error):
+    """An error of the check is no verdict on whether the rows mix."""
+    text = " ".join(str(error).split())
+    return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
+
+
+def _dpo_copies_model(arguments):
+    """Older TRL makes a missing ref_model with deepcopy(model), which fails once the model is split."""
+    return (
+        hasattr(sys.modules.get("trl.trainer.dpo_trainer"), "create_reference_model")
+        and arguments.get("ref_model") is None
+        and not getattr(arguments.get("args"), "precompute_ref_log_probs", False)
+    )
+
+
+def _dpo_padding_free_allowed(model, arguments = None):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
         return True
+    if arguments is not None and not _dpo_copies_model(arguments):
+        _split_before_check(model, arguments)
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     try:
         # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
         mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
             model, getattr(base, "config", None), packed_lengths = False
         ) in ("mixes", "text_prepended")
+        reason = f"{type(base).__name__} mixes tokens across packed documents" if mixes else None
     except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-        mixes = True
-    if mixes:
-        logger.warning(
-            f"Unsloth: padding_free=True ignored ({type(base).__name__} mixes tokens across packed documents)."
-        )
-    return not mixes
+        reason = _check_failed(error)
+    if reason is not None:
+        logger.warning(f"Unsloth: padding_free=True ignored ({reason}).")
+    return reason is None

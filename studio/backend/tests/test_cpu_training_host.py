@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-only host trains on the CPU backend: health says so, the start route refuses what that backend
-cannot train, and the training worker commits to the verdict before anything imports unsloth."""
+"""The worker must commit to the CPU verdict before anything imports unsloth."""
 
 from __future__ import annotations
 
@@ -48,7 +47,6 @@ def _health(
     established,
     device = None,
 ) -> dict:
-    """The authed /api/health body for a settled chat-only verdict."""
     swapped = _restore_real_logging_modules()
     import auth.authentication as authmod
     import main as main_mod
@@ -121,7 +119,6 @@ def test_health_reports_mlx_inference_from_the_detected_backend(monkeypatch, dev
     ],
 )
 def test_the_start_route_refuses_training_on_a_chat_only_mac(monkeypatch, device, reason):
-    """Whether or not MLX loaded, and while a self-heal still holds mlx_unavailable."""
     monkeypatch.setattr(hw, "DEVICE", device)
     monkeypatch.setattr(hw, "CHAT_ONLY", True)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
@@ -192,7 +189,6 @@ def test_a_gpu_host_is_not_held_to_the_cpu_limits(monkeypatch):
 
 
 def _run_worker_until_dispatch(monkeypatch, *, reason, established):
-    """Runs run_training_process() up to its first backend dispatch and returns the environment it left."""
     from core.training import worker
 
     monkeypatch.delenv("UNSLOTH_FORCE_CPU", raising = False)

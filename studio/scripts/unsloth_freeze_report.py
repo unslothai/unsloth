@@ -1,43 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Collect evidence about an Unsloth Desktop interface freeze.
-
-Run this instead of trying environment variables by hand. It launches Unsloth Desktop
-several times, once per candidate workaround, and after each one says whether the interface
-kept running or froze. It also records what your machine is, so the report is usable
-without a further round of questions.
-
-  python3 unsloth_freeze_report.py
-
-Takes about 20 minutes. Nothing is uploaded: it writes one file and prints its path, and you
-decide whether to send it.
-
-How the freeze is detected
---------------------------
-Two independent loops poll the backend, and they have different owners:
-
-  the interface polls      the webview's own requests; only run while the interface is
-                           alive. Led by /api/export/status, which is the one repeating
-                           request the app makes with no preference, no panel and no
-                           window-visibility check in front of it.
-  /api/liveness            a native watchdog in the app; keeps running even if the
-                           interface is dead
-
-A freeze is the specific pattern where the watchdog keeps ticking and the interface goes
-silent AFTER having been heard. An interface that was never heard from at all is reported
-as NO SIGNAL rather than as a freeze: a count of zero is what a real freeze looks like,
-but it is also what a missing session token looks like, and guessing between them is how
-this script would tell somebody their app froze when it did not. For the same reason, an
-interface that went silent but went on asking the backend about the session is reported as
-SIGNED OUT: the heartbeat needs a session token, so signing out stops it without anything
-having frozen.
-
-That is measured here rather than guessed at, which is why this is worth running even
-though you can already see the freeze with your own eyes: it distinguishes "the interface
-stopped" from "the whole app died" from "the app is fine and it looked stuck", and it says
-which of those each workaround produces.
-"""
+"""Launches Unsloth Desktop once per candidate workaround and reports whether the interface froze."""
 
 from __future__ import annotations
 
@@ -58,8 +22,7 @@ from pathlib import Path
 HOME = Path.home()
 STUDIO = HOME / ".unsloth" / "studio"
 BACKEND_LOGS = STUDIO / "logs"
-# /api/export/status is the only unconditional 5s heartbeat; other polls are user-gated.
-# /api/auth/status is excluded: it fetches on navigation, not a timer.
+# /api/export/status is the unconditional heartbeat; /api/auth/status is excluded as it fires on navigation.
 INTERFACE = re.compile(
     r"/api/(?:export/status|inference/monitor|inference/status"
     r"|inference/images/status|inference/video/status|inference/audio/stt/status)"
@@ -118,17 +81,7 @@ MEASUREMENT_ENV = {
 
 
 def candidate_env(base: dict, extra: dict) -> dict:
-    """The environment for one candidate: the caller's, minus every renderer override,
-    plus the logging this script needs, plus this candidate's own variables.
-
-    The subtraction is the point. These are exactly the variables the reporter has already
-    been asked to try by hand, so one of them is quite likely still exported in the shell
-    this script is run from. Overlaying on top of that leaves the control running with the
-    workaround still applied and every comparison in the report meaningless: an inherited
-    GDK_BACKEND=x11 puts all four launches through XWayland, and the report says the
-    control was fine. It clears RENDERER_OVERRIDE_VARS and not just the four the candidates
-    name, because the app honours a wider set than this script tries.
-    """
+    """Strips all inherited renderer overrides, since one still exported in the shell would contaminate the control."""
     env = {k: v for k, v in base.items() if k not in CLEARED_VARS}
     env.update(MEASUREMENT_ENV)
     env.update(extra)
@@ -136,13 +89,7 @@ def candidate_env(base: dict, extra: dict) -> dict:
 
 
 def _has_display(env: dict) -> bool:
-    """Is there somewhere for THIS candidate to draw?
-
-    Candidate specific, because GDK_BACKEND=x11 needs an X DISPLAY in particular: on a
-    Wayland-only session it has nowhere to go, and reporting that as a crash sends someone
-    hunting a bug that is not there. Reads the environment the candidate is actually
-    launched with, which is not the caller's once the candidate variables are stripped.
-    """
+    """Checked per candidate env: GDK_BACKEND=x11 needs DISPLAY, which a Wayland-only session may lack."""
     backend = env.get("GDK_BACKEND") or ""
     if backend == "x11":
         return bool(env.get("DISPLAY"))
@@ -152,7 +99,6 @@ def _has_display(env: dict) -> bool:
 
 
 def _span(seconds: int) -> str:
-    """Human duration. Integer division alone printed "0 minutes" for a short window."""
     if seconds < 60:
         return f"{seconds} seconds"
     m, sec = divmod(seconds, 60)
@@ -160,15 +106,7 @@ def _span(seconds: int) -> str:
 
 
 def find_desktop_app() -> list[str] | None:
-    """Locate Unsloth DESKTOP, which is not the same program as `unsloth studio`.
-
-    This matters more than it looks. `unsloth studio` is the pip CLI: it serves the web UI
-    and never runs the Tauri shell, so none of the desktop renderer logic executes and no
-    `backend-*.log` is written (that file is produced by the shell, see
-    studio/src-tauri/src/diagnostics/phase_log.rs). Pointing this script at the CLI
-    therefore measures a different program from the one that freezes, and every candidate
-    comes back with nothing observed.
-    """
+    """Finds the desktop app: the `unsloth studio` CLI never runs the Tauri shell, so measures nothing."""
     globs = [
         "Unsloth*.AppImage",
         "Applications/Unsloth*.AppImage",
@@ -212,7 +150,6 @@ def sh(args, timeout = 20):
 
 
 def scrub(text: str) -> str:
-    """Remove the two things that leak: the home path and anything token-shaped."""
     out = text.replace(str(HOME), "~")
     out = re.sub(r"\b(hf_|ghp_|github_pat_|sk-)[A-Za-z0-9_-]{8,}", r"\1<redacted>", out)
     return re.sub(r"[A-Za-z0-9+/]{40,}={0,2}", "<redacted-blob>", out)
@@ -262,19 +199,7 @@ def port_busy() -> bool:
 
 
 def studio_backend_pids() -> list[int]:
-    """PIDs listening on an Unsloth port that are ours, and only those.
-
-    ONE rule, shared by everything that asks the question, so the gate that refuses to run
-    and the cleanup that kills cannot disagree about what counts as ours. They did: the
-    gate keyed on "is any Unsloth port busy" while the cleanup keyed on attribution, so an
-    unrelated Jupyter on 8888 made the gate refuse to start a run in which the cleanup
-    would have refused to touch it.
-
-    Identify by the command line, not by /proc/<pid>/exe. The backend runs from a
-    virtualenv, and a venv's python is a symlink, so `exe` resolves to the system
-    interpreter (/usr/bin/python3.x) and never matches. Checking it skipped our own backend
-    every time and left the orphan in place.
-    """
+    """Match by command line: a venv python's /proc/<pid>/exe resolves to the system interpreter."""
     found = []
     for pid in sh(
         [
@@ -294,8 +219,7 @@ def studio_backend_pids() -> list[int]:
 
 
 def stop_leftover_backend():
-    """Stops the backend a previous candidate left behind: an orphan still answers as OwnedReady,
-    but its log copier died with the app; kills only Unsloth processes, never by port alone."""
+    """Kill only Unsloth processes, never by port alone; an orphaned backend still answers as OwnedReady."""
     for pid in studio_backend_pids():
         try:
             os.kill(pid, signal.SIGTERM)
@@ -305,8 +229,7 @@ def stop_leftover_backend():
 
 
 def wait_for_leftover_backend_to_stop(timeout = 30):
-    """Waits a bounded time for the leftover Unsloth backend to exit; ports held by other programs
-    are skipped since _resolve_port in studio/backend/run.py moves to the next free port."""
+    """Ignores ports held by other programs: _resolve_port in studio/backend/run.py skips to a free one."""
     if not studio_backend_pids():
         return True
     print(f"    waiting up to {timeout}s for the previous backend to exit", flush = True)
@@ -330,7 +253,7 @@ def backend_offsets() -> dict:
 
 
 def backend_tail(before: dict) -> str:
-    """Text appended since the before offsets; logs re-globbed as the run makes its own file."""
+    """Logs are re-globbed because the run creates its own file."""
     out = []
     try:
         logs = list(BACKEND_LOGS.glob("backend-*.log"))
@@ -347,18 +270,7 @@ def backend_tail(before: dict) -> str:
 
 
 def renderer_applied(shell_out: str) -> dict:
-    """The renderer workaround the app chose FOR ITSELF, from the app's own log line.
-
-    Not from /proc/<pid>/environ. That file is the environment as it was at execve and
-    nothing else: "modifications ... after this -- for example, by calling putenv(3), or by
-    directly modifying the environ(7) variable -- are not reflected in /proc/[pid]/environ"
-    (proc_pid_environ(5)). linux_webkit::configure_renderer() applies its choice with
-    std::env::set_var AFTER exec, so reading /proc could never see it: `applied_by_app`
-    came back empty on every run that applied a workaround, which reads in the report as
-    "the app applied nothing" and is exactly the wrong thing to tell someone chasing a
-    renderer bug. main.rs logs the decision instead, through a stderr logger, so it is in
-    the captured output.
-    """
+    """Read from the app's log: /proc/<pid>/environ never shows the set_var calls made after exec."""
     found = {}
     for match in RENDERER_APPLIED.finditer(shell_out):
         for assignment in match.group(1).split():
@@ -368,13 +280,7 @@ def renderer_applied(shell_out: str) -> dict:
 
 
 def exec_env(pid: int) -> dict:
-    """The candidate variables the app was STARTED with, read from the live process.
-
-    UNSLOTH_WEBKIT_RENDERER_WORKAROUND is included because it decides whether the app reads
-    a renderer variable as its own earlier output or as an instruction from the operator.
-    Without it the report cannot explain a launch that preserved the environment and
-    applied nothing.
-    """
+    """UNSLOTH_WEBKIT_RENDERER_WORKAROUND decides if the app treats a renderer var as its own or the operator's."""
     try:
         raw = Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", "replace")
     except OSError:
@@ -388,7 +294,6 @@ def exec_env(pid: int) -> dict:
 
 
 def _last_rise(samples: list, column: int) -> int | None:
-    """Elapsed time of the last sample at which that counter moved, or None if it never did."""
     last = None
     for i in range(1, len(samples)):
         if samples[i][column] > samples[i - 1][column]:
@@ -397,7 +302,6 @@ def _last_rise(samples: list, column: int) -> int | None:
 
 
 def _first_heard(samples: list, column: int) -> int | None:
-    """Elapsed time of the first rise (or the first sample if already above 0); None if never."""
     if not samples:
         return None
     if samples[0][column] > 0:
@@ -421,7 +325,6 @@ def classify(
     warmup: int = None,
     session_at: int = None,
 ) -> str:
-    """One candidate's verdict; kept pure so a test, not a reporter, catches wrong ones."""
     warmup = WARMUP if warmup is None else warmup
 
     if interrupted:
@@ -695,14 +598,7 @@ def run_candidate(label, extra, why, cmd) -> dict:
 
 
 def resolve_command(cmd: list[str]) -> list[str] | None:
-    """The command as `subprocess.Popen` will resolve it, or None if it does not exist.
-
-    Popen uses `os.execvpe()`-like behaviour, so a first argument with no slash in it is
-    looked up on PATH and NOT in the current directory. `Unsloth.AppImage`, typed while
-    sitting in ~/Downloads, passes an `is_file()` check and then raises FileNotFoundError
-    at launch, which is the one place a plain mistake looks like a broken script. Anything
-    that names an existing file becomes an absolute path here so the two agree.
-    """
+    """Popen looks up a slash-less name on PATH, not in the cwd, so make existing files absolute."""
     on_path = shutil.which(cmd[0])
     if on_path and not Path(cmd[0]).is_file():
         return [on_path] + cmd[1:]
@@ -714,14 +610,7 @@ def resolve_command(cmd: list[str]) -> list[str] | None:
 
 
 def confirm_stop_running_studio() -> bool:
-    """A backend is already answering before the first candidate. Ask before touching it.
-
-    `stop_leftover_backend()` cannot tell a backend orphaned by a previous run from the one
-    serving the Unsloth the reporter has open right now: both are Unsloth processes on an
-    Unsloth port. Running into it unasked SIGTERMs a live session, interrupting whatever it
-    was doing, to gather a report about a freeze. Printing a note and carrying on is not
-    consent, so require an answer, and refuse rather than guess when there is nobody to ask.
-    """
+    """Ask first: the running backend may be the user's live session; refuse when nobody can answer."""
     if os.environ.get("UNSLOTH_FREEZE_STOP_RUNNING") == "1":
         return True
     if not sys.stdin or not sys.stdin.isatty():
@@ -805,7 +694,7 @@ def main() -> int:
             except KeyboardInterrupt:
                 print("\n  skipped by user", flush = True)
     finally:
-        # Closing the app leaves its backend running; stop it before the next candidate.
+        # Closing the app leaves its backend running; stop it.
         print("\n  stopping any backend left behind by the last candidate", flush = True)
         stop_leftover_backend()
 
