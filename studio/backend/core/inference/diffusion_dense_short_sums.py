@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""16-bit matrix products of an image denoiser with short fp16 sums on RTX 40 cards (``diffusion_dense_short_sums_cuda``).
-
-cuBLAS adds bf16 products up in fp32, which an RTX 40 card does at half its fp16 rate. The kernel wants the weight rows
-scaled by powers of two, as fp16. ``arm`` puts the op into the layers before the deferred compile (weights untouched,
-stock product); ``serve_when_idle`` checks the card and later rewrites the weights in place while nobody renders, so
-neither a load nor a picture waits and nothing is traced again. ``give_back`` restores the exact bf16 bits; every move,
-cast, copy and state dict goes through it. ``UNSLOTH_DIFFUSION_DENSE_SHORT_SUMS=0`` switches it off."""
+"""bf16 products as short fp16 sums on RTX 40 cards. Weights are rewritten in place; ``give_back`` restores the exact bf16 bits."""
 
 from __future__ import annotations
 
@@ -29,18 +23,15 @@ _CAPS = frozenset({(8, 9)})
 _DEVICE = "cuda"
 WRITES_ATTR = "_unsloth_short_sums_writes"
 _NAMES = ("transformer", "transformer_2", "unconditional_transformer")
-# Layers that see one row per picture or are too small to matter.
 _SKIP = re.compile(r"norm|modul|mod_|_mod|adaln|embed|time|lora_", re.IGNORECASE)
 _MIN_ELEMS = 1 << 20
 _CHUNK = 1 << 24
-# Entries that scaled fp16 cannot hold are kept beside the weight; a layer with more than this share stays as it is.
 _MAX_KEPT_SHARE = 1e-3
 _SCALE_ATTR = "_unsloth_short_sums_scale"
 _FLAG_ATTR = "_unsloth_short_sums_flag"
 _GROUP_ATTR = "_unsloth_short_sums_group"
 _OP_NAME = "unsloth_studio::bf16_short_sums_rt"
 
-# verify(): the kernel's error over that of one clean bf16 rounding, and the least gain over cuBLAS.
 _ERROR_RANDOM = 1.15
 _ERROR_OUTLIERS = 1.5
 _MIN_GAIN = 1.05
@@ -56,8 +47,8 @@ _CLASS: list = []
 _KERNELS: dict = {}
 _STORE: list = []
 _STATE: dict = {
-    "verdict": {},  # card -> {"ok": bool, ...}
-    "failed": {},  # card -> why a launch failed: its layers take the bf16 product from then on
+    "verdict": {},
+    "failed": {},
     "calls": 0,
     "op": None,
 }
@@ -68,7 +59,6 @@ def enabled() -> bool:
 
 
 def card_index(target: Any) -> Optional[int]:
-    """The card of ``target`` if the kernel is meant for it: one visible RTX 40, bf16. Never raises."""
     try:
         import torch
 
@@ -86,11 +76,8 @@ def card_index(target: Any) -> Optional[int]:
         from .diffusion_int8_attention_cuda import nvrtc_arch_supported
 
         return 0 if nvrtc_arch_supported(torch.cuda.get_device_capability(0)) else None
-    except Exception:  # noqa: BLE001 - unknown card: the stock product stays
+    except Exception:  # noqa: BLE001
         return None
-
-
-# ------------------------------------------------------------------------------------------------ the product
 
 
 def _kernels(index: int) -> dict:
@@ -122,7 +109,6 @@ def _aligned(t: Any) -> bool:
 
 
 def _launch(x: Any, w: Any, scale: Any, bias: Optional[Any]) -> Any:
-    """``x`` [M, K] bf16 times the scaled fp16 ``w`` [N, K]: [M, N] bf16. Both launches go to the current stream."""
     import torch
 
     from .diffusion_int8_attention_cuda import int_bits
@@ -177,7 +163,6 @@ def unpacked(w: Any, scale: Any) -> Any:
 def _run(x: Any, w: Any, bias: Optional[Any], scale: Any, flag: Any) -> Any:
     import torch.nn.functional as F
 
-    # another address: the weight was replaced by a plain bf16 one
     if int(flag) == 0 or int(flag) != w.data_ptr():
         return F.linear(x, w, bias)
     flat = x.reshape(-1, x.shape[-1])
@@ -186,7 +171,7 @@ def _run(x: Any, w: Any, bias: Optional[Any], scale: Any, flag: Any) -> Any:
             out = _launch(flat, w, scale, bias)
             _STATE["calls"] += 1
             return out.view(*x.shape[:-1], w.shape[0])
-        except Exception as exc:  # noqa: BLE001 - this card keeps the bf16 product
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
             _STATE["failed"][x.device.index] = f"{type(exc).__name__}: {exc}"[:500]
@@ -226,8 +211,7 @@ def linear_class() -> Any:
         op = _op()
 
         class ShortSumLinear(torch.nn.Linear):
-            """A bf16 Linear behind the op. Its weight keeps dtype and address when its bits become scaled fp16: the
-            flag (that address, or 0) says which they are, so compiled code stays valid."""
+            """A bf16 Linear behind the op; its weight keeps dtype and address, so compiled code stays valid."""
 
             def forward(self, x):
                 if self.weight.dtype is not torch.bfloat16:
@@ -305,16 +289,12 @@ def _retry_smaller(rows: int, step: Callable[[int], Any]) -> Any:
 
 
 class _Group:
-    """One weight storage: the linear that owns it and the linears that are row views of it."""
-
     def __init__(self, whole: Any, parts: list) -> None:
         import torch
 
         weight = whole.weight.data
         self.members = [(weakref.ref(whole), 0)] + [(weakref.ref(m), row) for m, row in parts]
-        self.kept: Optional[tuple] = (
-            None  # (flat places, their bf16 values) while the weight is scaled
-        )
+        self.kept: Optional[tuple] = None
         scale = torch.zeros(weight.shape[0], dtype = torch.float32, device = weight.device)
         cls = linear_class()
         for linear, first in ((whole, 0), *parts):
@@ -344,7 +324,6 @@ class _Group:
         )
 
     def flip(self, exponents: Any) -> bool:
-        """bf16 -> scaled fp16 in the same storage. False: too many entries would change, nothing written."""
         w = self.members[0][0]().weight.data
         kept = _lossy_entries(w, exponents)
         if kept[0].numel() > _MAX_KEPT_SHARE * w.numel():
@@ -357,14 +336,12 @@ class _Group:
         return True
 
     def give_back(self) -> bool:
-        """The exact bf16 bits again, in the same storage."""
         import torch
         with _LOCK:
             whole = self.members[0][0]()
             if self.kept is None:
                 return False
             if whole is None or not _flipped(whole):
-                # the joined layer or its weight is gone, its parts live on
                 with torch.inference_mode():
                     for linear, _first in self.linears():
                         if _flipped(linear):
@@ -378,7 +355,6 @@ class _Group:
                 w16 = _as_fp16(w)
 
                 def buffer(rows: int) -> Any:
-                    # before the first write: from here on nothing allocates
                     return torch.empty(
                         (min(rows, w.shape[0]), w.shape[1]), dtype = torch.float32, device = w.device
                     )
@@ -401,7 +377,6 @@ class _Group:
             return True
 
     def exact(self, linear: Any) -> Any:
-        """A copy of ``linear``'s bf16 weight."""
         first = next(row for m, row in self.linears() if m is linear)
         out = unpacked(_as_fp16(linear.weight.detach()), getattr(linear, _SCALE_ATTR))
         places, values = self.kept
@@ -412,7 +387,6 @@ class _Group:
 
 
 def _lossy_entries(w: Any, exponents: Any) -> tuple:
-    """(flat places, bf16 values) of the entries that scaled fp16 does not give back bit for bit. Reads only."""
     import torch
 
     one = torch.ones(exponents.shape, dtype = torch.float32, device = w.device)
@@ -429,7 +403,6 @@ def _lossy_entries(w: Any, exponents: Any) -> tuple:
 
 
 def _row_exponents(w: Any) -> Any:
-    """Per row the power of two that brings its largest magnitude to [8, 16) when divided out, as int32."""
     import torch
 
     top = torch.cat([part.abs().amax(1) for part in w.split(max(1, _CHUNK // w.shape[1]))])
@@ -440,7 +413,6 @@ def _row_exponents(w: Any) -> Any:
 
 
 def _scale_in_place(w: Any, exponents: Any) -> tuple:
-    """Turns the bf16 storage of ``w`` into scaled fp16; returns (that storage as fp16, the fp32 row scales)."""
     import torch
 
     one = torch.ones(exponents.shape, dtype = torch.float32, device = w.device)
@@ -492,12 +464,11 @@ def _span(t: Any) -> Optional[tuple]:
         start = int(t.data_ptr())
         last = sum((n - 1) * abs(s) for n, s in zip(t.shape, t.stride()))
         return (start, start + (last + 1) * t.element_size())
-    except Exception:  # noqa: BLE001 - a subclass without plain storage overlaps nothing convertible
+    except Exception:  # noqa: BLE001
         return None
 
 
 def _held(value: Any) -> Iterable[Any]:
-    """``value`` and, for a record kept in a tuple, list or dict, what it holds."""
     yield value
     if isinstance(value, dict):
         yield from value.values()
@@ -506,15 +477,13 @@ def _held(value: Any) -> Iterable[Any]:
 
 
 def _groups(root: Any, index: int) -> list:
-    """[(linear, [(part, first row), ...])]: every layer of the blocks whose weight nothing else uses. ``parts`` are
-    the to_q / to_k / to_v that a joined product (``_share_storage``) left as row views of its weight."""
     import torch
 
     from .diffusion_manual_cast import _first_float_owner
 
     first = _first_float_owner(root, ())
-    inside: dict = {}  # linear -> its name, joined ones under the name of the module that keeps them
-    uses: dict = {}  # id(tensor) -> [tensor, linears it is the weight of, other uses]
+    inside: dict = {}
+    uses: dict = {}
 
     def note(t: Any, linear: Any = None) -> None:
         entry = uses.setdefault(id(t), [t, [], 0])
@@ -594,7 +563,6 @@ def _groups(root: Any, index: int) -> list:
 
 
 def _resident(module: Any) -> bool:
-    """The whole denoiser lies on the card and no hook moves it."""
     from .diffusion_memory import _offload_groups
 
     if any(getattr(sub, "_hf_hook", None) is not None for sub in module.modules()):
@@ -637,8 +605,7 @@ def arm(
     target: Any,
     logger: Any = None,
 ) -> int:
-    """Puts the op into the denoiser's large bf16 layers, weights untouched; returns how many. After every pass that
-    joins or swaps layers, before the first trace. Never raises."""
+    """Puts the op into the denoiser's large bf16 layers, weights untouched; returns how many. Never raises."""
     index = card_index(target)
     if index is None or verdict(index) is False:
         return 0
@@ -646,7 +613,7 @@ def arm(
     try:
         from .diffusion_transformer_quant import transformer_is_quantised
         for module in denoisers(pipe):
-            # dense denoisers only: a quantised one has kernels of its own; adapters fold into the weights
+            # quantised ones have kernels of their own; adapters fold into the weights
             if (
                 transformer_is_quantised(module)
                 or not _resident(module)
@@ -656,7 +623,7 @@ def arm(
             for whole, parts in _groups(module, index):
                 _Group(whole, parts)
                 n += 1
-    except Exception as exc:  # noqa: BLE001 - an armed layer runs the stock product
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning("diffusion.dense_short_sums: stopped after %d layer(s): %s", n, exc)
     return n
@@ -677,8 +644,7 @@ def armed(pipe: Any) -> list:
 
 
 def flip(pipe: Any) -> int:
-    """Rewrites the armed weights for the kernel; returns how many layers. The caller holds the render lock and has
-    dropped recorded CUDA graphs. Each layer is either rewritten or untouched."""
+    """Rewrites the armed weights; returns how many layers. The caller holds the render lock and has dropped recorded CUDA graphs."""
     import torch
 
     n = 0
@@ -687,7 +653,6 @@ def flip(pipe: Any) -> int:
         if not groups:
             return 0
         exponents = [_row_exponents(g.members[0][0]().weight.data) for g in groups]
-        # one sync for the whole model
         usable = torch.stack([(e.abs() < 100).all() for e in exponents]).tolist()
         for group, exponent, ok in zip(groups, exponents, usable):
             n += bool(ok and group.flip(exponent))
@@ -695,7 +660,6 @@ def flip(pipe: Any) -> int:
 
 
 def give_back(pipe: Any, disarm: bool = True) -> int:
-    """The exact bf16 weights again; ``disarm``: and stock Linear layers. The caller has dropped recorded CUDA graphs."""
     import torch
 
     groups = armed(pipe)
@@ -707,9 +671,6 @@ def give_back(pipe: Any, disarm: bool = True) -> int:
                     linear.__dict__.pop(attr, None)
                 linear.__class__ = torch.nn.Linear
     return n
-
-
-# --------------------------------------------------------------------------------------------- is it worth it
 
 
 def _store() -> Any:
@@ -726,7 +687,6 @@ def _store() -> Any:
 
 
 def verdict(index: int) -> Optional[bool]:
-    """Whether the kernel serves card ``index``; None = not checked yet."""
     if _STATE["failed"].get(index):
         return False
     known = _STATE["verdict"].get(index)
@@ -741,8 +701,7 @@ def verdict(index: int) -> Optional[bool]:
 
 
 def cache_fields(target: Any, *, dense: bool) -> dict:
-    """What a compile-cache key gains when a dense load gets the op: its graphs are other graphs, and a bundle saved
-    without them would be found, not fit, and never be replaced. Empty otherwise, so other keys hold."""
+    """Extra key fields for a dense load with the op, so a bundle saved without its graphs is not reused. Empty otherwise."""
     index = card_index(target) if dense else None
     if index is None or verdict(index) is False:
         return {}
@@ -754,8 +713,6 @@ def _error(out: Any, exact: Any) -> float:
 
 
 def _operands(kind: str, device: str, m: int, k: int, n: int) -> tuple:
-    """bf16 (x, w): token rows and weight rows of spread-out size; ``outliers``: a few input channels and weight
-    entries far above the rest, and a mean, as real activations have."""
     import torch
 
     g = torch.Generator(device = device).manual_seed(11)
@@ -778,8 +735,7 @@ def _scaled(w: Any) -> tuple:
 
 
 def _exact_on_integers(device: str) -> bool:
-    """Integer operands: every fp16 sum of 64 and the total are exact, so the kernel must match bit for bit. An odd
-    row count, a last tile of 44 rows, with and without bias."""
+    """Integer operands: every fp16 sum of 64 and the total are exact, so the kernel must match bit for bit."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(5)
@@ -803,7 +759,6 @@ def _exact_on_integers(device: str) -> bool:
 
 
 def _race(x: Any, w: Any, w16: Any, scale: Any) -> tuple:
-    """(cuBLAS ms, kernel ms, every round's gain), mirrored, on a card that has worked for ``_AWAKE_S``."""
     import torch
     import torch.nn.functional as F
 
@@ -833,7 +788,7 @@ def _race(x: Any, w: Any, w16: Any, scale: Any) -> tuple:
 
 
 def verify(index: int) -> Optional[dict]:
-    """Checks and times the kernel on the card, about a second; keeps the verdict. None: no verdict (no memory now)."""
+    """Checks and times the kernel on the card; keeps the verdict. None: no verdict (no memory now)."""
     import torch
     import torch.nn.functional as F
 
@@ -873,7 +828,7 @@ def verify(index: int) -> Optional[dict]:
                     info["gain"] = round(sorted(gains)[len(gains) // 2], 3)
                     info["ok"] = info["gain"] >= _MIN_GAIN and min(gains) >= 1.0
                 x = w = None
-        except Exception as exc:  # noqa: BLE001 - no kernel on this card
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 return None
             info["ok"], info["why"] = False, f"{type(exc).__name__}: {exc}"[:500]
@@ -881,7 +836,7 @@ def verify(index: int) -> Optional[dict]:
         if "why" not in info:
             try:
                 _store().put(f"cuda:{index}", "verdict", info)
-            except Exception:  # noqa: BLE001 - measured again by the next process
+            except Exception:  # noqa: BLE001
                 pass
         return info
 
@@ -897,9 +852,7 @@ def serve_when_idle(
     engaged: Callable[[], None],
     logger: Any = None,
 ) -> Optional[threading.Thread]:
-    """A thread that works only while nobody does: checks the card after the first picture, rewrites the weights once
-    the deferred profile runs. ``renders``: pictures made with this load, None once it is gone. ``compiled``: the
-    profile is on and its compile over. ``before`` / ``engaged``: around the rewriting."""
+    """Thread that rewrites the weights only while nobody renders; ``renders`` gives None once the load is gone."""
     index = card_index(target)
     if index is None or verdict(index) is False:
         return None
@@ -907,7 +860,6 @@ def serve_when_idle(
     del pipe
 
     def step() -> bool:
-        """One piece of work under the render lock; True = nothing is left to do."""
         from .diffusion_cuda_graph import hold_device_off_capture
         with hold_device_off_capture(index) as safe:
             if not safe:
@@ -960,10 +912,9 @@ def serve_when_idle(
             if not lock.acquire(blocking = False):
                 continue
             try:
-                # the profile may have changed since
                 if (verdict(index) is None or compiled()) and step():
                     return
-            except Exception as exc:  # noqa: BLE001 - the stock product stays
+            except Exception as exc:  # noqa: BLE001
                 if logger is not None:
                     logger.warning("diffusion.dense_short_sums: stopped: %s", exc)
                 return

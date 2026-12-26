@@ -123,13 +123,11 @@ def same(a, b):
 
 
 def engage(root):
-    """arm + flip: (layers with the op, layers whose weights were rewritten)."""
     pipe = pipe_of(root)
     return ds.arm(pipe, None), ds.flip(pipe)
 
 
 def spread(root):
-    """Entries far below their row's largest one, signed zeros and tiny values: what scaled fp16 cannot all hold."""
     for i, m in enumerate(m for m in root.modules() if isinstance(m, nn.Linear)):
         g = torch.Generator().manual_seed(i)
         w = m.weight.data
@@ -158,7 +156,6 @@ def test_weight_rows_are_scaled_by_powers_of_two_in_the_same_storage():
     assert (top[rows] >= 8).all() and (top[rows] < 16).all() and top[5] == 0
     assert (torch.frexp(scale).mantissa == 0.5).all()
     back = ds.unpacked(w16, scale)
-    # only entries more than 2^17 below their row's largest lose bits
     small = before.float().abs() < before.float().abs().amax(1, keepdim = True) * 2.0**-17
     assert torch.equal(torch.where(small, 0, back), torch.where(small, 0, before))
 
@@ -191,10 +188,8 @@ def test_only_large_block_layers_are_served(card):
     root = net()
     before = weights(root)
     assert ds.arm(pipe_of(root), None) == 10
-    # armed only: the weights and the products are the stock ones until nobody renders
     assert same(weights(root), before) and torch.equal(root(tokens()), net()(tokens()))
     assert converted(root) == sorted(f"blocks.{i}.{n}" for i in range(2) for n in SERVED)
-    # the model still reports its own dtype
     assert next(root.parameters()).dtype is BF16
 
 
@@ -234,7 +229,6 @@ def test_joined_qkv_and_its_parts_share_one_scaled_weight(card):
     for got, single, stock in zip(joined(x).chunk(3, dim = -1), (p(x) for p in parts), want):
         assert torch.equal(got, single)
         assert ((got - stock).float().norm() / stock.float().norm()) < 0.01
-    # a move of one part gives the shared weight back for all of them
     assert torch.equal(bits(parts[1]._unsloth_short_sums_group.exact(parts[1])), before[1])
     parts[1].to("cpu")
     assert all(torch.equal(bits(p.weight.data), b) for p, b in zip(parts, before))
@@ -254,13 +248,12 @@ def test_the_parts_come_back_after_their_joined_layer_is_gone(card):
     assert engage(root) == (8, 8)
     del attn.__dict__[_QKV_ATTR], joined
     gc.collect()
-    ds.flip(pipe_of(root))  # nothing left to rewrite, no error
+    ds.flip(pipe_of(root))
     assert ds.give_back(pipe_of(root)) == 8
     assert same(weights(root), before) and converted(root) == []
 
 
 def test_parts_with_storage_of_their_own_are_not_rewritten(card):
-    """A move to the host and back between ``arm`` and ``flip`` ends the sharing."""
     from core.inference.diffusion_zimage_fused import _share_storage
 
     root, x = net(), tokens()
@@ -294,10 +287,8 @@ def test_a_weight_somebody_else_reads_is_not_touched(card):
     attn.__dict__["_record"] = (
         attn.to_q.weight.data[:7],
     )  # a raw view, as Qwen-Image-2.1's joined MLP keeps
-    block.up.weight = nn.Parameter(
-        root.blocks[0].up.weight.data, requires_grad = False
-    )  # tied by storage
-    block.attn.to_k.weight = block.attn.to_v.weight  # tied by parameter
+    block.up.weight = nn.Parameter(root.blocks[0].up.weight.data, requires_grad = False)
+    block.attn.to_k.weight = block.attn.to_v.weight
     kept = {n: m.weight.data.clone() for n, m in root.named_modules() if isinstance(m, nn.Linear)}
     engage(root)
     names = converted(root)
@@ -323,14 +314,14 @@ def test_a_replaced_weight_runs_the_stock_product(card):
 
 @pytest.mark.parametrize("disarm", [True, False])
 def test_give_back_restores_every_bit(card, monkeypatch, disarm):
-    monkeypatch.setattr(ds, "_CHUNK", 100 * K)  # several pieces with a shorter last one
+    monkeypatch.setattr(ds, "_CHUNK", 100 * K)
     root, x = spread(net()), tokens()
     before, want = weights(root), root(x)
     where = root.blocks[0].up.weight.data_ptr()
     assert engage(root) == (10, 10)
     assert not same(weights(root), before)
     group = root.blocks[0].up._unsloth_short_sums_group
-    assert group.kept[0].numel() > 0  # some entries really needed keeping
+    assert group.kept[0].numel() > 0
     assert ds.give_back(pipe_of(root), disarm = disarm) == 10
     assert same(weights(root), before) and torch.equal(root(x), want)
     assert root.blocks[0].up.weight.data_ptr() == where
@@ -340,11 +331,10 @@ def test_give_back_restores_every_bit(card, monkeypatch, disarm):
     assert ds.give_back(pipe_of(root)) == 0
     if disarm:
         assert not any("short_sums" in k for m in root.modules() for k in m.__dict__)
-        assert engage(root) == (10, 10)  # and once more
+        assert engage(root) == (10, 10)
 
 
 def test_weights_come_back_when_the_card_is_full(card, monkeypatch):
-    """After a memory shortage the denoiser moves to the host: there may be no room for the usual buffer."""
     root = spread(net())
     before = weights(root)
     engage(root)
@@ -383,7 +373,7 @@ def test_casts_moves_copies_and_state_dicts_see_the_real_weight(card):
     twin = copy.deepcopy(root)
     assert converted(twin) == [] and same(weights(twin), before)
     assert torch.equal(twin(x), stock(x))
-    assert ds._flipped(root.blocks[0].up)  # reading it changed nothing
+    assert ds._flipped(root.blocks[0].up)
     root.float()
     assert root.blocks[0].up.weight.dtype is torch.float32
     assert torch.equal(root.blocks[0].up.weight, stock.blocks[0].up.weight.float())
@@ -391,7 +381,6 @@ def test_casts_moves_copies_and_state_dicts_see_the_real_weight(card):
 
 
 def test_a_lora_added_later_gets_stock_layers(card):
-    """What ``_apply_loras`` does before an adapter: exact bf16 weights in plain Linears, which can fold."""
     peft = pytest.importorskip("peft")
     from core.inference import diffusion as dmod
 
@@ -408,7 +397,6 @@ def test_a_lora_added_later_gets_stock_layers(card):
     model = peft.inject_adapter_in_model(peft.LoraConfig(r = 4, target_modules = ["up"]), root)
     base = model.blocks[0].up.get_base_layer()
     assert type(base) is nn.Linear and torch.equal(bits(base.weight.data), before["blocks.0.up"])
-    # and with an adapter in place nothing is armed
     assert ds.arm(pipe_of(root), None) == 0
 
 
@@ -427,7 +415,6 @@ def test_compiled_blocks_keep_the_product_as_one_call(card, monkeypatch):
         first = block(x)
         assert len(calls) == 2 * n == 6
         block(tokens(rows = 91))
-        # rewriting the weights and giving them back asks for no new trace
         with torch.compiler.set_stance("fail_on_recompile"):
             assert ds.flip(pipe) == 10
             got = block(x)
@@ -510,7 +497,6 @@ def test_cards(monkeypatch, target, caps, cards, want):
 
 @pytest.fixture
 def idle(card, monkeypatch):
-    """serve_when_idle on a machine that is idle at once; returns the load it watches."""
     from core.inference import diffusion_gguf_int8 as gguf
     from core.inference import diffusion_vae_fold_race as race
     from core.rag import conversation_archive
@@ -565,7 +551,6 @@ def until(check, seconds = 10):
 
 
 def test_all_work_waits_for_idle_time(idle):
-    """Nothing before the first picture; the weights only after the compile; never while a picture holds the lock."""
     before = weights(idle.root)
     idle.start()
     time.sleep(0.2)
