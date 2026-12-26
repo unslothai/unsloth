@@ -10195,25 +10195,25 @@ def kto_trainer_align_completion_logps(function_name, function):
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_align_completion_logps)
 
 
-# KTO cuts its KL pairs from neighbouring rows and never shuffles before TRL 1.20. With both answers of a prompt
-# side by side, a batch of 2 gets its own rows back as the "mismatched" pairs.
-_KTO_KL_ROWS = re.compile(
-    r"^([ \t]+)# (?:Get KL datasets|Add KL completions) if needed", flags = re.MULTILINE
-)
-
-
+# Backport TRL #7707 before neighbouring answers become KTO's KL pairs.
 def kto_trainer_shuffle_rows_once(function_name, function):
-    """Shuffles the training rows once before the KL pairs are cut, the line TRL 1.20 added (trl#7707)."""
-    if function_name == "__init__":  # TRL < 1.3
+    if "dataset.shuffle(" in function:
+        return function
+    if function_name == "__init__":
         shuffle = "train_dataset = train_dataset.shuffle(seed = args.seed)"
-    elif function_name == "_prepare_dataset" and "dataset.shuffle(" not in function:
+    elif function_name == "_prepare_dataset":
         shuffle = (
             'if dataset_name == "train" and isinstance(dataset, Dataset): '
             "dataset = dataset.shuffle(seed = args.seed)"
         )
     else:
         return function
-    return _KTO_KL_ROWS.sub(rf"\g<1>{shuffle}\n\g<0>", function, count = 1)
+    return re.sub(
+        r"(?m)^([ \t]+)if self\.calculate_KL:",
+        rf"\g<1>{shuffle}\n\g<0>",
+        function,
+        count = 1,
+    )
 
 
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_shuffle_rows_once)
