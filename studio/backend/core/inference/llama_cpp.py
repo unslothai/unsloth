@@ -12696,7 +12696,7 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
-_HIP_BIT_MASK_UBATCH_MIN_CTX = 190720
+_HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
