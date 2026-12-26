@@ -32,7 +32,7 @@ from pydantic import (
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -6014,7 +6014,7 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        # What the largest connected model takes; the loaded family's own limit is checked later.
+        # What the largest connected model takes; local models stop at MAX_REQUEST_IMAGES.
         max_length = 15,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
@@ -6249,6 +6249,14 @@ class DiffusionGenerateRequest(BaseModel):
         if value % 16 != 0:
             raise ValueError("must be a multiple of 16")
         return value
+
+    @model_validator(mode = "after")
+    def _local_image_count(self) -> "DiffusionGenerateRequest":
+        if not self.provider_id and len(self.reference_images or []) > MAX_REQUEST_IMAGES - 1:
+            raise ValueError(
+                f"reference_images holds at most {MAX_REQUEST_IMAGES - 1} images on a local model"
+            )
+        return self
 
     @model_validator(mode = "after")
     def _xy_single_image_cells(self) -> "DiffusionGenerateRequest":
