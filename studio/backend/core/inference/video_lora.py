@@ -837,6 +837,33 @@ def _studio_sidecar_alpha(path: str) -> Optional[tuple[int, float]]:
     return (rank, alpha) if rank > 0 and alpha > 0 else None
 
 
+# Header keys of files whose factors already hold alpha / rank.
+_BAKED_ALPHA_KEYS = ("baked_scale", "alpha_tensors", "alpha_normalized")
+# Layouts whose own loaders read alpha beside each layer only, so a file without one runs at alpha = rank there.
+_H3_FOREIGN_KEYS = ("diffusion_model.", "lora_unet_")
+# LightX2V's first Turbo LoRA states no alpha at all: (rank, alpha) of its recipe. A plain pick of the repo loads it.
+_H3_UNSTATED_ALPHA = {"minimax_h3_fl2v_turbo_4step_v0.1.safetensors": (128, 8.0)}
+
+
+def _h3_header_alpha(path: str) -> Optional[tuple[Optional[int], float]]:
+    """(rank or None, alpha) from the file's own header, the only place LightX2V's Turbo LoRAs state it."""
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework = "pt", device = "cpu") as f:
+            header = f.metadata() or {}
+        if any(key in header for key in _BAKED_ALPHA_KEYS):
+            return None
+        if "alpha" not in header:
+            return _H3_UNSTATED_ALPHA.get(Path(str(path)).name)
+        alpha = float(header["alpha"])
+        rank = header.get("rank") or header.get("lora_rank")
+        rank = None if rank is None else int(rank)
+    except Exception:  # noqa: BLE001 - no alpha in the header, or not a number
+        return None
+    return (rank, alpha) if math.isfinite(alpha) and alpha > 0 else None
+
+
 def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
     import re
     for key, value in (patterns or {}).items():
@@ -863,6 +890,13 @@ def read_deltas(
         state = load_file(str(path))
         meta = _file_metadata(str(path))
         sidecar = None if meta else _studio_sidecar_alpha(str(path))
+        header = None
+        if (
+            family == _H3_FAMILY
+            and not meta
+            and not any(k.startswith(_H3_FOREIGN_KEYS) for k in state)
+        ):
+            header = _h3_header_alpha(str(path))
         parts: dict = {}
         for key, tensor in state.items():
             name = key
@@ -899,6 +933,8 @@ def read_deltas(
                 alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(rank)
             elif sidecar is not None and sidecar[0] == r:
                 alpha = sidecar[1]
+            elif header is not None and header[0] in (None, r):
+                alpha = header[1]
             else:
                 alpha = float(
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
