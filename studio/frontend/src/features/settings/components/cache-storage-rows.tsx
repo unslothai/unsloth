@@ -136,7 +136,6 @@ export function useCacheStorage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
-  // Counts installed measurements the user asked for, so the free space can be read again with them.
   const [measured, setMeasured] = useState(0);
 
   // Only the newest measurement installs itself.
@@ -324,7 +323,6 @@ export function HuggingFaceCacheFolders({
     setError(null);
     setOpen((value) => !value);
   };
-  // The last rows stay up while a new measurement loads: collapsing would move the Clear buttons below.
   const outdated = disabled || rowsVersion !== version;
   return (
     <div className="mt-1 min-w-0">

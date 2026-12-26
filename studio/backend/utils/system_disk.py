@@ -85,7 +85,6 @@ def _probe(key: str) -> None:
 
 
 def expire_models_disk_reading() -> None:
-    """After files were deleted: the next poll measures again."""
     with _lock:
         for key, (_at, reading) in list(_readings.items()):
             _readings[key] = (None, reading)

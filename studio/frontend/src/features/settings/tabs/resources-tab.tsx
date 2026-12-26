@@ -339,7 +339,6 @@ export function ResourcesTab() {
   const cache = useCacheStorage();
   const systemInfo = useSystemInfo({
     pollMs: liveUpdates ? POLL_MS : undefined,
-    // With live updates off nothing else would read the free space again after a Clear.
     revision: cache.measured,
   });
   const storageSectionRef = useRef<HTMLElement | null>(null);

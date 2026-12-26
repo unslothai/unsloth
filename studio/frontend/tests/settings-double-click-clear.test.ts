@@ -38,7 +38,6 @@ const inventory = (caches: Entry[]) => ({
 
 type Purge = (keys: string[]) => Promise<unknown>;
 
-/** The real rows and hook in real React; `buttons` lists every button from top to bottom. */
 async function mount(first: unknown, purgeCaches: Purge, breakdown?: () => Promise<unknown>) {
   const Plain = ({ children }: { children?: React.ReactNode }) =>
     h("div", null, children);
@@ -50,7 +49,6 @@ async function mount(first: unknown, purgeCaches: Purge, breakdown?: () => Promi
     onClick?: () => void;
   }) => {
     const label = String(React.Children.toArray(props.children).at(-1));
-    // The details button is the first one of the list.
     if (/details/i.test(label)) drawn = [];
     drawn.push({
       label,
@@ -141,7 +139,6 @@ for (const [state, after] of [
       page.clears().map((button) => button.disabled),
       [true, false, false],
     );
-    // Opened again, the list is by size once more.
     await page.press("hideDetailsAction");
     await page.press("detailsAction");
     await page.press("clearOneAction", 0);
@@ -209,7 +206,6 @@ test("a Clear asks for the free space again, also with live updates off", async 
   };
   const root = createRoot(createContainer() as unknown as Element);
   await act(async () => root.render(h(Free, { revision: 0 })));
-  // The first read is still under way when the cache is cleared: its answer is the old number.
   free = 35;
   await act(async () => root.render(h(Free, { revision: 1 })));
   await act(async () => answers.shift()?.());
@@ -229,7 +225,6 @@ test("lists that delete without asking ignore the second half of a double click"
   click({ detail: 2 });
   assert.equal(deleted, 1);
   click({ detail: 1 });
-  // A key press has no click count.
   click({ detail: 0 });
   assert.equal(deleted, 3);
   for (const [path, action] of [

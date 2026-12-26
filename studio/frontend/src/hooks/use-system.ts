@@ -347,7 +347,6 @@ interface UseSystemInfoOptions {
   enabled?: boolean;
   gpuFollowsPoll?: boolean;
   probeLoraPrecision?: boolean;
-  /** A new number reads again at once, polling or not. */
   revision?: number;
 }
 
