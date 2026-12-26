@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""ptxas rejects ld eviction hints below sm_70, so the indexed RoPE kernel crashed on Maxwell
-and Pascal ("Modifier '.evict_first' on 'ld' requires .target sm_70"). Compiles for the old
-targets with Triton's own ptxas: no old GPU needed."""
+"""ptxas rejects ld eviction hints below sm_70; Triton's own ptxas needs no old GPU."""
 
 import pytest
 import torch

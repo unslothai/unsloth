@@ -10,7 +10,6 @@ export function QueueResumeIcon({ className = "size-6" }: { className?: string }
       className={className}
       aria-hidden="true"
     >
-      {/* Box centred, then 1/12 of its width right: a triangle's weight sits toward its flat side. */}
       <path
         fillRule="evenodd"
         transform="translate(1.15 0)"

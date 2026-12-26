@@ -259,6 +259,40 @@ def test_qk_a_recheck_oom_keeps_the_render_and_settles_unstored(env, monkeypatch
     assert _stored_files(env["dir"]) == []
 
 
+def test_qk_the_kernel_in_use_is_logged_once_and_again_when_a_later_race_settles_it(
+    env, monkeypatch
+):
+    from core.inference import video_minimax_h3_qknorm_log as QL
+
+    lines = []
+
+    class _Log:
+        def info(self, msg, *args):
+            lines.append(msg % args)
+
+    monkeypatch.setattr(QL, "_LOGGED", {})
+    _scripted(monkeypatch, Q, [_QK_CONTENDED, _QK_QUIET])
+    for t in (0.0, 0.1, 2.0, 60.0):
+        env["clock"].now = 1000.0 + t
+        _qk_verdict()
+        QL.log_choice(_Log())
+    assert len(lines) == 2
+    assert (
+        "runs the fused kernel (fused 0.14 / rope 0.15 / stock 0.05 ms when timed; to be"
+        in lines[0]
+    )
+    assert "runs the fused kernel (fused 0.2 / rope 0.5 / stock 1.0 ms when timed)" in lines[1]
+    # a new process reads the stored race: logged with its times, not raced again
+    calls = _scripted(monkeypatch, Q, [])
+    Q._VERDICTS.clear()
+    Q._STORE.forget()
+    QL._LOGGED.clear()
+    _qk_verdict()
+    QL.log_choice(_Log())
+    assert calls == [] and lines[2] == lines[1]
+    assert "video_minimax_h3_qknorm_log.py" not in Q.PERSIST_SOURCES
+
+
 # RTX 6000 Ada, 40 first races of one build: rope / fused 0.90 to 1.39. This is the one that put rope first.
 _QK_NEAR_TIE = _qk({"stock": 0.14131, "fused": 0.05325, "rope": 0.04813})
 _QK_USUAL = _qk({"stock": 0.18451, "fused": 0.0471, "rope": 0.05837})

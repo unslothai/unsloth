@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The remote-code gate assumed a local target is a folder. A JSON file path loads as the config itself
-(AutoConfig reads it and imports its auto_map, here from another Hub repo), and a folder named *.gguf
-is a model folder, not a llama.cpp file: both must be read for auto_map."""
+"""Local JSON files and *.gguf folders both need an auto_map scan."""
 
 import json
 

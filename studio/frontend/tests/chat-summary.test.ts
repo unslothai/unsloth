@@ -4,7 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { threadSources } from "../src/features/chat/lib/chat-summary.ts";
+import {
+  SUMMARY_SECTIONS,
+  moveSection,
+  summaryOrder,
+  threadSources,
+} from "../src/features/chat/lib/chat-summary.ts";
 
 test("sources are the user's attachments and cited pages, newest first, each once", () => {
   const source = (url: string) => ({ type: "source", sourceType: "url", url });
@@ -19,4 +24,13 @@ test("sources are the user's attachments and cited pages, newest first, each onc
   ]);
   assert.deepEqual(sources.map(({ id }) => id), ["link:https://b.test/", "link:https://a.test/", "attachment:a2", "attachment:a1"]);
   assert.deepEqual(sources.slice(2).map((entry) => entry.kind === "attachment" && entry.image), [null, "data:x"]);
+});
+
+test("a saved section order survives junk, and a key steps over a hidden section", () => {
+  for (const saved of [null, "x", ["gone", 3]]) assert.deepEqual(summaryOrder(saved), SUMMARY_SECTIONS);
+  const order = summaryOrder(["tasks", "gone", "environment", "tasks", "changes"]);
+  assert.deepEqual(order, ["tasks", "outputs", "sources", "connectors", "environment", "changes", "activity"]);
+  const shown = ["tasks", "environment", "changes"];
+  assert.deepEqual(moveSection(order, shown, "environment", "ArrowUp").filter((id) => shown.includes(id)), ["environment", "tasks", "changes"]);
+  assert.equal(moveSection(order, shown, "tasks", "ArrowUp"), order);
 });

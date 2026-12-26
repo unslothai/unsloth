@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Finds curated side models outside the active HF cache: the other known caches, then the account's custom folders,
-each listed and probed under the Model Hub's per-folder budget (they can sit on slow or dead mounts)."""
-
 from __future__ import annotations
 
 import os
@@ -20,10 +17,10 @@ logger = get_logger(__name__)
 
 _LOCATION_TTL_SECONDS = 2.0
 _location_lock = threading.Lock()
-# (row key, path, recursive, kind): kind "cache" is a Hub cache root, "folder" a custom folder.
+# kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
 _location_rows_memo: dict[str, tuple[float, tuple[_Row, ...]]] = {}
-# Keyed by kind too: a known cache that is also a custom folder is listed both ways (repos only, and loose files).
+# Keyed by kind too: a known cache that is also a custom folder is listed both ways.
 _location_listings_memo: dict[tuple[str, str, str], tuple[float, "LocationListing"]] = {}
 _LOCATION_MEMO_MAX = 256
 _T = TypeVar("_T")
@@ -32,8 +29,7 @@ _C = TypeVar("_C")
 
 @dataclass(frozen = True)
 class LocationListing:
-    """Lowercased ``models--*`` dir -> Hub caches holding it, and file name -> directories holding it. A Hub cache root
-    lists only its repos; a custom folder lists what the Model Hub scans there."""
+    """A Hub cache root lists only its repos; a custom folder lists what the Model Hub scans there."""
 
     hub_caches: dict[str, tuple[Path, ...]]
     file_dirs: dict[str, tuple[Path, ...]]
@@ -91,7 +87,6 @@ def _entry_is(entry: os.DirEntry, kind: str) -> bool:
 
 
 def _build_custom_folder_listing(path: Path, recursive: bool) -> LocationListing:
-    """Uses the Model Hub's folder-scan rules so a model is found exactly where the Model Hub lists it."""
     from hub.services.models.local_inventory import _MAX_CUSTOM_FOLDER_ENTRIES, nested_scan_roots
     from hub.utils.inventory_scan import scan_folder_hf_caches
 
@@ -140,9 +135,9 @@ def _build_custom_folder_listing(path: Path, recursive: bool) -> LocationListing
                 if hub_cache == directory
                 else _list_entries(hub_cache, _MAX_CUSTOM_FOLDER_ENTRIES),
             )
-        # Loose files one level down: the Model Hub lists a sub-folder holding a GGUF as a model.
+        # The Model Hub lists a sub-folder holding a GGUF as a model.
         note_subdir_files(subdirs(entries))
-    # <publisher>/<model>/: the Model Hub's LM Studio scan lists it even when not recursive, under one entry budget.
+    # The Model Hub's LM Studio scan lists <publisher>/<model>/ even when not recursive.
     budget = _MAX_CUSTOM_FOLDER_ENTRIES - len(root_entries)
     for publisher in subdirs(root_entries):
         if budget <= 0:
@@ -157,7 +152,7 @@ def _build_custom_folder_listing(path: Path, recursive: bool) -> LocationListing
 
 
 def _build_cache_listing(root: Path) -> LocationListing:
-    # Every repo: a cache with more than the custom-folder entry cap must not lose the one asked for.
+    # Uncapped: a cache over the custom-folder entry cap must not lose the repo asked for.
     repos = [
         entry.name.lower()
         for entry in _list_entries(root, None)
@@ -167,7 +162,6 @@ def _build_cache_listing(root: Path) -> LocationListing:
 
 
 def _bounded(key: str, work: Callable[[], _T]) -> Optional[_T]:
-    """``work()`` under the Model Hub's per-folder budget; None on timeout, failure, or an already slow location."""
     from hub.services.models.local_inventory import run_custom_folder_bounded_sync
     from utils.paths.scan_folder_health import STATUS_SLOW, scan_folder_status
 
@@ -185,7 +179,7 @@ def _norm_key(path: Path | str) -> str:
 
 
 def _known_cache_rows() -> list[_Row]:
-    """Non-active caches chat loads search. Paths are not resolved here: a dead mount would hang before the budget."""
+    """Paths are not resolved here: a dead mount would hang before the budget."""
     from core.inference.stt_sidecar import _active_hf_hub_cache
     from hub.utils.paths import hf_default_cache_dir, legacy_hf_cache_dir
     from utils.hf_cache_settings import known_hf_hub_cache_candidates
@@ -223,8 +217,7 @@ def _custom_folder_rows() -> list[_Row]:
 def search_other_locations(
     candidates: Callable[[LocationListing], Iterable[_C]], probe: Callable[[_C], Optional[_T]]
 ) -> Optional[_T]:
-    """First non-None ``probe(candidate)`` over each non-active location's ``candidates(listing)``. A location whose
-    memoised listing names no candidate is skipped without touching the disk."""
+    """A location whose memoised listing names no candidate is skipped without touching the disk."""
     scope = account_scope()
     rows = _memo_get(_location_rows_memo, scope)
     if rows is None:
@@ -263,7 +256,6 @@ def search_other_locations(
 
 
 def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Optional[_T]:
-    """``lookup(hub_cache)`` on the active cache, then on every other Hub cache holding *repo*."""
     from core.inference.stt_sidecar import _active_hf_hub_cache
 
     found = lookup(Path(_active_hf_hub_cache()))

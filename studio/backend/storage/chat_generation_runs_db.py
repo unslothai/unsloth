@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transactional state and cursor events for durable Studio chat generations."""
-
 from __future__ import annotations
 
 import hashlib
@@ -15,15 +13,21 @@ import time
 import weakref
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Optional, Union
 
-from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
+from storage.studio_db import (
+    get_connection,
+    insert_server_chat_message,
+    on_wal_keeper_closed,
+    reclaim_free_space,
+)
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 TERMINAL_STATUSES = frozenset({"cancelled", "completed", "failed"})
 ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
+_TERMINAL_EVENTS = frozenset(f"run.{status}" for status in TERMINAL_STATUSES)
 _EVENTS_LOCK = threading.RLock()
 
 
@@ -36,24 +40,32 @@ class _RunWaiters:
         self.parked = 0
 
 
-# Per run, so a commit wakes only that run's followers.
 _RUN_WAITERS: dict[str, _RunWaiters] = {}
 _RUN_TOMBSTONE_PREFIX = "chat-generation-run-tombstone:"
 ChatGenerationEventInput = Union[tuple[str, dict[str, Any]], tuple[str, dict[str, Any], int]]
 
-# Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
+# Long enough for every connected tab to finish its replay.
+_PRUNE_AFTER_MS = 60 * 60 * 1000
+_PRUNE_BATCH_EVENTS = 2000
+# Between batches, so a reply being streamed or saved gets the write lock.
+_PRUNE_PAUSE_SECONDS = 0.01
+# The shrinking rewrite blocks writes (sends fail after 5s), so large ones wait until chats sit unused.
+_PRUNE_MAX_REWRITE_BYTES = 128 * 1024 * 1024
+_PRUNE_MAX_UNUSED_REWRITE_BYTES = 1024 * 1024 * 1024
+_PRUNE_UNUSED_SECONDS = 30 * 60
+# The computer may sleep between sweeps, so cap what each adds.
+_PRUNE_UNUSED_STEP_SECONDS = 2 * 60
+# Per database: (chat history revision, time read, seconds unchanged).
+_chat_use: dict[Path, tuple[Optional[int], float, float]] = {}
+
 _schema_ready: set[Path] = set()
 _schema_lock = threading.Lock()
 
-# One reusable connection per (thread, account): opening one costs far more than the query.
-# Keyed by account id, not resolved path, which is free (see _connect).
+# One connection per (thread, account), keyed by account id, not resolved path.
 _pool = threading.local()
 
 
 class _PoolEntry:
-    """One thread's cached connection. A real object rather than a dict so it can be weak-referenced
-    and so its finalizer can close the connection when the owning thread goes away."""
-
     __slots__ = ("key", "conn", "busy", "schema_ready", "generation", "_closer", "__weakref__")
 
     def __init__(self, key: str, conn: sqlite3.Connection, schema_ready: Any, generation: int):
@@ -62,21 +74,15 @@ class _PoolEntry:
         self.busy = True
         self.schema_ready = schema_ready
         self.generation = generation
-        # Runs when the last reference goes; for short-lived threads, that is at thread-local teardown.
+        # Runs when the last reference goes, e.g. at thread-local teardown.
         self._closer = weakref.finalize(self, _close_quietly, conn, os.getpid())
 
     def release(self) -> None:
-        """Close now, and disarm the finalizer so it cannot close it a second time."""
         self._closer()
 
 
 class _Borrowed:
-    """A cached connection whose ``close()`` returns it to the cache instead of closing it.
-
-    Every caller already pairs ``_connect()`` with ``close()`` in a ``finally``, so honouring that
-    contract while keeping the handle open is what keeps reuse local instead of a rewrite of
-    fourteen call sites.
-    """
+    """close() returns the cached connection to the cache, since every _connect() caller calls it."""
 
     __slots__ = ("_conn", "_key", "_released")
 
@@ -89,13 +95,13 @@ class _Borrowed:
         if self._released:
             return
         object.__setattr__(self, "_released", True)
-        # Before the lock: a connection left mid-transaction would leak work to the next borrower.
+        # A connection left mid-transaction would leak work to the next borrower.
         reusable = True
         try:
             if self._conn.in_transaction:
                 self._conn.rollback()
         except Exception:
-            # Transaction still open: parking it would let the next borrower commit this caller's work.
+            # Still in a transaction: the next borrower could commit this caller's work.
             reusable = False
         park = False
         with _pool_lock:
@@ -105,7 +111,6 @@ class _Borrowed:
                     entry.busy = False
                     park = True
                 else:
-                    # Invalidated during this borrow or unusable after a failed rollback: release the file either way.
                     _pool.entry = None
                     _unregister_locked(entry)
         if not park:
@@ -118,14 +123,13 @@ class _Borrowed:
         setattr(self._conn, name, value)
 
 
-# Held WEAKLY: the sweeper runs on a fresh daemon thread every 60s, so strong refs leak FDs.
-# Needed so retirement can close idle handles it does not own (Windows refuses the rename).
+# Weak refs so dead sweeper threads leak no FDs; listed so retirement can close idle handles (Windows rename).
 _pool_registry: list[weakref.ref[_PoolEntry]] = []
 _pool_generation = 0
 _pool_lock = threading.Lock()
 
 
-# Closing or freeing a handle in a forked child can block on a lock held when it forked.
+# Closing or freeing a handle in a forked child can block on a lock held at fork.
 _inherited_by_fork: list[sqlite3.Connection] = []
 
 
@@ -140,7 +144,7 @@ def _close_quietly(conn: sqlite3.Connection, owner_pid: int) -> None:
 
 
 def _live_entries_locked() -> list[_PoolEntry]:
-    """Every entry still alive, dropping refs whose thread has gone. Caller holds ``_pool_lock``."""
+    """Caller holds _pool_lock."""
     live: list[_PoolEntry] = []
     surviving: list[weakref.ref[_PoolEntry]] = []
     for ref in _pool_registry:
@@ -153,7 +157,7 @@ def _live_entries_locked() -> list[_PoolEntry]:
 
 
 def _unregister_locked(entry: _PoolEntry | None) -> None:
-    """Drops entry and dead refs; caller holds _pool_lock. Not a weakref callback: GC could fire it while the non-reentrant lock is held."""
+    """Caller holds _pool_lock. No weakref callback: GC could fire it while that lock is held."""
     surviving: list[weakref.ref[_PoolEntry]] = []
     for ref in _pool_registry:
         alive = ref()
@@ -164,7 +168,7 @@ def _unregister_locked(entry: _PoolEntry | None) -> None:
 
 
 def _discard_all_pooled() -> None:
-    """Closes every pooled connection, idle ones at once; one in use is closed by its borrower on return, since yanking it would fail that query."""
+    """A busy connection is closed by its borrower on return; closing it now would fail its query."""
     global _pool_generation
     with _pool_lock:
         _pool_generation += 1
@@ -193,29 +197,26 @@ def now_ms() -> int:
 
 
 def reset_schema_state_for_tests() -> None:
-    # Tests delete each home, so a cached handle to a removed db would leak across tests.
     _discard_all_pooled()
     with _schema_lock:
         _schema_ready.clear()
 
 
 def _database_path(conn: sqlite3.Connection) -> Path:
-    """The file this connection opened, so polling paths do not resolve the account root twice."""
     row = conn.execute("PRAGMA database_list").fetchone()
     return Path(row[2]) if row and row[2] else studio_db_path()
 
 
 def _connect() -> sqlite3.Connection:
-    """Not the resolved path (tests pin zero root resolutions on a warm connect). Paired with _schema_ready: an account id alone cannot see a moved home."""
+    """Key by account id, not path: tests pin zero root resolutions on a warm connect."""
     key = current_account_id() or ""
     reuse = None
     superseded = None
-    # Under the lock, or an invalidator can close this entry between the check and the busy flip.
+    # Under the lock, or an invalidator can close this entry before the busy flip.
     with _pool_lock:
         generation_before = _pool_generation
         entry = getattr(_pool, "entry", None)
         if entry is not None and entry.generation != _pool_generation:
-            # Invalidated while this thread was elsewhere; _discard_all_pooled already closed it.
             _pool.entry = None
             entry = None
         if entry is not None and not entry.busy:
@@ -223,7 +224,6 @@ def _connect() -> sqlite3.Connection:
                 entry.busy = True
                 reuse = entry.conn
             else:
-                # A different account or a moved home: the cached handle must not be reused.
                 superseded = entry.conn
                 _unregister_locked(entry)
                 _pool.entry = None
@@ -238,14 +238,13 @@ def _connect() -> sqlite3.Connection:
         entry = None
 
     conn, migrated = _prepare_connection()
-    # Unmigrated connections are never pooled so migration retries; nested _connect gets its own, since sharing would merge two callers into one transaction.
+    # Never pool unmigrated or nested connections: migration must retry, transactions must not merge.
     if entry is None and migrated:
         with _pool_lock:
-            # Fenced on the generation read BEFORE preparing, or an invalidation during open is missed.
+            # Use the generation read BEFORE preparing, or an invalidation during open is missed.
             if _pool_generation == generation_before:
                 entry = _PoolEntry(key, conn, _schema_ready, generation_before)
                 _pool.entry = entry
-                # Drop refs from exited threads so the list does not grow without bound.
                 _unregister_locked(None)
                 _pool_registry.append(weakref.ref(entry))
                 return _Borrowed(conn, key)
@@ -253,7 +252,7 @@ def _connect() -> sqlite3.Connection:
 
 
 def _prepare_connection() -> tuple[sqlite3.Connection, bool]:
-    """Returns False while the lease ALTER is blocked, so the next call retries instead of skipping it."""
+    """Returns False while the lease ALTER is blocked, so the next call retries."""
     conn = get_connection(check_same_thread = False)
     db_path = _database_path(conn)
     if db_path in _schema_ready:
@@ -281,7 +280,7 @@ def _prepare_connection() -> tuple[sqlite3.Connection, bool]:
                 conn.commit()
                 _schema_ready.add(schema_path)
     except sqlite3.OperationalError:
-        # Writer holds the db; columns are additive, so migrate later instead of failing the read.
+        # A writer holds the db; columns are additive, so migrate later.
         conn.rollback()
     except Exception:
         conn.close()
@@ -295,12 +294,12 @@ _SPLICE_OK_SQL = "json_valid({0}) AND instr({0}, char(10))=0 AND instr({0}, char
 def _execute_splice(
     conn: sqlite3.Connection, query: str, column: str, params: tuple
 ) -> sqlite3.Cursor:
-    """Run query with {} as whether column is one line of valid JSON, safe to splice into a frame."""
+    """{} in query becomes a check that column is one line of valid JSON."""
     global _SPLICE_OK_SQL
     try:
         return conn.execute(query.format(_SPLICE_OK_SQL.format(column)), params)
     except sqlite3.OperationalError as exc:
-        # SQLite built without JSON1: re-encode every row, as the parsed read does.
+        # SQLite built without JSON1: re-encode every row.
         if "json_valid" not in str(exc):
             raise
         _SPLICE_OK_SQL = "0"
@@ -320,9 +319,9 @@ def _loads(value: str | None, fallback: Any) -> Any:
         return fallback
 
 
-# Outside retry identity so a retried create after a DST offset change still matches.
+# Outside retry identity, so a retry after a DST offset change still matches.
 TIMEZONE_HEADERS_FIELD = "timezone_headers"
-# Server-derived API monitor and usage-receipt attribution; not a credential or part of retry identity.
+# Server-derived attribution; not a credential or part of retry identity.
 API_MONITOR_ORIGIN_FIELD = "api_monitor_via_api_key"
 CHAT_MODEL_FIELD = "use_chat_model"
 
@@ -363,14 +362,14 @@ def canonical_request(
     return request_json, hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-def _run_fields(row: sqlite3.Row, request_payload: Any) -> dict[str, Any]:
+def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "threadId": row["thread_id"],
         "userMessageId": row["user_message_id"],
         "assistantMessageId": row["assistant_message_id"],
         "requestHash": row["request_hash"],
-        "requestPayload": request_payload,
+        "requestPayload": _loads(row["request_json"], {}),
         "status": row["status"],
         "cancelRequested": bool(row["cancel_requested"]),
         "lastEventSeq": int(row["last_event_seq"]),
@@ -383,25 +382,15 @@ def _run_fields(row: sqlite3.Row, request_payload: Any) -> dict[str, Any]:
     }
 
 
-def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
-    return _run_fields(row, _loads(row["request_json"], {}))
+# Older runs hold the whole request in their own row.
+_REQUEST_JSON_SQL = "COALESCE(q.request_json, r.request_json)"
+_RUNS_SQL = "chat_generation_runs r LEFT JOIN chat_generation_requests q ON q.run_id=r.id"
+# Must precede r.*, whose request_json lacks messages: name lookup takes the first match.
+_SELECT_RUN = f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.* FROM {_RUNS_SQL}"
 
 
-def _run_json_from_row(row: sqlite3.Row) -> str:
-    """json.dumps(_run_from_row(row), ensure_ascii=False, separators=(",", ":")) without parsing
-    request_json: canonical_request's output is a fixed point of loads then dumps with these options."""
-    fields = _run_fields(row, None)
-    keys = list(fields)
-    split = keys.index("requestPayload")
-    head, tail = (
-        json.dumps(
-            {key: fields[key] for key in part},
-            ensure_ascii = False,
-            separators = (",", ":"),
-        )
-        for part in (keys[:split], keys[split + 1 :])
-    )
-    return f'{head[:-1]},"requestPayload":{row["request_json"]},{tail[1:]}'
+def _request_without_messages(request: dict[str, Any]) -> str:
+    return _dumps_payload({key: value for key, value in request.items() if key != "messages"})
 
 
 def _apply_anthropic_workspace_event(
@@ -425,7 +414,7 @@ def _apply_anthropic_workspace_event(
     ):
         return
     applied = run["anthropic_workspace_applied"]
-    # SQL NULL means no write from this run. The JSON value null records a cleared workspace.
+    # SQL NULL means no write from this run; JSON null records a cleared workspace.
     expected = (
         request.get("anthropic_code_exec_container_id")
         if applied is None
@@ -467,7 +456,7 @@ def _append_events_locked(
                 run_id,
                 seq,
                 event_type,
-                # The events route splices this text into SSE frames as is, so it must stay its encoding.
+                # The events route splices this text into SSE frames as is, so it must stay _dumps_payload output.
                 _dumps_payload(payload),
                 created,
             ),
@@ -485,7 +474,6 @@ def _append_events_locked(
 
 
 def _missing_lease_columns(exc: sqlite3.OperationalError) -> bool:
-    """Lets pre-migration behaviour run while the lease ALTER is blocked, not abort with no such column."""
     message = str(exc).lower()
     return "no such column" in message and (
         "progress_at" in message or "progress_tokens" in message
@@ -493,7 +481,7 @@ def _missing_lease_columns(exc: sqlite3.OperationalError) -> bool:
 
 
 def _touch_progress_locked(conn: sqlite3.Connection, run_id: str, tokens: int) -> None:
-    """Stamps progress per flush, monotonic: progress_at is MAX(stored, now) so a clock step back cannot age a live run; updated_at also moves."""
+    """progress_at is MAX(stored, now), so a clock step back cannot age a live run."""
     now = now_ms()
     try:
         conn.execute(
@@ -505,7 +493,6 @@ def _touch_progress_locked(conn: sqlite3.Connection, run_id: str, tokens: int) -
             (now, now, max(0, int(tokens)), run_id),
         )
     except sqlite3.OperationalError as exc:
-        # Migration pending: the run ages out on started_at/created_at, as the sweep falls back to.
         if not _missing_lease_columns(exc):
             raise
 
@@ -516,7 +503,7 @@ def _commit(
     notify: bool = False,
     run_id: str | None = None,
 ) -> None:
-    """notify wakes run_id's waiters, or every waiter when run_id is None."""
+    """run_id=None wakes every waiter."""
     conn.commit()
     if notify:
         with _EVENTS_LOCK:
@@ -535,6 +522,7 @@ def _sync_assistant_status_locked(
     run_id: str,
     status: str,
     quote_cut: bool = False,
+    repeating: bool = False,
 ) -> None:
     row = conn.execute(
         """SELECT r.assistant_message_id, r.finish_reason, m.metadata_json
@@ -560,7 +548,9 @@ def _sync_assistant_status_locked(
     elif status == "failed":
         metadata["incomplete"] = {"reason": "interrupted"}
     elif status == "completed":
-        if row["finish_reason"] == "length":
+        if repeating:
+            metadata["incomplete"] = {"reason": "repeating"}
+        elif row["finish_reason"] == "length":
             metadata["incomplete"] = {"reason": "length"}
         elif quote_cut:
             metadata["incomplete"] = {"reason": "quote_cut"}
@@ -582,7 +572,6 @@ def create_run(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[dict[str, Any], bool]:
-    """``roleplay`` is the character turn stored on the reply's ``metadata.roleplay``."""
     request_json, request_hash = canonical_request(
         thread_id = thread_id,
         user_message_id = user_message_id,
@@ -596,7 +585,7 @@ def create_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         if existing is not None:
@@ -708,7 +697,7 @@ def create_run(
                     user_message_id,
                     assistant_message_id,
                     request_hash,
-                    request_json,
+                    _request_without_messages(request_payload),
                     worker_token,
                     created,
                     created,
@@ -726,8 +715,12 @@ def create_run(
                     "This thread already has an active generation"
                 ) from exc
             raise
+        conn.execute(
+            "INSERT INTO chat_generation_requests (run_id, request_json) VALUES (?, ?)",
+            (run_id, request_json),
+        )
         _append_events_locked(conn, run_id, [("run.created", {"status": "queued"})])
-        row = conn.execute("SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(row), True
     except Exception:
@@ -742,12 +735,12 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict[str, Any] | N
     try:
         if owner_subject is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND owner_subject=?",
+                f"{_SELECT_RUN} WHERE id=? AND owner_subject=?",
                 (run_id, owner_subject),
             ).fetchone()
         return _run_from_row(row) if row is not None else None
@@ -756,7 +749,6 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict[str, Any] | N
 
 
 def get_run_state(run_id: str) -> dict[str, Any] | None:
-    """Status, lastEventSeq and updatedAt of get_run's row, without reading or parsing request_json."""
     conn = _connect()
     try:
         row = conn.execute(
@@ -770,32 +762,6 @@ def get_run_state(run_id: str) -> dict[str, Any] | None:
             "lastEventSeq": int(row["last_event_seq"]),
             "updatedAt": int(row["updated_at"]),
         }
-    finally:
-        conn.close()
-
-
-def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
-    """get_run_state fields plus get_run row as compact JSON text, without parsing request_json; an
-    invalid request_json is re-encoded so the route never splices unparseable or frame-splitting
-    text."""
-    conn = _connect()
-    try:
-        row = _execute_splice(
-            conn,
-            "SELECT *, {} AS splice_ok FROM chat_generation_runs WHERE id=?",
-            "request_json",
-            (run_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        state = {
-            "status": row["status"],
-            "lastEventSeq": int(row["last_event_seq"]),
-            "updatedAt": int(row["updated_at"]),
-        }
-        if row["splice_ok"]:
-            return state, _run_json_from_row(row)
-        return state, json.dumps(_run_from_row(row), ensure_ascii = False, separators = (",", ":"))
     finally:
         conn.close()
 
@@ -815,17 +781,16 @@ def get_worker_token(run_id: str) -> str | None:
 def get_worker_run(
     run_id: str, worker_token: str | None = None
 ) -> tuple[dict[str, Any], str, str] | None:
-    """Return one fenced producer snapshot and its owner from the same row read."""
     conn = _connect()
     try:
         if worker_token is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+                f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
                 (run_id, worker_token),
             ).fetchone()
         if row is None:
@@ -836,7 +801,7 @@ def get_worker_run(
 
 
 def touch_progress(run_id: str) -> None:
-    """Covers loads and downloads before the first token, which would otherwise age out and be reaped."""
+    """Covers loads and downloads before the first token, which would otherwise be reaped."""
     conn = _connect()
     try:
         _touch_progress_locked(conn, run_id, 0)
@@ -846,7 +811,6 @@ def touch_progress(run_id: str) -> None:
 
 
 def get_progress(run_id: str) -> tuple[int | None, int] | None:
-    """(last progress timestamp, tokens streamed) for one run, or None if unknown."""
     conn = _connect()
     try:
         try:
@@ -877,7 +841,7 @@ def list_active(thread_id: str) -> list[dict[str, Any]]:
     conn = _connect()
     try:
         rows = conn.execute(
-            """SELECT * FROM chat_generation_runs
+            f"""{_SELECT_RUN}
                WHERE thread_id=?
                  AND status IN ('queued','running','cancelling')
                ORDER BY created_at, id""",
@@ -907,7 +871,7 @@ def append_events(
             conn.commit()
             return []
         sequences = _append_events_locked(conn, run_id, batch)
-        # Also the lease renewal: output reaching the db is what this sweep counts as progress.
+        # Also renews the lease: output reaching the db counts as progress.
         _touch_progress_locked(conn, run_id, sum(1 for event in batch if event[0] == "chunk"))
         _commit(conn, notify = True, run_id = run_id)
         return sequences
@@ -958,7 +922,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        sql = "SELECT * FROM chat_generation_runs WHERE id=?"
+        sql = f"{_SELECT_RUN} WHERE id=?"
         args: tuple[Any, ...] = (run_id,)
         if owner_subject is not None:
             sql += " AND owner_subject=?"
@@ -968,7 +932,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             conn.commit()
             return None
         status = row["status"]
-        # A terminal run may still owe a research bind; that bind checks cancel_requested under its lock.
+        # A terminal run may still owe a research bind, which checks cancel_requested.
         if (
             status in {"completed", "failed"}
             and not row["cancel_requested"]
@@ -978,9 +942,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
                 "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
                 (now_ms(), run_id),
             )
-            row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
-            ).fetchone()
+            row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)
@@ -1007,7 +969,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             _append_events_locked(conn, run_id, [("run.cancelling", {"status": "cancelling"})])
             _sync_assistant_status_locked(conn, run_id, "cancelling")
         updated_row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)
@@ -1028,6 +990,7 @@ def finish_run(
     error: str | None = None,
     pending_events: Iterable[ChatGenerationEventInput] = (),
     quote_cut: bool = False,
+    repeating: bool = False,
 ) -> dict[str, Any] | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
@@ -1035,7 +998,7 @@ def finish_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+            f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
             (run_id, worker_token),
         ).fetchone()
         if row is None:
@@ -1063,9 +1026,9 @@ def finish_run(
                WHERE id=?""",
             (status, finish_reason, error, completed, completed, run_id),
         )
-        _sync_assistant_status_locked(conn, run_id, status, quote_cut)
+        _sync_assistant_status_locked(conn, run_id, status, quote_cut, repeating)
         updated = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)
@@ -1084,9 +1047,7 @@ def list_events(
     *,
     raw: bool = False,
 ) -> list[dict[str, Any]]:
-    """raw=True returns the stored text as "payloadJson": it is already _dumps_payload output, the SSE
-    route's encoding. Rows that are not one line of valid JSON (corrupt, hand edited, NaN) are
-    re-encoded so the route never splices text the client cannot parse or that splits the frame."""
+    """raw=True returns stored "payloadJson"; rows unsafe to splice into SSE are re-encoded."""
     conn = _connect()
     try:
         if raw:
@@ -1159,7 +1120,7 @@ def wait_for_events(
 def reconcile_runs(
     *, error: str = "Unsloth restarted during generation", stale_after_ms: int | None = None
 ) -> list[str]:
-    """Without stale_after_ms all active runs settle, else only stale-lease runs; partial output survives since content and event log are never rewritten."""
+    """Without stale_after_ms, all active runs settle, live ones included."""
     conn = _connect()
     settled: list[str] = []
     try:
@@ -1169,7 +1130,6 @@ def reconcile_runs(
                  WHERE status IN ('queued','running','cancelling')"""
         args: tuple[Any, ...] = ()
         if stale_after_ms is not None:
-            # Fall back to started_at/created_at so a producer wedged before its first token ages out.
             sql += " AND COALESCE(progress_at, started_at, created_at) <= ?"
             args = (completed - int(stale_after_ms),)
         try:
@@ -1177,7 +1137,7 @@ def reconcile_runs(
         except sqlite3.OperationalError as exc:
             if not _missing_lease_columns(exc):
                 raise
-            # Without lease columns, falling back to started_at would reap a live run by total age.
+            # Without lease columns, started_at would reap a live run by total age.
             if stale_after_ms is not None:
                 conn.rollback()
                 return []
@@ -1188,7 +1148,6 @@ def reconcile_runs(
             ).fetchall()
         for row in rows:
             run_id = row["id"]
-            # A recorded Stop is settled as cancelled, not reported as a backend failure.
             if str(row["status"]) == "cancelling" or bool(row["cancel_requested"]):
                 status, finish_reason, message = "cancelled", "cancelled", None
                 terminal = ("run.cancelled", {"status": status, "finishReason": finish_reason})
@@ -1202,7 +1161,7 @@ def reconcile_runs(
                        updated_at=?, completed_at=? WHERE id=?""",
                 (status, finish_reason, message, completed, completed, run_id),
             )
-            # Marks the assistant message incomplete, which releases the frontend's generating state.
+            # This releases the frontend's generating state.
             _sync_assistant_status_locked(conn, run_id, status)
             settled.append(str(run_id))
         _commit(conn, notify = bool(settled))
@@ -1216,3 +1175,106 @@ def reconcile_runs(
 
 def reconcile_orphaned_runs(error: str = "Unsloth restarted during generation") -> int:
     return len(reconcile_runs(error = error))
+
+
+def _saved_in_full(conn: sqlite3.Connection, run_id: str, message_id: str) -> bool:
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    metadata = _loads(row["metadata_json"], {}) if row is not None else {}
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("generationRunId") == run_id
+        and metadata.get("generationSettled") is True
+    )
+
+
+def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], bool]) -> bool:
+    """Newest first, so a half-pruned run still replays the start of its reply."""
+    row = conn.execute(
+        """SELECT seq FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' ORDER BY seq DESC LIMIT 1""",
+        (run_id,),
+    ).fetchone()
+    last_chunk = int(row["seq"]) if row is not None else 1
+    for after in range(
+        last_chunk - _PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS, -_PRUNE_BATCH_EVENTS
+    ):
+        if should_stop():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """DELETE FROM chat_generation_events
+               WHERE run_id=? AND seq>? AND event_type='chunk'""",
+            (run_id, after),
+        )
+        if after <= 0:
+            conn.execute("DELETE FROM chat_generation_requests WHERE run_id=?", (run_id,))
+            row = conn.execute(
+                "SELECT request_json FROM chat_generation_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            request = _loads(row["request_json"], {}) if row is not None else {}
+            if isinstance(request, dict) and "messages" in request:
+                conn.execute(
+                    "UPDATE chat_generation_runs SET request_json=? WHERE id=?",
+                    (_request_without_messages(request), run_id),
+                )
+        conn.commit()
+        time.sleep(_PRUNE_PAUSE_SECONDS)
+    return True
+
+
+def _chats_unused() -> bool:
+    """Not judged by chat timestamps: those use the browser's clock, and a long reply keeps its start time."""
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT revision FROM chat_history_revisions WHERE scope=''").fetchone()
+    finally:
+        conn.close()
+    revision = row["revision"] if row is not None else None
+    path, now = studio_db_path(), time.monotonic()
+    seen, checked, unused = _chat_use.get(path, (revision, now, 0.0))
+    unused = unused + min(now - checked, _PRUNE_UNUSED_STEP_SECONDS) if revision == seen else 0.0
+    _chat_use[path] = (revision, now, unused)
+    return unused >= _PRUNE_UNUSED_SECONDS
+
+
+def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
+    """An unsaved reply exists only in its chunks."""
+    cutoff = now_ms() - _PRUNE_AFTER_MS
+    conn = _connect()
+    try:
+        runs = conn.execute(
+            """SELECT r.id, r.assistant_message_id FROM chat_generation_runs r
+               WHERE EXISTS (SELECT 1 FROM chat_generation_events e
+                             WHERE e.run_id=r.id AND e.event_type='chunk')
+                  OR EXISTS (SELECT 1 FROM chat_generation_requests q WHERE q.run_id=r.id)"""
+        ).fetchall()
+        for run_id, message_id in runs:
+            last = conn.execute(
+                """SELECT event_type, created_at FROM chat_generation_events
+                   WHERE run_id=? ORDER BY seq DESC LIMIT 1""",
+                (run_id,),
+            ).fetchone()
+            if (
+                last is None
+                or last["event_type"] not in _TERMINAL_EVENTS
+                or last["created_at"] > cutoff
+                or is_followed(run_id)
+                or not _saved_in_full(conn, run_id, message_id)
+            ):
+                continue
+            if not _prune_run(conn, run_id, should_stop):
+                return
+            # Reclaim as we go: freeing many pages at once blocks writers.
+            reclaim_free_space(max_rewrite_bytes = 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    # Also with nothing pruned: a rewrite is put off while any work runs.
+    if not should_stop():
+        reclaim_free_space(
+            _PRUNE_MAX_UNUSED_REWRITE_BYTES if _chats_unused() else _PRUNE_MAX_REWRITE_BYTES
+        )

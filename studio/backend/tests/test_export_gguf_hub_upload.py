@@ -138,7 +138,6 @@ def _hub_doubles(calls, seen):
 
 
 def _export_backend(export_module, model_cls):
-    """An ExportBackend carrying only the attributes ``export_gguf`` reads."""
     backend = export_module.ExportBackend.__new__(export_module.ExportBackend)
     backend.current_model = model_cls()
     backend.current_tokenizer = object()
@@ -147,7 +146,6 @@ def _export_backend(export_module, model_cls):
 
 
 def _patch_hub(monkeypatch, export_module, calls, seen):
-    """Swap the Hub client, the model card and the write-dir resolver for test doubles."""
     hf_api, model_card = _hub_doubles(calls, seen)
     monkeypatch.setattr(export_module, "HfApi", hf_api)
     monkeypatch.setattr(export_module, "ModelCard", model_card)
@@ -160,7 +158,6 @@ def _push_gguf(
     quant = "Q4_K_M",
     **overrides,
 ):
-    """Export a GGUF and push it, with the upload fields these tests do not vary."""
     return backend.export_gguf(
         save_dir,
         quant,
@@ -350,7 +347,6 @@ def test_gguf_hub_export_allow_list_treats_gguf_names_literally(tmp_path, monkey
 
 
 def test_gguf_hub_export_skips_an_earlier_export_left_in_the_folder(tmp_path, monkeypatch):
-    """Only this run's GGUFs are published, even when the folder holds an older one."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_stale_backend",
@@ -394,7 +390,6 @@ def test_gguf_hub_export_skips_an_earlier_export_left_in_the_folder(tmp_path, mo
 
 
 def test_gguf_hub_export_leaves_a_stale_modelfile_behind(tmp_path, monkeypatch):
-    """A Modelfile from an earlier export points at another model; only a fresh one ships."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_stale_modelfile_backend",
@@ -430,7 +425,6 @@ def test_gguf_hub_export_leaves_a_stale_modelfile_behind(tmp_path, monkeypatch):
 
 
 def test_gguf_hub_export_does_not_publish_appledouble_companions(tmp_path, monkeypatch):
-    """A ._ companion beside a GGUF is Finder metadata, not a model file."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_appledouble_backend",
@@ -465,7 +459,6 @@ def test_gguf_hub_export_does_not_publish_appledouble_companions(tmp_path, monke
 
 @pytest.mark.parametrize("is_vlm", [True, False])
 def test_gguf_hub_export_card_carries_the_vlm_tag(tmp_path, monkeypatch, is_vlm):
-    """The Hub filters on vision-language-model, and only the exporter knows."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         f"test_export_gguf_hub_upload_vlm_{is_vlm}_backend",
@@ -555,7 +548,6 @@ def test_gguf_hub_export_makes_an_existing_repo_private_before_uploading(tmp_pat
 
 
 def test_gguf_hub_export_refuses_to_upload_when_privacy_cannot_be_confirmed(tmp_path, monkeypatch):
-    """A private=True export must fail rather than publish to a repo it cannot close."""
     module, backend, calls, seen = _visibility_backend(
         tmp_path, monkeypatch, "test_export_gguf_hub_upload_visibility_denied_backend"
     )
@@ -617,7 +609,6 @@ def test_gguf_hub_export_leaves_an_existing_private_repo_alone(tmp_path, monkeyp
 
 
 def test_gguf_hub_export_survives_a_model_card_failure(tmp_path, monkeypatch):
-    """The GGUFs are already committed by then, so losing the card must not fail the export."""
     module, backend, calls, seen = _visibility_backend(
         tmp_path, monkeypatch, "test_export_gguf_hub_upload_card_fails_backend"
     )
@@ -640,7 +631,6 @@ def test_gguf_hub_export_survives_a_model_card_failure(tmp_path, monkeypatch):
 
 
 def test_gguf_hub_export_reports_the_local_path_when_the_upload_fails(tmp_path, monkeypatch):
-    """A failed upload must not read as "re-run the hour-long conversion"."""
     module, backend, calls, seen = _visibility_backend(
         tmp_path, monkeypatch, "test_export_gguf_hub_upload_upload_fails_backend"
     )
@@ -670,7 +660,6 @@ def test_gguf_hub_export_reports_the_local_path_when_the_upload_fails(tmp_path, 
 def test_gguf_hub_export_fails_when_only_appledouble_companions_were_produced(
     tmp_path, monkeypatch
 ):
-    """A run that produced only Finder metadata has produced nothing publishable."""
     save_dir = tmp_path / "export"
     save_dir.mkdir(parents = True)
     (save_dir / "some-other-model.Q8_0.gguf").write_bytes(b"GGUF")
@@ -691,7 +680,6 @@ def test_gguf_hub_export_fails_when_only_appledouble_companions_were_produced(
 
 
 def test_gguf_hub_export_uses_the_canonical_repo_id_the_hub_returns(tmp_path, monkeypatch):
-    """The card must use the Hub-resolved repo id, else it advertises `llama-cli -hf model-gguf`."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_canonical_backend", "core/export/export.py", monkeypatch
@@ -744,7 +732,6 @@ def test_gguf_hub_export_uses_the_canonical_repo_id_the_hub_returns(tmp_path, mo
 def test_gguf_hub_export_reads_config_from_the_directory_the_exporter_reports(
     tmp_path, monkeypatch
 ):
-    """The merged checkpoint is not always under our temp root; unsloth reports where it went."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_reported_dir_backend", "core/export/export.py", monkeypatch
@@ -780,7 +767,6 @@ def test_gguf_hub_export_reads_config_from_the_directory_the_exporter_reports(
 
 
 def test_gguf_hub_export_uploads_a_modelfile_it_could_not_place_locally(tmp_path, monkeypatch):
-    """A read-only destination must not silently drop an artifact this run produced."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_modelfile_move_fails_backend",
@@ -824,7 +810,6 @@ def test_gguf_hub_export_uploads_a_modelfile_it_could_not_place_locally(tmp_path
 
 
 def test_push_only_gguf_export_still_delegates_to_push_to_hub_gguf(tmp_path, monkeypatch):
-    """Nothing built to upload, so push_to_hub_gguf stands and must get the token exactly once."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_push_only_backend", "core/export/export.py", monkeypatch
@@ -927,7 +912,6 @@ def test_gguf_hub_export_falls_back_to_studios_own_vlm_detection(tmp_path, monke
 
 
 def test_gguf_hub_export_trusts_the_exporter_over_studios_guess(tmp_path, monkeypatch):
-    """A CUDA exporter that reports is_vlm=False wins, even if Studio loaded it as vision."""
     _install_export_backend_stubs(monkeypatch)
     export_module = _load_module(
         "test_export_gguf_hub_upload_vlm_reported_wins_backend",
@@ -981,7 +965,6 @@ def test_gguf_hub_export_rejects_a_directory_where_a_gguf_should_land(tmp_path, 
 
 
 def test_gguf_hub_export_publishes_a_modelfile_blocked_by_a_directory(tmp_path, monkeypatch):
-    """A directory named Modelfile would nest it where the allow-list cannot match."""
     save_dir = tmp_path / "export"
     save_dir.mkdir(parents = True)
     (save_dir / "Modelfile").mkdir()
@@ -1039,10 +1022,8 @@ def test_gguf_hub_export_carries_a_current_reap_report_only(tmp_path, monkeypatc
     seen: dict = {}
     export_dir = tmp_path / "export"
     export_dir.mkdir()
-    # A reused folder: an older GGUF from another load, with its own report, stays as it is.
     (export_dir / "older.Q8_0.gguf").write_bytes(b"GGUF")
     (export_dir / "older.Q8_0.reap_report.json").write_text('{"kept_experts": {"older": [3]}}')
-    # And a report an earlier pruned export left for the file this export overwrites.
     (export_dir / "model.Q4_K_M.reap_report.json").write_text('{"kept_experts": {"old": [1]}}')
 
     class Model:
@@ -1068,7 +1049,7 @@ def test_gguf_hub_export_carries_a_current_reap_report_only(tmp_path, monkeypatc
     if pruned:
         data = report.read_text()
         assert '"old"' not in data and '"files": [\n  "model.Q4_K_M.gguf"\n ]' in data
-    # The other file's report is never touched, and a stale remote one for this file is deleted.
+    # Other files' reports are untouched; a stale remote one for this file is deleted.
     assert Path(output_path, "older.Q8_0.reap_report.json").is_file()
     assert seen["delete_patterns"] == ["model.Q4_K_M.reap_report.json"]
 

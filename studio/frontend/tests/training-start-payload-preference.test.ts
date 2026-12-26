@@ -132,7 +132,7 @@ test("a loss type of another method is never sent", () => {
   assert.deepEqual(preferenceLossTypes("orpo"), []);
 });
 
-test("preference runs turn off evaluation, packing, completion masking, offload and drafters", () => {
+test("preference runs turn off evaluation, packing, completion masking and drafters, and keep offload", () => {
   const payload = payloadFor({
     evalSteps: 0.1,
     earlyStoppingPatience: 3,
@@ -148,7 +148,9 @@ test("preference runs turn off evaluation, packing, completion masking, offload 
   assert.equal(payload.early_stopping_patience, 0);
   assert.equal(payload.packing, false);
   assert.equal(payload.train_on_completions, false);
-  assert.equal(payload.offload_layers, 0);
+  assert.equal(payload.offload_layers, "auto");
+  assert.equal(payloadFor({ offloadLayers: 6 }).offload_layers, 6);
+  assert.equal(payloadFor({ offloadLayers: 0 }).offload_layers, 0);
   assert.equal(payload.drafter, undefined);
   assert.equal(payload.lora_base_precision, "default");
 });
@@ -183,16 +185,21 @@ test("validation refuses preference settings the backend would refuse", () => {
     }),
     "studio.training.validation.preferencePromptLength",
   );
-  assert.equal(
-    errorFor({ modelType: "vision", isVisionModel: true }),
-    "studio.training.validation.preferenceTextOnly",
-  );
+  const vision = { modelType: "vision", isVisionModel: true } as const;
+  assert.equal(errorFor(vision), null);
+  for (const dataset of [{ isDatasetImage: true }, { isDatasetAudio: true }]) {
+    assert.equal(
+      errorFor({ ...vision, ...dataset }),
+      "studio.training.validation.preferenceTextOnly",
+    );
+  }
   assert.equal(
     errorFor({ datasetStreaming: true, maxSteps: 10 }),
     "studio.training.validation.preferenceTextOnly",
   );
   assert.notEqual(errorFor({}, "mac"), null);
   assert.equal(isPreferenceSupported("text", "cuda"), true);
+  assert.equal(isPreferenceSupported("vision", "cuda", { isVisionModel: true }), true);
   assert.equal(isPreferenceSupported("text", "mac"), false);
 });
 

@@ -9,6 +9,7 @@ import {
 } from "@/features/browser";
 import {
   type SurfaceHost,
+  type SurfaceId,
   setSurfaceHost,
   usePanelRunSettings,
   usePanelRunning,
@@ -16,26 +17,29 @@ import {
 } from "@/features/browser/surfaces";
 import { useShortcut } from "@/features/settings";
 import {
-  Activity01Icon,
+  ActivityIcon,
   CheckListIcon,
   FolderLibraryIcon,
+  Layers01Icon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import {
   ActivityBridge,
   ActivityPanel,
   useHasToolActivity,
   useToolsRunning,
 } from "./components/activity";
+import { useActivityDocked } from "./components/activity-sidebar";
 import {
   ChatFilesPanel,
   FilesProjectBridge,
   useFilesProjectId,
 } from "./components/chat-files-menu";
 import { SummaryBridge } from "./components/chat-summary";
+import { CreatePullDialog } from "./components/create-pull-dialog";
 import { EditsBridge } from "./components/edits";
 import { EditsPanel } from "./components/edits-panel";
 import { useChatProjects } from "./hooks/use-chat-projects";
@@ -142,9 +146,10 @@ const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
   icon: PlusMinusSquare01Icon,
-  title: "browser.surfaces.edits",
+  title: "browser.file.changes",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
+  shortcut: "openSidePanelChanges",
   useTarget: (given) => (useSurfaceHost(given).useHasEdits() ? EDITS : null),
   component: EditsPanel,
 });
@@ -152,7 +157,7 @@ registerSurface("edits", {
 const ACTIVITY = { surface: "activity" } as const;
 
 registerSurface("activity", {
-  icon: Activity01Icon,
+  icon: Layers01Icon,
   title: "browser.surfaces.activity",
   description: "browser.surfaces.activityDescription",
   empty: "browser.surfaces.activityEmpty",
@@ -165,6 +170,22 @@ registerSurface("activity", {
     return tools || plan || research ? ACTIVITY : null;
   },
   component: ActivityPanel,
+});
+
+const MONITOR = { surface: "monitor" } as const;
+const MonitorPanel = lazy(() => import("@/features/monitor").then((module) => ({ default: module.MonitorPanel })));
+
+registerSurface("monitor", {
+  icon: ActivityIcon,
+  title: "settings.resources.liveMonitor.title",
+  description: "settings.resources.description",
+  empty: "settings.resources.description",
+  useTarget: () => MONITOR,
+  component: ({ active }) => (
+    <Suspense fallback={null}>
+      <MonitorPanel active={active} />
+    </Suspense>
+  ),
 });
 
 const openView = (target: SurfaceTarget) => () =>
@@ -186,7 +207,17 @@ function WorkspaceShortcuts() {
     viewShortcut(activity),
   );
   useShortcut("openSidePanelFiles", openView(FILES), viewShortcut(true));
+  useShortcut(
+    "openSidePanelChanges",
+    openView(EDITS),
+    viewShortcut(host.useHasEdits()),
+  );
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
+  useShortcut(
+    "toggleSidePanel",
+    () => useBrowserStore.getState().togglePanel(),
+    viewShortcut(true),
+  );
   return null;
 }
 
@@ -200,11 +231,15 @@ function PanelRunningBridge() {
     const status = runId ? state.sessions[runId]?.run.status : undefined;
     return status !== undefined && !terminalResearchStatuses.has(status);
   });
-  const running = tools || side || research;
+  const beside = useActivityDocked();
   useEffect(() => {
-    usePanelRunning.setState({ running });
-  }, [running]);
-  useEffect(() => () => usePanelRunning.setState({ running: false }), []);
+    const running: SurfaceId[] = [];
+    if (tools || side || research) running.push("activity");
+    if (side) running.push("side");
+    if (research) running.push("research");
+    usePanelRunning.setState({ running, beside });
+  }, [tools, side, research, beside]);
+  useEffect(() => () => usePanelRunning.setState({ running: [], beside: false }), []);
   return null;
 }
 
@@ -219,6 +254,7 @@ export function WorkspaceBridges() {
       <PanelRunningBridge />
       <FilesProjectBridge />
       <SummaryBridge />
+      <CreatePullDialog />
     </>
   );
 }

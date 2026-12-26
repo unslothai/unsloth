@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Read aloud on the Unsloth model engine speaks with the loaded speech model (named, so one kept
-// beside the chat model answers), in a saved Audio voice, and keeps clips out of Speak's history.
-
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
@@ -24,6 +21,7 @@ type Adapter = {
     voiceId?: string,
     speechModel?: { path: string; variant?: string; automatic: boolean },
   ) => Promise<string>;
+  requestReplySpeech: (text: string, model: string, signal: AbortSignal) => Promise<string>;
 };
 
 type Reply = { status: number; body: unknown };
@@ -146,8 +144,29 @@ test("read aloud reports a failure that arrives after the padded reply started",
   await assert.rejects(adapter.generateStudioTtsAudio("hello"), /the speech engine stopped/);
 });
 
+test("a chat reply is read by the model that wrote it, even with a saved voice only a cloner can use", async () => {
+  const signal = new AbortController().signal;
+  const { adapter, listed, posted } = load("8f2c", undefined, undefined, { voices: { [KOKORO.toLowerCase()]: "af_heart" } });
+  assert.equal(await adapter.requestReplySpeech("hello", KOKORO, signal), "UklGRg==");
+  assert.deepEqual(listed, []);
+  assert.deepEqual(posted, [
+    {
+      messages: [{ role: "user", content: "hello" }],
+      stream: false,
+      persist: false,
+      max_tokens: MAX_TOKENS,
+      model: KOKORO,
+      voice: "af_heart",
+    },
+  ]);
+  const refused = load("", { status: 400, body: { detail: "No model loaded." } });
+  await assert.rejects(refused.adapter.requestReplySpeech("hello", KOKORO, signal), /HTTP 400/);
+  const late = load("", { status: 200, body: { _deferred_error: { status_code: 500, detail: "stopped" } } });
+  await assert.rejects(late.adapter.requestReplySpeech("hello", KOKORO, signal), /HTTP 500/);
+});
+
 test("read aloud warns only when the speech stops before the end of the reply", async () => {
-  const spoken = async (finishReason: string) => {
+  const spoken = async (finishReason: string, automatic: boolean) => {
     const { adapter, warnings } = load("", {
       status: 200,
       body: {
@@ -155,16 +174,22 @@ test("read aloud warns only when the speech stops before the end of the reply", 
         choices: [{ finish_reason: finishReason }],
       },
     });
+    if (automatic) {
+      await adapter.requestReplySpeech("a reply", KOKORO, new AbortController().signal);
+      return warnings;
+    }
     assert.equal(
       await adapter.generateStudioTtsAudio("a reply"),
       "data:audio/wav;base64,UklGRg==",
     );
     return warnings;
   };
-  const cut = await spoken("length");
-  assert.equal(cut.length, 1);
-  assert.match(cut[0], /before the end of the reply/);
-  assert.deepEqual(await spoken("stop"), []);
+  for (const automatic of [false, true]) {
+    const cut = await spoken("length", automatic);
+    assert.equal(cut.length, 1);
+    assert.match(cut[0], /before the end of the reply/);
+    assert.deepEqual(await spoken("stop", automatic), []);
+  }
 });
 
 test("read aloud sends the saved voice chosen in Settings", async () => {
@@ -300,8 +325,7 @@ test("no listing or no loaded speech model leaves the request on the active mode
 });
 
 test("a named speech model that was unloaded says to load it again", async () => {
-  // The server nests this refusal ({detail: {error: {message}}}); a plain string read showed
-  // "[object Object]".
+  // The server nests this refusal as {detail: {error: {message}}}.
   const { adapter } = load(
     "",
     {

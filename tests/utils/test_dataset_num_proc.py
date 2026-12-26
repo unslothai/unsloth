@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loaded straight off disk: the module is stdlib-only, so tests run where torch cannot import."""
-
 from __future__ import annotations
 
 import ast
@@ -26,7 +24,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = REPO_ROOT / "unsloth" / "dataset_num_proc.py"
 RL_PATH = REPO_ROOT / "unsloth" / "models" / "rl.py"
 
-# Zoo first so generated source does not import unsloth; this package as fallback.
 GENERATED_IMPORT_MODULE = "unsloth_zoo.dataset_num_proc"
 GENERATED_FALLBACK_MODULE = "unsloth.dataset_num_proc"
 GENERATED_IMPORT_NAME = "get_dataset_num_proc"
@@ -48,9 +45,8 @@ def dnp(monkeypatch):
     monkeypatch.delenv(module.NUM_PROC_ENV_VAR, raising = False)
     monkeypatch.delenv("LOCAL_WORLD_SIZE", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
-    # macOS is refused by policy, so pin a forking platform; platform tests override.
+    # macOS is refused by policy, so pin a forking platform.
     monkeypatch.setattr(module.sys, "platform", "linux")
-    # Pin memory at its sources: free RAM and cgroup clamps would otherwise skew counts.
     try:
         import psutil
         monkeypatch.setattr(
@@ -59,11 +55,11 @@ def dnp(monkeypatch):
     except ImportError:
         pass
     monkeypatch.setattr(module, "CGROUP_ROOT", "/nonexistent-cgroup-root-for-tests")
-    # Neutralise zoo readers by name; older zoos lack CGROUP_ROOT and read the real cgroup.
+    # Older zoos lack CGROUP_ROOT and read the real cgroup.
     try:
         from unsloth_zoo import hf_xet_tuning
     except Exception:
-        # A failed package import can leave the submodule cached, so read it from sys.modules.
+        # A failed package import can leave the submodule cached in sys.modules.
         hf_xet_tuning = sys.modules.get("unsloth_zoo.hf_xet_tuning")
     if hf_xet_tuning is not None:
         for name, neutral in (
@@ -82,7 +78,6 @@ def _force_start_method(monkeypatch, dnp, method):
 
 
 def _force_cpus(monkeypatch, dnp, count):
-    """Patch _usable_cpus: psutil alone misses the affinity mask and cgroup quota, which also cap it."""
     monkeypatch.setattr(dnp, "_usable_cpus", lambda: count)
 
 
@@ -110,23 +105,20 @@ def test_fork_start_method_honours_explicit_value(monkeypatch, dnp):
 
 @pytest.mark.parametrize("value", [1, 0, -4])
 def test_non_positive_and_one_normalise_to_none(monkeypatch, dnp, value):
-    # `1` is a trap: callers mean serial, datasets >= 4.0 builds a Pool(1).
+    # Callers mean serial by 1, but datasets >= 4.0 builds a Pool(1).
     _force_start_method(monkeypatch, dnp, "fork")
     assert dnp.get_dataset_num_proc(value) is None
 
 
 def test_serial_as_none_false_preserves_an_explicit_one(monkeypatch, dnp):
-    """Keep an explicit 1: a config None means auto-size downstream, which would inflate the worker
-    count."""
+    """A config None means auto-size downstream, so an explicit 1 must be kept."""
     _force_start_method(monkeypatch, dnp, "fork")
     assert dnp.get_dataset_num_proc(1, serial_as_none = False) == 1
-    # 0 and negatives map to the config serial sentinel (1), not None.
     assert dnp.get_dataset_num_proc(0, serial_as_none = False) == 1
     assert dnp.get_dataset_num_proc(-4, serial_as_none = False) == 1
 
 
 def test_config_layer_never_returns_none_while_forking_is_available(monkeypatch, dnp):
-    """On a fork host no path may return None, since downstream None means auto-size and re-inflates."""
     psutil = pytest.importorskip("psutil")
     _force_cpus(monkeypatch, dnp, 64)
 
@@ -141,20 +133,18 @@ def test_config_layer_never_returns_none_while_forking_is_available(monkeypatch,
 @pytest.mark.parametrize("method", ["spawn", "forkserver", None])
 @pytest.mark.parametrize("desired", [None, 1, 16])
 def test_config_layer_is_none_not_one_on_a_non_fork_start_method(monkeypatch, dnp, method, desired):
-    """On spawn-only hosts serial must be None, not 1: unpatched TRL maps would build a Pool(1)."""
+    """Serial must be None on spawn-only hosts: unpatched TRL maps would build a Pool(1)."""
     _force_start_method(monkeypatch, dnp, method)
     assert dnp.get_dataset_num_proc(desired, serial_as_none = False) is None
 
 
 def test_config_layer_env_forced_serial_is_none_on_a_non_fork_start_method(monkeypatch, dnp):
-    """UNSLOTH_DATASET_NUM_PROC=0 must not build a Pool(1) either."""
     _force_start_method(monkeypatch, dnp, "spawn")
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "0")
     assert dnp.get_dataset_num_proc(None, serial_as_none = False) is None
 
 
 def test_layering_config_then_map_site_is_correct(monkeypatch, dnp):
-    """Composing the two layers must land on the right value for each intent."""
     _force_start_method(monkeypatch, dnp, "fork")
     psutil = pytest.importorskip("psutil")
     _force_cpus(monkeypatch, dnp, 32)
@@ -206,12 +196,10 @@ def test_auto_value_clamped_by_available_memory(monkeypatch, dnp):
         "virtual_memory",
         lambda: type("m", (), {"available": 10 * 1024**3})(),
     )
-    # 10 GB free, half budgeted, ~1 GB per worker -> 5.
     assert dnp.get_dataset_num_proc(None) == 5
 
 
 def test_explicit_value_is_clamped_by_memory(monkeypatch, dnp, capsys):
-    """Explicit worker counts must also be memory-clamped; the old heuristic only bounded the auto path."""
     _force_start_method(monkeypatch, dnp, "fork")
     psutil = pytest.importorskip("psutil")
     monkeypatch.setattr(
@@ -336,7 +324,6 @@ def test_env_override_is_uncapped(monkeypatch, dnp):
     _force_start_method(monkeypatch, dnp, "fork")
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "100")
     assert dnp.get_dataset_num_proc(None) == 100
-    # Pin the memory clamp, or the fixture's room for 512 workers proves nothing.
     monkeypatch.setattr(dnp, "_affordable_workers", lambda: 2)
     assert dnp.get_dataset_num_proc(None) == 100
     assert dnp.get_dataset_num_proc(4) == 100
@@ -350,9 +337,7 @@ def test_invalid_env_override_is_ignored_with_a_warning(monkeypatch, dnp, capsys
 
 
 def test_start_method_probe_prefers_multiprocess_and_has_no_side_effects(dnp):
-    """datasets does `from multiprocess import Pool`, so `multiprocess` -- not
-    stdlib multiprocessing -- decides how map() spawns. Reading it must also not
-    pin the context, which would make a later set_start_method() raise."""
+    """Probe `multiprocess`, which datasets uses, without pinning its context."""
     multiprocess = pytest.importorskip("multiprocess")
     import multiprocessing
 
@@ -379,7 +364,6 @@ def test_start_method_probe_reports_an_explicit_setting(monkeypatch, dnp):
 
 
 def _fake_multiprocess(listed, default_name):
-    """A multiprocess stand-in with nothing pinned yet."""
     import types
 
     fake = types.ModuleType("multiprocess")
@@ -396,7 +380,7 @@ def _fake_multiprocess(listed, default_name):
 
 
 def test_start_method_probe_prefers_the_real_default_over_list_order(monkeypatch, dnp):
-    """On macOS multiprocess lists spawn first but defaults to fork; read the default, not the list."""
+    """On macOS multiprocess lists spawn first but defaults to fork."""
     import sys as _sys
 
     darwin_order = ["spawn", "fork", "forkserver"]
@@ -406,7 +390,7 @@ def test_start_method_probe_prefers_the_real_default_over_list_order(monkeypatch
 
 
 def test_macos_stays_in_process_even_though_multiprocess_forks(monkeypatch, dnp, capsys):
-    """macOS stays in-process: the probe reports fork, but forking there can crash with a threaded BLAS."""
+    """Forking on macOS can crash with a threaded BLAS."""
     _force_start_method(monkeypatch, dnp, "fork")
     monkeypatch.setattr(dnp, "_affordable_workers", lambda: 1000)
     monkeypatch.setattr(dnp.sys, "platform", "darwin")
@@ -424,7 +408,6 @@ def test_macos_stays_in_process_even_though_multiprocess_forks(monkeypatch, dnp,
 
 
 def test_start_method_probe_falls_back_to_list_order(monkeypatch, dnp):
-    """The default context is private, so an unreadable one must not raise."""
     import sys as _sys
 
     fake = _fake_multiprocess(["spawn", "fork"], None)
@@ -433,7 +416,6 @@ def test_start_method_probe_falls_back_to_list_order(monkeypatch, dnp):
 
 
 def test_start_method_probe_matches_the_pool_multiprocess_would_build(dnp):
-    """The probe must agree with multiprocess's own default on this host."""
     multiprocess = pytest.importorskip("multiprocess")
     if multiprocess.get_start_method(allow_none = True) is not None:
         pytest.skip("a start method is already pinned in this process")
@@ -444,7 +426,7 @@ def test_start_method_probe_matches_the_pool_multiprocess_would_build(dnp):
 
 
 def _rl_serial_as_none(tree, source, trainer_file):
-    """Evaluates rl.py's serial_as_none rule itself; a restated copy makes every case self-fulfilling."""
+    """Evaluates rl.py's own rule; a restated copy makes every case self-fulfilling."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "_serial_as_none":
             # Parenthesised: continuation lines alone are an IndentationError.
@@ -456,12 +438,10 @@ def _rl_serial_as_none(tree, source, trainer_file):
 
 
 def _rl_num_proc_snippet(trainer_file = "sft_trainer"):
-    """Evaluated, not literal_eval'd: the serial encoding depends on whether the trainer is patched."""
     source = RL_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "num_proc_check":
-            # Parenthesised: continuation lines alone are an IndentationError.
             expression = "(" + ast.get_source_segment(source, node.value) + ")"
             return eval(  # noqa: S307
                 expression, {"_serial_as_none": _rl_serial_as_none(tree, source, trainer_file)}
@@ -479,7 +459,6 @@ def test_rl_codegen_writes_back_without_collapsing_serial():
     ["dpo_trainer", "kto_trainer", "cpo_trainer", "orpo_trainer", "reward_trainer", "prm_trainer"],
 )
 def test_rl_codegen_keeps_serial_as_none_where_the_config_reaches_map(trainer_file):
-    """Trainers that pass the config to Dataset.map need serial None; a 1 there builds a Pool(1)."""
     assert "serial_as_none = True" in _rl_num_proc_snippet(trainer_file)
 
 
@@ -488,7 +467,6 @@ def test_rl_codegen_only_sft_gets_the_config_sentinel():
     assert '_serial_as_none = "False" if trainer_file == "sft_trainer" else "True"' in source
 
 
-# Both anchors share this tag, so a rename shows up as a missing call.
 NUM_PROC_WHERE = "sft_prepare_dataset dataset_num_proc selection"
 
 ANCHOR_HELPERS = ("_require_replace", "_replace_or_fallback", "_same_source")
@@ -522,7 +500,6 @@ def _anchor_calls(where):
 
 
 def _anchor_and_count(where):
-    """The (anchor, expected occurrences) of the source edit tagged ``where``."""
     found = _anchor_calls(where)
     assert len(found) == 1, f"expected exactly one anchored edit for {where!r}"
     node = found[0]
@@ -539,7 +516,7 @@ def _zoo_adopted_the_num_proc_edit(source):
 
 
 def _zoo_source_as_anchored():
-    """Installed Zoo source with an adopted num_proc block reverted to the anchor, so drift tests still bite on a newer Zoo."""
+    """Reverts an adopted num_proc block so drift tests still bite on a newer Zoo."""
     source = _zoo_dataset_utils_source()
     if _zoo_adopted_the_num_proc_edit(source):
         anchor, _ = _anchor_and_count(NUM_PROC_WHERE)
@@ -554,7 +531,6 @@ def _keyword(where, name):
 
 
 def _narrow_num_proc_pattern():
-    """Read from the module-level re.compile, not re-typed, so a drifted pattern cannot pass silently."""
     name = _keyword(NUM_PROC_WHERE, "fallback_pattern")
     assert (
         getattr(name, "id", "") == NARROW_ANCHOR_NAME
@@ -579,9 +555,6 @@ def _narrow_num_proc_replacement():
 
 
 def test_zoo_sft_prepare_dataset_anchor_has_not_drifted():
-    """unsloth/models/rl_replacements.py rewrites unsloth_zoo's
-    sft_prepare_dataset by exact string match. A Zoo release that touches those
-    lines makes _require_replace raise at import time, so catch drift here."""
     source = _zoo_dataset_utils_source()
 
     # _require_replace cannot notice a count-2 anchor dropping to one, so count here.
@@ -591,7 +564,6 @@ def test_zoo_sft_prepare_dataset_anchor_has_not_drifted():
     ):
         anchor, count = _anchor_and_count(where)
         if where == NUM_PROC_WHERE and _zoo_adopted_the_num_proc_edit(source):
-            # The Zoo ships the replacement itself; test_a_zoo_that_adopted_the_num_proc_edit_is_left_alone covers it.
             continue
         assert source.count(anchor) == count, (
             f"unsloth_zoo.dataset_utils has {source.count(anchor)} occurrences of "
@@ -600,8 +572,6 @@ def test_zoo_sft_prepare_dataset_anchor_has_not_drifted():
 
 
 def test_the_narrow_num_proc_anchor_still_matches_the_installed_zoo():
-    """The narrow num_proc anchor backs up the block anchor; if both break, nothing rewrites the
-    worker count, so this canary pins it in CI."""
     source = _zoo_source_as_anchored()
     pattern = _narrow_num_proc_pattern()
 
@@ -621,7 +591,7 @@ def test_the_narrow_num_proc_anchor_still_matches_the_installed_zoo():
 
 
 def _load_anchor_helpers():
-    """Execs the anchor helpers lifted from rl_replacements.py, since that module imports torch and trl."""
+    """Execs the helpers because rl_replacements.py imports torch and trl."""
     tree = _rl_replacements_tree()
     wanted = set(ANCHOR_HELPERS) | {"_warn_once", "_WARNED_MISSING_ANCHORS", NARROW_ANCHOR_NAME}
     kept = [
@@ -648,7 +618,6 @@ def _load_anchor_helpers():
 
 
 def _apply_num_proc_edit(source):
-    """Run the real layered edit for NUM_PROC_WHERE over ``source``."""
     namespace, warnings = _load_anchor_helpers()
     node = _anchor_calls(NUM_PROC_WHERE)[0]
     assert (
@@ -666,7 +635,7 @@ def _apply_num_proc_edit(source):
 
 
 def test_a_zoo_that_adopted_the_num_proc_edit_is_left_alone():
-    """No rewrite and no warning; a narrow-anchor rewrite of its first line would leave continuation lines dangling."""
+    """A narrow rewrite of an adopted block would leave its continuation lines dangling."""
     source = _zoo_dataset_utils_source()
     adopted = source
     if not _zoo_adopted_the_num_proc_edit(adopted):
@@ -691,14 +660,7 @@ def test_the_block_anchor_is_used_when_the_zoo_has_not_moved():
 
 
 def test_the_narrow_anchor_takes_over_when_the_block_drifts():
-    """A Zoo that rewrites the block but keeps the assignment must still be fixed.
-
-    This is the case `required = False` used to swallow: the edit no-ops, the Zoo
-    reads the config `1` the config layer writes for "serial", and datasets >= 4.1
-    turns that into a Pool(1) on the host that asked for no workers.
-    """
     source = _zoo_source_as_anchored()
-    # Drift the block without touching the line the fallback keys on.
     drifted = source.replace(
         "            import multiprocessing as _mp\n",
         "            import multiprocessing as _mp  # zoo refactor\n",
@@ -716,7 +678,7 @@ def test_the_narrow_anchor_takes_over_when_the_block_drifts():
 
 
 def test_neither_anchor_matching_only_warns():
-    """Neither anchor matching only warns: a hard failure would break every SFT run whose Zoo text moved."""
+    """A hard failure would break every SFT run whose Zoo text moved."""
     source = (
         _zoo_source_as_anchored()
         .replace(
@@ -738,11 +700,9 @@ def test_neither_anchor_matching_only_warns():
 
 
 def test_the_narrow_anchor_keeps_indentation_and_yields_none(monkeypatch):
-    """The injected fallback must give None, never 1, for a config 1, and match the Zoo's indentation."""
     module = _load_module()
     module.reset_warning_state()
     monkeypatch.delenv(module.NUM_PROC_ENV_VAR, raising = False)
-    # Point the zoo name at the copy under test to stay torch-free and offline.
     if "unsloth_zoo" not in sys.modules:
         monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
     monkeypatch.setitem(sys.modules, "unsloth_zoo.dataset_num_proc", module)
@@ -766,7 +726,6 @@ def test_the_narrow_anchor_keeps_indentation_and_yields_none(monkeypatch):
 
 
 def test_rl_codegen_imports_the_module_that_exists():
-    # Spliced as text, so a rename would otherwise surface only at trainer construction.
     snippet = _rl_num_proc_snippet()
     assert f"from {GENERATED_IMPORT_MODULE} import {GENERATED_IMPORT_NAME}" in snippet
     assert f"from {GENERATED_FALLBACK_MODULE} import {GENERATED_IMPORT_NAME}" in snippet
@@ -779,7 +738,7 @@ def test_rl_codegen_imports_the_module_that_exists():
 
 
 def test_generated_source_reaches_for_the_zoo_before_unsloth():
-    """Generated trainer source tries unsloth_zoo first; importing unsloth mid-flight drags in torch."""
+    """Importing unsloth mid-flight drags in torch."""
     tree = _rl_replacements_tree()
     injected = []
     for node in ast.walk(tree):
@@ -804,7 +763,6 @@ def test_generated_source_reaches_for_the_zoo_before_unsloth():
 
 
 def test_the_two_copies_have_not_drifted():
-    """Compares zoo and fallback copies with docstrings stripped; only prose may differ, not code."""
     spec = importlib.util.find_spec("unsloth_zoo")
     if spec is None or not spec.submodule_search_locations:
         pytest.skip("unsloth_zoo not installed")
@@ -836,7 +794,6 @@ def test_the_two_copies_have_not_drifted():
 
 
 def test_rl_codegen_snippet_is_valid_python_at_method_indent():
-    # rl.py re-indents extra_args to 8 spaces into __init__.
     snippet = _rl_num_proc_snippet()
     body = "\n".join(" " * 8 + line for line in snippet.split("\n"))
     source = (
@@ -873,7 +830,6 @@ _DATASETS_MESSAGE = (
 
 
 def test_worker_death_is_reraised_with_context(dnp):
-    # datasets discards the child's exit status, so OOM kills are indistinguishable.
     with pytest.raises(RuntimeError) as caught:
         with dnp.map_failure_diagnostics(8):
             raise RuntimeError(_DATASETS_MESSAGE)
@@ -924,7 +880,6 @@ def test_successful_map_is_not_disturbed(dnp):
 
 
 def test_studio_num_proc_cap_has_not_drifted(dnp):
-    """Reads studio's hardware.py copy of AUTO_NUM_PROC_CAP; importing it would load unsloth's __init__."""
     hardware = REPO_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
     if not hardware.is_file():
         pytest.skip("studio backend not present")
@@ -945,7 +900,7 @@ def test_studio_num_proc_cap_has_not_drifted(dnp):
 
 
 def test_studio_bounds_its_own_computed_worker_count(dnp):
-    """Studio's worker heuristic must respect the cap: downstream explicit ints are only memory-clamped."""
+    """Downstream, explicit worker counts are only memory-clamped."""
     hardware = REPO_ROOT / "studio" / "backend" / "utils" / "hardware" / "hardware.py"
     if not hardware.is_file():
         pytest.skip("studio backend not present")
@@ -965,7 +920,6 @@ def test_studio_bounds_its_own_computed_worker_count(dnp):
 
 
 def test_the_recovery_advice_does_not_promise_more_than_it_delivers(dnp):
-    """UNSLOTH_DATASET_NUM_PROC=0 is not in-process on every install; the advice must not overpromise."""
     with pytest.raises(RuntimeError) as excinfo:
         with dnp.map_failure_diagnostics(8):
             raise RuntimeError("One of the subprocesses has abruptly died during map operation.")
@@ -977,8 +931,6 @@ def test_the_recovery_advice_does_not_promise_more_than_it_delivers(dnp):
 
 
 def test_the_advice_matches_what_the_resolver_actually_returns(dnp, monkeypatch):
-    """Runs both branches of the advice so the message cannot claim behaviour the resolver lacks."""
-
     class _Split:
         def __init__(self, n):
             self.n = n
@@ -1007,7 +959,6 @@ def test_the_advice_matches_what_the_resolver_actually_returns(dnp, monkeypatch)
 
 
 def test_probe_rejects_a_start_method_the_host_does_not_offer(monkeypatch, dnp):
-    """Reject a start method the host does not offer; the private default context is wrong on Windows."""
     import sys as _sys
     import types
 
@@ -1029,8 +980,6 @@ def test_probe_rejects_a_start_method_the_host_does_not_offer(monkeypatch, dnp):
 
 
 class _Split:
-    """Minimal sized stand-in for a datasets.Dataset."""
-
     def __init__(self, n):
         self.n = n
 
@@ -1039,7 +988,7 @@ class _Split:
 
 
 def test_memory_budget_follows_the_cgroup_not_the_host(monkeypatch, dnp):
-    """psutil reports the host's memory inside a container, so the budget must follow the cgroup instead."""
+    """psutil reports the host's memory inside a container."""
     psutil = pytest.importorskip("psutil")
     _force_start_method(monkeypatch, dnp, "fork")
     _force_cpus(monkeypatch, dnp, 64)
@@ -1071,7 +1020,6 @@ def test_memory_already_spent_in_the_container_is_not_counted_as_free(monkeypatc
 
 
 def test_cpu_count_follows_the_affinity_mask(monkeypatch, dnp):
-    # Under taskset or Slurm pinning, the host core count overstates what is usable.
     psutil = pytest.importorskip("psutil")
     monkeypatch.setattr(psutil, "cpu_count", lambda *a, **k: 128)
     monkeypatch.setattr(dnp, "_cgroup_cpu_quota", lambda: None)
@@ -1111,7 +1059,7 @@ def _force_stdlib_start_method(monkeypatch, dnp, method):
 
 
 def test_serial_is_one_when_the_two_modules_disagree(monkeypatch, dnp, capsys):
-    """On stdlib fork vs multiprocess spawn disagreement, None auto-sizes to many workers; return 1."""
+    """When stdlib and multiprocess disagree, None auto-sizes to many workers."""
     _force_start_method(monkeypatch, dnp, "spawn")
     _force_stdlib_start_method(monkeypatch, dnp, "fork")
 
@@ -1177,7 +1125,6 @@ def _fake_cgroup_module(
 
 
 def test_free_memory_pairs_each_limit_with_its_own_usage(monkeypatch, dnp, tmp_path):
-    """Pair each limit with usage from the same cgroup; mixing levels misreports free memory."""
     slice_dir = tmp_path / "user.slice"
     leaf = slice_dir / "session.scope"
     leaf.mkdir(parents = True)
@@ -1193,7 +1140,6 @@ def test_free_memory_pairs_each_limit_with_its_own_usage(monkeypatch, dnp, tmp_p
 
 
 def test_free_memory_is_never_negative(monkeypatch, dnp, tmp_path):
-    # An over-committed cgroup reports usage above its limit under pressure.
     leaf = tmp_path / "scope"
     leaf.mkdir()
     (leaf / "memory.max").write_text("1073741824\n")
@@ -1220,7 +1166,6 @@ def test_a_readable_limit_with_no_readable_usage_still_binds(monkeypatch, dnp, t
 
 
 def _old_zoo(monkeypatch, memory_limit = None):
-    """An unsloth_zoo predating the private cgroup helpers, with only the public reader."""
     import types
 
     fake = types.ModuleType("unsloth_zoo.hf_xet_tuning")
@@ -1231,7 +1176,7 @@ def _old_zoo(monkeypatch, memory_limit = None):
 
 
 def test_the_unaided_reader_subtracts_usage_too(monkeypatch, dnp, tmp_path):
-    """An older zoo's cgroup_memory_limit() reports the raw limit as free; usage must be subtracted."""
+    """An older zoo's cgroup_memory_limit() reports the raw limit as free."""
     _old_zoo(monkeypatch, memory_limit = 8 * 1024**3)
     leaf = tmp_path / "kubepods" / "podabc"
     leaf.mkdir(parents = True)
@@ -1244,7 +1189,6 @@ def test_the_unaided_reader_subtracts_usage_too(monkeypatch, dnp, tmp_path):
 
 
 def test_the_unaided_reader_walks_to_the_binding_ancestor(monkeypatch, dnp, tmp_path):
-    """Same pairing rule as the helper-backed path: the slice's limit binds, with the slice's usage."""
     _old_zoo(monkeypatch)
     slice_dir = tmp_path / "user.slice"
     leaf = slice_dir / "session.scope"
@@ -1304,7 +1248,6 @@ def test_the_unaided_reader_is_never_negative(monkeypatch, dnp, tmp_path):
 
 
 def test_the_unaided_reader_keeps_the_public_limit_as_a_last_resort(monkeypatch, dnp, tmp_path):
-    """With no readable cgroup tree, a bare limit is still a ceiling tighter than psutil's host view."""
     _old_zoo(monkeypatch, memory_limit = 4 * 1024**3)
     monkeypatch.setattr(dnp, "CGROUP_ROOT", str(tmp_path / "absent"))
     monkeypatch.setattr(dnp, "_proc_self_cgroup", lambda: [])
@@ -1312,14 +1255,12 @@ def test_the_unaided_reader_keeps_the_public_limit_as_a_last_resort(monkeypatch,
 
 
 def test_the_unaided_reader_never_raises(monkeypatch, dnp):
-    """It runs on every auto-sizing call under an older zoo, on hosts with no cgroup at all."""
     _old_zoo(monkeypatch)
     free = dnp._cgroup_free_bytes_unaided()
     assert free is None or (isinstance(free, int) and free >= 0)
 
 
 def _no_hf_xet_tuning(monkeypatch):
-    """Neither the private helpers nor the public readers: no unsloth_zoo at all."""
     import builtins
 
     real_import = builtins.__import__
@@ -1333,7 +1274,7 @@ def _no_hf_xet_tuning(monkeypatch):
 
 
 def test_no_unsloth_zoo_and_no_cgroup_is_not_a_ceiling(monkeypatch, dnp, tmp_path):
-    # Keep off the real /sys/fs/cgroup so results do not depend on the runner's container.
+    # Keep off the real /sys/fs/cgroup so results ignore the runner's container.
     _no_hf_xet_tuning(monkeypatch)
     monkeypatch.setattr(dnp, "CGROUP_ROOT", str(tmp_path / "absent"))
     monkeypatch.setattr(dnp, "_proc_self_cgroup", lambda: [])
@@ -1342,7 +1283,6 @@ def test_no_unsloth_zoo_and_no_cgroup_is_not_a_ceiling(monkeypatch, dnp, tmp_pat
 
 
 def test_no_unsloth_zoo_still_reads_the_cgroup(monkeypatch, dnp, tmp_path):
-    """The point of the unaided reader: the ceiling survives having no zoo to ask."""
     _no_hf_xet_tuning(monkeypatch)
     leaf = tmp_path / "scope"
     leaf.mkdir()
@@ -1355,7 +1295,6 @@ def test_no_unsloth_zoo_still_reads_the_cgroup(monkeypatch, dnp, tmp_path):
 
 
 def test_env_forced_serial_is_in_process_on_a_small_split(monkeypatch, dnp):
-    """UNSLOTH_DATASET_NUM_PROC=0 on a small split must give None: only None runs in-process everywhere."""
     _force_start_method(monkeypatch, dnp, "fork")
     _force_stdlib_start_method(monkeypatch, dnp, "fork")
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "0")
@@ -1387,7 +1326,7 @@ def test_an_explicit_count_the_host_can_afford_is_untouched_by_the_row_guard(mon
 
 
 def test_the_fallback_does_not_sit_behind_a_torch_import():
-    """Fallback stays top-level: unsloth/utils/__init__.py imports torch, and MLX hosts have none."""
+    """unsloth/utils/__init__.py imports torch, and MLX hosts have none."""
     assert (
         MODULE_PATH.parent.name == "unsloth"
     ), "the fallback moved back under a package whose __init__ imports torch"
@@ -1415,7 +1354,6 @@ def test_the_fallback_does_not_sit_behind_a_torch_import():
 
 
 def test_the_fixture_really_neutralises_the_zoo_readers(dnp):
-    """Patch the cached submodule: a raising unsloth_zoo __init__ leaves hf_xet_tuning in sys.modules."""
     module = sys.modules.get("unsloth_zoo.hf_xet_tuning")
     if module is None:
         pytest.skip("unsloth_zoo.hf_xet_tuning is not reachable here")
@@ -1425,13 +1363,12 @@ def test_the_fixture_really_neutralises_the_zoo_readers(dnp):
 
 
 def test_the_unaided_reader_picks_its_own_v1_line_too(monkeypatch, dnp, tmp_path):
-    """Must select the memory v1 line, not line 0: a pids line can come first at a different path."""
+    """A pids line can come first at a different path than memory's v1 line."""
     _no_hf_xet_tuning(monkeypatch)
     v2_leaf = tmp_path / "user.slice" / "app.scope"
     v2_leaf.mkdir(parents = True)
     (v2_leaf / "memory.max").write_text("8589934592\n")
     (v2_leaf / "memory.current").write_text("6442450944\n")
-    # v1: 4GB capped, 3 spent -> 1GB free, below the v2 side's 2GB.
     v1_leaf = tmp_path / "memory" / "slurm" / "job_1"
     v1_leaf.mkdir(parents = True)
     (v1_leaf / "memory.limit_in_bytes").write_text("4294967296\n")
@@ -1451,8 +1388,6 @@ def test_the_unaided_reader_picks_its_own_v1_line_too(monkeypatch, dnp, tmp_path
 
 
 def test_the_hatch_wins_on_a_small_split_too(monkeypatch, dnp):
-    """The env override must win on a split under the threshold too, where the resolver would
-    otherwise stand down and silently drop a hand-set worker count."""
     _force_start_method(monkeypatch, dnp, "fork")
     _force_stdlib_start_method(monkeypatch, dnp, "fork")
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "16")

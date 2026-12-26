@@ -15,10 +15,9 @@ test("Code on offers both skill tools for any usable skill", () => {
 test("Code off keeps a plain chat out of the tool loop (#11671)", () => {
   assert.deepEqual(skillToolNames([enabled], false, []), []);
   assert.deepEqual(skillToolNames([enabled], false, ["what is guided?"]), []);
-  // not a mention: no whitespace before @, or the name is not spec-shaped.
   assert.deepEqual(skillToolNames([enabled], false, ["mail me@guided"]), []);
   assert.deepEqual(skillToolNames([enabled], false, ["@Guided"]), []);
-  // the backend would not preload these, so they must not open the loop either.
+  // The backend would not preload these, so they must not open the loop.
   assert.deepEqual(skillToolNames([enabled], false, ["use @guided!!"]), []);
   assert.deepEqual(skillToolNames([enabled], false, ["use @guided]"]), []);
   assert.deepEqual(skillToolNames([enabled], false, ["use @guided."]), ["read_skill"]);
@@ -26,8 +25,14 @@ test("Code off keeps a plain chat out of the tool loop (#11671)", () => {
 
 test("Code off still reads a skill the user @mentions, but never creates one", () => {
   assert.deepEqual(skillToolNames([enabled], false, ["use @guided please"]), ["read_skill"]);
-  // an earlier mention keeps it readable because preloaded SKILL.md is not replayed.
+  // An earlier mention counts because preloaded SKILL.md is not replayed.
   assert.deepEqual(skillToolNames([enabled], false, ["@guided", "and now?"]), ["read_skill"]);
+});
+
+test("Code off offers read_skill once another tool already opens the loop", () => {
+  assert.deepEqual(skillToolNames([enabled], false, [], true), ["read_skill"]);
+  assert.deepEqual(skillToolNames([{ ...enabled, enabled: false }], false, [], true), []);
+  assert.deepEqual(skillToolNames([{ ...enabled, user_invocable: false }], false, [], true), []);
 });
 
 test("a mention of an unusable or unknown skill offers nothing with Code off", () => {
@@ -48,6 +53,12 @@ test("an agent-only skill keeps read_skill with Code on, but its @name opens not
   assert.deepEqual(skillToolNames([{ ...enabled, user_invocable: true }], false, ["@guided"]), [
     "read_skill",
   ]);
+});
+
+test("naming a skill offers create_skill before any skill exists", () => {
+  assert.deepEqual(skillToolNames([], true, ["Save this as a skill", "thanks"]), ["create_skill"]);
+  assert.deepEqual(skillToolNames([], true, ["he is skillful"]), []);
+  assert.deepEqual(skillToolNames([], false, ["save this as a skill"]), []);
 });
 
 test("Code alone offers nothing without a usable skill", () => {

@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import os
+import subprocess
+import sys
+import textwrap
+import types
+from pathlib import Path
+
+import pytest
+
+import unsloth  # noqa: F401  (must precede transformers)
+import torch
+
+import unsloth.kernels.decode_attention as D
+import unsloth.models._decode_graphs as G
+from tests.test_decode_host_reads import _generate, _model
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _attend(Q, cache, keep, slot, scale):
+    """decode_attention() in float64, over the rows the kernel may read and no others."""
+    length = int(slot) + 1
+    K, V = (cache[:length, i].permute(1, 2, 0, 3).double() for i in (0, 1))
+    groups = Q.shape[1] // K.shape[1]
+    K, V = K.repeat_interleave(groups, 1), V.repeat_interleave(groups, 1)
+    scores = (Q.double() * scale) @ K.transpose(-1, -2)
+    scores = scores.masked_fill(~keep[:, None, None, :length], float("-inf"))
+    return (scores.softmax(-1) @ V).to(Q.dtype)
+
+
+KERNEL = textwrap.dedent(
+    """
+    import importlib, inspect, itertools, sys, types, torch
+    root = sys.argv[1]
+    for name in ("", ".kernels"):   # the kernel module without unsloth's own imports
+        pkg = types.ModuleType("bare" + name); pkg.__path__ = [root + "/unsloth" + name.replace(".", "/")]
+        sys.modules["bare" + name] = pkg
+    D = importlib.import_module("bare.kernels.decode_attention")
+    exec(sys.stdin.read())
+    torch.manual_seed(0)
+    worst = 0.0
+    shapes = [(1, 1), (2, 2), (6, 2), (7, 1), (8, 4)]   # query heads, K / V heads
+    for (heads, kv_heads), dim, length in itertools.product(shapes, (16, 32), (1, 31, 33, 130, 200)):
+        bsz, rows = 3, 256
+        cache = torch.randn(rows, 2, bsz, kv_heads, dim)
+        cache[length:] = float("nan")   # rows past the length must not be read
+        keep = torch.ones(bsz, rows, dtype = torch.bool)
+        for row, pad in enumerate((0, 1, length - 1)):
+            keep[row, : min(pad, length - 1)] = False
+            cache[: min(pad, length - 1), :, row] = float("nan")   # nor the padding
+        Q = torch.randn(bsz, heads, 1, dim) * 3
+        got = D.decode_attention(Q, cache, keep, torch.tensor([length - 1]), dim ** -0.5)
+        clean = cache.nan_to_num(0.0)
+        worst = max(worst, float((got - _attend(Q, clean, keep, torch.tensor([length - 1]), dim ** -0.5)).abs().max()))
+        assert torch.isfinite(got).all()
+    print("WORST", worst)
+    """
+)
+
+
+def test_kernel_matches_float64():
+    pytest.importorskip("triton")
+    import inspect
+
+    env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = "")
+    out = subprocess.run(
+        [sys.executable, "-c", KERNEL, str(ROOT)], input = inspect.getsource(_attend),
+        env = env, capture_output = True, text = True, timeout = 900,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert float(out.stdout.split("WORST")[1]) < 5e-6, out.stdout
+
+
+class _OnGpu(torch.Tensor):
+    """Token ids decode_step() takes for CUDA ones."""
+
+    is_cuda = True
+
+
+@pytest.fixture
+def graphs(monkeypatch):
+    """On the CPU a "graph" reruns the captured step with the buffers it was captured with."""
+    log = types.SimpleNamespace(captured = [], attended = 0, written = 0, fail = False)
+
+    def attend(*args):
+        log.attended += 1
+        if log.fail:
+            raise RuntimeError("no kernel here")
+        return _attend(*args)
+
+    def capture(
+        state, model, decode, logits, mask_fn, s, rope_len, past, autocast, mask, seq_len, span = None, padded = False
+    ):  # fmt: skip
+        keep, drop = (s["attend"], None) if padded else (None, None)
+        step = types.SimpleNamespace(
+            statics = G._StepStatics(rope_len, s["slot"], span, keep, drop), logits = None
+        )
+
+        if not padded:
+            step.statics.kv_len = seq_len + 1
+            step.statics.mask = mask_fn(model, mask, s["ids"].shape[0], 1, s["like"], seq_len)
+
+        def replay():
+            # A new length reaches the attention only through the GPU buffers.
+            if padded:
+                step.statics.kv_len = step.statics.mask = None
+            step.logits = G._run_step(model, decode, logits, s, step.statics, past)
+
+        replay()
+        step.replay = replay
+        log.captured.append((s["ids"].shape[0], padded))
+        return step
+
+    fill = G._padding_on_gpu
+
+    def padding(state, *args):
+        before = state.padding
+        fill(state, *args)
+        log.written += before is None or before[0] is not state.padding[0]
+
+    monkeypatch.setattr(D, "decode_attention", attend)
+    monkeypatch.setattr(D, "supported", lambda *args: True)
+    monkeypatch.setattr(G, "_capture", capture)
+    monkeypatch.setattr(G, "_padding_on_gpu", padding)
+    monkeypatch.setattr(G, "_fingerprint", lambda *args: 1)
+    monkeypatch.setattr(G, "_eligible", lambda *args: None)
+    monkeypatch.setattr(G, "_host_embedding", lambda model: None)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    step = G.decode_step
+    monkeypatch.setattr(
+        G, "decode_step",
+        lambda model, decode, logits, mask_fn, ids, *args: step(
+            model, decode, logits, mask_fn, ids.as_subclass(_OnGpu), *args
+        ),
+    )  # fmt: skip
+    return log
+
+
+def _batch(*pads, length = 9):
+    ids = torch.randint(1, 64, (len(pads), length), generator = torch.Generator().manual_seed(0))
+    mask = torch.ones_like(ids)
+    for row, pad in enumerate(pads):
+        mask[row, :pad] = 0
+    return dict(input_ids = ids, attention_mask = mask)
+
+
+@pytest.mark.parametrize("name", ["llama", "qwen3"])
+def test_one_graph_for_every_length(name, graphs, monkeypatch):
+    model, _ = _model(name, monkeypatch)
+    batch = _batch(0, 4, 2)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 40, **batch)
+    assert not graphs.captured
+    monkeypatch.setattr(G, "ENABLED", True)
+    assert torch.equal(_generate(model, 40, **batch), eager)
+    stats = G.stats(model)
+    assert graphs.captured == [(3, True)], graphs.captured
+    assert (
+        stats["replays"] >= 36 and stats["disabled"] is None and stats["padded_off"] is None
+    ), stats
+    assert graphs.written == 1
+    other = _batch(3, 0, 5)
+    out = _generate(model, 40, **other)
+    assert graphs.written == 2
+    monkeypatch.setattr(G, "ENABLED", False)
+    assert torch.equal(_generate(model, 40, **other), out)
+
+
+@pytest.mark.parametrize("why", ["no padding", "one row", "switched off", "sliding window"])
+def test_other_batches_keep_their_path(why, graphs, monkeypatch):
+    model, _ = _model("llama", monkeypatch)
+    batch = _batch(*{"no padding": (0, 0, 0), "one row": (3,)}.get(why, (0, 4, 2)))
+    if why == "switched off":
+        monkeypatch.setattr(G, "PADDED_GRAPH", False)
+    if why == "sliding window":
+        model.config.sliding_window = 64
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 20, **batch)
+    monkeypatch.setattr(G, "ENABLED", True)
+    assert torch.equal(_generate(model, 20, **batch), eager)
+    assert graphs.attended == 0 and graphs.captured and not graphs.captured[0][1], graphs.captured
+
+
+def test_a_card_without_the_kernel_masks_from_python(graphs, monkeypatch):
+    model, _ = _model("qwen3", monkeypatch)
+    batch = _batch(0, 4, 2)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 20, **batch)
+    monkeypatch.setattr(G, "ENABLED", True)
+    graphs.fail = True
+    assert torch.equal(_generate(model, 20, **batch), eager)
+    stats = G.stats(model)
+    assert "no kernel here" in stats["padded_off"] and stats["disabled"] is None, stats
+    assert graphs.captured == [(3, False)] and graphs.attended == 1
+
+
+@pytest.fixture
+def allow_tf32():
+    before = torch.get_float32_matmul_precision()
+    yield lambda on: torch.set_float32_matmul_precision("high" if on else "highest")
+    torch.set_float32_matmul_precision(before)
+
+
+def test_tf32_only_where_torch_may_use_it(allow_tf32):
+    allow_tf32(False)
+    assert D._precision(torch.float32) == "ieee"
+    allow_tf32(True)
+    assert D._precision(torch.float32) == "tf32"
+    # Exact products would cost 12% of a decode step in 16 bit and gain nothing there.
+    assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
+
+
+cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+
+
+@cuda
+def test_float32_products_keep_their_precision(allow_tf32):
+    generator = torch.Generator("cuda").manual_seed(0)
+    cache, Q = (
+        torch.randn(shape, device = "cuda", generator = generator) for shape in ((512, 2, 3, 8, 64), (3, 32, 1, 64))
+    )  # fmt: skip
+    keep = torch.ones(3, 512, dtype = torch.bool, device = "cuda")
+    keep[1, :100] = False
+    args = cache, keep, torch.tensor([400], device = "cuda"), 64**-0.5
+    want = _attend(Q, *args).double()
+
+    def error(tf32):
+        allow_tf32(tf32)
+        return float((D.decode_attention(Q, *args).double() - want).norm() / want.norm())
+
+    assert error(False) < 2e-6
+    if torch.cuda.get_device_capability()[0] >= 8 and torch.version.hip is None:
+        assert error(True) > 2e-5
+
+
+@cuda
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_padded_rollouts_on_a_card(load_in_4bit, monkeypatch):
+    from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load
+    for name in MODELS:
+        model, tok = _load(name, load_in_4bit)
+        enc = tok(PROMPTS[:4], return_tensors = "pt", padding = True).to("cuda")
+        assert bool((enc.attention_mask == 0).any()), "the prompts need padding"
+        tokens = torch.randint(
+            10, 1000, (4, 120), generator = torch.Generator().manual_seed(0)
+        ).cuda()
+
+        def forced(enabled):
+            monkeypatch.setattr(G, "ENABLED", enabled)
+            mask, out = enc.attention_mask, []
+            with torch.inference_mode(), G.plan_scope("graph" if enabled else "eager"):
+                step = model(input_ids = enc.input_ids, attention_mask = mask, use_cache = True)
+                pos = mask.long().cumsum(-1)[:, -1:] - 1
+                for t in range(tokens.shape[1]):
+                    new = tokens[:, t : t + 1]
+                    mask, pos = torch.cat([mask, torch.ones_like(new)], 1), pos + 1
+                    mask._unsloth_full = False
+                    step = model(
+                        input_ids = new, attention_mask = mask, position_ids = pos,
+                        past_key_values = step.past_key_values, use_cache = True,
+                    )  # fmt: skip
+                    out.append(step.logits[:, -1].float().cpu())
+            G.release(model)
+            return torch.stack(out, 1)
+
+        eager = forced(False)
+        before = dict(G.stats(_causal(model)))
+        graph = forced(True)
+        stats = G.stats(_causal(model))
+        assert stats["disabled"] is None and stats["padded_off"] is None, stats
+        assert stats["captures"] - before.get("captures", 0) == 1, stats
+        assert stats["replays"] - before.get("replays", 0) >= tokens.shape[1] - 3, stats
+        p, q = eager.log_softmax(-1), graph.log_softmax(-1)
+        assert torch.isfinite(graph).all() and float((p.exp() * (p - q)).sum(-1).mean()) < 1e-3

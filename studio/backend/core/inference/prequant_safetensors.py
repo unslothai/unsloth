@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors pre-quants with no new format tag; old builds ignore the sibling and read the .pt by
-filename; int8 write needs torchao >= 0.18, reading works on older"""
-
 from __future__ import annotations
 
 import json
@@ -13,13 +10,12 @@ from typing import Any, Iterable, Optional
 
 SAFETENSORS_SUFFIX = ".safetensors"
 
-# Header keys for top-level pickle data, namespaced so they cannot collide with torchao's keys.
 UNSLOTH_FORMAT_KEY = "unsloth_format"
 UNSLOTH_METADATA_KEY = "unsloth_metadata"
-# Root-level plain tensors: torchao would rsplit their keys on ".".
+# torchao would rsplit root-level tensor keys on ".".
 UNSLOTH_ROOT_PREFIX = "unsloth_root::"
 UNSLOTH_ROOT_KEYS_KEY = "unsloth_root_tensors"
-# Our own header entries: never torchao tensor entries, so never pruned (layout + source: prequant_native).
+# Never pruned as torchao tensor entries; layout and source keys come from prequant_native.
 _UNSLOTH_HEADER_KEYS = (
     UNSLOTH_FORMAT_KEY,
     UNSLOTH_METADATA_KEY,
@@ -28,12 +24,10 @@ _UNSLOTH_HEADER_KEYS = (
     "unsloth_source",
 )
 
-# First torchao release shipping flatten/unflatten at this path.
 MIN_TORCHAO_VERSION = (0, 16)
 
 
 def is_safetensors_checkpoint(name: Optional[str]) -> bool:
-    """Whether ``name`` (a filename or a path) names a safetensors pre-quant artifact."""
     return bool(name) and str(name).lower().endswith(SAFETENSORS_SUFFIX)
 
 
@@ -52,7 +46,7 @@ def _torchao_helpers() -> Optional[tuple]:
         )
     except Exception:  # noqa: BLE001 - torchao absent, too old, or the module moved
         return None
-    # 0.14 has this module but no Int8Tensor: unflatten fails (KeyError '_data') after planning.
+    # torchao 0.14 has this module but no Int8Tensor, so unflatten fails.
     if _version_tuple(_torchao_version()) < MIN_TORCHAO_VERSION:
         return None
     return flatten_tensor_state_dict, unflatten_tensor_state_dict
@@ -76,7 +70,6 @@ def _torchao_version() -> Optional[str]:
 
 
 def safetensors_prequant_supported() -> bool:
-    """Whether this install can read (and write) safetensors pre-quant checkpoints."""
     if _torchao_helpers() is None:
         return False
     try:
@@ -86,12 +79,11 @@ def safetensors_prequant_supported() -> bool:
     return True
 
 
-# Subclasses for schemes allowlisted after 0.16 (0.17 lists both); fp8, int8 in 0.16 and later.
+# torchao 0.16 cannot unflatten these subclasses.
 _SCHEME_SUBCLASS = {"nvfp4": "NVFP4Tensor", "mxfp8": "MXTensor"}
 
 
 def _torchao_safetensors_subclasses() -> Optional[frozenset]:
-    """Subclass names this torchao's safetensors unflatten can rebuild; None when it cannot be read."""
     try:
         from torchao.prototype.safetensors import safetensors_utils
     except Exception:  # noqa: BLE001 - module moved or absent: the feature import elsewhere decides
@@ -103,12 +95,6 @@ def _torchao_safetensors_subclasses() -> Optional[frozenset]:
 
 
 def safetensors_scheme_supported(scheme: Optional[str] = None) -> bool:
-    """Whether this install can rebuild a ``scheme`` safetensors pre-quant checkpoint.
-
-    torchao 0.16 ships the flatten helpers but cannot unflatten ``NVFP4Tensor`` / ``MXTensor``
-    ("Unsupported tensor type"), so answering the scheme-free question would pick the twin over a
-    loadable ``.pt`` and then fail the read. An unreadable allowlist keeps the scheme-free answer.
-    """
     if not safetensors_prequant_supported():
         return False
     wanted = _SCHEME_SUBCLASS.get((scheme or "").strip().lower())
@@ -119,7 +105,6 @@ def safetensors_scheme_supported(scheme: Optional[str] = None) -> bool:
 
 
 def plain_safetensors_supported() -> bool:
-    """The layerwise-cast encoder format stores plain tensors, without torchao subclasses."""
     try:
         from safetensors import safe_open  # noqa: F401
     except ImportError:
@@ -146,10 +131,7 @@ def load_plain_prequant_safetensors(
     skip_names: Iterable[str] = (),
     skip_prefixes: tuple = (),
 ) -> dict:
-    """Reads plain-tensor prequant file without torchao; refuses subclass metadata and unlisted
-    tensors; skip_names and names starting with a skip_prefixes entry are validated but never read."""
     from safetensors import safe_open
-
     with safe_open(path, framework = "pt", device = device) as handle:
         raw = handle.metadata() or {}
         fmt = raw.get(UNSLOTH_FORMAT_KEY)
@@ -192,12 +174,10 @@ def load_plain_prequant_safetensors(
 
 
 def _first(value: Any) -> Any:
-    """Never unpack blindly: unwraps torchao's (dict, extra) tuple, and passes a bare dict through."""
     return value[0] if isinstance(value, tuple) else value
 
 
 def _root_level_keys(state_dict: Any) -> list:
-    """Keys with no ``.`` in them, in the order the state dict gives them."""
     try:
         keys = list(state_dict.keys())
     except Exception:  # noqa: BLE001 - not a mapping is the caller's problem, not this check's
@@ -206,7 +186,7 @@ def _root_level_keys(state_dict: Any) -> list:
 
 
 def unsupported_state_dict_keys(state_dict: Any) -> list:
-    """Root-level quantized keys cannot round-trip: unflatten rsplits keys on dot; plain root tensors use UNSLOTH_ROOT_PREFIX instead."""
+    """torchao's unflatten rsplits keys on ".", so root-level quantized tensors cannot round-trip."""
     roots = _root_level_keys(state_dict)
     if not roots:
         return []
@@ -218,7 +198,6 @@ def unsupported_state_dict_keys(state_dict: Any) -> list:
 
 
 def save_prequant_safetensors(path: str, *, fmt: str, state_dict: Any, metadata: Any) -> None:
-    """Raises instead of writing a pickle under a .safetensors name when torchao cannot serialize."""
     helpers = _torchao_helpers()
     if helpers is None:
         raise RuntimeError(
@@ -237,7 +216,6 @@ def save_prequant_safetensors(path: str, *, fmt: str, state_dict: Any, metadata:
             + ". Write this build as a .pt checkpoint instead."
         )
 
-    # Split root-level tensors before flatten so torchao only sees dotted keys.
     roots = _root_level_keys(state_dict)
     quantizable = (
         {k: v for k, v in state_dict.items() if k not in set(roots)} if roots else state_dict
@@ -247,7 +225,6 @@ def save_prequant_safetensors(path: str, *, fmt: str, state_dict: Any, metadata:
     try:
         flat, torchao_metadata = flatten(quantizable)
     except ValueError as exc:
-        # torchao <= 0.17 int8 yields legacy tensors with no flatten support: a build-machine limit.
         if "Unsupported tensor type" not in str(exc):
             raise
         raise ValueError(
@@ -271,13 +248,20 @@ def save_prequant_safetensors(path: str, *, fmt: str, state_dict: Any, metadata:
 
 
 def read_prequant_header(path: str) -> Optional[dict]:
-    """Reads only the header, so it is cheap on multi-GB files; None means not an Unsloth checkpoint."""
     try:
         from safetensors import safe_open
         with safe_open(path, framework = "pt") as handle:
             raw = handle.metadata() or {}
-    except Exception:  # noqa: BLE001 - unreadable or not safetensors at all
-        return None
+    except Exception as exc:  # noqa: BLE001 - unreadable or not safetensors at all
+        from .diffusion_batched import is_host_memory_error
+        if not is_host_memory_error(exc):
+            return None
+        # safe_open maps the whole file, which can fail when host memory is short.
+        try:
+            from .diffusion_prequant_cache import read_header_bytes
+            raw = json.loads(read_header_bytes(path)[8:]).get("__metadata__") or {}
+        except Exception:  # noqa: BLE001
+            return None
     fmt = raw.get(UNSLOTH_FORMAT_KEY)
     if not fmt:
         return None
@@ -290,7 +274,6 @@ def read_prequant_header(path: str) -> Optional[dict]:
     return {"format": str(fmt), "metadata": metadata}
 
 
-# torchao's exact phrasing for a field its constructor will not take.
 _UNEXPECTED_KWARG = re.compile(r"unexpected keyword argument '([^']+)'")
 
 # Inert values only; any other value is a real setting and must not be dropped.
@@ -298,7 +281,6 @@ _INERT_FIELD_VALUES = (False, None, 0)
 
 
 def _drop_field(value: Any, name: str, removed: list) -> Any:
-    """``value`` with every nested occurrence of key ``name`` removed, recording what was dropped."""
     if isinstance(value, dict):
         out = {}
         for key, inner in value.items():
@@ -361,7 +343,7 @@ def _header_without_unconstructible_fields(
     path: str,
     attempts: int = 8,
 ) -> dict:
-    """Drops a field the constructor rejects only if its value is the default, otherwise refuses: loading under unasked settings is worse than falling back."""
+    """Drops a rejected field only if its value is inert; otherwise refuses."""
     header = dict(raw)
     dropped: list = []
     for _ in range(attempts):
@@ -432,12 +414,10 @@ _ST_DTYPES = {
     "BOOL": "bool",
 }
 
-# safetensors refuses headers past 100 MB; a pre-quant header is a few MB at most.
-_MAX_HEADER_BYTES = 100_000_000  # the safetensors parser's own limit
+_MAX_HEADER_BYTES = 100_000_000
 
 
 def _mapped_tensors(path: str) -> tuple:
-    """Maps the file instead of copying it to host RAM; a bad header raises so the caller re-reads."""
     import struct
 
     import torch
@@ -491,7 +471,7 @@ def _mapped_tensors(path: str) -> tuple:
         elif offset % itemsize == 0:
             tensors[name] = torch.empty(0, dtype = dtype).set_(storage, offset // itemsize, shape)
         else:
-            # safetensors packs tensors back to back, so one can start off its dtype's alignment: copy that one.
+            # safetensors packs tensors back to back, so one can start misaligned for its dtype: copy it.
             raw = torch.empty(0, dtype = torch.uint8).set_(storage, offset, (end - start,))
             tensors[name] = raw.clone().view(dtype).reshape(shape)
     return dict(metadata), tensors
@@ -503,7 +483,6 @@ def load_prequant_safetensors(
     device: str = "cpu",
     mmap: bool = False,
 ) -> dict:
-    """Same dict as the pickle path so downstream validation is shared and the formats cannot drift."""
     helpers = _torchao_helpers()
     if helpers is None:
         raise RuntimeError(
@@ -528,22 +507,18 @@ def load_prequant_safetensors(
         )
     metadata = json.loads(raw.get(UNSLOTH_METADATA_KEY) or "{}")
 
-    # Lifted out BEFORE unflatten: torchao would rsplit these on ".".
     roots = {
         key[len(UNSLOTH_ROOT_PREFIX) :]: tensors.pop(key)
         for key in [k for k in tensors if k.startswith(UNSLOTH_ROOT_PREFIX)]
     }
 
-    # Own int8/fp8 rebuild, independent of torchao's kwargs; nvfp4 and mxfp8 fall through to torchao.
     from .prequant_native import native_rebuild_enabled, native_unflatten
 
     state_dict = native_unflatten(tensors, raw, path = path) if native_rebuild_enabled() else None
     reader = "native" if state_dict is not None else "torchao"
     if state_dict is None:
-        # A newer torchao's field an older constructor lacks (how a published int8 file broke): dropped if inert.
         raw = _header_without_unconstructible_fields(unflatten, tensors, raw, path = path)
 
-        # Second element names what torchao could not account for, e.g. a truncated file, not a missing key.
         rebuilt = unflatten(tensors, raw)
         state_dict = _first(rebuilt)
         leftover = rebuilt[1] if isinstance(rebuilt, tuple) and len(rebuilt) > 1 else None
@@ -553,13 +528,12 @@ def load_prequant_safetensors(
                 f"(e.g. {sorted(leftover)[0]!r}); the checkpoint is incomplete or was edited"
             )
     if roots:
-        # Restored to bare names so load_state_dict sees the declared shape; dotted keys cannot collide.
         state_dict.update(roots)
     return {"format": str(fmt), "state_dict": state_dict, "metadata": metadata, "reader": reader}
 
 
 def scheme_is_flattenable(quant_config: Any, *, features: int = 512) -> Optional[bool]:
-    """Probes a tiny Linear since importable helpers are not enough (torchao 0.17 cannot flatten int8); None means proceed, not refuse."""
+    """Importable helpers are not enough (torchao 0.17 cannot flatten int8); None means proceed."""
     helpers = _torchao_helpers()
     if helpers is None:
         return False

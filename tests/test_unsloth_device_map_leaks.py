@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every leaf loader must resolve the unsloth device_map sentinel before transformers sees it."""
-
 import ast
 import os
 
@@ -26,7 +24,6 @@ def _resolve_calls(source):
 
 
 def test_unsloth_is_not_a_device_map_transformers_accepts():
-    """The premise. If transformers ever learns the string, the rest of this file is moot."""
     import torch
     with pytest.raises(RuntimeError):
         torch.device("unsloth")
@@ -34,14 +31,11 @@ def test_unsloth_is_not_a_device_map_transformers_accepts():
 
 @pytest.mark.parametrize("name", ["llama.py", "vision.py", "diffusion.py"])
 def test_every_leaf_loader_resolves_before_it_loads(name):
-    """loader.py only routes; these three are what actually call transformers, and each
-    one is reachable holding "unsloth" (diffusion via `_dispatch_diffusion`)."""
     assert _resolve_calls(_source(name)), f"{name} forwards device_map unresolved"
 
 
 def test_the_diffusion_dispatch_hands_over_the_planner_hints():
-    """`_dispatch_diffusion` forwards **kwargs, but `device_map_planner_kwargs` is a named
-    parameter of `FastModel.from_pretrained`, so it is not in **kwargs and would be lost."""
+    """device_map_planner_kwargs is named upstream, so **kwargs does not carry it."""
     source = _source("loader.py")
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -59,7 +53,7 @@ def test_the_diffusion_dispatch_hands_over_the_planner_hints():
     [("llama.py", "revision"), ("vision.py", "_revision"), ("diffusion.py", "revision")],
 )
 def test_the_planner_gets_the_same_ref_the_weights_do(name, expected):
-    """The planner must read the same revision as the weights, or the map names modules missing there."""
+    """The planner must read the weights' revision, or the map may name missing modules."""
     for call in _resolve_calls(_source(name)):
         revisions = [kw for kw in call.keywords if kw.arg == "revision"]
         assert revisions, f"{name}:{call.lineno} plans without a revision"
@@ -71,7 +65,7 @@ def test_the_planner_gets_the_same_ref_the_weights_do(name, expected):
 
 
 def test_sentence_transformer_never_hands_the_sentinel_to_sentence_transformers():
-    """Spend the sentinel before st_device reads it; .to() would pull a split model back onto one card."""
+    """Resolve the sentinel before st_device reads it; .to() would undo a split model."""
     tree = ast.parse(_source("sentence_transformer.py"))
     function = next(
         node
@@ -106,7 +100,6 @@ def test_sentence_transformer_never_hands_the_sentinel_to_sentence_transformers(
 
 
 def test_sentence_transformer_decline_survives_the_env_var():
-    """Declining must survive the nested FastModel call: strip only the marker, never pin os.environ."""
     source = _source("sentence_transformer.py")
     tree = ast.parse(source)
     function = next(
@@ -144,7 +137,6 @@ def test_sentence_transformer_decline_survives_the_env_var():
 
 
 def test_every_planned_map_membership_test_is_guarded_against_a_dict():
-    """Dicts are unhashable, so each _PLANNED_DEVICE_MAPS membership test must check isinstance first."""
     for name in os.listdir(MODELS):
         if not name.endswith(".py"):
             continue
@@ -155,7 +147,7 @@ def test_every_planned_map_membership_test_is_guarded_against_a_dict():
                 and any(ast.unparse(c) == "_PLANNED_DEVICE_MAPS" for c in node.comparators)
             ):
                 continue
-            # One tree walked twice: a reparse gives new nodes and the identity test passes vacuously.
+            # Walk one tree twice: the `in` test matches node identity, which a reparse breaks.
             parents = [
                 ast.unparse(outer)
                 for outer in ast.walk(tree)
@@ -168,7 +160,6 @@ def test_every_planned_map_membership_test_is_guarded_against_a_dict():
 
 
 def test_sentence_transformer_declines_to_a_value_st_device_normalises():
-    """Declines to sequential, a value st_device normalises; nothing here is sharded."""
     tree = ast.parse(_source("sentence_transformer.py"))
     function = next(
         node

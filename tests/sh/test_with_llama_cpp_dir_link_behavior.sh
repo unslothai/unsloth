@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Behavioral test: runs the real --with-llama-cpp-dir link block from studio/setup.sh against
-# fake dirs. The Windows junction path is covered by the backend test suite.
+# SPDX-License-Identifier: AGPL-3.0-only
 set -u
 HERE="$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)"
 SETUP="$HERE/../../studio/setup.sh"
@@ -65,8 +64,7 @@ val() { printf '%s\n' "$OUT" | grep "^$1=" | head -1 | cut -d= -f2-; }
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
-# Windows git-bash may copy instead of symlink, so symlink-identity checks only run where
-# real symlinks exist.
+# Windows git-bash may copy, so check symlink identity only with real symlinks.
 ln -s "$T" "$T/.symprobe" 2>/dev/null
 if [ -L "$T/.symprobe" ]; then SYMLINKS=1; else SYMLINKS=0; fi
 rm -rf "$T/.symprobe"

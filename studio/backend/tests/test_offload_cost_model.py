@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MEASURED_* throughputs are stored as ms per token, since time composes and throughput does not."""
-
 from __future__ import annotations
 
 import pytest
@@ -50,7 +48,7 @@ def rel_err(predicted: float, measured: float) -> float:
     return abs(predicted - measured) / measured
 
 
-# Under-predicts 128K anchors by ~7% uniformly; a uniform offset cannot change an ordering.
+# The model under-predicts the 128K anchors uniformly, which cannot change an ordering.
 ANCHOR_TOL = 0.10
 
 
@@ -78,21 +76,18 @@ def test_the_model_reproduces_every_measured_anchor(label, placement, measured_d
 
 
 def test_the_kv_ratio_transfers_across_two_unrelated_models():
-    """The dense-only KV rate predicts the MoE within the same tolerance, so cache spill is a rule."""
     dense_rate = (DENSE_KV_HOST - DENSE_BASE) / (DENSE_KV_BYTES / GIB)
     moe_rate = (MOE_KV_HOST - MOE_BASE) / (MOE_KV_BYTES / GIB)
     assert rel_err(moe_rate, dense_rate) < 0.03
 
 
 def test_the_cache_is_the_worst_byte_to_move_by_an_order_of_magnitude():
-    """20x per byte vs contiguous weights; planner uses -ot, not -ngl, to keep cache resident."""
     one_gib_weights = Placement([TensorGroup("w", int(GIB), Access.CONTIGUOUS)])
     one_gib_cache = Placement([], kv_host_bytes = int(GIB))
     assert generation_penalty_ms(one_gib_cache) > 15 * generation_penalty_ms(one_gib_weights)
 
 
 def test_ffn_is_cheaper_per_byte_than_lm_head():
-    """FFN goes first because it costs less per byte than lm_head, though lm_head is smaller."""
     per_gib = {
         access: generation_penalty_ms(Placement([TensorGroup("x", int(GIB), access)]))
         for access in (Access.CONTIGUOUS, Access.SINGLE_MATVEC, Access.SCATTERED)
@@ -102,7 +97,6 @@ def test_ffn_is_cheaper_per_byte_than_lm_head():
 
 
 def test_spilling_two_groups_costs_MORE_than_the_sum_not_less():
-    """Penalties must rank in ms: as throughput percentages lm_head looks like a discount on top of FFN."""
     alone = generation_penalty_ms(Placement([DENSE_LM_G]))
     ffn_only = generation_penalty_ms(Placement([DENSE_FFN_G]))
     both = generation_penalty_ms(Placement([DENSE_FFN_G, DENSE_LM_G]))
@@ -112,7 +106,6 @@ def test_spilling_two_groups_costs_MORE_than_the_sum_not_less():
 
 
 def test_the_measured_marginal_cost_of_lm_head_really_does_rise():
-    """Same claim, against the raw numbers rather than the model."""
     alone = DENSE_LM_HEAD - DENSE_BASE
     marginal_on_top_of_ffn = DENSE_BOTH - DENSE_FFN
     assert marginal_on_top_of_ffn > alone
@@ -130,7 +123,6 @@ def test_the_measured_marginal_cost_of_lm_head_really_does_rise():
     ],
 )
 def test_partial_spilling_is_linear(gib, measured_delta):
-    """Four-point least-squares fit: 5.544 ms/GiB, -0.10 ms intercept, so partial spilling is linear."""
     predicted = generation_penalty_ms(
         Placement([TensorGroup("part", int(gib * GIB), Access.CONTIGUOUS)])
     )
@@ -138,7 +130,6 @@ def test_partial_spilling_is_linear(gib, measured_delta):
 
 
 def test_spilling_less_always_costs_less():
-    """Monotonicity. Without it the planner could prefer a larger spill."""
     costs = [
         generation_penalty_ms(Placement([TensorGroup("p", int(gib * GIB), Access.CONTIGUOUS)]))
         for gib in (1.0, 3.0, 5.0, 10.0)
@@ -147,7 +138,6 @@ def test_spilling_less_always_costs_less():
 
 
 def test_moe_wins_at_generation_and_loses_at_prefill():
-    """MoE spills cheaply in generation (8 of 256 experts read) but not in prefill, which reads all."""
     moe = Placement([MOE_EXPERT_G])
     dense = Placement([DENSE_FFN_G])
     assert generation_penalty_ms(moe) < generation_penalty_ms(dense)
@@ -155,7 +145,6 @@ def test_moe_wins_at_generation_and_loses_at_prefill():
 
 
 def test_the_measured_penalties_show_that_same_crossover():
-    """Against the raw anchors: MoE is hurt less on generation, more on prefill."""
     moe_gen = MOE_EXPERTS / MOE_BASE
     dense_gen = DENSE_FFN / DENSE_BASE
     assert moe_gen < dense_gen
@@ -164,7 +153,7 @@ def test_the_measured_penalties_show_that_same_crossover():
 
 
 def test_a_smaller_host_makes_every_spill_worse():
-    """Spill cost is held slightly above the measured ratio, since under-warning promises a faster spill."""
+    """Spill cost sits slightly above the measured ratio, as under-warning promises a faster spill."""
     big = generation_penalty_ms(Placement([DENSE_FFN_G]), HostProfile(threads = 192))
     small = generation_penalty_ms(Placement([DENSE_FFN_G]), HostProfile(threads = 16))
     assert small > 2 * big
@@ -174,7 +163,6 @@ def test_a_smaller_host_makes_every_spill_worse():
 
 
 def test_thread_scaling_matches_the_measured_sweep():
-    """Predicted ratio between 16 and 64 threads against the measured 11.82/5.83."""
     at16 = generation_penalty_ms(Placement([DENSE_FFN_G]), HostProfile(threads = 16))
     at64 = generation_penalty_ms(Placement([DENSE_FFN_G]), HostProfile(threads = 64))
     measured_ratio = 11.82 / 5.83
@@ -182,7 +170,6 @@ def test_thread_scaling_matches_the_measured_sweep():
 
 
 def test_prefill_ignores_host_threads_while_generation_does_not():
-    """Prefill is link-bound and ignores host threads; batch-1 generation runs on CPU and is core-bound."""
     p = Placement([DENSE_FFN_G])
     big, small = HostProfile(threads = 192), HostProfile(threads = 8)
     assert prefill_penalty_ms_per_token(p, host = small) == prefill_penalty_ms_per_token(p, host = big)
@@ -190,7 +177,6 @@ def test_prefill_ignores_host_threads_while_generation_does_not():
 
 
 def test_prefill_amortises_over_the_ubatch():
-    """Each ubatch copies weights once for all its tokens, so prefill is cheap per byte moved."""
     p = Placement([DENSE_FFN_G])
     assert prefill_penalty_ms_per_token(p, n_ubatch = 512) == pytest.approx(
         prefill_penalty_ms_per_token(p, n_ubatch = 256) / 2.0
@@ -199,15 +185,12 @@ def test_prefill_amortises_over_the_ubatch():
 
 
 def test_unified_memory_hosts_gain_nothing_from_spilling():
-    """Apple Silicon, AMD APUs and Vulkan iGPUs report host RAM as VRAM: spilling frees nothing, so
-    the planner must not charge a penalty for it or claim any freed memory."""
     unified = HostProfile(unified_memory = True)
     assert generation_penalty_ms(Placement([DENSE_FFN_G, DENSE_LM_G]), unified) == 0.0
     assert generation_penalty_ms(Placement([], kv_host_bytes = DENSE_KV_BYTES), unified) == 0.0
 
 
 def test_ranking_puts_the_measured_best_placement_first():
-    """Ranking recovers the measured best order: resident, FFN, FFN plus lm_head, cache last."""
     resident = Placement([])
     ffn = Placement([DENSE_FFN_G])
     ffn_lm = Placement([DENSE_FFN_G, DENSE_LM_G])
@@ -217,7 +200,6 @@ def test_ranking_puts_the_measured_best_placement_first():
 
 
 def test_a_prefill_heavy_mix_can_reorder_dense_against_moe():
-    """A prefill-weighted caller needs its own ranking, not the generation-only one."""
     moe, dense = Placement([MOE_EXPERT_G]), Placement([DENSE_FFN_G])
     gen_first = [p for p, _ in rank([dense, moe], n_generated = 1, n_prompt = 0)]
     pp_first = [p for p, _ in rank([dense, moe], n_generated = 0, n_prompt = 4096)]
@@ -226,7 +208,6 @@ def test_a_prefill_heavy_mix_can_reorder_dense_against_moe():
 
 
 def test_the_cross_host_floor_matches_the_measured_cloud_hosts():
-    """The host-thread floor is fitted to measured cloud VMs, not the 192-thread reference box alone."""
     rate = lambda t: (  # noqa: E731 - one expression, reads better inline
         HostProfile(threads = t).generation_slowdown * REFERENCE_CONTIGUOUS_MS_PER_GIB
     )
@@ -238,7 +219,6 @@ def test_the_cross_host_floor_matches_the_measured_cloud_hosts():
 
 
 def test_a_host_cache_is_not_free_during_prefill():
-    """Host-resident KV must cost prefill time too: the cache crosses the same link as the weights."""
     resident = Placement()
     kv_host = Placement(kv_host_bytes = int(4 * GIB))
 
