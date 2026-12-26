@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ComposerModelPickerContext,
+  type ComposerModelPickerSource,
+  useComposerModelPickerSource,
+  useSideChatModelPickerSource,
+} from "../src/components/assistant-ui/composer-model-picker/context.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+test("a primary picker or Run settings handoff does not open Side Chat's picker", () => {
+  const noop = () => {};
+  const source: ComposerModelPickerSource = {
+    models: [{ id: "local/model", name: "Model" }],
+    loraModels: [], externalModels: [], externalConnections: [],
+    onPick: noop, eject: noop, ejectAll: noop,
+    open: true, onOpenChange: noop,
+    configRequest: { requestId: "primary", id: "local/model", meta: { source: "local", isLora: false } },
+    onConfigRequestAdopted: noop, onFoldersChange: noop, onModelsChange: noop,
+    deleteDisabled: false, activeModelConfig: null, loadedContextLength: null, loaded: false,
+  };
+  function Primary() {
+    const picker = useComposerModelPickerSource();
+    assert.equal(picker, source);
+    return null;
+  }
+  function Side() {
+    const picker = useSideChatModelPickerSource(true, noop);
+    assert.ok(picker);
+    assert.equal(picker.open, false);
+    assert.equal(picker.configRequest, null);
+    assert.equal(picker.models, source.models);
+    assert.equal(picker.onPick, source.onPick);
+    assert.equal(picker.eject, source.eject);
+    return null;
+  }
+  renderToStaticMarkup(createElement(ComposerModelPickerContext.Provider, { value: source }, createElement(Primary), createElement(Side)));
+});
+
+test("Side Chat's Thread uses its own picker scope", () => {
+  const view = readSrc("features/chat/components/side-chat.tsx");
+  assert.match(view, /const pickerSource = useSideChatModelPickerSource\(active, onPickerOpen\);/);
+  assert.match(view, /<ComposerModelPickerContext.Provider value=\{pickerSource\}>\s*<Thread hideWelcome=\{true\} \/>\s*<\/ComposerModelPickerContext.Provider>/);
+});

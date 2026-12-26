@@ -12,7 +12,7 @@ import type {
   PerModelConfig,
 } from "@/features/model-picker";
 import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 
 export interface ComposerModelPickerSource {
   models: readonly ModelOption[];
@@ -56,4 +56,26 @@ export const ComposerModelPickerContext =
 
 export function useComposerModelPickerSource(): ComposerModelPickerSource | null {
   return useContext(ComposerModelPickerContext);
+}
+
+/** Side chats share the model controls, not the primary composer's popover or config handoff. */
+export function useSideChatModelPickerSource(
+  active: boolean,
+  onOpen: () => void,
+): ComposerModelPickerSource | null {
+  const source = useComposerModelPickerSource();
+  const [open, setOpen] = useState(false);
+  if (!active && open) setOpen(false);
+  return useMemo(
+    () => source ? {
+      ...source,
+      open: active && open,
+      onOpenChange: (next) => {
+        if (active && next && !open) onOpen();
+        setOpen(active && next);
+      },
+      configRequest: null,
+    } : null,
+    [source, active, open, onOpen],
+  );
 }

@@ -6167,7 +6167,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} projectId={view.projectId} />
+        <SideChatHost active={active} projectId={view.projectId} onPickerOpen={refreshDeferredModelInventories} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />
