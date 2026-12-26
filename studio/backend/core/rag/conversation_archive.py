@@ -2807,27 +2807,17 @@ def _recall_transcript(branch_messages, thread_id: str):
 
 
 def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str) -> list:
-    hits: list = []
-    seen: set = set()
-    for hit in _focused_lexical(conn, scope, query, model, fetch):
-        if hit.chunk_id not in seen:
-            hits.append(hit)
-            seen.add(hit.chunk_id)
-        if len(hits) >= fetch:
-            break
-    # Dense goes before loose lexical: fused, meaning-only hits would rank last.
-    for mode in ("lexical",) if _rest_hung and _resting() else ("dense", "lexical"):
-        if len(hits) >= fetch:
-            break
+    """Matches by words and by meaning in turn: in a long chat some turn always shares a word."""
+    lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
+    dense: list = []
+    more: list = []
+    # A question must not wait for the embedder to load when words found enough.
+    if len(lexical) < fetch or embeddings.backend_is_loaded(model):
         try:
-            for hit in retrieval.retrieve_hybrid(
-                conn, scope, query, k = fetch, model_name = model, mode = mode
-            ):
-                if hit.chunk_id not in seen:
-                    hits.append(hit)
-                    seen.add(hit.chunk_id)
-                if len(hits) >= fetch:
-                    break
+            if not (_rest_hung and _resting()):
+                dense = retrieval.retrieve_hybrid(
+                    conn, scope, query, k = fetch, model_name = model, mode = "dense"
+                )
         except embeddings.EmbeddingModelDownloadRequiredError as exc:
             _log_embedder_pending(model, exc)
         except Exception as exc:
@@ -2835,8 +2825,53 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
             )
-            break
-    return hits
+    if len(lexical) + len(dense) < fetch:
+        more = retrieval.retrieve_hybrid(
+            conn, scope, query, k = fetch, model_name = model, mode = "lexical"
+        )
+    if store.conversation_identifiers(query):
+        ranked = lexical + dense
+    else:
+        ranked = [hit for pair in itertools.zip_longest(lexical, dense) for hit in pair if hit]
+    hits: dict = {}
+    for hit in ranked + more:
+        held = hits.setdefault(hit.chunk_id, hit)
+        if held.dense_score is None:
+            held.dense_score = hit.dense_score
+    return list(hits.values())[:fetch]
+
+
+def _what_came_after(conn, scope: str, hits: list, model, on_branch) -> Optional[tuple]:
+    """The later turn most like the best match by meaning: a correction seldom repeats the question's words."""
+    best = max(
+        (hit for hit in hits if hit.dense_score is not None),
+        key = lambda hit: hit.dense_score,
+        default = None,
+    )
+    row = best and store.chunks_by_id(conn, [best.chunk_id]).get(best.chunk_id)
+    if not row:
+        return None
+    vector = store.chunk_vector(conn, scope, best.chunk_id)
+    if vector is None:
+        return None
+    near = store.search_dense(
+        conn,
+        scope,
+        vector,
+        _BRANCH_FILTER_MAX_CANDIDATES,
+        embedding_model = embeddings.embedding_identity(model),
+    )
+    rows = store.chunks_by_id(conn, [chunk_id for chunk_id, _ in near])
+    for chunk_id, score in near:
+        later = rows.get(chunk_id)
+        if (
+            later
+            and later["document_id"] != row["document_id"]
+            and _conversation_order(later) > _conversation_order(row)
+            and on_branch(later["document_id"])
+        ):
+            return retrieval.Hit(chunk_id, score, dense_score = score), later
+    return None
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3340,6 +3375,18 @@ def _recall(
             fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
         if not hits:
             return None
+        if limit > 2 and merge_rows is None and not store.conversation_identifiers(query):
+            after = _what_came_after(
+                conn,
+                scope,
+                hits,
+                model,
+                lambda document_id: not transcript
+                or _document_on_live_branch(conn, document_id, transcript, live_documents, index),
+            )
+            if after and after[0].chunk_id not in {hit.chunk_id for hit in hits}:
+                hits.append(after[0])
+                rows[after[0].chunk_id] = after[1]
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Keep rank: rounded scores tie, so the merge refill would take the oldest.
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
