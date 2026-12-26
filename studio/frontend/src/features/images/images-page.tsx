@@ -262,6 +262,7 @@ import {
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
+import { DESCRIBE_IMAGE_SIDE } from "./describe-image-api";
 import { DescribeImageButton } from "./describe-image-button";
 import { EditHistory } from "./edit-history";
 import { imageSourceUrl, readImageSources } from "./image-sources-api";
@@ -1034,7 +1035,6 @@ function loadToastArgs(p: DiffusionLoadProgress, onCancel: () => void) {
 const NO_SAMPLERS: DiffusionSamplerOption[] = [];
 const IMAGE_CONNECTION_TYPES = new Set(["custom", "vllm", "llama_cpp", "lemonade", "ollama"]);
 const BATCH_SLIDER_MAX = 32;
-const DESCRIBE_IMAGE_SIDE = 1024;
 // Merges LoRA adapters into its weights at load, so a selection change is always a reload.
 const H3_IMAGE_FAMILY = "minimax-h3-image";
 
@@ -2062,7 +2062,8 @@ export function ImagesPage({
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
-  const runTarget = useRef<"connection" | undefined>(undefined);
+  // A connected run; a run followed after a reload has no known sequence.
+  const connectionRun = useRef<{ sequence?: string } | null>(null);
   const external = useMemo(
     () =>
       externalModels.some((m) => m.id === externalModelId)
@@ -4295,7 +4296,7 @@ export function ImagesPage({
       try {
         const p = await getGenerateProgress();
         if (isMounted.current) watchFinished(p.finished);
-        if (p.active) runTarget.current = p.target ?? undefined;
+        if (p.active) connectionRun.current = p.target ? {} : null;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
           genPollTimer.current = null;
@@ -4375,7 +4376,7 @@ export function ImagesPage({
         if (cancelled || !p.active || !isMounted.current) return;
         resetStopState();
         followingJob.current = queueRunningId;
-        runTarget.current = undefined;
+        connectionRun.current = null;
         setBusy("generating");
         setGenStep(p);
         resumeGeneratePoll();
@@ -4420,7 +4421,7 @@ export function ImagesPage({
       try {
         const g = await readAfterUnload(pendingUnload, getGenerateProgress);
         if (g.active) {
-          runTarget.current = g.target ?? undefined;
+          connectionRun.current = g.target ? {} : null;
           setBusy("generating");
           setGenStep(g);
           resumeGeneratePoll();
@@ -6684,7 +6685,6 @@ export function ImagesPage({
     cancelAbort.current?.abort();
     cancelAbort.current = null;
     runToken.current += 1;
-    runTarget.current = external ? "connection" : undefined;
     let pollInFlight = false;
     const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
     const pollGenerateOnce = async () => {
@@ -6719,6 +6719,7 @@ export function ImagesPage({
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    connectionRun.current = external ? { sequence: sequenceId } : null;
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
     try {
@@ -6878,8 +6879,8 @@ export function ImagesPage({
       const followed = followingJob.current;
       const { cancelled } = followed
         ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done" }
-        : runTarget.current
-          ? await cancelConnectionImageGeneration(abort.signal)
+        : connectionRun.current
+          ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
           : await cancelDiffusionGeneration(abort.signal);
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);

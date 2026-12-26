@@ -58668,6 +58668,8 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
 _remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
+# X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
+_external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 # The loop holds only weak refs to tasks.
 _external_image_saves: set = set()
 
@@ -58686,9 +58688,12 @@ def _remote_image_progress(preview: bool) -> dict:
     return dict(remote[-1].progress)
 
 
-def _stop_external_image_runs() -> bool:
+def _stop_external_image_runs(sequence: Optional[str] = None) -> bool:
+    """Without ``sequence`` (API users, a page that reloaded) every run of the account stops."""
     runs = [
-        task for task in _external_image_runs.get(current_account_id()) or () if not task.done()
+        task
+        for task in _external_image_runs.get(current_account_id()) or ()
+        if not task.done() and (not sequence or _external_image_run_sequences.get(task) == sequence)
     ]
     for task in runs:
         if task in _remote_image_runs:
@@ -58914,6 +58919,7 @@ async def _external_image_generation(
                 fit_size = request is None,
             ),
             external_model,
+            request.headers.get("x-unsloth-run-sequence") if request is not None else None,
         )
 
     async def _edit() -> list[str]:
@@ -58958,6 +58964,7 @@ async def _external_image_generation(
     if request is not None:
         # The page's Stop and progress; chat stops its own picture, never another tab's.
         _external_image_runs.setdefault(owner, set()).add(task)
+        _external_image_run_sequences[task] = request.headers.get("x-unsloth-run-sequence")
     try:
         try:
             try:
@@ -59081,7 +59088,10 @@ async def _external_image_generation(
 
 
 async def _remote_unsloth_image_generation(
-    body: DiffusionGenerateRequest, run: remote_unsloth_images.RemoteImageRun, model: str
+    body: DiffusionGenerateRequest,
+    run: remote_unsloth_images.RemoteImageRun,
+    model: str,
+    sequence: Optional[str],
 ) -> DiffusionGenerateResponse:
     from core.inference import image_gallery, image_sources
 
@@ -59127,6 +59137,7 @@ async def _remote_unsloth_image_generation(
     task = asyncio.create_task(run.run())
     _remote_image_runs[task] = run
     _external_image_runs.setdefault(owner, set()).add(task)
+    _external_image_run_sequences[task] = sequence
     try:
         try:
             outcome = await task
@@ -61424,7 +61435,9 @@ def _stop_batched_image_work() -> bool:
 
 @studio_router.post("/images/generate/cancel")
 async def cancel_diffusion_generation(
-    target: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    target: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
 ):
     """Stop the in-flight image generation, mirroring POST /video/generate/cancel.
 
@@ -61434,9 +61447,10 @@ async def cancel_diffusion_generation(
     sentinel, which this module already maps to a 409. ``cancelled`` is False when nothing was
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
-    saved image connection instead."""
+    saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it."""
     if target == "connection":
-        return {"cancelled": _stop_external_image_runs()}
+        headers = request.headers if request is not None else {}
+        return {"cancelled": _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))}
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids
