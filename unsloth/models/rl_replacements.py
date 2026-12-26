@@ -1213,8 +1213,7 @@ def _unsloth_dpo_copy_policy_into_reference(
 
 
 def _unsloth_complete_reference_adapter(model):
-    # The policy can hold one LoRA stack per projection. PEFT adds ordinary
-    # per-expert Linears for "ref", so copying by the stack's name would fail.
+    # PEFT gives "ref" per-expert Linears, not a stack, so copy the policy's stack slice by slice.
     if "ref" not in (getattr(model, "peft_config", None) or {}):
         return
     with torch.no_grad():
