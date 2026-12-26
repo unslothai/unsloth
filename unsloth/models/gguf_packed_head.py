@@ -48,7 +48,7 @@ def _vocab_step(in_features):
 
 # ggml types whose blocks one token of up to 16 rows multiplies as fast as the 16-bit head, per compute capability:
 # Q4_K, Q6_K, Q8_0. RTX 30 loses 30% with Q6_K; what is not listed was not timed.
-_FAST_BLOCKS = {(8, 6): (12, 8), (12, 0): (12, 14, 8)}
+_FAST_BLOCKS = {(8, 6): (12, 8), (8, 9): (12, 14, 8), (12, 0): (12, 14, 8)}
 _FAST_ROWS = 16
 
 
