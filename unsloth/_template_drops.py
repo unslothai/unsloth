@@ -32,6 +32,9 @@ _LABELS = {
 # The prompt of the model opens a think block, the training row of an answer without reasoning has none.
 _NO_THINK_BLOCK = "no_think_block"
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+# These render chats of their own to study the template.
+_PROBE_MODULES = ("trl.chat_template_utils", "unsloth.models._trl_tool_templates")
+_PROBE_FUNCTIONS = ("train_on_responses_only", "get_chat_template_parts", "_forged_marker_rule")
 _probing = threading.local()
 _open_files = {}
 _counted = {}
@@ -143,6 +146,18 @@ def _dropped_from(row, tools, dropped):
     return kinds & dropped
 
 
+def _from_a_probe():
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__")
+        if module in _PROBE_MODULES or (
+            module == "unsloth_zoo.dataset_utils" and frame.f_code.co_name in _PROBE_FUNCTIONS
+        ):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _row_key(row):
     """The same in every process, because a trainer renders some rows again that a worker has counted."""
     key = 0
@@ -184,7 +199,7 @@ def note_dropped_text(conversations, tools, chat_template, render):
         kinds = _dropped_from(row, tools, dropped) | everywhere
         if kinds:
             found[_row_key(row)] = sys.intern(",".join(sorted(kinds)))
-    if not found:
+    if not found or _from_a_probe():
         return
     if path is None:
         # The user renders the text column. The rows are not known to be all of the dataset: no number.
@@ -225,7 +240,6 @@ def _warn(template, counts):
             "it. Use a model whose chat template supports it, or set another one with get_chat_template."
         )
     total, plain = counts.get("all", 0), counts.get(_NO_THINK_BLOCK, 0)
-    # No number: TRL renders a dummy chat of its own.
     if plain * 2 > total:
         logger.warning(
             f"Unsloth: {plain / total:.0%} of the chats in your dataset have no reasoning, but the prompt of this "
@@ -240,7 +254,11 @@ def counting_dropped_text(model = None):
     if os.environ.get(_COUNT_FILE):
         yield
         return
-    handle, path = tempfile.mkstemp(prefix = "unsloth_template_drops_")
+    try:
+        handle, path = tempfile.mkstemp(prefix = "unsloth_template_drops_")
+    except OSError:
+        yield
+        return
     os.close(handle)
     os.environ[_COUNT_FILE] = path
     here = (os.getpid(), path)
@@ -250,11 +268,12 @@ def counting_dropped_text(model = None):
     finally:
         os.environ.pop(_COUNT_FILE, None)
         rows = _counted.pop(here)
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             with open(path) as lines:
                 for line in lines:
                     key, kinds = line.split()
                     rows[int(key)] = sys.intern(kinds)
+        with contextlib.suppress(OSError):
             os.remove(path)
         counts = {}
         for kinds in rows.values():

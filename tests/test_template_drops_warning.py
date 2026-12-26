@@ -139,6 +139,72 @@ def test_most_rows_have_no_reasoning_but_the_prompt_opens_a_think_block(warnings
     )
 
 
+THINKS = (
+    "{%- for m in messages %}{%- if m.role == 'user' %}{{- '<|User|>' + m.content }}"
+    "{%- elif m.role == 'assistant' %}{{- '<|Assistant|>' + (m.content or '').split('</think>')[-1] + '<|end|>' }}"
+    "{%- endif %}{%- endfor %}{%- if add_generation_prompt %}{{- '<|Assistant|><think>' }}{%- endif %}"
+)
+
+
+def _thinking_tokenizer():
+    marks = ["<|User|>", "<|Assistant|>", "<|end|>"]
+    core = Tokenizer(models.WordLevel({t: i for i, t in enumerate(["<unk>", *marks])}, "<unk>"))
+    core.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = core,
+        unk_token = "<unk>",
+        eos_token = "<|end|>",
+        additional_special_tokens = marks[:2],
+    )
+    tokenizer.chat_template = THINKS
+    return tokenizer
+
+
+def test_the_chats_train_on_responses_only_makes_up_are_no_dataset(warnings_):
+    from unsloth.chat_templates import train_on_responses_only
+
+    tokenizer = _thinking_tokenizer()
+    train_on_responses_only(
+        None,
+        tokenizer = tokenizer,
+        return_function = True,
+        instruction_part = "<|User|>",
+        response_part = "<|Assistant|>",
+    )
+    assert warnings_ == []
+    answer = {"role": "assistant", "content": "A", "reasoning_content": "R"}
+    tokenizer.apply_chat_template([{"role": "user", "content": "Q"}, answer], tokenize = False)
+    assert len(warnings_) == 1
+
+
+def test_the_chats_trl_makes_up_are_no_dataset(warnings_):
+    """With a dataset from the cache they are the only chats that are rendered."""
+    try:
+        from trl.chat_template_utils import get_chat_template_end_of_turn_token_id as end_of_turn
+    except ImportError:
+        pytest.skip("this TRL makes up no chat")
+    with drops.counting_dropped_text("some/model"):
+        end_of_turn(_thinking_tokenizer())
+    assert warnings_ == []
+
+
+def test_the_start_of_an_answer_is_a_prompt(warnings_):
+    _tokenizer(PLAIN).apply_chat_template(
+        _rows(1, calls = 1)[0], tokenize = False, continue_final_message = True
+    )
+    assert warnings_ == []
+
+
+def test_a_trainer_starts_without_a_folder_for_temporary_files(warnings_, monkeypatch):
+    def refuse(**kwargs):
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(drops.tempfile, "mkstemp", refuse)
+    with drops.counting_dropped_text("some/model"):
+        _tokenizer(PLAIN).apply_chat_template(_rows(1, calls = 1), tokenize = False)
+    assert len(warnings_) == 1
+
+
 def test_the_trainer_warns(warnings_, tmp_path):
     transformers = pytest.importorskip("transformers")
     from trl import SFTConfig, SFTTrainer

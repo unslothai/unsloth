@@ -2484,6 +2484,8 @@ def fix_gemma4_string_tool_arguments():
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
         rendered = render(*args, **kwargs)
+        if kwargs.get("continue_final_message"):
+            return rendered  # The last answer is the start of a prompt.
         try:
             note_dropped_text(
                 args[0] if args else kwargs.get("conversations"),
