@@ -786,3 +786,10 @@ def test_a_compaction_keeps_no_place_for_the_look_up_it_dropped(records):
     held.settle(held.drop(held.messages, ()), (), lambda _: True, own = True)
 
     assert held.left == {"conv_recall_first": 0}
+
+
+def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    monkeypatch.setattr(archive.config, "CONVERSATION_ARCHIVE_TOP_K", 3)
+
+    assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2

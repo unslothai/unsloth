@@ -3097,7 +3097,7 @@ def _search_recall(
         # One passage alone is mostly the first statement without the later one that corrects it.
         if attempt_k <= (2 if later else 1):
             break
-        attempt_k = max(1, attempt_k // 2)
+        attempt_k = max(2 if later else 1, attempt_k // 2)
 
     recall_kwargs = {"branch_messages": branch_messages}
     if later:
