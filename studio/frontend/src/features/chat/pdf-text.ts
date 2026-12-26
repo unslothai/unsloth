@@ -684,12 +684,14 @@ export type PdfText = { text: string; notes: string; hasScannedPage: boolean };
 
 /** Runs in a worker where one can start, so it must not use the page. */
 export async function readPdfText(file: Blob, password?: string): Promise<PdfText> {
-  const [{ getDocumentProxy, getResolvedPDFJS }, buffer] = await Promise.all([
-    import("unpdf"),
-    file.arrayBuffer().then((bytes) => new Uint8Array(bytes)),
-  ]);
+  const { getDocumentProxy, getResolvedPDFJS } = await import("unpdf");
   const { cMapUrl, cMapPacked } = pdfDataOptions();
-  const pdf = await getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...(password ? { password } : {}) });
+  const open = async (options?: { maxImageSize: number; verbosity: number }) => {
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    return getDocumentProxy(buffer, { cMapUrl, cMapPacked, ...options, ...(password ? { password } : {}) });
+  };
+  // No images: listing operators for table rules would decode them. Quiet: pdf.js warns of each picture.
+  const pdf = await open({ maxImageSize: 0, verbosity: 0 });
   let pages: string[];
   let tabled: string[] = [];
   const rows: string[] = [];
@@ -709,11 +711,9 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const listRules = async (index: number) => {
       const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
       const { fnArray, argsArray } = await proxy.getOperatorList();
-      // Else the page holds its decoded images until the document closes.
       proxy.cleanup();
       return pdfRules(OPS, fnArray, argsArray);
     };
-    // One page at a time: listing a page's operators decodes its images.
     for (const [index, page] of items.entries()) {
       if (amountsBesideNames(page) === page) continue;
       items[index] = amountsBesideNames(page, (await listRules(index).catch(() => null))?.flat);
@@ -754,17 +754,23 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     ).then((indexes) => indexes.flat());
     if (candidates.length) {
       const { OPS } = await getResolvedPDFJS();
-      // Sequential: listing a page's operators decodes its images.
-      for (const index of candidates) {
-        const page = await pdf.getPage(index + 1);
-        hasScannedPage = await page
-          .getOperatorList()
-          .then(
-            ({ fnArray, argsArray }) =>
-              paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
-            () => false,
-          );
-        if (hasScannedPage) break;
+      const pictured = await open();
+      try {
+        for (const index of candidates) {
+          const page = await pictured.getPage(index + 1);
+          hasScannedPage = await page
+            .getOperatorList()
+            .then(
+              ({ fnArray, argsArray }) =>
+                paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
+              () => false,
+            );
+          // Else the page holds its decoded images until the document closes.
+          page.cleanup();
+          if (hasScannedPage) break;
+        }
+      } finally {
+        await pictured.destroy();
       }
     }
     if (!hasScannedPage) {
