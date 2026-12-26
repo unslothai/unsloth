@@ -273,6 +273,28 @@ def test_a_slow_file_does_not_hold_up_the_run(chats, monkeypatch):
     assert _files_in(prompts).count("BIRCH-114") == 1
 
 
+def test_timing_out_a_saved_pdf_stops_its_reader(chats, monkeypatch):
+    import time
+    from core import research_runs as worker
+    from core.rag import parsers, pdf_worker
+
+    cancelled = threading.Event()
+
+    def slow(path):
+        try:
+            pdf_worker.call(time.sleep, (4,), {})
+        except pdf_worker.PdfCancelled:
+            cancelled.set()
+            raise
+        return []
+
+    monkeypatch.setattr(worker, "_CHAT_FILES_SECONDS", 1)
+    monkeypatch.setattr(parsers, "parse_for_chat", slow)
+    _write(chats, "article.pdf", ARTICLE)
+    _research(monkeypatch, _made("article.pdf"))
+    assert cancelled.is_set()
+
+
 def test_a_refused_request_is_sent_again_without_the_file(chats, monkeypatch):
     _write(chats, "article.md", ARTICLE)
 
@@ -406,7 +428,8 @@ def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, 
     chats.chat("thread-2", "p1")
     chats.move("thread-1", "p1")
     _write(chats, "letters/offer.md", ARTICLE, "project-p1")
-    sha256, _path = chats.attach("thread-1", "offer.md", ARTICLE.encode())
+    sha256, path = chats.attach("thread-1", "offer.md", ARTICLE.encode())
+    chats.edit("thread-1", path, "1840", old = "1788")
     text = ""
     if changed_by != "nobody":
         chat = "thread-1" if changed_by == "this chat" else "thread-2"

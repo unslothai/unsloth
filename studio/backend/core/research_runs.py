@@ -605,14 +605,15 @@ def _read_chat_files(
         there, own = (
             (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
         )
-        if there and there != session:
-            own = _moved_name(thread_id, copies, there, own)
-        for name in filter(None, (own, copies.get(path, path))):
-            file = name, os.path.basename(path), original
-            if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
+        if there:
+            name = own if there == session else _moved_name(thread_id, copies, there, own)
+        else:
+            name = copies.get(path, path)
+        if name and time.monotonic() < until:
+            text = _chat_file(thread_id, session, name, os.path.basename(path), original)
+            if text:
                 changed[key] = text
                 read.add(name)
-                break
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
     for name in _saved_names(thread_id, copies, branch[1], session, project):
@@ -3069,13 +3070,20 @@ class ResearchSupervisor:
         changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}
         if not _external_provider_run(_run_inference_request(run)):
+            from core.rag.pdf_worker import stop_when
+
+            cancelled = self._cancel_event(run["id"])
+            finished = threading.Event()
             reading = asyncio.to_thread(
                 _read_chat_files, run["threadId"], run["userMessageId"], changed, made
             )
             try:
-                await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
+                with stop_when(lambda: finished.is_set() or cancelled.is_set()):
+                    await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
             except Exception:
                 logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
+            finally:
+                finished.set()
             changed, made = dict(changed), dict(made)
         attachments = await asyncio.to_thread(
             _research_attachments, run["threadId"], run["userMessageId"], question, changed
