@@ -1173,7 +1173,6 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
 
 
 def _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale):
-    """X @ W.t() by a kernel that never builds the 16-bit weight, or None."""
     if _FLASHINFER is not False:
         Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
         if Y is not None:
@@ -1225,7 +1224,6 @@ def nvfp4_lora_first(
     Bt: torch.Tensor,
     alpha: float,
 ) -> torch.Tensor:
-    """alpha * XA @ Bt + X @ W.t(), rounded once above _LORA_PACKED_MAX_ROWS rows."""
     raw = not _fake_or_dispatched(X, packed, scale, global_scale)
     if raw and X.shape[0] <= _LORA_PACKED_MAX_ROWS:
         Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)

@@ -67,7 +67,7 @@ def test_the_old_order_can_be_asked_for(monkeypatch):
     W, state, _ = _mxfp4(monkeypatch)
     assert U._lora_fused_ok(W, state, torch.bfloat16)
     assert not U._lora_fused_ok(W, state, torch.float16)
-    monkeypatch.setattr(U, "LORA_FUSED_PASSES", False)  # GRPO with vLLM: round like vLLM does
+    monkeypatch.setattr(U, "LORA_FUSED_PASSES", False)
     assert not U._lora_fused_ok(W, state, torch.bfloat16)
 
 
@@ -101,7 +101,6 @@ def test_nvfp4_compiled_forward_rounds_once(monkeypatch):
 
 @pytest.mark.parametrize("route", ["function", "direct"])
 def test_compiled_nvfp4_lora_keeps_its_gradients(route, monkeypatch):
-    # "direct" differentiates matmul_lora itself: the rounded-once op has no gradient.
     packed, state, dense = _nvfp4(monkeypatch)
     x, dy, A, B = _tensors(dense)
     A, B = torch.nn.Parameter(A.detach()), torch.nn.Parameter(B.detach())

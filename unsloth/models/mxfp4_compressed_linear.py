@@ -581,7 +581,6 @@ class Mxfp4PackedState:
                 if torch.compiler.is_compiling():
                     raise
                 weight = None
-        # A few rows, or no room for the 16-bit weight: the kernels that never build it.
         return delta.add_(mxfp4_packed_matmul(X, self.packed, self.scale, transpose = not forward))
 
     def dgrad_accum(self, dY, W, delta):
