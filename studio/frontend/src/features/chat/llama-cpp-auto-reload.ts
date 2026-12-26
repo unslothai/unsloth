@@ -66,7 +66,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       if (!stopped) learnServedWindows(provider, listed);
       const catalog = [...new Set(listed.map((m) => m.id.trim()).filter(Boolean))];
       const key = `${endpoint(provider)}|${catalog.join("\n")}`;
-      // A starting server may list nothing: keep the last good selection.
+      // A starting server may list nothing: keep the selection.
       if (stopped || catalog.length === 0) return;
       // A late settings sync can restore old lists: skip only while this catalog shows.
       const shown = useExternalProvidersStore.getState().providers.find((p) => p.id === provider.id);

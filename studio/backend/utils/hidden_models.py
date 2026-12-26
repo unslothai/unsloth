@@ -9,12 +9,13 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from utils.scan_listing import folder_entries, is_unlisted, scan_exists, scan_is_dir, scan_is_file
+
 _HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-]*/[\w.\-]+$")
 
 _PROBE_REPO_ID = "ggml-org/models"
 # Keeps ".gguf" so unrelated finetune repos named stories260K are not hidden.
 _PROBE_FILENAME = "stories260k.gguf"
-# Old cached defaults stay hidden after settings changes.
 _DEFAULT_EMBEDDING_REPO_IDS = {
     "unsloth/bge-small-en-v1.5",
     "unsloth/bge-small-en-v1.5-GGUF",
@@ -127,15 +128,17 @@ def _path_is_whisper_model(value: str) -> bool:
         return False
     path = Path(value).expanduser()
     try:
-        if path.is_file():
+        if scan_is_file(path):
             path = path.parent
         candidates = [path / "config.json"]
         snapshots = path / "snapshots"
-        if snapshots.is_dir():
-            candidates.extend(child / "config.json" for child in snapshots.iterdir())
+        if scan_is_dir(snapshots):
+            candidates.extend(child.path / "config.json" for child in folder_entries(snapshots))
     except OSError:
         return False
-    return any(_config_is_whisper(candidate) for candidate in candidates)
+    return any(
+        not is_unlisted(candidate) and _config_is_whisper(candidate) for candidate in candidates
+    )
 
 
 # Mirrors local_inventory._PAYLOAD_SUFFIXES, plus configs that alone make a model.
@@ -182,7 +185,7 @@ def _safe_resolve(path: Path) -> Optional[str]:
 def _existing_resolved_path(value: str) -> Optional[str]:
     path = Path(value).expanduser()
     try:
-        if not path.exists():
+        if not scan_exists(path):
             return None
     except OSError:
         return None

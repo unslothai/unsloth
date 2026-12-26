@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-# transformers.utils.hub binds its own names, so patch those too.
+# transformers.utils.hub binds its own names.
 _TARGETS = (
     ("huggingface_hub", "hf_hub_download"),
     ("huggingface_hub", "snapshot_download"),

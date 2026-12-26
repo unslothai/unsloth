@@ -17,8 +17,6 @@ const SKELETON_KEYS = [
 ];
 
 interface ChartsSectionProps {
-  currentStep: number;
-  totalSteps: number;
   isTraining: boolean;
   evalEnabled: boolean;
   lossHistory: TrainingSeriesPoint[];
@@ -30,8 +28,6 @@ interface ChartsSectionProps {
 }
 
 export function ChartsSection({
-  currentStep,
-  totalSteps,
   isTraining,
   evalEnabled,
   lossHistory,
@@ -40,29 +36,34 @@ export function ChartsSection({
   evalLossHistory,
   rlHistory,
 }: ChartsSectionProps): ReactElement | null {
-  const series = useMemo(
-    () => ({
-      currentStep,
-      totalSteps,
-      lossHistory: lossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-      lrHistory: lrHistory.map((point) => ({
-        step: point.step,
-        lr: point.value,
-      })),
-      gradNormHistory: gradNormHistory.map((point) => ({
+  // One memo per history, so a step redraws only the charts it changes.
+  const lossSeries = useMemo(
+    () => lossHistory.map((point) => ({ step: point.step, loss: point.value })),
+    [lossHistory],
+  );
+  const lrSeries = useMemo(
+    () => lrHistory.map((point) => ({ step: point.step, lr: point.value })),
+    [lrHistory],
+  );
+  const gradNormSeries = useMemo(
+    () =>
+      gradNormHistory.map((point) => ({
         step: point.step,
         gradNorm: point.value,
       })),
-      evalLossHistory: evalLossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-    }),
-    [currentStep, evalLossHistory, gradNormHistory, lossHistory, lrHistory, totalSteps],
+    [gradNormHistory],
   );
+  const evalLossSeries = useMemo(
+    () =>
+      evalLossHistory.map((point) => ({ step: point.step, loss: point.value })),
+    [evalLossHistory],
+  );
+  const series = {
+    lossHistory: lossSeries,
+    lrHistory: lrSeries,
+    gradNormHistory: gradNormSeries,
+    evalLossHistory: evalLossSeries,
+  };
 
   if (
     series.lossHistory.length === 0 &&
