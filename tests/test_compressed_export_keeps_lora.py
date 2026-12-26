@@ -268,6 +268,23 @@ def test_an_int4_export_keeps_the_scales_of_its_base(tmp_path, lora, size, dtype
         assert kept == 1 and torch.equal(written(), base)
 
 
+@pytest.mark.parametrize("limit", [-8, 7])
+def test_int4_export_keeps_a_lora_at_the_code_limit(tmp_path, limit):
+    base = torch.arange(8192).remainder(15).float().reshape(8, -1) - 7
+    base[:, 0] = limit
+    a = torch.zeros(1, base.shape[1])
+    a[0, 0] = 1 if limit > 0 else -1
+    b = torch.ones(len(base), 1)
+    path = tmp_path / "lora.safetensors"
+    safetensors.save_file({"proj.lora_A": a, "proj.lora_B": b}, path)
+    model, written = _int4_layer(base + b @ a)
+    expected = written()[:, 0]
+    _load("_compressed_quantize.py")._keep_lora(model, str(path))
+    assert torch.equal(written()[:, 0], expected)
+    assert (expected.abs() > abs(limit)).all()
+    assert torch.equal(written()[:, 128:], base[:, 128:])
+
+
 def test_int4_scales_that_do_not_fit_stay_new():
     first, written = _int4_layer(_weight())
     base, scale = written(), first.proj.weight_scale.data

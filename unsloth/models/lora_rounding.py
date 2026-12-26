@@ -191,6 +191,7 @@ def keep_int4_scales(merged, delta_rows, scale):
     """Base's INT4 scales put back into `scale` where they fit; None if not INT4. The quantizer's 7.5 divisor reaches no code: 7% off the grid."""
     rows, cols = merged.shape
     out = scale.clone()
+    low, high = int_grid(4)[2:]
     step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
     for start in range(0, rows, step):
         part = slice(start, min(start + step, rows))
@@ -199,7 +200,7 @@ def keep_int4_scales(merged, delta_rows, scale):
         if start == 0 and old.isnan().float().mean() > 0.1:
             return None
         lowest, highest = merged[part].float().reshape(*old.shape, -1).aminmax(dim = 2)
-        fits = (old > 0) & (lowest >= -9 * old) & (highest <= 8 * old)
+        fits = (old > 0) & ((lowest / old).round() >= low) & ((highest / old).round() <= high)
         out[part] = torch.where(fits, old, scale[part])
     return out
 
