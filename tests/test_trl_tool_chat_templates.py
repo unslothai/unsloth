@@ -210,18 +210,19 @@ def test_named_template_sets_are_left_to_trl(patched):
 REASONS = {"role": "assistant", "reasoning_content": "Three groups.", "content": "12."}
 
 
-def test_reasoning_of_an_ordinary_reply_breaks_a_tie(patched):
-    # Gemma 4 before v5 writes the thought only next to a tool call, and is otherwise the same as v5.
-    if not hasattr(trl_utils, "gemma4_v5_training_chat_template"):
-        pytest.skip("this TRL has no second Gemma 4 training template")
+@pytest.mark.parametrize("name", ["gemma4", "gemma4_v5", "nemotron_3_nano"])
+def test_reasoning_of_an_ordinary_reply_breaks_a_tie(patched, name):
+    if not hasattr(trl_utils, f"{name}_training_chat_template"):
+        pytest.skip("this TRL has no such training template")
+    # Unsloth renders tool calls of all Gemma 4 templates alike. Those before v5 write a thought only next to a call.
+    pytest.importorskip("unsloth", exc_type = ImportError)
     chat = [{"role": "user", "content": "What is 3 times 4?"}, REASONS]
-    for name in ("gemma4", "gemma4_v5"):
-        edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, f"{name}_chat_template")
-        tokenizer = _tokenizer(edited)
-        training = trl_utils.get_training_chat_template(tokenizer)
-        text = tokenizer.apply_chat_template(chat, tokenize = False)
-        assert ("Three groups." in text) == (name == "gemma4_v5")
-        assert tokenizer.apply_chat_template(chat, chat_template = training, tokenize = False) == text
+    edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, f"{name}_chat_template")
+    tokenizer = _tokenizer(edited)
+    training = trl_utils.get_training_chat_template(tokenizer)
+    text = tokenizer.apply_chat_template(chat, tokenize = False)
+    assert ("Three groups." in text) == (name != "gemma4")
+    assert tokenizer.apply_chat_template(chat, chat_template = training, tokenize = False) == text
 
 
 def test_a_family_with_other_reasoning_is_kept_when_it_is_the_only_one(patched):
