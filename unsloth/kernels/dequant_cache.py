@@ -299,7 +299,6 @@ def _mark_growth(index):
 
 
 def _free_bytes(index):
-    """(free, total). On an RTX Spark under Windows free is no more than Windows still lets programs allocate."""
     free, total = torch.cuda.mem_get_info(index)
     if sys.platform == "win32":
         try:

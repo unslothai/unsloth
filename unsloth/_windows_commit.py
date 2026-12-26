@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RTX Spark on Windows: CUDA calls 112 GB of a 128 GB laptop free, but every byte on the GPU counts against what Windows
-lets all programs together allocate (RAM without the GPU's part, plus the page file; about 59 GB at idle). Memory that
-Unsloth takes only for speed stays below that. UNSLOTH_WINDOWS_COMMIT_LIMIT=0 switches this off."""
+"""Integrated-GPU memory counts against Windows' commit limit, which CUDA's free bytes ignore."""
 
 import functools
 import os
@@ -11,7 +9,7 @@ import sys
 
 __all__ = ["return_cached_memory", "spare_gpu_bytes"]
 
-_KEEP_FREE = 4 << 30  # for Windows and the other programs
+_KEEP_FREE = 4 << 30
 # One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens).
 _RETURN_BELOW = _KEEP_FREE + (12 << 30)
 _WORTH_RETURNING = 1 << 30
@@ -66,9 +64,7 @@ def spare_gpu_bytes(
     device = None,
     cached = False,
 ):
-    """`free` bytes of GPU memory, or fewer where Windows allows fewer. `cached`: `free` also holds the unused blocks of
-    torch's allocator, which Windows has granted already. Only for memory that buys speed: a model may still load past
-    this limit, because Windows can enlarge its page file."""
+    """Caps `free` at Windows' allowance; `cached` adds torch's granted unused blocks. Speed-only: loads may exceed it."""
     if sys.platform != "win32" or not _charged_to_windows(device):
         return free
     try:
@@ -82,8 +78,6 @@ def spare_gpu_bytes(
 
 
 def return_cached_memory(device = None):
-    """Before a training batch: torch keeps the blocks of every batch length it has seen (38 GiB reserved for 15 GiB in
-    use), which Windows counts too. When Windows runs short, the unused ones go back to it. True if they did."""
     if not _charged_to_windows(device):
         return False
     try:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RTX Spark on Windows: memory taken only for speed stays below what Windows still lets programs allocate."""
-
 import os
 import sys
 import types
@@ -18,8 +16,6 @@ SOURCE = os.path.join(
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A PC with 112 GB of free GPU memory as CUDA reports it, of which Windows still allows 59."""
-
     def build(
         platform = "win32",
         integrated = 1,
@@ -46,9 +42,9 @@ def pc(monkeypatch):
 )
 def test_the_smaller_of_both_counts(pc, device):
     spare = pc()
-    assert spare(112 * GB, device) == 55 * GB  # 4 GB stay free for Windows
+    assert spare(112 * GB, device) == 55 * GB
     assert spare(10 * GB, device) == 10 * GB
-    # Blocks that torch holds already are granted: 6 GB of them are unused here.
+    # Plus torch's 6 GB of unused cached blocks.
     assert spare(118 * GB, device, cached = True) == 61 * GB
 
 
@@ -78,8 +74,8 @@ def test_an_error_keeps_the_count_of_cuda(pc):
     "left, allocated, where, returned",
     [
         (15 * GB, 24 * GB, {}, True),
-        (17 * GB, 24 * GB, {}, False),  # Windows has enough left
-        (15 * GB, 30 * GB, {}, False),  # nothing unused to give back
+        (17 * GB, 24 * GB, {}, False),
+        (15 * GB, 30 * GB, {}, False),
         (15 * GB, 24 * GB, dict(platform = "linux"), False),
         (15 * GB, 24 * GB, dict(integrated = 0), False),
         (15 * GB, 24 * GB, dict(hip = "7.2"), False),

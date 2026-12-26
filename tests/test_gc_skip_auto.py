@@ -2927,7 +2927,6 @@ def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch,
 
 
 def test_auto_plan_counts_what_windows_allows_on_an_rtx_spark(monkeypatch):
-    """CUDA calls 112 GB free there, but Windows lets programs allocate about half of that."""
     gib = 1 << 30
     kept = []
     for limit in (None, 9 * gib, 7 * gib):
