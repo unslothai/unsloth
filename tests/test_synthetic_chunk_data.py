@@ -3,6 +3,7 @@
 
 import os
 import tempfile
+from itertools import groupby, product
 from types import SimpleNamespace
 
 from unsloth.dataprep.synthetic import SyntheticDataKit
@@ -18,6 +19,32 @@ class _MockTokenizer:
 
     def decode(self, token_ids):
         return " ".join(f"w{i}" for i in token_ids)
+
+
+class _ByteTokenizer:
+    def __call__(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
+        return SimpleNamespace(input_ids = list(text.encode("utf-8")))
+
+    def decode(self, token_ids):
+        return bytes(token_ids).decode("utf-8", errors = "replace")
+
+
+class _ByteFallbackTokenizer(_ByteTokenizer):
+    """Like Mistral and Llama 2: one bad byte turns its whole run of byte tokens into U+FFFD."""
+
+    def decode(self, token_ids):
+        out = []
+        for _, run in groupby(token_ids, key = lambda token: token < 128):
+            run = bytes(run)
+            try:
+                out.append(run.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append("\ufffd" * len(run))
+        return "".join(out)
 
 
 def _make_kit(
@@ -36,7 +63,7 @@ def _make_kit(
 def _chunk(text, kit = None):
     if kit is None:
         kit = _make_kit()
-    with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False, encoding = "utf-8") as f:
         f.write(text)
         path = f.name
     created = []
@@ -145,6 +172,54 @@ def test_chunk_data_does_not_over_split():
         ), f"chunk has {n_tokens} tokens, exceeding max_tokens={max_tokens}"
 
 
+def test_chunk_data_cuts_between_characters():
+    text = "".join(chr(0x4E00 + i) + chr(0x1F600 + i % 64) + "é" * (i % 3) for i in range(150))
+    for tokenizer, overlap, pad in product(
+        (_ByteTokenizer(), _ByteFallbackTokenizer()), (0, 1, 2, 3, 16), range(12)
+    ):
+        document = "a" * pad + text
+        kit = _make_kit(max_seq_length = 188, max_generation_tokens = 10, overlap = overlap)
+        kit.tokenizer = tokenizer
+        _, contents = _chunk(document, kit = kit)
+        end = 0
+        for content in contents:
+            assert "\ufffd" not in content, (overlap, pad, content)
+            assert len(content.encode("utf-8")) <= 40 + max(0, 3 - overlap), (overlap, pad, content)
+            start = document.find(content)
+            assert 0 <= start <= end, f"text lost between chunks: {(overlap, pad, content)}"
+            end = start + len(content)
+        assert end == len(document), (overlap, pad)
+
+
+def test_chunk_data_omits_windows_without_a_whole_character():
+    kit = _make_kit(max_seq_length = 154, max_generation_tokens = 10, overlap = 3)
+    kit.tokenizer = _ByteTokenizer()
+    text = "😀😁😂😃😄😅😆😇"
+    paths, contents = _chunk(text, kit)
+    assert contents == list(text)
+    assert all(path.endswith(f"_{i}.txt") for i, path in enumerate(paths))
+
+
+def test_chunk_data_keeps_spaces_before_punctuation():
+    class CleanUpTokenizer(_ByteTokenizer):
+        clean_up_tokenization_spaces = True
+
+        def decode(
+            self,
+            token_ids,
+            clean_up_tokenization_spaces = None,
+        ):
+            text = super().decode(token_ids)
+            if clean_up_tokenization_spaces is None:
+                clean_up_tokenization_spaces = self.clean_up_tokenization_spaces
+            return text.replace(" !", "!") if clean_up_tokenization_spaces else text
+
+    kit = _make_kit()
+    kit.tokenizer = CleanUpTokenizer()
+    _, contents = _chunk("if a != b: pass", kit = kit)
+    assert contents == ["if a != b: pass"]
+
+
 if __name__ == "__main__":
     test_chunk_data_keeps_single_chunk_document()
     test_chunk_data_still_splits_long_document()
@@ -154,4 +229,7 @@ if __name__ == "__main__":
     test_chunk_data_uninitialized_error_names_real_class()
     test_chunk_data_chunks_do_not_exceed_max_tokens()
     test_chunk_data_does_not_over_split()
+    test_chunk_data_cuts_between_characters()
+    test_chunk_data_omits_windows_without_a_whole_character()
+    test_chunk_data_keeps_spaces_before_punctuation()
     print("OK")

@@ -28,6 +28,34 @@ SUPPORTED_FORMATS = {
 }
 
 
+def _character_cut(
+    tokenizer,
+    tokens,
+    idx,
+    step = -1,
+):
+    decode = tokenizer.decode
+    for at in range(idx, idx + 4 * step, step):
+        if not 0 < at < len(tokens):
+            return at
+        lo = max(0, at - 4)
+        try:
+            left, right = decode(tokens[lo:at]), decode(tokens[at : at + 4])
+            if not (left.endswith("\ufffd") and right.startswith("\ufffd")):
+                return at
+            # Only a split character shrinks when joined; byte-fallback decoders garble whole runs, so try every window.
+            if not any(
+                len(decode(tokens[start:end]))
+                < len(decode(tokens[start:at])) + len(decode(tokens[at:end]))
+                for start in range(max(0, at - 3), at)
+                for end in range(at + 1, min(start + 4, len(tokens)) + 1)
+            ):
+                return at
+        except UnicodeDecodeError:
+            return at
+    return idx
+
+
 class RawTextDataLoader:
     def __init__(
         self,
@@ -204,24 +232,7 @@ class RawTextDataLoader:
                 return [text + eos_token]
 
         def cut(idx, step = -1):
-            # Text chunks: move a cut inside a multi-token character to its edge, at most 3 tokens away.
-            if return_tokenized:
-                return idx
-            decode = self.tokenizer.decode
-            for at in range(idx, idx + 4 * step, step):
-                if not 0 < at < len(tokens):
-                    return at
-                lo = max(0, at - 4)
-                try:
-                    left, right = decode(tokens[lo:at]), decode(tokens[at : at + 4])
-                    # Literal U+FFFD in the corpus decodes the same split or joined.
-                    if not (left.endswith("\ufffd") and right.startswith("\ufffd")) or (
-                        left + right == decode(tokens[lo : at + 4])
-                    ):
-                        return at
-                except UnicodeDecodeError:  # errors="strict" tokenizers: keep the plain cut.
-                    return at
-            return idx
+            return idx if return_tokenized else _character_cut(self.tokenizer, tokens, idx, step)
 
         bounds = []
         start_idx = 0
