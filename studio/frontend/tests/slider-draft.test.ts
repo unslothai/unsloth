@@ -248,6 +248,15 @@ test("the Run settings and model picker sliders drag on a draft", () => {
   }
 });
 
+test("Glass strength drags on a draft and commits once on release", () => {
+  const source = readSrc("features/chat-background/controls.tsx");
+  const row = source.slice(source.indexOf("function MaterialStrengthRow"), source.indexOf("</SettingsRow>", source.indexOf("function MaterialStrengthRow")));
+  assert.match(row, /= useSliderDraft\(strength, \(value\) => setStrength\(value, resolved\)\)/);
+  assert.match(row, /\{\.\.\.sliderProps\}/);
+  assert.match(row, /\{draft \?\? strength\}%/, "the percent beside the slider stopped following the drag");
+  assert.doesNotMatch(row, /onValueChange=\{\(\[\w+\]\) => setStrength\(/, "every move re-blurred every glass surface, so the thumb trailed the cursor");
+});
+
 test("what an owner shows beside its slider follows the drag", () => {
   const budget = readSrc("features/settings/components/vram-budget-control.tsx");
   assert.match(budget, /onDraft=\{setDraftPercent\}/);

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useT, type TranslationKey } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
@@ -186,6 +187,8 @@ function MaterialStrengthRow() {
 	const { material, setStrength } = useMaterialStore();
 	const strength = useGlassStrength();
 	const { resolved } = useTheme();
+	// Every strength change re-blurs every glass surface, so a drag commits once on release.
+	const { draft, sliderProps } = useSliderDraft(strength, (value) => setStrength(value, resolved));
 	const off =
 		material === "solid" || (material === "macos" && !nativeMaterialAvailable());
 	return (
@@ -194,14 +197,13 @@ function MaterialStrengthRow() {
 				<Slider
 					disabled={off}
 					aria-label={t("chatBackground.materialStrength")}
+					{...sliderProps}
 					min={0}
 					max={100}
 					step={1}
-					value={[strength]}
-					onValueChange={([v]) => setStrength(v, resolved)}
 				/>
 				<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-					{strength}%
+					{draft ?? strength}%
 				</span>
 			</div>
 		</SettingsRow>
