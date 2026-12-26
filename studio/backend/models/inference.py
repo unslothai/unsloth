@@ -6002,8 +6002,7 @@ class DiffusionGenerateRequest(BaseModel):
         gt = 0.0,
         le = 1.0,
         description = "img2img/inpaint denoise strength: low values stay close to the "
-        "source, 1 fully redraws it. Must be greater than 0. Omitted with a mask: 0.8, or 1 for "
-        "outpaint. Ignored for txt2img.",
+        "source, 1 fully redraws it. Must be greater than 0. Ignored for txt2img.",
     )
     upscale: Optional[float] = Field(
         None,
