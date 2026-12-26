@@ -91,6 +91,16 @@ def test_the_note_core_wrote_is_read_and_keeps_its_revision(tmp_path):
     assert json.loads((tmp_path / BASE_PRECISION_NOTE).read_text()) == core
 
 
+def test_cores_note_of_a_pinned_revision_stays(tmp_path):
+    """Without FP8 Core's note only keeps the base's revision: no trained format, and not Studio's to delete."""
+    _adapter(tmp_path)
+    core = {"load_in_fp8": False, "model_name": "org/base", "revision": "abc"}
+    (tmp_path / BASE_PRECISION_NOTE).write_text(json.dumps(core))
+    write_base_precision_note(tmp_path, None)
+    assert json.loads((tmp_path / BASE_PRECISION_NOTE).read_text()) == core
+    assert recorded_base_precision(tmp_path) is None
+
+
 def test_a_note_of_another_base_or_a_newer_format_is_ignored(tmp_path):
     _adapter(tmp_path)
     for note in (

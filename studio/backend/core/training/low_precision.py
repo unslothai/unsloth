@@ -83,7 +83,9 @@ def write_base_precision_note(adapter_dir: Any, precision: Optional[str]) -> Non
     folder = Path(str(adapter_dir))
     path = folder / BASE_PRECISION_NOTE
     if precision is None:
-        path.unlink(missing_ok = True)
+        # false: Core's own note, which only keeps the base's pinned revision.
+        if _read_json(path).get("load_in_fp8") is not False:
+            path.unlink(missing_ok = True)
         return
     base = _read_json(folder / "adapter_config.json").get("base_model_name_or_path")
     written = _read_json(path)
