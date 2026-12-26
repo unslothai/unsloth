@@ -367,7 +367,13 @@ def unix(request, monkeypatch, tmp_path):
     monkeypatch.setattr(science, "_thread", None)
     monkeypatch.setattr(science, "_failed", {})
     monkeypatch.setattr(science, "_problem", "")
-    finder = types.SimpleNamespace(find_spec = lambda name: (site / name).is_dir() or None)
+
+    def find(name):
+        whole = not (site / name / "no __init__").exists()
+        spec = types.SimpleNamespace(origin = name if whole else None)
+        return spec if (site / name).is_dir() else None
+
+    finder = types.SimpleNamespace(find_spec = find)
     machinery = types.SimpleNamespace(PathFinder = finder)
     monkeypatch.setattr(
         science,
@@ -492,13 +498,35 @@ def test_after_a_network_failure_the_command_of_the_message_is_enough(unix, monk
     assert science.fetch("librosa") is None
 
 
+def test_a_folder_that_an_uninstall_left_is_not_a_package(unix):
+    (unix.site / "scipy" / "no __init__").mkdir(parents = True)
+    assert not science._installed("scipy")
+
+
+def test_pip_repairs_an_install_that_was_cut_off(unix, monkeypatch):
+    """uv has --reinstall-package. pip is content once the metadata is there."""
+    from core.inference import cosmos_guardrail_install
+
+    folders = [
+        unix.root / name for name in ("scikit_learn-1.7.1.dist-info", "scipy-1.18.1.dist-info")
+    ]
+    for folder in folders:
+        folder.mkdir()
+    monkeypatch.setattr(sys, "path", [*sys.path, str(unix.root)])
+    monkeypatch.setattr(cosmos_guardrail_install, "_uv", lambda: None)
+    (unix.root / science._UNFINISHED).write_text("scikit-learn")
+    (unix.site / "sklearn").mkdir()
+    assert science.fetch("sklearn") is None and len(unix.asked) == 1
+    assert [folder.exists() for folder in folders] == [False, True]
+
+
 _PROCESS = """
 import sys, time, types
 from pathlib import Path
 from core.inference import science_packages as science
 root, site = Path(sys.argv[1]), Path(sys.argv[1]) / "site"
 science.sys = types.SimpleNamespace(platform = "linux", prefix = str(root), modules = {})
-find = lambda name: (site / name).is_dir() or None
+find = lambda name: types.SimpleNamespace(origin = name) if (site / name).is_dir() else None
 science.importlib = types.SimpleNamespace(
     machinery = types.SimpleNamespace(PathFinder = types.SimpleNamespace(find_spec = find)),
     invalidate_caches = lambda: None,
@@ -581,6 +609,18 @@ def test_a_model_of_transformers_gets_what_its_files_import(unix, monkeypatch, m
     assert science.add_what_model_types_import(targets, None, said.append) is None
     assert [path.name for path in unix.site.iterdir()] == folders
     assert bool(said) == bool(folders) and all("Installing" in text for text in said)
+
+
+def test_transformers_hears_of_a_package_that_another_process_installed(unix, monkeypatch):
+    targets = _transformers(unix, monkeypatch, "parakeet_ctc")
+    lazy = types.ModuleType("transformers.models.parakeet")
+    lazy._object_missing_backend = {"A": ["librosa"], "B": ["librosa", "scipy"]}
+    science.sys.modules.update(
+        {"transformers.utils.import_utils": types.ModuleType("u"), "p": lazy}
+    )
+    (unix.site / "librosa").mkdir()
+    assert science.add_what_model_types_import(targets, None) is None and unix.asked == []
+    assert lazy._object_missing_backend == {"B": ["scipy"]}
 
 
 @pytest.mark.parametrize("model_type, refused", [("parakeet_ctc", True), ("maskformer", False)])

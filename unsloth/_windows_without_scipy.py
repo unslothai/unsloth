@@ -340,7 +340,8 @@ class _Loader:
 def _is_installed(package):
     if sys.modules.get(package, package) is None:  # leave_installed_ones_out
         return False
-    return importlib.machinery.PathFinder.find_spec(package) is not None
+    spec = importlib.machinery.PathFinder.find_spec(package)
+    return spec is not None and spec.origin is not None  # None: a folder that an uninstall left
 
 
 class _Finder:

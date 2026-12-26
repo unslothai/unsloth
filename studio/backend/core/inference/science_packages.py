@@ -106,8 +106,13 @@ def _imported(code: str) -> set[str]:
 
 def _installed(name: str) -> bool:
     """Not importlib.util.find_spec: under Smart App Control this process may hide the package."""
-    found = importlib.machinery.PathFinder.find_spec(name) is not None
-    return found and (sys.platform == "win32" or _REFUSED.get(name) not in _unfinished())
+    return _found(name) and (sys.platform == "win32" or _REFUSED.get(name) not in _unfinished())
+
+
+def _found(name: str) -> bool:
+    """A folder without __init__.py, which an install that was cut off can leave for good, has no origin."""
+    spec = importlib.machinery.PathFinder.find_spec(name)
+    return spec is not None and spec.origin is not None
 
 
 def _unfinished() -> set[str]:
@@ -178,9 +183,7 @@ def _install_alone(names: list[str]) -> str:
 
 def _begun() -> set[str]:
     from .diffusion_nvfp4_install import installed_distributions
-
-    find = importlib.machinery.PathFinder.find_spec
-    folders = {package for name, package in _REFUSED.items() if find(name) is not None}
+    folders = {package for name, package in _REFUSED.items() if _found(name)}
     return folders | installed_distributions().keys()
 
 
@@ -200,6 +203,8 @@ def _run_installer(names: list[str], again: list[str] | tuple = ()) -> tuple[boo
         specs = _specs()
         constraints = _write_constraints(installed_distributions())
         uv = _uv()
+        if not uv:
+            _forget(again)
         command = [
             *_installer_prefix(uv),
             # Files linked from uv's cache keep its permissions, so the chat's sandbox could not read them.
@@ -235,6 +240,17 @@ def _run_installer(names: list[str], again: list[str] | tuple = ()) -> tuple[boo
             except OSError:
                 pass
     return finished, problem
+
+
+def _forget(packages) -> None:
+    """pip leaves a package alone whose metadata is there, also when half of its files are missing."""
+    import shutil
+    from importlib.metadata import distributions
+
+    for dist in distributions():
+        folder = Path(dist._path)  # its METADATA may be missing too
+        if folder.name.partition("-")[0].replace("_", "-").lower() in packages:
+            shutil.rmtree(folder, ignore_errors = True)
 
 
 def _missing(names: set[str]) -> list[str]:
@@ -426,6 +442,8 @@ def add_what_model_code_imports(decision, status = None) -> str | None:
         _add(wanted)
         return None
     _add(wanted, status = status)
+    if wanted:
+        _tell_transformers()
     needed = set().union(*(_model_cannot_load_without(files) for files in decision.code_files))
     absent = {name for name in needed if not _installed(name)}
     return f"This model's own code cannot run: {_why_missing(absent)}" if absent else None
@@ -463,11 +481,10 @@ def _add_for_model_types(targets, hf_token, status) -> str | None:
                     wanted |= _imported(source)
                     asked = " ".join(re.findall(r"@requires\(backends\s*=([^)]*)\)", source))
                     needed.update(name for name in _REFUSED if f'"{name}"' in asked)
-    wanted = {name for name in wanted if not _installed(name)}
     if not wanted:
         return None
-    _add(wanted, status = status)
-    _tell_transformers()
+    _add({name for name in wanted if not _installed(name)}, status = status)
+    _tell_transformers()  # also when the chat or another worker installed it
     absent = {name for name in needed & wanted if not _installed(name)}
     return f"This model cannot load: {_why_missing(absent)}" if absent else None
 

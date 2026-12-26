@@ -76,6 +76,12 @@ def test_where_the_packages_are_installed_nothing_changes(stand_ins, monkeypatch
     assert isinstance(spec.loader, stand_ins._Loader)
 
 
+def test_a_folder_that_an_uninstall_left_is_not_a_package(stand_ins, monkeypatch, tmp_path):
+    (tmp_path / "left_behind").mkdir()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert not stand_ins._is_installed("left_behind") and stand_ins._is_installed("json")
+
+
 def test_studio_installs_what_a_stand_in_lacks_at_its_first_use(stand_ins, meta_path, monkeypatch):
     """Another copy of the file may have been first, as when `import unsloth` ran before Studio's call."""
     stand_ins.install()
