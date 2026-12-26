@@ -387,7 +387,8 @@ def test_compiled_blocks_keep_the_product_as_one_call(card, monkeypatch):
     ds.arm(pipe, None)
     want = root.blocks[0].attn(x)
     n = len(calls)
-    block = torch.compile(root.blocks[0].attn, fullgraph = True, dynamic = True)
+    # aot_eager: Inductor needs a C++ compiler on the CPU, which a Windows machine may not have
+    block = torch.compile(root.blocks[0].attn, fullgraph = True, dynamic = True, backend = "aot_eager")
     with torch.no_grad():
         first = block(x)
         assert len(calls) == 2 * n == 6
