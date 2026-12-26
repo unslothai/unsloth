@@ -633,6 +633,7 @@ import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
+import { useDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
@@ -4585,6 +4586,11 @@ const Composer: FC<{
       observer.disconnect();
     };
   }, []);
+  useDraftMemoryOff(
+    incognito || threadListItemRemoteId ? null : draftThreadId,
+    shareDraft,
+    composerText + composerAttachmentSignature,
+  );
   const effectiveMenuSide = menuSide ?? "bottom";
 
   // While this thread's docs index, hold the send so retrieval covers all of them.

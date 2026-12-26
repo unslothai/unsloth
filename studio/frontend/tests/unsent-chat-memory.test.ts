@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { register } from "node:module";
+import test from "node:test";
+
+import { open, react } from "./helpers/component-view.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+register("./store-settings-resolver.mjs", import.meta.url);
+
+const CHAT = new URL("../src/features/chat/", import.meta.url);
+const HOOK = new URL("hooks/use-draft-memory-off.ts", CHAT);
+const composer = readSrc("components/assistant-ui/thread.tsx");
+const at = composer.indexOf("  useDraftMemoryOff(");
+const call = at < 0 ? "" : composer.slice(at, composer.indexOf(");", at) + 2);
+
+type Drafts = typeof import("../src/features/chat/utils/composer-draft.ts");
+type Store = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
+type Waiting = { text?: string; paste?: string; file?: string };
+
+let tabs = 0;
+let savedFiles: File[];
+let reading: Promise<void> | undefined;
+
+/** One browser tab with the message box of the chat it shows. A reload is another tab. */
+async function openTab({ link, share = false }: { link?: string; share?: boolean } = {}) {
+  const tab = ++tabs;
+  const drafts = (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;
+  const { useChatRuntimeStore: chat } = (await import(`${CHAT}stores/chat-runtime-store.ts?tab=${tab}`)) as Store;
+  const { useDraftMemoryOff } = existsSync(HOOK)
+    ? loadWithStubs<{ useDraftMemoryOff: unknown }>(HOOK, {
+        react,
+        "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select(chat.getState()), chat) },
+        "../utils/composer-draft": drafts,
+        "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles) },
+      })
+    : {};
+  const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "" };
+  const view = open(() => {
+    const scope = { useDraftMemoryOff, shareDraft: share, ...box };
+    new Function(...Object.keys(scope), call)(...Object.values(scope));
+    return null;
+  });
+  const key = () => drafts.composerDraftKey(box.draftThreadId, share);
+  const pasteKey = () => drafts.composerPasteDraftKey(box.draftThreadId, share);
+  const show = async ({ thread, project = null, link, temporary = false, back = false }: { thread?: string; project?: string | null; link?: string; temporary?: boolean; back?: boolean } = {}) => {
+    chat.getState().setIncognito(temporary);
+    if (!thread && !back) chat.getState().setActiveThreadId(null);
+    chat.getState().setActiveProjectId(project);
+    Object.assign(box, { incognito: temporary, threadListItemRemoteId: thread, draftThreadId: thread ?? link ?? drafts.NEW_CHAT_DRAFT_ID });
+    await view.settle();
+    // The text of the chat before stays on screen for a moment.
+    box.composerText = temporary ? "" : drafts.latestDraft(key());
+    box.composerAttachmentSignature = temporary || thread ? "" : drafts.latestPasteDraft(pasteKey()).join() + savedFiles.map((file) => file.name).join();
+    await view.settle();
+    if (thread) chat.getState().setActiveThreadId(thread);
+    await view.settle();
+  };
+  await show({ link });
+  return {
+    show,
+    settle: view.settle,
+    store: chat.getState,
+    isOff: () => chat.getState().draftMemoryOff.includes(""),
+    text: () => box.composerText,
+    switchMemory: async (off: boolean) => {
+      chat.getState().setDraftMemoryOff(off);
+      await view.settle();
+    },
+    type: async (text: string) => {
+      box.composerText = text;
+      await view.settle();
+    },
+    write: async ({ text = "", paste, file }: Waiting) => {
+      drafts.stageComposerDraft(key(), text);
+      drafts.writeComposerDraft(key(), text);
+      if (share) drafts.publishDraft(text, Symbol("composer"));
+      drafts.writePasteDraft(pasteKey(), paste ? [paste] : []);
+      savedFiles = file ? [new File(["x"], file)] : [];
+      box.composerText = text;
+      box.composerAttachmentSignature = `${paste ?? ""}${file ?? ""}`;
+      await view.settle();
+    },
+  };
+}
+
+function holdFiles(): () => Promise<void> {
+  let done = () => {};
+  reading = new Promise((resolve) => (done = resolve));
+  return () => (done(), reading!);
+}
+
+test.beforeEach(() => {
+  savedFiles = [];
+  reading = undefined;
+  installLocalStorageFake();
+  const session = new Map<string, string>();
+  Object.assign(window, {
+    sessionStorage: {
+      getItem: (key: string) => session.get(key) ?? null,
+      setItem: (key: string, value: string) => void session.set(key, value),
+      removeItem: (key: string) => void session.delete(key),
+    },
+  });
+});
+
+for (const waiting of [{ text: "Something private" }, { paste: "A private page" }, { file: "lease.pdf" }] satisfies Waiting[]) {
+  test(`Memory off for an unsent chat comes back with its ${Object.keys(waiting)[0]}, until it is sent`, async () => {
+    let tab = await openTab();
+    await tab.switchMemory(true);
+    await tab.write(waiting);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), true, "another chat was open");
+    tab = await openTab();
+    assert.equal(tab.isOff(), true, "the page was reloaded");
+    await tab.switchMemory(false);
+    assert.equal((await openTab()).isOff(), false, "it was switched back on");
+    await tab.switchMemory(true);
+    await tab.write({});
+    await tab.show({ thread: "the sent chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), false, "the next new chat");
+    await tab.write({ text: "Something else" });
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), false, "written with Memory on");
+    await tab.switchMemory(true);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), true, "and switched off again");
+  });
+}
+
+test("Memory switched off after the text was written, and back on, comes back as it was", async () => {
+  const tab = await openTab();
+  await tab.write({ text: "Something private" });
+  for (const off of [true, false]) {
+    await tab.switchMemory(off);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), off);
+    assert.equal((await openTab()).isOff(), off);
+  }
+});
+
+test("with nothing waiting the choice ends as before: another chat, a reload, a temporary chat, cleared text", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  assert.equal((await openTab()).isOff(), false);
+  await tab.show({ thread: "another chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), false);
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await tab.write({});
+  assert.equal(tab.isOff(), true, "still the same chat");
+  await tab.show({ temporary: true });
+  await tab.show({ temporary: true, thread: "temporary chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), false);
+});
+
+test("the choice still goes into a project and from a link's chat into a new chat", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  for (const project of ["beta", "alpha", null]) {
+    await tab.show({ project });
+    assert.equal(tab.isOff(), true);
+  }
+  const fromLink = await openTab({ link: "query-1" });
+  assert.equal(fromLink.isOff(), false);
+  await fromLink.switchMemory(true);
+  await fromLink.show();
+  assert.equal(fromLink.isOff(), true);
+});
+
+test("a link's chat keeps its choice with its text over a reload", async () => {
+  const link = await openTab({ link: "query-1" });
+  await link.switchMemory(true);
+  await link.write({ text: "hello link" });
+  assert.equal((await openTab({ link: "query-1" })).isOff(), true);
+  assert.equal((await openTab()).isOff(), false);
+});
+
+test("the waiting choice reaches no chat that is opened instead", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ file: "lease.pdf" });
+  await tab.show({ thread: "another chat" });
+  await tab.show({ temporary: true });
+  assert.equal(tab.isOff(), false, "a temporary chat");
+  const read = holdFiles();
+  await tab.show();
+  await tab.type("And tea");
+  await tab.show({ link: "query-1" });
+  await read();
+  await tab.settle();
+  assert.equal(tab.isOff(), false, "a link's chat, while the files were still read");
+  await tab.show();
+  assert.equal(tab.isOff(), true);
+});
+
+test("a chat left while its files are read does not stop the next one from keeping its choice", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ file: "lease.pdf" });
+  await tab.show({ thread: "another chat" });
+  holdFiles();
+  await tab.show();
+  await tab.show({ link: "query-1" });
+  await tab.switchMemory(true);
+  await tab.write({ text: "hello link" });
+  assert.equal((await openTab({ link: "query-1" })).isOff(), true);
+});
+
+test("a choice whose text was sent does not wait for the next text", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await tab.write({});
+  await tab.show({ thread: "the sent chat" });
+  const read = holdFiles();
+  await tab.show();
+  await tab.write({ text: "Written before the files were read" });
+  await read();
+  await tab.settle();
+  await tab.show({ thread: "another chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), false);
+});
+
+test("nothing is stored for a saved chat", async () => {
+  const tab = await openTab();
+  await tab.show({ thread: "another chat" });
+  await tab.write({ text: "Written there" });
+  await tab.show();
+  await tab.switchMemory(true);
+  await tab.show({ thread: "another chat" });
+  assert.equal(localStorage.getItem("chat-draft-memory-off:another chat"), null);
+});
+
+test("a temporary chat and a link's chat leave the choice to the text that waits", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await tab.show({ temporary: true });
+  await tab.show({ temporary: true, thread: "temporary chat" });
+  await tab.show();
+  assert.equal(tab.isOff(), true);
+  const link = await openTab({ link: "query-2" });
+  assert.equal(link.isOff(), false);
+  await link.show({ back: true });
+  assert.equal(link.isOff(), true);
+  await link.show({ thread: "another chat" });
+  await link.show({ link: "query-2" });
+  await link.write({ text: "hello link" });
+  await link.show({ thread: "sent from the link" });
+  await link.show();
+  assert.deepEqual([link.text(), link.isOff()], ["Something private", true]);
+});
+
+test("a chat opened behind the message box does not end the choice for its text", async () => {
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  const { setActiveThreadId } = tab.store();
+  setActiveThreadId("a fork");
+  await tab.settle();
+  setActiveThreadId(null);
+  await tab.settle();
+  assert.equal(tab.isOff(), true);
+});
+
+test("each tab keeps the choice of the text it shows", async () => {
+  const early = await openTab();
+  const tab = await openTab();
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await early.switchMemory(true);
+  await early.switchMemory(false);
+  assert.equal((await openTab()).isOff(), true, "a tab that shows the text later");
+  await early.write({ text: "Something else" });
+  assert.deepEqual([(await openTab()).isOff(), tab.isOff()], [false, true]);
+  await tab.write({ text: "Something private and more" });
+  assert.equal((await openTab()).isOff(), true);
+  await early.show({ thread: "another chat" });
+  await early.show();
+  assert.deepEqual([early.text(), early.isOff()], ["Something else", false]);
+});
+
+test("a draft shared by all chats keeps its choice", async () => {
+  for (const waiting of [{ text: "Something private" }, { paste: "A private page" }]) {
+    const tab = await openTab({ share: true });
+    await tab.switchMemory(true);
+    await tab.write(waiting);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), true);
+    assert.equal((await openTab({ share: true })).isOff(), true);
+  }
+});
