@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Hires fix (backend diffusion_hires.py). Upscaler labels match A1111's `Hires upscaler` so infotext maps back. */
+/** Upscaler labels match A1111's `Hires upscaler` so infotext maps back. */
 
 export interface HiresUpscalerOption {
   id: string;
@@ -16,18 +16,16 @@ export interface HiresCapability {
   max_side: number;
   /** false = no separate Hires CFG (native engine); absent = supported. */
   supports_guidance?: boolean;
-  /** The smallest denoise the engine takes (native: no upscale-only 0); absent = 0. */
   min_denoise?: number;
 }
 
-/** A1111's Denoising strength slider and ComfyUI's KSampler denoise both step by 0.01. */
 export const HIRES_DENOISE_STEP = 0.01;
 
 export function hiresMinDenoise(cap: HiresCapability): number {
   return finite(cap.min_denoise) ?? 0;
 }
 
-/** The smallest denoise for this choice: the latent upscaler always needs a refine pass (the backend refuses 0). */
+/** The backend refuses denoise 0 with the latent upscaler. */
 export function hiresMinDenoiseFor(choice: HiresChoice, cap: HiresCapability): number {
   const latent = cap.upscalers.find((u) => u.id === effectiveUpscaler(choice, cap))?.kind === "latent";
   return Math.max(hiresMinDenoise(cap), latent ? HIRES_DENOISE_STEP : 0);
@@ -49,11 +47,8 @@ export interface HiresChoice {
   enabled: boolean;
   scale: number;
   denoise: number;
-  /** null = the base pass's steps. */
   steps: number | null;
-  /** null = the capability's default upscaler. */
   upscaler: string | null;
-  /** null = the base guidance. */
   guidance: number | null;
 }
 
@@ -73,7 +68,7 @@ export function hiresVisible(cap: HiresCapability | null | undefined, workflow: 
   return Boolean(cap) && workflow === "create";
 }
 
-/** The refine size the backend renders: round(side * scale / 16) * 16, scaled down to fit `maxSide`. */
+/** Must match the size the backend renders. */
 export function hiresTargetSize(
   width: number,
   height: number,
@@ -95,14 +90,13 @@ export function effectiveUpscaler(choice: HiresChoice, cap: HiresCapability): st
   return picked && cap.upscalers.some((u) => u.id === picked) ? picked : cap.default_upscaler;
 }
 
-/** The request's `hires` field; undefined when off or not offered (so the request is unchanged). */
 export function hiresRequest(
   choice: HiresChoice,
   cap: HiresCapability | null | undefined,
   workflow: string,
 ): HiresRequest | undefined {
   if (!choice.enabled || !hiresVisible(cap, workflow)) return undefined;
-  // Snap to the 0.01 grid (a typed 0.004 would otherwise be refused), never below the engine's minimum.
+  // Snap to the 0.01 grid, as a typed 0.004 would be refused.
   const denoise = clamp(Math.round(choice.denoise / HIRES_DENOISE_STEP) * HIRES_DENOISE_STEP, hiresMinDenoiseFor(choice, cap), 1);
   return {
     scale: choice.scale,
@@ -113,7 +107,6 @@ export function hiresRequest(
   };
 }
 
-/** Whether the refine pass's own guidance (Hires CFG) engages a negative prompt the base guidance leaves off. */
 export function hiresEngagesNegative(
   choice: HiresChoice,
   cap: HiresCapability | null | undefined,
@@ -125,12 +118,10 @@ export function hiresEngagesNegative(
   return minGuidance === null || req.guidance > minGuidance;
 }
 
-/** A recorded image whose Hires CFG ran with CFG on, so its negative prompt shaped the refine pass. */
 export function hiresRecordUsedNegative(r: HiresRecord): boolean {
   return finite(r.hires_scale) !== undefined && (finite(r.hires_guidance) ?? 0) > 0;
 }
 
-/** The Upscale workflow's `upscale_model`: only an id the status still lists (the selector shows Lanczos otherwise). */
 export function upscaleModelRequest(
   id: string | null | undefined,
   models: Array<{ id: string }> | null | undefined,
@@ -170,7 +161,7 @@ export function hiresFromRecipe(r: HiresRecord): HiresChoice {
   };
 }
 
-/** The base-pass size a hires recipe restores into the Width / Height controls (the record keeps the output size). */
+/** The record keeps the output size; the controls need the base size. */
 export function hiresBaseSize(r: HiresRecord): { width: number; height: number } | null {
   const w = finite(r.hires_base_width);
   const h = finite(r.hires_base_height);
@@ -184,7 +175,7 @@ export function matchHiresUpscaler(name: string, cap: HiresCapability): string |
   const lower = name.trim().toLowerCase();
   const byLabel = cap.upscalers.find((u) => u.label.toLowerCase() === lower);
   if (byLabel) return byLabel.id;
-  // AUTOMATIC1111's "Latent", "Latent (bicubic)", ... all upscale the latents; Studio runs nearest-exact.
+  // Studio runs every A1111 "Latent..." upscaler as nearest-exact.
   if (lower.startsWith("latent")) return cap.upscalers.find((u) => u.kind === "latent")?.id ?? null;
   return null;
 }
@@ -220,7 +211,6 @@ export const HIRES_UPSCALER_LABELS: Record<string, string> = {
   realesrgan_x4plus_anime_6b: "R-ESRGAN 4x+ Anime6B",
 };
 
-/** "1.5x, denoise 0.5, 14 steps, Latent (nearest-exact)" for the Recipe popover. */
 export function hiresSummary(choice: HiresChoice, cap?: HiresCapability | null): string {
   const parts = [`${choice.scale}x`, `denoise ${choice.denoise}`];
   parts.push(choice.steps ? `${choice.steps} steps` : "base steps");
@@ -229,7 +219,6 @@ export function hiresSummary(choice: HiresChoice, cap?: HiresCapability | null):
   return parts.join(", ");
 }
 
-/** A1111 hires keys -> recipe fields; mapped labels are removed from `fields`, the rest reported unapplied. */
 export function parseHiresInfotext(
   fields: Record<string, string>,
   denoise: number | undefined,
@@ -253,14 +242,12 @@ export function parseHiresInfotext(
   const steps = num(take("hires steps"));
   const upscaler = take("hires upscaler");
   const cfg = num(take("hires cfg scale"));
-  // `Hires resize: WxH` (A1111's explicit size; Studio writes it for a capped target) maps to the factor that
-  // reaches it from Size; the backend's own cap lands on the same size again.
   const wh = resizeKey === undefined ? null : fields[resizeKey].trim().match(/^(\d+)\s*x\s*(\d+)$/i);
   if (scale === undefined && wh && typeof size.width === "number" && typeof size.height === "number" && size.width > 0 && size.height > 0) {
     const rw = Number(wh[1]);
     const rh = Number(wh[2]);
     const factor = Math.round(Math.max(rw / size.width, rh / size.height) * 100) / 100;
-    // Only a size one factor reproduces (Studio's own export); A1111 crops another aspect, which Studio cannot.
+    // Use the resize only if one scale factor reproduces it; Studio cannot crop to another aspect.
     const reaches = (maxSide: number) => {
       const t = hiresTargetSize(size.width as number, size.height as number, factor, maxSide);
       return t.width === rw && t.height === rh;
@@ -270,7 +257,6 @@ export function parseHiresInfotext(
       delete fields[resizeKey as string];
     }
   }
-  // Without a factor or a usable size, Studio cannot size the pass: leave it all unapplied.
   if (scale === undefined) {
     if (steps !== undefined) fields["Hires steps"] = String(steps);
     if (upscaler !== undefined) fields["Hires upscaler"] = upscaler;

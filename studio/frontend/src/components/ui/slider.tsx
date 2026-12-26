@@ -19,7 +19,7 @@ function getThumbInBoundsOffset(width: number, percent: number) {
 }
 
 type SliderProps = React.ComponentProps<typeof SliderPrimitive.Root> & {
-  /** Radix does not synthesise `aria-valuetext`; e.g. the context slider's leftmost means Auto. */
+  /** Radix does not synthesise `aria-valuetext`. */
   thumbValueText?: (value: number, index: number) => string;
 };
 
@@ -52,7 +52,6 @@ function Slider({
   );
   const isSingleThumbHorizontal =
     values.length === 1 && orientation === "horizontal";
-  // The thumb scales with the UI size, so the fill measures it.
   const thumbRef = React.useRef<HTMLSpanElement | null>(null);
   const [thumbWidth, setThumbWidth] = React.useState(THUMB_SIZE_PX);
   React.useLayoutEffect(() => {
@@ -128,7 +127,7 @@ function Slider({
           data-slot="slider-thumb"
           key={index}
           ref={index === 0 ? thumbRef : undefined}
-          // The thumb carries role="slider", so the name and spoken value belong here, not on Root.
+          // The thumb has role="slider", so name and value text go here, not on Root.
           aria-label={props["aria-label"]}
           aria-labelledby={props["aria-labelledby"]}
           aria-valuetext={thumbValueText?.(values[index] ?? min, index)}

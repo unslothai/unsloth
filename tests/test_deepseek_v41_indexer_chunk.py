@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 indexer: query-chunked scoring matches the one-shot score and bounds the transient memory (CPU)."""
 
 import os
 import sys
@@ -22,7 +21,7 @@ SEQ = 40
 
 
 def _reference_indexer(self, x, qr, latent, cos, sin, ccos, csin, offset, shared):
-    """The unchunked indexer as it was before query chunking: one [b, s, heads, t] fp32 score, then top-k."""
+    """Unchunked reference: one [b, s, heads, t] fp32 score, then top-k."""
     bsz, seqlen, _ = x.shape
     ratio = self.compress_ratio
     if self.owns_k and latent is not None:
@@ -44,7 +43,7 @@ def _reference_indexer(self, x, qr, latent, cos, sin, ccos, csin, offset, shared
     elif self.uses_candidates and shared.get("candidates") is not None:
         score = score.masked_fill(~shared["candidates"].to(x.device), float("-inf"))
     topk = min(self.index_topk, n_comp)
-    # Lowest index among equal scores (stable descending sort), as the indexer resolves ties.
+    # Lowest index wins among equal scores (stable descending sort), as in the indexer.
     idxs = score.sort(dim = -1, descending = True, stable = True).indices[..., :topk].sort(dim = -1).values
     return torch.where(idxs < compress_lens, idxs + offset, -1).to(torch.int32)
 
@@ -54,7 +53,6 @@ def _indexers(model):
 
 
 def _record_calls(model):
-    """Capture each indexer call's inputs, output and the shared dict after it."""
     calls, handles = [], []
     for module in _indexers(model):
 
@@ -122,7 +120,6 @@ def test_chunked_indices_loss_and_grads_match_one_shot(monkeypatch, chunk):
 @pytest.mark.parametrize("chunk", [1, 5])
 @pytest.mark.parametrize("ties", [False, True])
 def test_chunked_indexer_matches_unchunked_reference(monkeypatch, chunk, ties):
-    """Same indices and candidate mask as the pre-chunking code on recorded layer inputs, including exact ties."""
     monkeypatch.setenv(CHUNK_ENV, str(chunk))
     model = _tiny_model().eval()
     torch.manual_seed(2)
@@ -138,7 +135,7 @@ def test_chunked_indexer_matches_unchunked_reference(monkeypatch, chunk, ties):
         if ties and module.owns_k:
             with (
                 torch.no_grad()
-            ):  # every query scores all keys equally: top-k is decided by tie-breaking only
+            ):  # Zeroed keys tie every score, so only tie-breaking decides top-k.
                 module.k_proj.weight.zero_()
                 module.k_norm.weight.fill_(1.0)
         new = module(*args, shared_new)
@@ -151,8 +148,6 @@ def test_chunked_indexer_matches_unchunked_reference(monkeypatch, chunk, ties):
 
 
 class _LiveBytes(TorchDispatchMode):
-    """Tracks bytes of storages created inside the mode (freed when their last tensor dies) and the peak."""
-
     def __init__(self):
         super().__init__()
         self.live = self.peak = self.largest = 0
@@ -210,9 +205,7 @@ def _indexer_peak(
     module, args, _, _ = next(c for c in calls if c[0].owns_k and c[0].compress_ratio == 2)
     args = list(args)
     shared = {}
-    module(
-        *args, shared
-    )  # fills index_k; the measured call reuses it (the non-owning layers' path)
+    module(*args, shared)  # This call fills index_k; the measured call reuses it.
     args[2] = None
     n_comp = shared["index_k"].shape[1]
     tracker = _LiveBytes()
@@ -223,7 +216,6 @@ def _indexer_peak(
 
 
 def test_chunked_indexer_bounds_score_memory(monkeypatch):
-    """Fails on the one-shot score: its [b, s, heads, t] fp32 tensor is the largest transient."""
     one_shot, full_score = _indexer_peak(monkeypatch, None)
     chunked, _ = _indexer_peak(monkeypatch, 16)
     assert one_shot.largest >= full_score

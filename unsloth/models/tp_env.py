@@ -646,6 +646,8 @@ def _broadcast_trainable(model, dp_mesh):
     """DDP's start: every dp replica begins from dp rank 0's trainable weights (same tp index)."""
     import torch.distributed as dist
 
+    from .tp_native import _collective
+
     group = dp_mesh.get_group()
     src = dist.get_global_rank(group, 0)
     with torch.no_grad():
@@ -657,7 +659,7 @@ def _broadcast_trainable(model, dp_mesh):
                 work = (
                     local if local.is_contiguous() else local.contiguous()
                 )  # NCCL takes dense tensors
-                dist.broadcast(work, src = src, group = group)
+                _collective(work, group, lambda t: dist.broadcast(t, src = src, group = group))
                 if work is not local:
                     local.copy_(work)
 

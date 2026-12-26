@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""CSM backbone: the growable KV cache must count frames (dim 1), not codebooks, or no step replays a graph."""
-
 import os
 import sys
 

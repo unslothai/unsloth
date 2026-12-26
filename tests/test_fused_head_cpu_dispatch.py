@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On CPU unsloth_zoo routes TRL's fused LM head kernel through a device dispatch with no `forward`. Unsloth's
-fused head adapter then wrapped the dispatch, read no contract, and returned five outputs where TRL >= 1.17
-unpacks six: every FastModel SFT step on CPU raised `not enough values to unpack`. CPU."""
-
 import pytest
 import torch
 
@@ -17,7 +13,7 @@ from unsloth.models import rl  # noqa: E402
 
 def test_cpu_dispatch_keeps_trl_output_count(monkeypatch):
     kernel = getattr(trl_utils, "_ChunkedLogProbFunction", None)
-    for _ in range(4):  # back to TRL's own kernel under any Unsloth / unsloth_zoo wrapper
+    for _ in range(4):  # Unwrap to TRL's own kernel.
         inner = kernel.__dict__.get("function") if not isinstance(kernel, type) else None
         inner = inner or (getattr(kernel, "_kernel", None) if isinstance(kernel, type) else None)
         if inner is None:

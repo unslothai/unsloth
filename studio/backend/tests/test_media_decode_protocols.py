@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio decodes and the chat-video shrink never let a probed playlist open what it names."""
-
 from __future__ import annotations
 
 import base64
@@ -40,7 +38,7 @@ def _wav_bytes(seconds: float = 0.5, rate: int = 8000) -> bytes:
 
 
 def _playlist(name: str) -> bytes:
-    # Probed as the concat demuxer, which opens the named file relative to the cwd.
+    # The concat demuxer opens the named file relative to the cwd.
     return f"ffconcat version 1.0\nfile '{name}'\n".encode()
 
 
@@ -107,7 +105,7 @@ def test_path_sources_may_open_files_only(module, tmp_path, monkeypatch):
 
     with module._av_open(av, str(path)) as container:
         assert container.streams.audio
-    # PyAV 19 refuses metadata_errors and the helper retries, so every attempt is checked.
+    # PyAV 19 refuses metadata_errors and the helper retries.
     assert seen and all(options == {"protocol_whitelist": "file"} for options in seen)
 
 
@@ -155,7 +153,7 @@ def test_chat_video_ffmpeg_and_ffprobe_get_a_file_only_whitelist(monkeypatch):
     [
         b"#EXTM3U\n#EXTINF:1,\n/etc/hostname\n",
         b"\xef\xbb\xbf  ffconcat version 1.0\nfile '/etc/hostname'\n",
-        # DASH is probed by "<MPD" anywhere in the buffer, after an XML prolog here.
+        # FFmpeg probes DASH by "<MPD" anywhere in the buffer.
         b'<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" '
         b'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet>'
         b"<Representation><BaseURL>host.wav</BaseURL></Representation></AdaptationSet></Period></MPD>\n",
@@ -170,7 +168,6 @@ def test_a_playlist_upload_is_refused_before_ffmpeg_sees_it(tmp_path, head):
     for source in (str(path), head, io.BytesIO(head)):
         with pytest.raises(PlaylistRefused):
             refuse_playlist(source)
-    # Real media headers pass, as does "<MPD" text that FFmpeg would not probe as DASH.
     refuse_playlist(b"\x00\x00\x00\x18ftypmp42")
     refuse_playlist(b"ID3\x04\x00\x00\x00\x00\x00\x10TIT2 <MPD> notes")
     refuse_playlist(b"\x00" + head)

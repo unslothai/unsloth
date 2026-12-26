@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Windows to native builds Smart App Control was seen to accept."""
+"""Windows pins to native builds Smart App Control accepted."""
 
 import re
 from pathlib import Path
@@ -82,7 +82,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Studio's steps read their file together with constraints.txt: two different versions fail the install."""
+    """Studio reads each file with constraints.txt: two different versions fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):

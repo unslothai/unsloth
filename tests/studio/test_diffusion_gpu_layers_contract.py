@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Manual GPU-layer settings must reach the diffusion runner, or a GGUF larger than VRAM OOMs."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ TREE = ast.parse(SRC)
 
 @pytest.fixture(scope = "module")
 def llama_cpp():
-    """Import the backend module directly; skip if the studio deps aren't installed."""
     backend = str(REPO_ROOT / "studio" / "backend")
     if backend not in sys.path:
         sys.path.insert(0, backend)
@@ -32,10 +30,10 @@ def llama_cpp():
     except Exception as exc:
         pytest.skip(f"llama_cpp not importable here: {exc}")
     finally:
-        # studio/backend on sys.path shadows generic top-level names (utils, state, models, ...).
+        # studio/backend on sys.path shadows generic top-level names such as utils and models.
         if sys.path and sys.path[0] == backend:
             sys.path.pop(0)
-    # The dedupe comparators consult the Metal device; a Mac would normalize to the CPU pin.
+    # Dedupe consults the Metal device; a paravirtual Mac would normalize to the CPU pin.
     module._metal_device_is_paravirtual = lambda: False
     return module
 
@@ -66,7 +64,6 @@ def test_effective_ngl(llama_cpp, mode, layers, expected):
 
 
 def test_zero_layers_is_not_swallowed_as_falsy(llama_cpp):
-    """The exact case in the report: GPU layers set to 0 must reach the child."""
     assert llama_cpp._diffusion_manual_ngl("manual", 0) == 0
 
 
@@ -99,15 +96,13 @@ def test_diffusion_server_forwards_ngl_and_gates_it_on_shim_support():
 
 
 def test_zero_layers_masks_the_child_devices(llama_cpp):
-    """gpu_layers=0 must CUDA-mask the child, else _gpu_offload_active=False misleads the training
-    VRAM coordinator and a GPU-resident runner survives into training."""
+    """Without a CUDA mask, a GPU-resident runner survives into training."""
     arg = llama_cpp.LlamaCppBackend._diffusion_gpu_arg
     assert arg([3, 1], force_cpu = True) == ""
     assert arg(None, force_cpu = True) == ""
 
 
 def test_explicit_pick_still_wins_when_layers_are_not_zero(llama_cpp):
-    """force_cpu is the only override; explicit picks still apply where torch cannot see a GPU."""
     arg = llama_cpp.LlamaCppBackend._diffusion_gpu_arg
     assert arg([3, 1], cpu_only = True) == "1"
     assert arg([3, 1]) == "1"
@@ -138,7 +133,6 @@ def test_diffusion_no_longer_hardcodes_auto_over_the_users_choice():
 
 
 def _loaded_diffusion(llama_cpp, *, recorded_layers, requested_ngl):
-    """A backend that looks like a healthy diffusion runner, for the dedup guards."""
     b = llama_cpp.LlamaCppBackend()
     b._process, b._healthy, b._is_diffusion = object(), True, True
     b._model_identifier = "unsloth/DiffusionGemma-GGUF"
@@ -201,7 +195,6 @@ def test_the_dedupe_compares_the_requested_split_through_the_paravirtual_rewrite
     adopt = bodies["adopt_load_intent_if_matched"]
     assert "_metal_device_is_paravirtual()" in adopt
     assert "paravirtual_normalized_request(" in adopt
-    # Normalized before the runtime comparison reads it, or the rewrite changes nothing.
     assert adopt.index("paravirtual_normalized_request(") < adopt.index("_runtime_matches_intent(")
     runtime = bodies["_runtime_matches_intent"]
     assert "_diffusion_manual_ngl(intent.gpu_memory_mode, intent.gpu_layers)" in runtime
@@ -209,7 +202,6 @@ def test_the_dedupe_compares_the_requested_split_through_the_paravirtual_rewrite
 
 
 def test_requested_split_survives_a_shim_without_the_flag(llama_cpp):
-    """gpu_layers reports what is running; diffusion_requested_ngl reports the ask."""
     b = _loaded_diffusion(llama_cpp, recorded_layers = -1, requested_ngl = 20)
     assert b.gpu_layers == -1
     assert b.diffusion_requested_ngl == 20
@@ -232,7 +224,6 @@ def test_probe_reads_declarations_not_substrings(llama_cpp, tmp_path, source, ex
 
 
 def test_probe_accepts_an_uppercase_extension(llama_cpp, tmp_path):
-    """A Windows UNSLOTH_DG_SHIM override may be SHIM.PY; it must still be the file read."""
     shim = tmp_path / "SHIM.PY"
     shim.write_text('ap.add_argument("--ngl", type=int)\n', encoding = "utf-8")
     assert llama_cpp._shim_supports_ngl(["python", str(shim)]) is True
@@ -246,15 +237,12 @@ def test_probe_falls_back_to_a_substring_scan_on_unparseable_source(llama_cpp, t
 
 @pytest.mark.parametrize("name", ["shim", "shim.pyw", "SHIM.PY"])
 def test_probe_keys_on_argv_shape_not_suffix(llama_cpp, tmp_path, name):
-    """UNSLOTH_DG_SHIM runs unchanged, so the probe reads that exact file, not its suffix."""
     shim = tmp_path / name
     shim.write_text('ap.add_argument("--ngl", type=int)\n', encoding = "utf-8")
     assert llama_cpp._shim_supports_ngl(["python", str(shim)]) is True
 
 
 def test_probe_does_not_mistake_the_module_form_for_a_file(llama_cpp, monkeypatch):
-    """[python, -m, unsloth_zoo.diffusion_studio.shim] carries a module name, not a
-    path; the probe must resolve the installed package, not stat the module string."""
     import importlib.util as ilu
 
     monkeypatch.setattr(ilu, "find_spec", lambda name: None)
@@ -280,7 +268,6 @@ def test_split_supported_mirrors_the_launch_gate(llama_cpp, tmp_path, monkeypatc
 
 
 def test_training_guard_mirrors_shim_support():
-    """Zero-layer bypass and split-scaled estimate need --ngl; else split runs GPU-resident."""
     route_src = ROUTE_PATH.read_text(encoding = "utf-8")
     route_tree = ast.parse(route_src)
     fn = next(
@@ -311,7 +298,7 @@ def test_positive_split_scales_the_guard_estimate(llama_cpp, required, ngl, n_la
 
 
 def test_probe_ignores_a_sibling_shim_next_to_a_custom_override(llama_cpp, tmp_path):
-    """An override runs as-is; a sibling shim.py must not vouch for it, or --ngl breaks it."""
+    """An override runs as-is, so a sibling shim.py must not vouch for its --ngl support."""
     override = tmp_path / "my_shim"
     override.write_text('ap.add_argument("--maxtok", type=int)\n', encoding = "utf-8")
     sibling = tmp_path / "shim.py"
@@ -320,7 +307,6 @@ def test_probe_ignores_a_sibling_shim_next_to_a_custom_override(llama_cpp, tmp_p
 
 
 def test_zoo_upgrade_reloads_a_dropped_split(llama_cpp):
-    """Shim without --ngl dedupes manual/20 on the ask; with --ngl the same ask must reload."""
     b = _loaded_diffusion(llama_cpp, recorded_layers = -1, requested_ngl = 20)
     assert _in_target_state(llama_cpp, b, mode = "manual", layers = 20) is True
     b.diffusion_split_supported = lambda: True
@@ -331,7 +317,6 @@ def test_zoo_upgrade_reloads_a_dropped_split(llama_cpp):
 
 
 def test_response_models_expose_the_requested_split():
-    """A refresh has no in-memory split left, so the wire has to carry the ask."""
     models_src = (REPO_ROOT / "studio" / "backend" / "models" / "inference.py").read_text(
         encoding = "utf-8"
     )

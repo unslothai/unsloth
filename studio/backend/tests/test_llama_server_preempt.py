@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Server-side KV parking: every slot may use the whole context once llama-server confirms it parks."""
-
 from __future__ import annotations
 
 import ast
@@ -41,13 +39,11 @@ PARKING_PROPS = {
 
 @pytest.fixture(autouse = True)
 def _switch_on(monkeypatch):
-    """Unset is auto (the build's markers decide); tests below turn it off explicitly."""
     monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
     monkeypatch.delenv(preempt.DSV4_POOL_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", raising = False)
 
 
-# The kill switch: each spelling must restore today's behaviour.
 _OFF = ["0", "false", "off", "NO", " no "]
 
 
@@ -86,9 +82,6 @@ def _backend(
     return b
 
 
-# ---------------------------------------------------------------- gating
-
-
 class TestGating:
     def test_props_contract(self):
         info = preempt.parse_props_preempt(PARKING_PROPS)
@@ -100,7 +93,7 @@ class TestGating:
         [
             {"enabled": False, "ram_mib": 4096, "notices": 2},
             {"enabled": True, "ram_mib": 0, "notices": 2},
-            # A build that parks without the notices: readers could not see the park.
+            # A build that parks without notices: readers could not see the park.
             {"enabled": True, "ram_mib": 4096},
             {"enabled": True, "ram_mib": 4096, "notices": 1},
             {"enabled": "yes", "ram_mib": 4096, "notices": 2},
@@ -125,7 +118,6 @@ class TestGating:
         _switch_off(monkeypatch, value)
         assert not preempt.preempt_switch_on()
         assert not preempt.server_confirms_parking(b)
-        # Unset is auto; 1 and other values are auto too.
         for on in (None, "", "1", "true", "ON", " yes ", "2"):
             _switch_off(monkeypatch, on)
             assert preempt.preempt_switch_on()
@@ -162,7 +154,6 @@ class TestGating:
         b = _backend()
         other = _backend(props = {"preempt": {"enabled": False, "ram_mib": 0, "notices": 2}})
         assert preempt.server_confirms_parking(b) and not preempt.server_confirms_parking(other)
-        # A relaunch (new process) has not confirmed anything yet.
         b._process = _Proc(pid = 4243)
         assert not preempt.server_confirms_parking(b)
         preempt.record_server_preempt(b, PARKING_PROPS)
@@ -228,16 +219,11 @@ class TestGating:
         monkeypatch.setattr(inst, "_query_server_props", lambda: dict(PARKING_PROPS))
         inst._reconcile_effective_ctx_with_server()
         assert preempt.server_confirms_parking(inst)
-        # The window each slot is served is the whole pool, never C/N.
         assert inst.context_length == 65536 and inst._kv_cache_context_total == 65536
 
 
-# ------------------------------------------------------- admission by slots
-
-
 def _reserve_n(backend, n, tokens):
-    """Which of n reservations were granted at once, and the KV committed; then releases them all,
-    since admission queues are process-global and held leases would leak into other tests."""
+    """Releases every reservation: admission queues are process-global, so held leases would leak."""
 
     async def scenario():
         held = []
@@ -295,7 +281,6 @@ class TestAdmissionBySlots:
     def test_switch_off_admission_is_identical_to_a_server_without_preempt(
         self, monkeypatch, value, props
     ):
-        """Every admission decision with the switch off equals main's (a server with no /props.preempt)."""
         _switch_off(monkeypatch, value)
         payload = types.SimpleNamespace(
             messages = [{"role": "user", "content": "hi " * 3000}],
@@ -319,12 +304,10 @@ class TestAdmissionBySlots:
 
         assert decisions(_backend(props = props)) == decisions(_backend(props = None))
         if props is PARKING_PROPS:
-            # Sensitivity: the same comparison with the switch on does see the parking server.
             monkeypatch.setenv(preempt.PREEMPT_ENV, "1")
             assert decisions(_backend(props = props)) != decisions(_backend(props = None))
 
     def test_server_reporting_disabled_keeps_the_fair_share(self):
-        """Switch on, but /props.preempt.enabled is false (old build, DeepSeek-V4, recurrent, 1 slot)."""
         off = {"preempt": {"enabled": False, "ram_mib": 0, "notices": 2, "policy": "fcfs"}}
         assert _reserve_n(_backend(props = off), 2, tokens = 60000) == _reserve_n(
             _backend(props = None), 2, tokens = 60000
@@ -351,7 +334,6 @@ class TestAdmissionBySlots:
             )
             is None
         )
-        # Without parking the tool loop is charged at least the C/N share, as today.
         assert (
             inference_mod._openai_llama_admission_tokens(payload, tool_loop = True, **kw)
             >= 65536 // 4
@@ -383,8 +365,6 @@ class TestAdmissionBySlots:
             )
             assert len(calls) == expected
 
-
-# ---------------------------------------------- forwarded max_tokens per route
 
 _FORWARD_FILES = (
     "routes/inference.py",
@@ -420,8 +400,6 @@ def _max_tokens_values(tree):
 
 
 def test_no_forwarded_max_tokens_is_a_slot_share():
-    """Every route (chat, completions, passthrough, tool rounds 2+): the cap sent to llama-server never
-    reads the slot count or divides the pool, so a parked server can serve each user all of C."""
     bad = []
     for rel in _FORWARD_FILES:
         path = _BACKEND / rel
@@ -444,8 +422,6 @@ def test_no_forwarded_max_tokens_is_a_slot_share():
 
 @pytest.mark.parametrize("parks", [True, False])
 def test_forwarded_default_is_the_whole_window(monkeypatch, parks):
-    """The default a route forwards (completions, passthrough chat, tool rounds) is context_length:
-    under --kv-unified that is C at any slot count, parking or not."""
     inst = LlamaCppBackend.__new__(LlamaCppBackend)
     inst._port, inst._process, inst._api_key, inst._stdout_lines = 1, _Proc(), None, []
     inst._effective_context_length, inst._context_length = 65536, 262144
@@ -456,9 +432,6 @@ def test_forwarded_default_is_the_whole_window(monkeypatch, parks):
     inst._reconcile_effective_ctx_with_server()
     assert inst.context_length == 65536
     assert preempt.server_confirms_parking(inst) is parks
-
-
-# ------------------------------------------------------------ notice parsing
 
 
 class TestNotices:
@@ -498,7 +471,6 @@ class TestNotices:
             f"data: {json.dumps(deltas[1])}\n\n: resumed\n\n: recomputed\n\n"
             f"data: {json.dumps(deltas[2])}\n\ndata: [DONE]\n\n"
         )
-        # Split everywhere a socket might.
         pieces = [wire[i : i + 7] for i in range(0, len(wire), 7)]
         events = [e for e in "".join(pieces).split("\n\n") if e]
         payloads = [LlamaCppBackend._sse_event_payload(e) for e in events]
@@ -515,15 +487,11 @@ class TestNotices:
     def test_observe_handles_split_chunks(self):
         clock = [0.0]
         park = preempt.ParkGrace(enabled = True, clock = lambda: clock[0])
-        # A notice still arriving is not output either.
         assert park.observe(": pree") is True and not park.parked
         assert park.observe("mpted\n\n") is True and park.parked and park.parks == 1
         assert park.observe('data: {"x": 1}\n\n: preempt-keepalive\n\n') is False
         assert park.observe(": resumed\n\n: recomputed\n\n") is True
         assert not park.parked and park.recomputes == 1
-
-
-# -------------------------------------------------------------- park grace
 
 
 class TestParkGraceClock:
@@ -616,7 +584,6 @@ _PREFILL_PARK = [
 
 
 def _sse_lines(chunks):
-    """What aiter_sse_lines yields: one item per line, terminators stripped."""
     return [(at, line) for at, text in chunks for line in text.split("\n")[:-1]]
 
 
@@ -715,7 +682,6 @@ def test_a_renewed_first_token_deadline_drops_earlier_park_credit_sync(renewing_
             raise httpx.ReadTimeout("idle")
 
     resp = _Stalls(renewing_clock, _PARK_THEN_PROGRESS)
-    # Past the renewed deadline the reader re-raises the read timeout; within it, it would read on.
     with pytest.raises(httpx.ReadTimeout):
         "".join(LlamaCppBackend._iter_text_cancellable(resp, first_token_deadline = 11.0))
 
@@ -763,9 +729,6 @@ def test_a_notice_fragment_is_not_output():
     assert park.observe(": preempt-") is True
     assert park.observe("keepalive\n\n") is True and park.parked
     assert park.observe('data: {"x": 1}\n\n: pre') is False
-
-
-# ---------------------------------------------------------- --preempt-ram sizing
 
 
 class TestPreemptRamSizing:
@@ -896,8 +859,6 @@ class TestPreemptRamSizing:
         )
 
 
-# ------------------------------------------- slot count kept (launch planner)
-
 import test_embedded_mtp_ctx_and_reasoning_slots as slots_mod  # noqa: E402
 import test_llama_cpp_placement as placement  # noqa: E402
 from test_llama_cpp_placement import (  # noqa: E402, F401 -- fixtures by name
@@ -915,8 +876,6 @@ def _spilled_with_caps(
     priced = None,
     dsv4_pool: bool = False,
 ):
-    """``preempt_caps`` / ``dsv4_pool``: the bundled build carries each marker (probe faked, the
-    fixture's server is not a real file)."""
     monkeypatch.setattr(
         lc,
         "_server_preempt_markers",
@@ -962,8 +921,6 @@ def _floor_case(monkeypatch):
 def test_a_parking_build_keeps_todays_slot_floor(
     tmp_path, monkeypatch, _moe_cache_host, _floor_case
 ):
-    """Parking never changes today's slot choice (a single user's context and settings ride on it): the
-    floor still cuts 4 slots to 2, and the 2 slots park."""
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     _, today = _spilled_with_caps(tmp_path / "a", monkeypatch, preempt_caps = False)
@@ -1011,7 +968,6 @@ def test_without_parking_the_floor_still_cuts(tmp_path, monkeypatch, _moe_cache_
 
 @pytest.mark.parametrize("value", ["0", "off"])
 def test_switch_off_launch_is_todays(tmp_path, monkeypatch, _moe_cache_host, _floor_case, value):
-    """Kill switch: a build carrying the markers gets main's argv, slot floor included."""
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     _switch_off(monkeypatch, value)
@@ -1034,7 +990,6 @@ def test_switch_off_launch_is_todays(tmp_path, monkeypatch, _moe_cache_host, _fl
 
 
 def test_gated_architecture_keeps_the_floor(tmp_path, monkeypatch, _moe_cache_host, _floor_case):
-    # The planner's architecture gate (DeepSeek-V4 in production) applied to this fixture's model.
     monkeypatch.setattr(preempt, "architecture_gated_off", lambda arch: True)
     _, result = _spilled_with_caps(tmp_path, monkeypatch, preempt_caps = True)
     assert placement._launched(result, "--parallel") == "2", result["cmd"]
@@ -1058,8 +1013,6 @@ def test_a_user_preempt_ram_zero_opts_out(tmp_path, monkeypatch, _moe_cache_host
 def test_a_parking_launch_never_asks_for_recompute(
     tmp_path, monkeypatch, _moe_cache_host, _floor_case
 ):
-    """Swap parks only: neither the argv nor the child env carries --preempt-recompute, even when the user's
-    extras or environment do."""
     monkeypatch.setenv("LLAMA_ARG_PREEMPT_RECOMPUTE", "1")
     _, result = _spilled_with_caps(
         tmp_path, monkeypatch, preempt_caps = True, extra_args = ["--preempt-recompute"]

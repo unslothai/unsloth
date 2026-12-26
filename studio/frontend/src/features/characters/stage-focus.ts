@@ -20,7 +20,7 @@ if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => useStageFocusStore.setState({ pins: {} }));
 }
 
-/** Clicked character (until the next message), else the last speaker, else the first. */
+/** A clicked character holds focus only until the next message. */
 function resolveFocus(
   pin: StagePin | undefined,
   messageCount: number,
@@ -46,7 +46,6 @@ export function useStageFocus(threadId: string | null, cast: Character[]): { foc
   return { focus, speaking: running && focus?.id === lastId };
 }
 
-/** Portrait click: show the character, or close stage view if it already shows them. */
 export function toggleOnStage(threadId: string, characterId: string, messages: readonly MessageLike[], castIds: string[]): void {
   const scene = useCharactersStore.getState().scenes[threadId];
   if (chatViewOf(scene?.settings) === "stage" && focusedCharacterId(threadId, messages, castIds) === characterId) {
@@ -60,7 +59,7 @@ export function toggleOnStage(threadId: string, characterId: string, messages: r
   showOnStage(threadId, characterId, messages.length);
 }
 
-/** Shows a character's avatar beside the chat: stage view opens unless an avatar view already is. */
+/** Opens stage view unless an avatar view is already open. */
 export function showOnStage(threadId: string, characterId: string, messageCount: number): void {
   useStageFocusStore.setState((state) => ({
     pins: { ...state.pins, [threadId]: { characterId, messageCount } },

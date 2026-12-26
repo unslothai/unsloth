@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-# Re-exports diffusion_multistage's multi-call helpers so the optimizer has one runtime entry point.
+# Re-exported so the optimizer has one runtime entry point.
 from ..diffusion_multistage import encode_once, hold_denoiser_between_calls  # noqa: F401
 
 
@@ -17,7 +17,6 @@ def runner_opens_cache_context(runner: Any) -> bool:
 
 
 def step_cache_runner_reason(base: Any, runner: Any) -> Optional[str]:
-    """Why the step cache must stay off for a call that runs ``runner`` over ``base``'s denoiser, or None."""
     if runner is None or runner is base:
         return None
     if not shares_denoiser(base, runner):
@@ -35,7 +34,6 @@ def auto_cache_steps(base: Any, runner: Any, steps: int) -> tuple[int, Optional[
 
 
 def shares_denoiser(base: Any, runner: Any) -> bool:
-    """Runner drives base's denoiser (from_pipe, class swap); resolved as diffusion_multistage."""
     if runner is None or runner is base:
         return True
     from ..diffusion_multistage import _denoisers  # noqa: PLC0415
