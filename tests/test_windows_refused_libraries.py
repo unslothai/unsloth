@@ -720,6 +720,71 @@ def test_only_a_cloud_library_of_its_own_waits(windows, monkeypatch, tmp_path, f
             getattr(fs, windows.module._CLOUD_STORAGE[part][1][0])
 
 
+@pytest.mark.parametrize("devel", (False, True))
+@pytest.mark.parametrize("imported_before", (False, True))
+def test_triton_never_starts_the_unsigned_rocm_sdk(
+    windows, monkeypatch, tmp_path, devel, imported_before
+):
+    started = []
+
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        started.append(command)
+        if command[0] == "rocm-sdk":
+            raise _Refused("refused")
+        return b"C:/rocm"
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    amd = tmp_path / "triton" / "backends" / "amd"
+    amd.mkdir(parents = True)
+    for folder in (amd, amd.parent, amd.parent.parent):
+        (folder / "__init__.py").write_text("")
+    (amd / "driver.py").write_text(
+        "import subprocess\n"
+        "def root():\n"
+        "    try:\n"
+        "        return subprocess.check_output(['rocm-sdk', 'path', '--root'], stderr = -3)\n"
+        "    except (subprocess.CalledProcessError, FileNotFoundError):\n"
+        "        return None\n"
+        "ROOT = root() if not __import__('os').environ.get('LATER') else None\n"
+    )
+    for name in ("rocm_sdk", *(("rocm_sdk_devel",) if devel else ())):
+        (tmp_path / f"{name}.py").write_text("")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if imported_before:
+        monkeypatch.setenv("LATER", "1")
+        importlib.import_module("triton.backends.amd.driver")
+        monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: None)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert _load().install() is True
+    driver = importlib.import_module("triton.backends.amd.driver")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    assert driver.root() == (b"C:/rocm" if devel else None)
+    assert bool(started) is devel and all(command[0] == sys.executable for command in started)
+
+
+def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeypatch):
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        raise _Refused(command[0])
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    windows.module._ask_rocm_sdk_without_its_exe()
+    with pytest.raises(FileNotFoundError):
+        subprocess.check_output(["rocm-sdk", "path", "--root"], stderr = subprocess.DEVNULL)
+    with pytest.raises(_Refused):
+        subprocess.check_output(["rocm-sdk", "version"])
+
+
 def test_both_files_read_the_same_switch():
     """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
     bodies = [

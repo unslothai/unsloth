@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 multiply of GGUF denoisers on gfx1201 and gfx1151 Radeon GPUs. The CPU stands in for the card: the RDNA
-kernels are replaced by their own reference maths."""
+"""The INT8 multiply of GGUF denoisers on gfx1200, gfx1201 and gfx1151 Radeon GPUs. The CPU stands in for the card:
+the RDNA kernels are replaced by their own reference maths."""
 
 from __future__ import annotations
 
@@ -33,13 +33,14 @@ from core.inference import diffusion_native_w8a8_rdna as rdna
 from core.inference import rocm_bf16
 
 LTX = types.SimpleNamespace(name = "ltx-2.5")
+LTX23 = types.SimpleNamespace(name = "ltx-2")
 
 
 @pytest.fixture
 def radeon(w8, monkeypatch):  # noqa: F811
     from core.inference import diffusion_gguf_w8a8 as mod
 
-    card = types.SimpleNamespace(arch = "gfx1201", ready = True, probed = [])
+    card = types.SimpleNamespace(arch = "gfx1201", ready = True, probed = [], mib = 16304)
     monkeypatch.undo()  # the real _card_ready
     monkeypatch.delenv(mod.GGUF_W8A8_ENV, raising = False)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: True)
@@ -54,6 +55,11 @@ def radeon(w8, monkeypatch):  # noqa: F811
     )
     monkeypatch.setattr(rdna, "_STATE", state)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (12, 0))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index = None: types.SimpleNamespace(total_memory = card.mib << 20),
+    )
 
     def nvidia(*_a, **_k):
         raise AssertionError("an NVIDIA kernel was asked for")
@@ -72,7 +78,7 @@ def radeon(w8, monkeypatch):  # noqa: F811
     return card
 
 
-@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx1151"])
 def test_the_measured_chips_take_the_int8_multiply(w8, radeon, arch):  # noqa: F811
     radeon.arch = arch
     dit = _dit()
@@ -83,7 +89,7 @@ def test_the_measured_chips_take_the_int8_multiply(w8, radeon, arch):  # noqa: F
 @pytest.mark.parametrize(
     "case",
     [
-        dict(arch = "gfx1200"),
+        dict(arch = "gfx1101"),
         dict(arch = "gfx1150"),
         dict(arch = "gfx1100"),
         dict(arch = ""),
@@ -103,7 +109,33 @@ def test_other_radeon_loads_keep_the_bf16_multiply(w8, radeon, monkeypatch, case
     assert w8._marked(dit) == []
 
 
-@pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
+@pytest.mark.parametrize(
+    "arch, family, mib, taken",
+    [
+        ("gfx1200", LTX, 16304, True),
+        ("gfx1200", LTX, 8176, False),  # the RX 9060 XT with 8 GB
+        ("gfx1200", LTX23, 16304, False),
+        ("gfx1201", LTX23, 16304, True),
+        ("gfx1151", LTX23, 16304, True),
+    ],
+)
+def test_the_rx_9060_xt_takes_it_only_where_clips_were_rendered(
+    w8,
+    radeon,
+    monkeypatch,
+    arch,
+    family,
+    mib,
+    taken,  # noqa: F811
+):
+    radeon.arch, radeon.mib = arch, mib
+    assert (w8.early_build_spec(family, radeon.target) is not None) is taken
+    assert w8.install(_dit(), family, radeon.target) == (2 if taken else 0)
+    monkeypatch.setenv(w8.GGUF_W8A8_ENV, "1")
+    assert w8.install(_dit(), family, radeon.target) == 2
+
+
+@pytest.mark.parametrize("arch", ["gfx1101", "gfx1100"])
 def test_the_switch_tries_the_other_chips(w8, radeon, monkeypatch, arch):  # noqa: F811
     radeon.arch = arch
     monkeypatch.setenv(w8.GGUF_W8A8_ENV, "1")

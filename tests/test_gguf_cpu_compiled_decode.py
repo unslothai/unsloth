@@ -3,6 +3,8 @@
 """Packed GGUF on CPU: block decoders switch to an Inductor-compiled copy once their eager decodes cost more than a
 compile, with bitwise equal weights, and stay eager when switched off or when compiling fails."""
 
+import time
+
 import numpy as np
 import pytest
 import torch
@@ -40,6 +42,7 @@ def _blocks(
 @pytest.fixture
 def fresh(monkeypatch):
     monkeypatch.setattr(ref, "_CPU_DECODERS", {})
+    monkeypatch.setattr(ref, "_CPU_RACES", {})
     # 64 / 16 K-quant blocks per compiled slice: full, quarter and padded slices and the small eager decode all run.
     monkeypatch.setattr(ref, "_CPU_COMPILE_ELEMS", 16384)
     monkeypatch.delenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", raising = False)
@@ -117,6 +120,117 @@ def test_compiles_only_after_eager_cost(fresh):
     ref._CPU_DECODERS[t][0] = 1000.0
     ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
     assert calls == [{"dynamic": False}]
+
+
+@pytest.mark.parametrize("winner", ("eager", "compiled"))
+def test_the_faster_decoder_stays(fresh, winner):
+    ran = []
+
+    def slow(
+        fn,
+        blocks,
+        dtype,
+        out,
+        _eager = ref._eager,
+    ):
+        ran.append("eager")
+        time.sleep(0.02 if winner == "compiled" else 0)
+        return _eager(fn, blocks, dtype, out)
+
+    def compiled(fn, **kwargs):
+        def run(blocks, out):
+            ran.append("compiled")
+            time.sleep(0.02 if winner == "eager" else 0)
+            return fn(blocks, out)
+
+        return run
+
+    fresh.setattr(ref, "_eager", slow)
+    fresh.setattr(ref.torch, "compile", compiled)
+    fresh.setattr(ref, "_cpu_compile_after", lambda: 0.0)
+    fresh.setattr(ref, "_cpu_compile_possible", lambda: True)
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 64, 256)
+    want = ref.dequantize_gguf(packed, t, (64, 256), torch.float32)
+    for _ in range(1 + ref._CPU_RACE_DECODES):
+        assert torch.equal(
+            ref.dequantize_gguf(packed, t, (64, 256), torch.float32, fast_cpu = True), want
+        )
+    ran.clear()
+    for _ in range(3):
+        assert torch.equal(
+            ref.dequantize_gguf(packed, t, (64, 256), torch.float32, fast_cpu = True), want
+        )
+    assert ran == [winner] * 3
+
+
+def test_small_layers_do_not_drop_the_compiled_decoder(fresh):
+    """A chain of layers whose small weights decode faster eagerly keeps the compiled decoder for every layer."""
+    clock, ran = [0.0], []
+
+    def eager(
+        fn,
+        blocks,
+        dtype,
+        out,
+        _eager = ref._eager,
+    ):
+        ran.append("eager")
+        clock[0] += 0.1 if blocks.shape[0] < 512 else 10.0
+        return _eager(fn, blocks, dtype, out)
+
+    def compiled(fn, **kwargs):
+        def run(blocks, out):
+            ran.append("compiled")
+            clock[0] += 1.0
+            return fn(blocks, out)
+
+        return run
+
+    fresh.setattr(ref, "_eager", eager)
+    fresh.setattr(ref.time, "perf_counter", lambda: clock[0])
+    fresh.setattr(ref.torch, "compile", compiled)
+    fresh.setattr(ref, "_cpu_compile_after", lambda: 0.0)
+    fresh.setattr(ref, "_cpu_compile_possible", lambda: True)
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    layer = [(16, 256)] * 4 + [(64, 256)] * 3
+    weights = {shape: _blocks("Q8_0", *shape) for shape in set(layer)}
+    want = {
+        shape: ref.dequantize_gguf(packed, t, shape, torch.float32)
+        for shape, packed in weights.items()
+    }
+    for step in range(3):
+        ran.clear()
+        for shape in layer * 4:
+            got = ref.dequantize_gguf(weights[shape], t, shape, torch.float32, fast_cpu = True)
+            assert torch.equal(got, want[shape])
+        assert ran.count("eager") == (ref._CPU_RACE_DECODES if step == 0 else 0)
+        assert ran.count("compiled") == len(layer) * 4
+
+
+def test_out_of_memory_in_the_comparison_keeps_the_output(fresh):
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 64, 256)
+    want = ref.dequantize_gguf(packed, t, (64, 256), torch.float32)
+
+    def no_memory(*args):
+        raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+
+    fresh.setattr(ref, "_eager", no_memory)
+    fresh.setattr(ref.torch, "compile", lambda fn, **kwargs: fn)
+    fresh.setattr(ref, "_cpu_compile_after", lambda: 0.0)
+    fresh.setattr(ref, "_cpu_compile_possible", lambda: True)
+    for _ in range(2 + ref._CPU_RACE_DECODES):
+        got = ref.dequantize_gguf(packed, t, (64, 256), torch.float32, fast_cpu = True)
+        assert torch.equal(got, want)
+    assert _compiled(t)
+
+
+def test_windows_never_compiles_unless_asked(fresh):
+    fresh.setattr(ref.sys, "platform", "win32")
+    assert ref._cpu_compile_after() is None
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "3")
+    assert ref._cpu_compile_after() == 3.0
 
 
 @pytest.mark.parametrize("switch", ("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "UNSLOTH_CPU_COMPILE"))

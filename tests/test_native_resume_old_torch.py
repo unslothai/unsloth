@@ -69,13 +69,17 @@ def test_fsdp2_optimizer_refuses(tmp_path, old_torch):
     assert old_torch == []
 
 
-def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch):
+@pytest.mark.parametrize(
+    "optim", ["adamw_torch", "adafactor"]
+)  # adafactor reads the saved layout first
+def test_tp_resume_payload_refuses(tmp_path, old_torch, monkeypatch, optim):
     m = _load("unsloth.models.tp_native")
-    p = tmp_path / "rank0.pt"
+    p = tmp_path / "unsloth_tp" / "rank0.pt"
+    p.parent.mkdir()
     p.write_bytes(b"x")
     monkeypatch.setattr(m, "_ckpt_path", lambda checkpoint, rank: str(p))
 
-    trainer = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch"))
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(optim = optim))
     with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         m._tp_resume_payload(trainer, str(tmp_path))
     assert old_torch == []

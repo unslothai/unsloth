@@ -197,7 +197,9 @@ def _worker(case, path):
 
 @functools.lru_cache(maxsize = None)
 def _run(case):
+    from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
+
     world = WORLDS[case]
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "out.pt")
@@ -205,7 +207,7 @@ def _run(case):
                    MASTER_PORT = str(free_port()), OMP_NUM_THREADS = "1")  # fmt: skip
         procs = [
             subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), case, path],
+                rank_command(os.path.abspath(__file__), case, path),
                 env = dict(env, RANK = str(r), LOCAL_RANK = str(r)),
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,

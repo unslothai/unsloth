@@ -2607,7 +2607,8 @@ def _unsloth_seq_packing_trusted_bound(model, value):
 def _unsloth_grpo_packing_leaks(self, unwrapped):
     """True when a packed document's output depends on an earlier document in its row (e.g. OPT's plain causal mask).
 
-    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off). None = could not run."""
+    The 0.7 nat self-verify misses such leaks (tiny OPT: 0.004 nats, grads 15-55% off), so a check that stops with an
+    error counts as True. None = not checked on purpose."""
     if os.environ.get("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "1").lower() in (
         "0",
         "false",
@@ -2627,9 +2628,14 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
     try:
         embed = unwrapped.get_input_embeddings()
         vocab = int(embed.weight.shape[0])
-        device = embed.weight.device
-        if vocab < 8 or device.type == "meta":
+        if vocab < 8:
             return None
+        from unsloth.models._compute_device import compute_device
+
+        # An embedding offloaded to RAM is not where the model runs: with inputs on the CPU this check failed.
+        device = compute_device(embed, unwrapped)
+        if device.type == "meta":
+            raise RuntimeError("its weights are not in this process's memory")
         n1, n2 = 8, 8
         gen = torch.Generator(device = "cpu").manual_seed(3407)
         lo = min(100, vocab // 2)
@@ -2668,9 +2674,12 @@ def _unsloth_grpo_packing_leaks(self, unwrapped):
             )
         return leaks
     except Exception as e:
-        if UNSLOTH_ENABLE_LOGGING:
-            print(f"Unsloth: GRPO sequence packing leak probe could not run: {e!r}", flush = True)
-        return None
+        print(
+            f"Unsloth: GRPO does not pack rows for {type(unwrapped).__name__}: the check that packed rows do not see "
+            f"each other could not run ({type(e).__name__}: {e}).",
+            flush = True,
+        )
+        return True
     finally:
         # Restore via each module's train(), not its flag, since modules may sync state there
         # (Int4PackedLinear); parent-first recursion is undone by children's own restores.
@@ -3729,7 +3738,7 @@ def rl_trainer_row_tools_prompts(function_name, function):
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
-    if function_name != "_tokenize_prompts":
+    if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
@@ -3747,6 +3756,21 @@ for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer
         "    row_tools as _unsloth_row_tools,\n"
         ")\n"
     )
+
+
+def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name != "_generate_single_turn":
+        return function
+    return function.replace(
+        'maybe_apply_chat_template({"prompt": prompt}, self.processing_class)["prompt"] for prompt in prompts',
+        'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+    )
+
+
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
+RL_PRE_ITEMS["rloo_trainer"].append(
+    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
+)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -8083,6 +8107,9 @@ def _unsloth_grpo_head_hooked(model):
     if not isinstance(head, torch.nn.Module):
         return False
     weight = getattr(head, "weight", None)
+    # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
+    if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
+        return True
     if (
         isinstance(weight, torch.Tensor)
         and weight.dim() == 2

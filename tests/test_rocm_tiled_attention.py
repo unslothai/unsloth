@@ -3,6 +3,7 @@
 
 """Radeon: causal attention through Unsloth's tiled kernels (unsloth/kernels/rocm_attention.py)."""
 
+import importlib.util
 import sys
 import types
 
@@ -180,8 +181,9 @@ def test_a_refused_call_runs_as_before(monkeypatch):
     [
         (None, "gfx1151", True),
         (None, "gfx1201", True),
-        (None, "gfx1200", False),
-        ("all", "gfx1200", True),
+        (None, "gfx1200", True),
+        (None, "gfx1100", False),
+        ("all", "gfx1100", True),
         ("all", "gfx90a", False),
         ("0", "gfx1151", False),
     ],
@@ -225,8 +227,11 @@ def test_without_triton_torch_serves_the_call(monkeypatch, triton_works):
         monkeypatch.delitem(sys.modules, name, raising = False)
         monkeypatch.setitem(sys.modules, "triton", None)  # as _triton_off.switch_off leaves it
     q = _CardTensor()
+    monkeypatch.setattr(ra, "ROCM_TILED_STATS", {"calls": 0, "fallback": 0, "refused": 0})
     for _ in range(2):
         assert ra.rocm_tiled_attention(q, q, q) == ("tiled" if triton_works else None)
+    took = 2 if triton_works else 0
+    assert ra.ROCM_TILED_STATS == {"calls": took, "fallback": 0, "refused": 2 - took}
 
 
 def _attend(q, k, v, cu, window):
@@ -263,7 +268,12 @@ def _check_one_graph(backend, device, dtype, tolerance):
 
 def test_one_graph_serves_every_row_length(monkeypatch):
     """The op traces without a graph break and with symbolic lengths (a CPU stand-in for the kernels)."""
-    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    name = "unsloth.kernels.large_head_attention"
+    # Torch runs an op from the copy of the file loaded last, and other tests load copies: be the last.
+    spec = importlib.util.spec_from_file_location(name, pytest.importorskip(name).__file__)
+    lh = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, lh)
+    spec.loader.exec_module(lh)
 
     def keep(lo, hi, total):
         cols = torch.arange(total)

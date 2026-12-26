@@ -18,9 +18,10 @@ import torch.nn.functional as F
 
 __all__ = ["rocm_tiled_attention", "ROCM_TILED_STATS"]
 
-ROCM_TILED_STATS = {"calls": 0, "fallback": 0}
+# refused: calls of a head size the kernels take, on a card that uses them, that torch had to run
+ROCM_TILED_STATS = {"calls": 0, "fallback": 0, "refused": 0}
 _ENV = "UNSLOTH_ROCM_TILED_ATTENTION"
-_ARCHS = ("gfx1151", "gfx1201")
+_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
 _RDNA = ("gfx103", "gfx110", "gfx115", "gfx120")
 _HEAD_DIMS = (64, 128)
 _MIN_LENGTH = 32
@@ -188,6 +189,13 @@ def rocm_tiled_attention(
     row into documents, attention_mask pads a batch. None when this call has to run through torch's attention."""
     if not (Q.is_cuda and Q.dim() == 4 and Q.shape[-1] in _HEAD_DIMS and _arch_ok(Q.device.index)):
         return None
+    out = _tiled(Q, K, V, cu_seqlens, attention_mask, sliding_window, scale)
+    if out is None:
+        ROCM_TILED_STATS["refused"] += 1
+    return out
+
+
+def _tiled(Q, K, V, cu_seqlens, attention_mask, sliding_window, scale):
     B, H, T, D = Q.shape
     if (
         T < _MIN_LENGTH

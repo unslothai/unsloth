@@ -151,6 +151,9 @@ def _window_at(windows: list, x: float, y: float) -> Any:
 
 
 def target_moved(frame: Frame, now: Frame, x: float, y: float) -> bool:
+    # A resolution or arrangement changed since: the old picture no longer maps onto this desktop.
+    if frame.display != now.display:
+        return True
     if frame.gray is None or now.gray is None or frame.gray.size != now.gray.size:
         return True
     # A light dialog over a light page changes too few pixels for the check below.

@@ -79,8 +79,9 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
             assert res["memory"] == "unsloth_offload" and res["gc"]["checkpoint_calls"] > 0, res[
                 "gc"
             ]
+        # Adam turns the rounding of a LoRA gradient near zero into a visible step; the gradients are held to 1e-6.
         _close(
-            res, ref, what = (mode, world, env, kw, rank), state_atol = 1e-5 if mode == "full" else 1e-6
+            res, ref, what = (mode, world, env, kw, rank), state_atol = 1e-5 if mode == "full" else 5e-5
         )
 
 
@@ -154,6 +155,8 @@ _FAMILIES = {
     "qwen3_5_moe": {},
     "qwen3_next": {},
     "gpt_oss": {"attn": "eager"},
+    "qwen4_moe": {},
+    "qwen4_exp": {},
 }
 _FAMILY_CELLS = [("lora", None), ("lora", "right"), ("lora", "odd"), ("full", None)]
 # transformers 4.x already fuses gpt_oss's experts, so only it runs under cp there.

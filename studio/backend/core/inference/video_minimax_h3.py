@@ -19,6 +19,8 @@ from typing import Any, Callable, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
+from .video_frames import decoded_frames, frame_threads_first
+
 # Must equal the minimax-h3 family gguf_repo, or the family test passes while downloads come from a community repack (pinned in test_video_backend.py).
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
 # Video loads never read the Comfy-Org repack, cached or not; the VAEs live in our own repo.
@@ -246,6 +248,15 @@ H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB = 40.0
 H3_DIFFUSERS_HOST_RAM_STREAMED_RSS_GB = 70.0
 # The 40 GB assumes every denoiser block keeps its host copy; a block that stays on the card gives its copy back.
 H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
+# The same floor since the load pins only the blocks that stream, at the lowest free RAM of two loads, with the copies
+# the card kept added back: 29.3 GB (RTX 3070, all 50 blocks streaming), 32.5 GB (RTX 3090 in a 32 GB PC, 18 streaming).
+H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB = 34.0
+# Below this the whole floor stays: the default clip gives back about 5 GB on a 16 GB card and 1 GB on a 12 GB card.
+H3_RELEASED_SET_MIN_GB = 4.0
+# No lower than the least free RAM a default clip was measured with (24 GB card): larger cards keep their limit.
+H3_RELEASED_SET_LEAST_GB = 26.0
+# "0": the 40 GB above, so 16 GB cards need a PC with more than 32 GB of RAM.
+H3_HOST_RELEASED_SET_ENV = "UNSLOTH_H3_HOST_RELEASED_SET"
 # Smallest host such a load was measured on (a 29.8 GiB limit).
 H3_RELEASED_LOAD_HOST_GB = 32.0
 # Of the card's total, before a load: driver, CUDA context, a desktop.
@@ -263,6 +274,48 @@ def h3_host_released_floor_enabled() -> bool:
         and h3_dit_resident_enabled()
         and h3_resident_unpin_enabled()
     )
+
+
+def h3_released_set_gb() -> float:
+    """What a streamed int8 load needs before the copies its card gives back are taken off."""
+    from utils.paths.path_utils import _is_wsl
+
+    value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
+    # WSL2 is unmeasured: there card memory counts against the PC's RAM too. A larger PC's load pins every block first.
+    if (
+        value in ("0", "off", "false", "no")
+        or _is_wsl()
+        or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    ):
+        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+
+
+def h3_released_host_ram_gb(released_gb: float, clip_gb: float = 0.0) -> float:
+    """RAM of a streamed int8 load whose card gives ``released_gb`` of host copies back. ``clip_gb``: the clip's frames
+    beyond the default clip's, in RAM twice at most (the frames and the encoder's queue)."""
+    whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb
+    if released_gb < H3_RELEASED_SET_MIN_GB:
+        return whole
+    lowered = h3_released_set_gb() + 2 * clip_gb - released_gb
+    return min(whole, max(lowered, H3_RELEASED_SET_LEAST_GB))
+
+
+def h3_small_host() -> bool:
+    """Less RAM than the whole floor: the load gate counted on the copies the default clip's blocks give back."""
+    return (
+        h3_host_released_floor_enabled()
+        and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    )
+
+
+def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
+    """8-bit RGB frames of a clip less those of the default clip, never negative."""
+    from .video_families import detect_video_family
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    usual_w, usual_h = fam.ui_default_resolution
+    return max(0, width * height * frames - usual_w * usual_h * fam.default_num_frames) * 3 / 1e9
 
 
 def h3_predicted_released_gb(card_gb: float) -> float:
@@ -289,11 +342,13 @@ def estimate_h3_diffusers_host_ram_gb(
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
+    clip_gb: float = 0.0,
 ) -> float:
     """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
     ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
     ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM.
-    ``released_gb``: denoiser host copies given back because their blocks stay on the card."""
+    ``released_gb``: denoiser host copies given back because their blocks stay on the card. ``clip_gb``: see
+    ``h3_released_host_ram_gb``."""
     if whole_set_resident:
         resident_floor = h3_whole_set_host_ram_gb()
         if resident_floor is not None:
@@ -315,7 +370,7 @@ def estimate_h3_diffusers_host_ram_gb(
         and _within_measured_streamed_set(text_encoder, transformer)
     ):
         # Both stream from reclaimable page cache, so the component sum overstates the floor.
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb
+        return h3_released_host_ram_gb(released_gb, clip_gb)
     if transformer_streamed:
         transformer *= 2
     total = text_encoder + transformer + H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
@@ -343,6 +398,7 @@ def h3_host_ram_shortfall(
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
+    clip_gb: float = 0.0,
 ) -> Optional[str]:
     """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
     None."""
@@ -355,6 +411,7 @@ def h3_host_ram_shortfall(
         whole_set_resident = whole_set_resident,
         shared_render_gb = shared_render_gb,
         released_gb = released_gb,
+        clip_gb = clip_gb,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
@@ -452,6 +509,13 @@ def h3_diffusers_min_host_ram_gb() -> float:
     )
 
 
+def h3_shared_memory_host_floor_gb() -> float:
+    """The RAM floor the load applies when a shared-memory GPU holds every component. Windows keeps the offload floor,
+    see ``_h3_unified_pool_holds_whole_set``."""
+    whole_set = None if platform.system() == "Windows" else h3_whole_set_host_ram_gb()
+    return h3_diffusers_min_host_ram_gb() if whole_set is None else whole_set
+
+
 def h3_host_total_bytes() -> int:
     """Physical RAM, capped at the enforcing cgroup limit: no reading of ``h3_host_capacity_bytes`` can exceed it on
     Linux."""
@@ -498,8 +562,9 @@ def h3_diffusers_preload_host_shortfall(
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
-    if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, floor_gb - released_gb):
-        if capacity_gb + 0.5 >= floor_gb - released_gb:
+    need_gb = h3_released_host_ram_gb(released_gb)
+    if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+        if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
         if outgoing_bytes:
@@ -508,12 +573,12 @@ def h3_diffusers_preload_host_shortfall(
             # No tolerance until the other models are gone: the check after the unload must not refuse what passed here.
             slack_gb = 0.0 if {*residents()} - {VIDEO} else 0.5
             capacity_gb = min(total_gb, h3_host_capacity_bytes(outgoing_bytes) / 1_000_000_000)
-            if capacity_gb + slack_gb >= floor_gb - released_gb:
+            if capacity_gb + slack_gb >= need_gb:
                 return None
             state = "would be free once Studio unloads the model it has loaded"
             advice = "Close other programs and load it again."
         return (
-            f"MiniMax-H3 needs about {floor_gb - released_gb:.0f} GB of free system RAM on this GPU; "
+            f"MiniMax-H3 needs about {need_gb:.0f} GB of free system RAM on this GPU; "
             f"{capacity_gb:.1f} GB of {total_gb:.1f} GB {state}, so it was not downloaded or loaded. {advice}"
         )
     why = (
@@ -640,6 +705,11 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
+        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+            # 16 GB cards report 15.5 to 16.0 GiB; from 15.4 on enough blocks stay on the card for 27 GiB of free RAM.
+            tiers.append(
+                {"gpu_gb": 15.4, "system_ram_gb": 27.0, "requires_quantised_streaming": True}
+            )
     return tiers
 
 
@@ -1203,6 +1273,7 @@ def _check_reference_start() -> None:
         check()
 
 
+@frame_threads_first
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1351,7 +1422,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
@@ -1475,7 +1546,7 @@ def _read_h3_video_timestamps(
             )
             frames.extend([image] * (wanted - len(frames)))
 
-        for decoded_count, frame in enumerate(container.decode(video = track), 1):
+        for decoded_count, frame in enumerate(decoded_frames(container, stream), 1):
             _check_reference_start()
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
@@ -1565,7 +1636,7 @@ def _decode_h3_video_trim_by_ordinal(
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if source_index < start_source_frame:
@@ -2068,6 +2139,8 @@ _H3_VISION_MAX_CELLS = 12_845_056 // H3_CANVAS_MULTIPLE**2
 def h3_reference_rows(references: Any, num_frames: int) -> int:
     """Rows ``references`` add to the denoiser's packed sequence: their latents, the text rows Qwen3-VL makes of the
     same pictures (one block per second of video), and their sound. Labels and timestamps are left out."""
+    from .video_minimax_h3_sampling import h3_vision_frame_indices
+
     rows = 0
     for image in references.images:
         cells = (image.size[0] // H3_CANVAS_MULTIPLE) * (image.size[1] // H3_CANVAS_MULTIPLE)
@@ -2078,7 +2151,7 @@ def h3_reference_rows(references: Any, num_frames: int) -> int:
             continue
         # 17 frames make 5 latent frames, the first 5 make 2; the conditioner sees 2 frames per second, in pairs.
         latents = (count - 5) // 17 * 5 + 2
-        blocks = math.ceil(math.ceil(count / (H3_FPS / 2)) / 2)
+        blocks = len(h3_vision_frame_indices(count, H3_FPS)[1])
         width, height = frames[0].size
         cells = (width // H3_CANVAS_MULTIPLE) * (height // H3_CANVAS_MULTIPLE)
         rows += cells * (latents + blocks)

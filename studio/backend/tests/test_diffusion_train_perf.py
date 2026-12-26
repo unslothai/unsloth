@@ -372,7 +372,15 @@ class _FakeVae:
         return _FakeEncoded(self._shape)
 
 
-def _fake_planned_loader(path, resolution, center_crop, u_left, u_top, flip):
+def _fake_planned_loader(
+    path,
+    resolution,
+    center_crop,
+    u_left,
+    u_top,
+    flip,
+    resized = None,
+):
     tensor = torch.zeros(3, resolution, resolution, dtype = torch.float32)
     return tensor, (resolution, resolution, 0, 0, resolution, resolution)
 
@@ -380,6 +388,7 @@ def _fake_planned_loader(path, resolution, center_crop, u_left, u_top, flip):
 def _build_fake_sdxl_cache(monkeypatch, num_images, latent_shape):
     # center_crop + no flip gives one variant per image, so total_variants == num_images.
     monkeypatch.setattr(sdxl_trainer, "_load_image_tensor_planned", _fake_planned_loader)
+    monkeypatch.setattr(sdxl_trainer, "_open_resized", lambda *_a: None)
     cfg = _cfg(cache_variants = 1, center_crop = True, random_flip = False).normalized()
     return sdxl_trainer._build_sdxl_latent_cache(
         _FakeVae(latent_shape),

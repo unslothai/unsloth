@@ -12,6 +12,8 @@ import time
 from collections import OrderedDict
 from typing import Optional
 
+from core.inference.context_window import WithoutThought
+
 _MAX_ENTRIES = 256
 _IDLE_EXPIRY_S = 6 * 3600
 # Turns that identify a conversation: they never change as it grows.
@@ -22,6 +24,13 @@ _entries: "OrderedDict[str, tuple[int, int, str, float]]" = OrderedDict()
 
 
 def _digest(*parts) -> str:
+    # A thought left out later must not make it another conversation.
+    parts = [
+        [message.source if isinstance(message, WithoutThought) else message for message in part]
+        if isinstance(part, list)
+        else part
+        for part in parts
+    ]
     payload = json.dumps(parts, sort_keys = True, default = str, ensure_ascii = False)
     return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 

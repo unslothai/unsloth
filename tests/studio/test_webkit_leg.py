@@ -5,6 +5,7 @@
 
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -104,6 +105,15 @@ def test_a_surface_without_a_short_baseline_fails():
 def test_a_surface_that_runs_at_neither_length_fails():
     res = _result({"status": "NOT_RUN: a"}, {"status": "NOT_RUN: b"})
     assert [v["metric"] for v in wk.judge(res, known = {}) if v["fail"]] == ["run"]
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_page_is_measured_only_after_the_app_warm_up(monkeypatch, ended):
+    seen = []
+    monkeypatch.setattr(am, "wait_warm_up", lambda page: seen.append(page) or ended)
+    mode = next(m for m in am.app_modes() if m["name"] == "default")
+    page = wk.WebKitPage(MagicMock(), "http://x", wk.SHORT, mode, "webkit")
+    assert seen == [page.page] and page.quiet is ended
 
 
 def test_a_crashed_engine_worker_fails_every_planned_page(monkeypatch):
