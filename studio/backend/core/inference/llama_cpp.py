@@ -16419,25 +16419,21 @@ def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 class _PromptFreeFloor(NamedTuple):
     archs: frozenset
-    name: str  # start of the model's file name, "" for every quant
-    free_mib: tuple  # (low, high] planned free MiB of the card
+    name: str
+    free_mib: tuple
     floor_mib: int
-    graph_reserve_mib: Optional[int] = (
-        None  # kept free of recorded CUDA graphs, else they take the floor's room
-    )
+    graph_reserve_mib: Optional[int] = None
     # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
-    pinned: bool = False  # only with the experts locked in RAM
+    pinned: bool = False
     linux_only: bool = True
-    # Studio's 512 becomes this. Raised by as much as the floor, the groups stop where they did before and only the expert cache
-    # gets smaller. A target the user set is not raised, and then the row is off.
+    # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
 
 
 def _prompt_free_floor_launch(
     cmd: Sequence[str], env: Mapping[str, str], *, row: _PromptFreeFloor
 ) -> bool:
-    """Whether ``cmd`` is the launch ``row`` was measured on: an expert cache and enough memory set aside."""
     if not _moe_cache_on(cmd, env):
         return False
     if row.linux_only and not _x86_64_linux():
@@ -17136,10 +17132,8 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# llama.cpp reads long prompts in groups. Each needs more memory than the last, and they go on until this much is free
-# (128 by default).
+# llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
-    # Q4 on 10 GB has no groups, so the floor stays at 128. The recorded graphs left 208 MiB, now 262.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
@@ -17148,7 +17142,6 @@ _PROMPT_FREE_FLOORS = (
         288,
         launch = (32768, 1536, "q8_0", None),
     ),
-    # IQ3 on 12 GB: a group's two staging buffers are not counted, 224 MiB were left, now 404.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
@@ -17158,7 +17151,7 @@ _PROMPT_FREE_FLOORS = (
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
     ),
-    # Q4 on 16 GB: 141 MiB were left, now 269, same groups and speed. Only a higher floor made long prompts 12% slower.
+    # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
@@ -17169,7 +17162,7 @@ _PROMPT_FREE_FLOORS = (
         pinned = True,
         fit_target = 608,
     ),
-    # 190 vs 128 MiB free at the low point, same speed. 256 was 6% slower on 24 GB with a 2nd user.
+    # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
 )
 
@@ -17180,7 +17173,6 @@ def _prompt_free_floor_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the --fit-target of the row whose floor ``env`` carries, or None."""
     switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
     if switch == "off" or len(free_mib or ()) != 1:
         return None
