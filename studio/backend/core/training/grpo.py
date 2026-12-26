@@ -223,19 +223,33 @@ _POWER_OF_TEN = _re.compile(
     r"(?:10|(?<!\})\{\s*10\s*\})(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)"
     r"(?:\{\s*(?P<braced>[+-]?\d+)\s*\}|(?P<bare>[+-]?\d+))"
 )
-# A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number, not to arithmetic.
-_INSIDE_EXPRESSION = _re.compile(
-    r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\})"
-    r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
-    r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
-    r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
-    rf"{_TEX_SPACE}(?:(?:\\left)?[({{]{_TEX_SPACE})*[+-]?$"
+
+
+def _expression_pattern(opening, closing = ""):
+    # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
+    return _re.compile(
+        r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\}"
+        rf"{closing})"
+        r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
+        r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
+        r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
+        rf"{_TEX_SPACE}(?:(?:\\left)?{opening}{_TEX_SPACE})*[+-]?$"
+    )
+
+
+_INSIDE_EXPRESSION = _expression_pattern(r"[({]")
+_MIXED_EXPRESSION = _expression_pattern(
+    r"(?:[({\[|]|\\\{|\\lbrack|\\lvert)", r"|(?<!(?<!\w)\[[A-Za-z])\]"
 )
 
 
-def _inside_expression(text: str, start: int) -> bool:
+def _inside_expression(
+    text: str,
+    start: int,
+    pattern = _INSIDE_EXPRESSION,
+) -> bool:
     digits = start + (text[start] in "+-")
-    return _INSIDE_EXPRESSION.search(text, 0, digits) is not None
+    return pattern.search(text, 0, digits) is not None
 
 
 def _fraction_value(match) -> tuple[int, Fraction]:
@@ -249,7 +263,7 @@ def _fraction_value(match) -> tuple[int, Fraction]:
         and top[0] not in "+-"
         and bottom[0] not in "+-"
         and 0 < value < 1
-        and not _inside_expression(match.string, match.start("whole"))
+        and not _inside_expression(match.string, match.start("whole"), _MIXED_EXPRESSION)
     ):
         value += abs(int(whole.replace(",", "")))
         start, sign = match.start("whole"), whole[0]
