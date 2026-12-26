@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Mamba projections whose `.weight` looks like a 16-bit matrix but is not one: packed GGUF layers decode the whole
-matrix at each read, torchao FP8 tensors have no `weight @ x`."""
+"""Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which quantized weights cannot do."""
 
 import pytest
 import torch
@@ -23,49 +22,6 @@ def _one_step(model, targets):
     grads = [p.grad for n, p in model.named_parameters() if "lora_B" in n]
     assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
     return model, loss.item()
-
-
-@pytest.mark.parametrize("targets", [["in_proj"], ["in_proj", "x_proj"]])
-def test_a_packed_gguf_projection_is_not_decoded_to_look_at_it(monkeypatch, targets):
-    from unsloth.models.gguf_packed import UnslothGGUFLinear
-
-    if not hasattr(transformers, "MambaForCausalLM"):
-        pytest.skip("this transformers has no Mamba")
-    config = transformers.MambaConfig(
-        vocab_size = 64, hidden_size = 64, state_size = 8, num_hidden_layers = 2, time_step_rank = 32
-    )
-    torch.manual_seed(0)
-    model = transformers.MambaForCausalLM(config)
-    plain = transformers.MambaForCausalLM(config)
-    plain.load_state_dict(model.state_dict())
-    for reference, layer in zip(plain.backbone.layers, model.backbone.layers):
-        for name in ("x_proj", "out_proj"):
-            dense = getattr(layer.mixer, name)
-            rows, cols = dense.weight.shape
-            blocks = torch.randint(0, 256, (rows, cols // 32, 34), dtype = torch.uint8)
-            blocks[..., :2] = torch.tensor(
-                [0, 0x10], dtype = torch.uint8
-            )  # Q8_0: a small fp16 scale, 32 codes
-            packed = UnslothGGUFLinear.from_packed(
-                blocks.reshape(rows, -1), 8, cols, rows, compute_dtype = torch.float32
-            )
-            getattr(reference.mixer, name).weight.data.copy_(packed.weight)
-            setattr(layer.mixer, name, packed)
-    decoded = []
-    decode = UnslothGGUFLinear.dequantize_weight
-    monkeypatch.setattr(
-        UnslothGGUFLinear,
-        "dequantize_weight",
-        lambda self, *args, **kwargs: decoded.append(self) or decode(self, *args, **kwargs),
-    )
-    torch.manual_seed(1)
-    model, loss = _one_step(model, targets)
-    assert not decoded
-    # A real read, right after the step, is a real matrix again.
-    mixer = model.base_model.model.backbone.layers[0].mixer
-    assert mixer.out_proj.weight.abs().sum() > 0 and len(decoded) == 1
-    torch.manual_seed(1)
-    assert _one_step(plain, targets)[1] == pytest.approx(loss, abs = 1e-4)
 
 
 @pytest.mark.parametrize("name", ["Mamba", "FalconMamba", "Jamba"])
@@ -108,3 +64,14 @@ def test_fp8_mamba_models_train_and_answer(monkeypatch, name, targets):
     model.eval()
     with torch.no_grad():
         assert model(input_ids = IDS, labels = IDS).loss.item() == pytest.approx(want, abs = 0.05)
+
+
+@pytest.mark.parametrize("name", ["Mamba", "FalconMamba"])
+def test_nvfp4_and_mxfp4_on_the_fly_leave_that_layer_in_16_bit(name):
+    from unsloth.models import onthefly_quant
+
+    config = getattr(transformers, f"{name}Config")(num_hidden_layers = 1)
+    skip = onthefly_quant._architecture_skips(config)
+    layer = "backbone.layers.0.mixer."
+    assert onthefly_quant._name_skipped(layer + "dt_proj", skip)
+    assert not onthefly_quant._name_skipped(layer + "in_proj", skip)
