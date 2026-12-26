@@ -81,6 +81,7 @@ def test_spark_snapshot_is_unified_and_credits_the_cache(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     hardware_stub = types.ModuleType("utils.hardware")
     hardware_stub.trusted_mem_get_info = lambda: (3 * 1024 * MIB, 121 * 1024 * MIB)
+    hardware_stub.rocm_windows_apu_own_memory = lambda *_device: None
     monkeypatch.setitem(__import__("sys").modules, "utils.hardware", hardware_stub)
 
     memory = diffusion_memory.snapshot_device_memory(
@@ -114,6 +115,7 @@ def test_a_rocm_apu_snapshot_is_not_credited(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     hardware_stub = types.ModuleType("utils.hardware")
     hardware_stub.trusted_mem_get_info = lambda: (90 * 1024 * MIB, 96 * 1024 * MIB)
+    hardware_stub.rocm_windows_apu_own_memory = lambda *_device: None
     monkeypatch.setitem(_sys.modules, "utils.hardware", hardware_stub)
 
     memory = diffusion_memory.snapshot_device_memory(
@@ -312,6 +314,7 @@ def test_a_rocm_wheel_without_version_hip_is_still_rocm(monkeypatch):
     monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     hardware_stub = types.ModuleType("utils.hardware")
     hardware_stub.trusted_mem_get_info = lambda: (90 * 1024 * MIB, 96 * 1024 * MIB)
+    hardware_stub.rocm_windows_apu_own_memory = lambda *_device: None
     monkeypatch.setitem(_sys.modules, "utils.hardware", hardware_stub)
 
     memory = diffusion_memory.snapshot_device_memory(
