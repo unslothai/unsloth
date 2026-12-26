@@ -84,7 +84,20 @@ def test_prompts_leave_the_memory_of_other_programs_alone(plans, model, held):
 @pytest.mark.parametrize("held", HELD)
 @pytest.mark.parametrize("ram", [32, 64])
 def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
-    assert plans[_cid(QWEN, held, ram)][0]["env_added"].get("LLAMA_KV_LEND") == "20480"
+    env = plans[_cid(QWEN, held, ram)][0]["env_added"]
+    assert env.get("LLAMA_KV_LEND") == "20480"
+    # and it grows in small steps there: each growth empties the expert cache
+    assert env.get("LLAMA_KV_LEND_STEP") == ("16384" if held else None)
+
+
+def test_a_growth_step_the_user_set_stays(monkeypatch):
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
+    step = L._kv_lend_step_beside_others_env
+    assert step({"LLAMA_KV_LEND": "20480"}, None) == {"LLAMA_KV_LEND_STEP": "16384"}
+    assert step({}, None) == step({"LLAMA_KV_LEND": "0"}, None) == {}
+    assert step({"LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_STEP": "8192"}, None) == {}
+    monkeypatch.setenv("LLAMA_KV_LEND_STEP", "0")
+    assert step({"LLAMA_KV_LEND": "20480"}, None) == {}
 
 
 @pytest.mark.parametrize("held", HELD)

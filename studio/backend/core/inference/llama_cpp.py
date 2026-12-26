@@ -16462,6 +16462,8 @@ _LM_POOL_ENV = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
 # llama.cpp's own floor on cards of 15 GiB and more; smaller ones have none.
 _LM_GROW_FLOOR_MIB = 512
 _LM_GROW_FLOOR_MIN_TOTAL_MIB = 15 * 1024
+_KV_LEND_STEP_ENV = "LLAMA_KV_LEND_STEP"
+_KV_LEND_STEP_CELLS = 16384
 
 
 def _prompt_room_beside_others_env(
@@ -16484,6 +16486,24 @@ def _prompt_room_beside_others_env(
         if have < others_mib + mib:
             out[name] = str(others_mib + mib)
     return out
+
+
+def _kv_lend_step_beside_others_env(
+    env: Mapping[str, str], lib_dir: Optional[Path]
+) -> dict[str, str]:
+    """A lent K/V grows once per prompt and only as far as it must; by default it doubles, and each growth empties the expert cache.
+
+    RX 9060 XT beside 1.6 GB, Qwen4: the reply after a 20K prompt went from 30 to 59 tokens/s."""
+    lent = str(env.get("LLAMA_KV_LEND") or "").strip()
+    if (
+        not lent.isdigit()
+        or not int(lent)
+        or _KV_LEND_STEP_ENV in env
+        or _KV_LEND_STEP_ENV in os.environ
+        or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
+    ):
+        return {}
+    return {_KV_LEND_STEP_ENV: str(_KV_LEND_STEP_CELLS)}
 
 
 class _MeasuredReserve(NamedTuple):
@@ -42128,6 +42148,8 @@ class LlamaCppBackend:
         if others and _moe_cache_on(cmd, _env) and not cpu_only:
             total = (getattr(self, "_detected_gpu_total_mib", None) or (0,))[0]
             room = _prompt_room_beside_others_env(_env, others, total, _llama_lib_dir(cmd[0]))
+            if _arch in _QWEN4_ARCHS:
+                room.update(_kv_lend_step_beside_others_env(_env, _llama_lib_dir(cmd[0])))
             _env.update(room)
             _set = _set or room
         return _env if _set else None
