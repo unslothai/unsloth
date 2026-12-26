@@ -236,6 +236,7 @@ def engine_host(monkeypatch, tmp_path):
 
 
 SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
+WINDOWS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--diffusion-fa")
 
 
 def _tile(px):
@@ -245,11 +246,20 @@ def _tile(px):
 def test_the_decode_takes_tiles_that_fit_beside_the_image_model(engine_host, monkeypatch):
     assert engine_host(11000, gpu_mib = 5200) == SHARED + _tile(768)
     assert engine_host(7000) == SHARED + _tile(768)
-    monkeypatch.setattr("core.inference.diffusion_memory.sys.platform", "win32")
+
+
+@pytest.mark.parametrize("ram_gb", [16, 64])
+def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram_gb * 1024, None))
     monkeypatch.setattr(dm, "windows_apu_share_mib", lambda *_a, whole = False: (7500, 7800))
-    # The encoder's pages count as used there.
-    assert engine_host(13000)[-1] == "256"
-    assert engine_host(16000)[-1] == "1024"
+    if ram_gb == 16:
+        # Never auto-fit, however much is free; the encoder takes RAM beside the picture.
+        assert engine_host(13000) == WINDOWS + _tile(256)
+        assert engine_host(16466) == WINDOWS + _tile(1024)
+    else:
+        assert engine_host(13000) == SHARED + WINDOWS[3:] + _tile(256)
+        assert engine_host(16466) == ()
 
 
 def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_host):
@@ -261,7 +271,8 @@ def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_h
 
 
 def test_the_processor_fallback_drops_them():
-    assert sd_cpp_backend._cpu_backend_offload(SHARED + _tile(768), None, None) == []
+    for flags in (SHARED, WINDOWS):
+        assert sd_cpp_backend._cpu_backend_offload(flags + _tile(768), None, None) == []
 
 
 def test_cards_and_picked_memory_modes_are_unchanged(engine_host):

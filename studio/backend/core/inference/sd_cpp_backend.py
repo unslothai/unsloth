@@ -3529,7 +3529,7 @@ def _settled_host_spare_mib(
 # What sd.cpp computes in beside the weights.
 _SHARED_GPU_COMPUTE_MIB = 3072
 # --params-backend ends auto-fit, which reads an encoder larger than the free RAM into memory instead of mapping it.
-_SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
+_SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu")
 
 
 def _shared_gpu_flags(
@@ -3540,16 +3540,25 @@ def _shared_gpu_flags(
     family: Optional[str] = None,
 ) -> tuple[str, ...]:
     """A Radeon that shares the RAM: sd.cpp's auto-fit counts its memory and the RAM apart and fills both. When they do
-    not hold everything, the text encoder runs on the processor straight from its file, whose pages can be dropped, and
-    the picture is decoded in tiles that fit beside the image model."""
+    not hold everything, the text encoder runs on the processor and the picture is decoded in tiles that fit beside the
+    image model."""
+    from core.inference.diffusion_memory import small_windows_radeon_pc
     from core.inference.host_pinning import rocm_is_integrated
 
     if device != "cuda" or not rocm_is_integrated():
         return ()
-    if not (
-        sd_cpp_args_mod.gpu_offload_maps_weights(binary, _SHARED_GPU_FLAGS)
-        and sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
-    ):
+    if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
+        return ()
+    # Under Windows sd.cpp times flash attention at each start and may turn it off, which takes 4 GB more at 1024 px.
+    attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if sys.platform == "win32" else ()
+    if small_windows_radeon_pc():
+        # The GPU's part never holds everything there, and a mapped file counts beside the copy the GPU holds.
+        logger.info(
+            "sd_cpp.placement: the GPU shares 16 GB of RAM; the text encoder runs on the processor"
+        )
+        return _SHARED_GPU_FLAGS + attention + _shared_gpu_vae_tile(files, binary, family)
+    mapped = _SHARED_GPU_FLAGS + ("--mmap",)
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, mapped):
         return ()
     spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
     if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
@@ -3559,7 +3568,7 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
-    return _SHARED_GPU_FLAGS + _shared_gpu_vae_tile(files, binary, family)
+    return mapped + attention + _shared_gpu_vae_tile(files, binary, family)
 
 
 def _shared_gpu_vae_tile(
