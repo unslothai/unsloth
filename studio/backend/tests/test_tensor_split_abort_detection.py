@@ -173,7 +173,7 @@ def test_abort_with_a_separate_drafter_is_not_latched_for_the_model(crashing, mo
     assert not _latched(backend), "a drafter's abort must not keep tensor off for other loads"
 
 
-# llama.cpp refuses --fit on and --flash-attn off under --split-mode tensor, so neither retry can start.
+# Under --split-mode tensor llama.cpp skips --fit and refuses --flash-attn off, so neither retry can help.
 _REG_ABORT = [
     "ggml_cuda_ar_pipeline_init: initialized AllReduce pipeline: 2 GPUs\n",
     "ggml/src/ggml-backend.cpp:1082: GGML_"  # split: the staging tool refuses a whole assert
