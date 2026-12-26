@@ -154,7 +154,9 @@ def _stop_vllm_server(vllm_process, owner_pid):
                 print("Server killed forcefully after error.")
         except Exception as kill_e:
             print(f"Error during forceful kill: {kill_e}")
-    _kill_group(vllm_process)
+    finally:
+        # Also when Ctrl+C cuts the wait short: this runs only once.
+        _kill_group(vllm_process)
 
 
 class PipeCapture:

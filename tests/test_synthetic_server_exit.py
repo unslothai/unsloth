@@ -35,7 +35,7 @@ time.sleep(300)
 def stop(*_):
     engine.terminate()
     os._exit(0)
-signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if os.environ.get("STUBBORN") == "all" else stop)
 while not os.path.exists(os.environ["PIDS"]):
     time.sleep(0.02)
 if os.environ.get("NEVER_READY"):
@@ -171,6 +171,22 @@ print("LEADER", state.strip() or "gone", flush = True)
 def test_an_engine_that_ignores_sigterm_ends_with_cleanup(run_script):
     pids, done = run_script("kit = make(); kit.cleanup(); os._exit(0)", STUBBORN = "1")
     assert done.returncode == 0
+    assert _all_end(pids)
+
+
+def test_an_interrupted_cleanup_still_ends_the_server(run_script):
+    pids, done = run_script(
+        """
+kit = make()
+threading.Timer(1, os.kill, (os.getpid(), signal.SIGINT)).start()
+try:
+    kit.cleanup()
+except KeyboardInterrupt:
+    print("INTERRUPTED", flush = True)
+""",
+        STUBBORN = "all",
+    )
+    assert "INTERRUPTED" in done.stdout, done.stderr
     assert _all_end(pids)
 
 
