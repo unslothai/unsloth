@@ -1150,16 +1150,38 @@ function curatedPerfSuffix(
   );
 }
 
-const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
+const SMALL_PC_PINNED_IMAGE_GROUPS: readonly string[] = [
   "unsloth/FLUX.2-klein-4B",
   "unsloth/Z-Image-Turbo",
   "Qwen/Qwen-Image-2.1-Turbo",
   "black-forest-labs/flux-3-image-klein",
 ];
 
-export function pinnedGroupsFor(catalog: readonly CatalogGroup[], host: HostClass): CatalogGroup[] {
-  if (host === "cpu-only") {
-    const lead = CPU_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
+/** A 16 GB PC's shared GPU reports at most 8 GB; 16 GB Macs and 32 GB PCs report more. */
+const SMALL_SHARED_GPU_GB = 9;
+
+export function isSmallSharedGpu(gpu: {
+  loadDeviceSharesHostMemory?: boolean;
+  loadDeviceMemoryGb: number;
+}): boolean {
+  return (
+    gpu.loadDeviceSharesHostMemory === true &&
+    gpu.loadDeviceMemoryGb > 0 &&
+    gpu.loadDeviceMemoryGb <= SMALL_SHARED_GPU_GB
+  );
+}
+
+export function ggufFirst<T>(rows: readonly T[], isGguf: (row: T) => boolean): T[] {
+  return [...rows.filter(isGguf), ...rows.filter((row) => !isGguf(row))];
+}
+
+export function pinnedGroupsFor(
+  catalog: readonly CatalogGroup[],
+  host: HostClass,
+  smallSharedGpu = false,
+): CatalogGroup[] {
+  if (host === "cpu-only" || smallSharedGpu) {
+    const lead = SMALL_PC_PINNED_IMAGE_GROUPS.flatMap((id) => catalog.filter((g) => g.canonicalId === id));
     if (lead.length) return lead;
   }
   return catalog.filter((g) => g.pinToTop);
@@ -1380,7 +1402,11 @@ export function classifyMediaGgufFit(
   sizeBytes: number,
   gpuGb: number,
   systemRamGb: number,
+  largestGb?: number,
 ): GgufFitClass {
+  if (largestGb !== undefined && sizeBytes > 0) {
+    return sizeBytes / 1024 ** 3 <= largestGb ? "fits" : "oom";
+  }
   const gpuBudgetGb = gpuGb * 0.7;
   const totalBudgetGb = gpuBudgetGb + systemRamGb * 0.7;
   const gb = sizeBytes / 1024 ** 3;

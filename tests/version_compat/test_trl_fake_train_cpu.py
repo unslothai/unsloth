@@ -255,6 +255,62 @@ def test_grpo_trains_on_cpu(tmp_path):
     ).train()
 
 
+def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path, monkeypatch):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM, Trainer
+    from unsloth import FastModel
+
+    # FastModel replaces this for the whole process: put it back for the tests that read the original.
+    monkeypatch.setattr(Trainer, "get_batch_samples", Trainer.get_batch_samples)
+    base = str(tmp_path / "base")
+    adapter = str(tmp_path / "adapter")
+    config = Qwen2Config(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        pad_token_id = 0,
+    )
+    Qwen2ForCausalLM(config).save_pretrained(base)
+    vocab = {f"t{i}": i for i in range(config.vocab_size)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "t3")),
+        pad_token = "t0",
+        bos_token = "t1",
+        eos_token = "t2",
+        unk_token = "t3",
+    )
+    tokenizer.save_pretrained(base)
+    options = dict(
+        load_in_4bit = False,
+        max_seq_length = 512,
+        device_map = {"": "cpu"},
+        dtype = torch.bfloat16,
+        local_files_only = True,
+        use_gradient_checkpointing = False,
+        attn_implementation = "eager",
+    )
+    model, tokenizer = FastModel.from_pretrained(model_name = base, **options)
+    model = FastModel.get_peft_model(
+        model,
+        r = 8,
+        target_modules = ["q_proj", "v_proj"],
+        finetune_vision_layers = False,
+        use_gradient_checkpointing = False,
+    )
+    model.save_pretrained(adapter)
+    tokenizer.save_pretrained(adapter)
+
+    reloaded, _ = FastModel.from_pretrained(model_name = adapter, **options)
+    reloaded.save_lora(str(tmp_path / "export"))
+    assert (tmp_path / "export" / "adapter_model.safetensors").is_file()
+    assert not hasattr(reloaded, "load_lora")
+
+
 def test_dpo_trains_on_cpu(tmp_path):
     from datasets import Dataset
     from trl import DPOConfig, DPOTrainer

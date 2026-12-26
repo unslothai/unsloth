@@ -152,7 +152,7 @@ permissions:
   contents: read
 
 env:
-  # 3.10, not pyproject's 3.9, because the code needs it; scripts/lint_backend_python_floor.py checks it.
+  # Code needs 3.10, not pyproject's 3.9; scripts/lint_backend_python_floor.py checks it.
   PYTHON_FLOOR: '3.10'
 
 jobs:
@@ -252,7 +252,7 @@ jobs:
           RETRY_ATTEMPT_TIMEOUT: '300'
           SKIP: ${{ steps.plan.outputs.skip }}
         run: |
-          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
+          # No `if:`: GitHub rejects it on the waiting step.
           if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
@@ -296,7 +296,7 @@ jobs:
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # Without peft, importorskips of core/inference silently skip; install it after CPU torch.
+          # Without peft, core/inference importorskips silently skip; install it after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
           # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
@@ -391,7 +391,7 @@ jobs:
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that read what this pull request changes
-        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
+        # Must match "Backend tests" (test_backend_ci_plan.py).
         if: matrix.scope == 'full' && steps.plan.outputs.narrow
         working-directory: studio/backend
         env:

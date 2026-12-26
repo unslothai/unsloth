@@ -717,3 +717,61 @@ test("a changed or new RL point still merges and leaves the others alone", () =>
     current,
   );
 });
+
+test("a status with only the new steps extends the histories and moves the point asked from", () => {
+  const store = useTrainingRuntimeStore;
+  store.getState().resetRuntime();
+  const status = (
+    job: string,
+    steps: number[],
+    evaluated: number[] = [],
+  ): Parameters<ReturnType<typeof store.getState>["applyStatus"]>[0] => ({
+    job_id: job,
+    phase: "training",
+    is_training_running: true,
+    eval_enabled: true,
+    message: "Training",
+    error: null,
+    metric_history: {
+      steps,
+      loss: steps.map((step) => step / 10),
+      eval_steps: evaluated,
+      eval_loss: evaluated.map(() => 1),
+    },
+  });
+  const seen = () => store.getState().lossHistory.map((point) => point.step);
+
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-a", [1, 2, 3]));
+  assert.equal(store.getState().historyPolledTo, 3);
+
+  store.getState().applyProgress({
+    job_id: "job-a",
+    step: 6,
+    total_steps: 10,
+    loss: 0.6,
+    learning_rate: 1,
+    progress_percent: 60,
+    epoch: null,
+    elapsed_seconds: 1,
+    eta_seconds: 1,
+    grad_norm: null,
+    num_tokens: null,
+    eval_loss: null,
+  });
+  assert.equal(store.getState().historyPolledTo, 3);
+  store.getState().applyStatus(status("job-a", [3, 4, 5, 6], [3]));
+  assert.deepEqual(seen(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(store.getState().evalLossHistory[0]?.step, 3);
+  assert.equal(store.getState().historyPolledTo, 6);
+
+  store.getState().applyStatus({ ...status("job-b", []), metric_history: null });
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-b", [1]));
+  assert.deepEqual(seen(), [1]);
+  store.getState().setStartPending("job-c", "Starting");
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-c", [1]));
+  store.getState().resetRuntime();
+  assert.equal(store.getState().historyPolledTo, null);
+});

@@ -93,9 +93,9 @@ def mac(monkeypatch):
 
 
 def _outgrows(pick, **kwargs):
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     kwargs.setdefault("model_kind", "gguf")
-    return gguf_outgrows_mac(detect_family(pick[0]), pick[0], pick[1], **kwargs)
+    return gguf_outgrows_torch(detect_family(pick[0]), pick[0], pick[1], **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -274,13 +274,13 @@ def test_pytorch_keeps_what_only_it_can_do_and_what_the_user_picked(mac, monkeyp
     for published in (fam.base_repo, "unsloth/flux-3-image-klein-FP8"):
         assert _outgrows(KLEIN, base_repo = published) is True
     assert (
-        r.predict_engine(fam, model_kind = "gguf", engine = "diffusers", outgrows_mac = True)
+        r.predict_engine(fam, model_kind = "gguf", engine = "diffusers", outgrows_torch = True)
         == "diffusers"
     )
     monkeypatch.setattr("core.inference.diffusion_lora.supports_lora", lambda **_: False)
     assert _outgrows(KLEIN, with_loras = True) is False
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
-    assert r.predict_engine(fam, model_kind = "gguf", outgrows_mac = True) == "diffusers"
+    assert r.predict_engine(fam, model_kind = "gguf", outgrows_torch = True) == "diffusers"
 
 
 def test_the_switch_an_unread_size_and_other_devices_keep_pytorch(mac, monkeypatch):
@@ -288,9 +288,6 @@ def test_the_switch_an_unread_size_and_other_devices_keep_pytorch(mac, monkeypat
     assert _outgrows(KLEIN) is False
     mac(16, backend = "cuda")
     assert _outgrows(KLEIN) is False
-    assert r.predict_engine(detect_family(KLEIN[0]), model_kind = "gguf", outgrows_mac = True) == (
-        "diffusers"
-    )
     mac(16)
     assert _outgrows(KLEIN) is True
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0")
@@ -319,7 +316,7 @@ def test_every_engine_choice_that_knows_the_file_passes_the_answer():
                 continue
             names = {getattr(call.func, "id", None), *(getattr(a, "id", None) for a in call.args)}
             if names & {"predict_engine", "select_and_activate_engine"}:
-                assert "outgrows_mac" in ast.unparse(call), f"{rel}:{call.lineno}"
+                assert "outgrows_torch" in ast.unparse(call), f"{rel}:{call.lineno}"
 
 
 def test_a_stalled_hub_keeps_pytorch_and_never_holds_the_load(mac, monkeypatch):

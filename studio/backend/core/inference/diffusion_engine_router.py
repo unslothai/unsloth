@@ -876,7 +876,7 @@ def select_and_activate_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
-    outgrows_mac: bool = False,
+    outgrows_torch: bool = False,
 ) -> Any:
     """Refusals raise, and fallbacks are decided, before the resident model is unloaded."""
     requested = _requested_engine(engine)
@@ -929,7 +929,8 @@ def select_and_activate_engine(
         # A card torch cannot see is only reachable natively, and torch's ordinals name other cards.
         prefer_native = True
         gpu_ordinal = None
-    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    mps_native = backend == "mps" and mps_enabled
+    prefer_native = prefer_native or outgrows_torch
     policy_eligible = backend == "cpu" or mps_native or prefer_native
     fam_ok = family_sd_cpp_supported(fam)
 
@@ -1042,9 +1043,9 @@ def select_and_activate_engine(
     )
     if choice == ENGINE_SD_CPP:
         lora_guard(choice)
-        if outgrows_mac and not mps_enabled and not prefer_native:
+        if outgrows_torch:
             logger.info(
-                "%s is too large for PyTorch on this Mac; using the native engine (Engine: Diffusers keeps PyTorch)",
+                "%s is too large for PyTorch here; using the native engine (Engine: Diffusers keeps PyTorch)",
                 gguf_filename,
             )
         return _activate(ENGINE_SD_CPP, None)
@@ -1066,11 +1067,14 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
-    if requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind):
+    if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
         failure = None if binary or server_binary else last_native_start_failure()
         detail = f" ({failure[1]})" if failure and not incapable_build else ""
-        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}{detail}.")
+        why = " and PyTorch needs more memory than this PC has" if outgrows_torch else ""
+        raise ValueError(
+            f"The native sd.cpp engine cannot load this model here: {reason}{detail}{why}."
+        )
     if before_fallback is not None:
         before_fallback()
     return _activate(ENGINE_DIFFUSERS, reason)
@@ -1289,7 +1293,7 @@ def predict_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
-    outgrows_mac: bool = False,
+    outgrows_torch: bool = False,
 ) -> str:
     """Must match selection: the engines need different files (sd.cpp a single-file VAE and text encoders)."""
     requested = _requested_engine(engine)
@@ -1330,7 +1334,8 @@ def predict_engine(
     if off_torch_sd_cpp_device(backend) is not None:
         prefer_native = True
         gpu_ordinal = None
-    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    mps_native = backend == "mps" and mps_enabled
+    prefer_native = prefer_native or outgrows_torch
     policy_eligible = backend == "cpu" or mps_native or prefer_native
     if not (policy_eligible and family_sd_cpp_supported(fam)):
         lora_guard(ENGINE_DIFFUSERS)
@@ -1362,9 +1367,9 @@ def predict_engine(
                 else "native sd.cpp binary unavailable"
             )
         )
-    if (
-        requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind)
-    ) and choice != ENGINE_SD_CPP:
+    if choice != ENGINE_SD_CPP and (
+        requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind)
+    ):
         # Planning diffusers here would stage GB for a load that cannot run.
         why = (
             "native sd.cpp binary unavailable"
