@@ -34,6 +34,7 @@ from core.inference.audio_cpp_models import (
     resolve,
     split_variant_ref,
 )
+from core.inference.audio_cpp_failures import failure_of, offload_options
 from core.inference.audio_errors import sanitize_runtime_detail
 from core.inference.audio_cpp_server import (
     AudioCppRequestCancelledError,
@@ -457,6 +458,62 @@ def _same_placement(on_cpu: bool, entry: AudioCppModel, force_cpu: bool) -> bool
         return False
 
 
+_CPU_RETRY_CODES = frozenset({"out_of_memory", "gpu_unavailable"})
+
+
+def _with_experts_on_disk(entry: AudioCppModel, served: AudioCppModel) -> Optional[AudioCppModel]:
+    if "disk_experts" not in offload_options(entry):
+        return None
+    options = dict(served.model_options or {})
+    # Older runtimes know only the family-prefixed name, not ``moe_disk_experts``.
+    session = {
+        **dict(options.get("session_options") or {}),
+        f"{entry.family}.disk_experts": True,
+    }
+    return replace(served, model_options = {**options, "session_options": session})
+
+
+def _start_server(
+    entry: AudioCppModel,
+    served: AudioCppModel,
+    model_path: str,
+    force_cpu: bool,
+    cancel_event: threading.Event,
+    on_process: Callable[[subprocess.Popen], None],
+) -> AudioCppServer:
+    def start(model: AudioCppModel, cpu: bool) -> AudioCppServer:
+        return AudioCppServer.start(
+            model, model_path, force_cpu = cpu, cancel_event = cancel_event, on_process = on_process
+        )
+
+    try:
+        return start(served, force_cpu)
+    except AudioCppUnavailableError as exc:
+        failure = failure_of(exc)
+        if (
+            force_cpu
+            or cancel_event.is_set()
+            or failure is None
+            or failure.code not in _CPU_RETRY_CODES
+            or failure.extras.get("device") == "cpu"
+        ):
+            raise
+    if failure.code == "out_of_memory" and not _training_active():
+        offloaded = _with_experts_on_disk(entry, served)
+        if offloaded is not None:
+            logger.warning(
+                "audio.cpp: %s does not fit on the GPU; reading its experts from disk", entry.id
+            )
+            try:
+                return start(offloaded, False)
+            except AudioCppUnavailableError as exc:
+                if cancel_event.is_set():
+                    raise
+                logger.warning("audio.cpp: %s failed with its experts on disk: %s", entry.id, exc)
+    logger.warning("audio.cpp: %s could not start on the GPU; retrying on the CPU", entry.id)
+    return start(served, True)
+
+
 class AudioCppSttSidecar:
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._lock = threading.RLock()
@@ -469,6 +526,8 @@ class AudioCppSttSidecar:
         self._forced_cpu = False
         # Where the server actually runs: training also puts it on the CPU, without the user asking.
         self._launched_cpu = False
+        # A server that fell back to the CPU is kept: retrying the GPU would reload it on every request.
+        self._cpu_fallback = False
         # Tracked separately: ``model_options`` is not part of AudioCppModel equality.
         self._aligned = False
         self._idle_timer: Optional[threading.Timer] = None
@@ -597,6 +656,7 @@ class AudioCppSttSidecar:
         self._loaded_as = None
         self._forced_cpu = False
         self._launched_cpu = False
+        self._cpu_fallback = False
         self._aligned = False
         if server is not None:
             server.stop()
@@ -768,7 +828,7 @@ class AudioCppSttSidecar:
                 and self._model == entry
                 and self._forced_cpu == force_cpu
                 # A server training moved to the CPU goes back to the GPU once training ends.
-                and _same_placement(self._launched_cpu, entry, force_cpu)
+                and (self._cpu_fallback or _same_placement(self._launched_cpu, entry, force_cpu))
                 and (self._aligned or not aligned)
             ):
                 self._loaded_as = _reported_name(model, entry)
@@ -800,23 +860,23 @@ class AudioCppSttSidecar:
                         self._starting_process = process
 
                 try:
-                    server = AudioCppServer.start(
-                        served,
-                        model_path,
-                        force_cpu = run_on_cpu,
-                        cancel_event = cancel_event,
-                        on_process = _track,
+                    server = _start_server(
+                        entry, served, model_path, run_on_cpu, cancel_event, _track
                     )
                 except AudioCppStartCancelledError as exc:
                     raise SttLoadCancelledError(str(exc)) from exc
                 except AudioCppUnavailableError as exc:
-                    raise SttEngineUnavailableError(str(exc)) from exc
+                    failure = failure_of(exc)
+                    raise SttEngineUnavailableError(
+                        failure.message if failure is not None else str(exc)
+                    ) from exc
                 self._server = server
                 self._model_id = entry.id
                 self._model = entry
                 self._loaded_as = _reported_name(model, entry)
                 self._forced_cpu = force_cpu
                 self._launched_cpu = server.backend == "cpu"
+                self._cpu_fallback = self._launched_cpu and not run_on_cpu
                 self._aligned = aligned
                 self._schedule_idle_unload_locked()
             finally:

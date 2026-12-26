@@ -4050,6 +4050,7 @@ export const hi = {
             vllm: "vLLM कैश",
             unslothCompiled: "Unsloth कंपाइल किए गए मॉड्यूल",
             mlxDiffusion: "Mac के लिए परिवर्तित इमेज मॉडल",
+            unslothFp8: "FP8 में बदले गए मॉडल",
             hfXet: "Hugging Face ट्रांसफ़र कैश",
             hfAssets: "Hugging Face एसेट कैश",
             hfDatasets: "Hugging Face डेटासेट कैश",

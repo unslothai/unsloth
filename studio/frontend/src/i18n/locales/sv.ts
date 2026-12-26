@@ -4213,6 +4213,7 @@ export const sv = {
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
             mlxDiffusion: "Bildmodeller konverterade för Mac",
+            unslothFp8: "Modeller konverterade till FP8",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",

@@ -4116,6 +4116,7 @@ export const he = {
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
             mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
+            unslothFp8: "מודלים שהומרו ל-FP8",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",

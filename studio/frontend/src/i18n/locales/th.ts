@@ -4151,6 +4151,7 @@ export const th = {
             vllm: "แคช vLLM",
             unslothCompiled: "โมดูลที่คอมไพล์แล้วของ Unsloth",
             mlxDiffusion: "โมเดลรูปภาพที่แปลงสำหรับ Mac",
+            unslothFp8: "โมเดลที่แปลงเป็น FP8",
             hfXet: "แคชการรับส่งข้อมูล Hugging Face",
             hfAssets: "แคชแอสเซ็ต Hugging Face",
             hfDatasets: "แคชชุดข้อมูล Hugging Face",

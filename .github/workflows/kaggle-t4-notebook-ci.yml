@@ -40,16 +40,13 @@ name: Kaggle T4 Notebook CI
 
 on:
   pull_request:
-    # `labeled` is not a default type; the opt-in label must start a run of its own.
     types: [opened, synchronize, reopened, labeled]
     paths:
       - 'unsloth/**'
       - 'tests/kaggle/**'
       - '.github/scripts/kaggle_t4_ci/**'
       - '.github/workflows/kaggle-t4-notebook-ci.yml'
-      # The gated t4-smoke job runs these scripts by path when the kernel carries Studio.
       - '.github/scripts/kaggle_studio_ci/**'
-      # The payloads install the commit under test as a distribution.
       - 'pyproject.toml'
   push:
     branches: [main]
@@ -58,10 +55,8 @@ on:
       - 'tests/kaggle/**'
       - '.github/scripts/kaggle_t4_ci/**'
       - '.github/workflows/kaggle-t4-notebook-ci.yml'
-      # The gated t4-smoke job runs these scripts by path when the kernel carries Studio.
       - '.github/scripts/kaggle_studio_ci/**'
       - 'pyproject.toml'
-  # Nightly: grpo's vLLM standby crash on Turing is flaky; off-hour to dodge scheduler peak.
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -103,7 +98,6 @@ on:
 permissions:
   contents: read
 
-# Not latest-only: cancel cannot stop pushed kernels; slot in group so slots don't discard.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.slot || '1' }}
   cancel-in-progress: false
@@ -114,12 +108,11 @@ jobs:
     # Forks never receive the Kaggle secrets.
     if: github.event.pull_request.head.repo.fork != true
     runs-on: ubuntu-latest
-    # Worst case for two accounts at the socket ceiling; the suite asserts this arithmetic.
     timeout-minutes: 15
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
       reason: ${{ steps.decide.outputs.reason }}
-      # Carries the SECRET NAME so the GPU job can index secrets, never a token.
+      # The NAME of the secret for the GPU job, never a token.
       account: ${{ steps.decide.outputs.account }}
       account_user: ${{ steps.decide.outputs.account_user }}
       head_sha: ${{ steps.ref.outputs.head_sha }}
@@ -141,12 +134,8 @@ jobs:
       # kaggle 2.x is required: 1.7.4.5 cannot authenticate with KAGGLE_API_TOKEN, lacks `kernels
       # delete` (the budget control) and quota_view() (read by gate.py).
       - name: Install the Kaggle client
-        # kaggle imports six without declaring it; python-dateutil 4.0 stopped pulling it in.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
-      # budget-hours: worst case per launch.py run, recomputed by harness suite; reserve-hours 20
-      # caps at 40h; event action and label stop non-opt-in labels forcing runs; label text via env,
-      # never the shell; keyed on tested commit, not github.sha, so same-ref runs collide.
       - name: Name the commit under test
         id: ref
         env:
@@ -180,7 +169,6 @@ jobs:
       - name: Decide
         id: decide
         env:
-          # The only step that gets both tokens.
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_API_TOKEN_2: ${{ secrets.KAGGLE_API_TOKEN_2 }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
@@ -206,7 +194,6 @@ jobs:
     needs: gate
     if: needs.gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
-    # Posts the verdict as a commit status, possibly for an earlier commit's collected kernel.
     permissions:
       contents: read
       statuses: write
@@ -214,19 +201,12 @@ jobs:
     # `cond && A || B` ternary silently yields the other account's token when the first is empty.
     strategy:
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
-    # MUST EXCEED the launcher's worst case (~13800s from launch.py's constants: push retries with
-    # discards, polling, evidence budget, release()). Killing the runner skips release(), and Kaggle's
-    # push-time timeout does not stop a wedged kernel. The launcher also guards via --deadline-epoch;
-    # the harness suite recomputes this relation.
-    #   ----------------------------------------------------------------
+    # Must exceed launch.py's worst case: a killed runner skips release() and the kernel keeps billing.
     timeout-minutes: 260
-    # Not keyed on ref: Kaggle's 2-session cap is per account; each workflow pushes ONE kernel.
     concurrency:
-      # Slots 1 or 2: one PENDING run per group (a second cancels it); 2 sessions per account.
       group: kaggle-t4-account-${{ needs.gate.outputs.account }}-notebook-${{ inputs.slot || '1' }}
       cancel-in-progress: false
     steps:
-      # FIRST: the launcher's deadline guard needs the true job start, or it reads optimistic.
       - name: Record when the job started
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -235,7 +215,6 @@ jobs:
         with:
           egress-policy: audit
 
-      # Check out the head SHA the kernels install, not the synthetic merge ref, so harness and package match.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -248,21 +227,16 @@ jobs:
       # kaggle 2.x is required: 1.7.4.5 cannot authenticate with KAGGLE_API_TOKEN, lacks `kernels
       # delete` (the budget control) and quota_view() (read by gate.py).
       - name: Install the Kaggle client
-        # kaggle imports six without declaring it; python-dateutil 4.0 stopped pulling it in.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
-      # Run the CPU-only harness suites BEFORE pushing; pytest testpaths excludes them, so nothing else
-      # does. Whole directory, not one file. CPU torch must be installed FIRST, or peft pulls CUDA torch and
-      # the CPU line becomes a no-op; the order is then checked (torch.version.cuda is None).
       - name: Test the harness
         run: |
           python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
-          # Must cover unguarded tests/kaggle imports; test_harness_dependencies.py checks it.
+          # Must cover unguarded tests/kaggle imports (test_harness_dependencies.py).
           python -m pip install --quiet pytest transformers peft datasets pillow pyyaml huggingface_hub
           python -c "import torch, sys; sys.exit(None if torch.version.cuda is None else 'torch %s is built for CUDA %s: the CPU-index install was skipped as already satisfied' % (torch.__version__, torch.version.cuda))"
           python -m pytest tests/kaggle -q
 
-      # Resolve the ref once for all legs; harness stays on checkout; unresolvable stands down.
       - name: Resolve the ref under test
         id: ref
         env:
@@ -275,9 +249,7 @@ jobs:
             echo "testing unslothai/unsloth@$HEAD_SHA"
             exit 0
           fi
-          # Reuse the gate's resolution: a moving ref could name a commit the gate never keyed on.
           RESOLVED="$GATE_SHA"
-          # ls-remote matches refs only, so every branch fetches the SHA (exit 128 if absent).
           if ! printf '%s' "$RESOLVED" | grep -Eq '^[0-9a-f]{40}$'; then
             RESOLVED=''
           fi
@@ -304,8 +276,6 @@ jobs:
           echo "ref=$RESOLVED" >> "$GITHUB_OUTPUT"
           echo "testing unslothai/unsloth@$RESOLVED (dispatched as '$UNSLOTH_REF')"
 
-      # Resolve zoo ONCE so control and canary install the same commit (zoo is not in the control pins).
-      # Unresolvable stands down rather than falling back to the branch name.
       - name: Pin the zoo revision
         id: pins
         if: steps.ref.outputs.stand_down != 'true'
@@ -325,8 +295,6 @@ jobs:
           echo "zoo_ref=$ZOO_REF" >> "$GITHUB_OUTPUT"
           echo "testing against unslothai/unsloth-zoo@$ZOO_REF"
 
-      # Validate max_steps before anything is paid for; check_steps.py measures the floor from the
-      # committed reference rather than restating a number here.
       - name: Validate the dispatched step count
         id: stepcount
         if: steps.ref.outputs.stand_down != 'true' && steps.pins.outputs.stand_down != 'true'
@@ -337,16 +305,12 @@ jobs:
             --max-steps "$MAX_STEPS" \
             --payload-dir tests/kaggle/t4_smoke
 
-      # A reference compares only at its own step count; recaptures need skip_reference_band.
       - name: Build the kernel notebooks
         id: build
         if: steps.ref.outputs.stand_down != 'true' && steps.pins.outputs.stand_down != 'true' && steps.stepcount.outputs.stand_down != 'true'
         env:
-          # `github.event.inputs` is null on a schedule, so the nightly list comes from the fallback.
-          # multi_gpu and latest_compile serialise here because neither fits the per-PR kernel's makespan.
           LEG_LIST: ${{ inputs.legs || (github.event_name == 'schedule' && 'grpo,multi_gpu,latest_compile' || '') }}
           SKIP_BAND: ${{ inputs.skip_reference_band }}
-          # The validated, normalised count: parse_steps accepts "+10" or "010" as ten, like argparse.
           MAX_STEPS: ${{ steps.stepcount.outputs.steps }}
           REF_STEPS: ${{ steps.stepcount.outputs.reference_steps }}
         run: |
@@ -355,30 +319,23 @@ jobs:
             SKIP='--skip-reference'
             echo "::warning title=Reference band check disabled::this run was dispatched with skip_reference_band, so the control leg's metrics are compared against nothing. Only a reference-recapture run should look like this."
           elif [ "$MAX_STEPS" != "$REF_STEPS" ]; then
-            # A reference cannot compare across step counts, so drop the band instead of failing.
             SKIP='--skip-reference'
             echo "::warning title=Reference band check skipped::this run is $MAX_STEPS steps and the committed reference was captured at $REF_STEPS, which are not comparable. The band check is off for this run; everything else the control leg asserts still applies."
           fi
-          # Off unless asked for; test_the_workflow_can_actually_reach_studio_concurrent guards the wiring.
-          # Shared wheels: measured effect is mixed, hence a flag.
           SHARED_WHEELS=''
           if [ "${{ inputs.shared_wheels }}" = "true" ]; then
             SHARED_WHEELS='--shared-wheels'
           fi
-          # Default ON; `inputs` is null on push and schedule, so the fallback decides those.
           STUDIO_CONCURRENT='--studio-concurrent'
           if [ "${{ inputs.studio_concurrent }}" = "false" ]; then
             STUDIO_CONCURRENT=''
           fi
-          # A leg list REPLACES --all-kernels: the plan and payload count come from one call.
           if [ -n "$LEG_LIST" ]; then
             KERNEL_SELECT="--legs $LEG_LIST"
             echo "::notice title=Leg override::running $LEG_LIST instead of the wired set"
           else
             KERNEL_SELECT="--all-kernels"
           fi
-          # Studio rides the wired set only: build_kernel.py refuses --with-studio without --all-kernels.
-          # test_grpo_nightly.py runs this body and parses the argv.
           STUDIO=()
           if [ -z "$LEG_LIST" ]; then
             STUDIO=(--with-studio --studio-args "--max-steps 8")
@@ -389,7 +346,6 @@ jobs:
             echo "studio=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice title=Studio is not in this kernel::this run selects legs explicitly, and the Studio payload rides the wired set only. Its coverage comes from the per-PR runs."
-            # Without it the reporter answers `partial` for a payload never aboard.
             echo "studio=false" >> "$GITHUB_OUTPUT"
           fi
           python .github/scripts/kaggle_t4_ci/build_kernel.py \
@@ -404,7 +360,6 @@ jobs:
             $SHARED_WHEELS \
             $SKIP
 
-      # Collect (slow) first, recheck last; collect also finds this commit's in-flight kernel.
       - name: Collect finished Kaggle runs
         id: collect
         if: steps.ref.outputs.stand_down != 'true' && steps.pins.outputs.stand_down != 'true' && steps.stepcount.outputs.stand_down != 'true'
@@ -420,7 +375,6 @@ jobs:
             --no-delete \
             --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-      # Post first, delete second, so a failed post leaves the kernel for the next pass.
       - name: Post the collected verdicts as commit statuses
         id: post
         if: always() && hashFiles('kaggle_collected/collect_result.json') != ''
@@ -441,13 +395,10 @@ jobs:
             --delete-collected kaggle_collected/collect_result.json \
             --posted kaggle_collected/posted.json
 
-      # Kaggle ignores kernel-timeout-sec, so deleting kernels is the budget control; recheck before
-      # push (gate can be stale); --force skips sampling; --soft-fail: lost race stands down.
       - name: Recheck the Kaggle account
         id: recheck
         if: steps.ref.outputs.stand_down != 'true' && steps.pins.outputs.stand_down != 'true' && steps.stepcount.outputs.stand_down != 'true'
         env:
-          # --account-env narrows the recheck to the account whose slot this job holds.
           KAGGLE_API_TOKEN: ${{ secrets[matrix.secret_name] }}
         run: |
           python .github/scripts/kaggle_t4_ci/gate.py \
@@ -458,7 +409,6 @@ jobs:
             --budget-hours 4 \
             --reserve-hours 20
 
-      # Via env, not an inline expression, so Kaggle API text never reaches a shell.
       - name: Report the stale approval
         if: steps.ref.outputs.stand_down != 'true' && steps.pins.outputs.stand_down != 'true' && steps.stepcount.outputs.stand_down != 'true' && steps.recheck.outputs.should_run != 'true'
         env:
@@ -471,9 +421,6 @@ jobs:
         run: |
           echo "::notice title=Already in flight::a Kaggle kernel for this commit is still running from an earlier run, so nothing was dispatched. Its result will arrive as the kaggle-t4-notebook commit status."
 
-      # --deadline-epoch is when this job is killed; the launcher pushes only if its worst case fits.
-      # JOB_TIMEOUT_MINUTES must equal timeout-minutes (asserted by the harness suite).
-      # Push and exit; the verdict arrives later as the `kaggle-t4-notebook` commit status.
       - name: Dispatch to Kaggle
         id: launch
         if: steps.recheck.outputs.should_run == 'true' && steps.collect.outputs.in_flight != 'true'
@@ -495,7 +442,6 @@ jobs:
             --commit-sha '${{ steps.ref.outputs.ref }}' \
             --deadline-epoch "$(( JOB_START_EPOCH + JOB_TIMEOUT_MINUTES * 60 ))"
 
-      # Gated on the launcher's verdict, not exit code: launch.py exits 0 for every stand-down.
       - name: Mark the dispatch pending on this commit
         if: steps.launch.outputs.verdict == 'dispatched'
         env:
@@ -507,12 +453,10 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --silent || echo "::warning title=Could not post the pending status::kaggle-t4-notebook"
 
-      # Launcher collects only notebooks and logs, so Studio encodes evidence in cell output.
       - name: Unpack the Playwright evidence
         if: always() && hashFiles('kaggle_evidence/**/*_output.ipynb', 'kaggle_collected/**/*_output.ipynb') != ''
         continue-on-error: true
         run: |
-          # One kernel per call: chunks from two kernels would be spliced together.
           for dir in kaggle_evidence/*/ kaggle_collected/*/; do
             [ -d "$dir" ] || continue
             python .github/scripts/kaggle_studio_ci/collect_evidence.py \
@@ -520,8 +464,6 @@ jobs:
               --outdir "studio_evidence/$(basename "$dir")"
           done
 
-      # continue-on-error: an artifact outage must not decide the check colour; the next step reports
-      # the failed outcome.
       - name: Upload evidence
         id: evidence
         if: always()
@@ -534,7 +476,6 @@ jobs:
             kaggle_collected/**
             studio_evidence/**
             kernel*.ipynb
-          # 14 days: sampled runs can be a fortnight apart, and references are recaptured from these.
           retention-days: 14
           if-no-files-found: warn
 
@@ -543,7 +484,6 @@ jobs:
         run: |
           echo "::warning title=The evidence artifact did not upload::the executed notebooks and kernel logs for this run are not attached. The verdict below stands on its own; re-run the job if the evidence is needed."
 
-      # Only when the launcher ran: a stand-down has no evidence and must not read as a failure.
       - name: Report
         if: always() && hashFiles('kaggle_evidence/**/*_output.ipynb') != ''
         run: |
@@ -551,8 +491,6 @@ jobs:
             --evidence kaggle_evidence \
             --expect '${{ steps.build.outputs.legs || 4 }}'
 
-      # Separate reporter: the Studio assertions are not comparable to training traces. Only when the
-      # kernel carried Studio, or it prints PARTIAL for a payload it never ran.
       - name: Report Studio
         if: always() && hashFiles('kaggle_evidence/**/*_output.ipynb') != '' && steps.build.outputs.studio == 'true'
         run: |

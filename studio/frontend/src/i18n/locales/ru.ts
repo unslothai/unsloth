@@ -4058,6 +4058,7 @@ export const ru = {
             vllm: "Кеш vLLM",
             unslothCompiled: "Скомпилированные модули Unsloth",
             mlxDiffusion: "Модели изображений, преобразованные для Mac",
+            unslothFp8: "Модели, преобразованные в FP8",
             hfXet: "Кеш передачи Hugging Face",
             hfAssets: "Кеш ресурсов Hugging Face",
             hfDatasets: "Кеш наборов данных Hugging Face",

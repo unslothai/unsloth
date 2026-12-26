@@ -4284,6 +4284,7 @@ export const id = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
             mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
+            unslothFp8: "Model yang dikonversi ke FP8",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",

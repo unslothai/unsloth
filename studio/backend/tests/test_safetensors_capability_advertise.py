@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1283,5 +1284,6 @@ def test_a_request_without_the_field_takes_the_reported_default(sent, default, r
     from routes.inference import _fill_preserve_thinking
 
     payload = SimpleNamespace(preserve_thinking = sent)
-    _fill_preserve_thinking(payload, {"preserve_thinking_default": default})
+    flags = {"preserve_thinking_default": default}
+    asyncio.run(_fill_preserve_thinking(None, payload, {}, flags, [], "", counts = False))
     assert payload.preserve_thinking is renders_with

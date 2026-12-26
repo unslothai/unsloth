@@ -4300,6 +4300,7 @@ export const cs = {
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
             mlxDiffusion: "Převedené obrazové modely pro Mac",
+            unslothFp8: "Modely převedené do FP8",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",

@@ -155,6 +155,43 @@ def test_the_decode_route_calls_it(monkeypatch):
     assert P.GgufPackedState._unsloth_gguf_blocks and not P.GgufInt8PackedState._unsloth_gguf_blocks
 
 
+@pytest.mark.parametrize("head", [False, True])
+def test_a_layer_without_lora_and_the_output_head_take_it(monkeypatch, head):
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P, gguf_packed_head as H_
+
+    kind = H_.UnslothGGUFOutputHead if head else P.UnslothGGUFLinear
+    layer = kind.from_packed(_packed(8, 64, 256), 8, 256, 64).eval()
+    seen = []
+
+    def kernel(X, state, A, B, scale, bias):
+        seen.append((tuple(X.shape), state.packed is layer.weight_packed, A, B, bias))
+        return torch.zeros(X.shape[0], 1, 64, dtype = X.dtype)
+
+    monkeypatch.setattr(P, "_ON_ROCM", True)
+    monkeypatch.setattr(U, "_gguf_lora_linear", kernel)
+    monkeypatch.setattr(H_, "_chunked_logits", lambda head, x: None)
+    monkeypatch.setattr(P, "_cached_matmul", lambda *args: None)
+    X = _on_card(torch.randn(3, 1, 256, dtype = torch.bfloat16))
+    with torch.no_grad():
+        assert (layer(X) == 0).all()
+        assert seen == [((3, 1, 256), True, None, None, None)]
+        assert layer(_on_card(X.view(1, 3, 256))) is None  # a prompt
+        assert layer(_on_card(X[:1].expand(129, 1, 256))) is None
+        layer.train()
+        assert layer(X) is None
+        layer.eval()
+    assert layer(X.requires_grad_()) is None if not head else True  # a gradient is asked for
+    X.requires_grad_(False)
+    with torch.no_grad():
+        monkeypatch.setattr(P, "_ON_ROCM", False)  # NVIDIA: not even asked
+        assert layer(X) is None
+        monkeypatch.setattr(P, "_ON_ROCM", True)
+        monkeypatch.setattr(U, "_gguf_lora_linear", None)  # the kernel does not build
+        assert layer(X) is None
+    assert len(seen) == 1
+
+
 def test_a_short_prompt_takes_it_too(monkeypatch, taken):
     """matmul_lora, a prompt's route in generation: not in training, under grad, for a backward or for many rows."""
     from unsloth.kernels import utils as U
@@ -491,6 +528,24 @@ def test_a_layer_is_closer_to_float32_than_the_old_route(monkeypatch, lora):
             assert L.STATS["calls"] - before == (kernel is not None)
             errors.append(((out.double() - want).norm() / want.norm()).item())
     assert errors[0] <= 1.1 * errors[1], errors
+
+
+@gpu
+def test_the_output_head_rounds_once(monkeypatch):
+    from unsloth.models.gguf_packed_head import UnslothGGUFOutputHead, _chunked_logits
+
+    monkeypatch.setattr(L, "_ENV", "all")
+    head = UnslothGGUFOutputHead.from_packed(_packed(8, 4096, 512), 8, 512, 4096).cuda().eval()
+    W, X = head.dequantize_weight(torch.float32).double(), _tensors(8, 512, 1, 4, device = "cuda")[0]
+    want, calls = X.double() @ W.t(), L.STATS["calls"]
+    with torch.no_grad():
+        got, old = head(X), _chunked_logits(head, X)
+    assert L.STATS["calls"] == calls + 1
+    error, before = ((t.double() - want).norm() / want.norm() for t in (got, old))
+    assert (
+        error <= 1.01 * (want.bfloat16().double() - want).norm() / want.norm()
+        and error <= 1.01 * before
+    )
 
 
 @gpu

@@ -54,6 +54,21 @@ def test_legacy_gate(llama, monkeypatch, env, traceable, installed):
     assert calls == ([model] if installed else [])
 
 
+@pytest.mark.parametrize("env, traceable", [("0", True), (None, False), (None, True)])
+def test_norms_get_one_block_size_also_without_regions(llama, monkeypatch, env, traceable):
+    mod, _ = llama
+    from unsloth.kernels import fast_lora
+    from unsloth.models import _block_compile
+
+    fixed = []
+    monkeypatch.setattr(_block_compile, "norm_sums_in_fixed_blocks", lambda: fixed.append(1))
+    monkeypatch.setattr(fast_lora, "TRACE_LORA_FUNCTIONS", traceable)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_LEGACY", env)
+    mod._legacy_block_compile(object())
+    assert fixed == [1]
+
+
 def test_packed_calls_keep_the_unsloth_layer_forward(monkeypatch):
     # Unsloth's layer forwards read packed lengths on the host.
     import importlib.util

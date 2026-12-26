@@ -3,6 +3,8 @@
 
 import types
 
+from own_thread_clock import patch_own_clock
+
 
 def test_requested_gpu_age_is_clamped_to_one_to_ten_seconds():
     import main
@@ -42,7 +44,7 @@ def test_dense_quant_reprobe_is_throttled(monkeypatch):
     monkeypatch.setattr(main, "_dense_quant_capability", True)
     monkeypatch.setattr(main, "_dense_quant_probed_at", None)
     clock = iter([100.0, 101.0, 104.9, 105.1])
-    monkeypatch.setattr(main.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, main.time, "monotonic", lambda: next(clock))
     for _ in range(4):
         main._dense_quant_supported()
     assert len(calls) == 2

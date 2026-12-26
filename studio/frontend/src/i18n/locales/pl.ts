@@ -4319,6 +4319,7 @@ export const pl = {
             vllm: "Pamięć podręczna vLLM",
             unslothCompiled: "Skompilowane moduły Unsloth",
             mlxDiffusion: "Modele obrazów przekonwertowane dla komputerów Mac",
+            unslothFp8: "Modele przekonwertowane do FP8",
             hfXet: "Pamięć podręczna transferu Hugging Face",
             hfAssets: "Pamięć podręczna zasobów Hugging Face",
             hfDatasets: "Pamięć podręczna zbiorów danych Hugging Face",

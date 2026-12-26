@@ -4037,6 +4037,7 @@ export const ar = {
             vllm: "ذاكرة vLLM المؤقتة",
             unslothCompiled: "وحدات Unsloth المُصرَّفة",
             mlxDiffusion: "نماذج الصور المحوّلة لأجهزة Mac",
+            unslothFp8: "نماذج FP8 المحوّلة",
             hfXet: "ذاكرة نقل Hugging Face المؤقتة",
             hfAssets: "ذاكرة أصول Hugging Face المؤقتة",
             hfDatasets: "ذاكرة مجموعات بيانات Hugging Face المؤقتة",

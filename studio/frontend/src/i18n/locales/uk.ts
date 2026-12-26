@@ -4307,6 +4307,7 @@ export const uk = {
             vllm: "Кеш vLLM",
             unslothCompiled: "Скомпільовані модулі Unsloth",
             mlxDiffusion: "Моделі зображень, перетворені для Mac",
+            unslothFp8: "Моделі, перетворені на FP8",
             hfXet: "Кеш передавання Hugging Face",
             hfAssets: "Кеш ресурсів Hugging Face",
             hfDatasets: "Кеш наборів даних Hugging Face",

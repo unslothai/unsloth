@@ -4265,6 +4265,7 @@ export const fa = {
             vllm: "کش vLLM",
             unslothCompiled: "ماژول‌های کامپایل‌شدهٔ Unsloth",
             mlxDiffusion: "مدل‌های تصویر تبدیل‌شده برای Mac",
+            unslothFp8: "مدل‌های تبدیل‌شده به FP8",
             hfXet: "کش انتقال Hugging Face",
             hfAssets: "کش دارایی‌های Hugging Face",
             hfDatasets: "کش مجموعه‌دادهٔ Hugging Face",

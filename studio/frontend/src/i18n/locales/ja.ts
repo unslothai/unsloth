@@ -3995,6 +3995,7 @@ export const ja = {
             vllm: "vLLMキャッシュ",
             unslothCompiled: "Unslothのコンパイル済みモジュール",
             mlxDiffusion: "Mac向けに変換した画像モデル",
+            unslothFp8: "FP8に変換したモデル",
             hfXet: "Hugging Face転送キャッシュ",
             hfAssets: "Hugging Faceアセットキャッシュ",
             hfDatasets: "Hugging Faceデータセットキャッシュ",

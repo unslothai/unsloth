@@ -1,24 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unpack the Playwright evidence the Unsloth payload smuggled home.
-
-Kaggle's ``kernels output`` returns the whole of ``/kaggle/working``, and the
-shared launcher deliberately does not take it: a previous incident lost two
-passing notebooks because a multi-gigabyte saved model sorted ahead of them
-and the stream broke partway through. So the launcher fetches executed
-notebooks by direct URL and nothing else, and a screenshot sitting on the
-Kaggle filesystem is a screenshot nobody will ever see.
-
-The payload therefore tars its evidence, base64s it, and prints it in chunks
-into its own cell output. This script puts it back together. Every chunk is
-numbered ``i/n`` so a truncated log is detected rather than silently yielding
-a corrupt archive.
-
-If the shared launcher ever grows a way to collect arbitrary files from a
-kernel's output, this whole path should go: it exists only because there is
-no other channel.
-"""
+"""Unpack the Playwright evidence the payload prints in chunks, as the launcher fetches only notebooks."""
 
 from __future__ import annotations
 
@@ -39,15 +22,7 @@ MAX_MEMBER_BYTES = 20_000_000
 
 
 def iter_text(path: Path):
-    """Every text stream in a collected evidence directory.
-
-    Recursive, because the launcher collects each kernel into its own
-    subdirectory (``kaggle_evidence/<kernel-slug>/``) so two kernels of one
-    run cannot overwrite each other's ``kernel.log``, while the workflow
-    hands this script the parent. A top-level ``glob`` therefore matched
-    nothing and every real run reported "the payload emitted no evidence
-    bundle". Same discovery ``launch.py::extract_reports`` uses.
-    """
+    """Recursive: the launcher collects each kernel into its own subdirectory."""
     if path.is_file():
         yield path.read_text(encoding = "utf-8", errors = "replace")
         return
@@ -83,8 +58,7 @@ def iter_text(path: Path):
 
 
 def collect_chunks(streams) -> tuple[dict[int, str], int]:
-    """Returns {index: chunk} and the declared total; a repeated chunk replaces the held one only
-    when it extends it, since a cut copy is always a prefix of the whole chunk."""
+    """A repeated chunk replaces the held one only when it extends it: a cut copy is a prefix of the whole."""
     chunks: dict[int, str] = {}
     total = 0
     for text in streams:
