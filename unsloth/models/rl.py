@@ -1445,7 +1445,7 @@ def _decode_promote():
 
 
 def _start_rollout_parking(trainer):
-    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 0 never; 1 or auto park for a full lift or a busy expert cache"""
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 always parks, 0 never; auto for a full lift or a busy expert cache"""
     rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
     setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
     if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):

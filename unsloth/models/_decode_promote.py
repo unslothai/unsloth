@@ -434,7 +434,7 @@ def _park_for_expert_cache(swapper, experts, rows, new_tokens):
         return None
     key = (rows, new_tokens, per_slot, count)
     previous, traffic = swapper.__dict__.pop("_unsloth_expert_reads", (None, 0))
-    # A slot holds one expert in each layer.
+    # A slot holds one expert in each layer. Two optimizer transfers pay off only after a rollout with many reads.
     if previous == key and traffic >= 12 * 16 * per_slot:
         room = experts.spare(device)
         if 0 <= room <= per_slot * (count // 4):
