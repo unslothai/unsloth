@@ -472,6 +472,10 @@ def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
         ("1,000 1/2", "1000.5", "0.5"),
         (r"x \approx3\frac{1}{2}", "3.5", "0.5"),
         (r"x \ge-3\frac{1}{2}", "-3.5", "0.5"),
+        (r"3\,1/2", "3.5", "0.5"),
+        ("-$2 1/2", "-2.5", "0.5"),
+        (r"3\frac{1}{2} \times 10^3", "3500", "500"),
+        ("-2 1/2 × 10^-2", "-0.025", "0.005"),
     ],
 )
 def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
@@ -491,6 +495,11 @@ def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
         ("3, 1/2", 0.5),
         ("Step 3: 1/2", 0.5),
         ("Step 3\n1/2", 0.5),
+        ("Step 3\r1/2", 0.5),
+        ("1e-3 1/2", 0.5),
+        ("3 1/+2", 0.5),
+        ("1 / 3 1/2", 0.5),
+        ("2 ^ 3 1/2", 0.5),
         ("x_3 1/2", 0.5),
         ("2/3 1/2", 0.5),
         ("2^3 1/2", 0.5),

@@ -204,18 +204,17 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 
 # A fraction is one number: grade it by its value, not by its denominator.
 _INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
-_FRACTION = _re.compile(
-    rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
-    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
-)
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
-_MIXED_WHOLE = _re.compile(
-    r"(?<![\w.,/^])([+-]?)(\d{1,3}(?:,\d{3})+|\d+)(?:[^\S\n]|~|\\[,:;! ])*\Z"
-)
 # A number may touch these: \approx3 \times 10^8.
 _TEX_RELATION = _re.compile(
     r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
     r"|gtrsim|lesssim|to|Rightarrow|implies|q?quad)(?![A-Za-z])"
+)
+_FRACTION = _re.compile(
+    rf"(?:(?:(?<![\w.,/^+-])|{_TEX_RELATION.pattern})(?P<whole>{_INTEGER})"
+    r"(?:[^\S\r\n]|~|\\[,:;! ])*)?"
+    rf"(?:(?:(?<![\w.,])|(?<=\\,))({_INTEGER})\s*/\s*({_INTEGER})"
+    rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}})"
 )
 _POWER_OF_TEN = _re.compile(
     r"(?:(?<![\w.,/^+-])|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))"
@@ -234,6 +233,29 @@ _INSIDE_EXPRESSION = _re.compile(
 )
 
 
+def _negative_currency(text: str, start: int) -> bool:
+    sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
+    return sign is not None and not text[: sign.start()].rstrip()[-1:].isdigit()
+
+
+def _fraction_value(match) -> Fraction:
+    whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
+    top, bottom = top or latex_top, bottom or latex_bottom
+    value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
+    if (
+        whole
+        and not sign
+        and top[0] not in "+-"
+        and bottom[0] not in "+-"
+        and 0 < value < 1
+        and not _INSIDE_EXPRESSION.search(match.string[: match.start()])
+    ):
+        value += abs(int(whole.replace(",", "")))
+        if whole.startswith("-") or _negative_currency(match.string, match.start("whole")):
+            return -value
+    return -value if sign == "-" else value
+
+
 def _power_of_ten_value(match) -> Optional[float]:
     exponent = match["braced"] or match["bare"]
     mantissa = match["mantissa"] or f"{match['sign']}1"
@@ -241,15 +263,12 @@ def _power_of_ten_value(match) -> Optional[float]:
     try:
         if fraction is None:
             return float(f"{mantissa.replace(',', '')}e{exponent}")
-        top, bottom, sign, latex_top, latex_bottom = fraction.groups()
-        value = Fraction(
-            *(int(part.replace(",", "")) for part in (top or latex_top, bottom or latex_bottom))
-        )
+        value = _fraction_value(fraction)
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
             return 0.0 if power < 0 or not value else None
-        return float((-value if sign == "-" else value) * Fraction(10) ** power)
+        return float(value * Fraction(10) ** power)
     except (ValueError, OverflowError, ZeroDivisionError):
         return None
 
@@ -270,22 +289,10 @@ def _trailing_power_of_ten(text: str):
 
 def _trailing_fraction(text: str, number_end: int):
     for match in _FRACTION.finditer(text):
-        top, bottom, sign, latex_top, latex_bottom = match.groups()
-        if match.end(2 if top is not None else 5) != number_end:
+        if match.end(match.lastindex) != number_end:
             continue
-        if top is None:
-            top, bottom = latex_top, latex_bottom
         try:
-            numerator, denominator = int(top.replace(",", "")), int(bottom.replace(",", ""))
-            value = numerator / denominator
-            if not sign and top[0] not in "+-" and 0 < numerator < denominator:
-                before = _TEX_RELATION.sub(
-                    lambda relation: "=" * len(relation.group()), text[: match.start()]
-                )
-                whole = _MIXED_WHOLE.search(before)
-                if whole:
-                    sign, value = whole[1], int(whole[2].replace(",", "")) + value
-            return -value if sign == "-" else value
+            return float(_fraction_value(match))
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False
@@ -400,10 +407,8 @@ def parse_number(value: Any) -> Optional[float]:
             number = float(last.group().replace(",", ""))
         except ValueError:
             return None
-    if text[start] != "-":
-        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
-        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
-            number = -number
+    if text[start] != "-" and _negative_currency(text, start):
+        number = -number
     return number if math.isfinite(number) else None
 
 
