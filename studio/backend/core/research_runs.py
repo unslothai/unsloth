@@ -500,6 +500,12 @@ def _kept_slot(run: dict) -> Any:
     return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
 
 
+def _run_reads_pictures(run: dict) -> bool:
+    from core.inference import model_slots
+    from core.scheduled_tasks.scheduler import serving_model_reads_pictures
+    return model_slots.in_slot(_kept_slot(run), serving_model_reads_pictures)
+
+
 def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
     # Chat's resize_image shrinks a photo before the worker reads it.
     from core.inference.context_window import image_dimensions
@@ -3460,16 +3466,21 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
-        attachments_are_only_evidence = False
+        no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
+        pictures = await asyncio.to_thread(_research_pictures, run)
+        attachments_are_only_evidence = pictures_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
                 _research_attachments, run["threadId"], run["userMessageId"], ""
             )
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
-            if not readable:
-                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
-            attachments_are_only_evidence = all(text in attachments for text in readable)
+            if readable:
+                attachments_are_only_evidence = all(text in attachments for text in readable)
+            elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
+                pictures_are_only_evidence = True
+            else:
+                raise ValueError(no_evidence)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -3561,7 +3572,9 @@ class ResearchSupervisor:
             attachments_are_only_evidence
             and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
         ):
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            if not (pictures and await asyncio.to_thread(_run_reads_pictures, run)):
+                raise ValueError(no_evidence)
+            pictures_are_only_evidence = True
 
         def _attachments_block() -> str:
             if not attachment_text:
@@ -3589,8 +3602,6 @@ class ResearchSupervisor:
             messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
             return True
 
-        pictures = await asyncio.to_thread(_research_pictures, run)
-
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
             from core.inference.orchestrator import routed_slot
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
@@ -3613,10 +3624,14 @@ class ResearchSupervisor:
                     logger.warning("research.pictures_refused run_id=%s", run["id"], exc_info = True)
                     # Some engines take one picture per message.
                     one_left = len(pictures) > 1 and not isinstance(exc, httpx.ReadTimeout)
+                    if pictures_are_only_evidence and not one_left:
+                        raise
                     pictures[:] = pictures[-1:] if one_left else []
                 finally:
                     routed_slot.reset(routed)
                 await self._check_active(run["id"])
+            if pictures_are_only_evidence and kwargs["phase"] != "synthesis_audit":
+                raise ValueError(no_evidence)
             return await self._stream_completion(run, messages, **kwargs)
 
         audit_scaffold_chars = (

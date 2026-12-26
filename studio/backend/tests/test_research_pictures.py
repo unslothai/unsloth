@@ -14,6 +14,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from core.inference.tools import EMPTY_SEARCH_RESULTS
 from core.research_runs import (
     LeaseLost,
     ModelFirstOutputTimeout,
@@ -123,6 +124,72 @@ def test_notes_that_no_image_was_given_stay_out_beside_a_photo(research_home, mo
 
     for phase in ("synthesis_audit", "synthesis"):
         assert ("No image was provided." in _words(prompts[phase][0])) is not bool(photos)
+
+
+@pytest.mark.parametrize("files", [[], [_document("[PDF: scan.pdf]\n", "scan.pdf")]])
+def test_a_photo_is_answered_when_no_search_finds_anything(research_home, monkeypatch, files):
+    prompts, _ = _run(
+        monkeypatch, [_ask([*files, _photo()])], search = EMPTY_SEARCH_RESULTS[0], finish = "length"
+    )
+
+    for phase in ("synthesis_audit", "synthesis", "synthesis_recovery"):
+        assert [_shown(messages) for messages in prompts[phase]] == [["PHOTO1"]]
+
+
+@pytest.mark.parametrize(
+    "vision, provider, photos",
+    [
+        (False, None, 1),
+        (True, None, 0),
+        (True, {"providerType": "openai", "providerId": "c1", "externalModel": "gpt-5"}, 1),
+    ],
+)
+def test_a_photo_the_model_does_not_get_is_not_evidence(
+    research_home, monkeypatch, vision, provider, photos
+):
+    _loaded(monkeypatch, vision)
+    prompts, _ = _run(
+        monkeypatch,
+        [_ask([_photo()][:photos])],
+        provider = provider,
+        search = EMPTY_SEARCH_RESULTS[0],
+        status = "failed",
+    )
+
+    assert "synthesis_audit" not in prompts
+    assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
+
+
+@pytest.mark.parametrize("refused", ["synthesis_audit", "synthesis", None])
+def test_no_report_is_written_when_the_only_evidence_is_a_photo_that_cannot_be_shown(
+    research_home, monkeypatch, refused
+):
+    def refuse(phase, messages):
+        if phase == refused and _shown(messages):
+            raise RuntimeError("image input is not supported")
+
+    prompts, _ = _run(
+        monkeypatch,
+        [_ask([_photo()])],
+        context_length = None if refused else 4_096,
+        search = EMPTY_SEARCH_RESULTS[0],
+        refuse = refuse,
+        status = "failed",
+    )
+
+    assert all(map(_shown, prompts.get("synthesis", [])))
+    error = "image input is not supported" if refused else "No research step gathered any evidence"
+    assert error in research_db.get_run("run-1")["error"]
+
+
+def test_a_photo_is_answered_when_the_file_beside_it_has_no_room(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    monkeypatch.setattr(worker, "_fit_attachments", lambda *args: "")
+    files = [_document(CONTRACT, "contract.pdf"), _photo()]
+    prompts, _ = _run(monkeypatch, [_ask(files)], search = EMPTY_SEARCH_RESULTS[0])
+
+    assert _shown(prompts["synthesis"][0]) == ["PHOTO1"]
 
 
 def test_a_second_try_at_the_report_keeps_the_photo(research_home, monkeypatch):
