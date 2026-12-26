@@ -156,6 +156,9 @@ class ChatRagKnowledgeBaseSource(BaseModel):
 
     type: Literal["kb"]
     kbId: str = Field(min_length = 1, max_length = 256)
+    moreKbIds: Optional[list[Annotated[str, Field(min_length = 1, max_length = 256)]]] = Field(
+        None, max_length = 50
+    )
 
 
 class ChatCompareSettings(BaseModel):

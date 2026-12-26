@@ -10,6 +10,7 @@ export interface KnowledgeBase {
   /** Older servers omit both counts. */
   indexedCount?: number;
   indexingCount?: number;
+  failedCount?: number;
 }
 
 export type DocumentStatus = "pending" | "running" | "completed" | "failed";
@@ -19,6 +20,7 @@ export interface RagDocument {
   filename: string;
   status: DocumentStatus;
   error?: string | null;
+  unreadPages?: number[];
   numChunks?: number | null;
   kbId?: string | null;
   threadId?: string | null;
@@ -42,6 +44,23 @@ export interface DocumentUploadResult {
   documentId: string;
   jobId: string;
   filename: string;
+}
+
+export interface TriedPassage {
+  chunkId: string;
+  documentId: string;
+  filename: string;
+  page: number | null;
+  text: string;
+  meaning: number | null;
+  keywords: boolean;
+  used: boolean;
+}
+
+export interface TriedSearch {
+  results: TriedPassage[];
+  bestMatch: number | null;
+  clearsCutoff: boolean;
 }
 
 export type JobStatus =
@@ -70,6 +89,7 @@ export interface IndexJob {
   progress?: number | null;
   error?: string | null;
   numChunks?: number | null;
+  unreadPages?: number[];
 }
 
 export interface JobEvent {
@@ -78,6 +98,7 @@ export interface JobEvent {
   progress?: number | null;
   error?: string | null;
   num_chunks?: number | null;
+  unread_pages?: number[];
 }
 
 export type LinkedFolderScopeType = "knowledge_base" | "project";

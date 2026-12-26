@@ -1821,6 +1821,14 @@ def _reconcile_folder(job_id: str) -> None:
         or _file_identity(current[rel]) != (known[rel]["device"], known[rel]["inode"])
     }
     changed = set(current) & set(known) if rebuild else materially_changed
+    readable_now: set[str] = set()
+    if not rebuild:
+        with closing(rag_db.get_connection()) as conn:
+            partly_read = store.partly_read_files(conn, folder["id"])
+        readable_now = {
+            row["relative_path"] for row in partly_read if ingestion.can_reread(row)
+        } & (set(current) & set(known))
+        changed |= readable_now
     work = sorted(new | changed)
     missing_by_content: dict[tuple[str, str], list[str]] = {}
     if not rebuild:
@@ -2055,6 +2063,7 @@ def _reconcile_folder(job_id: str) -> None:
                         if (
                             not rebuild
                             and rel in changed
+                            and rel not in readable_now
                             and content_hash == known[rel].get("content_hash")
                         ):
                             _check_root_identity(folder["path"], scanned_identity)

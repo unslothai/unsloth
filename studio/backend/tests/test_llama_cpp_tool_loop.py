@@ -8487,6 +8487,14 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         }
 
     monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    counted = []
+    monkeypatch.setattr(
+        llama_cpp.RagSearchProgress,
+        "count_from",
+        lambda _self, messages: counted.extend(
+            m["content"] for m in messages if m["role"] == "tool"
+        ),
+    )
     audio_part = [{"type": "input_audio", "input_audio": {"data": "", "format": "wav"}}] * audio
     mcp = exchange(tools.MCP_TOOL_SEARCH_NAME, "mcp_auto_", "Matching MCP tools")
     catalog = [
@@ -8522,6 +8530,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if not isinstance(tool_choice, dict):
         expected.append("Matching MCP tools")
     assert sent == expected
+    assert counted == ([complete] if expected_passage == complete else [])
     assert payloads[0]["tool_choice"] == ("required" if isinstance(tool_choice, dict) else "auto")
     assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
     truncation = next(e for e in events if e["type"] == "context_truncated")

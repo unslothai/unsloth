@@ -3345,6 +3345,7 @@ export const nl = {
         moreModels: "Meer modellen",
         pinMoreModels: "Meer modellen vastzetten",
         defaultTag: "Standaard",
+        multilingualTag: "Meertalig · Nauwkeuriger",
         localModel: "Lokaal model",
         switched: "Embeddingmodel ingesteld op {model}",
         switchedNeedsDownload: "{model} is nog niet gedownload",
@@ -3364,6 +3365,19 @@ export const nl = {
         deviceGpu: "GPU",
         deviceLocked: "Ingesteld door {name}.",
         deviceSaveError: "Kan het embeddingapparaat niet wijzigen",
+        rerank: {
+          label: "Resultaten herschikken",
+          description:
+            "Een tweede klein model zet de beste resultaten bovenaan voordat de chat ze leest.",
+          hint:
+            "Helpt het meest als je bestanden niet in het Engels zijn of veel passages bijna hetzelfde zeggen. Voegt per vraag ongeveer een seconde toe op een GPU en ongeveer 10 seconden op een CPU. Het model wordt geladen als je in documenten zoekt en na enkele minuten zonder gebruik weer vrijgegeven.",
+          downloadSize: "Downloadt {size} bij inschakelen",
+          downloading: "Downloaden: {done} van {total}",
+          unfinished: "De download is niet voltooid.",
+          retry: "Opnieuw proberen",
+          loadError: "Kan de instelling voor herschikken niet laden",
+          saveError: "Kan de instelling voor herschikken niet opslaan",
+        },
       },
       storage: {
         sectionTitle: "Opslag",

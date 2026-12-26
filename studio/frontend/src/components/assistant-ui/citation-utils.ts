@@ -11,6 +11,7 @@ export interface Citation {
   text: string;
   documentId?: string | null;
   chunkId?: string | null;
+  number?: number | null;
 }
 
 function asNumber(value: unknown): number | null {
@@ -43,6 +44,7 @@ function parseSentinelSources(result: unknown): Citation[] | null {
       text: typeof r.text === "string" ? r.text : "",
       documentId,
       chunkId,
+      number: asNumber(r.citationId),
     };
   });
 }
@@ -162,11 +164,55 @@ export function citedPagesPerDocument(
   );
 }
 
+type MessageParts = readonly {
+  type: string;
+  toolName?: string;
+  result?: unknown;
+}[];
+
+const parsedParts = new WeakMap<object, Citation[]>();
+
+export function numberedCitations(parts: MessageParts): Citation[] {
+  return parts.flatMap((part) => {
+    if (
+      part.type !== "tool-call" ||
+      part.toolName !== "search_knowledge_base" ||
+      part.result == null
+    )
+      return [];
+    let rows = parsedParts.get(part);
+    if (!rows) {
+      rows = parseCitations(part.result).filter(
+        (citation) => citation.number != null,
+      );
+      parsedParts.set(part, rows);
+    }
+    return rows;
+  });
+}
+
+/** Older versions number every search from 1, so there a repeated number names no single passage. */
+export function citationsByNumber(
+  citations: readonly Citation[],
+): Map<number, Citation> {
+  const byNumber = new Map<number, Citation>();
+  const repeated = new Set<number>();
+  for (const citation of citations) {
+    if (citation.number == null) continue;
+    const held = byNumber.get(citation.number);
+    if (held && held.chunkId !== citation.chunkId)
+      repeated.add(citation.number);
+    byNumber.set(citation.number, citation);
+  }
+  for (const number of repeated) byNumber.delete(number);
+  return byNumber;
+}
+
 export function isPassage(citation: Citation): boolean {
   return citation.text.trim().length > 0;
 }
 
-/** number: 1-based position in the search result, the model's <chunk id>. */
+/** number: the `<chunk id>` the model was given; its 1-based position in results from older versions. */
 export interface Passage {
   citation: Citation;
   number: number;
@@ -180,7 +226,8 @@ export function orderedPassages(
   const passages: Passage[] = [];
   for (const [i, citation] of citations.entries()) {
     if (passages.length >= limit) break;
-    if (isPassage(citation)) passages.push({ citation, number: i + 1 });
+    if (isPassage(citation))
+      passages.push({ citation, number: citation.number ?? i + 1 });
   }
   return passages;
 }

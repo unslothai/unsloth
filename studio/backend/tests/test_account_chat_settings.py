@@ -379,6 +379,7 @@ OWNER_PATHS = [
         "/embedding-model/resolve": ("GET",),
         "/embedding-model/unload": ("POST",),
         "/embedding-model/device": ("PUT",),
+        "/reranker": ("GET", "PUT"),
         "/preview-links/rotate": ("POST",),
         "/remote-access": ("GET",),
         "/remote-access/start": ("POST",),

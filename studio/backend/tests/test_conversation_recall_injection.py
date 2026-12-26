@@ -291,7 +291,7 @@ def test_build_rag_autoinject_still_emits_its_original_shape(monkeypatch):
     ]
     assert built["messages"][0]["tool_calls"][0]["function"]["name"] == "search_knowledge_base"
     assert built["messages"][0]["tool_calls"][0]["id"].startswith("rag_auto_")
-    assert built["messages"][1]["content"] == "passage text"
+    assert built["messages"][1]["content"].startswith("passage text\n")
 
 
 def test_search_conversation_is_always_safe():

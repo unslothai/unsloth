@@ -42,6 +42,7 @@ import { useEmbeddingPinsStore } from "../stores/embedding-pins-store";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { EmbeddingModelPicker } from "./embedding-model-picker";
 import { ReembedDocumentsRow } from "./reembed-documents-row";
+import { RerankerRow } from "./reranker-row";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -514,6 +515,7 @@ export function DocumentsRagSection(): ReactElement {
           </SelectContent>
         </Select>
       </SettingsRow>
+      <RerankerRow />
     </SettingsSection>
   );
 }

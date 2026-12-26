@@ -265,6 +265,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Not backfilled: created_at cannot recover order within a compaction epoch.
     if "archive_ordinal" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN archive_ordinal INTEGER")
+    if "unread_pages" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN unread_pages TEXT")
     chunk_cols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)").fetchall()}
     if "page_char_start" not in chunk_cols:
         conn.execute("ALTER TABLE chunks ADD COLUMN page_char_start INTEGER")

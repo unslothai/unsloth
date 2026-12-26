@@ -5,6 +5,7 @@
 
 import type { PersistedChatSettings } from "../api/chat-settings-api";
 import type { ResearchMcpSource } from "../types/research";
+import { parseRagSource } from "./rag-source.ts";
 
 export const MAX_RESEARCH_MCP_SOURCES = 20;
 
@@ -128,17 +129,7 @@ function sanitizeResearchWebsitePolicy(
 export function sanitizeRagSource(
   value: unknown,
 ): PersistedChatSettings["ragSource"] | undefined {
-  if (!isRecord(value)) return undefined;
-  if (value.type === "thread") return { type: "thread" };
-  if (
-    value.type === "kb" &&
-    typeof value.kbId === "string" &&
-    value.kbId.length > 0 &&
-    value.kbId.length <= MAX_RAG_KB_ID_LENGTH
-  ) {
-    return { type: "kb", kbId: value.kbId };
-  }
-  return undefined;
+  return parseRagSource(value, MAX_RAG_KB_ID_LENGTH);
 }
 
 export function sanitizeBoundedNumber(

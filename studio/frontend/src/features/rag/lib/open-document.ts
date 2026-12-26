@@ -57,6 +57,7 @@ export function openRagDocumentInBrowser(
   documentId: string,
   filename: string,
   page?: number,
+  quote?: string,
 ): void {
   const ticket = ++opens;
   latestOpen.set(documentId, ticket);
@@ -90,6 +91,7 @@ export function openRagDocumentInBrowser(
         contentType: blob.type,
         key: `rag:${documentId}`,
         page,
+        quote,
       });
     })
     .catch(() => {

@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Callable
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
-from . import config, retrieval, store
+from . import config, embeddings, reranker, retrieval, store
 from .document_query import requested_document_set_size
 from .sheet_rows import with_column_names
 from .store import (
@@ -49,8 +50,13 @@ SEARCH_KNOWLEDGE_BASE_TOOL = {
 }
 
 
+def _kb_scopes(kb_id: str | Sequence[str] | None) -> list[str]:
+    ids = [kb_id] if isinstance(kb_id, str) else (kb_id or [])
+    return [kb_scope(i) for i in ids if i]
+
+
 def _resolve_scope(
-    scope_kb_id: str | None,
+    scope_kb_id: str | Sequence[str] | None,
     scope_thread_id: str | None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
@@ -58,9 +64,7 @@ def _resolve_scope(
     """A KB pick replaces thread scope but keeps project (issue 9485); the archive is exclusive."""
     if scope_conversation_id:
         return conversation_archive_scope(scope_conversation_id)
-    scopes = []
-    if scope_kb_id:
-        scopes.append(kb_scope(scope_kb_id))
+    scopes = _kb_scopes(scope_kb_id)
     if scope_project_id:
         scopes.append(project_scope(scope_project_id))
     if scope_thread_id and not scope_kb_id:
@@ -341,15 +345,17 @@ def _prioritize_named_documents(
 def _documents_for_overview(conn, query, kb_id, project_id, limit):
     if limit < 2:
         return []
-    for scope_id, scope, project in ((project_id, project_scope, True), (kb_id, kb_scope, False)):
-        if not scope_id:
+    picks = [project_scope(project_id)] if project_id else []
+    for scopes, project in ((picks, True), (_kb_scopes(kb_id), False)):
+        if not scopes:
             continue
         requested_size = requested_document_set_size(query, project = project)
         if requested_size is None:
             continue
         documents = [
             document
-            for document in store.list_documents(conn, scope(scope_id))
+            for scope in scopes
+            for document in store.list_documents(conn, scope)
             if document["status"] == "completed" and document["num_chunks"]
         ]
         if 1 < len(documents) <= limit and requested_size in (0, len(documents)):
@@ -373,10 +379,41 @@ def _cover_documents(conn, documents, candidates, ranked, limit):
     return (selected + [hit for hit in ranked if hit.chunk_id not in selected_ids])[:limit]
 
 
+_RERANKED_PASSAGES = 20
+_RERANK_CONTEXT_WEIGHT = 0.3
+
+
+def _reranked(
+    conn,
+    query,
+    hits: list,
+    context: Sequence[str] = (),
+) -> list:
+    if len(hits) < 2 or not reranker.enabled():
+        return hits
+    head, tail = hits[:_RERANKED_PASSAGES], hits[_RERANKED_PASSAGES:]
+    rows = store_rows(conn, head)
+    texts = [_row_value(rows.get(h.chunk_id), "text") or "" for h in head]
+    # Scored both ways: alone a follow-up lacks its subject, after earlier questions a new subject loses to theirs.
+    asked = [query, "\n".join([*reversed(context), query])] if context else [query]
+    passes = []
+    for question in asked:
+        scored = reranker.rerank(question, texts, share = 1 / len(asked))
+        if scored is None:  # a second pass would wait out the time limit again
+            return hits
+        passes.append(scored)
+    scores = [
+        sum(weight * s for weight, s in zip((1.0, _RERANK_CONTEXT_WEIGHT), each))
+        for each in zip(*map(retrieval.spread, passes))
+    ]
+    order = sorted(range(len(head)), key = lambda i: scores[i], reverse = True)
+    return [head[i] for i in order] + tail
+
+
 def search_knowledge_base_with_sources(
     *,
     query: str,
-    scope_kb_id: str | None = None,
+    scope_kb_id: str | Sequence[str] | None = None,
     scope_thread_id: str | None = None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
@@ -402,7 +439,10 @@ def search_knowledge_base_with_sources(
         )
         if documents:
             pool = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
-        hits = retrieval.retrieve_hybrid(
+        search = (
+            retrieval.retrieve_hybrid if scope_conversation_id else retrieval.retrieve_documents
+        )
+        hits = search(
             conn,
             scope,
             query,
@@ -411,6 +451,8 @@ def search_knowledge_base_with_sources(
             mode = mode,
             min_score = min_score,
         )
+        if not scope_conversation_id:
+            hits = _reranked(conn, query, hits)
         ranked = retrieval.filter_min_score(hits, min_score)
         hits = _cover_documents(conn, documents, hits, ranked, limit) if documents else ranked
         if not scope_conversation_id:
@@ -427,10 +469,22 @@ def store_rows(conn, hits):
     return store.chunks_by_id(conn, [h.chunk_id for h in hits])
 
 
+def _clears_floor(conn, scope, query, hits, floor, model_name, context) -> bool:
+    scores = [h.dense_score for h in hits if h.dense_score is not None]
+    if hits and (context or not scores):
+        # Scores against a blended query, or none at all in keyword mode, need the plain question's own.
+        try:
+            probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
+        except embeddings.EmbeddingModelDownloadRequiredError:
+            return False  # the caller's search without a floor can still use the keyword hits
+        scores = [h.dense_score for h in probe if h.dense_score is not None]
+    return bool(scores) and max(scores) >= floor
+
+
 def search_for_autoinject(
     *,
     query: str,
-    scope_kb_id: str | None = None,
+    scope_kb_id: str | Sequence[str] | None = None,
     scope_thread_id: str | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,
@@ -438,43 +492,37 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    context: Sequence[str] = (),
     column_names: bool = True,
 ) -> tuple[str, list[dict]] | None:
-    """None means inject nothing: no hit's cosine cleared min_dense_score."""
+    """None, meaning inject nothing, unless a hit clears min_dense_score. The floor must not filter hits: that
+    dropped parts of an answer."""
     if not query or not query.strip():
         return None
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
     if scope is None:
         return None
     k = int(top_k or config.TOP_K_HYBRID)
-    # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     conn = rag_db.get_connection()
     try:
         documents = _documents_for_overview(conn, query, scope_kb_id, scope_project_id, k)
         pool = _candidate_pool(mode, k)
-        hits = retrieval.retrieve_hybrid(
+        hits = retrieval.retrieve_documents(
             conn,
             scope,
             query,
             k = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE) if documents else pool,
             model_name = model_name,
             mode = mode,
+            context = context,
         )
-        admitted = (
-            hits
-            if min_dense_score is None
-            else [h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score]
-        )
+        admitted = []
+        if min_dense_score is None or _clears_floor(
+            conn, scope, query, hits, min_dense_score, model_name, context
+        ):
+            admitted = hits = _reranked(conn, query, hits, context)
         if documents:
             admitted = _cover_documents(conn, documents, hits, admitted[:k], k)
-        if min_dense_score is not None and not admitted and hits and mode == "lexical":
-            probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
-            if (
-                probe
-                and probe[0].dense_score is not None
-                and (probe[0].dense_score >= min_dense_score)
-            ):
-                admitted = hits
         strong = admitted[:k]
         if strong or min_dense_score is None:
             # Below the floor, callers' unfloored fallback searches reserve the named file themselves.
@@ -493,6 +541,75 @@ def search_for_autoinject(
         conn.close()
     text, sources = _format(rows, strong)
     return (text, sources) if sources else None
+
+
+def explain_search(
+    *,
+    query: str,
+    top_k: int,
+    used_k: int,
+    min_dense_score: float,
+    scope_kb_id: str | Sequence[str] | None = None,
+    scope_project_id: str | None = None,
+    scope_thread_id: str | None = None,
+    mode: str = "hybrid",
+) -> dict:
+    from core.inference.instruction_pin import is_thin_query
+
+    scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
+    if scope is None or not query.strip():
+        return {"results": [], "bestMatch": None, "clearsCutoff": False}
+    scopes = {
+        "scope_kb_id": scope_kb_id,
+        "scope_project_id": scope_project_id,
+        "scope_thread_id": scope_thread_id,
+    }
+
+    def used(floor):
+        found = search_for_autoinject(
+            query = query, top_k = used_k, min_dense_score = floor, mode = mode, **scopes
+        )
+        return [source["chunkId"] for source in found[1]] if found else []
+
+    with retrieval.query_vector_memo():
+        chosen = used(min_dense_score)
+        clears = bool(chosen)
+        if not chosen and scope_kb_id and not is_thin_query(query):
+            chosen = used(None)
+        conn = rag_db.get_connection()
+        try:
+            found = retrieval.retrieve_documents(
+                conn, scope, query, k = _candidate_pool(mode, top_k), mode = mode
+            )
+            hits = {h.chunk_id: h for h in _reranked(conn, query, found)}
+            ids = list(dict.fromkeys([*chosen, *hits]))[: max(top_k, len(chosen))]
+            rows = store.chunks_by_id(conn, ids)
+        finally:
+            conn.close()
+    results = []
+    for chunk_id in ids:
+        row, hit = rows.get(chunk_id), hits.get(chunk_id)
+        if row is None:
+            continue
+        results.append(
+            {
+                "chunkId": chunk_id,
+                "documentId": row["document_id"],
+                "filename": row["filename"],
+                "page": row["page_number"],
+                "text": row["text"],
+                "score": hit.score if hit else None,
+                "meaning": hit.dense_score if hit else None,
+                "keywords": bool(hit and hit.lexical_score),
+                "used": chunk_id in chosen,
+            }
+        )
+    meanings = [h.dense_score for h in hits.values() if h.dense_score is not None]
+    return {
+        "results": results,
+        "bestMatch": max(meanings, default = None),
+        "clearsCutoff": clears,
+    }
 
 
 def _drop_chunk_overlap(text: str, start: int | None, prev_end: int | None) -> str:
@@ -572,7 +689,7 @@ def whole_document_context(
 def search_knowledge_base(
     *,
     query: str,
-    scope_kb_id: str | None = None,
+    scope_kb_id: str | Sequence[str] | None = None,
     scope_thread_id: str | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,

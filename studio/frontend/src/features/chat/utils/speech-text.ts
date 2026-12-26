@@ -13,6 +13,7 @@ import { defaultRehypePlugins } from "streamdown";
 import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
+import { withoutCitationMarkers } from "../../../components/assistant-ui/citation-refs.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
 // Tags the chat renders; any other `<tag>` (`Vec<T>`, `<script>`) stays on the page as text.
@@ -52,8 +53,11 @@ function removeTtsEmojis(text: string): string {
 }
 
 /** Voices speak raw markup, so only the shown words are read (#12547). */
-export function markdownToSpeechText(markdown: string): string {
-  const reply = stripAudioPlayerTags(markdown);
+export function markdownToSpeechText(
+  markdown: string,
+  cited?: readonly number[],
+): string {
+  const reply = withoutCitationMarkers(stripAudioPlayerTags(markdown), cited);
   let root: Root;
   try {
     // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.

@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useChatRuntimeStore } from "@/features/chat";
 import {
+  MULTILINGUAL_EMBEDDING_MODEL,
   ejectEmbeddingModel,
   embeddingModelName,
   embeddingModelOwner,
@@ -109,7 +110,10 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
 
   if (!settings) return null;
   const current = settings.embeddingModel;
-  const models = embeddingMenuModels(current, settings.defaultEmbeddingModel, pinned);
+  const models = embeddingMenuModels(current, settings.defaultEmbeddingModel, [
+    MULTILINGUAL_EMBEDDING_MODEL,
+    ...pinned,
+  ]);
 
   const pick = async (model: string) => {
     if (model === current) {
@@ -223,6 +227,7 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
           const details = [
             owner || t("settings.general.rag.localModel"),
             ...(model === settings.defaultEmbeddingModel ? [t("settings.general.rag.defaultTag")] : []),
+            ...(model === MULTILINGUAL_EMBEDDING_MODEL ? [t("settings.general.rag.multilingualTag")] : []),
             ...(model === current
               ? [t(settings.loaded ? "settings.general.rag.loaded" : "settings.general.rag.notLoaded")]
               : []),
@@ -271,7 +276,8 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
                         event.preventDefault();
                         // Unpinning an extra row removes the focused item; hand focus to a neighbour.
                         const leaving =
-                          isPinned && model !== current && model !== settings.defaultEmbeddingModel;
+                          isPinned &&
+                          ![current, settings.defaultEmbeddingModel, MULTILINGUAL_EMBEDDING_MODEL].includes(model);
                         const neighbour = leaving
                           ? neighbourRowItem(event.currentTarget as HTMLElement)
                           : null;

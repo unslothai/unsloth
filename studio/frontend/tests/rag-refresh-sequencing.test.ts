@@ -6,6 +6,7 @@ import test from "node:test";
 
 import ts from "./helpers/typescript.mjs";
 
+import { type RagSource, pickedKbIds } from "../src/features/chat/utils/rag-source.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
@@ -166,7 +167,7 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading \|\|\s*busyKbs\.length > 0;/,
   );
 });
 
@@ -644,7 +645,7 @@ test("a knowledge-base queue still waits on project sources", () => {
   assert.doesNotMatch(THREAD, /usesKnowledgeBase/);
   assert.match(
     CHAT_ADAPTER,
-    /ragEnabled && ragSource\.type === "kb"\s*\? \{ kb_id: ragSource\.kbId \}\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
+    /ragEnabled && ragSource\.type === "kb"\s*\? kbRagScope\(ragSource\)\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
   );
 });
 
@@ -727,23 +728,25 @@ test("a queued prompt waits on the knowledge base it was queued with", async () 
     resolveProjectId: async () => null,
     useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
   });
-  const queued = (knowledgeBaseId: string | null) =>
+  const queued = (...knowledgeBaseIds: string[]) =>
     probe({
       target: {
         isIndexing: () => false,
         getDocumentThreadId: () => "thread",
         getQueueProjectId: () => null,
         usesThreadDocuments: false,
-        knowledgeBaseId,
+        knowledgeBaseIds,
       },
     });
 
   rows = [{ id: "doc", status: "running" }];
   assert.equal(await queued("kb-x"), true);
-  assert.equal(await queued(null), false);
+  assert.equal(await queued(), false);
   assert.deepEqual(listed, ["kb-x"]);
   rows = [{ id: "doc", status: "failed" }];
   assert.equal(await queued("kb-x"), false);
+  assert.equal(await queued("kb-x", "kb-y"), false);
+  assert.equal(listed.at(-1), "kb-y", "every picked knowledge base is asked");
   uploads = 1;
   assert.equal(await queued("kb-x"), true, "an upload has no row yet");
   uploads = 0;
@@ -770,18 +773,21 @@ test("a queued prompt waits for the files its chat is still sent", async () => {
 });
 
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {
-  let chat: { ragEnabled: boolean; ragSource: { type: string; kbId?: string } } = {
+  let chat: { ragEnabled: boolean; ragSource: RagSource } = {
     ragEnabled: true,
     ragSource: { type: "kb", kbId: "kb-b" },
   };
-  const covers = threadFunction<(kbId: string | null) => boolean>(
-    "liveIndexingCoversKnowledgeBase",
-    { useChatRuntimeStore: { getState: () => chat } },
+  const covers = threadFunction<(kbIds: string[]) => boolean>(
+    "liveIndexingCoversKnowledgeBases",
+    { pickedKbIds, useChatRuntimeStore: { getState: () => chat } },
   );
-  assert.equal(covers("kb-b"), true);
-  assert.equal(covers("kb-a"), false);
-  assert.equal(covers(null), false);
+  assert.equal(covers(["kb-b"]), true);
+  assert.equal(covers(["kb-a"]), false);
+  assert.equal(covers([]), false);
+  chat = { ragEnabled: true, ragSource: { type: "kb", kbId: "kb-b", moreKbIds: ["kb-c"] } };
+  assert.equal(covers(["kb-b"]), false);
+  assert.equal(covers(["kb-a", "kb-b", "kb-c"]), true);
   chat = { ragEnabled: true, ragSource: { type: "thread" } };
-  assert.equal(covers("kb-a"), true);
-  assert.match(THREAD, /liveIndexingCoversKnowledgeBase\(knowledgeBaseIdAtQueueStart\) &&\s*indexingActiveRef\.current/);
+  assert.equal(covers(["kb-a"]), true);
+  assert.match(THREAD, /liveIndexingCoversKnowledgeBases\(knowledgeBaseIdsAtQueueStart\) &&\s*indexingActiveRef\.current/);
 });

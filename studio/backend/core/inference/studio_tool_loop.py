@@ -70,6 +70,7 @@ from core.inference.tool_loop_controller import (
     provisional_tool_provenance,
     restore_replayed_tool_results,
     with_appended_text,
+    RagSearchProgress,
     strip_result_for_model,
 )
 from core.inference.tool_tasks import offers_background_tasks
@@ -1620,6 +1621,7 @@ async def _stream_with_studio_tools(
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
+    rag_progress = RagSearchProgress(conversation)
     controller = ToolLoopController(
         tools = tools,
         auto_heal_tool_calls = policy.auto_heal is not False,
@@ -2441,6 +2443,7 @@ async def _stream_with_studio_tools(
                 await _drain_step_task(step_task, cancel_event)
                 tool_stream.close()
 
+            result = rag_progress.number(decision.tool_name, result)
             completion = controller.record_result(decision, result)
             # Counted even on failure, since a failed call may have had side effects.
             if not unlimited:

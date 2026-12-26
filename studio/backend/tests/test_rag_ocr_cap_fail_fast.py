@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A scan with more pages than OCR can reach fails before any OCR work, with the same error."""
+"""A mostly unreadable scan fails before any OCR work; otherwise the readable pages are indexed."""
+
+import json
 
 import pymupdf
 import pytest
@@ -56,7 +58,7 @@ def test_unlink_during_parse_cancels_over_limit_scan(
     assert local_ocr == []
 
 
-def test_over_limit_error_skips_the_actual_caption_candidate(
+def test_the_page_left_out_is_not_the_one_captioning_covers(
     rag_conn, stub_embeddings, tmp_path, monkeypatch, local_ocr
 ):
     path = tmp_path / "figures.pdf"
@@ -73,7 +75,8 @@ def test_over_limit_error_skips_the_actual_caption_candidate(
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "first scan")
     monkeypatch.setattr(captioner, "_caption_one", lambda *a: "third scan")
     result = _ingest(rag_conn, "figures", path.name, path)
-    assert "Could not read scanned PDF pages: 2." in result["error"]
+    assert result["status"] == "completed", result["error"]
+    assert json.loads(result["unread_pages"])["pages"] == [2]
 
 
 def test_a_scan_within_the_ocr_cap_is_still_read(

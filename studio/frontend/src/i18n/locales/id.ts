@@ -3307,6 +3307,7 @@ export const id = {
         moreModels: "Model lainnya",
         pinMoreModels: "Sematkan model lainnya",
         defaultTag: "Default",
+        multilingualTag: "Multibahasa · Lebih akurat",
         localModel: "Model lokal",
         switched: "Model embedding diatur ke {model}",
         switchedNeedsDownload: "{model} belum diunduh",
@@ -3326,6 +3327,19 @@ export const id = {
         deviceGpu: "GPU",
         deviceLocked: "Diatur oleh {name}.",
         deviceSaveError: "Tidak dapat mengubah perangkat embedding",
+        rerank: {
+          label: "Urutkan ulang hasil",
+          description:
+            "Model kecil kedua menaruh hasil terbaik di urutan teratas sebelum dibaca chat.",
+          hint:
+            "Paling membantu saat file Anda tidak berbahasa Inggris atau banyak bagian yang isinya hampir sama. Menambah sekitar satu detik per pertanyaan di GPU dan sekitar 10 detik di CPU. Model dimuat saat Anda mencari dokumen dan dilepas setelah beberapa menit tidak dipakai.",
+          downloadSize: "Mengunduh {size} saat diaktifkan",
+          downloading: "Mengunduh: {done} dari {total}",
+          unfinished: "Unduhan tidak selesai.",
+          retry: "Coba lagi",
+          loadError: "Tidak dapat memuat setelan pengurutan ulang",
+          saveError: "Tidak dapat menyimpan setelan pengurutan ulang",
+        },
       },
       storage: {
         sectionTitle: "Penyimpanan",

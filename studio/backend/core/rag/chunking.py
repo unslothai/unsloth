@@ -12,7 +12,7 @@ from typing import Callable
 from .parsers import Page
 
 TokenCounter = Callable[[str], int]
-SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", " ", "")
+SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", "。", "！", "？", "।", "۔", " ", "")
 
 
 @dataclass(frozen = True)

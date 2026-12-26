@@ -859,7 +859,7 @@ class LlamaServerBackend:
         self._mmproj_path = (
             self._resolve_mmproj(model_path, fetch = False) if self._media_wanted else None
         )
-        port = config.EMBED_PORT or self._find_free_port()
+        port = self._pick_port()
         env = self._build_env(binary, use_gpu = use_gpu)
         cmd = self._build_cmd(
             binary, model_path, port, use_gpu = use_gpu, pooling = pooling, mmproj = self._mmproj_path
@@ -935,6 +935,9 @@ class LlamaServerBackend:
             raise RuntimeError(
                 f"llama-server embedder failed to become healthy. Last output:\n{tail[:2000]}"
             )
+
+    def _pick_port(self) -> int:
+        return config.EMBED_PORT or self._find_free_port()
 
     @staticmethod
     def _find_free_port() -> int:
