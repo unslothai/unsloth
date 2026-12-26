@@ -1022,6 +1022,23 @@ def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
 
+_STUDIO_NOTE = re.compile(
+    r"\[(?:No room in the window for this result, so |[^\]]+ returned exactly this ).*\]|Hint: .*"
+)
+
+
+def own_output(result: str) -> str:
+    """A result without the notes Studio wrote under it."""
+    if is_tool_error(result):
+        result = result.rpartition(TOOL_ERROR_NUDGE)[0] or result
+    while True:
+        result = result.rstrip()
+        above, _, last = result.rpartition("\n")
+        if not above or not _STUDIO_NOTE.fullmatch(last):
+            return result
+        result = above
+
+
 TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
 
 

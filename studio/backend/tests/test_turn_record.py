@@ -11,6 +11,18 @@ import pytest
 
 from core.inference import checkpoint, turn_record
 from core.inference.checkpoint import fit_checkpoint_context
+from core.inference.tool_call_parser import (
+    BUDGET_EXHAUSTED_NUDGE,
+    TOOL_ERROR_NUDGE,
+    repeated_result_message,
+    starved_result_message,
+)
+from core.inference.tool_loop_controller import (
+    ToolCallCompletion,
+    ToolCallDecision,
+    _same_content_note,
+    is_tool_error,
+)
 from core.inference.tools import _PAGE_MATCHES, _PAGE_READ_ON_NOTICE
 from core.inference.turn_record import TurnRecord
 
@@ -285,6 +297,40 @@ def test_a_failed_call_is_never_reported_as_done(name, body, arguments, expected
     assert f"1. {name}" in listed["content"] and expected in listed["content"]
     (exchange,) = turn_record._exchanges(call(100, name, body, **arguments))
     assert f": {expected}" in turn_record._call_line(exchange).text
+
+
+_ERROR = "NameError: name 're' is not defined"
+_TRACE = f"Exit code 1:\nTraceback (most recent call last):\n{_ERROR}"
+_HINT = (
+    "\nHint: that absolute path does not exist in this sandbox. The current working directory is "
+    "writable and persists for this conversation; retry with a relative path."
+)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (_TRACE, f"failed, exit code 1: {_ERROR}"),
+        (_TRACE + _HINT, f"failed, exit code 1: {_ERROR}"),
+        (repeated_result_message("python", 3, _TRACE), f"failed, exit code 1: {_ERROR}"),
+        (starved_result_message("python", _TRACE), f"failed, exit code 1: {_ERROR}"),
+        ("Exit code 7:\n", "failed, exit code 7"),
+        ("Error: no such cell", "failed: Error: no such cell"),
+        (repeated_result_message("python", 3, "a\nb"), "finished, last line: b"),
+        (f"a\nb\n\n{_same_content_note('python', 3)}", "finished, last line: b"),
+        (f"b{_HINT}", "finished, last line: b"),
+        ("Hint: turn left", "finished, last line: Hint: turn left"),
+        (f"see:{TOOL_ERROR_NUDGE}", f"finished, last line: {TOOL_ERROR_NUDGE.strip()}"[:142]),
+    ],
+)
+def test_the_list_quotes_the_command_and_not_the_notes_under_its_result(body, expected):
+    decision = ToolCallDecision("execute", "python", {"code": "x"})
+    failed = is_tool_error(body)
+    sent = ToolCallCompletion(decision, body, failed, True).model_message()["content"]
+    assert sent.endswith(TOOL_ERROR_NUDGE) == (failed or body.startswith("see:"))
+    for text in (sent, f"{sent}\n\n{BUDGET_EXHAUSTED_NUDGE}" if failed else sent):
+        (exchange,) = turn_record._exchanges(call(1, "python", text, code = "x"))
+        assert turn_record._call_line(exchange).text == f"python x: {expected}"
 
 
 def test_each_call_of_a_batch_is_listed():
