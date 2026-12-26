@@ -65,6 +65,39 @@ def test_each_export_flag_exports_on_its_own(flags, expected):
     assert [name for name, _, _ in _export(**flags)] == expected
 
 
+@pytest.mark.parametrize(
+    "quantization, exports",
+    [
+        ("q4_k_m", ["q4_k_m"]),
+        (["q4_k_m"], ["q4_k_m"]),
+        (["q4_k_m", "Q5_K_M"], [["q4_k_m", "Q5_K_M"]]),
+        # The converter writes q8_0 / bf16 / f16 / f32 itself when asked for one alone.
+        (["q8_0", "q4_k_m"], ["q8_0", "q4_k_m"]),
+        (["bf16", "q4_k_m", "q5_k_m"], ["bf16", ["q4_k_m", "q5_k_m"]]),
+        # The Modelfile names the last type, so it stays last.
+        (["q4_k_m", "q8_0", "q5_k_m"], ["q8_0", ["q4_k_m", "q5_k_m"]]),
+        (["q4_k_m", "q5_k_m", "q8_0"], [["q4_k_m", "q5_k_m"], "q8_0"]),
+        (["quantized", "q4_k_m"], [["quantized", "q4_k_m"]]),
+    ],
+)
+def test_types_made_by_llama_quantize_share_one_export(quantization, exports, capsys):
+    calls = _export(save_gguf = True, push_gguf = True, quantization = quantization)
+    for name in ("save_pretrained_gguf", "push_to_hub_gguf"):
+        assert [k["quantization_method"] for n, _, k in calls if n == name] == exports
+    assert calls[-1][0] == "push_to_hub_gguf"
+    assert "Saving model with quantization method: " in capsys.readouterr().out
+
+
+def test_a_packed_gguf_base_keeps_one_export_per_type():
+    # One type at a time can merge into a copy of the source GGUF; a list goes through a 16-bit merge.
+    model = _RecordingModel()
+    model.config = argparse.Namespace(unsloth_gguf_packed = True)
+    types = ["q4_k_m", "q5_k_m"]
+    assert cli._group_quantization_methods(types, model) == types
+    model.config.unsloth_gguf_packed = False
+    assert cli._group_quantization_methods(types, model) == [types]
+
+
 def test_push_only_routes_hub_path_token_and_method():
     [(_, gguf_args, gguf_kwargs)] = _export(push_gguf = True)
     assert gguf_args[0] == "hf/model"
