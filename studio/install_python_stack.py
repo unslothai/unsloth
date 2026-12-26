@@ -12,10 +12,12 @@ activated. Expects `pip` and `python` on PATH to point at the venv.
 from __future__ import annotations
 
 import ast
+import atexit
 import contextlib
 import functools
 import glob
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import locale
@@ -8875,6 +8877,9 @@ def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     return f"unsloth=={available}", f"unsloth-zoo=={zoo}"
 
 
+_RUN_UV = None
+
+
 def pip_install(
     label: str,
     *args: str,
@@ -8928,7 +8933,7 @@ def _pip_install_once(
             )
             if VERBOSE:
                 _safe_print(f"   {label}...")
-            result = subprocess.run(
+            result = (_RUN_UV or subprocess.run)(
                 uv_cmd,
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,
@@ -9983,11 +9988,15 @@ def _triton_kernels_step() -> None:
 
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+_ZIG_SHIM_NAME = "unsloth-zig-cc"
+_ZIG_REQUESTED_MARKER = ".unsloth-ziglang-requested"
 
 
 def _host_has_c_compiler() -> bool:
+    cc = (os.environ.get("CC") or "").strip()
+    # An update from Studio inherits the zig shim in CC, which is no compiler.
     return bool(
-        (os.environ.get("CC") or "").strip()
+        (cc and os.path.basename(cc) != _ZIG_SHIM_NAME)
         or shutil.which("gcc")
         or shutil.which("clang")
         or shutil.which("cc")
@@ -10057,18 +10066,45 @@ def _ensure_python_headers() -> None:
     )
 
 
+def _zig_has_compiled() -> bool:
+    """zig's cache has this folder after the first compilation. The shim is no proof: each start writes it."""
+    cache = os.environ.get("ZIG_GLOBAL_CACHE_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "zig"
+    )
+    return os.path.isdir(os.path.join(cache, "o"))
+
+
 def _ensure_user_c_compiler() -> None:
     _ensure_python_headers()
-    if not IS_LINUX or _host_has_c_compiler():
+    if not IS_LINUX:
         return
-    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
-        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+    choice = (os.environ.get(USER_CC_FALLBACK_ENV) or "").strip().lower()
+    has_compiler = _host_has_c_compiler()
+    requested = Path(sys.prefix) / _ZIG_REQUESTED_MARKER
+    if choice in ("0", "off", "false", "no"):
+        if not has_compiler:
+            _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
         return
-    if _installed_distribution_version("ziglang"):
+    installed = _installed_distribution_version("ziglang")
+    if choice and not has_compiler:
+        with contextlib.suppress(OSError):
+            requested.touch()
+        if not installed and not pip_install_try(
+            "Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False
+        ):
+            _note(
+                "could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels"
+            )
         return
-    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
-    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
-        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
+    if installed and (has_compiler or not (requested.exists() or _zig_has_compiled())):
+        if _uninstall_distribution("ziglang"):
+            _note("removed ziglang (400 MB), which nothing used -- Studio gets it again if needed")
+            installed = None
+    if not has_compiler and not installed:
+        _note(
+            "no C compiler found -- Studio downloads one (ziglang, about 100 MB) when a GPU kernel first "
+            f"needs it; {USER_CC_FALLBACK_ENV}=1 installs it now"
+        )
 
 
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
@@ -10615,6 +10651,156 @@ def _local_plugin_digest(plugin_dir: Path) -> "str | None":
     return digest.hexdigest()
 
 
+_DATA_RECIPES_PLUGINS = (LOCAL_DD_UNSTRUCTURED_PLUGIN, LOCAL_DD_GITHUB_PLUGIN)
+_DATA_RECIPES_STEPS = (
+    ("single-env/data-designer-deps.txt", "data designer deps"),
+    ("single-env/data-designer.txt", "data designer"),
+    ("plugins", "local plugin"),
+)
+_DATA_RECIPES_PREFETCH_ENV = "UNSLOTH_DATA_RECIPES_PREFETCH"
+
+
+def _data_recipes_wanted() -> bool:
+    if os.environ.get(_DATA_RECIPES_PREFETCH_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    return bool(_installed_distribution_version("data-designer"))
+
+
+def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
+    deps_ran = not _skip_step(
+        SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
+    )
+    if deps_ran:
+        pip_install(
+            "Installing data-designer base dependencies",
+            "--no-cache-dir",
+            req = SINGLE_ENV / "data-designer-deps.txt",
+        )
+
+    dd_ran = not _skip_step(SINGLE_ENV / "data-designer.txt", "data designer", no_deps = True)
+    if dd_ran:
+        pip_install(
+            "Installing data-designer",
+            "--no-cache-dir",
+            "--no-deps",
+            req = SINGLE_ENV / "data-designer.txt",
+        )
+
+    # Digested, not version-compared: a path-installed plugin's version never moves.
+    digests: dict[str, str] = {}
+    work: list[Path] = []
+    recorded = (_PASS_EVIDENCE or {}).get("pass_inputs") or {}
+    for plugin_dir in _DATA_RECIPES_PLUGINS:
+        key = f"plugins/{plugin_dir.name}"
+        digest = _local_plugin_digest(plugin_dir)
+        if digest is not None:
+            digests[key] = digest
+        current = (
+            _PASS_EVIDENCE is not None
+            and digest is not None
+            and recorded.get(key) == digest
+            and bool(_installed_distribution_version(plugin_dir.name))
+            and not _local_plugin_payload_is_damaged(plugin_dir.name)
+        )
+        if not current:
+            work.append(plugin_dir)
+    _progress("local plugin" if work else "local plugin (satisfied, skipped)")
+    _record_step("plugins", "ran" if work else "skipped")
+    for plugin_dir in work:
+        pip_install(
+            f"Installing local {plugin_dir.name} plugin",
+            "--no-cache-dir",
+            "--no-deps",
+            str(plugin_dir),
+            constrain = False,
+        )
+    return deps_ran or dd_ran, digests
+
+
+_DATA_RECIPES_PROGRESS = "UNSLOTH_DATA_RECIPES|"
+
+
+def _data_recipes_progress(phase: str, detail: str = "") -> None:
+    _safe_print(f"{_DATA_RECIPES_PROGRESS}{phase}|{detail}", flush = True)
+
+
+def _run_with_download_lines(cmd: "list[str]", **kwargs) -> "subprocess.CompletedProcess[bytes]":
+    kept: list[bytes] = []
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        for line in proc.stdout:
+            kept.append(line)
+            found = re.match(rb"\s*(Downloading|Downloaded) ([\w.-]+)", line)
+            if found:
+                _data_recipes_progress(found[1].decode().lower(), found[2].decode())
+    return subprocess.CompletedProcess(cmd, proc.returncode, b"".join(kept))
+
+
+def _site_dist_infos() -> "list[Path]":
+    folders = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+    return [path for folder in folders if folder for path in Path(folder).glob("*.dist-info")]
+
+
+def _drop_half_installed(before: "set[str]") -> None:
+    for path in _site_dist_infos():
+        name = path.name.split("-", 1)[0]
+        if path.name not in before and (
+            not (path / "METADATA").is_file() or install_manifest.damaged_payload_files(name, 1)
+        ):
+            shutil.rmtree(path, ignore_errors = True)
+
+
+def _keep_what_is_installed() -> None:
+    """Pins what is installed as a uv override (pip has none): sqlfluff's old click would break huggingface-hub."""
+    lines = [
+        f"{dist.metadata['Name']}=={dist.version}\n"
+        for dist in importlib.metadata.distributions()
+        if dist.metadata["Name"] and dist.version
+    ]
+    folder = Path(tempfile.mkdtemp(prefix = "unsloth-data-recipes-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors = True)
+    kept = folder / "installed.txt"
+    kept.write_text("".join(sorted(set(lines))), encoding = "utf-8")
+    os.environ["UV_OVERRIDE"] = " ".join(
+        filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(kept)))
+    )
+
+
+def _install_data_recipes() -> int:
+    global USE_UV, _STEP, _TOTAL, _RUN_UV
+    pending = install_manifest.data_recipes_pending_path()
+    told = False
+    while True:
+        with install_manifest.pass_lock() as uncontended:
+            if uncontended:
+                if not install_manifest.data_recipes_missing():
+                    return 0
+                _data_recipes_progress("preparing")
+                USE_UV = _bootstrap_uv()
+                _STEP, _TOTAL = 0, len(_DATA_RECIPES_STEPS)
+                try:
+                    before = set(json.loads(pending.read_text(encoding = "utf-8")))
+                    _drop_half_installed(before)
+                    importlib.invalidate_caches()
+                except (OSError, ValueError, TypeError):
+                    names = sorted(path.name for path in _site_dist_infos())
+                    pending.write_text(json.dumps(names), encoding = "utf-8")
+                _keep_what_is_installed()
+                _RUN_UV = _run_with_download_lines
+                try:
+                    _data_recipes_steps()
+                    _run_patch_metadata()
+                except SystemExit:
+                    return 2
+                finally:
+                    _RUN_UV = None
+                pending.unlink(missing_ok = True)
+                return 0
+        if not told:
+            told = True
+            _data_recipes_progress("waiting")
+        time.sleep(1)
+
+
 def _read_own_source() -> "bytes | None":
     try:
         return Path(__file__).read_bytes()
@@ -11047,61 +11233,17 @@ def install_python_stack() -> int:
     # After the pins above, which bring versions that work with the raised packages.
     _ensure_security_floors()
 
-    _dd_deps_ran = not _skip_step(
-        SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
-    )
-    if _dd_deps_ran:
-        pip_install(
-            "Installing data-designer base dependencies",
-            "--no-cache-dir",
-            req = SINGLE_ENV / "data-designer-deps.txt",
-        )
-
-    _dd_ran = not _skip_step(SINGLE_ENV / "data-designer.txt", "data designer", no_deps = True)
-    if _dd_ran:
-        pip_install(
-            "Installing data-designer",
-            "--no-cache-dir",
-            "--no-deps",
-            req = SINGLE_ENV / "data-designer.txt",
-        )
-
-    local_dd_plugins = [
-        ("unstructured", LOCAL_DD_UNSTRUCTURED_PLUGIN),
-        ("github", LOCAL_DD_GITHUB_PLUGIN),
-    ]
-    for _plugin_name, plugin_dir in local_dd_plugins:
-        if not plugin_dir.is_dir():
-            _note(f"❌ Missing local plugin directory: {plugin_dir}", _red)
-            return 1
-    # Digested, because a path-installed plugin's version never moves.
-    _plugin_digests: dict[str, str] = {}
-    _plugin_work: list[tuple[str, Path]] = []
-    _recorded_plugins = (_PASS_EVIDENCE or {}).get("pass_inputs") or {}
-    for _plugin_name, plugin_dir in local_dd_plugins:
-        _plugin_key = f"plugins/{plugin_dir.name}"
-        _plugin_digest = _local_plugin_digest(plugin_dir)
-        if _plugin_digest is not None:
-            _plugin_digests[_plugin_key] = _plugin_digest
-        _plugin_current = (
-            _PASS_EVIDENCE is not None
-            and _plugin_digest is not None
-            and _recorded_plugins.get(_plugin_key) == _plugin_digest
-            and bool(_installed_distribution_version(plugin_dir.name))
-            and not _local_plugin_payload_is_damaged(plugin_dir.name)
-        )
-        if not _plugin_current:
-            _plugin_work.append((_plugin_name, plugin_dir))
-    _progress("local plugin" if _plugin_work else "local plugin (satisfied, skipped)")
-    _record_step("plugins", "ran" if _plugin_work else "skipped")
-    for plugin_name, plugin_dir in _plugin_work:
-        pip_install(
-            f"Installing local data-designer {plugin_name} plugin",
-            "--no-cache-dir",
-            "--no-deps",
-            str(plugin_dir),
-            constrain = False,
-        )
+    _dd_ran, _plugin_digests = False, {}
+    if _data_recipes_wanted():
+        for _plugin_dir in _DATA_RECIPES_PLUGINS:
+            if not _plugin_dir.is_dir():
+                _note(f"❌ Missing local plugin directory: {_plugin_dir}", _red)
+                return 1
+        _dd_ran, _plugin_digests = _data_recipes_steps()
+    else:
+        for _dd_key, _dd_label in _DATA_RECIPES_STEPS:
+            _progress(f"{_dd_label} (on first use)")
+            _record_step(_dd_key, "on-demand")
 
     # Stands down while 11c's main build is pinned and resident, else every update reinstalls both.
     if not _skip_step(
@@ -11136,7 +11278,7 @@ def install_python_stack() -> int:
     _hnsw_prebuilt_step()
 
     # 12. Patch metadata for single-env compatibility
-    _finalize_ran = _dd_deps_ran or _dd_ran or _patch_metadata_is_pending()
+    _finalize_ran = _dd_ran or _patch_metadata_is_pending()
     _progress("finalizing" if _finalize_ran else "finalizing (satisfied, skipped)")
     _record_step("patch-metadata", "ran" if _finalize_ran else "skipped")
     if _finalize_ran:
@@ -11422,6 +11564,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--add-missing-triton-helper"]:
         _add_missing_triton_helper()
         sys.exit(0)
+    if sys.argv[1:] == ["--install-data-recipes"]:
+        sys.exit(_install_data_recipes())
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)

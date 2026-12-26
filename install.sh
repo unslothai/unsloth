@@ -1133,6 +1133,11 @@ _start_studio_venv_replacement() {
         _VENV_ROLLBACK_DIR=""
         return 1
     fi
+    for _dd_dist in "$_candidate"/lib/python*/site-packages/data_designer-*.dist-info; do
+        if [ -d "$_dd_dist" ]; then
+            export UNSLOTH_DATA_RECIPES_PREFETCH=1
+        fi
+    done
     # Clear rollback state before deleting so a signal cannot restore a half-deleted backup.
     if [ "${_NO_ROLLBACK:-false}" = true ]; then
         _VENV_ROLLBACK_ACTIVE=false

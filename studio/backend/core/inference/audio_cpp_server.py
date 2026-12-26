@@ -32,6 +32,7 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
 
@@ -647,6 +648,7 @@ class AudioCppServer:
             raise AudioCppUnavailableError(
                 f"The audio runtime could not be started: {exc}"
             ) from exc
+        full_speed_without_window(process)
         adopt_pid(process.pid)
         if on_process is not None:
             on_process(process)

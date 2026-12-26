@@ -14884,10 +14884,12 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
+_PROMPT_FREE_FLOOR_SWITCH = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+_CUDA_GRAPH_RESERVE_ENV = "GGML_CUDA_GRAPH_RESERVE_MIB"
 # Room for two staging buffers llama.cpp does not count; the CUDA graphs must leave as much, or they take it.
 _QWEN4_PROMPT_ROOM = {
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-    "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+    _CUDA_GRAPH_RESERVE_ENV: "384",
 }
 
 
@@ -14898,7 +14900,7 @@ def _qwen4_prompt_room_env(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
-        _moe_switch("UNSLOTH_MOE_PROMPT_FREE_FLOOR") == "off"
+        _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
@@ -15837,6 +15839,57 @@ def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+class _PromptFreeFloor(NamedTuple):
+    archs: frozenset
+    name: str
+    free_mib: tuple
+    floor_mib: int
+    graph_reserve_mib: Optional[int] = None
+    # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
+    launch: Optional[tuple] = None
+    pinned: bool = False
+    linux_only: bool = True
+    # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
+    fit_target: Optional[int] = None
+
+
+def _prompt_free_floor_launch(
+    cmd: Sequence[str], env: Mapping[str, str], *, row: _PromptFreeFloor
+) -> bool:
+    if not _moe_cache_on(cmd, env):
+        return False
+    if row.linux_only and not _x86_64_linux():
+        return False
+    if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if not model.startswith(row.name):
+        return False
+    if row.launch is not None:
+        ctx, ubatch, kv, spec = row.launch
+        drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+        if (
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
+            or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
+            or _effective_main_cache_types(cmd, env) != (kv, kv)
+            or drafts != ({spec} if spec else set())
+            or _LM_GROW_FLOOR_ENV in env
+        ):
+            return False
+    if row.fit_target:
+        target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
+        if target not in ("512", str(row.fit_target)):
+            return False
+        if not fit_is_effectively_on(cmd, env):
+            return False
+        # An older build gets a higher target below: not the launch that was measured.
+        if any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
+            return False
+    return row.graph_reserve_mib is None or _lib_reads_env(
+        _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV
+    )
+
+
 def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
         return False
@@ -16137,6 +16190,16 @@ _CKPT_MIN_SPAN_ARCHS = {
 }
 
 
+_DFLASH_PROMPT_TAIL_ENV = (
+    "LLAMA_DFLASH_PROMPT_TAIL"  # Muse Glimmer: the drafter looks back 2,048 tokens
+)
+
+
+def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on one card and the DFlash drafter."""
+    return _extra_args_requests_dflash(cmd, env) and _argv_fully_gpu_resident(cmd, env)
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured with the whole model on the GPU."""
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
@@ -16225,6 +16288,7 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 _GEMMA_SMALL_CARD_CACHE_ENV = "UNSLOTH_GEMMA_8GB_CACHE"
+_GEMMA_KEEP_LENDING_ENV = "UNSLOTH_GEMMA_KEEP_LENDING"
 # Resident expert share with the KV priced at _KV_LEND_CELLS, not the smaller 8192 start.
 _GEMMA_SMALL_CARD_MIN_SHARE = 0.15
 # PCIe 3 x16 / 4 x8: the slowest link measured.
@@ -16489,6 +16553,66 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
+_PROMPT_FREE_FLOORS = (
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_10,
+        128,
+        288,
+        launch = (32768, 1536, "q8_0", None),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        384,
+        384,
+        launch = (32768, 1536, "f16", "draft-mtp"),
+        pinned = True,
+    ),
+    # The higher floor without the higher --fit-target made long prompts 12% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+    ),
+    # 256 was 6% slower on 24 GB with a 2nd user.
+    _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+)
+
+
+def _prompt_free_floor_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
+    if switch == "off" or len(free_mib or ()) != 1:
+        return None
+    for row in _PROMPT_FREE_FLOORS:
+        if (
+            row.fit_target
+            and arch in row.archs
+            and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
+            and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+            and _prompt_free_floor_launch(cmd, env, row = row)
+        ):
+            out = list(cmd)
+            flags = ("--fit-target", "-fitt")
+            at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+            out[at] = str(row.fit_target)
+            return out if out != list(cmd) else None
+    return None
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -16591,15 +16715,20 @@ _PIN_OPT_INS = (
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # A 256 MiB pool floor was 6% slower on 24 GB with a second user.
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-        "UNSLOTH_MOE_PROMPT_FREE_FLOOR",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _moe_cache_on,
-        value = "192",
-        free_mib = _KV_LEND_FREE_MIB_16,
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+            _PROMPT_FREE_FLOOR_SWITCH,
+            _LLAMA_LIB_GLOBS,
+            row.archs,
+            when = functools.partial(_prompt_free_floor_launch, row = row),
+            value = str(row.floor_mib),
+            free_mib = row.free_mib,
+            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
+            if row.graph_reserve_mib
+            else (),
+        )
+        for row in _PROMPT_FREE_FLOORS
     ),
     _PinOptIn(
         "GGML_CPU_Q4K_ROUTE4",
@@ -17034,6 +17163,16 @@ _PIN_OPT_INS = (
         )
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
+    ),
+    # 32K prompts 1.033x, 8K 1.021x, same text and drafts (RTX 4090). Not measured on Windows.
+    _PinOptIn(
+        _DFLASH_PROMPT_TAIL_ENV,
+        "UNSLOTH_DFLASH_PROMPT_TAIL",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        host = lambda: sys.platform.startswith("linux"),
+        when = _muse_with_its_drafter,
+        gpu_only = True,
     ),
     *(
         _PinOptIn(
@@ -18874,15 +19013,72 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
-    """One load's companion lookups share a listing until a download; failures are never kept."""
+# Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
+_COMPANION_LISTING_DEADLINE_S = 60.0
+_COMPANION_SIZE_TIMEOUT_S = 15.0
+
+
+class _HubSilent(TimeoutError):
+    """The Hub gave no answer in the time a load waits for one."""
+
+
+def _hub_read_with_deadline(
+    read: Callable[[], Any],
+    seconds: float,
+    cancel_event: Optional[threading.Event] = None,
+) -> Any:
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = read()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(
+        target = contextvars.copy_context().run,
+        args = (run,),
+        name = "hub-read",
+        daemon = True,
+    ).start()
+    deadline = time.monotonic() + seconds
+    while not done.wait(max(0.0, min(0.25, deadline - time.monotonic()))):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _HubSilent("cancelled")
+        if time.monotonic() >= deadline:
+            raise _HubSilent(f"no answer from the Hub within {seconds:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _companion_repo_files(
+    hf_repo: str,
+    hf_token: Optional[str],
+    seconds: float = _COMPANION_LISTING_DEADLINE_S,
+    cancel_event: Optional[threading.Event] = None,
+) -> list[str]:
     from huggingface_hub import list_repo_files
 
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
     key = (hf_repo, hf_token)
     if store is not None and key in store:
+        if store[key] is None:
+            raise _HubSilent("the Hub gave no answer earlier in this load")
         return list(store[key])
-    files = list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo))
+    try:
+        files = _hub_read_with_deadline(
+            lambda: list(call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo)),
+            seconds,
+            cancel_event,
+        )
+    except _HubSilent:
+        if store is not None:
+            store[key] = None
+        raise
     if store is not None:
         store[key] = tuple(files)
     return files
@@ -18922,8 +19118,11 @@ class _CompanionDownload:
             self._blobs /= "blobs"
             infos = {
                 info.path: info
-                for info in call_hub_with_anonymous_retry(
-                    HfApi().get_paths_info, hf_token, hf_repo, names
+                for info in _hub_read_with_deadline(
+                    lambda: call_hub_with_anonymous_retry(
+                        HfApi().get_paths_info, hf_token, hf_repo, names
+                    ),
+                    _COMPANION_SIZE_TIMEOUT_S,
                 )
             }
             # The blob is named after the LFS sha256, else the git blob id.
@@ -19665,6 +19864,7 @@ class LlamaCppBackend:
         self._spec_drafter_kind: Optional[str] = None
         self._dspark_sidecar_absent: bool = False
         self._dflash_sidecar_absent: bool = False
+        self._mtp_absence_unproven: bool = False
         # Sidecar fetch failed transiently, so one more Apply is worth it.
         self._dflash_retry_needed: bool = False
         # Studio update replaces the binary in place; this lets a stand-down spot a real update.
@@ -20731,6 +20931,14 @@ class LlamaCppBackend:
         from core.inference.template_capabilities import show_tools
 
         current = repaired or self._chat_template
+        if current:
+            from core._chat_template_repairs import repaired_prompt_template
+            complete = repaired_prompt_template(current)
+            if complete != current:
+                logger.warning(
+                    "The GGUF's chat template leaves out part of the chat; launching with a repaired copy"
+                )
+                current = repaired = complete
         return open_inkling_answer_without_thinking(current) or show_tools(current) or repaired
 
     @property
@@ -25693,7 +25901,11 @@ class LlamaCppBackend:
             return None
         used = hw._rocm_windows_unified_used_bytes(dedicated)
         if used is None and all(v < hw._ROCM_WIN_ADAPTER_MIN_BYTES for _n, v in dedicated):
-            used = float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
+            # Under the floor in Dedicated, yet a model can sit in Shared alone.
+            shared = LlamaCppBackend._igpu_dedicated_used_bytes("Shared Usage") or 0
+            used = max(
+                float(hw._ROCM_WIN_ADAPTER_MIN_BYTES), sum(v for _n, v in dedicated) + shared
+            )
         return _with_idle_models(used)
 
     @staticmethod
@@ -37509,6 +37721,7 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
+        self._companion_absence_unproven = True
         available: list[str] = []
 
         def _pick_from(names: list[str]) -> Optional[str]:
@@ -37536,12 +37749,20 @@ class LlamaCppBackend:
         # A listing that never completed says nothing about the repo's contents.
         listing_answered = False
         listing_failed = False
+        listing_deadline = time.monotonic() + _COMPANION_LISTING_DEADLINE_S
         # Retry transient listing errors only; offline raises at once and falls through to cache.
         for attempt in range(3):
             if cancel_event.is_set():
                 return None
             try:
-                target = _pick_from(_companion_repo_files(hf_repo, hf_token))
+                target = _pick_from(
+                    _companion_repo_files(
+                        hf_repo,
+                        hf_token,
+                        max(0.0, listing_deadline - time.monotonic()),
+                        cancel_event,
+                    )
+                )
                 listing_answered = True
                 listing_failed = False
                 break
@@ -37550,6 +37771,10 @@ class LlamaCppBackend:
                     logger.debug(f"Could not list repo files for {label}: {e}")
                     break
                 listing_failed = True
+                if isinstance(e, _HubSilent):
+                    if not cancel_event.is_set():
+                        logger.warning("Skipping the %s lookup in %s: %s.", label, hf_repo, e)
+                    break
                 logger.debug(
                     f"Could not list repo files for {label} (attempt {attempt + 1}/3): {e}"
                 )
@@ -37571,6 +37796,7 @@ class LlamaCppBackend:
             except Exception as e:
                 logger.debug(f"Offline cache lookup for {label} failed: {e}")
 
+        self._companion_absence_unproven = not (listing_answered and target is None)
         # Record absence only when really answered, so an unreachable Hub is retried on next Apply.
         if (
             outcome is not None
@@ -37836,6 +38062,7 @@ class LlamaCppBackend:
                 logger.info(f"Reusing cached MTP drafter (offline): {cached}")
                 return cached
 
+        self._companion_absence_unproven = False
         fetched = self._download_companion_gguf(
             hf_repo = hf_repo,
             hf_token = hf_token,
@@ -37845,6 +38072,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = borrowed_cached is None,
         )
+        self._mtp_absence_unproven = fetched is None and self._companion_absence_unproven
         if fetched is None and borrowed_cached is not None:
             # An unmeasurable drafter still drafts; no drafter at all is the bigger loss.
             logger.info("Keeping the cached borrowing MTP drafter: %s", borrowed_cached)
@@ -38238,7 +38466,12 @@ class LlamaCppBackend:
         """Empty means no size bound; this lookup must not decide the family, the caller's pick does."""
         try:
             from huggingface_hub import model_info
-            info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
+            info = _hub_read_with_deadline(
+                lambda: call_hub_with_anonymous_retry(
+                    model_info, hf_token, hf_repo, files_metadata = True
+                ),
+                _COMPANION_LISTING_DEADLINE_S,
+            )
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
@@ -41527,6 +41760,12 @@ class LlamaCppBackend:
         ):
             # A target the user set is not raised; at 512 the grouped prompts leave less than 256 MiB free.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
+        if margin is not None:
+            rows = tuple(
+                r
+                for r in rows
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -41695,6 +41934,7 @@ class LlamaCppBackend:
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
+                or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
             raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
@@ -42472,6 +42712,7 @@ class LlamaCppBackend:
                 self._dflash_retry_needed,
             )
             self._dflash_retry_needed = False
+            self._mtp_absence_unproven = False
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
@@ -50111,6 +50352,7 @@ class LlamaCppBackend:
                             gpu_indices, _detected_gpus, _shared_gpu_ids
                         )
                     )
+                    _protect_lending = False
                     # Before the micro-batch raise and the cache gate price it: see _GEMMA_SPILL_MTP_CACHE_ENV.
                     if (
                         _mtp_will_engage
@@ -50200,6 +50442,30 @@ class LlamaCppBackend:
                         )
                     ):
                         _gm_with = _moe_resident_share_now()
+                        # A chosen Q8 cache misses the Auto KV step's context protection. Priced with the drafter.
+                        _protect_lending = (
+                            _requested_kv == "q8_0"
+                            and _moe_switch(_GEMMA_KEEP_LENDING_ENV) != "off"
+                            and self._architecture == "gemma4"
+                            and getattr(self, "_n_experts", None) == 128
+                            and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                            and not _user_named_batch
+                            and n_parallel == 1
+                            and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                            and planned_flash_attn
+                            and _gm_with is not None
+                            and _gm_with < _MOE_CACHE_MIN_RESIDENT_SHARE
+                            and (self._host_ram_budget_mib() or 0) >= 48 * 1024
+                            and _gemma_small_card_lends(
+                                self._architecture,
+                                binary,
+                                [free for _, free in _detected_gpus or ()],
+                                effective_ctx,
+                                lambda: self._planned_gpus_host_link(_detected_gpus),
+                            )
+                            and (_moe_resident_share_now(_KV_LEND_CELLS) or 0.0)
+                            >= _GEMMA_SMALL_CARD_MIN_SHARE
+                        )
                         _gm_held = (mtp_overhead_fn, model_size_fit, _soft_overhead)
                         _mtp_will_engage = False
                         mtp_overhead_fn = None
@@ -50929,6 +51195,15 @@ class LlamaCppBackend:
                                         _full_fits,
                                         _all_moe_raise_ok,
                                     ) = _flashnext_q8_gates
+                            # As for an Auto Q8 step: no larger micro-batch at the cost of context.
+                            _keeps_lending = (
+                                _protect_lending
+                                and _mtp_will_engage
+                                and _kept_ctx is not None
+                                and _kept_ctx < _searched_ctx
+                            )
+                            if _keeps_lending:
+                                _kept_ctx = None
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(
@@ -50967,7 +51242,14 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _pre_raise
-                                if _floor_declined:
+                                if _keeps_lending:
+                                    logger.info(
+                                        "Gemma 4: keeping %d tokens at micro-batch %d so the "
+                                        "expert cache can borrow unused KV memory.",
+                                        effective_ctx,
+                                        _effective_ubatch,
+                                    )
+                                elif _floor_declined:
                                     logger.info(
                                         "MoE experts: keeping the default --ubatch-size; a larger "
                                         "one would cap this reasoning model's context under %d "
@@ -57541,14 +57823,11 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
-                # Not for NVIDIA on Windows: with the folder the first prompt took 290 ms instead of 222 (RTX 5090).
+                # Not for NVIDIA: with the folder the first prompt took 290 ms instead of 222 (RTX 5090, Windows).
                 if (
                     is_vulkan_backend
                     and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary))
-                    and not (
-                        sys.platform == "win32"
-                        and _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
-                    )
+                    and not _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
                 ):
                     env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
                     logger.info(
@@ -57757,6 +58036,17 @@ class LlamaCppBackend:
                 _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
                 _spill_chain_batch_pair: list = []
+
+                def _tensor_crash_loads_layer() -> bool:
+                    # A crash reload calls load_model without the route's layer fallback; Auto brings its own.
+                    return (
+                        self._tensor_parallel
+                        and tensor_split_fallback_enabled()
+                        and (
+                            self._auto_tensor_parallel
+                            or not getattr(_AUTO_RECOVERY_LOAD, "active", False)
+                        )
+                    )
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to five launches; separate flags keep a library mix from spending the fit retry."""
@@ -59286,6 +59576,7 @@ class LlamaCppBackend:
                         if (
                             not _did_fit_retry
                             and fully_gpu_offloaded
+                            and not self._tensor_parallel  # llama.cpp has no fit for a tensor split
                             and _startup_crashed
                             and not _capability_crash
                             and not _hip_rocr_mismatch
@@ -59434,6 +59725,7 @@ class LlamaCppBackend:
                             )
                             if (
                                 _studio_chose_ctx
+                                and not _tensor_crash_loads_layer()  # it keeps the context
                                 and _startup_crashed
                                 and not _capability_crash
                                 and _ctx_halvings < _CTX_HALVE_MAX
@@ -60431,6 +60723,33 @@ class LlamaCppBackend:
                     kv_cache_unified = _kv_unified_from_args(cmd)
                     healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
+                # A layer split keeps the drafter, which the retries below drop. Not latched: the cause is unknown.
+                def _raise_tensor_crash(what: str) -> NoReturn:
+                    self._kill_process()
+                    raise RuntimeError(
+                        f"llama-server {what} with --split-mode tensor; retrying with layer split."
+                    )
+
+                if not healthy and _tensor_crash_loads_layer() and not _load_cancelled():
+                    _proc_ts = self._process  # snapshot: re-reading races the teardown
+                    _ts_crash_rc = _proc_ts.poll() if _proc_ts is not None else None
+                    _ts_crash_out = "\n".join(self._stdout_lines)
+                    _ts_no_memory = self._is_gpu_memory_start_failure(_ts_crash_out)
+                    _ts_bad_projector = (
+                        launched_with_mmproj
+                        and "--mmproj" in _last_spawn_cmd
+                        and self._is_projector_incompatibility(_ts_crash_out)
+                        and not _ts_no_memory
+                    )
+                    if not _ts_bad_projector and (
+                        self._is_signal_crash(_ts_crash_rc)
+                        or self._is_abort_exit(_ts_crash_rc)
+                        or (_ts_no_memory and _ts_crash_rc)
+                    ):
+                        _raise_tensor_crash(
+                            "ran out of GPU memory" if _ts_no_memory else "crashed at startup"
+                        )
+
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 _projector_oom = False
                 # An unreadable projector skips to the text-only retry, keeping the drafter and fit.
@@ -60453,6 +60772,7 @@ class LlamaCppBackend:
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
                         if self._is_signal_crash(_fa_rc)
+                        and not self._tensor_parallel  # needs flash attention
                         and not self._is_gpu_memory_start_failure(_crash_out)
                         and not _projector_refused
                         else None
@@ -60526,54 +60846,17 @@ class LlamaCppBackend:
                     and not _load_cancelled()
                     and not self._probe_mtp_decode()
                 ):
-                    # A first-decode hard fault is usually the flash-attention kernel: retry with it off before dropping MTP.
                     _proc_snap4 = self._process  # snapshot: re-reading races the teardown
                     _probe_rc = _proc_snap4.poll() if _proc_snap4 is not None else None
-                    _fa_cmd = (
-                        self._with_flash_attn_off(
-                            _last_spawn_cmd,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        )
-                        if self._is_signal_crash(_probe_rc)
-                        else None
-                    )
+                    if _tensor_crash_loads_layer() and (
+                        self._is_signal_crash(_probe_rc) or self._is_abort_exit(_probe_rc)
+                    ):
+                        _raise_tensor_crash("crashed on the first MTP decode")
                     healthy = False
-                    if _fa_cmd is not None:
-                        logger.warning(
-                            "MTP first-decode hard-crashed (exit %s) with flash "
-                            "attention on; retrying with --flash-attn off.",
-                            _probe_rc,
-                        )
-                        self._kill_process()
-                        if self._drop_env_quantized_v_cache(
-                            env,
-                            mla = self._target_kv_symmetry(),
-                            draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
-                        ):
-                            logger.info(
-                                "Dropped inherited quantized V-cache env for the "
-                                "--flash-attn off retry (requires flash attention)."
-                            )
-                        # Argv can drop only bare --flash-attn; the env var still enables it.
-                        if self._drop_env_flash_attn(env):
-                            logger.info(
-                                "Dropped inherited LLAMA_ARG_FLASH_ATTN for the "
-                                "--flash-attn off retry."
-                            )
-                        _fa_cmd = _drop_fit_load_mode_for_no_flash(_fa_cmd)
-                        _fa_cmd = _enable_managed_fit_for_no_flash(_fa_cmd)
-                        _flash_attn_known_off = True
-                        cmd = _fa_cmd
-                        healthy = (
-                            _spawn_and_wait(_fa_cmd, label = "-noflash-mtp")
-                            and self._probe_mtp_decode()
-                        )
-                    if not healthy:
-                        logger.warning(
-                            "MTP speculative decoding crashed on the first decode "
-                            "under tensor parallelism; retrying without it."
-                        )
+                    logger.warning(
+                        "MTP speculative decoding failed on the first decode "
+                        "under tensor parallelism; retrying without it."
+                    )
                 if (
                     not healthy
                     and _sidecar_fit_reserve_mib
@@ -62074,6 +62357,11 @@ class LlamaCppBackend:
                     )
                     flags.append("--spec-default")
                     self._speculative_type = "default"
+                # "binary_outdated" from the ngram fallback stays: an update repairs that one.
+                if self._spec_fallback_reason is None and not getattr(
+                    self, "_mtp_absence_unproven", False
+                ):
+                    self._spec_fallback_reason = "mtp_not_in_model"
                 return flags
             if _mtp_drafter_missing:
                 _fallback_drafter_not_found()
@@ -73516,7 +73804,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
-_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),

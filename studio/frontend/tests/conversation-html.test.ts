@@ -10,6 +10,14 @@ import {
 } from "../src/features/chat/utils/conversation-html.ts";
 import { replyModel } from "../src/features/chat/model-switch.ts";
 
+const chat = (title: string, question: string, answer: string) => ({
+  title,
+  messages: [
+    { role: "user", content: question },
+    { role: "assistant", content: answer },
+  ],
+});
+
 test("renders markdown with role sections", () => {
   const body = buildConversationHtmlBody([
     {
@@ -162,4 +170,42 @@ test("a GGUF reply carries its quant once, without the GGUF suffix the quant imp
     { name: "gemma-4-E2B-it-UD-Q4_K_XL" },
   );
   assert.deepEqual(replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "Qwen3-0.6B" } })), { name: "Qwen3-0.6B" });
+});
+
+test("Arabic, Hebrew and Persian chats keep their reading order, as on the chat page", () => {
+  const arabic = chat(
+    "كم سعر PyCharm؟",
+    "كم سعر PyCharm Pro؟",
+    [
+      "## سعر PyCharm",
+      "يمكنك تثبيت Python أولًا.",
+      "1. حمّل PyCharm\n2. English item\n   - Nested item",
+      "> اقتباس من Windows",
+      "| الاسم | Pro |\n| --- | --- |\n| خبز | 2 |",
+      "```\nx = 'سعر'\n```",
+      "- [x] `x` بند",
+    ].join("\n\n"),
+  );
+  const body = buildConversationHtmlBody([arabic, chat("Hello", "Hi", "Hey")]);
+  for (const part of [
+    '<h2 class="conversation-title" dir="auto">كم',
+    '<div class="content" dir="auto">كم',
+    '<h2 dir="auto">سعر',
+    '<p dir="auto">يمكنك',
+    '<ol dir="rtl">\n<li><span dir="auto">حمّل PyCharm</span></li>',
+    '<li><span dir="ltr">English item</span><ul dir="ltr">',
+    '<blockquote dir="rtl">\n<p dir="auto">',
+    '<th dir="auto">الاسم',
+    '<td dir="auto">خبز',
+    "<pre><code>x",
+    '<ul dir="rtl">\n<li><input checked',
+  ]) {
+    assert.ok(body.includes(part), part);
+  }
+  assert.doesNotMatch(body.split("<hr>")[1], / dir=/);
+  const page = buildConversationHtmlDocument("שלום Docker", body);
+  assert.match(page, /<h1 dir="auto">שלום Docker<\/h1>/);
+  assert.match(page, /pre, code, \.formula, \.katex \{ direction: ltr;/);
+  assert.match(page, /\ntable \{ direction: ltr;/);
+  assert.match(page, /\nli > :is\(p, .*text-align: match-parent;/);
 });
