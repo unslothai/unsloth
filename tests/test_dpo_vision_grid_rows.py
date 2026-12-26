@@ -53,7 +53,10 @@ def _lift():
         if (isinstance(n, ast.FunctionDef) and n.name in LIFTED)
         or (
             isinstance(n, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "_DPO_VISION_KEYS" for t in n.targets)
+            and any(
+                isinstance(t, ast.Name) and t.id in ("_DPO_VISION_KEYS", "_DPO_PICTURE_COLUMNS")
+                for t in n.targets
+            )
         )
     ]
     ns = {"torch": torch}
@@ -171,7 +174,6 @@ def test_grid_rows_reach_the_vision_tower_and_train(name, tmp_path):
         optim = "adamw_torch",
         max_length = None,
         max_prompt_length = None,
-        remove_unused_columns = False,
         dataset_num_proc = None,
     )
     cfg.dataset_num_proc = None
@@ -181,6 +183,9 @@ def test_grid_rows_reach_the_vision_tower_and_train(name, tmp_path):
     )
     assert trainer.is_vision_model
     assert "image_grid_thw" in trainer.train_dataset.column_names
+
+    # What a training step gets with TRL's default settings: the dataloader drops columns it does not know.
+    assert "pixel_values" in next(iter(trainer.get_train_dataloader()))
 
     rows = [trainer.train_dataset[i] for i in range(2)]
     batch = trainer.data_collator(rows)
