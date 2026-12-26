@@ -186,12 +186,17 @@ function parseReplayParts(value: unknown): ReplayPart[] {
   });
 }
 
-export const parseGeminiThoughtReplayParts: (
+export function parseGeminiThoughtReplayParts(
   value: unknown,
-) => GeminiThoughtReplayPart[] = parseReplayParts;
-export const parseGeminiAnswerReplayParts: (
+): GeminiThoughtReplayPart[] {
+  return parseReplayParts(value);
+}
+
+export function parseGeminiAnswerReplayParts(
   value: unknown,
-) => GeminiAnswerReplayPart[] = parseReplayParts;
+): GeminiAnswerReplayPart[] {
+  return parseReplayParts(value);
+}
 
 function collectReplayParts(
   content: readonly unknown[] | undefined,
