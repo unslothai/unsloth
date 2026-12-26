@@ -11739,7 +11739,7 @@ _ZIG_REQUESTED_MARKER = ".unsloth-ziglang-requested"
 
 def _host_has_c_compiler() -> bool:
     cc = (os.environ.get("CC") or "").strip()
-    # An update from inside Studio inherits the shim that core/_linux_cc.py wrote for zig.
+    # An update from Studio inherits the zig shim in CC, which is no compiler.
     return bool(
         (cc and os.path.basename(cc) != _ZIG_SHIM_NAME)
         or shutil.which("gcc")
@@ -11833,7 +11833,6 @@ def _ensure_user_c_compiler() -> None:
             _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
         return
     installed = _installed_distribution_version("ziglang")
-    # Setting the variable to 1 asks for it now, for a PC that is offline later.
     if choice and not has_compiler:
         with contextlib.suppress(OSError):
             requested.touch()

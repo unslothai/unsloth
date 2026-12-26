@@ -220,7 +220,6 @@ def test_installer_adds_ziglang_when_asked_to(ips, monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_USER_CC_FALLBACK", "1")
     ips._ensure_user_c_compiler()
     assert ips._calls == [("Installing a user-level C compiler", ips.ZIGLANG_SPEC)]
-    # The next update runs without the variable, and nothing was compiled yet.
     monkeypatch.delenv("UNSLOTH_USER_CC_FALLBACK")
     monkeypatch.setattr(ips, "_installed_distribution_version", lambda n: "0.17.1")
     monkeypatch.setattr(ips, "_uninstall_distribution", lambda n: pytest.fail("removed"))
@@ -232,7 +231,7 @@ def test_installer_adds_ziglang_when_asked_to(ips, monkeypatch, tmp_path):
     [
         (False, None, None, True),
         (True, None, None, False),
-        (True, None, "/env/bin/unsloth-zig-cc", False),  # an update started inside Studio
+        (True, None, "/env/bin/unsloth-zig-cc", False),
         (True, "/usr/bin/gcc", None, True),
         (True, None, "/opt/cc", True),
     ],

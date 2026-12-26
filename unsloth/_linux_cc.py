@@ -20,7 +20,6 @@ USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
 SHIM_NAME = "unsloth-zig-cc"
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 DOWNLOAD_MESSAGE = "Downloading a C compiler for the GPU kernels (about 100 MB, only once)..."
-# Written by studio/install_manifest.py: only Studio's own environment gets a package without being asked.
 _STUDIO_MANIFEST = "unsloth_install_manifest.json"
 _DOWNLOAD_SECONDS = 900
 # Triton tries gcc then clang only, not a bare `cc`.
@@ -88,7 +87,6 @@ def _may_download() -> bool:
         )
     ):
         return False
-    # Without Python.h the compiler alone does not help.
     return os.path.isfile(os.path.join(sys.prefix, _STUDIO_MANIFEST)) and python_headers_present()
 
 
@@ -133,7 +131,7 @@ def tell_when_downloading(notify) -> None:
 def _install_command() -> list[str]:
     home = os.path.expanduser("~")
     uv = shutil.which("uv")
-    for folder in (".local/bin", ".cargo/bin"):  # a desktop launch may have a short PATH
+    for folder in (".local/bin", ".cargo/bin"):
         candidate = os.path.join(home, folder, "uv")
         if uv is None and os.access(candidate, os.X_OK):
             uv = candidate
@@ -147,7 +145,6 @@ def _install_command() -> list[str]:
 def _install_env() -> dict[str, str]:
     env = {**os.environ, "UV_HTTP_RETRIES": "1"}
     if not env.get("UV_CACHE_DIR"):
-        # The cache of the installer is on the same disk, so the files are linked, not copied.
         marker = os.path.join(os.path.dirname(sys.prefix), "cache", "uv-cache-dir")
         try:
             with open(marker, encoding = "utf-8") as fh:
@@ -170,7 +167,7 @@ def _download_zig() -> str | None:
             if zig:
                 return zig
             lock.seek(0)
-            # Another process failed while this one waited, so do not wait for the network again.
+            # A download that failed while we waited is not tried again.
             if float(lock.read() or 0) >= asked:
                 return None
             print(f"Unsloth: {DOWNLOAD_MESSAGE}", file = sys.stderr, flush = True)
@@ -200,7 +197,6 @@ def _download_zig() -> str | None:
 
 
 def run_zig_cc(arguments: list[str]) -> int:
-    """What the shim runs while zig is not installed: Triton calls it only when it really compiles."""
     zig = ziglang_binary() or _download_zig()
     if zig is None:
         print(f"Unsloth: {MISSING_COMPILER_HINT}", file = sys.stderr, flush = True)
@@ -334,14 +330,12 @@ def ensure_linux_c_compiler(
     warn: bool = True,
     download: bool = True,
 ) -> str | None:
-    """``warn = False``: the caller reports a missing compiler or header; ``download = False``: no 100 MB fetch."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None
     _use_installer_python_headers()
     found = system_c_compiler()
     if _is_our_shim(found):
-        # Inherited from Studio, or set before an update removed its zig: look again.
         os.environ.pop("CC", None)
         found = system_c_compiler()
         if found:

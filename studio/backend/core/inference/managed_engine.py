@@ -1103,7 +1103,6 @@ class ManagedEngine:
                 if sys.platform.startswith("linux"):
                     from core._linux_cc import ensure_linux_c_compiler
 
-                    # The engine's Triton has a cache of its own, so it compiles its C helper again.
                     ensure_linux_c_compiler(warn = False)
                     env = {k: v for k, v in env.items() if k != "CC"}
                     if cc := os.environ.get("CC"):
