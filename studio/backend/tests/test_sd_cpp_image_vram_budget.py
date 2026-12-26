@@ -43,6 +43,7 @@ def cards(monkeypatch):
 
     monkeypatch.delenv(args_mod.GRAPH_CUT_EXPLICIT_BUDGET_ENV, raising = False)
     monkeypatch.setattr(bk, "sd_cpp_graph_cut_options", lambda binary: frozenset({"--max-vram"}))
+    monkeypatch.setattr("utils.hardware.hardware._cuda_order_matches_smi", lambda: True)
 
     def _set(*used_gib, total = 16.0):
         devices = [
@@ -116,6 +117,9 @@ def test_the_cap_belongs_to_the_cards_the_server_renders_on(cards, monkeypatch):
     assert cap(0, 1, flags = pin) == "CUDA0=3.90,CUDA1=1.90"
     monkeypatch.setattr(bk, "_layer_split_supported", lambda binary: False)
     assert cap(0, 1, flags = pin) == "1.90"
+    # CUDA_DEVICE_ORDER=FASTEST_FIRST: card 0 may be the other reading.
+    monkeypatch.setattr("utils.hardware.hardware._cuda_order_matches_smi", lambda: False)
+    assert cap(0) == "1.90"
 
 
 @pytest.mark.parametrize("used, fraction", [(0.5, 0.95), (0.5, 0.60), (0.5, 0.40), (3.0, 0.50)])

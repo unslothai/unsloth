@@ -3407,7 +3407,7 @@ def _image_vram_cap(
     fraction: Optional[float],
 ) -> Optional[str]:
     """``--max-vram`` for a VRAM Budget lowered below the default, else None. ``cards``: the torch ordinals the server
-    renders on; empty means sd.cpp picks, so the smallest visible card counts, as for MiniMax-H3 video."""
+    renders on; empty means sd.cpp picks, so the card with the least room counts, as for MiniMax-H3 video."""
     if device != "cuda" or fraction is None or _user_budget_reserve_mib(1 << 20, fraction) <= 0:
         return None
     # A block split already carries one budget per card.
@@ -3418,7 +3418,10 @@ def _image_vram_cap(
     floor = sd_cpp_args_mod.GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
     caps: dict[int, float] = {}
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import get_visible_gpu_utilization, gpu_query, hardware
+
+        if not hardware._cuda_order_matches_smi():
+            cards = ()  # a reading cannot be matched to its CUDA ordinal
         with gpu_query.fresh_reads():
             readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
         for entry in readings:
