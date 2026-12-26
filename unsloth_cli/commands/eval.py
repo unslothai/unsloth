@@ -193,6 +193,21 @@ def _trained_in_4bit(model: str) -> bool:
     return config.get("unsloth_training_method") != "lora"
 
 
+def _trained_base_kwargs(model: str) -> dict:
+    """from_pretrained kwargs of the low-bit base a Studio LoRA was trained on, else {}; on Mac/CPU Core reads "nvfp4" as plain 4-bit."""
+    if not (Path(model) / "adapter_config.json").is_file():
+        return {}
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from types import SimpleNamespace
+    from core.training.low_precision import base_precision_for_chat, base_precision_load_kwargs
+
+    adapter = SimpleNamespace(is_lora = True, path = Path(model).absolute())
+    precision = base_precision_for_chat(adapter, load_in_4bit = True)
+    return (base_precision_load_kwargs(precision) if precision else None) or {}
+
+
 def _has_tokenizer_files(model: str) -> bool:
     path = Path(model)
     if path.is_dir():
@@ -1028,9 +1043,17 @@ def evaluate(
         if load_in_4bit:
             typer.echo("Note: --backend vllm loads 16-bit weights; --load-in-4bit has no effect.")
         load_in_4bit = False
+    base_kwargs = {}
     if load_in_4bit is None:
         load_in_4bit = _trained_in_4bit(model)
-        if not load_in_4bit:
+        if not load_in_4bit and backend == "unsloth":
+            base_kwargs = _trained_base_kwargs(model)
+        if base_kwargs:
+            typer.echo(
+                "Note: loading the base in the low-bit format this LoRA was trained on "
+                "(pass --no-load-in-4bit for 16-bit)."
+            )
+        elif not load_in_4bit:
             typer.echo(
                 "Note: loading in 16-bit, the precision this checkpoint was trained in "
                 "(pass --load-in-4bit to override)."
@@ -1168,6 +1191,7 @@ def evaluate(
             load_kwargs = dict(
                 max_seq_length = max_seq_length, load_in_4bit = load_in_4bit, token = hf_token or None
             )
+            load_kwargs.update(base_kwargs)
             adapter_vocab = None
             if effective_base and _has_tokenizer_files(model):
                 from transformers import AutoTokenizer
