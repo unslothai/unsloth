@@ -47,7 +47,6 @@ def test_each_filename_is_cleaned_once_across_turns(
 ):
     from routes import inference
 
-    # Files added within one tick of a coarse clock (Windows) get the same created_at.
     if clock_stands_still:
         monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
     for i in range(60):

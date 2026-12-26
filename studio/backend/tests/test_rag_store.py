@@ -772,7 +772,6 @@ def test_dense_packs_float32_rows_without_struct_and_the_query_once(rag_conn, mo
 
 
 def test_documents_added_at_the_same_time_are_listed_newest_first(rag_conn, monkeypatch):
-    # A coarse clock (Windows) gives quick inserts the same created_at.
     monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
     ids = ["b", "c", "a"]
     for document_id in ids:
