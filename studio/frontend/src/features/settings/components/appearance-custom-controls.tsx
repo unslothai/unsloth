@@ -1005,9 +1005,6 @@ export function ContrastSliderRow() {
   );
 }
 
-// An outline is a root CSS variable, so each change restyles the whole page.
-const OUTLINE_REST_MS = 100;
-
 export function ElementOutlineSliderRow() {
   const t = useT();
   const { resolved } = useTheme();
@@ -1018,7 +1015,7 @@ export function ElementOutlineSliderRow() {
   const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
   const set = (next: number) => patch({ elementOutline: next });
   const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
-    restMs: OUTLINE_REST_MS,
+    preview: true,
     stored: outline,
   });
   const label = t("settings.appearance.custom.elementOutline.label");
@@ -1054,7 +1051,7 @@ export function ComposerOutlineSliderRow() {
   const value = outline ?? backgroundOutline ?? 0;
   const set = (next: number) => patch({ composerOutline: next });
   const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
-    restMs: OUTLINE_REST_MS,
+    preview: true,
     stored: outline,
   });
   return (

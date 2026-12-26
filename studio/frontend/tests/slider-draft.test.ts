@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { stubFrames } from "./helpers/paced-frames.ts";
 
 type Draft = {
   draft: number | null;
@@ -31,7 +32,7 @@ test.afterEach(() => {
 
 const FINGER = { pointerId: 1 };
 
-type Options = { restMs?: number; stored?: number | null };
+type Options = { preview?: boolean; stored?: number | null };
 
 function mountDraft(value: number, onDraft?: (value: number | null) => void, options?: Options) {
   const slots: unknown[] = [];
@@ -43,7 +44,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void, opt
   const react = {
     useState: (initial: unknown) => {
       const at = cursor++;
-      if (!(at in slots)) slots[at] = initial;
+      if (!(at in slots)) slots[at] = typeof initial === "function" ? initial() : initial;
       return [
         slots[at],
         (next: unknown) => {
@@ -97,7 +98,7 @@ function mountDraft(value: number, onDraft?: (value: number | null) => void, opt
         flushing = false;
       },
     },
-  });
+  }, { relativePassthrough: true });
   const commits: number[] = [];
   let owned = value;
   const SliderRow = () => {
@@ -328,36 +329,67 @@ test("a draft callback that unmounts the row still commits the latest move", () 
   assert.equal(held.render().draft, null);
 });
 
-test("a drag that pauses hands over a preview, and one that keeps moving does not", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const held = mountDraft(20, undefined, { restMs: 100 });
-  held.render().sliderProps.onPointerDown(FINGER);
-  for (const next of [30, 40, 50]) {
+test("a previewed drag is live on a cheap page and waits for a pause on a slow one", (t) => {
+  const { paint, wait } = stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
+  const move = (next: number) => {
     held.render().sliderProps.onValueChange([next]);
-    t.mock.timers.tick(99);
+    const stored = held.commits.at(-1);
+    if (stored !== undefined) held.setOwned(stored);
+  };
+  held.render().sliderProps.onPointerDown(FINGER);
+  for (const next of [30, 40]) {
+    move(next);
+    paint(16);
   }
-  assert.deepEqual(held.commits, [], "every move restyled the whole page");
-  t.mock.timers.tick(1);
-  assert.deepEqual(held.commits, [50]);
+  assert.deepEqual(held.commits, [30, 40]);
+  move(45);
+  paint(500);
+  move(46);
+  paint(500);
+  for (const next of [47, 48, 50]) {
+    move(next);
+    wait(99);
+  }
+  assert.deepEqual(held.commits, [30, 40, 45, 46], "every move restyled the whole page");
+  assert.equal(held.render().draft, 50, "the thumb follows the pointer all the same");
+  wait(1);
+  assert.deepEqual(held.commits, [30, 40, 45, 46, 50]);
   held.setOwned(50);
   assert.equal(held.render().draft, 50, "the drag goes on after its preview");
-  held.render().sliderProps.onValueChange([20]);
+  move(20);
   held.render().sliderProps.onLostPointerCapture(FINGER);
-  assert.deepEqual(held.commits, [50, 20], "back at the start is a change once the preview is stored");
-  t.mock.timers.tick(1000);
-  assert.deepEqual(held.commits, [50, 20], "a pause that began before the release commits nothing");
+  assert.deepEqual(held.commits, [30, 40, 45, 46, 50, 20], "back at the start is a change once a preview is stored");
+  wait(1000);
+  assert.equal(held.commits.length, 6, "a pause that began before the release commits nothing");
 });
 
-test("a value replaced from outside is not overwritten when the drag pauses", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const held = mountDraft(20, undefined, { restMs: 100 });
+test("a value replaced from outside is not overwritten by a preview that waits", (t) => {
+  const { wait } = stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
   held.render().sliderProps.onPointerDown(FINGER);
   held.render().sliderProps.onValueChange([50]);
+  held.setOwned(50);
+  held.render().sliderProps.onValueChange([60]);
   held.setOwned(77);
   held.render();
-  t.mock.timers.tick(100);
+  wait(100);
   held.render().sliderProps.onLostPointerCapture(FINGER);
-  assert.deepEqual(held.commits, []);
+  assert.deepEqual(held.commits, [50]);
+});
+
+test("a previewed drag keeps its last value with two pointers and when its row goes away", (t) => {
+  stubFrames(t);
+  const held = mountDraft(20, undefined, { preview: true });
+  held.render().sliderProps.onPointerDown(FINGER);
+  held.render().sliderProps.onPointerDown({ pointerId: 2 });
+  held.render().sliderProps.onValueChange([50]);
+  held.setOwned(50);
+  held.render().sliderProps.onLostPointerCapture(FINGER);
+  held.render().sliderProps.onValueChange([60]);
+  assert.deepEqual(held.commits, [50]);
+  held.unmount();
+  assert.deepEqual(held.commits, [50, 60]);
 });
 
 test("an unset value shown at its stand-in is stored once the user picks it", () => {
@@ -371,12 +403,12 @@ test("an unset value shown at its stand-in is stored once the user picks it", ()
   assert.deepEqual(held.commits, [14]);
 });
 
-test("the outline sliders drag on a draft and preview it when the drag pauses", () => {
+test("the outline sliders drag on a draft and preview it", () => {
   const source = readSrc("features/settings/components/appearance-custom-controls.tsx");
   for (const row of ["ElementOutlineSliderRow", "ComposerOutlineSliderRow"]) {
     const at = source.indexOf(`export function ${row}`);
     const body = source.slice(at, source.indexOf("\n}\n", at));
-    assert.match(body, /= useSliderDraft\(value, set, undefined, \{\s*restMs: OUTLINE_REST_MS,\s*stored: outline,\s*\}\);/, row);
+    assert.match(body, /= useSliderDraft\(value, set, undefined, \{\s*preview: true,\s*stored: outline,\s*\}\);/, row);
     assert.match(body, /\{\.\.\.sliderProps\}/, row);
     assert.match(body, /value=\{draft \?\? value\}/, `${row}: the number beside the slider follows the drag`);
     assert.doesNotMatch(body, /onValueChange=/, `${row}: each move restyled the whole page`);

@@ -5,10 +5,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs, type StubElement } from "./helpers/module-stubs.ts";
+import { stubFrames } from "./helpers/paced-frames.ts";
 
 type Props = Record<string, (event: object) => void>;
-
-(globalThis as { window?: unknown }).window ??= globalThis;
 
 function mountPicker() {
   const slots: unknown[] = [];
@@ -16,34 +15,36 @@ function mountPicker() {
   let cursor = 0;
   const element = (type: unknown, props: Record<string, unknown>) => ({ type, props });
   const pass = (props: { children: unknown }) => props.children;
+  const react = {
+    useState: (initial: unknown) => {
+      const at = cursor++;
+      if (!(at in slots)) slots[at] = typeof initial === "function" ? initial() : initial;
+      return [slots[at], (next: unknown) => (slots[at] = next)];
+    },
+    useRef: (initial: unknown) => {
+      const at = cursor++;
+      slots[at] ??= { current: initial };
+      return slots[at];
+    },
+    useEffect: () => {},
+    useLayoutEffect: (effect: () => () => void) => {
+      const at = cursor++;
+      if (slots[at]) return;
+      slots[at] = true;
+      cleanups.push(effect());
+    },
+  };
   const { ColorPickerSwatch } = loadWithStubs<{
     ColorPickerSwatch: (props: object) => StubElement;
   }>(new URL("../src/features/settings/components/color-picker.tsx", import.meta.url), {
-    react: {
-      useState: (initial: unknown) => {
-        const at = cursor++;
-        if (!(at in slots)) slots[at] = typeof initial === "function" ? initial() : initial;
-        return [slots[at], (next: unknown) => (slots[at] = next)];
-      },
-      useRef: (initial: unknown) => {
-        const at = cursor++;
-        slots[at] ??= { current: initial };
-        return slots[at];
-      },
-      useEffect: () => {},
-      useLayoutEffect: (effect: () => () => void) => {
-        const at = cursor++;
-        if (slots[at]) return;
-        slots[at] = true;
-        cleanups.push(effect());
-      },
-    },
+    react,
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: pass },
     "@/components/ui/popover": { Popover: pass, PopoverContent: pass, PopoverTrigger: pass },
     "@/i18n": { useT: () => (key: string) => key },
     "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
     "@hugeicons/core-free-icons": {},
     "@hugeicons/react": {},
+    "@/hooks/use-paced-commit": loadWithStubs(new URL("../src/hooks/use-paced-commit.ts", import.meta.url), { react }),
   });
   const colors: string[] = [];
   const find = (match: (node: StubElement) => boolean) => {
@@ -71,41 +72,61 @@ function mountPicker() {
     at,
     area,
     shown: () => find((node) => node.props.role === "slider")["aria-valuetext"],
-    release: () => (find((node) => node.props.className === "flex flex-col gap-3") as Props).onPointerUp({}),
+    release: (type = "onPointerUp") => (find((node) => node.props.className === "flex flex-col gap-3") as Props)[type]({}),
     hue: () => find((node) => node.props.type === "range") as Props,
     unmount: () => cleanups.forEach((cleanup) => cleanup()),
   };
 }
 
-test("a colour drag moves its thumb at once and the page when it pauses or ends", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("a colour drag moves its thumb at once and a slow page when it pauses or ends", (t) => {
+  const { paint, wait } = stubFrames(t);
   const { colors, area, at, shown, release } = mountPicker();
   area().onPointerDown(at(100, 0));
+  paint(500);
+  area().onPointerMove(at(100, 10));
+  paint(500);
+  assert.deepEqual(colors, ["#ff0000", "#e60000"]);
   for (const y of [20, 40, 50]) {
     area().onPointerMove(at(100, y));
-    t.mock.timers.tick(50);
+    wait(50);
   }
   assert.equal(shown(), "#800000");
-  assert.deepEqual(colors, [], "every move restyled the whole page");
-  t.mock.timers.tick(50);
-  assert.deepEqual(colors, ["#800000"]);
+  assert.equal(colors.length, 2, "every move restyled the whole page");
+  wait(50);
+  assert.deepEqual(colors.slice(2), ["#800000"]);
   area().onPointerMove(at(100, 0));
   release();
-  assert.deepEqual(colors, ["#800000", "#ff0000"]);
-  t.mock.timers.tick(1000);
-  assert.equal(colors.length, 2);
+  assert.deepEqual(colors.slice(2), ["#800000", "#ff0000"]);
+  wait(1000);
+  assert.equal(colors.length, 4);
+});
+
+test("a colour drag on a cheap page is shown once per frame", (t) => {
+  const { paint } = stubFrames(t);
+  const { colors, area, at } = mountPicker();
+  area().onPointerDown(at(100, 0));
+  for (const y of [10, 20, 40, 50]) area().onPointerMove(at(100, y));
+  assert.deepEqual(colors, ["#ff0000"]);
+  paint(16);
+  assert.deepEqual(colors, ["#ff0000", "#800000"]);
 });
 
 test("hue, keys and closing the page keep the last colour", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  stubFrames(t);
   const held = mountPicker();
+  held.hue().onChange({ target: { value: "120" } });
   held.hue().onChange({ target: { value: "240" } });
-  assert.deepEqual(held.colors, []);
+  assert.deepEqual(held.colors, ["#00ff00"]);
   held.release();
-  assert.deepEqual(held.colors, ["#0000ff"]);
-  held.area().onKeyDown({ key: "ArrowDown", shiftKey: true, preventDefault() {} });
-  assert.deepEqual(held.colors, ["#0000ff", "#0000e6"]);
+  assert.deepEqual(held.colors, ["#00ff00", "#0000ff"]);
+  const down = () => held.area().onKeyDown({ key: "ArrowDown", shiftKey: true, preventDefault() {} });
+  down();
+  assert.deepEqual(held.colors.slice(2), ["#0000e6"]);
+  down();
+  held.release("onKeyUp");
+  assert.deepEqual(held.colors.slice(2), ["#0000e6", "#0000cc"]);
+  held.area().onPointerMove(held.at(100, 0));
   held.area().onPointerMove(held.at(100, 50));
   held.unmount();
-  assert.deepEqual(held.colors, ["#0000ff", "#0000e6", "#000080"]);
+  assert.deepEqual(held.colors.slice(4), ["#0000ff", "#000080"]);
 });

@@ -3,17 +3,18 @@
 
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { usePacedCommit } from "./use-paced-commit";
 
 export function useSliderDraft(
   value: number,
   onCommit: (value: number) => void,
   onDraft?: (value: number | null) => void,
   {
-    restMs,
+    preview = false,
     stored = value,
   }: {
-    /** Also commits when a held drag pauses this long, as a preview. */
-    restMs?: number;
+    /** Also commits during the drag, as often as the page can show it. */
+    preview?: boolean;
     /** What the owner holds, when `value` stands in for an unset one. */
     stored?: number | null;
   } = {},
@@ -21,7 +22,7 @@ export function useSliderDraft(
   const [draft, setDraft] = useState<number | null>(null);
   const pointers = useRef(new Set<number>());
   const dragged = useRef<{ value: number; base: number | null } | null>(null);
-  const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const paced = usePacedCommit();
   const owner = useRef(stored);
   useLayoutEffect(() => {
     owner.current = stored;
@@ -40,11 +41,11 @@ export function useSliderDraft(
   };
   const end = () => {
     const drag = dragged.current;
-    clearTimeout(resting.current);
     pointers.current.clear();
     dragged.current = null;
     show(null);
-    commit(drag);
+    if (preview) paced.end();
+    else commit(drag);
   };
   const release = ({ pointerId }: { pointerId: number }) => {
     if (!pointers.current.delete(pointerId)) return;
@@ -77,9 +78,7 @@ export function useSliderDraft(
         dragged.current = drag;
         flushSync(() => show(next));
         drag.base = owner.current;
-        if (restMs === undefined) return;
-        clearTimeout(resting.current);
-        resting.current = setTimeout(() => commit(dragged.current), restMs);
+        if (preview) paced.next(() => commit(drag));
       },
       onValueCommit: ([next]: number[]) => {
         if (pointers.current.size === 0) onCommit(next);
