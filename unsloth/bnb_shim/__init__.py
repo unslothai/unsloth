@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Stand-in for a missing or unloadable bitsandbytes. Stdlib only at import: installed before transformers."""
+"""Stand-in for a missing or unloadable bitsandbytes; on Windows always (Intel GPUs apart), where an installed one is
+never imported: Windows can refuse its unsigned libraries and shows an error box for each try.
+
+UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only.
+Stdlib only at import: installed before transformers."""
 
 import contextlib
 import importlib.abc
@@ -10,7 +14,15 @@ import importlib.metadata
 import os
 import sys
 
-__all__ = ["SHIM_VERSION", "install", "is_active", "is_shim", "refuse_int8", "vllm_blocked"]
+__all__ = [
+    "SHIM_VERSION",
+    "install",
+    "int8_layers_enabled",
+    "is_active",
+    "is_shim",
+    "refuse_int8",
+    "vllm_blocked",
+]
 
 SHIM_VERSION = "0.49.2"
 _ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +38,25 @@ def _mode():
     if value in ("1", "true", "yes", "on", "force", "always"):
         return "force"
     return "auto"
+
+
+def int8_layers_enabled():
+    """The same rule as bitsandbytes/nn/modules.py, which cannot import this file."""
+    value = os.environ.get("UNSLOTH_BNB_SHIM_INT8", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    return value in ("1", "true", "yes", "on") or sys.platform == "win32"
+
+
+def _windows_default():
+    """Windows with a torch that is not Intel's. Reads metadata only: Studio asks before it may import torch."""
+    if sys.platform != "win32":
+        return False
+    try:
+        version = importlib.metadata.version("torch")
+    except Exception:  # some builds of torch carry no metadata
+        version = getattr(sys.modules.get("torch"), "__version__", None)
+    return version is not None and "xpu" not in str(version).lower()
 
 
 class _ShimDistribution(importlib.metadata.Distribution):
@@ -420,6 +451,14 @@ def install():
     if loaded is not None and mode == "auto":
         # Imported before Unsloth: whatever it is, the process already uses it.
         return False
+    if any(getattr(finder, "_unsloth_bnb_shim", False) for finder in sys.meta_path):
+        # Registered by another copy of this module (Studio's start-up) and not imported yet.
+        _STATE["active"] = True
+        return True
+    if mode == "auto" and _windows_default():
+        return _register(
+            "Unsloth's own kernels serve 4-bit and 8-bit on Windows", first = True, quiet = True
+        )
     real = loaded is not None or _real_installed()
     if mode == "auto" and not _has_gpu():
         # Its kernels need a CUDA / ROCm GPU; elsewhere nothing would use 4-bit anyway.
@@ -434,20 +473,33 @@ def install():
         reason = "UNSLOTH_BNB_SHIM=1"
     else:
         reason = "it is not installed"
+    return _register(reason, first = real or mode == "force")
+
+
+def _register(
+    reason,
+    first,
+    quiet = False,
+):
     _purge()
     finder = _ShimFinder()
-    if real or mode == "force":
+    if first:
         sys.meta_path.insert(0, finder)
     else:
         sys.meta_path.append(finder)
     _STATE["active"] = True
     _STATE["reason"] = reason
     _refresh_availability_caches()
-    if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
+    if not quiet and os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
             "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). The 8-bit optimizers keep "
-            "blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
+            "blockwise 8-bit state on Unsloth's Triton kernels. load_in_8bit=True "
+            + (
+                "uses Unsloth's own LLM.int8 layers."
+                if int8_layers_enabled()
+                else "loads an fp8 or int8 base where the GPU can (UNSLOTH_BNB_SHIM_INT8=1 for LLM.int8 layers)."
+            )
         )
     return True
 
@@ -463,13 +515,14 @@ def _real_installed():
 INT8_MESSAGE = (
     "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
     "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    "without bitsandbytes) or 16-bit, or install bitsandbytes."
+    "without bitsandbytes) or 16-bit. To use the package instead: `pip install bitsandbytes`, then start Python with "
+    "UNSLOTH_BNB_SHIM=0."
 )
 
 
 def refuse_int8(load_in_8bit):
-    """Loaders call this before weights load: LLM.int8 needs the native library."""
-    if load_in_8bit and is_shim():
+    """Loaders call this before weights load: without the stand-in's own 8-bit layers LLM.int8 needs the native library."""
+    if load_in_8bit and is_shim() and not int8_layers_enabled():
         raise RuntimeError(INT8_MESSAGE)
 
 

@@ -603,3 +603,14 @@ test("a side chat's view remounting over its live composer keeps the unsent text
   h.flush();
   assert.deepEqual([h.session.size, h.temporary.size], [0, 0]);
 });
+
+for (const share of [false, true]) {
+  test(`a follow-up written with Memory off keeps that when the chat is saved, sharing=${share}`, async (t) => {
+    const h = await harness({ nonce: "query-1", share });
+    t.after(h.close);
+    h.drafts.keepDraftMemoryOff("chat-draft:query-1", true);
+    await h.type("follow-up");
+    await h.update({ remoteId: "saved" });
+    assert.equal(h.drafts.draftMemoryIsOff(h.drafts.composerDraftKey("saved", share)), true);
+  });
+}

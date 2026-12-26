@@ -196,7 +196,7 @@ except Exception:
 def _bnb_required(*args, **kwargs):
     raise RuntimeError(
         "Unsloth: 4bit QLoRA needs `bitsandbytes`, which is not installed. "
-        "16bit LoRA and full finetuning work without it."
+        "Install it with `pip install bitsandbytes`; 16bit LoRA and full finetuning work without it."
     )
 
 
@@ -1975,8 +1975,20 @@ def _bnb_gemm_4bit_device_rule(device):
     return rule
 
 
+def _shim_radeon_rows():
+    """The stand-in's own fused 4-bit linear for Radeon (nf4_rows_hip.py), or None."""
+    if not getattr(bnb, "__unsloth_shim__", False) or not _is_rocm_torch(torch):
+        return None
+    from . import nf4_rows_hip
+
+    return nf4_rows_hip
+
+
 def _bnb_picks_fused(X, quant_state, rows):
     """bitsandbytes' fused-or-dequantize choice, cached per device (QuantStates move between GPUs in place)."""
+    own = _shim_radeon_rows()
+    if own is not None:
+        return own.applies(X, quant_state)
     picks = getattr(quant_state, "_unsloth_bnb_picks", None)
     key = (X.device.index, rows, X.dtype)
     take = None if picks is None else picks.get(key)
@@ -2014,7 +2026,9 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
             _BNB_GEMM_4BIT = (
                 bnb is not None
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
-                and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
+                and (
+                    hasattr(torch.ops.bitsandbytes, "gemm_4bit") or _shim_radeon_rows() is not None
+                )
                 # A context-free sm89 card counts: its per-device check decides on the first call there.
                 and any(
                     _bnb_gemm_4bit_arch_ok(i, unknown = True)

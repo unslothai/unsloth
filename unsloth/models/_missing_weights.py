@@ -132,7 +132,13 @@ def _message(
     have, them = ("have", "them") if many else ("has", "it")
     if stop:
         works = _repo_that_works(name) if quantized else None
-        if works is not None:
+        if quantized and type(model).__name__.startswith("GptOss") and ".mlp.experts." in lost[0]:
+            # Written with one matrix per expert: Studio since v0.1.481-beta, July to December 2026.
+            advice = (
+                "FP8, FP4, INT8 and INT4 exports of GPT-OSS made with an older Unsloth have this fault: "
+                "update Unsloth and export the trained model again."
+            )
+        elif works is not None:
             advice = f'Load "{works}" with `load_in_4bit = True` instead.'
         elif quantized:
             advice = "Load the 16-bit version of this model instead, with `load_in_4bit = True` if memory is short."

@@ -618,6 +618,11 @@ def pp_save_adapter(
     return None
 
 
+def pp_saves_whole(model):
+    stage = _stage_of(model)
+    return stage is not None and stage.dp_mesh is None and stage.full_finetuning
+
+
 def _model_levels(model):
     from .pp_native import _model_chain
     try:
@@ -2309,13 +2314,15 @@ def _pp_save_model(
     output_dir = output_dir if output_dir is not None else self.args.output_dir
     model = stage.model
     if not hasattr(model, "peft_config"):
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)} (pipeline parallel) saves LoRA adapters only.{_hint()}"
-        )
-    stage.save_adapter(output_dir)
+        stage.save_model(output_dir)
+    else:
+        stage.save_adapter(output_dir)
     processing = getattr(self, "processing_class", None) or getattr(self, "tokenizer", None)
     if processing is not None and self.args.should_save:
         processing.save_pretrained(output_dir)
+    if self.args.should_save:
+        from transformers.trainer import TRAINING_ARGS_NAME
+        torch.save(self.args, os.path.join(output_dir, TRAINING_ARGS_NAME))
 
 
 def _dp_gather(accelerator, stage):

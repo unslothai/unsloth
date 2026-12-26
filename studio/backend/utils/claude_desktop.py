@@ -182,6 +182,8 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            # Forces 3p: a 1p choice in claude_desktop_config.json otherwise overrides appliedId.
+            "deploymentMode": "3p",
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
@@ -217,7 +219,7 @@ def set_model(expected: dict, label: str, window: int) -> None:
     except FileNotFoundError:
         raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**current, "inferenceModels": models})
+    _write(profile, {**current, "deploymentMode": "3p", "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 

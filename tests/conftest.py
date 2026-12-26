@@ -491,6 +491,20 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
+def _spawned_processes_get_the_stand_in() -> None:
+    """Without the bitsandbytes package, `import unsloth` puts its stand-in into this process only."""
+    shim = sys.modules.get("unsloth.bnb_shim")
+    if shim is not None and shim.is_active():
+        path = [
+            str(_pathlib.Path(__file__).resolve().parent / "_spawned_ranks"),
+            os.environ.get("PYTHONPATH"),
+        ]
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, path))
+
+
+_spawned_processes_get_the_stand_in()
+
+
 @pytest.fixture(scope = "session")
 def _kernel_lock_dir(tmp_path_factory):
     return str(tmp_path_factory.mktemp("kernel-locks"))

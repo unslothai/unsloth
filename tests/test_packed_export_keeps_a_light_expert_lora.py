@@ -177,6 +177,9 @@ def test_the_factors_follow_the_layout_the_merge_reads(tmp_path, monkeypatch, la
         torch.testing.assert_close(got, want, rtol = 1e-3, atol = 1e-5)
 
 
+DRAWS = 40
+
+
 @pytest.mark.parametrize("fmt", ["mxfp8", "nvfp4"])
 def test_rounding_with_these_factors_keeps_the_lora(tmp_path, fmt):
     from unsloth.models import lora_rounding as rounding
@@ -194,28 +197,36 @@ def test_rounding_with_these_factors_keeps_the_lora(tmp_path, fmt):
     )
     model = peft.get_peft_model(model, config)
     wrapper = model.base_model.model.model.layers[0].mlp.experts
-    ratio = 0.003 * base.norm() / wrapper.get_delta_weight("default").norm()
-    wrapper.lora_B["default"].weight.data *= ratio
-    delta = wrapper.get_delta_weight("default").detach()
     path = str(tmp_path / "lora.safetensors")
-    survival.write_lora_factors(model, path)
-    factors = safetensors.load_file(path)
     grid, block = (rounding.FP8_GRID, 32) if fmt == "mxfp8" else (rounding.FP4_GRID, 16)
-    kept, nearest, total = 0.0, 0.0, delta.square().sum()
-    for e, (weight, change) in enumerate(zip(base, delta)):
-        amax = weight.view(len(weight), -1, block).abs().amax(-1, keepdim = True)
-        if fmt == "mxfp8":
-            scale = survival._pow2_scale(amax, 8)
-        else:
-            unit = weight.abs().amax() / (448 * 6)
-            scale = survival._fp8(amax / 6 / unit) * unit
-        scale = scale.expand(-1, -1, block).reshape(weight.shape)
-        name = f"model.layers.0.mlp.experts.{e}.down_proj"
-        A, B = factors[f"{name}.lora_A"], factors[f"{name}.lora_B"]
-        merged = weight + change
-        rounded = rounding.round_merged_on_grid(merged, lambda i, j: B[i:j] @ A, scale, grid, name)
-        assert rounded is not None
-        kept += ((rounded - weight) * change).sum()
-        nearest += ((quantize(merged) - weight) * change).sum()
+    kept, nearest, total = 0.0, 0.0, 0.0
+    # One LoRA's rounding is too noisy alone, so the ratios are pooled over DRAWS draws.
+    for draw in range(DRAWS):
+        torch.manual_seed(draw)
+        for part in (wrapper.lora_A, wrapper.lora_B):
+            torch.nn.init.normal_(part["default"].weight)
+        ratio = 0.003 * base.norm() / wrapper.get_delta_weight("default").norm()
+        wrapper.lora_B["default"].weight.data *= ratio
+        delta = wrapper.get_delta_weight("default").detach()
+        survival.write_lora_factors(model, path)
+        factors = safetensors.load_file(path)
+        total += delta.square().sum()
+        for e, (weight, change) in enumerate(zip(base, delta)):
+            amax = weight.view(len(weight), -1, block).abs().amax(-1, keepdim = True)
+            if fmt == "mxfp8":
+                scale = survival._pow2_scale(amax, 8)
+            else:
+                unit = weight.abs().amax() / (448 * 6)
+                scale = survival._fp8(amax / 6 / unit) * unit
+            scale = scale.expand(-1, -1, block).reshape(weight.shape)
+            name = f"model.layers.0.mlp.experts.{e}.down_proj"
+            A, B = factors[f"{name}.lora_A"], factors[f"{name}.lora_B"]
+            merged = weight + change
+            rounded = rounding.round_merged_on_grid(
+                merged, lambda i, j: B[i:j] @ A, scale, grid, name
+            )
+            assert rounded is not None
+            kept += ((rounded - weight) * change).sum()
+            nearest += ((quantize(merged) - weight) * change).sum()
     assert nearest / total < 0.5
     assert 0.8 < kept / total < 1.2

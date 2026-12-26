@@ -16,6 +16,7 @@ import tempfile
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STACK_PATH = REPO_ROOT / "studio" / "install_python_stack.py"
@@ -1655,7 +1656,7 @@ def test_a_budget_overrun_fails_closed(monkeypatch, tmp_path) -> None:
     req.write_text("alpha\n", encoding = "utf-8")
     index = _closure_index(alpha = ("1.0", []))
     clock = iter([0.0, 100.0, 200.0])
-    monkeypatch.setattr(stack.install_manifest.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, stack.install_manifest.time, "monotonic", lambda: next(clock))
     assert (
         stack.install_manifest.unsatisfied_closure_requirement(req, index, budget_seconds = 1.0)
         == "<closure audit timed out>"

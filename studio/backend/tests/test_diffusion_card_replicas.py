@@ -629,7 +629,13 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
     from core.inference import diffusion_replica_worker as worker
 
     child = _FakeChildBackend()
-    monkeypatch.setattr(d, "get_diffusion_backend", lambda: child)
+    prepared: list = []
+    monkeypatch.setattr(
+        "utils.subprocess_compat.survive_refused_windows_libraries",
+        lambda: prepared.append("refused"),
+    )
+    monkeypatch.setattr("utils.bnb_stand_in.install_bnb_stand_in", lambda: prepared.append("4-bit"))
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: prepared.append("backend") or child)
     seen_env: dict = {}
 
     class FakePopen:
@@ -666,6 +672,7 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
     monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
     server = cr.ReplicaProcess(1)
     info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    assert prepared == ["refused", "4-bit", "backend"]
     assert info["repo_id"] == KLEIN["repo_id"] and child.loaded_with["local_files_only"] is True
     assert (
         seen_env["CUDA_VISIBLE_DEVICES"] == "1"

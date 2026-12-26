@@ -186,3 +186,32 @@ def test_switching_away_from_a_hung_folder_probes_the_new_one(fresh_cache, monke
         system_disk, "models_disk_usage", lambda cache = None: pytest.fail("re-probed")
     )
     assert system_disk.cached_models_disk_usage() == {"key": "local"}
+
+
+def test_deleting_files_makes_the_next_poll_measure_again(fresh_cache, monkeypatch):
+    free = {"gb": 5}
+    monkeypatch.setattr(system_disk, "_cache_key", lambda: "default")
+    monkeypatch.setattr(system_disk, "models_disk_usage", lambda: {"free_gb": free["gb"]})
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 5}
+    free["gb"] = 35
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 5}
+    system_disk.expire_models_disk_reading()
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 35}
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda inventory: inventory.purge_caches(["uv"]),
+        lambda inventory: inventory.cache_inventory(refresh = True, group = "models"),
+    ],
+)
+def test_clear_and_recheck_expire_the_models_disk(fresh_cache, monkeypatch, act):
+    from utils import cache_inventory
+
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", ())
+    monkeypatch.setattr(cache_inventory, "_probe_tools_together", lambda: None)
+    monkeypatch.setattr(cache_inventory, "purge_cache", lambda key: {"freed_bytes": 0})
+    system_disk._readings["default"] = (time.monotonic(), {"free_gb": 5})
+    act(cache_inventory)
+    assert system_disk._readings["default"] == (None, {"free_gb": 5})

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import stat
 import threading
@@ -19,6 +20,16 @@ from utils.checkpoint_config import (
     RELEASE_WEIGHTS,
     has_checkpoint_config,
     holds_mistral_release,
+)
+from utils.scan_listing import (
+    folder_entries,
+    note_unreadable,
+    relative_name,
+    scan_is_dir,
+    scan_is_file,
+    scan_resolve,
+    scan_stat,
+    tree_entries,
 )
 from utils.scan_memo import in_scan_memo, invalidate_scan_memos
 
@@ -485,9 +496,9 @@ def default_ref_snapshot(repo_dir: Path) -> Optional[Path]:
         return None
     snapshot = repo_dir / "snapshots" / commit
     try:
-        if not snapshot.is_dir():
+        if not scan_is_dir(snapshot):
             return None
-        return snapshot.resolve()
+        return scan_resolve(snapshot)
     except (OSError, ValueError):
         return None
 
@@ -503,10 +514,7 @@ def token_fingerprint(hf_token: HfTokenArg) -> str:
 
 def resolve_hf_cache_realpath(repo_dir: Path) -> Optional[str]:
     try:
-        latest = latest_snapshot_dir(repo_dir)
-        if latest is not None:
-            return str(latest.resolve())
-        return str(repo_dir.resolve())
+        return str(scan_resolve(latest_snapshot_dir(repo_dir) or repo_dir))
     except Exception:
         return None
 
@@ -531,7 +539,7 @@ def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optiona
         )
 
     try:
-        if main == newest.resolve() or _offered_gguf_quants(newest):
+        if main == scan_resolve(newest) or _offered_gguf_quants(newest):
             return newest
         return main if whole(main) and whole(newest) else newest
     except OSError:
@@ -548,7 +556,7 @@ def resolve_snapshot_dir_for_scan(
         if latest is None:
             return None
         try:
-            return latest.resolve()
+            return scan_resolve(latest)
         except OSError:
             return None
     for repo_dir in iter_repo_cache_dirs(repo_type, repo_id):
@@ -556,7 +564,7 @@ def resolve_snapshot_dir_for_scan(
         if latest is None:
             continue
         try:
-            return latest.resolve()
+            return scan_resolve(latest)
         except OSError:
             continue
     return None
@@ -581,20 +589,15 @@ def _legacy_partial(
 
 
 def _repo_cache_dir_incomplete_hashes(repo_cache_dir: Path) -> set[str]:
-    blobs_dir = repo_cache_dir / "blobs"
-    if not blobs_dir.is_dir():
-        return set()
     hashes: set[str] = set()
     try:
-        entries = list(blobs_dir.iterdir())
+        entries = folder_entries(repo_cache_dir / "blobs")
     except OSError:
         return hashes
     for blob in entries:
+        blob_hash = incomplete_blob_hash(blob.name)
         try:
-            if not blob.is_file():
-                continue
-            blob_hash = incomplete_blob_hash(blob.name)
-            if blob_hash is not None:
+            if blob_hash is not None and blob.is_file():
                 hashes.add(blob_hash)
         except OSError:
             continue
@@ -607,18 +610,10 @@ def _repo_cache_dir_has_non_gguf_broken_snapshot_symlinks(
     target = snapshot_dir if snapshot_dir is not None else latest_snapshot_dir(repo_cache_dir)
     if target is None:
         return False
-    try:
-        entries = list(target.rglob("*"))
-    except OSError:
-        return False
-    for entry in entries:
+    for entry in tree_entries(target):
         try:
-            if not entry.is_symlink() or entry.exists():
-                continue
-            rel = entry.relative_to(target).as_posix()
-            if is_gguf_filename(rel):
-                continue
-            return True
+            if entry.is_broken_link() and not is_gguf_filename(entry.name):
+                return True
         except OSError:
             continue
     return False
@@ -629,7 +624,7 @@ def _is_latest_snapshot(repo_cache_dir: Path, snapshot_dir: Path) -> bool:
     if latest is None:
         return False
     try:
-        return latest.resolve() == snapshot_dir.resolve()
+        return scan_resolve(latest) == scan_resolve(snapshot_dir)
     except OSError:
         return latest == snapshot_dir
 
@@ -644,7 +639,7 @@ def _default_ref_names_an_absent_snapshot(repo_cache_dir: Path) -> bool:
     if not commit:
         return False
     try:
-        return not (repo_cache_dir / "snapshots" / commit).is_dir()
+        return not scan_is_dir(repo_cache_dir / "snapshots" / commit)
     except (OSError, ValueError):
         return False
 
@@ -797,24 +792,18 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
     split_paths: dict[tuple[str, tuple[str, str, int], int], Path] = {}
     # Sorted because lister and loader take the first file; None means the name has no shard total.
     selected: dict[str, object] = {}
-    try:
-        paths = sorted(snapshot_dir.rglob("*"))
-    except OSError:
-        return set()
-    for path in paths:
+    for entry in sorted(tree_entries(snapshot_dir), key = lambda entry: entry.path):
+        path = entry.path
+        if not is_gguf_filename(entry.name):
+            continue
         try:
-            if not path.is_file():
+            if not entry.is_file():
                 continue
-            empty = path.stat().st_size <= 0
+            empty = entry.stat().st_size <= 0
         except OSError:
             continue
-        rel = path.relative_to(snapshot_dir).as_posix()
-        if (
-            not is_gguf_filename(rel)
-            or is_mmproj_filename(rel)
-            or is_mtp_drafter_path(rel)
-            or is_imatrix_filename(rel)
-        ):
+        rel = relative_name(path, snapshot_dir)
+        if is_mmproj_filename(rel) or is_mtp_drafter_path(rel) or is_imatrix_filename(rel):
             continue
         # AppleDouble sidecars must not vouch for shards of a torn set.
         if is_appledouble_metadata(path):
@@ -919,9 +908,9 @@ def _root_file_is_empty(snapshot_dir: Path, name: str) -> Optional[bool]:
     """None if not a root file, else whether empty; the filesystem decides case sensitivity."""
     path = snapshot_dir / name
     try:
-        if not path.is_file():
+        if not scan_is_file(path):
             return None
-        return path.stat().st_size <= 0
+        return scan_stat(path).st_size <= 0
     except OSError:
         return None
 
@@ -932,7 +921,10 @@ def _required_config_is_unreadable(path: Path, empty: bool) -> bool:
     try:
         with path.open("rb") as handle:
             return not isinstance(json.load(handle), dict)
-    except (OSError, ValueError):
+    except OSError:
+        note_unreadable(path)
+        return True
+    except ValueError:
         return True
 
 
@@ -945,7 +937,7 @@ def _shard_family_is_whole(family: tuple, indices: set) -> bool:
 def _weight_shard_family(snapshot_dir: Path, path: Path, match) -> tuple:
     """Suffix is in the key so .safetensors and .bin half sets never merge; bad indices still count."""
     return (
-        path.parent.relative_to(snapshot_dir).as_posix(),
+        relative_name(path, snapshot_dir).rpartition("/")[0] or ".",
         path.name[: match.start()],
         int(match.group(2)),
         path.suffix.lower(),
@@ -982,21 +974,19 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
     nested: set[str] = set()
     unreachable_root: set[str] = set()
     unreadable: set[str] = set()
-    try:
-        paths = drop_appledouble_metadata(list(snapshot_dir.rglob("*")))
-    except OSError:
-        return None
-    for path in paths:
+    root = os.fspath(snapshot_dir)
+    for entry in tree_entries(snapshot_dir):
+        path = entry.path
+        name = path.name.lower()
+        if is_gguf_filename(name) or is_appledouble_metadata(path):
+            continue
         try:
-            if not path.is_file():
+            if not entry.is_file():
                 continue
-            empty = path.stat().st_size <= 0
+            empty = entry.stat().st_size <= 0
         except OSError:
             continue
-        name = path.name.lower()
-        if is_gguf_filename(name):
-            continue
-        at_root = path.parent == snapshot_dir
+        at_root = os.path.dirname(path) == root
         if name in ("config.json", "adapter_config.json"):
             continue
         if empty:
@@ -1089,7 +1079,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
     for suffix, canonical in base_weights.items():
         index_path = snapshot_dir / f"{canonical}.index.json"
         try:
-            if not index_path.is_file():
+            if not scan_is_file(index_path):
                 continue
         except OSError:
             continue
@@ -1100,7 +1090,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
         canonical = base_weights.get(family[3])
         index_path = snapshot_dir / family[0] / f"{canonical}.index.json"
         try:
-            present = canonical is not None and index_path.is_file()
+            present = canonical is not None and scan_is_file(index_path)
         except OSError:
             present = False
         if not present:
@@ -1142,13 +1132,19 @@ def _index_cannot_serve_its_shards(
     return not family_files <= named and not named.isdisjoint(family_files)
 
 
+_PLAIN_NAME_RE = re.compile(r"\w[\w.-]*")
+
+
 def _read_index_shards(index_path: Path):
     try:
-        if not index_path.is_file() or index_path.stat().st_size <= 0:
+        if not scan_is_file(index_path) or scan_stat(index_path).st_size <= 0:
             return False
         with index_path.open(encoding = "utf-8") as handle:
             index = json.load(handle)
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+    except OSError:
+        note_unreadable(index_path)
+        return False
+    except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError escapes callers' fail-open guards, and the loader could not parse such an index.
         return False
     weight_map = index.get("weight_map") if isinstance(index, dict) else None
@@ -1162,6 +1158,9 @@ def _read_index_shards(index_path: Path):
     for shard in names:
         if not isinstance(shard, str) or not shard:
             return False
+        if _PLAIN_NAME_RE.fullmatch(shard):
+            shards.add(PurePosixPath(shard))
+            continue
         parts = PurePosixPath(shard.replace("\\", "/"))
         # PurePosixPath reads "C:/x" as relative, but on Windows the join would replace the index dir.
         windows = PureWindowsPath(shard)
@@ -1170,7 +1169,7 @@ def _read_index_shards(index_path: Path):
         shards.add(parts)
     for shard in shards:
         try:
-            shard_stat = (index_path.parent / shard).stat()
+            shard_stat = scan_stat(index_path.parent / shard)
             if not stat.S_ISREG(shard_stat.st_mode) or shard_stat.st_size <= 0:
                 return False
         except (OSError, ValueError):
@@ -1554,9 +1553,9 @@ def snapshot_has_pipeline_index(snapshot: Optional[Path]) -> bool:
         return False
     try:
         root = Path(snapshot)
-        return (root / "model_index.json").is_file() or (
+        return scan_is_file(root / "model_index.json") or scan_is_file(
             root / "modular_model_index.json"
-        ).is_file()
+        )
     except OSError:
         return False
 

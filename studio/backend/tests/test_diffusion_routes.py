@@ -43,6 +43,9 @@ class _FakeBackend:
     def loading_repo_ids(self) -> tuple:
         return tuple(self.loading)
 
+    def prepare_beside_download(self, fam, **kwargs) -> None:
+        pass
+
     def validate_load_request(
         self,
         model_path,

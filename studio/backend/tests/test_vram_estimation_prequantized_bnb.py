@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.metadata
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -93,7 +94,12 @@ def estimate(monkeypatch):
         ),
     )
     monkeypatch.setattr(hardware, "IS_ROCM", False)
-    monkeypatch.setattr(hardware, "pkg_version", lambda name: state["bnb_version"])
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: state["bnb_version"] if name == "bitsandbytes" else real_version(name),
+    )
     monkeypatch.setattr(
         hardware, "estimate_fp16_model_size_bytes", lambda *a, **k: (BF16_PARAMS * 2, "safetensors")
     )

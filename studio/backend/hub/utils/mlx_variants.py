@@ -18,6 +18,7 @@ from hub.utils.snapshot_filters import (
     sibling_matches_ignore,
 )
 from loggers import get_logger
+from utils.scan_listing import folder_entries, scan_exists, scan_is_file
 
 logger = get_logger(__name__)
 
@@ -114,19 +115,24 @@ _NAMED_BITS = {"mxfp4": 4, "nvfp4": 4, "fp8": 8, "fp32": 32, "f32": 32}  # bf16,
 
 def _snapshots(repo_dir: Path) -> list[Path]:
     try:
-        return [path for path in (repo_dir / "snapshots").iterdir() if path.is_dir()]
+        return [entry.path for entry in folder_entries(repo_dir / "snapshots") if entry.is_dir()]
     except OSError:
         return []
 
 
 def _holds_root_checkpoint(snapshot: Path) -> bool:
     try:
-        names = [child.name for child in snapshot.iterdir() if child.is_file()]
+        entries = folder_entries(snapshot)
+
+        def holds(wanted: Callable[[str], bool]) -> bool:
+            return any(wanted(entry.name) and entry.is_file() for entry in entries)
+
+        return holds({"model_index.json", "modular_model_index.json"}.__contains__) or (
+            holds("config.json".__eq__)
+            and holds(lambda name: name.lower().endswith(_ROOT_WEIGHT_SUFFIXES))
+        )
     except OSError:
         return False
-    if {"model_index.json", "modular_model_index.json"} & set(names):
-        return True
-    return "config.json" in names and any(n.lower().endswith(_ROOT_WEIGHT_SUFFIXES) for n in names)
 
 
 def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict[str, Path]]:
@@ -144,8 +150,8 @@ def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict
 def _holds_precision_folders(snapshot: Path) -> bool:
     try:
         return any(
-            PRECISION_FOLDER_RE.fullmatch(child.name) and (child / "config.json").is_file()
-            for child in snapshot.iterdir()
+            PRECISION_FOLDER_RE.fullmatch(child.name) and scan_is_file(child.path / "config.json")
+            for child in folder_entries(snapshot)
         )
     except OSError:
         return False
@@ -155,6 +161,8 @@ def stranded_root_snapshot(repo_id: str, repo_dir: Path) -> Optional[Path]:
     """Newest complete root checkpoint off refs/main, after a folder download moved refs/main."""
     from hub.utils.hf_cache_state import ref_snapshot_dir, snapshot_selection_key
 
+    if not any(_holds_precision_folders(snapshot) for snapshot in _snapshots(repo_dir)):
+        return None
     main = ref_snapshot_dir(repo_dir)
     if main is None or _holds_root_checkpoint(main) or not _holds_precision_folders(main):
         return None

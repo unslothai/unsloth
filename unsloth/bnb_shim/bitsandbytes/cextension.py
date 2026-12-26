@@ -23,6 +23,10 @@ ROCM_WARP_SIZE_64 = False
 BNB_BACKEND = "Unsloth"
 
 
+# On Windows the stand-in answers even where the package is installed, so installing it is not enough.
+USE_PACKAGE = "To use the package instead: `pip install bitsandbytes`, then start Python with UNSLOTH_BNB_SHIM=0."
+
+
 class _MissingNativeFunction:
     __slots__ = ("name",)
 
@@ -32,8 +36,7 @@ class _MissingNativeFunction:
     def __call__(self, *args, **kwargs):
         raise RuntimeError(
             f"Unsloth: `{self.name}` is a bitsandbytes native function, and this is Unsloth's "
-            "bitsandbytes stand-in (bitsandbytes is not installed or its native library could "
-            "not load). Install bitsandbytes for this code path."
+            f"bitsandbytes stand-in, which has none. {USE_PACKAGE}"
         )
 
 

@@ -199,6 +199,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     "@assistant-ui/react": { useAui: () => aui },
     react,
     "../utils/draft-files": draftFiles,
+    "../utils/composer-draft": drafts,
     "../utils/pasted-text": { draftPasteOf },
   });
   const scope = {

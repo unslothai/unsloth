@@ -292,7 +292,7 @@ def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_
     assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
 
 
-@pytest.mark.parametrize("method", ["gptq", "awq"])
+@pytest.mark.parametrize("method", ["gptq", "awq", "bitsandbytes", "fp8", "compressed-tensors"])
 def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
     from core.inference.managed_engine import validate_model
 
@@ -304,6 +304,21 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
 
     with pytest.raises(ValueError, match = rf"ExLlamaV3.*{method.upper()}"):
         validate_model(config, engine = "tabbyapi")
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine, nested):
+    from core.inference.managed_engine import validate_model
+
+    metadata = {"quantization_config": {"quant_method": " ExL3 " if nested else "exl3"}}
+    if nested:
+        metadata = {"text_config": metadata}
+    (tmp_path / "config.json").write_text(json.dumps(metadata), encoding = "utf-8")
+    config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model")
+
+    with pytest.raises(ValueError, match = "cannot load EXL3"):
+        validate_model(config, engine = engine)
 
 
 def _tabbyapi_env_with_exllamav3(tmp_path, version, architectures):

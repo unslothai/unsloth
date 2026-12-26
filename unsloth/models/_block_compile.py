@@ -5346,12 +5346,35 @@ def _stable_parametrized_classes():
     parametrize._inject_new_class = _inject_new_class
 
 
-# zoo's Gemma-4 sliding router declines while compiling, so the block scans the mask eagerly.
+# zoo's Gemma-4 / Muse sliding routers decline while compiling, so the block scans the mask eagerly.
 _BAND_MODULE = "unsloth_zoo.temporary_patches.gemma4_banded_attention"
 _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
+_MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
+_MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
+_MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _BAND_CHECK = [None]
+
+
+def _is_muse_sliding_module(module):
+    name = type(module).__name__
+    return (
+        _MUSE_BLOCK_SLIDING
+        and bool(getattr(module, "is_local_attention", False))
+        and name.startswith(_MUSE_SLIDING_PREFIXES)
+        and name.endswith("Attention")
+    )
+
+
+def _is_sliding_module(module):
+    return bool(getattr(module, "is_sliding", False) or _is_muse_sliding_module(module))
+
+
+def _is_block_sliding_router_module(module):
+    return (
+        bool(getattr(module, "is_sliding", False)) and type(module).__name__.startswith("Gemma4")
+    ) or _is_muse_sliding_module(module)
 
 
 def _gemma4_router_hook():
@@ -5361,16 +5384,31 @@ def _gemma4_router_hook():
     except Exception:
         return
     router = ALL_ATTENTION_FUNCTIONS.get("sdpa")
-    if not getattr(router, "_unsloth_gemma4_flash", False) or getattr(
-        router, "_unsloth_block_band", False
-    ):
+    if not (
+        getattr(router, "_unsloth_gemma4_flash", False)
+        or (_MUSE_BLOCK_SLIDING and getattr(router, "_unsloth_muse_glimmer_banded", False))
+    ) or getattr(router, "_unsloth_block_band", False):
         return
-    # The head_dim 512 kernel's module lacks _ORIG_SDPA, so fall back to zoo's module.
+    # head_dim 512 kernel lacks _ORIG_SDPA: fall back to the other zoo modules; unwrap stacked zoo sliding routers.
     plain = None
-    for name in (router.__module__, _FLASH_MODULE):
+    for name in (router.__module__, _FLASH_MODULE, _MUSE_BAND_MODULE):
         plain = getattr(sys.modules.get(name), "_ORIG_SDPA", [None])[0]
         if plain is not None:
             break
+    seen_plain = set()
+    while (
+        plain is not None
+        and id(plain) not in seen_plain
+        and (
+            getattr(plain, "_unsloth_gemma4_flash", False)
+            or getattr(plain, "_unsloth_muse_glimmer_banded", False)
+        )
+    ):
+        seen_plain.add(id(plain))
+        nxt = getattr(sys.modules.get(getattr(plain, "__module__", "")), "_ORIG_SDPA", [None])[0]
+        if nxt is None or nxt is plain:
+            break
+        plain = nxt
     check = getattr(sys.modules.get(_BAND_MODULE), "_mask_is_plain_band", None)
     if plain is None or not callable(check):
         return
@@ -5392,8 +5430,7 @@ def _gemma4_router_hook():
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
-            and getattr(module, "is_sliding", False)
-            and type(module).__name__.startswith("Gemma4")
+            and _is_block_sliding_router_module(module)
             and query.dim() == 4
             and query.shape[-1] <= 256
         ):
@@ -5519,7 +5556,7 @@ def _band_kernel_ready(layer, hidden_states):
 def _band_kernel_check(layer, device):
     head_dim = None
     for module in layer.modules():
-        if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
+        if _is_sliding_module(module) and getattr(module, "sliding_window", None):
             head_dim = getattr(module, "head_dim", None)
             break
     if head_dim not in (64, 128, 256):
@@ -5555,7 +5592,7 @@ def _sliding_window(layer):
     if window == 0:
         window = None
         for module in layer.modules():
-            if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
+            if _is_sliding_module(module) and getattr(module, "sliding_window", None):
                 window = module.sliding_window
                 break
         layer.__dict__["_unsloth_block_window"] = window
@@ -5716,8 +5753,7 @@ def _segment_mask(layer, hidden_states, kwargs):
     attn = getattr(layer, "self_attn", None)
     if (
         mask is None
-        or not getattr(attn, "is_sliding", False)
-        or not type(attn).__name__.startswith("Gemma4")
+        or not _is_block_sliding_router_module(attn)
         or getattr(mask, "_unsloth_block_band", None) is not False
         or getattr(mask, _LONG_BAND_ATTR, None) is not False
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
@@ -6392,7 +6428,11 @@ def _layer_kind(layer):
         type(attn).__name__,
         type(mlp).__name__,
         getattr(layer, "attention_type", None),
-        getattr(attn, "is_sliding", None),
+        (
+            getattr(attn, "is_sliding", None)
+            if hasattr(attn, "is_sliding")
+            else getattr(attn, "is_local_attention", None)
+        ),
         getattr(attn, "sliding_window", None),
         getattr(attn, "head_dim", None),
         # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.

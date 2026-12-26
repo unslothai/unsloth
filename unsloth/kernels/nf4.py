@@ -12,8 +12,8 @@ from typing import List, Optional
 import torch
 import triton
 import triton.language as tl
+from packaging.version import Version
 from triton.language.extra import libdevice
-from unsloth_zoo.utils import Version
 
 from ..rocm_build import is_rocm_torch
 from .triton_launch import launch, relaunch, tag_compile_cache

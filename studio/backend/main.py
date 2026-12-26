@@ -86,6 +86,13 @@ try:
 except Exception:
     pass
 
+# Windows: Unsloth's own 4-bit kernels answer for bitsandbytes here too (image pipelines, the checks below).
+try:
+    from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
+    _install_bnb_stand_in()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
