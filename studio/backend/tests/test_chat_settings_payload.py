@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PUT /api/chat/settings forbids extra fields, so one bad toggle 400s the whole save."""
-
 import sys
 from pathlib import Path
 
@@ -82,8 +80,19 @@ def test_research_mcp_sources_round_trip_and_clear():
     ) == {"researchMcpSources": []}
 
 
+def test_default_chat_apps_replace_the_saved_list():
+    for ids in (["alpha", "beta"], ["beta"], []):
+        payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
+        patch = payload.model_dump(exclude_unset = True)
+        assert _deep_merge_settings({"mcpChatServerIds": ["old"]}, patch) == {
+            "mcpChatServerIds": ids
+        }
+    for bad in (["a"] * 65, ["a" * 257]):
+        with pytest.raises(ValueError):
+            ChatSettingsPayload.model_validate({"mcpChatServerIds": bad})
+
+
 def test_rag_source_replaces_rather_than_merges():
-    """A thread ragSource replaces a kb pick rather than merging, since the thread variant forbids kbId."""
     merged = _deep_merge_settings(
         {"ragSource": {"type": "kb", "kbId": "notes"}},
         {"ragSource": {"type": "thread"}},
@@ -102,7 +111,6 @@ def _corrupt_stored_setting(key: str) -> None:
 
 
 def test_a_valid_rag_source_repairs_a_corrupt_row():
-    """Atomic keys carry their whole value, so a valid write can repair a quarantined row."""
     upsert_chat_settings_merge({"ragSource": {"type": "kb", "kbId": "notes"}})
     _corrupt_stored_setting("ragSource")
 
@@ -195,9 +203,6 @@ def test_out_of_contract_values_are_rejected(payload):
         ChatSettingsPayload.model_validate(payload)
 
 
-# json.loads accepts bare NaN/Infinity, so non-browser clients can send them.
-
-
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize(
     "payload_for",
@@ -208,13 +213,13 @@ def test_out_of_contract_values_are_rejected(payload):
     ],
 )
 def test_non_finite_numbers_are_refused_rather_than_stored(payload_for, value):
-    """Non-finite numbers are refused, since a bare NaN token is invalid JSON for non-Python readers."""
+    """A bare NaN token is invalid JSON for non-Python readers."""
     with pytest.raises(ValidationError):
         ChatSettingsPayload.model_validate(payload_for(value))
 
 
 def test_the_rejection_detail_can_be_rendered_as_json():
-    """The 400 detail must not echo NaN input, since JSONResponse with allow_nan=False would 500 on it."""
+    """JSONResponse uses allow_nan=False, so echoing NaN in the 400 detail would 500."""
     import json
 
     from fastapi import HTTPException
@@ -265,8 +270,7 @@ def test_a_sampling_seed_survives_the_payload():
 
 
 def test_clearing_the_seed_reaches_the_merge_as_null():
-    """A cleared seed is an explicit null, not an omission: the merge overwrites per
-    key and never removes one, so an omitted seed would leave the old pin in place."""
+    """A cleared seed must be an explicit null: the merge never removes a key."""
     payload = ChatSettingsPayload.model_validate({"inferenceParams": {"seed": None}})
     updates = payload.model_dump(exclude_unset = True)
     assert updates == {"inferenceParams": {"seed": None}}
@@ -278,7 +282,7 @@ def test_clearing_the_seed_reaches_the_merge_as_null():
 @pytest.mark.parametrize(
     "seed",
     [
-        # bool subclasses int, so lax mode would store either as a pin the user never set.
+        # bool subclasses int, so lax mode would store True or False as a seed.
         True,
         False,
         -1,
@@ -348,16 +352,13 @@ def test_an_older_clients_modified_write_keeps_every_key(tmp_path, monkeypatch):
             {"activePresetSource": "modified", "presetEditedKeys": {}}
         )
         assert merged["presetEditedKeys"]["topK"] is False
-        # An older tab still open after an upgrade, with a map already saved by a current one.
         merged = studio_db.upsert_chat_settings_merge({"activePresetSource": "modified"})
         assert merged["presetEditedKeys"] == {key: True for key in PRESET_EDITED_KEYS}
-        # The same tab picks Default without a map, then a current tab edits only the prompt.
         studio_db.upsert_chat_settings_merge({"activePresetSource": "builtin-default"})
         merged = studio_db.upsert_chat_settings_merge(
             {"activePresetSource": "modified", "presetEditedKeys": {}}
         )
         assert not any(merged["presetEditedKeys"].values())
-        # A legacy import whose browser `modified` lost to a saved Default.
         merged = studio_db.upsert_chat_settings_merge(
             {
                 "activePresetSource": "builtin-default",

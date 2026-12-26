@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's llama.cpp source builds configure llama-server without its embedded web UI.
-
-llama.cpp downloads that UI from a Hugging Face bucket at configure time unless LLAMA_USE_PREBUILT_UI is OFF
-(WEBUI before the rename), so one missing upstream asset fails the whole build. Studio has its own UI.
-"""
-
 from __future__ import annotations
 
 import re
@@ -25,7 +19,6 @@ NO_UI = (
 
 
 def _sh_configured_args():
-    """Every -D flag CMAKE_ARGS holds when setup.sh first configures, replaying its assignments in order."""
     configure = re.search(
         r'cmake \$CMAKE_GENERATOR_ARGS -S "\$_BUILD_TMP" -B "\$_BUILD_TMP/build" \$CMAKE_ARGS',
         SETUP_SH,
@@ -42,7 +35,7 @@ def _sh_configured_args():
 
 
 def _sh_fallback_args():
-    """CPU fallback configures reuse a copy of CMAKE_ARGS; it must be taken after the UI flags are added."""
+    """CPU fallback args must be copied after the UI flags are added."""
     copy = SETUP_SH.index('CPU_FALLBACK_CMAKE_ARGS="$CMAKE_ARGS"')
     flags = SETUP_SH.index("-DLLAMA_USE_PREBUILT_UI=OFF")
     return flags < copy
@@ -71,7 +64,6 @@ def test_setup_ps1_configures_without_the_ui():
 
 
 def test_the_readers_see_a_reset_or_a_missing_flag():
-    # A later CMAKE_ARGS="..." without the $CMAKE_ARGS prefix starts over and drops the flags.
     global SETUP_SH
     saved = SETUP_SH
     try:

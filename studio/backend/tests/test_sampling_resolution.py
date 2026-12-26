@@ -451,7 +451,7 @@ def _qwen_backend(
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {}, (0.7, 0.8, 1.5)),
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (1.0, 0.95, 1.5)),
         ("unsloth/Qwen3-8B-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 0.0)),
-        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.6, 0.95, 0.0)),
+        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.7, 0.8, 0.0)),
     ],
 )
 def test_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(

@@ -249,8 +249,7 @@ def test_request_sampling_uses_the_low_bit_recommendation():
 
 
 def test_anthropic_and_defaults_route_pass_the_loaded_quant():
-    """Every GGUF sampling resolver gets the loaded variant, so Hub loads of the low-bit quants are guarded on
-    /v1/messages and the sampling-defaults route as on chat completions."""
+    """Hub loads need the loaded variant to guard low-bit quants."""
     src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
     import re
 

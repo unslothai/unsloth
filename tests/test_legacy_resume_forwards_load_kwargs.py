@@ -19,8 +19,6 @@ def _load(name, *parts):
 
 
 class _Bnb(torch.optim.SGD):
-    """bitsandbytes' Optimizer8bit.load_state_dict signature."""
-
     seen = None
 
     def load_state_dict(
@@ -39,7 +37,6 @@ def test_wrapped_loader_accepts_the_keyword_the_offloader_probe_reports():
     optimizer = _Bnb([w], lr = 0.1)
     saved = optimizer.state_dict()
     groups._install_legacy_resume(optimizer)
-    # The offloader passes move_to_device=False when this says the loader takes it.
     assert offload._takes_move_to_device(optimizer.load_state_dict, optimizer) is True
     optimizer.load_state_dict(saved, move_to_device = False)
     assert _Bnb.seen is False

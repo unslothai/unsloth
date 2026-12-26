@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Dream, LLaDA2, Nemotron-Labs-Diffusion, DiffusionGemma call samplers; LLaDA/SDAR re-implemented."""
-
 import contextlib
 import math
 
@@ -36,7 +34,6 @@ def _register(*names):
 
 
 def diffusion_profile_name(model):
-    """The DiffusionProfile name a loaded (possibly PEFT / DDP wrapped) model was routed with, or None."""
     base = unwrap_diffusion_model(model)
     for candidate in (model, base):
         name = getattr(candidate, "_unsloth_diffusion_profile", None)
@@ -91,7 +88,7 @@ _TURN_PROBE = "Unsloth turn probe"
 
 
 def _turn_end_ids(tokenizer):
-    """The special token closing an assistant turn (Dream: <|im_end|>, while its eos_token_id is <|endoftext|>)."""
+    """Dream closes a turn with <|im_end|>, while its eos_token_id is <|endoftext|>."""
     text_tokenizer = _text_tokenizer(tokenizer)
     try:
         rendered = text_tokenizer.apply_chat_template(
@@ -167,11 +164,7 @@ def _llada_sample(
     compile_mode = None,
     **unused,
 ):
-    """Semi-autoregressive low-confidence remasking (LLaDA generate.py, also LLaDA-MoE's model card):
-    blocks of `block_length` masks, a linear schedule unmasking the most confident predictions each step.
-
-    The backbone still sees the whole canvas (bidirectional), but only the active block is projected to the
-    vocabulary; everything outside it scored -inf in the reference, so the picks are the same."""
+    """LLaDA generate.py's low-confidence remasking; only the active block is projected to the vocabulary."""
     block_length = int(block_length or 32)
     gen_length = _round_up(max_new_tokens, block_length)
     num_blocks = gen_length // block_length
@@ -186,7 +179,7 @@ def _llada_sample(
         cuda_graphs = compile_mode in ("reduce-overhead", "cudagraphs"),
         graphs = compile_mode == "graphs" and not host_synced_moe(base),
     )
-    # Each block starts fully masked, so the reference's per-row schedule is the same host-side list for every row.
+    # Each block starts fully masked, so every row shares one schedule.
     base_count, extra = divmod(block_length, steps_per_block)
     schedule = [base_count + (step < extra) for step in range(steps_per_block)]
     with inference_compile(base, compile_mode):
@@ -200,9 +193,7 @@ def _llada_sample(
                 mask_index = window == mask_id
                 logits = head.logits(x, start, end)
                 if temperature > 0:
-                    # Gumbel-max in float64: low precision noise hurts MDM generation quality (arXiv:2409.02908).
-                    # Drawn for the active block only, not the [B, L, V] canvas, so a seed's samples differ from
-                    # the reference's while the distribution is the same.
+                    # Gumbel-max in float64: low-precision noise hurts MDM generation quality (arXiv:2409.02908).
                     noisy = logits.to(torch.float64)
                     noisy = noisy.exp() / (-torch.log(torch.rand_like(noisy))) ** temperature
                 else:
@@ -211,11 +202,11 @@ def _llada_sample(
                 if remasking == "low_confidence":
                     x0_p = F.softmax(logits, dim = -1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
                 elif remasking == "random":
-                    # The reference draws over the whole canvas; slicing keeps its RNG stream (it is only [B, L]).
+                    # Drawing over the whole canvas keeps the reference's RNG stream.
                     x0_p = torch.rand((batch, total_length), device = x0.device)[:, start:end]
                 else:
                     raise ValueError(f"Unsloth: unknown LLaDA remasking {remasking!r}.")
-                # Full-length row as in the reference, so topk sees identical input and breaks ties identically.
+                # Full-length row as in the reference, so topk breaks ties identically.
                 confidence = torch.full(
                     (batch, total_length), -math.inf, dtype = x0_p.dtype, device = x.device
                 )
@@ -254,11 +245,7 @@ def _block_sample(
     top_p = 1.0,
     **unused,
 ):
-    """Block diffusion decoding shared by SDAR (JetAstra/SDAR generate.py, MIT, low_confidence_dynamic) and
-    LLaDA2 (its modeling generate, Apache-2.0): blocks aligned to absolute positions, block-causal attention,
-    every token above `confidence_threshold` accepted at once, else the scheduled most confident ones. The
-    visible prefix is recomputed each step (as LLaDA2 does) instead of SDAR's custom KV cache. temperature 0
-    is greedy."""
+    """Block diffusion decoding from JetAstra/SDAR generate.py (MIT) and LLaDA2's generate (Apache-2.0)."""
     prompt_length = input_ids.shape[1]
     num_blocks = (prompt_length + max_new_tokens + block_length - 1) // block_length
     total_length = num_blocks * block_length
@@ -331,7 +318,7 @@ def _block_sample(
 @_register("sdar")
 @torch.no_grad()
 def _sdar_sample(base, tokenizer, input_ids, attention_mask, *, steps, block_length, **kwargs):
-    """SDAR model card / generate.py defaults: block 4, steps = block length, threshold 0.85."""
+    """Defaults follow the SDAR model card / generate.py."""
     block_length = int(block_length or getattr(base.config, "block_size", None) or 4)
     kwargs.setdefault("confidence_threshold", 0.85)
     import os
@@ -372,12 +359,11 @@ def _llada2_sample(
     threshold = 0.95,
     **kwargs,
 ):
-    """LLaDA2 model card defaults: block 32, steps 32, threshold 0.95. Its own generate builds a bfloat16 mask
-    (fails on fp16 / fp32 weights) and samples even at temperature 0, so the shared block sampler runs instead."""
+    """LLaDA2's own generate fails on fp16 / fp32 weights and samples even at temperature 0."""
     kwargs.setdefault("confidence_threshold", threshold)
     from .remote_moe_shims import prepare_remote_moe_for_inference
 
-    # Eval routing without a per-layer host sync (no-op once patched or for non-LLaDA2 MoE code).
+    # Eval routing without a per-layer host sync.
     prepare_remote_moe_for_inference(base)
     import os
 
@@ -400,7 +386,6 @@ def _llada2_sample(
         family = "llada2",
         steps = int(steps or 32),
         block_length = int(block_length or 32),
-        # generate_text's compile: "auto" / True replay the block forward from a CUDA Graph, False stays eager.
         cuda_graphs = kwargs.get("compile_mode", "graphs") == "graphs",
         **{k: v for k, v in kwargs.items() if k in _CACHED_BLOCK_KWARGS},
     )
@@ -425,7 +410,7 @@ def _dream_sample(
     alg_temp = 0.0,
     **unused,
 ):
-    """Dream's own diffusion_generate (model card: steps = max_new_tokens, alg "entropy", alg_temp 0)."""
+    """Dream's own diffusion_generate, with its model card defaults."""
     from .diffusion_infer_block import _Frames
     from .diffusion_infer_dream import dream_fast_sample, dream_fast_supported
 
@@ -469,7 +454,7 @@ def _dream_sample(
 
     def hook(step, x, logits):
         if step is not None and fast_ran and step + 1 < steps:
-            # The fast pass already streamed steps 0..steps - 1: only the final canvas, so steps never go back.
+            # The fast pass already streamed these steps, so stream only the final canvas.
             if check_stop is not None:
                 check_stop()
         elif step is not None:
@@ -511,7 +496,6 @@ def _nemotron_sample(
     threshold = None,
     **unused,
 ):
-    """Nemotron-Labs-Diffusion's own generate: block diffusion with a causal context between blocks."""
     block_length = int(block_length or getattr(base.config, "block_size", None) or 32)
     progress = unused.get("progress")
     with _nemotron_frames(base, progress, block_length, int(max_new_tokens), mask_id):
@@ -528,9 +512,7 @@ def _nemotron_sample(
 
 @contextlib.contextmanager
 def _nemotron_frames(base, progress, block_length, budget, mask_id):
-    """Canvas frames from Nemotron's own generate without touching its loop. It makes three kinds of forward:
-    the prompt prefill (no cache yet), a denoising step on the active block (cache, use_cache=False) and a
-    commit of the finished block (cache, use_cache=True). A pre-hook reads which one from the kwargs."""
+    """The prompt prefill has no cache, denoising steps pass use_cache=False, block commits use_cache=True."""
     if progress is None or progress.on_frame is None:
         yield
         return
@@ -546,7 +528,6 @@ def _nemotron_frames(base, progress, block_length, budget, mask_id):
         if kwargs.get("past_key_values") is None or ids is None or ids.shape[1] != block_length:
             return None
         if kwargs.get("use_cache"):
-            # The finished block: one block-end frame, then it joins the committed prefix.
             progress.frame(len(committed), block_length, block_length, canvas(ids), force = True)
             committed.append(ids.clone())
             state["step"] = 0
@@ -578,7 +559,6 @@ def _diffusion_gemma_sample(
     eos_ids,
     **unused,
 ):
-    """transformers' DiffusionGemma generate (entropy-bound sampler, its own temperature schedule)."""
     kwargs = {"max_new_tokens": max_new_tokens}
     if steps is not None:
         kwargs["max_denoising_steps"] = int(steps)
@@ -602,7 +582,7 @@ def _cancellation(base, stop_callback):
         if stop_callback():
             raise DiffusionGenerationCancelled("Unsloth: diffusion generation cancelled.")
 
-    # Every embedding table: DiffusionGemma's generate calls encoder and decoder directly, bypassing forward.
+    # DiffusionGemma's generate calls encoder and decoder directly, bypassing forward.
     targets = [m for m in base.modules() if isinstance(m, torch.nn.Embedding)] or [base]
     handles = [m.register_forward_pre_hook(check, with_kwargs = True) for m in targets]
     try:
@@ -614,8 +594,7 @@ def _cancellation(base, stop_callback):
 
 @contextlib.contextmanager
 def _restore_attention_modes(base):
-    """Nemotron-Labs-Diffusion's generate flips each layer's `self_attn.diffusion_lm` for its causal prefill
-    and flips it back at the end; a cancelled generate would leave the model causal. Put them back."""
+    """A cancelled Nemotron generate would leave `self_attn.diffusion_lm` flipped to causal."""
     saved = [
         (module, module.diffusion_lm)
         for module in base.modules()
@@ -654,20 +633,7 @@ def generate_text(
     compile = "auto",
     **kwargs,
 ):
-    """Decode one completion with the model family's diffusion sampler and return it as text (prompt
-    removed, cut at the first EOS, special tokens skipped). stop_callback() is checked before every forward;
-    returning True raises DiffusionGenerationCancelled. `steps` / `block_length` default to each family's
-    published settings; extra kwargs go to the family sampler (e.g. remasking, threshold, top_p, alg).
-
-    on_frame(frame) receives the canvas while it denoises: {"block", "step", "total", "tokens" (the generated
-    region, `max_new_tokens` ids, unresolved slots = "mask_id"), "mask_id"}, at most once per
-    `frame_interval_s` plus once per finished block, always on this thread and never after return. Every
-    family streams frames except DiffusionGemma (transformers' own generate) and the
-    UNSLOTH_DIFFUSION_KV_CACHE=0 block fallback; stop_callback works for all of them.
-    `compile`: "auto" (default; CUDA Graph replay of the unchanged forward where it is exact and faster: the
-    LLaDA backbone and LLaDA2's cached block), True / "graphs" (the same), False (eager). A torch.compile mode
-    such as "reduce-overhead" compiles the LLaDA / LLaDA-MoE decoder layers (fused kernels, so greedy output
-    can drift); the other families run their own fastest exact path and ignore it."""
+    """Returns the completion text; raises DiffusionGenerationCancelled when stop_callback() returns True."""
     name = diffusion_profile_name(model)
     sampler = _SAMPLERS.get(name)
     if sampler is None:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 3n's shared K/V under reentrant checkpointing: block compiled gradients equal the plain model's in every step."""
-
 import pytest
 import torch
 
@@ -44,8 +42,6 @@ def _gradients(model, ids):
 
 
 def test_shared_kv_gradients_stay_right_when_a_step_reuses_graphs(monkeypatch):
-    # The second step runs graphs of the first. One traced before a reader left a gradient dropped the K/V gradients of
-    # the later layers: relative error 0.29, same loss.
     zoo_gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
     zoo = pytest.importorskip("unsloth_zoo.temporary_patches.gemma3n")
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
@@ -85,6 +81,6 @@ def test_shared_kv_gradients_stay_right_when_a_step_reuses_graphs(monkeypatch):
     finally:
         torch._dynamo.reset()
     assert compiled
-    # transformers <= 5.5 shares K/V through a cache stand-in Dynamo cannot trace: those layers fall back to eager.
+    # Layers fall back to eager on transformers <= 5.5: Dynamo cannot trace its cache stand-in.
     if zoo._GEMMA3N_ATTENTION_FORWARD["mode"] != "cache":
         assert all(layer._unsloth_block_mode != bc._OFF for layer in model.model.layers)

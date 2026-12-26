@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline tests for scripts/sync_allow_scripts_pins.py."""
 
 from __future__ import annotations

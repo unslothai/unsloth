@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decode graphs kept across generate() calls of different batch sizes: torch >= 2.12 frees the cuBLAS
-workspaces of a graph's capture stream when that graph is destroyed, so dropping one batch size's graph
-(keep_only) must not free the workspace a kept graph replays with. Each captured step owns its stream."""
+"""Dropping one batch size's graph must not free a kept graph's cuBLAS workspace (torch >= 2.12)."""
 
 import os
 import subprocess
@@ -17,6 +15,7 @@ from unsloth import FastLanguageModel
 import torch
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 TINY = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5-Coder"
@@ -30,7 +29,7 @@ PROMPTS = [
 
 def _generate(model, tok, bsz, graphs, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", graphs)
-    enc = tok((PROMPTS * 16)[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok((PROMPTS * 16)[:bsz], return_tensors = "pt", padding = True).to("cuda"))
     with torch.no_grad():
         out = model.generate(**enc, max_new_tokens = 24, min_new_tokens = 24, do_sample = False)
     torch.cuda.synchronize()
@@ -39,8 +38,6 @@ def _generate(model, tok, bsz, graphs, monkeypatch):
 
 @cuda
 def test_live_steps_never_share_a_capture_stream(monkeypatch):
-    """Batch 2 then batch 4: the batch-2 step is dropped (keep_only), the kept batch-4 step was captured on
-    a stream no destroyed graph used, and it still replays the eager tokens after empty_cache()."""
     model, tok = FastLanguageModel.from_pretrained(TINY, max_seq_length = 2048, load_in_4bit = False)
     FastLanguageModel.for_inference(model)
     tok.padding_side = "left"
@@ -86,6 +83,8 @@ _CHILD = textwrap.dedent(
     def gen(bsz, graphs):
         G.ENABLED = graphs
         enc = tok(prompts[:bsz], return_tensors = "pt", padding = True).to("cuda")
+        shortest = int(enc.attention_mask.sum(1).min())  # no padding: the kernels of the plain route, bit by bit
+        enc = {k: v[:, -shortest:] for k, v in enc.items()}
         with torch.no_grad():
             out = model.generate(**enc, max_new_tokens = 32, min_new_tokens = 32, do_sample = False)
         torch.cuda.synchronize()
@@ -104,8 +103,7 @@ _CHILD = textwrap.dedent(
 
 @cuda
 def test_kept_graph_replays_after_another_batch_is_dropped(tmp_path):
-    """Qwen2.5-0.5B projection shapes (cuBLAS uses its workspace there): batch 16, batch 64, empty_cache(),
-    batch 64 again. Before the fix the last call read the freed workspace: an illegal memory access."""
+    """Qwen2.5-0.5B projection shapes, where cuBLAS uses its workspace."""
     from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
     tok = AutoTokenizer.from_pretrained(TINY)
@@ -128,8 +126,6 @@ def test_kept_graph_replays_after_another_batch_is_dropped(tmp_path):
 
 @cuda
 def test_a_dropped_capture_stream_releases_its_claim_without_gc():
-    """Claims are acyclic: dropping a graph's stream frees the reservation at once, so recapturing many
-    times (or under a frozen GC during training) never runs out of pooled streams."""
     import gc
 
     import unsloth.models._generic_decode_graphs as GG
@@ -150,8 +146,7 @@ def test_a_dropped_capture_stream_releases_its_claim_without_gc():
 
 
 def test_a_dropped_capture_stream_is_used_again(monkeypatch):
-    """torch keeps the BLAS workspaces of every stream used once: a capture takes a stream whose graph is gone
-    before it takes a new one, and never one that a live graph holds."""
+    """torch keeps the BLAS workspaces of every stream used once, so free streams are reused first."""
 
     class Pool:
         made = 0

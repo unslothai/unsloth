@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which Vulkan inference devices are the cards the Live monitor's VRAM bar shows."""
-
 from utils.hardware import hardware, mark_displayed_vulkan_devices, nvidia
 
 
@@ -34,7 +32,7 @@ def test_the_same_card_through_two_apis_is_displayed():
 
 
 def test_a_name_proves_a_match_never_a_mismatch():
-    # Another model, or one card's name formatted differently by another API: unknown, not elsewhere.
+    # Another model, or one card named differently by another API, is unknown, not elsewhere.
     assert _marks(
         [{"name": "NVIDIA GeForce RTX 3090"}], [{"name": "NVIDIA GeForce RTX 3090 Ti"}]
     ) == [None]
@@ -45,14 +43,13 @@ def test_a_name_proves_a_match_never_a_mismatch():
 
 
 def test_a_name_that_cannot_single_out_one_card_proves_nothing(monkeypatch):
-    # Two identical cards, torch shows one; an unnamed device ("Vulkan<i>") or display row; a masked list.
     assert _marks([XTX], [XTX, XTX]) == [None, None]
     assert _marks([XTX], [{"name": "Vulkan0"}, XTX]) == [None, None]
     assert _marks([{"name": ""}], [XTX]) == [None]
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
     assert _marks([XTX], [XTX]) == [None]
     monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES")
-    # Mesa keeps only the selected device when the selector ends in "!"; without it, it only reorders.
+    # Mesa hides other devices only when the DRI_PRIME selector ends in "!".
     monkeypatch.setenv("DRI_PRIME", "pci-0000_06_00_0!")
     assert _marks([XTX], [XTX]) == [None]
     monkeypatch.setenv("DRI_PRIME", "1")
@@ -79,11 +76,9 @@ def test_nvidia_bus_ids_decide_whatever_the_names(monkeypatch):
 
 
 def test_unified_memory_and_an_unread_device_type_are_never_billed_as_vram():
-    # ROCm torch shows an 8060S APU as unified memory beside a discrete card; Vulkan could not type the APU.
     displayed = [XTX, {"name": "AMD Radeon 8060S Graphics", "unified_memory": True}]
     vulkan = [XTX, {"name": "AMD Radeon 8060S Graphics", "type_known": False}]
     assert _marks(displayed, vulkan) == [True, None]
-    # Two identical cards, torch shows one, Vulkan could not type one: either may be the shown one.
     assert _marks([XTX], [{**XTX, "type_known": False}, XTX]) == [None, None]
 
 

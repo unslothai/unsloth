@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 and accelerate, gloo world of 2. A Trainer's own accelerator (marked by
-Trainer.create_accelerator_and_postprocess) is the supported accelerate path:
-
-* accelerator.prepare(optimizer, model) (optimizer first) still applies the native optimizer checks:
-  a bitsandbytes optimizer is refused, a mixed DTensor / replicated group is split;
-* accelerate's plain float16 GradScaler already skips the step on every rank when one rank's shard
-  overflows (DTensor reduces the inf check: torch/distributed/tensor/_dispatch.py
-  found_inf_reduce_handler), so no ShardedGradScaler swap is needed;
-* get_state_dict / save_model return and write the full weights; save_state / load_state refuse,
-  also when only the optimizer was prepared;
-* FP8 (ACCELERATE_FP8_BACKEND) is refused before accelerate converts any layer.
-
-An accelerator the user built (custom loop) refuses to prepare a native model, optimizer or
-scheduler, before any FP8 conversion; non-native objects still prepare."""
-
 import multiprocessing
 import os
 
@@ -43,7 +28,6 @@ from test_fsdp2_native_optim_reentry_gloo import AdamW8bitLike  # noqa: E402
 
 
 def _trainer_accelerator(native, model, tmp):
-    """The accelerator a real Trainer builds for `model` (the supported accelerate path)."""
     _install_wrapped_trainer_init()
     from transformers import Trainer
 
@@ -86,7 +70,7 @@ def _case_scaler(native, rank, tmp):
     optimizer, model = accelerator.prepare(torch.optim.SGD(params, lr = 1.0), model)
     res = {"scaler": type(accelerator.scaler).__name__}
     ids = torch.randint(1, 100, (1, 8), generator = torch.Generator().manual_seed(0))
-    accelerator.backward(model(input_ids = ids, labels = ids).loss)  # scaled by accelerator.scaler
+    accelerator.backward(model(input_ids = ids, labels = ids).loss)
     target = next(p for p in params if isinstance(p, DTensor) and p.to_local().numel())
     if rank == 0:
         target.grad.to_local().view(-1)[0] = float("inf")  # overflow in rank 0's shard only
@@ -155,7 +139,6 @@ def _attempt(fn):
 
 
 def _case_custom(native, rank, tmp):
-    """A user-built Accelerator (custom loop): every route that prepares a native object refuses."""
     from accelerate import Accelerator
 
     model = native.shard_model(_lora(1), native.FSDP2Config(param_dtype = torch.float32))

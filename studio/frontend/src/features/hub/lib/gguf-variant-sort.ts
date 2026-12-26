@@ -29,7 +29,6 @@ type GgufVariantTransfer = Pick<
   "download_size_bytes" | "size_bytes" | "download_remaining_bytes" | "partial"
 >;
 
-/** On a partial, the measured remainder; unmeasured falls back to the total. */
 export function ggufVariantTransferBytes(variant: GgufVariantTransfer): number {
   const total = ggufVariantDownloadSizeBytes(variant);
   if (!variant.partial) return total;
@@ -37,7 +36,6 @@ export function ggufVariantTransferBytes(variant: GgufVariantTransfer): number {
   return typeof remaining === "number" && remaining >= 0 ? remaining : total;
 }
 
-/** A partial says what is left. */
 export function ggufVariantTransferLabel(variant: GgufVariantTransfer): string {
   const label = formatBytes(ggufVariantTransferBytes(variant));
   return variant.partial ? `${label} left` : label;
@@ -146,8 +144,7 @@ export function resolveLocalGgufVariant<T extends { quant: string }>(
   return variants[0] ?? null;
 }
 
-// The memory bar loads the cached file, so an update's merged row (published
-// lookup table, cached size) would mix two revisions; read the cached row.
+// An update's merged row mixes two revisions; the memory bar needs the cached row.
 export function localGgufMemoryBarVariant<T extends { quant: string }>(
   selected: (T & { update_available?: boolean }) | null,
   localVariants: readonly T[] | null | undefined,

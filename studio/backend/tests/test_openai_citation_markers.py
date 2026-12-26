@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the Responses citation rewriter: markers become [N](URL) once annotated, else dropped."""
-
 import pytest
 
 from core.inference.external_provider import (
@@ -11,7 +9,7 @@ from core.inference.external_provider import (
 )
 
 
-# Citation marker control codepoints (private-use area):
+# Private-use codepoints.
 CITE_START = ""
 CITE_STOP = ""
 CITE_DELIM = ""
@@ -57,7 +55,6 @@ def test_unknown_source_marker_dropped_silently():
 
 
 def test_multiple_concatenated_markers_resolved_in_order():
-    """Real-world wire shape: markers butted together after a sentence (user-reported bug)."""
     markers = "".join(_marker(f"turn{i}view{j}") for i, j in [(1, 0), (1, 1), (3, 0)])
     text = f"All animals ranked. {markers}"
     citations = [
@@ -102,7 +99,6 @@ def test_empty_text_returns_verbatim():
 
 
 def test_idempotent_on_pre_stripped_text():
-    """Pre-stripped text (no private-use codepoints) returns verbatim."""
     text = "citeturn1view0 plain"
     assert _replace_openai_citation_markers(text, []) == text
 
@@ -123,7 +119,7 @@ def test_citation_without_source_id_does_not_crash(citation):
 
 
 def test_multiple_source_id_aliases_resolve_to_same_url():
-    """Every alias for the same URL must resolve, not just the first (Codex P1 regression)."""
+    """Codex P1 regression: every alias for a URL must resolve, not just the first."""
     a = _marker("turn0view0")
     b = _marker("turn0view0_span_1")
     c = _marker("turn0view0_span_2")
@@ -141,7 +137,6 @@ def test_multiple_source_id_aliases_resolve_to_same_url():
 
 
 def test_source_ids_list_and_legacy_source_id_both_resolve():
-    """Mixed-shape citation: legacy ``source_id`` plus newer ``source_ids`` aliases both resolve."""
     legacy = _marker("legacy_id")
     alias = _marker("alias_id")
     text = f"Both {legacy} and {alias} work."
@@ -157,7 +152,7 @@ def test_source_ids_list_and_legacy_source_id_both_resolve():
     assert not _has_marker_codepoints(out)
 
 
-# OpenAI emits url_citation annotations on a later SSE event, so has_unresolved defers emission.
+# url_citation annotations arrive on a later SSE event, so has_unresolved defers emission.
 
 
 def test_partial_known_marker_resolves_and_clears_unresolved():
@@ -181,7 +176,6 @@ def test_partial_unknown_marker_preserves_verbatim_and_flags():
 
 
 def test_partial_resolves_after_late_annotation():
-    """Two-pass: first call sees no citations; second resolves after annotation."""
     text = f"See {_marker('s1')} for details."
     out1, unresolved1 = _rewrite_citation_markers_partial(text, [])
     assert unresolved1 is True
@@ -193,7 +187,7 @@ def test_partial_resolves_after_late_annotation():
 
 
 def test_partial_multi_source_partial_resolution_keeps_marker_pending():
-    """Any unresolved token in a multi-source marker leaves the whole marker verbatim with ``unresolved`` True until every id resolves or end-of-stream flushes."""
+    """One unresolved id keeps the whole marker verbatim until end-of-stream flush."""
     cite = f"{CITE_START}cite{CITE_DELIM}known{CITE_DELIM}locator{CITE_STOP}"
     text = f"Pre {cite} post."
     citations = [{"source_id": "known", "url": "https://example.com/y"}]
