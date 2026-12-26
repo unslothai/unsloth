@@ -13,7 +13,7 @@ from core.inference.checkpoint import (
     prompt_budget,
     without_notes,
 )
-from core.inference.context_window import fit_rolling_context
+from core.inference.context_window import WithoutThought, fit_rolling_context
 from storage import studio_db
 
 ORDER = "<pasted_text name=ORDER.txt bytes=200>\nRule: the code word is TAMARIND.\n</pasted_text>"
@@ -373,3 +373,69 @@ def test_references_are_priced_exactly_and_keep_every_turn(newest):
         m for m in plain if m["role"] != "system"
     ]
     assert truncation["prompt_tokens_after"] == count(named)
+
+
+@pytest.mark.parametrize("reply", [300, 2000])
+def test_notes_and_thoughts_together_leave_the_reply_its_room(reply):
+    def count(messages):
+        thoughts = [m for m in messages if not isinstance(m, WithoutThought)]
+        return _count(messages) + sum(len(m.get("reasoning_content") or "") // 4 for m in thoughts)
+
+    def fit(messages, **saved):
+        return lc._fit_context(
+            messages,
+            context_length = 8000,
+            max_tokens = reply,
+            count_tokens = count,
+            can_reset = True,
+            context_policy = "checkpoint",
+            thoughts_first = True,
+            **saved,
+        )
+
+    messages = _history("Never stop. " + "detail " * 4000 + "\n" + _files(0, 8))
+    _, info = fit(messages)
+    assert info["boundary_notes"] > 300 // 4
+    messages.append({"role": "assistant", "content": "fine", "reasoning_content": "t" * 4800})
+    for size in range(0, 4 * 8000, 200):
+        out, truncation = fit(
+            [*messages, {"role": "user", "content": "q" * size}],
+            sticky_dropped = info["dropped_messages"],
+            sticky_notes = info["boundary_notes"],
+        )
+        if truncation["fits"]:
+            assert 8000 - count(out) >= reply // 2
+
+
+@pytest.mark.parametrize("looked_up", ["", "Recalled: old words\n\n"])
+def test_a_message_with_a_look_up_is_not_quoted_while_it_stands(looked_up):
+    source = _history("See these.\n" + _files(0, 2))
+    source[2] = {"role": "assistant", "content": "a " * 6500}
+    source[3] = {"role": "user", "content": "Never stop. " + "detail " * 900 + "\n" + _files(5, 7)}
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    turns = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "r " * 3000},
+    ]
+    options = dict(context_length = 8000, max_tokens = 2000, count_tokens = _count, can_reset = True)
+    asked = {**source[3], "content": looked_up + source[3]["content"]} if looked_up else source[3]
+    out, info = fit_checkpoint_context(
+        [*source[:3], asked, *turns], checkpoint_source = source, **options
+    )
+    system = out[0]["content"]
+    assert info["checkpoint_started"] and asked in out
+    assert "file_1.txt" in system and "file_5.txt" not in system and "- Parts of" not in system
+    later = [
+        *source,
+        *turns,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "go"},
+    ]
+    again, _ = fit_checkpoint_context(
+        later,
+        sticky_dropped = info["dropped_messages"],
+        sticky_exchanges = info["boundary_exchanges"],
+        sticky_notes = info["boundary_notes"],
+        **options,
+    )
+    assert again[0] == out[0]

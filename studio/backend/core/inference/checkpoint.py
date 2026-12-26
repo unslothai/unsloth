@@ -806,6 +806,7 @@ def _with_block(
 
 # Two lines at the end of the block: the files the user attached, and the rules of a message too long to carry.
 _FILES, _PARTS = "- The user attached these files", "- Parts of a longer message of the user: "
+_NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})")
 _FIND = " (search_conversation finds what they say)"
 _MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
 _NAME_CHARS, _SENTENCE_CHARS = 60, 240
@@ -902,6 +903,9 @@ def _notes(
 ) -> list[str]:
     """What the carried lines cannot hold of the dropped messages of the user."""
     alive = {id(message) for message in kept}
+    given = {id(message) for message in messages}
+    # A look-up or a notice joined to a kept message makes a copy of it.
+    copies = [_text_of(m) for m in kept if m.get("role") == "user" and id(m) not in given]
     names: dict[str, None] = {}
     older, long = 0, []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
@@ -918,7 +922,7 @@ def _notes(
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
             continue
-        if not is_substantive(message, min_chars = 0):
+        if any(raw in copy for copy in copies) or not is_substantive(message, min_chars = 0):
             continue
         text = _user_text(message)
         for name in _attached_names(text):
@@ -951,12 +955,10 @@ def _notes(
 
 def _plain(block: str) -> str:
     """The block without its notes; a line of the user starts with its own prefix or is indented."""
-    at = min(
-        (i for i in (block.find("\n" + _FILES), block.find("\n" + _PARTS)) if i >= 0), default = -1
-    )
-    if at < 0:
+    bare = _NOTES.split(block, maxsplit = 1)[0]
+    if bare == block:
         return block
-    return f"{block[:at]}\n{_CLOSE}" if f"\n- {_SAID}" in block[:at] else ""
+    return f"{bare}\n{_CLOSE}" if f"\n- {_SAID}" in bare else ""
 
 
 def without_notes(messages: list[dict]) -> list[dict]:
@@ -1120,8 +1122,8 @@ def fit_old_thoughts_first(
         return (messages if fitted is bare else fitted), truncation
 
     if truncation and not truncation.get("checkpoint_started"):
-        # The notes in the kept block take no room from the thoughts.
-        target += truncation.get("boundary_notes") or 0
+        # The notes in the kept block take no room from the thoughts, within what they may borrow.
+        target += min(truncation.get("boundary_notes") or 0, (window - target) // 4)
 
     shown, off = None, {}
     steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
