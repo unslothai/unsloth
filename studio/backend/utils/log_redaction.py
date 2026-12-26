@@ -14,7 +14,8 @@ _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
 _URL_LOGIN = re.compile(rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)""")
 # Apostrophes, commas and parentheses are legal in passwords (RFC 3986, 3.2.1).
 _FIELD_END = re.compile(
-    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*(['"])(?=[\]}]|\)*,(?:\\*['"]|[\w.-]+=))"""
+    r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*(['"])"""
+    r"""(?=[^\w@'"]+(?:['"]|\w[\w.-]*[:=]))"""
 )
 
 
@@ -26,7 +27,7 @@ def _mask_login(
 ) -> str:
     prefix, value = match.groups()
     boundary = _FIELD_END.search(value)
-    if boundary and boundary[1] == "'" and prefix == "://":
+    if boundary and boundary[1] != (prefix[0] if prefix != "://" else '"'):
         boundary = None
     at = value.rfind("@", 0, boundary.start() if boundary else len(value))
     if at < 0 or (password_only and ":" not in value[:at]):

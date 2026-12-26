@@ -54,6 +54,7 @@ SECRETS = [
     ("GET https://user:p',part=secret@host/v1", "part=secret"),
     ("GET http://dan:123')private42@gpu.local:8000/v1", "private42"),
     ("GET http://dan:123',part=hidden42@gpu.local:8000/v1", "hidden42"),
+    ("""GET "http://alice',role=admin:s3cret42@127.0.0.1/v1" """, "s3cret42"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # An underscore is a word character, so \b never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
