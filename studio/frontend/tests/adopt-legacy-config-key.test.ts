@@ -21,7 +21,6 @@ const {
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
 
-// Older releases keyed repos cached outside the active HF cache by snapshot path.
 const LEGACY_ID = "/home/u/.cache/models/snapshots/2f1c9ab";
 const MODEL_ID = "unsloth/Repo-GGUF";
 
@@ -47,13 +46,13 @@ function config(
   };
 }
 
-// Mirrors MAX_ENTRIES in per-model-config.ts, which does not export it.
+// Mirrors unexported MAX_ENTRIES in per-model-config.ts.
 const MAX_ENTRIES = 500;
-// Large templates hit MAX_PER_MODEL_CONFIG_STORAGE_BYTES (1 MiB) before the entry budget.
+// Large templates hit the 1 MiB storage cap before the entry budget.
 const BIG_TEMPLATE = "x".repeat(60_000);
 const TEMPLATE_MODELS = 16;
 
-// Assert values, not just the key: a wrong-argument save writes all defaults and still succeeds.
+// Assert values: a wrong-argument save writes all defaults and still succeeds.
 test("a legacy-keyed config moves to the current id with its values", () => {
   store.clear();
   savePerModelConfig(LEGACY_ID, "Q4_K_M", config(32768, "q8_0"));
@@ -115,10 +114,9 @@ test("nothing to move is not a move", () => {
   assert.equal(listPerModelConfigs().length, 1);
 });
 
-// Saving before deleting briefly holds two copies and silently evicts an unrelated model.
 test("moving a legacy key at the entry budget keeps every other model", () => {
   store.clear();
-  // The stale record is saved mid-map so it cannot be the eviction victim.
+  // Saved mid-map so the stale record cannot be the eviction victim.
   const half = Math.floor(MAX_ENTRIES / 2);
   for (let i = 0; i < half; i += 1) {
     savePerModelConfig(`org/unrelated-${i}`, "Q4_K_M", config(4096 + i * 128));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Before server-port the base is port 0: the device type read must not fetch it and must land where a refused fetch did.
+// Before server-port the base is port 0, which must not be fetched.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -47,7 +47,6 @@ const { fetchDeviceType, usePlatformStore } = await import(
 test("no port-0 request before server-port, and the refused-fetch fallback state", async () => {
   assert.equal(getApiPort(), null);
   const before = { ...usePlatformStore.getState() };
-  // main.tsx and the root beforeLoad both read it at startup.
   const results = await Promise.all([fetchDeviceType(), fetchDeviceType()]);
   assert.deepEqual(results, ["mac", "mac"]);
   assert.deepEqual(requested, [], "fetched the placeholder port");

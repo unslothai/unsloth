@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Resume wording follows the backend verdict on this partial: shared caches can hold
-// nonce-named partials no writer reopens.
+// Resume wording follows the backend: shared caches can keep partials nobody reopens.
 
 import assert from "node:assert/strict";
 import test from "node:test";

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Qwen3-VL-MoE FP8 repos store fused expert stacks as (experts, in, out). transformers turns the weights while loading,
-but not their scales: a load that keeps FP8 stopped, one that decodes gave experts without their scales."""
+"""Qwen3-VL-MoE FP8 repos fuse experts as (experts, in, out); transformers turns weights, not scales."""
 
 import json
 import os
@@ -65,7 +64,7 @@ def _model():
 
 
 def _fp8(weight):
-    """(codes, scale of every 128 x 128 block, the values they stand for) of one expert."""
+    """(codes, scale of every 128 x 128 block, decoded values) of one expert."""
     rows, cols = weight.shape
     scale = torch.empty(-(-rows // BLOCK), -(-cols // BLOCK))
     codes = torch.empty(rows, cols, dtype = torch.float8_e4m3fn)
@@ -81,7 +80,6 @@ def _fp8(weight):
 
 @pytest.fixture
 def checkpoint(tmp_path):
-    """Experts in FP8 and in the repos' layout, everything else in 16 bit; and the experts' values."""
     model = _model()
     state, want, skip = {}, {}, set()
     for name, value in model.state_dict().items():

@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Marks distant rows for index.css to skip after two frames, so remembered heights size them.
+// index.css skips marked rows.
 export const ROW_DISTANT_ATTRIBUTE = "data-row-distant";
 export const ROW_REACH_PX = 1500;
 const GATE_ATTRIBUTE = "data-message-row-containment";
 const ROW_SELECTOR = "[data-role][data-message-id]";
 const NUMBERED_EQUATION = ".eqn-num, .mml-eqn-num";
 
-/**
- * Twice the window height, beyond content-visibility margins (150% in Chromium, none in WebKit).
- */
+/** Must exceed content-visibility margins. */
 export const rowReachPx = (windowHeight: number): number =>
   Math.max(ROW_REACH_PX, Math.ceil(2 * (Number.isFinite(windowHeight) ? windowHeight : 0)));
 
 type Adjust = (deltaPx: number) => unknown;
 type Watch = { observer: IntersectionObserver; reach: number; rows: Set<Element> };
 
-/** Iterated on resize; an entry leaves with its last row. */
 const watches = new Map<Element, Watch>();
 const adjusters = new WeakMap<Element, Adjust>();
 
-/** Rows are stacked in document order, so the first one reaching the fold is a binary search. */
 function firstVisibleRow(viewport: Element): { anchor: Element; before: number } | null {
   const rows = viewport.querySelectorAll(ROW_SELECTOR);
   const fold = viewport.getBoundingClientRect().top;
@@ -39,15 +35,12 @@ function firstVisibleRow(viewport: Element): { anchor: Element; before: number }
   return { anchor: rows[found], before: rows[found].getBoundingClientRect().top };
 }
 
-/** Toggles rows, keeping the first visible row in place; a released row may differ in width. */
 function toggleRows(viewport: Element, changes: Array<[Element, boolean]>) {
   const known = changes.length > 0 ? firstVisibleRow(viewport) : null;
   for (const [row, on] of changes) row.toggleAttribute(ROW_DISTANT_ATTRIBUTE, on);
   if (!known || !known.anchor.isConnected) return;
-  // Zero when the engine anchored natively, so this never corrects twice.
   const delta = known.anchor.getBoundingClientRect().top - known.before;
   if (Math.abs(delta) < 0.5) return;
-  // Through the autoscroll owner, which re-pins a following reader instead of reading a scroll-up.
   const owner = adjusters.get(viewport);
   if (owner) owner(delta);
   else viewport.scrollTo({ top: viewport.scrollTop + delta, behavior: "instant" });
@@ -56,7 +49,7 @@ function toggleRows(viewport: Element, changes: Array<[Element, boolean]>) {
 const wanted = new WeakMap<Element, boolean>();
 const settling = new WeakMap<Element, Set<Element>>();
 
-/** Skip a row only after two distant frames, so the engine records its laid-out size first. */
+/** Two frames let the engine record the row's size before skipping. */
 function settleLater(viewport: Element, rows: Element[]) {
   let pending = settling.get(viewport);
   const scheduled = pending !== undefined;
@@ -80,8 +73,7 @@ function settleLater(viewport: Element, rows: Element[]) {
 
 function createObserver(viewport: Element, reach: number): IntersectionObserver {
   return new IntersectionObserver((entries) => {
-    // Read before writing; wide rows own horizontal scroll that containment drops; equation numbers
-    // span messages, so containment would scope the counter (math-block-marker.ts exempts).
+    // Skipping wide rows loses horizontal scroll; numbered equations would renumber.
     const distant = entries.map(({ target, boundingClientRect, rootBounds }) =>
       rootBounds !== null &&
       (boundingClientRect.bottom < rootBounds.top || boundingClientRect.top > rootBounds.bottom) &&
@@ -102,7 +94,6 @@ function createObserver(viewport: Element, reach: number): IntersectionObserver 
 
 const windowHeight = (): number => (typeof window === "undefined" ? 0 : window.innerHeight);
 
-/** A taller window widens the engine's margin, so the reach follows; unchanged reach is a no-op. */
 function refreshReach() {
   const reach = rowReachPx(windowHeight());
   for (const [viewport, watch] of watches) {
@@ -114,9 +105,7 @@ function refreshReach() {
   }
 }
 
-/** Select All renders every skipped row at once (WebKit lays out selected content), so a reader
- *  scrolled up after the column narrowed would jump. Release them first, anchored, before the
- *  browser's default action picks its range (the same order message-window-controller.ts uses). */
+/** Call before Select All, or WebKit makes the reader jump. */
 export function releaseAllRows() {
   for (const [viewport, watch] of watches) {
     const changes: Array<[Element, boolean]> = [];

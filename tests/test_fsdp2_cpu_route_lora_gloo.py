@@ -25,7 +25,7 @@ def _run(tmp_path, dist, bf16):
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "2",
         UNSLOTH_FORCE_CPU = "1",
-        # The worker runs from tests/: put this tree's unsloth ahead of an installed copy.
+        # Put this tree's unsloth ahead of an installed copy.
         PYTHONPATH = os.pathsep.join([ROOT, os.environ.get("PYTHONPATH", "")]),
     )
     env.pop("UNSLOTH_FSDP2", None)
@@ -68,7 +68,7 @@ def test_fsdp2_cpu_route_lora_trains_like_ddp(tmp_path, bf16):
     ), fsdp["ce"]
     rc, ddp = _run(tmp_path, "ddp", bf16)
     assert rc == 0 and ddp.get("status") == "PASS", ddp.get("error") or ddp.get("log")
-    # Pre-update loss must match DDP; a bfloat16 gather would miss the tolerance.
+    # A bfloat16 gather would miss the tolerance.
     assert fsdp["losses"] and ddp["losses"]
     assert abs(fsdp["losses"][0] - ddp["losses"][0]) <= 1e-4 * max(1.0, abs(ddp["losses"][0])), (
         fsdp["losses"],

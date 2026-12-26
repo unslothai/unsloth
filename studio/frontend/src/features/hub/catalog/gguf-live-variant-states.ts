@@ -52,7 +52,7 @@ export function createLiveGgufVariantStatesSelector(repoId: string): (state: {
         {
           state: job.state,
           expectedBytes: job.expectedBytes,
-          // Use the in-flight counter only; a held completed figure is priced against the old baseline.
+          // A held completed figure is priced against the old baseline; use the in-flight counter.
           transferredBytes: job.downloadedBytes,
           // Only an explicit false is a held reading.
           measuredTransfer: job.measuredTransfer !== false,
@@ -119,8 +119,7 @@ export function applyLiveGgufVariantStates(
       variant.download_size_bytes ?? 0,
       variant.size_bytes,
     );
-    // Remaining = job's own expected minus transferred, both net of reused baseline bytes. Only
-    // while running and only off a measured reading; interrupted partials are refetched whole.
+    // Expected and transferred are both net of reused baseline bytes; interrupted partials are refetched whole.
     const liveRemaining =
       activeDownloadState(live.state) &&
       live.measuredTransfer &&

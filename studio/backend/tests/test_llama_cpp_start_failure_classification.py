@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion GGUFs are valid files, so they must not get the generic invalid-file or OOM message."""
-
 from __future__ import annotations
 
 import os
@@ -70,7 +68,6 @@ class TestDiffusionArchitectures:
         assert "Use Unsloth's Images page to generate" not in msg
         assert "does not list it either" in msg
 
-    # A video arch must name the VIDEO page: Images cannot run it either.
     @pytest.mark.parametrize("arch", sorted(LlamaCppBackend._VIDEO_ARCHES))
     def test_every_video_arch_routes_to_the_video_page(self, arch):
         out = f"error loading model: unknown model architecture: '{arch}'"
@@ -126,7 +123,6 @@ class TestUnsupportedNonDiffusionArchitecture:
         assert "diffusion" not in msg.lower()
 
     def test_an_unknown_llm_arch_points_at_the_build_not_at_the_file(self):
-        """An unknown architecture points at updating llama.cpp, since an older build is the usual cause."""
         out = "error loading model: unknown model architecture: 'qwen4exp'"
         msg = _classify(out, "/models/x.gguf", "local/x")
         assert "qwen4exp" in msg
@@ -134,7 +130,7 @@ class TestUnsupportedNonDiffusionArchitecture:
         assert "cannot be run" not in msg.lower()
 
     def test_a_parakeet_cpp_arch_does_not_blame_an_old_llama_cpp(self):
-        """mudler/parakeet.cpp GGUFs must not get the 'update llama.cpp' toast (#16273)."""
+        """mudler/parakeet.cpp GGUFs, #16273."""
         out = "error loading model: unknown model architecture: 'parakeet'"
         msg = _classify(out, "/models/parakeet-tdt.gguf", "mudler/parakeet-cpp-gguf")
         assert "parakeet" in msg.lower()
@@ -166,7 +162,7 @@ class TestUnsupportedNonDiffusionArchitecture:
 
 
 class TestATokenizerTheBuildPredates:
-    """#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer and the user was told to check the file and memory."""
+    """#21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer."""
 
     _GGUF = (
         "/workspace/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/85a5/"
@@ -331,7 +327,6 @@ class TestOllamaAndFallback:
         assert "GGUF file is valid" not in msg
 
     def test_truncated_gguf_explains_how_to_check_the_download(self):
-        # What a cut-off download prints: the header parses, the data does not fit.
         out = (
             "llama_model_load: error loading model: tensor 'output.weight' data is not "
             "within the file bounds, model is corrupted or incomplete\n"
@@ -343,7 +338,7 @@ class TestOllamaAndFallback:
         assert "GPU memory" not in msg
 
     def test_known_type_with_ragged_rows_keeps_the_generic_message(self):
-        # A type this build has, with a row length its blocks do not divide: a damaged file.
+        # A known type with a row length its blocks do not divide means a damaged file.
         out = (
             "gguf_init_from_reader: tensor 'blk.0.ffn_down.weight' of type 12 (q4_K) has "
             "6100 elements per row, not a multiple of block size (256)\n"
@@ -374,12 +369,10 @@ class TestOllamaAndFallback:
 
 
 class TestOsKillReturncode:
-    """SIGKILL with no output names OOM; SIGTERM stays neutral; -11 keeps the generic fallback."""
-
     def test_sigkill_with_no_output_names_oom(self, monkeypatch):
         import core.inference.llama_cpp as llama_cpp
 
-        # Pin the platform: macOS SIGKILL wording differs (see TestMacOSLoaderFailures).
+        # Pin the platform, since macOS SIGKILL wording differs.
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
@@ -390,7 +383,7 @@ class TestOsKillReturncode:
         assert "GGUF file is valid" not in msg
 
     def test_sigkill_on_native_linux_has_no_wsl_hint(self, monkeypatch):
-        # #21554: a native Linux OOM kill was told to edit .wslconfig.
+        # #21554
         import core.inference.llama_cpp as llama_cpp
 
         monkeypatch.setattr(sys, "platform", "linux")
@@ -420,8 +413,6 @@ class TestOsKillReturncode:
 
 
 class TestMissingSharedLibrary:
-    """The loader stops llama-server before it prints, so a missing libgomp.so.1 is not a bad GGUF."""
-
     _LOADER_OUT = (
         "/home/tester/.unsloth/llama.cpp/llama-server: error while loading "
         "shared libraries: libgomp.so.1: cannot open shared object file: "
@@ -581,7 +572,7 @@ class TestMissingSharedLibrary:
         assert "package manager" in msg
 
     def test_a_relative_dt_needed_is_an_exact_path_too(self):
-        # glibc skips search when the name has any '/', so relative paths name one exact file.
+        # glibc skips the search when the name has any '/', so it names one exact file.
         out = (
             "llama-server: error while loading shared libraries: "
             "subdir/libvendor.so: cannot open shared object file: "
@@ -659,8 +650,6 @@ class TestMissingSharedLibrary:
 
 
 class TestBundledHipRocrMismatch:
-    """A HIP/ROCr symbol lookup failure (exit 127) is a runtime mismatch, not a missing binary."""
-
     _FIELD_OUT = (
         "0.00.018.048 I srv    load_model: loading model '/models/x.gguf'\n"
         "/home/t/.unsloth/llama.cpp/llama-server: symbol lookup error: "
@@ -848,7 +837,6 @@ class TestMacOSLoaderFailures:
         assert not _blames_the_gguf_or_memory(msg)
 
     def test_dyld_output_outranks_signal_9(self):
-        # A dyld diagnostic must win over -9, which otherwise reads as the OOM killer.
         msg = _classify(_DYLD_MISSING_OUT, "/models/x.gguf", "local/x", -9)
         assert "libllama.dylib" in msg
         assert "out of memory" not in msg.lower()
@@ -871,7 +859,7 @@ class TestMacOSLoaderFailures:
         assert "macOS" not in msg
 
     def test_silent_signal_9_on_macos_also_names_the_code_signature(self, monkeypatch):
-        # macOS SIGKILLs a bad code signature silently, indistinguishable from OOM by returncode.
+        # macOS SIGKILLs a bad code signature silently.
         monkeypatch.setattr(sys, "platform", "darwin")
         msg = _classify("", "/models/x.gguf", "local/x", -9)
         assert "code signature" in msg.lower()
@@ -965,11 +953,7 @@ class TestStartupDiagnostics:
 
 
 class TestMacOSLoaderEdgeCases:
-    """dyld's real output shape: a mixed "tried:" list, unrelated text above it,
-    and a reason that can run for kilobytes."""
-
     def test_a_mixed_tried_list_judges_our_own_copy(self, monkeypatch, tmp_path):
-        # Leftover Intel Homebrew dylibs must not be reported as a wrong-arch error.
         monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
         binary = tmp_path / "llama.cpp" / "build" / "bin" / "llama-server"
         binary.parent.mkdir(parents = True)
@@ -1065,7 +1049,7 @@ class TestMacOSLoaderEdgeCases:
 
 
 class TestDiagnosticsDoNotLeak:
-    """The output tail can leak secrets because llama-server inherits Unsloth's environment."""
+    """llama-server inherits Unsloth's environment, so its output can leak secrets."""
 
     _OUT = "build: 9415\nenv dump: OPENAI_API_KEY=sk-owner-secret-1234567890\nabort"
 
@@ -1098,7 +1082,7 @@ class TestDiagnosticsDoNotLeak:
         assert "hf_" + "a" * 34 not in msg
 
     def test_a_huge_unterminated_line_is_cheap(self):
-        # Proven by behaviour, not a stopwatch: wall-clock budgets flake on Windows runners.
+        # No stopwatch: wall-clock budgets flake on Windows runners.
 
         buried = "error: invalid argument: --nope\n" + "x" * 10_000_000 + "\nggml_metal_init: error"
         start = time.perf_counter()
@@ -1139,8 +1123,6 @@ class TestDyldInstallNames:
 
 
 class TestMacOSSymbolProvenance:
-    """The symbol dyld expected decides the fix: reinstalling cannot make the OS export it."""
-
     def test_a_system_framework_symbol_reads_as_a_too_new_build(self):
         out = (
             "dyld[1]: Symbol not found: _MTLDeviceNewCommandQueueWithDescriptor\n"
@@ -1171,8 +1153,7 @@ class TestMacOSSymbolProvenance:
 
 
 class TestCommandLineSecrets:
-    """--api-key is minted per launch with secrets.token_urlsafe(32), so it is
-    in no environment variable and matches no token shape."""
+    """--api-key is minted per launch, so no env variable or token shape matches it."""
 
     _KEY = "Xy9_kQ2mLp7RtVw4NbZc8FgHjKdSaEuI0oPqWxYz1A"
 
@@ -1198,7 +1179,7 @@ class TestCommandLineSecrets:
 
 
 class TestClassifierScoping:
-    """Pure text classifier runs everywhere, so a macOS diagnosis needs macOS evidence."""
+    """The classifier runs everywhere, so a macOS diagnosis needs macOS evidence."""
 
     def test_a_bare_symbol_not_found_is_not_a_macos_diagnosis(self):
         out = "plugin loader: Symbol not found in module registry\nexiting"
@@ -1245,8 +1226,6 @@ class TestShortSecrets:
 
 
 class TestDiagnosticsAreAFixedPoint:
-    """Decorating a message twice must be a no-op, or the tail and log line would silently double."""
-
     _OUT = "some unrecognised startup noise"
     _LOG = "/Users/me/.unsloth/studio/logs/llama-server/llama-1-port-8080.log"
 
@@ -1273,7 +1252,7 @@ class TestTheDyldReasonIsBounded:
             "dyld[1]: Library not loaded: @rpath/libllama.dylib\n"
             "  Reason: tried: " + "'a' (" * 20000
         )
-        # CPU time, not wall clock (descheduling inflates it). Healthy ~0.01s, regression 6.3s.
+        # CPU time, since descheduling inflates wall clock.
         start = time.process_time()
         msg = _classify(
             out,
@@ -1302,8 +1281,6 @@ class TestTheDyldReasonIsBounded:
 
 
 class TestOnlyDyldsOwnOutputIsReadAsDyld:
-    """Only dyld's own lines count as dyld errors; model metadata echoed in stderr must not match."""
-
     _BIN = "/Users/me/.unsloth/llama.cpp/build/bin/llama-server"
 
     def test_metadata_does_not_beat_the_tensor_parallel_branch(self):
@@ -1398,8 +1375,6 @@ class TestHttpCredentialsInTheTail:
 
 
 class TestOutputIsNeverTrustedForBeingOurOwnFraming:
-    """Child output always gets redaction and the 2000-character cap, even if it echoes our framing."""
-
     _LOG = "/Users/me/.unsloth/studio/logs/llama-server/llama-1-port-8080.log"
 
     @pytest.mark.parametrize(
@@ -1445,7 +1420,7 @@ class TestOutputIsNeverTrustedForBeingOurOwnFraming:
 
 
 class TestAnEncodedSecretIsStillRedacted:
-    """Redact by secret-looking NAME, since a JSON dump escapes the value so literal matching misses it."""
+    """A JSON dump escapes values, so literal matching misses them; redact by name."""
 
     SECRET = 'pa"ss\\word-12345'
 
@@ -1472,7 +1447,6 @@ class TestAnEncodedSecretIsStillRedacted:
         assert "***" in msg
 
     def test_a_value_we_never_set_is_redacted_by_its_name(self):
-        """The point of the name pass: we cannot match a value we never saw."""
         msg = _classify('{"DB_PASSWORD": "never-set-98765"}', "/m.gguf", "u/x", 1)
         assert "never-set-98765" not in msg
 
@@ -1488,7 +1462,6 @@ class TestAnEncodedSecretIsStillRedacted:
         ],
     )
     def test_ordinary_llama_cpp_output_is_not_redacted(self, line):
-        """Over-redaction would destroy the diagnostics this PR exists to add."""
         assert "***" not in _classify(line, "/m.gguf", "u/x", 1)
 
     @pytest.mark.parametrize(
@@ -1503,15 +1476,12 @@ class TestAnEncodedSecretIsStillRedacted:
         ids = ["escaped-quotes", "long-value", "many-pairs", "unterminated-quote"],
     )
     def test_the_name_pass_stays_linear(self, blob):
-        """No nested quantifier: a crafted line must not be able to stall it."""
         start = time.monotonic()
         _classify(blob, "/m.gguf", "u/x", 1)
         assert time.monotonic() - start < 2.0
 
 
 class TestQuotedShortSecrets:
-    """Short secrets in quoted shell or JSON dumps must also be redacted, not only bare NAME=value lines."""
-
     @pytest.mark.parametrize(
         "dump",
         [
@@ -1533,7 +1503,7 @@ class TestQuotedShortSecrets:
 
 
 class TestASecretLongerThanTheTailWindow:
-    """Secrets longer than the 8000-char tail window must be matched whole, not sliced before redaction."""
+    """Secrets longer than the 8000-char tail window must not be sliced before redaction."""
 
     def test_a_long_key_does_not_reach_the_message(self, monkeypatch):
         secret = "A" * 12000 + "TAILMARKER"
@@ -1562,8 +1532,6 @@ class TestASecretLongerThanTheTailWindow:
 
 
 class TestTheLibraryNameIsBounded:
-    """A dyld install name from child output is truncated, so an absurd one cannot bloat the HTTP error."""
-
     def test_an_absurd_install_name_is_truncated(self):
         huge = "lib" + "A" * 100000 + ".dylib"
         out = (
@@ -1585,8 +1553,6 @@ class TestTheLibraryNameIsBounded:
 
 
 class TestEveryClassifiedBranchIsRedacted:
-    """Every classified branch must redact, since a secret in a dyld library name reached the API error."""
-
     def test_a_secret_in_a_dyld_library_name_is_redacted(self, monkeypatch):
         token = "sk-supersecret-abcdefghijk"
         monkeypatch.setenv("MY_API_TOKEN", token)
@@ -1617,8 +1583,6 @@ class TestEveryClassifiedBranchIsRedacted:
 
 
 class TestAQuotedValueEndsOnItsOwnDelimiter:
-    """A quoted value ends at its own delimiter; an apostrophe or quote inside must not cut it short."""
-
     @pytest.mark.parametrize(
         "dump,leak",
         [
@@ -1634,8 +1598,6 @@ class TestAQuotedValueEndsOnItsOwnDelimiter:
 
 
 class TestTheRedactionHolesCodexFound:
-    """Three redaction holes: credentials printed as config, not env, slipped past the name-based pass."""
-
     @pytest.mark.parametrize(
         "dump",
         [
@@ -1661,7 +1623,6 @@ class TestTheRedactionHolesCodexFound:
         ],
     )
     def test_a_config_style_key_is_recognised(self, dump, secret):
-        """Hyphens and dots spell the same names the predicate underscores."""
         assert secret not in LlamaCppBackend._scrub_secret_values(dump, ())
 
     @pytest.mark.parametrize(
@@ -1690,7 +1651,7 @@ class TestTheRedactionHolesCodexFound:
     @pytest.mark.parametrize(
         "blob",
         ['TOKEN="' + "y" * 100000, "a.b.c.d=" * 12000, "A=1," * 25000],
-        # Named ids for the same Windows env var length limit.
+        # Named ids for the Windows env var length limit.
         ids = ["unterminated-quote", "dotted-names", "many-pairs"],
     )
     def test_the_widened_pattern_stays_linear(self, blob):
@@ -1700,8 +1661,6 @@ class TestTheRedactionHolesCodexFound:
 
 
 class TestRejectedArguments:
-    """Argument parsing runs before the model loads, so these are never a bad GGUF or an OOM."""
-
     def test_an_unknown_flag_is_named(self):
         msg = _classify("error: invalid argument: --tempp", "/models/x.gguf", "local/x", 1)
         assert "--tempp" in msg
@@ -1785,7 +1744,7 @@ class TestRejectedArguments:
         assert "argument" not in msg.lower()
 
     def test_the_argument_scan_reads_only_the_tail(self):
-        # Asserted by behaviour, not clock: wall-clock budgets on shared CI runners flake.
+        # No clock: wall-clock budgets on shared CI runners flake.
         from core.inference.llama_cpp import _FAILURE_SCAN_TAIL_CHARS
 
         within = "x" * 10_000_000 + "\nerror: invalid argument: --tempp"
@@ -1800,8 +1759,6 @@ class TestRejectedArguments:
 
 
 class TestArgumentErrorsAreQuotedShort:
-    """What a failed start copies out of the child's own output."""
-
     def test_a_pathological_argument_is_truncated(self):
         out = "error: invalid argument: " + "x" * 50_000
         msg = _classify(out, "/models/x.gguf", "local/x", 1)
@@ -1827,8 +1784,6 @@ class TestArgumentErrorsAreQuotedShort:
 
 
 class TestTensorSplitQuantizedKvUnsupported:
-    """Quantized KV with --split-mode tensor is refused by older llama.cpp; name that remedy, not OOM."""
-
     _OUT = (
         "llama_init_from_model: simultaneous use of SPLIT_MODE_TENSOR and "
         "KV cache quantization not implemented\n"
@@ -1845,7 +1800,6 @@ class TestTensorSplitQuantizedKvUnsupported:
         assert "GGUF file is valid" not in msg
 
     def test_it_does_not_shadow_the_architecture_gate(self):
-        """A different, permanent, per-model limit with its own remedy."""
         out = "llama_init_from_model: split_mode_tensor not implemented for this arch\n"
         msg = _classify(out, "/models/x.gguf", "local/x", 2)
 
@@ -1853,7 +1807,6 @@ class TestTensorSplitQuantizedKvUnsupported:
         assert "b9455" not in msg
 
     def test_the_marker_is_matched_case_insensitively(self):
-        """llama.cpp prints SPLIT_MODE_TENSOR upper-case; the classifier lowers."""
         assert LlamaCppBackend._is_tensor_quant_kv_unsupported(self._OUT)
         assert LlamaCppBackend._is_tensor_quant_kv_unsupported(self._OUT.lower())
         assert not LlamaCppBackend._is_tensor_quant_kv_unsupported("")
@@ -1866,7 +1819,7 @@ class TestTensorSplitQuantizedKvUnsupported:
         assert LlamaCppBackend._output_has_nonprojector_diagnostic(self._OUT)
 
     def test_it_is_not_the_signal_crash_the_split_axis_latch_requires(self):
-        """LLAMA_LOG_ERROR exits 1 with no signal, so it needs its own path, not issue 6415."""
+        """LLAMA_LOG_ERROR exits 1 with no signal, so it is not issue 6415's crash."""
         assert not LlamaCppBackend._should_record_tensor_split_abort(1, self._OUT)
         assert not LlamaCppBackend._is_tensor_split_assert(self._OUT)
 
@@ -1990,7 +1943,6 @@ _TEMPLATE_PARSE_AT_INIT = (
     "or use a custom chat template via --chat-template\n"
     "0.00.106.114 E srv  server_run_i: exiting due to model loading error\n"
 )
-# Template that raises once the BOS token exists; embedded and custom templates print this.
 _TEMPLATE_RENDER_AT_INIT = (
     "0.00.168.520 E srv          init: init: chat template parsing error: Unable to generate "
     "parser for this template. Automatic parser generation failed: \n"
@@ -2003,7 +1955,7 @@ _TEMPLATE_RENDER_AT_INIT = (
     "0.00.169.763 E srv  server_run_i: exiting due to model loading error\n"
 )
 _FILLER = [f"{{# filler line {i} #}}" for i in range(100)]
-# A custom template rejected while parsing arguments: llama-server echoes all of it first.
+# llama-server echoes a template rejected at argument parsing in full first.
 _LONG_SYNTAX_ERROR_LINES = [
     "error: the supplied chat template is not supported: " + _FILLER[0],
     *_FILLER[1:],
@@ -2035,8 +1987,6 @@ def _backend_with_output(lines):
 
 
 class TestRejectedChatTemplate:
-    """A chat template the Jinja engine rejects is neither a damaged file nor a memory shortfall."""
-
     def test_names_the_template_and_the_parser_error(self):
         msg = _classify(
             _TEMPLATE_PARSE_AT_INIT, "/models/m.gguf", "local/m", 1, log_path = "/tmp/llama.log"
@@ -2054,7 +2004,7 @@ class TestRejectedChatTemplate:
         assert "Full log: /tmp/llama.log" in msg
 
     def test_reporters_hex_escape_output_is_classified(self):
-        # What a Flint GGUF printed before llama.cpp's lexer learned hexadecimal escapes.
+        # Printed before llama.cpp's lexer learned hexadecimal escapes.
         out = (
             "common_chat_templates_init: error: lexer: unknown escape character \\x\n"
             "common_chat_templates_init: failed to initialize chat template\n"
@@ -2087,7 +2037,7 @@ class TestRejectedChatTemplate:
         assert "GGUF file is valid" not in summary
 
     def test_an_ignored_tool_use_template_keeps_the_generic_message(self):
-        # llama-server only warns about this one and keeps starting, so it is not the cause.
+        # llama-server only warns about this one and keeps starting.
         out = (
             "common_chat_templates_init: failed to parse tool use chat template (ignoring it): "
             "lexer: unknown escape character \\q\n"
@@ -2137,7 +2087,7 @@ class TestARejectedTemplateEchoedPastTheTail:
 
     @pytest.mark.parametrize("count", [0, 3, 50, 51, 400])
     def test_other_failures_are_still_classified_from_the_last_50_lines(self, count):
-        # An early line must not start steering the classifier for unrelated failures.
+        # An early line must not steer the classifier for unrelated failures.
         lines = [_OOM_OUT] + [
             f"load_tensors: layer {i} assigned to device CPU" for i in range(count)
         ]
@@ -2153,8 +2103,6 @@ class TestARejectedTemplateEchoedPastTheTail:
 
 
 class TestALoadReportsTheRejectedTemplate:
-    """The load path itself, with llama-server faked: what the caller hands the classifier."""
-
     @pytest.fixture(autouse = True)
     def _studio_home(self, tmp_path, monkeypatch):
         monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))

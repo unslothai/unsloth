@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from unsloth import FastLanguageModel
 from trl import SFTTrainer, SFTConfig
 from datasets import load_dataset

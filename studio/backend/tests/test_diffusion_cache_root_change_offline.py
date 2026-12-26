@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline loads after the Hugging Face cache folder is changed in Settings.
-
-huggingface_hub reads HF_HUB_CACHE once at import, so a running server keeps that root as its default while
-Studio's own lookups move to the new Settings root. Files cached before the change stay in the original root.
-These tests build tiny real pipelines there, switch Settings to an empty root, and load through
-DiffusionBackend.begin_load with local_files_only, as an offline reload does."""
-
 import time
 from pathlib import Path
 
@@ -60,7 +53,6 @@ def _qwen_text_config(hidden: int) -> dict:
 
 
 def _tiny_qwen21():
-    """The diffusers test fixture for Qwen-Image-2.1, with a local tokenizer."""
     from transformers import (
         Qwen2VLImageProcessor,
         Qwen3VLConfig,
@@ -139,7 +131,6 @@ def _tiny_qwen21():
 
 
 def _tiny_krea2():
-    """The diffusers test fixture for Krea-2, with a local tokenizer."""
     from transformers import Qwen3VLConfig, Qwen3VLModel
 
     torch.manual_seed(0)
@@ -261,7 +252,7 @@ def _load_offline(repo: str, **kwargs):
 
 
 def _qwen21_cache(base_root: Path, hosted_root: Path):
-    """A hosted-decoder plan's cache: the base without dense VAE weights, the bf16 decoder in ``hosted_root``."""
+    """The base has no dense VAE weights; the bf16 decoder lives in hosted_root."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion as d

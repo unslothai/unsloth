@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPO / RLOO generation buffer position on resume: TRL 1.19's _prepare_inputs against a simulated Trainer loop (CPU)."""
 
 import ast
 import inspect
@@ -12,7 +11,7 @@ import pytest
 
 RL_REPLACEMENTS = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 
-# TRL 1.19.0 GRPOTrainer._prepare_inputs (RLOO's is the same apart from the vision helpers).
+# TRL 1.19.0 GRPOTrainer._prepare_inputs; RLOO's differs only in the vision helpers.
 TRL_119_PREPARE_INPUTS = """
 def _prepare_inputs(self, generation_batch):
     mode = "train" if self.model.training else "eval"
@@ -209,7 +208,7 @@ def test_installed_trl_source(src):
         pytest.skip("TRL not importable")
     patched = REPLACER("_prepare_inputs", src)
     if TRL_FIXED_MARKER in src:
-        # This TRL restores the position itself: the replacer must leave it unchanged.
+        # A TRL that restores the position itself must be left unchanged.
         assert patched == src
         return
     if "self._buffered_inputs is None" not in src:

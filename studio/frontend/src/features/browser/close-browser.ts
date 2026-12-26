@@ -14,7 +14,6 @@ export function agentUsingBrowser(): boolean {
   );
 }
 
-/** Mid-run, closing floats the model's tab instead (a web browser keeps its page loaded); closing that closes. */
 export function closeOrFloatBrowser(): void {
   const state = useBrowserStore.getState();
   if (state.floating || !agentUsingBrowser()) {

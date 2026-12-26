@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scoped downloads fetch an explicit file list, since a full snapshot would pull tens of GB unused."""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +39,7 @@ REPO = "black-forest-labs/FLUX.1-dev"
 
 @pytest.fixture(autouse = True)
 def _repo_with_no_running_job():
-    """The download registry is process-global, so each test must retire the repo's running jobs."""
+    """The download registry is process-global, so retire the repo's running jobs."""
 
     def _retire():
         for ref in download_lifecycle.active_download_refs(dl._registry, REPO, with_variant = True):
@@ -64,13 +62,12 @@ def _request(**over) -> DownloadModelRequest:
 
 
 def test_scope_keys_apart_from_the_full_snapshot():
-    # The scoped job must not adopt or overwrite the full snapshot's manifest.
     full = dl._download_job_key("black-forest-labs/FLUX.1-dev", None)
     scoped = dl._download_job_key("black-forest-labs/FLUX.1-dev", dl._scope_variant("diffusion"))
     assert full != scoped
     assert scoped.endswith("@diffusion")
     assert is_valid_gguf_variant("@diffusion")
-    # The "@" prefix keeps a scope out of the quant namespace: a job scoped "diffusion" and a quant named "diffusion" stay distinct.
+    # The "@" prefix keeps a scope out of the quant namespace.
     assert dl._download_job_key("org/m", "diffusion") != dl._download_job_key(
         "org/m", dl._scope_variant("diffusion")
     )
@@ -144,7 +141,7 @@ def test_scoped_start_spawns_a_file_scoped_worker(monkeypatch, tmp_path):
 
 
 def test_scoped_files_survive_into_the_registry(monkeypatch):
-    # The XET to HTTP retry rebuilds args from registry metadata, so the file list must be stored.
+    # The XET to HTTP retry rebuilds args from registry metadata, so files must be stored.
     captured: dict = {}
     real_claim = dl._registry.claim
 
@@ -176,7 +173,7 @@ def test_files_manifest_round_trips():
 
 
 def test_a_different_file_set_is_not_adopted(monkeypatch):
-    # Two quants share the "@diffusion" slot; a second one is refused while the first runs.
+    # Two quants share the "@diffusion" slot; the second is refused while the first runs.
     _shared_setup_1(monkeypatch)
 
     key = dl._download_job_key("black-forest-labs/FLUX.1-dev", dl._scope_variant("diffusion"))
@@ -227,7 +224,7 @@ def test_a_start_reports_whether_it_attached_to_a_live_job(monkeypatch):
 
 
 def test_the_http_retry_keeps_the_scoped_file_list_on_the_record(monkeypatch):
-    # The retry reclaims with replace_active, which overwrites stored metadata including the file list.
+    # The retry's replace_active claim overwrites stored metadata, including the file list.
     _shared_setup_1(monkeypatch)
 
     class _Proc:
@@ -265,7 +262,7 @@ def test_the_http_retry_keeps_the_scoped_file_list_on_the_record(monkeypatch):
 
 
 def test_scope_key_stays_derivable_from_the_scope_alone():
-    # The download manager builds this key client-side (it polls and cancels before any server round-trip), so the scope name alone must produce it.
+    # The download manager builds this key client-side, from the scope name alone.
     assert dl._scope_variant("diffusion") == "@diffusion"
     assert dl._scope_variant("video") == "@video"
     assert dl._scope_variant("  ") is None
@@ -320,7 +317,7 @@ def test_an_unavailable_backend_never_blocks_a_download(monkeypatch):
 
 
 def test_active_downloads_publish_the_scoped_file_list(monkeypatch):
-    """An adopting client has no local record of a live job, so the scoped file list must be published."""
+    """An adopting client has no local record of a live job."""
     _shared_setup_1(monkeypatch)
 
     key = dl._download_job_key("black-forest-labs/FLUX.1-dev", dl._scope_variant("diffusion"))

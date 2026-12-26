@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows spells one cached LoRA two ways: a download returns the subfolder with a backslash, a cache hit with "/".
-Loaded adapters are matched by path, so both must resolve to the same string."""
-
 from __future__ import annotations
 
 import threading
@@ -101,7 +98,7 @@ def test_a_second_picture_does_not_load_the_lora_again(two_spellings):
 
 
 def test_a_video_lora_keeps_its_path(two_spellings, monkeypatch):
-    # strength_change_files compares these paths: a difference would load the whole model for a new strength.
+    # strength_change_files compares paths: a difference reloads the whole model.
     monkeypatch.setattr(video_lora, "_fetch_hub_adapter_config", lambda *_a: None)
     monkeypatch.setattr(video_lora, "_unbakeable_feature", lambda _path: None)
     first, second = (
@@ -132,7 +129,7 @@ def test_both_files_of_a_two_expert_lora_keep_their_path(monkeypatch):
 
 
 def test_the_hub_cache_gives_one_path(tmp_path, monkeypatch):
-    # The real Hub functions over a made-up cache: on Windows they return the two spellings by themselves.
+    # Real Hub functions over a fake cache: on Windows they return both spellings.
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
     repo, name = LORA.split(":")

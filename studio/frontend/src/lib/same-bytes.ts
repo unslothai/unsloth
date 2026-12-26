@@ -3,7 +3,6 @@
 
 const COMPARE_CHUNK_BYTES = 1024 * 1024;
 
-// In slices, a word at a time: a 50 MB file never holds the UI thread or both copies whole.
 export async function sameBytes(a: Blob | undefined, b: Blob): Promise<boolean> {
   if (!a || a.size !== b.size) return false;
   for (let start = 0; start < b.size; start += COMPARE_CHUNK_BYTES) {
@@ -13,7 +12,7 @@ export async function sameBytes(a: Blob | undefined, b: Blob): Promise<boolean> 
     try {
       [x, y] = await Promise.all([a.slice(start, end).arrayBuffer(), b.slice(start, end).arrayBuffer()]);
     } catch {
-      // A File changed on disk can't be read: treat as different, so it is replaced.
+      // An unreadable changed File counts as different.
       return false;
     }
     if (!sameBuffer(x, y)) return false;
