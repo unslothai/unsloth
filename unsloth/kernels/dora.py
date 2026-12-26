@@ -21,6 +21,9 @@ PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another devic
 mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
 
+On NVIDIA GPUs dora_norm.py sums the norm of a packed NF4 or 16-bit weight directly in one pass, up to rank 64, and
+the factored norm is the fallback (UNSLOTH_DORA_ONE_PASS_NORM=0 always uses it).
+
 The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
 version / storage of lora_A, lora_B, base weight or fp8 scales, scaling or dtype changes; .data writes bump no version.
 """
@@ -53,7 +56,14 @@ __all__ = [
     "invalidate_dora_norm_cache",
 ]
 
-STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0, "dequant_skipped": 0}
+STATS = {
+    "factored": 0,
+    "fallback": 0,
+    "norm": 0,
+    "norm_cached": 0,
+    "dequant_skipped": 0,
+    "one_pass": 0,
+}
 
 
 def _count(key):
@@ -620,6 +630,45 @@ def _unpack_nf4(base_weight, shape, tensors, sizes, dtype):
     return U.fast_dequantize(O._float_packed_as_uint8(base_weight), state)
 
 
+_ONE_PASS_NORM = os.environ.get("UNSLOTH_DORA_ONE_PASS_NORM", "1") != "0"
+_ROW_NORM = None  # dora_norm.dora_row_norm, imported at the first use; False where it cannot run
+
+
+def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed):
+    """The norm in one pass over the packed or 16-bit weight, None where the kernel does not apply."""
+    global _ROW_NORM
+    device = base_weight.device if weight is None else weight.device
+    if not _ONE_PASS_NORM or triton is None or device.type != "cuda" or _ROW_NORM is False:
+        return None
+    if _ROW_NORM is None:
+        try:
+            from .dora_norm import dora_row_norm
+        except Exception:  # loaded as a standalone file (tests)
+            _ROW_NORM = False
+            return None
+        _ROW_NORM = dora_row_norm
+    nf4 = None
+    if weight is None:
+        (absmax, code, *nested), sizes, wdtype = packed
+        nf4 = (absmax, code, *(nested or (None, None, None)), *sizes, wdtype)
+        weight = base_weight
+    try:
+        norm = _ROW_NORM(weight, lora_A_weight, lora_B_weight, scaling, dtype, nf4)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as e:
+        _ROW_NORM = False
+        import warnings
+
+        warnings.warn(
+            f"Unsloth: DoRA one pass norm failed ({e!r}); using the factored norm from now on."
+        )
+        return None
+    if norm is not None:
+        STATS["one_pass"] += 1
+    return norm
+
+
 def _cached_norm(
     weight,
     lora_A_weight,
@@ -659,12 +708,14 @@ def _cached_norm(
         STATS["norm_cached"] += 1
         return hit[5]
     STATS["norm"] += 1
-    if weight is None:
-        weight = _unpack_nf4(base_weight, shape, *packed)
-    base_norm = _cached_base_norm(weight, base_weight, scales)
-    norm = factored_dora_weight_norm(
-        weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
-    )
+    norm = _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed)
+    if norm is None:
+        if weight is None:
+            weight = _unpack_nf4(base_weight, shape, *packed)
+        base_norm = _cached_base_norm(weight, base_weight, scales)
+        norm = factored_dora_weight_norm(
+            weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
+        )
     if entry is None or entry[1]() is not lora_A_weight:
         weakref.finalize(lora_A_weight, _NORM_ENTRIES.pop, a_id, None)
     _NORM_ENTRIES[a_id] = (
