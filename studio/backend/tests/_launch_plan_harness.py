@@ -2806,7 +2806,9 @@ def summary(row, models_dir = None):
             )
         )
     env = {
-        k: v
+        k: re.sub(
+            r"^.*[\\/]home\d*[\\/](?=studio[\\/])", "@HOME@/", str(v)
+        )  # the folder of this run
         for k, v in (row.get("env_added") or {}).items()
         if k.startswith(_ENV_KEEP_PREFIX) and k not in ("LD_LIBRARY_PATH",)
     }
