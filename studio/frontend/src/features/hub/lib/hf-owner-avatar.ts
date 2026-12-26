@@ -93,7 +93,7 @@ function hydratePersistedAvatars(): void {
       }
     }
   } catch {
-    // Ignore corrupt/inaccessible storage.
+    // Ignore broken storage.
   }
 }
 

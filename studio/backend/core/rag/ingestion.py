@@ -436,6 +436,30 @@ def _embed_all(
     return vectors, identity
 
 
+def _mostly_unread(unread: int, pages: list) -> bool:
+    return unread > 0 and 2 * unread > len(pages)
+
+
+def _scan_readers(ocr: bool | None, caption: bool | None) -> set[str]:
+    """What can read scanned pages right now; captioning a scanned page also reads its text."""
+    ocr_on = config.OCR_SCANNED if ocr is None else ocr
+    caption_on = config.CAPTION_IMAGES if caption is None else caption
+    readers = {"tesseract"} if ocr_on and pdf_ocr.local_ocr_configured() else set()
+    if (ocr_on or caption_on) and captioner.vision_endpoint() is not None:
+        readers |= {name for name, on in (("vision", ocr_on), ("caption", caption_on)) if on}
+    return readers
+
+
+def can_reread(
+    doc: dict,
+    ocr: bool | None = None,
+    caption: bool | None = None,
+) -> bool:
+    """Whether pages were left unread and something can read scans that has not tried this file."""
+    unread = json.loads(doc.get("unread_pages") or "null")
+    return bool(unread) and not _scan_readers(ocr, caption) <= set(unread.get("tried", ()))
+
+
 def _ocr_scanned_pages(
     pages: list,
     stored_path: str,
@@ -599,7 +623,11 @@ def _finish_document(
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+    row = conn.execute("SELECT unread_pages FROM documents WHERE id=?", (document_id,)).fetchone()
+    _emit(
+        job_id,
+        {"type": "complete", "num_chunks": len(chunks), "unread_pages": store.unread_pages(row)},
+    )
 
 
 def media_chunks(items: list, count) -> list[chunking.Chunk]:
@@ -718,11 +746,11 @@ def _run(
             can_caption = caption_on and captioner.vision_endpoint() is not None
             # pages_with_figures checks the limit after appending the first page.
             caption_limit = max(1, config.CAPTION_MAX_PAGES) if can_caption else 0
-            if len(scanned_pages) > limit + caption_limit:
-                if ocr_on:
-                    _progress(conn, job_id, "ocr", 0.25)
-                elif can_caption:
-                    _progress(conn, job_id, "captioning", 0.4)
+            if ocr_on:
+                _progress(conn, job_id, "ocr", 0.25)
+            elif can_caption:
+                _progress(conn, job_id, "captioning", 0.4)
+            if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:
                     try:
@@ -739,6 +767,9 @@ def _run(
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
                 raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
+            if _abort_if_document_deleted(conn, job_id, document_id):
+                return
+            conn.rollback()
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(
                 pages, stored_path, conn, job_id, ocr = ocr, scope = scope
@@ -796,13 +827,17 @@ def _run(
                 pages = captioner.splice_captions(pages, captions)
                 ocred.update(complete_captions)
 
-        if scanned_pages - ocred:
+        unread = scanned_pages - ocred
+        if _mostly_unread(len(unread), pages):
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                 conn.rollback()
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(scanned_pages - ocred)
+            raise pdf_ocr.unreadable_pages_error(unread)
+        store.set_document_unread_pages(
+            conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
+        )
 
         _progress(conn, job_id, "chunking", 0.6)
         count = embeddings.token_counter(model_name)
@@ -970,7 +1005,8 @@ def start_ingestion(
                     doc.get("embedding_model"), effective_identity
                 )
             )
-            if empty_completed or stale_model or in_progress:
+            unread_scans = doc is not None and can_reread(doc, ocr, caption)
+            if empty_completed or stale_model or in_progress or unread_scans:
                 replaces = (existing, doc.get("stored_path"))
             else:
                 job_id = _new_job(conn, existing, scope, status = "completed", progress = 1.0)
@@ -979,7 +1015,12 @@ def start_ingestion(
                     _jobs[account_key(job_id)] = queue.Queue()
                 _emit(
                     job_id,
-                    {"type": "complete", "num_chunks": doc.get("num_chunks") or 0, "deduped": True},
+                    {
+                        "type": "complete",
+                        "num_chunks": doc.get("num_chunks") or 0,
+                        "unread_pages": store.unread_pages(doc),
+                        "deduped": True,
+                    },
                 )
                 _emit(job_id, None)
                 return existing, job_id
@@ -990,7 +1031,7 @@ def start_ingestion(
 
         if reuse_identical and not dedupe:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if donor is not None:
+            if donor is not None and not can_reread(donor, ocr, caption):
                 conn.execute("SAVEPOINT reuse_identical")
                 reused_id = store.create_document(
                     conn,
@@ -1028,8 +1069,8 @@ def start_ingestion(
                 else:
                     conn.execute("RELEASE reuse_identical")
                     conn.execute(
-                        "UPDATE documents SET num_chunks=? WHERE id=?",
-                        (donor_chunks, reused_id),
+                        "UPDATE documents SET num_chunks=?, unread_pages=? WHERE id=?",
+                        (donor_chunks, donor.get("unread_pages"), reused_id),
                     )
                     job_id = _new_job(conn, reused_id, scope, status = "completed", progress = 1.0)
                     with _jobs_lock:
@@ -1265,7 +1306,7 @@ def get_job_status(job_id: str) -> dict | None:
     conn = rag_db.get_connection()
     try:
         row = conn.execute(
-            "SELECT j.*, d.num_chunks AS num_chunks FROM ingestion_jobs j "
+            "SELECT j.*, d.num_chunks AS num_chunks, d.unread_pages FROM ingestion_jobs j "
             "LEFT JOIN documents d ON d.id = j.document_id WHERE j.id=?",
             (job_id,),
         ).fetchone()

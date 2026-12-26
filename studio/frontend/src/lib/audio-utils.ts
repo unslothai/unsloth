@@ -31,7 +31,7 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
-// Match _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
+// Match _MAX_AUDIO_SECONDS in routes/inference.py.
 const MAX_AUDIO_MINUTES = 30;
 const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
 const AUDIO_PROBE_TIMEOUT_MS = 2000;
@@ -59,7 +59,7 @@ export async function getAudioLengthError(file: File): Promise<string | null> {
   }
 }
 
-// Match _MAX_AUDIO_CLIPS_PER_REQUEST; size cap is shared.
+// Match _MAX_AUDIO_CLIPS_PER_REQUEST.
 export const MAX_AUDIO_FILES = 8;
 
 export function maxAudioFilesFor(

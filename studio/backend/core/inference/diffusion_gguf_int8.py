@@ -13,7 +13,7 @@ import weakref
 from typing import Any, Callable, Optional
 
 GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
-# INT8 adds little error to a GGUF of at most 4 bits; wider files lose more.
+# INT8 adds little error up to 4 bits; wider files lose more.
 MAX_GGUF_BITS = 4
 # Add a family only after comparing its pictures with bf16.
 FAMILIES = frozenset(
@@ -29,12 +29,12 @@ FAMILIES = frozenset(
         "flux.1-kontext",
     }
 )
-# These families' INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates the layers it takes.
+# Their INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates.
 ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit", "flux.1", "flux.1-kontext"})
 NOT_COMPARED = frozenset({"nvidia/Qwen-Image-Flash"})
-# Kept out by name. Krea-dev: pictures not compared. schnell: 4 steps save less than the kernel checks of each start cost.
+# Krea-dev: pictures not compared. schnell: 4 steps save less than each start's kernel checks cost.
 NOT_COMPARED_NAMES = {"flux.1": ("krea", "schnell")}
-# Of these families only this release was compared; others run as stored.
+# Family's only compared release; others run as stored.
 COMPARED_RELEASE = {"qwen-image-edit": "qwen-image-edit-2511"}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
@@ -64,7 +64,7 @@ def takes(
     base_repo: Optional[str],
     *names: Optional[str],
 ) -> bool:
-    """A klein 9B KV or Krea-dev file can have the stock model as base_repo, so names must carry its own repo and base."""
+    """A klein 9B KV or Krea-dev file can have the stock base_repo: names must carry its own repo and base."""
     import torch
 
     from .diffusion_families import family_pipeline_class, named_variant_base
@@ -94,7 +94,7 @@ def _kept_out_by_name(fam: Any, *names: Optional[str]) -> bool:
     from .family_name_match import model_identity
 
     keys = NOT_COMPARED_NAMES.get(fam.name, ())
-    # A dev file whose model card cannot be read gets the family's default base, which is schnell.
+    # A dev file with an unreadable model card gets the default base, schnell.
     own = tuple(n for n in names if canonical_base(n) != fam.base_repo)
     if _first_variant(fam.transformer_config_variants, own):
         names = own
@@ -213,7 +213,7 @@ def waits_for_check(pipe: Any) -> bool:
 
 
 IDLE_CHECK_S = 3.0
-# A kernel compiling when Generate is clicked finishes beside the picture, so few at a time.
+# A kernel compiling at Generate finishes beside the picture, so few at a time.
 IDLE_BUILD_THREADS = 2
 
 
@@ -241,7 +241,7 @@ def check_on_idle(
     engaged: Callable[[], None],
     logger: Any = None,
 ) -> Any:
-    """Runs the kernel checks on a thread once idle: builds run without the render lock, the checks hold it."""
+    """Once idle, on a thread: builds run without the render lock, checks hold it."""
     from core.rag.conversation_archive import inference_holders
 
     from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
@@ -331,7 +331,7 @@ def _check(
         if why is None:
             gguf_rotq.prepare([module for module, _mark in marks()], index)
         _note_checked(index)
-        stop_point()  # a request that came meanwhile renders all its pictures on the model as found
+        stop_point()  # a request that came meanwhile renders on the model as found
         pipe = held()
         if pipe is not None:
             waiting = pipe.__dict__.pop(_HELD_ATTR, None) or ()

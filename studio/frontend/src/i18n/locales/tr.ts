@@ -3301,6 +3301,7 @@ export const tr = {
         moreModels: "Daha fazla model",
         pinMoreModels: "Daha fazla model sabitle",
         defaultTag: "Varsayılan",
+        multilingualTag: "Çok dilli · Daha doğru",
         localModel: "Yerel model",
         switched: "Gömme modeli ayarlandı: {model}",
         switchedNeedsDownload: "{model} henüz indirilmedi",
@@ -3320,6 +3321,19 @@ export const tr = {
         deviceGpu: "GPU",
         deviceLocked: "Şunun tarafından ayarlandı: {name}",
         deviceSaveError: "Gömme aygıtı değiştirilemedi",
+        rerank: {
+          label: "Sonuçları yeniden sırala",
+          description:
+            "İkinci bir küçük model, sohbet okumadan önce en iyi eşleşmeleri başa alır.",
+          hint:
+            "En çok, dosyalarınız İngilizce olmadığında veya birçok bölüm neredeyse aynı şeyi söylediğinde yardımcı olur. Her soruya GPU'da yaklaşık bir saniye, CPU'da yaklaşık 10 saniye ekler. Belgelerde arama yaptığınızda yüklenir ve birkaç dakika kullanılmayınca bellekten çıkar.",
+          downloadSize: "Açıldığında {size} indirir",
+          downloading: "İndiriliyor: {done} / {total}",
+          unfinished: "İndirme tamamlanmadı.",
+          retry: "Yeniden dene",
+          loadError: "Yeniden sıralama ayarı yüklenemedi",
+          saveError: "Yeniden sıralama ayarı kaydedilemedi",
+        },
       },
       storage: {
         sectionTitle: "Depolama",

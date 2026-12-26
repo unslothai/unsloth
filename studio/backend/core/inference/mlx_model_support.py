@@ -11,7 +11,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# mlx-vlm's added "No module named ...drafters.<type>" is a registry search, not a drafter load (#18972).
+# mlx-vlm's "No module named ...drafters.<type>" is no drafter load (#18972).
 _UPSTREAM_UNSUPPORTED = re.compile(r"Model type ([A-Za-z0-9_.\-]+) not supported")
 
 _FAMILY_HINTS = {
@@ -67,7 +67,7 @@ def install_mlx_model_aliases() -> None:
     try:
         from core.inference.mlx_qwen4_moe import patch_qwen4_moe
 
-        # Unfused: unsloth-zoo's Fast Verify, DFlash2 and MTP target mlx-vlm's qwen4_exp.
+        # Unfused: Fast Verify, DFlash2 and MTP target mlx-vlm's qwen4_exp.
         patch_qwen4_moe(fused_default = False)
     except Exception as exc:  # noqa: BLE001
         logger.debug("MLX model aliases not installed: %s", exc)

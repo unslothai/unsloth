@@ -1314,8 +1314,7 @@ function isH3PipelinePick(repoId: string, kind: VideoLoadOptions["kind"], family
   return leaf === H3_BF16_REPO.split("/")[1].toLowerCase();
 }
 
-// What a pick optimistically replaced, so a load that never takes can put it all back. The
-// quant label and the recipe move together at pick time, so they roll back together.
+// What a pick optimistically replaced, restored if the load never takes. Quant label and recipe roll back together.
 type PickRevert = {
   prev: string | null;
   steps: number;
@@ -4125,14 +4124,14 @@ function VideoGenerator({
       try {
         setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
         setQuant(null);
-        // Wait for any in-flight load start to finish, or the older handler skips its compensating unload
-        // and leaves a large load running with no cancel.
+        // Wait for an in-flight load start, or the older handler skips its compensating unload and
+        // leaves a large load running with no cancel.
         const pending = pendingStart.current;
         if (pending) {
           try {
             await pending;
           } catch {
-            // Its own handler reports the failure; this only waits for the window to close.
+            // Its own handler reports the failure.
           }
         }
         // Restored tracking means the compensating unload failed and the load still runs.
@@ -4360,8 +4359,7 @@ function VideoGenerator({
     admitting.current = false;
     if (cancelOnAdmit.current) {
       cancelOnAdmit.current = false;
-      // Cancel was pressed while the POST was in flight: stop exactly the clip it created. The
-      // follow below then reads its cancelled outcome and clears the page.
+      // Cancel was pressed while the POST was in flight: stop exactly the clip it created.
       if (accepted.video_id) {
         try {
           await cancelVideoGeneration(accepted.video_id);

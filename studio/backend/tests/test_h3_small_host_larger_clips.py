@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 INT8, 16 GB card, 32 GB PC: larger and longer clips keep the blocks their streamed decode leaves room for."""
+"""Larger clips keep the blocks their streamed decode leaves room for."""
 
 import functools
 import os
@@ -28,7 +28,7 @@ from test_h3_video_preload_host_ram import GB, host  # noqa: E402,F401
 from utils import hardware  # noqa: E402
 from utils.paths import path_utils  # noqa: E402
 
-# RTX 5070 Ti in a PC with 31 GB of RAM: free card memory for a clip, blocks on the card, free RAM.
+# RTX 5070 Ti, 31 GB RAM: free card GB, blocks on card, free RAM
 CARD_GB, ON_CARD, RAM_GB = 15.82, 15, 29.9
 
 
@@ -54,7 +54,7 @@ def _render(
     on_card = ON_CARD,
     given_back = True,
 ):
-    """generate() with the real decoder class (tiny) up to the first step; returns the block moves."""
+    """Up to the first step; returns the block moves."""
     from diffusers.video_processor import VideoProcessor
 
     residency = _Residency(on_card = on_card)
@@ -108,9 +108,7 @@ def _render(
         return residency.moves
     except RuntimeError as exc:
         assert all(a == b for a, b in residency.moves), "blocks moved before the refusal"
-        assert (
-            v.video_failure_detail(exc) == f"Video generation failed. {exc}"
-        )  # the page shows all of it
+        assert v.video_failure_detail(exc) == f"Video generation failed. {exc}"
         return str(exc)
     raise AssertionError("the render reached neither the refusal nor its first step")
 
@@ -133,7 +131,7 @@ def test_a_16_gb_card_renders_the_sizes_a_12_gb_card_does(host, monkeypatch, siz
 
 @pytest.mark.parametrize("size", [(1344, 768, 124), (864, 480, 345)])
 def test_the_12_gb_card_in_the_same_pc_keeps_its_blocks(host, monkeypatch, size):
-    """It passes without the lower price, so nothing changes there: as rendered on an RTX 3080 Ti."""
+    """Passes without the lower price, so nothing changes."""
     _pc(host, total_gb = 32.25, ram_gb = 31.0)
     monkeypatch.setattr(_Residency, "budgeted_pins", True)
     blocks = 1 if size == (1344, 768, 124) else 0
@@ -150,7 +148,7 @@ def test_clips_that_render_today_keep_their_blocks(host, monkeypatch, size, bloc
 
 @pytest.mark.parametrize("size, blocks", [((1024, 768, 124), 11), ((864, 480, 243), 11)])
 def test_a_first_fit_keeps_the_blocks_of_a_clip_that_renders_today(host, monkeypatch, size, blocks):
-    """No block has given its RAM copy back yet, so what the plan gives back is only known after the fit."""
+    """What the plan gives back is only known after the fit."""
     _pc(host)
     assert _render(monkeypatch, size, on_card = 0, given_back = False) == [(0, blocks)]
 
@@ -212,7 +210,7 @@ def test_a_clip_that_is_still_refused_names_one_that_renders(host, monkeypatch, 
     _pc(host)
     message = _render(monkeypatch, size)
     assert "GB available system RAM" in message
-    assert message.endswith(f"GB is available. {fits}")  # this GGUF does not fit here
+    assert message.endswith(f"GB is available. {fits}")
     seconds, width, height = (int(n) for n in re.findall(r"\d+", fits))
     frames = {5: 124, 10: 243}[seconds]
     assert len(_render(monkeypatch, (width, height, frames))) == 1
@@ -270,7 +268,7 @@ def test_references_and_batches_get_no_lower_price(host, monkeypatch):
 
 
 def test_the_price_of_a_larger_clip_covers_the_peaks_measured_on_a_12_gb_card():
-    """Whole-card MiB on an RTX 3080 Ti (Dec 25) with no block on the card, decode included."""
+    """Whole-card MiB on an RTX 3080 Ti, no block on the card, decode included."""
     from core.inference.video_minimax_h3_residency import h3_phase_need_gb
     for size, peak_mib in {(1344, 768, 124): 7552, (864, 480, 345): 7472}.items():
         need = h3_phase_need_gb(*size, te_streamed_gb = 3.0, sink_vae_gb = VAES_GB)

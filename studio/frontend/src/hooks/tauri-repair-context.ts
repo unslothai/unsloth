@@ -5,7 +5,7 @@ import { createContext, useContext } from "react";
 
 export type TauriRepairController = {
   repairInstall: () => Promise<void>;
-  /** Hide repair for external servers: startRepair switches screens before refusing. */
+  /** If true, hide repair: refuses after screen switch */
   isExternalServer: boolean;
 };
 

@@ -113,6 +113,7 @@ import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
+import { kbRagScope } from "../utils/rag-source";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
@@ -2730,7 +2731,7 @@ export async function buildLocalTokenCountExtras(
       ? {
           rag_scope: {
             ...(ragEnabled && ragSource.type === "kb"
-              ? { kb_id: ragSource.kbId }
+              ? kbRagScope(ragSource)
               : ragEnabled && threadId
                 ? { thread_id: threadId }
                 : {}),
@@ -5014,7 +5015,7 @@ async function deepResearchRunSettings(
     runtime.ragEnabled || projectRagEnabled
       ? {
           ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
-            ? { kb_id: runtime.ragSource.kbId }
+            ? kbRagScope(runtime.ragSource)
             : runtime.ragEnabled
               ? { thread_id: threadId }
               : {}),
@@ -7690,7 +7691,7 @@ export function createOpenAIStreamAdapter(
                       ? {
                           rag_scope: {
                             ...(ragEnabled && ragSource.type === "kb"
-                              ? { kb_id: ragSource.kbId }
+                              ? kbRagScope(ragSource)
                               : ragEnabled && resolvedThreadId
                                 ? { thread_id: resolvedThreadId }
                                 : {}),
@@ -7897,7 +7898,7 @@ export function createOpenAIStreamAdapter(
                     ? {
                         rag_scope: {
                           ...(ragEnabled && ragSource.type === "kb"
-                            ? { kb_id: ragSource.kbId }
+                            ? kbRagScope(ragSource)
                             : ragEnabled && resolvedThreadId
                               ? { thread_id: resolvedThreadId }
                               : {}),

@@ -10,7 +10,7 @@ export type RemoteHistoryRevision = {
 
 export type RemoteHistoryWatcher = {
   threadId?: () => string | null | undefined;
-  /** False defers the change (a run here, an open edit). */
+  /** False defers the change. */
   isIdle?: () => boolean;
   /** False keeps the change pending. */
   onThreadChanged?: () => Promise<boolean> | undefined;
@@ -102,7 +102,7 @@ export function createRemoteHistorySync(
       historyRevision !== null &&
       result.revision < historyRevision
     ) {
-      // Stale snapshot: an own write passed it.
+      // Stale: an own write passed it.
     } else {
       if (historyRevision !== null && result.revision !== historyRevision) {
         historySynced = true;
