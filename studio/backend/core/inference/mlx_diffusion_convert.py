@@ -19,6 +19,8 @@ import numpy as np
 from loggers import get_logger
 
 from .mlx_diffusion_copies import (
+    MARKER_FILENAME,
+    OUTPUT_FILENAME,
     CopyLease,
     copies_root,
     file_key_of,
@@ -35,8 +37,6 @@ MFLUX_VERSION = "0.24.0" if sys.version_info >= (3, 11) else "0.22.0"
 # Both share the Z-Image weight layout, so a converted GGUF serves either.
 MFLUX_COMPATIBLE_VERSIONS = frozenset({"0.22.0", "0.24.0"})
 GROUP_SIZE = 32
-OUTPUT_FILENAME = "0.safetensors"
-MARKER_FILENAME = "unsloth_mlx_convert.json"
 
 CONVERTIBLE_TYPES = frozenset(
     {"Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "BF16", "F16", "F32"}
@@ -596,9 +596,7 @@ def convert_gguf_to_mflux(
     target_dir.mkdir(parents = True, exist_ok = True)
     final = target_dir / OUTPUT_FILENAME
     marker = target_dir / MARKER_FILENAME
-    # A stale marker must not vouch for the file this run is about to replace.
-    with _suppress_missing():
-        marker.unlink()
+    _remove_crashed_parts(target_dir)
     tmp = target_dir / f".{OUTPUT_FILENAME}.{os.getpid()}.tmp"
     total = len(jobs)
     written = 0
@@ -622,6 +620,9 @@ def convert_gguf_to_mflux(
                     written += data.nbytes
                 if progress is not None:
                     progress(index + 1, total)
+        # A stale marker must not vouch for the file this run is about to replace.
+        with _suppress_missing():
+            marker.unlink()
         os.replace(tmp, final)
     except BaseException:
         with _suppress_missing():
@@ -647,6 +648,17 @@ def convert_gguf_to_mflux(
     marker_tmp.write_text(json.dumps(summary, indent = 1), encoding = "utf-8")
     os.replace(marker_tmp, marker)
     return summary
+
+
+def _remove_crashed_parts(target_dir: Path) -> None:
+    import psutil
+    for part in target_dir.glob(".*.tmp"):
+        name = re.fullmatch(
+            rf"\.(?:{re.escape(OUTPUT_FILENAME)}|{re.escape(MARKER_FILENAME)})\.(\d+)\.tmp",
+            part.name,
+        )
+        if name and not psutil.pid_exists(int(name[1])):
+            part.unlink(missing_ok = True)
 
 
 class _suppress_missing:
@@ -701,14 +713,11 @@ def conversion_complete(
 
 
 def _copies_of_same_file(out_dir: Path) -> list[Path]:
-    repo_id, at, _revision = out_dir.parent.name.rpartition("@")
-    if not at:
-        return []
-    return [
-        copy
-        for copy in list_copies(out_dir.parent.parent, [repo_id])
-        if copy != out_dir and file_key_of(copy) == file_key_of(out_dir)
-    ]
+    def source(copy: Path) -> tuple[str, str]:
+        return copy.parent.name.rpartition("@")[0].casefold(), file_key_of(copy)
+
+    copies = list_copies(out_dir.parent.parent)
+    return [copy for copy in copies if copy != out_dir and source(copy) == source(out_dir)]
 
 
 def claim_copy(out_dir: Path, *, source_path: os.PathLike | str) -> tuple[Path, CopyLease]:

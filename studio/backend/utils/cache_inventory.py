@@ -454,24 +454,33 @@ def _mlx_diffusion_refusal() -> Optional[str]:
     return None
 
 
+def _measure_mlx_diffusion() -> tuple[int, int]:
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies
+    copies = [copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)]
+    return copy_bytes(copies), len(copies)
+
+
 def _purge_mlx_diffusion() -> PurgeOutcome:
     """Copy by copy: a loaded model, in any Studio process, reads its text encoder from its copy for every prompt."""
-    from core.inference.mlx_diffusion_copies import list_copies, remove_copy
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies, remove_copy
 
     refusal = _mlx_diffusion_refusal()
     if refusal is not None:
         return PurgeOutcome(errors = [refusal])
     outcome = PurgeOutcome()
-    for root in _mlx_diffusion_dirs():
-        before = _measure_root(root)[0]
-        for copy in list_copies(root):
+    for copy in (copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)):
+        before = copy_bytes([copy])
+        try:
             if remove_copy(copy):
                 outcome.removed_entries += 1
-            elif not outcome.errors:
+            else:
                 outcome.errors.append(
                     "A loaded image model is using its converted copy, so it was left in place."
                 )
-        outcome.freed_bytes += max(0, before - _measure_root(root)[0])
+        except OSError as exc:
+            outcome.errors.append(f"Could not remove {copy}: {exc}")
+        outcome.freed_bytes += max(0, before - copy_bytes([copy]))
+    outcome.errors = list(dict.fromkeys(outcome.errors))
     return outcome
 
 
@@ -503,6 +512,7 @@ CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
         False,
         _mlx_diffusion_dirs,
         custom_purge = _purge_mlx_diffusion,
+        custom_measure = _measure_mlx_diffusion,
         custom_block = _mlx_diffusion_refusal,
     ),
     CacheDefinition("hf_xet", GROUP_MODELS, False, _hf_xet_dirs),

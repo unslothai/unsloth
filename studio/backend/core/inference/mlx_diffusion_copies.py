@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
-import shutil
+import unicodedata
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -17,9 +18,25 @@ except ImportError:  # Windows, where the MLX engine never runs
     fcntl = None
 
 from loggers import get_logger
-from utils.cache_inventory import _is_junction
+from utils.cache_inventory import LinkLedger, _is_junction
 
 logger = get_logger(__name__)
+
+OUTPUT_FILENAME = "0.safetensors"
+MARKER_FILENAME = "unsloth_mlx_convert.json"
+_MAX_NAME = 200  # leaves room in a 255 byte folder name for the hash and the revision
+
+_REPO_FOLDER = re.compile(r"[A-Za-z0-9._@~-]+@[A-Za-z0-9._~-]+")
+_COPY_FOLDER = re.compile(r"[A-Za-z0-9._@~-]+-d\d+-(?:bf16|f16)")
+# "._" files and .DS_Store are written by macOS itself.
+_OWN_FILES = re.compile(
+    r"\.DS_Store|(?:\._)?unsloth_text_encoder_q\d+-[0-9a-f]{12}\.safetensors(?:\.partial\.safetensors)?"
+)
+_OWN_LINKS = re.compile(r"(?:\._)?(?:text_encoder|tokenizer|vae)")
+_OWN_TRANSFORMER_FILES = re.compile(
+    rf"\.DS_Store|(?:\._)?(?:{re.escape(OUTPUT_FILENAME)}|{re.escape(MARKER_FILENAME)})"
+    rf"|(?:\._)?\.(?:{re.escape(OUTPUT_FILENAME)}|{re.escape(MARKER_FILENAME)})\.\d+\.tmp"
+)
 
 
 def copies_root() -> Path:
@@ -28,8 +45,15 @@ def copies_root() -> Path:
 
 
 def safe_name(text: str) -> str:
-    out = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(text).replace("\\", "/").replace("/", "--"))
-    return "_" if out in ("", ".", "..") else out
+    """Two sources never share a name: one that loses characters here also carries a hash of the full text."""
+    text = str(text).replace("\\", "/")
+    out = re.sub(r"[^A-Za-z0-9._@-]+", "_", text.replace("/", "--"))
+    if out in ("", ".", ".."):
+        out = "_"
+    if re.search(r"[^A-Za-z0-9._@/-]|--|-/|/-", text) or len(out) > _MAX_NAME or out == "_":
+        full = unicodedata.normalize("NFC", text).casefold().encode("utf-8", "surrogatepass")
+        out = f"{out[:_MAX_NAME]}~{hashlib.sha256(full).hexdigest()[:8]}"
+    return out
 
 
 def file_key(gguf_filename: str) -> str:
@@ -52,16 +76,60 @@ def _folders(path: Path) -> list[Path]:
 
 
 def list_copies(root: Path, repo_ids: Optional[Iterable[str]] = None) -> list[Path]:
-    """Every <repo>@<commit>/<file>-d<bits>-<dtype> folder below root, links left out."""
+    """Every <repo>@<commit>/<file>-d<bits>-<dtype> folder below root, links and other folders left out."""
     if _is_link(root):
         return []
     wanted = None if repo_ids is None else {safe_name(r).casefold() for r in repo_ids}
     return [
         copy
         for repo in _folders(root)
+        if _REPO_FOLDER.fullmatch(repo.name)
         if wanted is None or repo.name.rpartition("@")[0].casefold() in wanted
         for copy in _folders(repo)
+        if _COPY_FOLDER.fullmatch(copy.name)
     ]
+
+
+def _own_files(copy: Path) -> list[Path]:
+    """What Studio and macOS put into a copy, the marker first; a link stands for itself, never its target."""
+    transformer = copy / "transformer"
+    found = []
+    for folder, files in ((copy, _OWN_FILES), (transformer, _OWN_TRANSFORMER_FILES)):
+        if folder is transformer and _is_link(transformer):
+            found.append(transformer)
+            continue
+        try:
+            entries = sorted(folder.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        found += [
+            path
+            for path in entries
+            if (files.fullmatch(path.name) and (path.is_symlink() or path.is_file()))
+            or (
+                folder is copy
+                and _OWN_LINKS.fullmatch(path.name)
+                and (_is_link(path) or path.name.startswith("._"))
+            )
+        ]
+    return sorted(found, key = lambda path: path.name != MARKER_FILENAME)
+
+
+def copy_bytes(copies: Iterable[Path]) -> int:
+    """What remove_copy() frees for these folders."""
+    ledger = LinkLedger()
+    for copy in copies:
+        try:
+            files = _own_files(copy)
+        except OSError:
+            continue
+        for path in files:
+            try:
+                if not _is_link(path):
+                    ledger.add(os.stat(path, follow_symlinks = False))
+            except OSError:
+                pass
+    return ledger.freeable_bytes()
 
 
 def _is_open_at(fd: int, path: Path) -> bool:
@@ -109,7 +177,10 @@ class CopyLease:
 
 
 def remove_copy(copy: Path) -> bool:
-    """Delete one folder from list_copies(); False when it stays because a Studio process uses it."""
+    """Delete Studio's own files in one folder from list_copies(); False while a Studio process uses it.
+
+    Raises OSError when the disk refuses, with whatever is left behind no longer counting as a copy.
+    """
     fd = None
     try:
         if _is_link(copy):
@@ -119,19 +190,20 @@ def remove_copy(copy: Path) -> bool:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not _is_open_at(fd, copy):
                 return False
-        # Links inside (the base model's text encoder and VAE) are unlinked, never followed.
-        shutil.rmtree(copy)
+        for path in _own_files(copy):
+            path.unlink(missing_ok = True)
+        for folder in (copy / "transformer", copy, copy.parent):
+            try:
+                folder.rmdir()
+            except OSError:  # gone, or it holds files that are not Studio's
+                pass
     except FileNotFoundError:
         return True
-    except OSError as exc:
-        logger.debug("mlx_diffusion.copy_kept: %s", exc)
+    except BlockingIOError:
+        logger.debug("mlx_diffusion.copy_in_use: %s/%s", copy.parent.name, copy.name)
         return False
     finally:
         if fd is not None:
             os.close(fd)
-    try:
-        copy.parent.rmdir()
-    except OSError:  # it holds other copies
-        pass
     logger.info("mlx_diffusion.copy_removed: %s/%s", copy.parent.name, copy.name)
     return True

@@ -17,6 +17,7 @@ import pytest
 
 from core.inference import mlx_diffusion_backend as mb
 from core.inference import mlx_diffusion_convert as conv
+from core.inference import mlx_diffusion_copies as copies
 from hub.services.models import account_access, deletion, local_model_actions
 from hub.utils import hf_cache_state
 from utils import cache_inventory
@@ -381,3 +382,258 @@ def test_deleting_a_local_file_or_folder_takes_its_copies(home):
     assert not first.exists() and second.is_dir()
     local_model_actions._remove_mlx_copies(folder)
     assert not second.exists()
+
+
+ODD_NAMES = [
+    ("/Users/me/モデル", "/Users/me/模型"),
+    ("/Users/me/my models", "/Users/me/my_models"),
+    ("/Users/me/a--b", "/Users/me/a/b"),
+    ("/Users/me/" + "x" * 300 + "1", "/Users/me/" + "x" * 300 + "2"),
+    ("/Users/me/🎨", "/Users/me/🖼"),
+]
+
+
+@pytest.mark.parametrize(("one", "two"), ODD_NAMES)
+def test_odd_names_never_share_a_copy(home, one, two):
+    source = _source(home / "hub", "a1", Q4)
+    mine, other = _copy("local-1-1", Q4, source, repo = one), _copy("local-2-2", Q4, source, repo = two)
+    conv.remove_replaced_copies(other, source_path = source)
+    assert mine.is_dir() and copies.list_copies(copies.copies_root(), [one]) == [mine]
+    first, second = (Path(p).name + ".gguf" for p in (one, two))
+    mine, other = _copy("a1", first, source), _copy("b2", second, source)
+    if first != second:
+        conv.remove_replaced_copies(other, source_path = source)
+        assert mine.is_dir() and copies.file_key(first) == copies.file_key_of(mine)
+    assert all(len(c.name.encode()) <= 255 for c in (mine, mine.parent))
+
+
+def test_composed_and_decomposed_names_are_one_file():
+    assert (
+        copies.safe_name("mode\u0301le").split("~")[1]
+        == copies.safe_name("mod\u00e9le").split("~")[1]
+    )
+
+
+def _add_everything_studio_writes(copy: Path, base: Path) -> None:
+    for name in ("text_encoder", "tokenizer", "vae"):
+        (base / name).mkdir(parents = True, exist_ok = True)
+        (base / name / "model.safetensors").write_bytes(b"base")
+        os.symlink(base / name, copy / name, target_is_directory = True)
+    te = "unsloth_text_encoder_q4-0123456789ab.safetensors"
+    (copy / te).write_bytes(b"t" * 70)
+    (copy / (te + ".partial.safetensors")).write_bytes(b"t" * 30)
+    (copy / "transformer" / ".0.safetensors.123.tmp").write_bytes(b"p" * 50)
+    (copy / ".DS_Store").write_bytes(b"d" * 5)
+
+
+@needs_locks
+def test_files_that_studio_did_not_write_stay(home):
+    source = _source(home / "hub", "a1", Q4)
+    copy = _copy("a1", Q4, source)
+    _add_everything_studio_writes(copy, home / "base")
+    root = copies.copies_root()
+    mine = [
+        copy / "my-model.gguf",
+        copy / "transformer" / "diffusion_model.safetensors",
+        copy.parent / "notes.txt",
+        copy.parent / "other" / "0.safetensors",
+        root / "models--someone--x" / "snapshots" / "model.gguf",
+        root / "a@b" / "transformer" / "0.safetensors",
+        root / "loose.gguf",
+    ]
+    for path in mine:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"mine")
+    size = _entry()["size_bytes"]
+    result = cache_inventory.purge_cache("mlx_diffusion")
+    assert result["errors"] == [] and result["freed_bytes"] == size > 1150
+    assert all(path.read_bytes() == b"mine" for path in mine)
+    assert sorted(p.name for p in copy.rglob("*")) == sorted(
+        ["my-model.gguf", "transformer", "diffusion_model.safetensors"]
+    )
+    assert len(list((home / "base").rglob("*.safetensors"))) == 3 and source.exists()
+    assert _entry()["size_bytes"] == 0
+
+
+@needs_locks
+@pytest.mark.parametrize("linked", ["transformer", "0.safetensors", "copy"])
+def test_links_inside_or_to_a_copy_are_cut_not_followed(home, linked):
+    source = _source(home / "hub", "a1", Q4)
+    copy = _copy("a1", Q4, source)
+    target = {"transformer": copy / "transformer", "copy": copy}.get(
+        linked, copy / "transformer" / "0.safetensors"
+    )
+    outside = home / "disk2" / target.name
+    outside.parent.mkdir()
+    shutil.move(target, outside)
+    os.symlink(outside, target)
+    size = _entry()["size_bytes"]
+    assert cache_inventory.purge_cache("mlx_diffusion")["freed_bytes"] == size < 1000
+    kept = [p for p in (outside, *outside.rglob("*")) if p.name == "0.safetensors"]
+    assert len(kept) == 1 and kept[0].stat().st_size == 1000
+
+
+@needs_locks
+def test_a_cache_folder_moved_to_another_disk_is_cleared_there(home, monkeypatch):
+    source = _source(home / "hub", "a1", Q4)
+    copy = _copy("a1", Q4, source)
+    (copies.copies_root().parent / "mine.gguf").write_bytes(b"mine")
+    moved = home / "disk2" / "cache"
+    moved.parent.mkdir()
+    shutil.move(copies.copies_root().parent, moved)
+    os.symlink(moved, copies.copies_root().parent)
+    # A Hugging Face cache that shares the folder.
+    monkeypatch.setenv("HF_HUB_CACHE", str(moved / "hub"))
+    model = _source(moved / "hub" / "models--a--b", "a1", Q4)
+    size = _entry()["size_bytes"]
+    result = cache_inventory.purge_cache("mlx_diffusion")
+    assert result["errors"] == [] and result["freed_bytes"] == size > 1000
+    assert not copy.exists() and model.exists() and (moved / "mine.gguf").exists()
+
+
+@needs_locks
+def test_a_hugging_face_cache_inside_the_copy_folder_blocks_the_clear(home, monkeypatch):
+    copy = _copy("a1", Q4, _source(home / "hub", "a1", Q4))
+    monkeypatch.setenv("HF_HOME", str(copies.copies_root()))
+    assert _entry()["purgeable"] is False
+    result = cache_inventory.purge_cache("mlx_diffusion")
+    assert result["errors"] and result["freed_bytes"] == 0 and conv.conversion_complete(copy)
+
+
+CONVERT = """
+import sys, time
+from pathlib import Path
+from core.inference import mlx_diffusion_convert as conv
+gguf, out = Path(sys.argv[1]), Path(sys.argv[2])
+out, lease = conv.claim_copy(out, source_path = gguf)
+def progress(done, total):
+    if done == 1:
+        print("writing", flush = True)
+        time.sleep(float(sys.argv[3]))
+conv.convert_gguf_to_mflux(gguf, out, dense_bits = 0, progress = progress)
+print("done", flush = True)
+"""
+
+
+def _converting(source: Path, copy: Path, pause: float) -> subprocess.Popen:
+    process = subprocess.Popen(
+        [sys.executable, "-c", CONVERT, str(source), str(copy), str(pause)],
+        cwd = BACKEND_DIR,
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    assert any(line.strip() == "writing" for line in iter(process.stdout.readline, ""))
+    return process
+
+
+def _small_gguf(path: Path) -> Path:
+    import numpy as np
+    from gguf import GGUFWriter
+
+    path.parent.mkdir(parents = True, exist_ok = True)
+    writer = GGUFWriter(str(path), "z_image")
+    for index in range(3):
+        writer.add_tensor(f"norm{index}.weight", np.ones((4, 32), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@needs_locks
+def test_a_copy_that_another_process_writes_is_left_until_it_crashes(home):
+    source = _small_gguf(home / "hub" / "snapshots" / "a1" / Q4)
+    copy = conv.cache_dir_for(REPO, "a1", Q4, dense_bits = 0)
+    writer = _converting(source, copy, 60)
+    try:
+        part = next((copy / "transformer").glob(".0.safetensors.*.tmp"))
+        result = cache_inventory.purge_cache("mlx_diffusion")
+        assert result["freed_bytes"] == 0 and len(result["errors"]) == 1 and part.exists()
+    finally:
+        writer.kill()
+        writer.communicate()
+    assert part.exists() and not conv.conversion_complete(copy)
+    conv.convert_gguf_to_mflux(source, copy)
+    assert not part.exists() and conv.conversion_complete(copy, source_path = source)
+    size = _entry()["size_bytes"]
+    assert size > 0 and cache_inventory.purge_cache("mlx_diffusion")["freed_bytes"] == size
+
+
+@needs_locks
+def test_two_processes_that_convert_one_file_both_finish(home):
+    source = _small_gguf(home / "hub" / "snapshots" / "a1" / Q4)
+    copy = conv.cache_dir_for(REPO, "a1", Q4, dense_bits = 0)
+    writers = [_converting(source, copy, 1) for _ in range(2)]
+    conv._remove_crashed_parts(copy / "transformer")
+    assert [w.communicate(timeout = 60)[0].strip() for w in writers] == ["done", "done"]
+    assert conv.conversion_complete(copy, source_path = source)
+    assert not list((copy / "transformer").glob(".*.tmp"))
+
+
+def test_an_interrupted_conversion_keeps_the_finished_file(home):
+    source = _small_gguf(home / "hub" / "snapshots" / "a1" / Q4)
+    copy = conv.cache_dir_for(REPO, "a1", Q4, dense_bits = 0)
+    conv.convert_gguf_to_mflux(source, copy)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        conv.convert_gguf_to_mflux(source, copy, cancel_event = stop)
+    assert conv.conversion_complete(copy, source_path = source)
+
+
+@needs_locks
+@pytest.mark.parametrize("step", ["convert", "build", "cancel"])
+def test_a_load_that_does_not_finish_keeps_the_last_good_copy(engine, home, monkeypatch, step):
+    backend, load, _converted = engine
+    good = load(_source(home / "hub", "a1", Q4))
+    backend.unload()
+
+    def _boom(*_a, **_k):
+        if step == "cancel":
+            backend._cancel_event.set()
+            return {}
+        raise RuntimeError("disk full")
+
+    if step == "build":
+        monkeypatch.setattr(backend._rt(), "build", _boom)
+    else:
+        monkeypatch.setattr(mb.convert, "convert_gguf_to_mflux", _boom)
+    with pytest.raises(AssertionError):
+        load(_source(home / "hub", "b2", Q4, b"GGUF, changed"))
+    assert conv.conversion_complete(good)
+
+
+@needs_locks
+def test_a_delete_that_stops_half_way_leaves_nothing_that_looks_finished(home, monkeypatch):
+    source = _source(home / "hub", "a1", Q4)
+    copy = _copy("a1", Q4, source)
+    size = _entry()["size_bytes"]
+    unlink = Path.unlink
+
+    def _refuse(path, *a, **k):
+        if path.name == conv.OUTPUT_FILENAME:
+            raise PermissionError(13, "refused", str(path))
+        unlink(path, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    result = cache_inventory.purge_cache("mlx_diffusion")
+    assert "Could not remove" in result["errors"][0]
+    assert result["freed_bytes"] == size - _entry()["size_bytes"] < 1000
+    assert not conv.conversion_complete(copy)
+
+
+@needs_locks
+def test_a_disk_without_locks_keeps_its_copies(home, monkeypatch):
+    import errno
+    import fcntl
+
+    def _unsupported(*_a):
+        raise OSError(errno.ENOTSUP, "not supported")
+
+    source = _source(home / "hub", "a1", Q4)
+    copy = _copy("a1", Q4, source)
+    monkeypatch.setattr(fcntl, "flock", _unsupported)
+    assert conv.claim_copy(copy, source_path = source)[0] == copy
+    result = cache_inventory.purge_cache("mlx_diffusion")
+    assert result["freed_bytes"] == 0 and result["errors"] and conv.conversion_complete(copy)
