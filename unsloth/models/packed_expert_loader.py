@@ -83,6 +83,18 @@ def _runs_row_scaled_fp8() -> bool:
     return bool(FP8_ROW_SCALES)
 
 
+def _runs_packed(module, stacks) -> bool:
+    """Whether the experts forward multiplies with packed stacks: gated ones always, ungated ones where this unsloth_zoo
+    runs them."""
+    if stacks is _GATED:
+        return True
+    try:
+        from unsloth_zoo.temporary_patches.moe_experts_interface import runs_packed_ungated_experts
+    except ImportError:
+        return False
+    return runs_packed_ungated_experts(module)
+
+
 def _scan(checkpoint_files) -> dict:
     """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}} for per-expert keys, from shard headers.
     An NVFP4 stack that holds all experts is listed per expert too, each with its `part` of the tensor; a layer whose
@@ -326,6 +338,7 @@ def _plan(model, checkpoint_files):
                 "fmt": fmt,
                 "transposed": transposed,
                 "stacks": stacks,
+                "runs_packed": _runs_packed(module, stacks),
                 "plain": set(module._parameters) == set(stacks),
             }
         )
@@ -479,10 +492,9 @@ class _Shards:
 def _fill(item, shards):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
-    # No packed kernel runs ungated experts yet: theirs are decoded to 16 bit.
     keep = (
         packed_experts_enabled()
-        and item["stacks"] is _GATED
+        and item["runs_packed"]
         and (fmt != "fp8_row" or _runs_row_scaled_fp8())
     )
     transposed = bool(item.get("transposed"))
@@ -664,7 +676,7 @@ def finalize_packed_experts(model) -> int:
         "fp8_row": "FP8",
     }
     kind = " and ".join(names[fmt] for fmt in dict.fromkeys(item["fmt"] for item in plan))
-    if plan[0]["stacks"] is _UNGATED:
+    if not plan[0]["runs_packed"]:
         print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
     elif packed_experts_enabled():
         print(
