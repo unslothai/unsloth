@@ -135,9 +135,40 @@ def test_unpinned_multi_gpu_never_cuts_a_load_that_fits_a_card(monkeypatch):
     assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = False) == 8
 
 
-def test_fit_skips_vulkan_and_a_failed_probe(monkeypatch):
-    backend = _fit_host(monkeypatch, [(0, 7_800, 8_188)], vulkan = True)
-    assert backend._diffusion_fit_ngl("/m.gguf", "0", 4096, pinned = False) is None
+@pytest.mark.parametrize("gpu", ["0", ""])
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ([(0, 15_500, 16_368)], 21),  # RX 7800 XT
+        ([(0, 60_000, 0), (1, 15_500, 16_368)], 21),  # beside a Ryzen iGPU
+        ([(0, 23_500, 24_576)], None),
+        ([(0, 60_000, 0)], None),
+        ([(0, 12_000, 16_368), (1, 12_000, 16_368)], None),
+        ([], None),
+    ],
+)
+def test_vulkan_sizes_the_one_card_the_runner_uses(monkeypatch, rows, expected, gpu):
+    # Without CUDA torch the runner's CUDA mask is empty, yet Vulkan still uses the card.
+    backend = _fit_host(monkeypatch, rows, vulkan = True)
+    assert backend._diffusion_fit_ngl("/m.gguf", gpu, 4096, pinned = False) == expected
+
+
+def test_a_respawn_at_a_smaller_context_updates_the_reported_one(monkeypatch):
+    backend = _fit_host(monkeypatch, [])
+    backend._is_diffusion = backend._healthy = True
+    backend._effective_context_length = backend._max_context_length = 8192
+    backend._process = _types.SimpleNamespace(
+        pid = 999_999_999,
+        args = [],
+        stdout = iter(["context: MAXTOK=2048 requested=2048 budget=requested\n"]),
+        poll = lambda: None,
+    )
+    backend._stdout_lines = []
+    backend._drain_stdout()
+    assert (backend._effective_context_length, backend._max_context_length) == (2048, 2048)
+
+
+def test_fit_skips_a_failed_probe(monkeypatch):
     backend = _fit_host(monkeypatch, [(0, 7_800, 8_188)])
 
     def _boom(_b = None, **_k):

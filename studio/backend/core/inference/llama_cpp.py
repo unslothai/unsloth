@@ -37600,6 +37600,8 @@ class LlamaCppBackend:
                         del lines[head : len(lines) - _STDOUT_TAIL_KEEP]
                     if not weights_seen and startup_len is None:
                         weights_seen = self._note_load_stage(stage_pid, line)
+                    if line.startswith("context: MAXTOK=") and proc is self._process:
+                        self._note_diffusion_context(line)
                     # Only readiness lines wake the probe; waking per tensor-load line spins startup.
                     line_lower = line.lower()
                     ready = "server is listening" in line_lower or "model loaded" in line_lower
@@ -38625,17 +38627,23 @@ class LlamaCppBackend:
             return None
         return sorted(picked)
 
+    def _note_diffusion_context(self, line: str) -> None:
+        """The runner respawns its visual server at a smaller context after a failed decode."""
+        match = re.match(r"context: MAXTOK=(\d+)", line)
+        if self._is_diffusion and self._healthy and match:
+            self._effective_context_length = self._max_context_length = int(match.group(1))
+
     def _diffusion_fit_ngl(
         self, model_path: str, gpu: str, maxtok: int, *, pinned: bool
     ) -> Optional[int]:
         """Auto-mode ``--ngl`` for the runner's device ``gpu``, or None to keep its default."""
         # An NGL in the environment is the zoo runner's own override: leave it in charge.
-        if not gpu.isdigit() or "NGL" in os.environ:
+        if "NGL" in os.environ:
             return None
         try:
             binary = self._find_llama_server_binary()
-            # Vulkan ordinals are not the CUDA ids the runner's mask takes.
-            if binary and self._is_vulkan_backend(binary):
+            vulkan = bool(binary) and self._is_vulkan_backend(binary)
+            if not vulkan and not gpu.isdigit():
                 return None
             rows = self._get_gpu_memory(binary)
             file_bytes = self._get_gguf_size_bytes(model_path)
@@ -38643,10 +38651,21 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"DiffusionGemma layer fit skipped: {e}")
             return None
-        row = next((r for r in rows if r[0] == int(gpu)), None)
+        if vulkan:
+            # The CUDA mask in ``gpu`` does not reach Vulkan: the runner takes every discrete card,
+            # else the iGPU (total 0). Several cards share the layers, so only a lone one is sized.
+            rows = [r for r in rows if r[2] > 0] or rows
+            row = rows[0] if len(rows) == 1 else None
+        else:
+            row = next((r for r in rows if r[0] == int(gpu)), None)
         # Unpinned, the child's 0 is CUDA's fastest-first device unless PCI order is set, not
         # nvidia-smi's index 0; size against the roomiest card so no load that fits today is cut.
-        if not pinned and len(rows) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        if (
+            not vulkan
+            and not pinned
+            and len(rows) > 1
+            and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"
+        ):
             row = max(
                 rows,
                 key = lambda r: _vram_usable_mib(
