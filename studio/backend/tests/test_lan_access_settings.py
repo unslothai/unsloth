@@ -2011,7 +2011,6 @@ def test_a_new_app_replaces_the_previous_apps_address_poller(fake_listener, monk
 
 @pytest.fixture
 def raw_listener():
-    """A real socket on the LAN address that accepts, then treats each connection as ``behave`` says."""
     opened = []
 
     def _open(behave):
@@ -2052,7 +2051,6 @@ def test_only_an_address_that_accepts_and_never_replies_is_silent(raw_listener, 
     for scheme in ("http", "https"):
         assert lan_access._url_is_silent(f"{scheme}://{denied}") is True
         assert lan_access._url_is_silent(f"{scheme}://{unanswered_prompt}") is True
-        # over https this plain-text answer is a failed handshake, still a reply
         assert lan_access._url_is_silent(f"{scheme}://{allowed}") is False
         refused = f"{scheme}://{_require_lan_address()}:{_free_port()}"
         assert lan_access._url_is_silent(refused) is False
@@ -2093,7 +2091,6 @@ def test_a_blocked_listener_is_reported_until_it_replies_again(
     )
     assert _settled_silence(app, []) == []
 
-    # what a denied program looks like from outside: the connection closes with no reply
     protocol = lan_access._server.config.http_protocol_class
     with monkeypatch.context() as denied:
         denied.setattr(protocol, "data_received", lambda self, _data: self.transport.close())

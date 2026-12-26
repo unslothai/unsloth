@@ -474,7 +474,6 @@ def lan_listener_status() -> dict:
 
 
 def _url_is_silent(url: str) -> bool:
-    """True when ``url`` takes a connection but returns no byte of a reply."""
     parts = urlsplit(url)
     try:
         probe = socket.create_connection((parts.hostname, parts.port), timeout = _REACH_TIMEOUT)
@@ -523,7 +522,6 @@ def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
         with _lock:
             _reach_checking = False
     with _lock:
-        # A listener stopped or replaced mid-check leaves no verdict.
         if silent is None or _server is not server or (server and not _bound_addresses):
             return
         changed = silent != (_reach_result[2] if _reach_result else ())
@@ -537,8 +535,7 @@ def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
 
 
 def silent_lan_urls(urls: list[str], loop) -> list[str]:
-    """Served URLs that accept connections but never reply, as when the macOS firewall blocks this
-    program. Checked off-thread, so this returns the last finding."""
+    """Served URLs that accept connections but never reply. Returns the last off-thread finding."""
     global _reach_checking, _reach_result
 
     if sys.platform != "darwin" or not urls or loop is None:

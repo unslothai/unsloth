@@ -21,7 +21,6 @@ export type LanAccessStatus = {
   state: LanAccessState;
   urls: string[];
   publicUrls: string[];
-  // listening, but no reply comes back from them (macOS firewall)
   silentUrls: string[];
   firewallProgram: string | null;
   error: string | null;
