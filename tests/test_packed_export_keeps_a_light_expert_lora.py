@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A compressed export (NVFP4, MXFP8, ...) quantizes one weight per expert. The LoRA of a fused expert stack has to reach
-it under those names, or a LoRA smaller than half a step is rounded away."""
-
 import os
 
 import pytest
@@ -98,8 +95,7 @@ OTHERS = {  # model type: (its config, whether the stacks hold their transposed 
 
 @pytest.mark.parametrize("kind", list(OTHERS))
 def test_the_factors_fit_the_weights_llm_compressor_splits_a_stack_into(tmp_path, kind):
-    """It cuts the stack in halves named `gate_proj` and `up_proj` for every model, also where the checkpoint has other
-    names, and transposes the stacks that hold their weights that way."""
+    """llm-compressor names split halves gate_proj/up_proj for every model and transposes some stacks."""
     options, transposed = OTHERS[kind]
     module = kind.removesuffix("_text")
     modeling = pytest.importorskip(f"transformers.models.{module}.modeling_{module}")

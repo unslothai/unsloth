@@ -42,7 +42,7 @@ logging:
   log_frequency: 10
 
 inference:
-  temperature: 0.7
-  top_p: 0.8
-  top_k: 20
+  temperature: 1.0
+  top_p: 0.95
+  top_k: -1
 
