@@ -173,6 +173,8 @@ export interface McpPasteServer {
   url: string;
   local: boolean;
   program: string;
+  package?: string | null;
+  registry?: string | null;
   headers: Record<string, string>;
   missing: string[];
   use_oauth: boolean;

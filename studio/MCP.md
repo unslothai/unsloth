@@ -6,18 +6,26 @@ Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three ta
 **MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
-**Add** opens one short step for each kind: connect an app, add an MCP server, write a new
-skill, import skills from GitHub (a link or `owner/repo`), or import a file. **Add MCP server**
-takes whatever a guide gives you:
+**Add** has three choices: connect an app, add an MCP server, or write a new skill.
 
-- an app's address, such as `https://mcp.notion.com/mcp`;
-- a command, such as `npx -y @modelcontextprotocol/server-github`, or a whole
-  `claude mcp add …` line;
-- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex;
-- a GitHub link, a `SKILL.md` or a ZIP file for skills.
+**Add MCP server** has one box. Type to search, or paste any of these:
 
-Pasting saves and runs nothing. A local command shows what it will run and waits for
-**Add**. Unsloth Studio then connects once and asks for whatever the app needs: a sign-in, an
+- an app's address, such as `https://mcp.linear.app/mcp`
+- a command, such as `npx -y @playwright/mcp@latest`
+- the config another app's guide shows, as JSON or TOML
+- a GitHub link to skills, or a whole `SKILL.md`
+
+Below the box are servers set up in your other apps and a short list to pick from. You can also drop
+a config file or a skill `.zip` on the dialog. Before a program runs, Studio shows the command and
+the full name of the package it downloads: check it, since a lookalike can use a familiar name.
+
+**New skill** starts from a sentence in your own words, which your current model turns into a draft
+you can edit, or from a template. It can also import from GitHub (a link or `owner/repo`) or a file.
+Drafts from small models may need more editing.
+
+Both end with something to try in a chat.
+
+Pasting saves and runs nothing: a card shows what was found and waits for **Connect**. Unsloth Studio then connects once and asks for whatever the app needs: a sign-in, an
 access token, or a value the guide left as a placeholder. Adding an app you already
 have, under the same name and address, replaces its saved key. **Fill in the
 details instead** opens the full form: the program, arguments, folder and environment variables of

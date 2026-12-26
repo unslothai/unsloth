@@ -118,14 +118,82 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
     return (positional[0] if positional else None), positional[1:], env, headers
 
 
+_RUNNERS = {
+    "npx": (1, "npm"),
+    "bunx": (1, "npm"),
+    "npm exec": (2, "npm"),
+    "npm x": (2, "npm"),
+    "pnpm dlx": (2, "npm"),
+    "yarn dlx": (2, "npm"),
+    "bun x": (2, "npm"),
+    "uvx": (1, "PyPI"),
+    "uv tool run": (3, "PyPI"),
+    "pipx run": (2, "PyPI"),
+    "docker run": (2, "Docker"),
+    "podman run": (2, "Docker"),
+}
+_NAMES_PACKAGE = {"npm": {"--package", "-p"}, "PyPI": {"--from", "--spec"}, "Docker": set()}
+_TAKES_VALUE = {
+    "npm": set("--registry --cache -c --call -w --workspace".split()),
+    "PyPI": set(
+        "-w --with --with-editable --with-requirements -p --python --index --default-index -i "
+        "--index-url --extra-index-url -f --find-links --env-file --cache-dir --config-file "
+        "--directory --project --prerelease --resolution --exclude-newer --pip-args".split()
+    ),
+    "Docker": set(
+        "-e --env --env-file -v --volume --mount --name --network --net -p --publish -u --user "
+        "-w --workdir --entrypoint --platform --pull -l --label --memory -m --cpus --add-host "
+        "--gpus --device --cap-add --cap-drop --security-opt --shm-size --tmpfs -h --hostname "
+        "--restart --runtime --dns --ulimit --log-driver".split()
+    ),
+}
+_ALONE = {
+    "npm": set(
+        "-y --yes --no-install -q --quiet --silent --prefer-offline --offline --bun".split()
+    ),
+    "PyPI": set("-q --quiet -v --verbose --isolated --no-cache --refresh --offline -U".split()),
+    "Docker": set(
+        "-i --interactive -t --tty -it -ti --rm -d --detach --init --read-only --privileged".split()
+    ),
+}
+
+
+def package(url: str) -> tuple[Optional[str], Optional[str]]:
+    """The full name of what a command downloads, so a lookalike shows."""
+    try:
+        argv = parse_stdio_command(url)
+    except ValueError:
+        return None, None
+    words = [re.sub(r"\.(exe|cmd)$", "", PureWindowsPath(argv[0]).name.lower())] + argv[1:]
+    length, registry = next(
+        (_RUNNERS[key] for n in (3, 2, 1) if (key := " ".join(words[:n])) in _RUNNERS), (0, None)
+    )
+    if registry is None:
+        return None, None
+    rest = iter(words[length:])
+    for word in rest:
+        flag, joined, value = word.partition("=")
+        if flag in _NAMES_PACKAGE[registry]:
+            word = value if joined else next(rest, "")
+        elif word.startswith("-"):
+            if not joined and flag in _TAKES_VALUE[registry]:
+                next(rest, None)
+            elif not joined and word not in _ALONE[registry]:
+                break  # Its value could pass for the package: no name is better than a wrong one.
+            continue
+        return re.sub(r"//[^/@]*@", "//", word) or None, registry
+    return None, registry
+
+
 def program(url: str, local: bool) -> str:
     if not local:
         return urlsplit(url).hostname or url
     try:
         argv = parse_stdio_command(url)
-        return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, _name_from_command(argv))))
     except (ValueError, IndexError):
         return ""
+    name = package(url)[0] or _name_from_command(argv)
+    return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
 
 
 def _parse_line(text: str) -> Optional[ParsedMcpEntry]:

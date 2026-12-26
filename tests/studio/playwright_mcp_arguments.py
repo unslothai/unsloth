@@ -167,6 +167,11 @@ def paste(page, text: str) -> None:
     page.locator("[data-add-read]").click()
 
 
+def open_settings_when_ready(page) -> None:
+    ready = page.locator("[data-ready]")
+    ready.get_by_role("button", name = "Settings", exact = True).click(timeout = 30_000)
+
+
 def assert_arguments(form, expected: list[str]) -> None:
     inputs = form.locator('[aria-label^="Argument "]')
     expect(inputs).to_have_count(len(expected))
@@ -264,9 +269,10 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     open_apps_page(page)
     paste(page, config("Playwright argument echo", arguments, "playwright create"))
     card = page.locator('[data-add-draft="Playwright argument echo"]')
-    expect(card).to_contain_text("Runs on this computer")
+    expect(card).to_contain_text("Runs a program on this computer")
     assert not launch_log.exists()
     card.locator("[data-add-submit]").click()
+    open_settings_when_ready(page)
     detail = page.locator("[data-connector-detail]")
     expect(detail).to_be_visible(timeout = 30_000)
     expect(detail.locator("[data-connector-tool]")).to_have_count(1, timeout = 30_000)
@@ -327,7 +333,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
 
     step("a config file is read like a paste")
     imported_arguments = ["imported", "", "with spaces", 'say "hello"']
-    open_add(page, "Import a file")
+    open_add(page, "Add MCP server")
     page.locator('[data-add-box] input[type="file"]').set_input_files(
         {
             "name": "mcp-config.json",
@@ -338,6 +344,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
         }
     )
     page.locator('[data-add-draft="Playwright imported echo"] [data-add-submit]').click()
+    open_settings_when_ready(page)
     expect(detail).to_contain_text("Playwright imported echo", timeout = 30_000)
     detail.get_by_role("button", name = "Edit", exact = True).click()
     assert_arguments(form, [str(fixture), *imported_arguments])
@@ -345,7 +352,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     back_to_list(page)
 
     step("a program that is not there says so and is not saved")
-    paste(page, "no-such-program-for-playwright --serve")
+    paste(page, "no_such_program serve")
     card = page.locator("[data-add-draft]")
     card.locator("[data-add-submit]").click()
     expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)

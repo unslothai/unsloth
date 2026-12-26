@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { addsItself, filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { addsItself, filledHeaders, githubLink, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -72,4 +72,17 @@ test("a pasted config that signs in keeps its headers and stays off when it says
   assert.match(page, /isEnabled: values\.isEnabled,/);
   assert.match(page, /const extras = \{\n\s*headers: draft\.headers,/);
   assert.match(page, /: values\.headers;\n/);
+});
+
+test("words search the list, anything runnable or pasted is read instead", () => {
+  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool", "github-mcp-server stdio"].map(isSearch), [true, false, false, false, false, false]);
+});
+
+test("a listed app is matched by address or package, never by a lookalike", () => {
+  const catalog = [{ id: "github", url: "https://api.githubcopilot.com/mcp/" }, { id: "linear", url: "https://mcp.linear.app/mcp" }];
+  const id = (name: string) => listedApp({ url: name, package: name, local: !name.includes("://") }, catalog)?.id;
+  assert.deepEqual(
+    ["@x/server-github@1.0", "mygithubthing", "https://mcp.linear.app/sse", "https://mcp.linear.app.evil.example/mcp"].map(id),
+    ["github", undefined, "linear", undefined],
+  );
 });

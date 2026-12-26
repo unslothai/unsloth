@@ -7,21 +7,18 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
-import { GithubIcon, McpServerIcon, PlusSignIcon, Scroll01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
+import { McpServerIcon, PlusSignIcon, Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef } from "react";
 
-export function AddMenu({ onConnectApp, onAddServer, onNewSkill, onImportGithub, onImportFile }: {
+export function AddMenu({ onConnectApp, onAddServer, onNewSkill }: {
   onConnectApp: () => void;
   onAddServer: () => void;
   onNewSkill: () => void;
-  onImportGithub: () => void;
-  onImportFile: () => void;
 }) {
   const t = useT();
   const afterClose = useRef<(() => void) | null>(null);
@@ -44,7 +41,7 @@ export function AddMenu({ onConnectApp, onAddServer, onNewSkill, onImportGithub,
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="library-menu w-auto min-w-56"
+        className="library-menu w-auto min-w-64"
         onCloseAutoFocus={(event) => {
           const run = afterClose.current;
           afterClose.current = null;
@@ -53,27 +50,19 @@ export function AddMenu({ onConnectApp, onAddServer, onNewSkill, onImportGithub,
           run();
         }}
       >
-        <DropdownMenuItem onSelect={later(onConnectApp)}>
-          <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} />
-          {t("settings.connectors.connectApp")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={later(onAddServer)}>
-          <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-          {t("settings.connectors.custom")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={later(onNewSkill)}>
-          <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-          {t("skills.newSkill")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={later(onImportGithub)}>
-          <HugeiconsIcon icon={GithubIcon} strokeWidth={2} />
-          {t("settings.connectors.importGithub")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={later(onImportFile)}>
-          <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
-          {t("settings.connectors.importFile")}
-        </DropdownMenuItem>
+        {([
+          [ConnectorPlugIcon, "settings.connectors.connectApp", "settings.connectors.appMenuHint", onConnectApp],
+          [McpServerIcon, "settings.connectors.custom", "settings.connectors.serverMenuHint", onAddServer],
+          [Scroll01Icon, "skills.newSkill", "settings.connectors.skillMenuHint", onNewSkill],
+        ] as const).map(([icon, label, hint, run]) => (
+          <DropdownMenuItem key={label} onSelect={later(run)} className="items-start gap-3 py-2">
+            <HugeiconsIcon icon={icon} strokeWidth={2} className="mt-0.5" />
+            <span className="flex min-w-0 flex-col">
+              <span>{t(label)}</span>
+              <span className="text-xs text-muted-foreground">{t(hint)}</span>
+            </span>
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

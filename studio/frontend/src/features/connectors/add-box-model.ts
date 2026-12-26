@@ -36,6 +36,38 @@ export function suggestedConfig(draft: { url: string; headers: Record<string, st
   return [draft.url, ...Object.entries(draft.headers).map(([key, value]) => `${key}=${value}`)].join("\n");
 }
 
+const COMMANDS = /^(\$\s*)?(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|podman|node|pipx|python[\d.]*|claude|codex)\s/i;
+
+export function isSearch(text: string): boolean {
+  const typed = text.trim();
+  return typed.length <= 40 && !COMMANDS.test(typed) && !/\bmcp-|-(mcp|server)\b/i.test(typed) && !/[\n/\\{}[\]"=:<>|]|^[-$]|\s--?\w|\.\w/.test(typed);
+}
+
+export function matchesWords(query: string, ...texts: string[]): boolean {
+  const text = texts.join(" ").toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
+export function listedApp<T extends { id: string; url: string }>(
+  draft: { url: string; local: boolean; package?: string | null },
+  catalog: readonly T[],
+): T | null {
+  if (!draft.local) {
+    const host = hostOf(draft.url);
+    return catalog.find((entry) => host !== null && hostOf(entry.url) === host) ?? null;
+  }
+  const words = draft.package?.toLowerCase().replace(/^(@?[^@]+)@.*$/, "$1").split(/[/@_-]+/) ?? [];
+  return catalog.find((entry) => words.includes(entry.id)) ?? null;
+}
+
 export function addsItself(draft: Pick<
   McpPasteServer,
   "local" | "turned_off" | "use_oauth" | "from_env" | "missing" | "exists"

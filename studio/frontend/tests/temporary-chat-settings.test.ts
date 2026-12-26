@@ -240,6 +240,7 @@ function newChatSwitch(
     requestTemporaryPromptQueueStop: () => {},
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    takeServerForNewChat: () => null,
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
