@@ -52,7 +52,6 @@ export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
 
 const toolOnlyFiles = new WeakSet<File>();
 
-/** Only the python tool can open it, from a server copy that temporary chats never make. */
 export function markToolOnlyFile(file: File): void {
   toolOnlyFiles.add(file);
 }

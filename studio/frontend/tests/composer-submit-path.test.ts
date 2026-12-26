@@ -559,7 +559,6 @@ test("a message whose file fails while sending comes back, above what was typed 
   assert.deepEqual(run("other", "More", temporary), ["More", [], []]);
   for (const chat of [temporary, remembered]) assert.deepEqual(run("chat", "More", chat), ["Sent\n\nMore", [file], []]);
   assert.deepEqual(run("chat", "More", remembered, temporary), ["Sent\n\nMore", [file], []], "the same chat, once it has a thread");
-  // Library, Temporary turned off or New chat: the box is the same, the chat is not.
   assert.deepEqual(run("chat", "More", temporary, ordinary), ["More", [], []]);
   assert.deepEqual(run("chat", "More", remembered, ordinary), ["More", [], saved], "under its own key, which is kept in memory");
   const paste = createPastedTextFile("A long pasted log");

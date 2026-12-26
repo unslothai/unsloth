@@ -77,7 +77,6 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     }
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
-    // A chat turned temporary while its files were still being added gets them from both passes.
     const once = new Set<File>();
     for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
       if (file && once.has(file)) void composer.attachment({ id }).remove().catch(() => undefined);

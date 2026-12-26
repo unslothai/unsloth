@@ -3160,7 +3160,6 @@ export function ChatPage({
     }
     const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
     store.setIncognito(!wasIncognito);
-    // Flip in place on an empty scratch chat (navigating remounts it); else start clean, so no saved thread carries over.
     const inPlace = sameChat && Boolean(search.new) && !search.project;
     if (!inPlace) store.setActiveThreadId(null);
     // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
@@ -3174,7 +3173,6 @@ export function ChatPage({
       replace: sameChat,
     });
   }, [navigate, search]);
-  // Leaving ends the flag, so each new chat's address keeps its own for Back and Forward.
   const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
   useLayoutEffect(() => {
     const { now: left, temporary } = newChatsShown.current;
@@ -3191,7 +3189,6 @@ export function ChatPage({
       temporary.set(search.new, incognito);
       return;
     }
-    // Sent, it may have been saved to history while another page was open.
     const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
     setIncognito(before && (sent === null || isThreadIncognito(sent)));
   }, [active, incognito, search.new, setIncognito]);

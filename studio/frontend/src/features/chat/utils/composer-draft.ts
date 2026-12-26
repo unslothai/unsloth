@@ -19,7 +19,6 @@ export function isQueryDraftId(threadId: string | null | undefined): threadId is
 }
 
 export function isTemporaryDraft(idOrKey: string): boolean {
-  // An address may hold a colon itself.
   return [idOrKey, idOrKey.slice(idOrKey.indexOf(":") + 1)].some((id) => id.startsWith(TEMPORARY_DRAFT_ID_PREFIX));
 }
 
@@ -30,7 +29,6 @@ function storageFor(key: string): Pick<Storage, "getItem" | "setItem" | "removeI
   return isQueryDraftId(key.slice(key.indexOf(":") + 1)) ? window.sessionStorage : window.localStorage;
 }
 
-// What this tab last read from or wrote to each slot: anything else there is another tab's.
 const seen = new Map<string, string | null>();
 
 function readSlot(key: string): string | null {

@@ -2606,7 +2606,6 @@ function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: n
           const { remoteId } = aui.threadListItem().getState();
           if (remoteId && !isThreadIncognito(remoteId)) return;
         } catch {
-          // The chat is gone.
         }
         ends.current += 1;
       }),
