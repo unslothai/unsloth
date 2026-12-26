@@ -476,7 +476,7 @@ def test_a_call_keeps_its_folder_when_another_one_starts(thread_id, monkeypatch)
     class _DroppedAtOnce(dict):
         def __setitem__(self, key, value):
             super().__setitem__(key, value)
-            self.pop(key)  # what a call that started meanwhile does before it makes the folder
+            self.pop(key)
 
     monkeypatch.setattr(tools, "_workdirs", _DroppedAtOnce())
     for session in (None, thread_id):
@@ -493,7 +493,7 @@ def test_calls_starting_together_share_one_folder_in_a_chosen_root(tmp_path, mon
     def slow_claim(workdir, name):
         if not claiming.is_set():
             claiming.set()
-            second_done.wait(0.5)  # the folder exists, its marker does not yet
+            second_done.wait(0.5)
         return claim(workdir, name)
 
     monkeypatch.setattr(tools, "_claim_sandbox", slow_claim)

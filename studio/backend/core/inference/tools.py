@@ -12754,7 +12754,7 @@ def _get_workdir(session_id: str | None = None) -> str:
         elif session_id:
             workdir = _ensure_session_dir(sandbox_root_path, session_id)
         else:
-            # Until the marker is written, a parallel call takes the folder for the user's and makes another.
+            # Until the marker exists, a parallel call sees this folder as the user's and makes another.
             with _assign_lock:
                 workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
                 os.makedirs(workdir, exist_ok = True)
@@ -12781,7 +12781,6 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        # Returned from here, as another call of this chat may drop the entry again.
         _workdirs[key] = cached = workdir
     return cached
 
