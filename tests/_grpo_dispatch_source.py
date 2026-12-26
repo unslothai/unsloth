@@ -42,7 +42,7 @@ def load_dispatch_helpers():
             )
         wanted.append(found[0])
 
-    namespace: dict = {}
+    namespace: dict = {"UNSLOTH_ENABLE_LOGGING": False}
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return {name: namespace[name] for name in HELPER_NAMES}
 
