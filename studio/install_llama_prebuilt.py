@@ -7723,6 +7723,11 @@ def write_prebuilt_metadata(
         "requested_tag": requested_tag,
         "tag": llama_tag,
         "release_tag": release_tag,
+        **(
+            {"release_pinned": True}
+            if release_tag == (os.environ.get("UNSLOTH_LLAMA_RELEASE_TAG") or "").strip()
+            else {}
+        ),
         "published_repo": approved_checksums.repo,
         "asset": choice.name,
         # Only for --force-cpu, so the updater does not re-route a forced CPU install; --cpu-fallback can heal.
