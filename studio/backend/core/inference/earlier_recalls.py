@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Earlier look-ups leave the prompt once: at the next question, if it brings its own or overflows."""
+
 from __future__ import annotations
 
 import logging
@@ -13,6 +15,7 @@ from core.inference.context_window import estimate_message_tokens, left_out, sou
 logger = logging.getLogger(__name__)
 
 PREFIX = "conv_recall_"
+# Saved with a reply: {id: tokens} of the look-ups that were out of its prompt.
 RECORD = "left_recalls"
 _sizes: "OrderedDict[tuple, int]" = OrderedDict()
 _SIZES_MAX = 64
@@ -88,6 +91,8 @@ class EarlierRecalls:
 
     @contextmanager
     def left_out(self, messages: Sequence[dict], count: Callable[[list[dict]], int]):
+        """The place of the look-ups that left stays empty in the fit; a later look-up fills part of it."""
+
         def size(cards: list[dict]) -> int:
             key = (self.model, *((*_card_ids(m), len(str(m.get("content")))) for m in cards))
             tokens = _sizes.get(key)
