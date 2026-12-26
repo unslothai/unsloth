@@ -32,6 +32,5 @@ def test_list_knowledge_bases_counts_only_completed_documents(rag_home, rag_conn
         kb["id"]: kb for kb in rag_routes.list_knowledge_bases(subject = "tester")["knowledgeBases"]
     }
     counts = lambda kb: (kb["documentCount"], kb["indexedCount"], kb["indexingCount"])
-    # The zero-chunk row and the failed row are neither embedded nor still embedding.
     assert counts(rows[kb_id]) == (6, 2, 2)
     assert counts(rows[empty_id]) == (0, 0, 0)

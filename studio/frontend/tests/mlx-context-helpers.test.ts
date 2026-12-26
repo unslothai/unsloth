@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -51,7 +52,6 @@ const MLX = {
 };
 
 test("an MLX response carries a window without a native one", () => {
-  // A non-GGUF response with no native_context_length used to be discarded.
   assert.deepEqual(loadedContextFields({ is_gguf: false, is_mlx: true, context_length: 8192 }), {
     loadedContextLength: 8192,
     maxContextLength: 8192,
@@ -131,13 +131,13 @@ test("a limit kept as a per-request budget travels beside the enforcement verdic
 
 test("a budgeted limit is advised on as a refusal, not as a slowdown or a decoration", () => {
   const advice = (extra: Record<string, unknown>) =>
-    deriveContextUsageBar({ used: 30000, total: 32768, isMlx: true, ...extra })?.advice;
+    deriveContextUsageBar({ used: 30000, total: 32768, isMlx: true, ...extra }, enText)?.advice;
 
   assert.equal(advice({ contextEnforced: false, contextBudget: 32768 }), "mlx-refuses-past-limit");
   assert.equal(advice({ contextEnforced: false }), "unenforced-limit");
   assert.equal(advice({ contextEnforced: true }), "mlx-near-limit");
   assert.equal(
-    deriveContextUsageBar({ used: 100, total: 32768, isMlx: true, contextBudget: 32768 })?.advice,
+    deriveContextUsageBar({ used: 100, total: 32768, isMlx: true, contextBudget: 32768 }, enText)?.advice,
     "none",
   );
 });
@@ -244,7 +244,7 @@ test("the usage bar names the three ways a window can end", () => {
       isMlx: true,
       contextEnforced: true,
       ...extra,
-    })?.advice;
+    }, enText)?.advice;
   assert.equal(at(1000), "none");
   assert.equal(at(30000), "mlx-near-limit");
   assert.equal(at(40000), "mlx-past-limit");
@@ -316,7 +316,7 @@ test("a cap never lands below the Max Tokens control's own minimum", () => {
 });
 
 test("a load keeps the pin it was built from, wherever the record held it", () => {
-  // resolveLoadMaxSeqLength reads the pre-move field for unpinned MLX, so pin the same number.
+  // resolveLoadMaxSeqLength reads the pre-move field for unpinned MLX, so pin that number.
   assert.equal(loadRequestContextPin(null, true, 8192), 8192);
   assert.equal(loadRequestContextPin(32768, true, 8192), 32768, "the live field leads");
   // llama.cpp's maxSeqLength is not a context pin, so only MLX admits it.
@@ -355,7 +355,7 @@ test("a load response's two window facts and width reach the bar together", () =
       contextEnforced: wide.loadedContextEnforced,
       contextUnboundedWhenBatched: wide.loadedContextUnboundedWhenBatched,
       parallelSlots: wide.loadedParallelSlots,
-    })?.advice,
+    }, enText)?.advice,
     "unenforced-limit",
   );
 
@@ -393,12 +393,13 @@ test("a blank GGUF runtime field shows the value the loaded model runs at", () =
   );
   assert.match(
     source,
-    /\{ placeholder: String\(served\), title: `Auto: \$\{served\} in use` \}\s*:\s*\{ placeholder: "auto" \}/,
+    /\{ placeholder: String\(served\), title: translate\("modelConfigPage\.common\.autoInUse", \{ value: served \}\) \}\s*:\s*\{ placeholder: translate\("modelConfigPage\.common\.autoPlaceholder"\) \}/,
   );
+  assert.equal(enText("modelConfigPage.common.autoInUse", { value: 2048 }), "Auto: 2048 in use");
+  assert.equal(enText("modelConfigPage.common.autoPlaceholder"), "auto");
   for (const field of ["served", "served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
     assert.match(source, new RegExp(`\\{\\.\\.\\.autoFieldProps\\(${field}\\)\\}`));
   }
-  // Only the loaded model's page gets values; any other page keeps "auto".
   assert.match(source, /served=\{\s*isActiveModel\s*\?/);
   // A field loaded with an explicit value does not claim that value as Auto once cleared.
   for (const [field, loaded] of [
@@ -423,6 +424,10 @@ test("a background load cannot leave the visible model reading another model's w
     source.indexOf("] as const satisfies"),
   );
   for (const key of [
+    "loadedEngine",
+    "loadedEnginePrecision",
+    "loadedEngineParallelism",
+    "loadedEngineLaunch",
     "loadedContextEnforced",
     "loadedContextUnboundedWhenBatched",
     "loadedParallelSlots",

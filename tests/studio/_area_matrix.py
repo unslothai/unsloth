@@ -1,36 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Interaction matrix for the long-chat gate: every interactive area x appearance mode x chat length.
-
-The real Studio app (production build of index.html, every /api call answered in-process) opens a
-seeded agent-style chat of SHORT and LONG turns. For each chat length and each appearance mode (the
-default, then every window material incl. Transparent, every lens mode, glass menus off, dark; read
-from the app's registries in chat-background/model.ts) one fresh page runs every AREA in turn:
-typing, scrolling, each menu and dialog (Settings and its tabs and selects, command palette, search
-chats, model picker, chat options, composer and tools menus, rename, API monitor, shortcuts, ...),
-the browser pane, the sidebar, and the message controls (action menu, copy, reasoning and tool
-blocks, code copy, source cards).
-
-One Chromium trace covers a whole page; each area is a window between two console.timeStamp marks.
-Per window: elements restyled and layout objects (deterministic counts), style / layout / paint ms on
-the renderer's main thread, the longest main-thread task, and the CPU time of every browser thread
-(main, compositor, raster, GPU/viz), which is where glass (backdrop-filter, blurred shadows) costs.
-
-Two checks:
-  (a) length: an area's elements restyled or layout objects at LONG turns over SHORT turns above
-      LENGTH_RATIO (healthy: 1x; restyling the thread on open: ~LONG/SHORT x).
-  (b) appearance: an area's CPU, or elements restyled, in a mode over the same area in the default
-      appearance above MAX_RATIO (settings that exist only on glass compare with plain glass).
-A failure is measured again on fresh pages before the verdict, and names the area, the mode, the
-counters and the threads; for (b) the worst one is re-run with backdrop-filter, box-shadow and
-filter switched off to name the property responsible.
-
-Coverage: every popup trigger on the chat page (aria-haspopup, Radix *-trigger slots) must belong
-to an area or be listed in NOT_AREAS with the reason, so a new menu, dialog or picker fails the gate
-until it is measured (test_area_matrix.py does the same for keyboard shortcuts and Settings tabs).
-"""
-
 from __future__ import annotations
 
 import functools
@@ -49,6 +19,7 @@ from urllib.parse import urlparse
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
 MODEL_TS = SRC / "features" / "chat-background" / "model.ts"
+EN_TS = SRC / "i18n" / "locales" / "en.ts"
 CUSTOM_TS = SRC / "features" / "settings" / "stores" / "appearance-custom-store.ts"
 SHORTCUTS_TS = SRC / "features" / "settings" / "lib" / "keyboard-shortcuts.ts"
 SETTINGS_STORE_TS = SRC / "features" / "settings" / "stores" / "settings-dialog-store.ts"
@@ -57,70 +28,42 @@ SHORT = int(os.environ.get("LONG_THREAD_AREAS_SHORT", "40"))
 LONG = int(os.environ.get("LONG_THREAD_AREAS_LONG", "200"))
 DEFAULT = {"material": "solid", "lens": "off", "menus": True, "theme": "light"}
 GLASS = "liquid-3d"
-# Thresholds (env overridable); see the measured table in the PR that added this.
 LENGTH_RATIO = float(os.environ.get("LONG_THREAD_AREAS_LENGTH_RATIO", "2.0"))
-# Counts below this many elements / layout objects at LONG turns never fail the length check.
+# Counts below this at LONG turns never fail the length check.
 COUNT_FLOOR = int(os.environ.get("LONG_THREAD_AREAS_COUNT_FLOOR", "3000"))
-# Paint and main-thread CPU, long over short chat (the cheapest long reading over the median short one,
-# each from the first reading and its rechecks):
-# fails over TIME_LENGTH_RATIO AND over TIME_LENGTH_FLOOR_MS more (TIME_LENGTH_CPU_FLOOR_MS for CPU). A short reading below
-# TIME_BASE_FLOOR_MS counts as that, so a near-free area cannot make a large ratio.
+# Time fails only over both the ratio and the ms floor; short readings are floored too.
 TIME_LENGTH_RATIO = float(os.environ.get("LONG_THREAD_AREAS_TIME_LENGTH_RATIO", "2.5"))
-# Blocking. A first reading at LONG turns carries 100-250 ms of work spilled over from the areas run
-# before it (chat_row_menu 404-518 ms first, 178-268 on a fresh page), so a cell over the limit is
-# measured again on fresh pages at both lengths and judged on those. Main, 3 local gate runs: worst
-# 2.1x after rechecks, 2.4x on a first reading that stayed under the limit; a menu-open script walk
-# over every message (+~1 s at 200 turns) reads 2.8-3.0x after rechecks. Set
-# LONG_THREAD_AREAS_LENGTH_TIME_BLOCKING=0 to report only.
+# First readings carry spillover from earlier areas, so over-limit cells are rechecked.
 LENGTH_TIME_BLOCKING = os.environ.get("LONG_THREAD_AREAS_LENGTH_TIME_BLOCKING", "1") == "1"
 TIME_LENGTH_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_TIME_LENGTH_FLOOR_MS", "50"))
-# Main-thread CPU also has to grow by this much. On 2-core GitHub runners (10 gate runs, rechecked) message-level
-# actions and a few sidebar surfaces read 2.3-2.9x, up to +175 ms (sidebar_toggle 119 -> 294, tools_menu
-# 99 -> 269), so a ratio alone has no margin there; a feature adding real per-interaction work over the
-# thread (the synthetic menu-open walk: about +1 s) is far above this.
+# CPU needs an ms floor too: small actions vary widely on 2-core GitHub runners.
 TIME_LENGTH_CPU_FLOOR_MS = float(
     os.environ.get("LONG_THREAD_AREAS_TIME_LENGTH_CPU_FLOOR_MS", "250")
 )
 TIME_BASE_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_TIME_BASE_FLOOR_MS", "20"))
 MAX_RATIO = float(os.environ.get("LONG_THREAD_AREAS_MAX_RATIO", "4.0"))
-# Also judged on CPU growth with chat length: a streamed reply restyles only its own message, so its
-# element / layout counts stay flat while per-token work over the thread grows.
+# A streamed reply restyles only its own message, so stream length is also judged on CPU.
 CPU_LENGTH = {"stream": float(os.environ.get("LONG_THREAD_AREAS_STREAM_LENGTH_RATIO", "3.0"))}
-# CPU ms a mode must add on top of the ratio before it fails.
 CPU_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_FLOOR_MS", "150"))
-# Ratios are taken over at least this many ms of the base's CPU: a 20 ms click is not a fair yardstick.
 CPU_BASE_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_BASE_FLOOR_MS", "50"))
+# Idle readings are noisy from load settling.
+AREA_BASE_FLOOR_MS = {"idle": float(os.environ.get("LONG_THREAD_AREAS_IDLE_BASE_FLOOR_MS", "100"))}
 RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
-# At most this many mode pages are measured again (each loads only its failing areas).
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
-# Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
-# `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# These may not get worse while a new mode or area meets MAX_RATIO / LENGTH_RATIO. Glass: with
-# software compositing (the gate's headless Chromium; these ceilings assume it) every frame redraws
-# the window, so the sidebar's blur costs on any repaint: small areas up to 7.8x on GitHub runners.
-# glass-motion.ts swaps the blur for a plain fill while anything moves, so scrolling Settings reads
-# 1.4-4.5x (main 7.8-14.0x) and the thread 1.8-4.9x (main 4.6-8.3x); 7x leaves runner margin.
-# It also pauses through bursts of keys and presses: typing reads 1.3-1.7x locally (main 3.1-3.6x,
-# runners 4.1-4.9x before it); a message click 1.3-2.3x (main 2.9-3.7x) but noisy, so it keeps 10x.
-# LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
+# Ceilings for costs main has, never raise: mode:area=ratio, mode:*, length:area, count:area=elements.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
-KNOWN_DEFAULT = ",".join(
-    [f"{m}:*=10" for m in _GLASS_MODES]
-    + [f"{m}:thread_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:settings_scroll=7" for m in _GLASS_MODES]
-    + [f"{m}:type=6" for m in _GLASS_MODES]
-)
+KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
-# After an open or close is visible: room for its animation, so its frames are in the window.
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
+
+# Leaves room for the open or close animation's frames.
 SETTLE_MS = 60
 
 
-# --- registries ---------------------------------------------------------------------------------
-
-
 def parse_registry(source: str, name: str) -> list[str]:
-    """String entries of `export const NAME = [ ... ] as const` in a TS module."""
     m = re.search(rf"export const {name}\s*=\s*\[(.*?)\]\s*as const", source, re.S)
     if not m:
         raise ValueError(f"{name} registry not found")
@@ -135,7 +78,6 @@ def shortcut_ids(source: str) -> list[str]:
 
 
 def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
-    """Every non-default appearance mode, each with the mode it is compared with."""
     out = [{"name": "default", "base": None, "set": dict(DEFAULT)}]
     for m in materials:
         if m != DEFAULT["material"]:
@@ -147,9 +89,11 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 {"name": f"{GLASS}+lens-{lens}", "base": GLASS, "set": {**on_glass, "lens": lens}}
             )
     out.append({"name": f"{GLASS}+menus-off", "base": GLASS, "set": {**on_glass, "menus": False}})
+    out.append(
+        {"name": f"{GLASS}+desktop-frame", "base": GLASS, "set": {**on_glass, "frame": True}}
+    )
     out.append({"name": "solid+dark", "base": "default", "set": {**DEFAULT, "theme": "dark"}})
     out.append({"name": f"{GLASS}+dark", "base": GLASS, "set": {**on_glass, "theme": "dark"}})
-    # Costliest value of every other appearance setting (_appearance_coverage.py keeps this complete).
     for name, base, setting in (("solid", "default", DEFAULT), (GLASS, GLASS, on_glass)):
         out.append(
             {
@@ -157,6 +101,14 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 "base": base,
                 "set": {**setting, "custom": dict(cov.CUSTOM_MEASURED)},
                 "expect": cov.CUSTOM_EXPECT,
+            }
+        )
+        out.append(
+            {
+                "name": f"{name}+motion",
+                "base": base,
+                "set": {**setting, "custom": dict(cov.MOTION_MEASURED)},
+                "expect": cov.MOTION_EXPECT,
             }
         )
         out.append(
@@ -175,6 +127,16 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
             "expect": [f"data-palette={cov.PALETTE_MEASURED}"],
         }
     )
+    for palette in cov.PALETTE_EFFECTS:
+        out.append(
+            {
+                "name": cov.palette_mode(palette),
+                "base": "default",
+                # Holiday palettes only stay on in season (holiday/season.ts).
+                "set": {**DEFAULT, "palette": palette, "season": "christmas"},
+                "expect": [f"data-palette={palette}"],
+            }
+        )
     out.append(
         {
             "name": f"{GLASS}+strength-max",
@@ -200,26 +162,14 @@ def known_limits(text: str) -> dict[tuple[str, str], float]:
     return out
 
 
-# --- areas ---------------------------------------------------------------------------------------
-# name: {open, ready, close, gone, setup, teardown, covers}
-#   actions: ("key", chord) | ("click", css) | ("rclick", css) | ("hover", css) | ("js", expr) | ("type", text)
-#            | ("compose", text) the composer holds text (inserted at once)
-#            | ("scroll", where) | ("tabs", None) | None ; chords use Mod for Meta on macOS, Control elsewhere
-#   ready / gone: ("overlay",) a new visible dialog/menu/listbox | ("overlay_gone",) | ("sel", css) | ("gone", css)
-#                 | ("settle",) wait only | ("streamed", text) a streamed reply ended with text
-#   setup / teardown run outside the measured window; covers: trigger keys (see trigger_key) it measures.
-# "last|css": inside the last assistant message; "js|expr": an expression returning the element.
-# Fixed frames at a fixed cadence, answered in-page, so every run renders the same tokens on the same clock.
+# covers holds trigger_key keys; setup/teardown run unmeasured; Mod is Meta on macOS, else Control.
 STREAM_PROMPT = "Explain the scheduler buffer in detail."
-# The model the stub reports resident (/api/inference/status); its chip is the model picker trigger.
 STUB_MODEL = "unsloth/Qwen3-4B"
 STREAM_END = "GATE-STREAM-END"
 STREAM_MS = 25
 
 
 def stream_frames() -> list[dict]:
-    """The reply as SSE payloads: reasoning, a web search tool call, prose, a code fence, a list."""
-
     def delta(d: dict) -> dict:
         return {
             "id": "gate",
@@ -264,7 +214,28 @@ def stream_frames() -> list[dict]:
 
 
 STREAM_TIMEOUT_MS = 30_000
-# Polled inside the measured window: no DOM walk until the shim has sent its last frame.
+AMBIENT_MS = int(os.environ.get("LONG_THREAD_AREAS_AMBIENT_MS", "2000"))
+WAIT_PROMPT = "Take your time before answering."
+PENDING = """() => !!document.querySelector('.aui-composer-cancel') && window.__gatePending > 0"""
+AMBIENT_ALLOWED: dict[str, str] = {
+    # Stepping it would visibly change the sweep.
+    "generating-glint": "the Working... shimmer, only when the user turns motion on",
+}
+AMBIENT_AUDIT = """() => document.getAnimations().filter((a) => a.playState === 'running').flatMap((a) => {
+  const fx = a.effect, el = fx && fx.target;
+  if (!fx || fx.getComputedTiming().iterations !== Infinity || !(el instanceof Element)) return [];
+  const cs = getComputedStyle(el, fx.pseudoElement || null);
+  const names = cs.animationName.split(','), fns = cs.animationTimingFunction.split(/,(?![^(]*\\))/);
+  const i = Math.max(0, names.map((n) => n.trim()).indexOf(a.animationName || ''));
+  const fn = (a.animationName ? fns[i % fns.length] : fx.getTiming().easing).trim();
+  let blend = cs.mixBlendMode;
+  for (let e = fx.pseudoElement ? el : el.parentElement; e && blend === 'normal'; e = e.parentElement)
+    blend = getComputedStyle(e).mixBlendMode;
+  if (fn.startsWith('steps(') && blend === 'normal') return [];
+  const where = el.tagName.toLowerCase() + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '');
+  return [{ name: a.animationName || a.id || 'script', easing: fn, blend, where }];
+})"""
+# No DOM walk until the last frame is sent: this is polled inside the measured window.
 STREAMED = """(end) => {
   if (!window.__gateStreamDone) return false;
   const all = document.querySelectorAll('[data-role="assistant"]');
@@ -272,7 +243,7 @@ STREAMED = """(end) => {
   return !!a && (a.textContent || '').includes(end) && !document.querySelector('.aui-composer-cancel');
 }"""
 
-# Only near rows mount, so loaded is the aria-setsize; a thread mounted whole publishes none.
+# Only near rows mount, so loaded is aria-setsize; a fully mounted thread has none.
 THREAD_LOADED = """(n) => {
   const rows = document.querySelectorAll('[data-role]');
   if (rows.length >= n) return true;
@@ -280,12 +251,25 @@ THREAD_LOADED = """(n) => {
   return !!last && Number(last.getAttribute('aria-setsize')) >= n;
 }"""
 
-STREAM_SHIM = """(([frames, ms]) => {
+STREAM_SHIM = (
+    """(([frames, ms]) => {
   const realFetch = window.fetch.bind(window);
   window.__gateStreams = 0;
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!/\\/v1\\/chat\\/completions(\\?|$)/.test(url)) return realFetch(input, init);
+    if (init && typeof init.body === 'string' && init.body.includes(__WAIT__)) {
+      window.__gatePending = (window.__gatePending || 0) + 1;
+      const body = new ReadableStream({
+        start(ctrl) {
+          init.signal?.addEventListener('abort', () => {
+            window.__gatePending--;
+            ctrl.error(new DOMException('aborted', 'AbortError'));
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    }
     window.__gateStreams++;
     window.__gateStreamDone = false;
     const enc = new TextEncoder();
@@ -303,9 +287,45 @@ STREAM_SHIM = """(([frames, ms]) => {
     return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
   };
 })"""
+).replace("__WAIT__", json.dumps(WAIT_PROMPT))
+
+DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar-container"]'); if (!c) return false;
+  document.documentElement.style.setProperty('--studio-custom-titlebar-height', '34px');
+  c.setAttribute('data-windows-glass-frame', 'true'); return true; }"""
 
 LAST = "last|"
 CODE_COPY = "js|(() => { const a = [...document.querySelectorAll('[data-role=\"assistant\"]')].pop(); const pre = a && a.querySelector('pre'); let n = pre; while (n && n !== a && !n.querySelector('button')) n = n.parentElement; return n && n !== a ? n.querySelector('button') : null; })()"
+PANE = '[aria-label="Browser tabs"]'
+# Pre-#24570 builds say "New tab"; long_thread_ab.py still compares against them.
+PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
+PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
+
+
+def surface_title(key: str) -> str:
+    surfaces = re.search(
+        r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
+    )
+    return json.loads(re.search(rf'^      {key}: (".*"),$', surfaces[1], re.M)[1])
+
+
+def pane_tab(key: str, *older: str) -> dict:
+    """`older`: titles of earlier builds, which long_thread_ab.py still compares against."""
+    names = [surface_title(key), *older]
+    tab = f"{PANE} [role=\"tab\"]:is({', '.join(f'[title={json.dumps(n)}]' for n in names)})"
+    return {
+        "setup": ("click", PANE_OPEN),
+        "open": (
+            "click",
+            f"js|[...document.querySelectorAll('section button')].find((b) => {json.dumps(names)}.includes(b.textContent.trim()))",
+        ),
+        "ready": ("sel", tab),
+        "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
+        "gone": ("gone", tab),
+        "teardown": ("click", PANE_CLOSE),
+        "covers": [],
+    }
+
+
 AREAS: dict[str, dict] = {
     "type": {
         "open": ("type", "abcd"),
@@ -330,7 +350,7 @@ AREAS: dict[str, dict] = {
         "gone": ("overlay_gone",),
         "covers": ["Settings", "Open settings"],
     },
-    # These three share one open Settings dialog ("keep": no reset before them); tabs ends on the first tab.
+    # These three share one open Settings dialog; "keep" means no reset.
     "settings_tabs": {
         "setup": ("key", "Mod+Comma"),
         "open": ("tabs", None),
@@ -371,7 +391,6 @@ AREAS: dict[str, dict] = {
         "covers": ["Search"],
     },
     "model_picker": {
-        # The composer's model chip; its label reads "Model: <name>" (or "Model: Select model").
         "open": ("click", 'button[data-tour="chat-model-selector"]'),
         "ready": ("overlay",),
         "close": ("key", "Escape"),
@@ -406,13 +425,23 @@ AREAS: dict[str, dict] = {
         "gone": ("overlay_gone",),
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
-    "browser_pane": {
-        "open": ("click", 'button[aria-label="New tab"]'),
-        "ready": ("sel", '[aria-label="Browser tabs"]'),
-        "close": ("click", 'button[aria-label="Close browser"]'),
-        "gone": ("gone", '[aria-label="Browser tabs"]'),
-        "covers": ["dropdown-menu-trigger:New tab"],
+    "chat_summary": {
+        "open": ("pclick", "[data-chat-summary-trigger]"),
+        "ready": ("sel", '[data-slot="activity-sidebar"]'),
+        "close": ("pclick", "[data-chat-summary-trigger]"),
+        "gone": ("gone", '[data-slot="activity-sidebar"]'),
+        "covers": ["popover-trigger:Activity"],
     },
+    "browser_pane": {
+        "open": ("click", PANE_OPEN),
+        "ready": ("sel", PANE),
+        "close": ("click", PANE_CLOSE),
+        "gone": ("gone", PANE),
+        "covers": ["dropdown-menu-trigger:Open side panel"],
+    },
+    "pane_activity": pane_tab("activity", "Steps"),
+    "pane_files": pane_tab("files"),
+    "pane_side_chat": pane_tab("side"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -446,7 +475,6 @@ AREAS: dict[str, dict] = {
     },
     "sidebar_toggle": {
         "open": ("key", "Mod+KeyB"),
-        # the sidebar's own state flips, then flips back
         "ready": ("changed", ".sidebar-peer[data-state]", "data-state"),
         "close": ("key", "Mod+KeyB"),
         "gone": ("restored", ".sidebar-peer[data-state]", "data-state"),
@@ -494,8 +522,7 @@ AREAS: dict[str, dict] = {
         "gone": ("settle",),
         "covers": [],
     },
-    # A real (Playwright) click: native focus moves into the message, so the action bar's focus reveal
-    # runs inside the window; the area fails if no focusin reached the message.
+    # A real click moves native focus, so the focus reveal is measured.
     "message_click": {
         "open": ("pclick", f"{LAST}p"),
         "ready": ("focusin", '[data-role="assistant"]'),
@@ -531,6 +558,15 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", '[data-slot="hover-card-content"]'),
         "covers": ["hover-card-trigger:*"],
     },
+    "idle": {
+        # Drains what the previous area left running, or it is billed to idle.
+        "setup": ("rest", 1500),
+        "open": None,
+        "ready": ("hold", AMBIENT_MS),
+        "close": None,
+        "gone": ("settle",),
+        "covers": [],
+    },
     # Last on purpose: it adds a turn to the thread.
     "stream": {
         "setup": ("compose", STREAM_PROMPT),
@@ -540,20 +576,27 @@ AREAS: dict[str, dict] = {
         "gone": ("settle",),
         "covers": [],
     },
+    # After stream: a stopped reply leaves a composer state stream cannot start from.
+    "wait": {
+        "setup": ("send", WAIT_PROMPT),
+        "open": None,
+        "ready": ("pending", AMBIENT_MS),
+        "close": ("click", ".aui-composer-cancel"),
+        "gone": ("gone", ".aui-composer-cancel"),
+        "covers": [],
+    },
 }
 
-# Unmeasured chat-page popup triggers, with why; a trigger in neither here nor covers fails.
 NOT_AREAS = {
     "popover-trigger:Request failed": "the gate's API stub has no model runtime; this chip only shows a failed status call",
     "dropdown-menu-trigger:Open preset list": "inside the run settings panel, measured as run_settings",
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
+    "dropdown-menu-trigger:Attach files or connect apps": "inside the Activity sidebar, measured as chat_summary",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
-    "popover-trigger:Files in this chat": "new in #19172, so the base arm has no control to open; its inventory is built in the chat render every area already measures",
 }
 
-# Keyboard shortcuts (features/settings/lib/keyboard-shortcuts.ts): the area that measures what it
-# opens, or why it opens nothing to measure. A new shortcut fails test_area_matrix.py until listed.
+# A new shortcut fails test_area_matrix.py until listed here or in SHORTCUT_NOT_AREAS.
 SHORTCUT_AREAS = {
     "openSettings": "settings",
     "openCommandPalette": "command_palette",
@@ -564,8 +607,14 @@ SHORTCUT_AREAS = {
     "toggleApiMonitor": "api_monitor",
     "renameChat": "rename_chat",
     "openKeyboardShortcuts": "shortcuts_dialog",
+    "openChatFiles": "chat_summary",
     "newBrowserTab": "browser_pane",
-    # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
+    "reopenBrowserTab": "browser_pane",
+    "openSidePanelActivity": "pane_activity",
+    "openSidePanelPlan": "pane_activity",
+    "openSidePanelFiles": "pane_files",
+    "openSidePanelSideChat": "pane_side_chat",
+    "toggleSidePanel": "browser_pane",
     "toggleEditorPreview": "browser_pane",
 }
 SHORTCUT_NOT_AREAS = {
@@ -606,6 +655,7 @@ SHORTCUT_NOT_AREAS = {
         "copyChatAsMarkdown",
         "copySessionId",
         "forkChat",
+        "toggleAutoReadAloud",
     ],
     "needs a running model, a tool call or a device the gate does not have": [
         "approveToolRequest",
@@ -615,6 +665,7 @@ SHORTCUT_NOT_AREAS = {
         "steerMessage",
         "stopGeneration",
         "startDictation",
+        "readLastReplyAloud",
         "cycleReasoningEffort",
         "decreaseReasoningEffort",
         "increaseReasoningEffort",
@@ -625,13 +676,9 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
-        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
-        # inventory is built in the chat render every area measures.
-        "openChatFiles",
+        "openSidePanelChanges",
     ],
 }
-
-# --- seeded chat and API stub --------------------------------------------------------------------
 
 PARA = (
     "The scheduler drains each buffer before the next commit, so the observer sees a stable layout "
@@ -642,7 +689,6 @@ T0 = 1_767_225_600_000
 
 
 def turn(tid: str, t: int, parent: str | None) -> list[dict]:
-    """One agent turn: reasoning, a web search with six sources, a python call, prose, code, a table, math."""
     uid, aid = f"{tid}-u{t}", f"{tid}-a{t}"
     q, c = {"query": f"scheduler buffer reference {t}"}, {"code": f"print(sum(range({t + 10})))"}
     parts = [
@@ -721,8 +767,6 @@ def thread(turns: int) -> tuple[dict, list[dict]]:
 
 
 class Api:
-    """In-process answers for /api: the seeded thread, empty lists, 404 for the rest."""
-
     def __init__(self, turns: int):
         self.rec, self.msgs = thread(turns)
         tid = self.rec["id"]
@@ -744,8 +788,7 @@ class Api:
             "/api/hub/local": {"models": []},
             "/api/hub/hidden-models": {"hidden": []},
             "/api/settings/pinned-models": {"pinned": []},
-            # Without version and chat_only, the Train row spins for the run and costs grow with the
-            # chat.
+            # Without version and chat_only, the Train row spins and costs grow with the chat.
             "/api/health": {
                 "status": "healthy",
                 "version": "2026.11.1",
@@ -773,7 +816,7 @@ class Api:
         elif req.method == "PUT" and path.startswith(
             f"/api/chat/threads/{self.rec['id']}/messages"
         ):
-            body = {}  # the streamed turn is saved; nothing reads it back
+            body = {}
         else:
             return route.fulfill(status = 404, content_type = "application/json", body = "{}")
         route.fulfill(status = 200, content_type = "application/json", body = json.dumps(body))
@@ -790,18 +833,29 @@ class _SpaHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+class AppServer(http.server.ThreadingHTTPServer):
+    # The default backlog of 5 makes Windows refuse requests, leaving a blank page.
+    request_queue_size = 128
+
+
 def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist))
-    )
+    server = AppServer(("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist)))
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-# --- page side ------------------------------------------------------------------------------------
-
-# Open surfaces; not the bare popper wrapper, which a tooltip (focus returning to a trigger) also uses.
-OVER = '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+# Not the bare popper wrapper (tooltips use it); Escape does not dismiss expanded sections.
+DISCLOSURES = (
+    "collapsible-content",
+    "accordion-content",
+    "reasoning-content",
+    "tool-fallback-content",
+    "tool-group-content",
+)
+OVER = (
+    '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+    + "".join(f':not([data-slot="{d}"])' for d in DISCLOSURES)
+)
 PROBE = (
     """() => {
   const OVER = '%s';
@@ -842,25 +896,30 @@ TRIGGERS = """() => {
   }
   return out;
 }"""
+# Returns px actually moved, excluding the jump back; null without a scroller.
 SCROLL = """async ([where, frames, step]) => {
   let el = null;
   if (where === 'thread') el = document.querySelector('.aui-thread-viewport');
   else { const dlg = document.querySelector('[role="dialog"]'); let room = 0;
     for (const e of dlg ? dlg.querySelectorAll('*') : []) { const r = e.scrollHeight - e.clientHeight;
       if (r > room && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) { el = e; room = r; } } }
-  if (!el) return false;
+  if (!el) return null;
   const sign = where === 'thread' ? -1 : 1;
+  // With Reduce motion off the thread viewport is scroll-smooth, and a smooth write reads back unmoved.
+  const behavior = el.style.scrollBehavior; el.style.scrollBehavior = 'auto';
   if (where !== 'thread') el.scrollTop = 0;
-  for (let i = 0; i < frames; i++) { el.scrollTop += sign * step; await new Promise((r) => requestAnimationFrame(r)); }
+  let moved = 0;
+  for (let i = 0; i < frames; i++) {
+    const before = el.scrollTop; el.scrollTop += sign * step; moved += Math.abs(el.scrollTop - before);
+    await new Promise((r) => requestAnimationFrame(r));
+  }
   if (where === 'thread') el.scrollTop = el.scrollHeight;
-  return true;
+  el.style.scrollBehavior = behavior;
+  return Math.round(moved);
 }"""
-# Every tab the Settings dialog renders, in order, then back to the first: a new tab is measured
-# without a list to update. Panels are lazy and behind useDeferredValue + Suspense, so after each
-# click this waits until the resolved panel itself has committed (a hidden data-settings-panel-ready
-# marker rendered inside the panel's Suspense boundary in settings-dialog.tsx, so a panel still
-# showing its Loading fallback has none) and did not fail; a panel that never gets there within
-# TAB_READY_MS fails the area.
+SCROLL_FRAMES, SCROLL_STEP_PX = 20, 60
+SCROLL_PX = SCROLL_FRAMES * SCROLL_STEP_PX
+# Waits for data-settings-panel-ready so a Suspense fallback is never measured.
 TABS = """async (timeoutMs) => {
   const dlg = document.querySelector('[role="dialog"]'); if (!dlg) return {count: 0, missing: [], failed: []};
   const tabs = [...dlg.querySelectorAll('button[data-testid^="settings-tab-"]')];
@@ -898,8 +957,7 @@ FIND = """(spec) => {
   el.setAttribute('data-gate-target', ''); window.__gateTarget = el; el.scrollIntoView({block: 'nearest', behavior: 'instant'});
   return true;
 }"""
-# The target must hold still and be hit at its centre: the floating composer can cover a row scrolled in from
-# below. Only an occluded target is re-centred, so a clear one adds no scroll to the measured window.
+# Re-centre only an occluded target, to add no scroll to the measured window.
 STEADY = """async () => {
   const el = window.__gateTarget;
   if (!el) return false;
@@ -948,23 +1006,34 @@ HINTS = {
 TRACE_CATS = ["toplevel", "devtools.timeline", "__metadata"]
 
 
-# A Settings panel that has not committed this long after its tab was clicked fails the area.
 TAB_READY_MS = int(os.environ.get("LONG_THREAD_AREAS_TAB_READY_MS", "8000"))
 
 
 def settings_tabs() -> list[str]:
-    """Every Settings tab the app defines; the owner session the gate uses sees all of them."""
     return parse_registry(SETTINGS_STORE_TS.read_text(encoding = "utf-8"), "SETTINGS_TABS")
 
 
 def auth_token(claims: dict | None = None) -> str:
-    """An unsigned token the app reads as the installation owner (account-session.ts sessionAccount):
-    a string `sub` and role owner, so owner-only Settings tabs render. The stub API never checks it."""
     import base64
 
     body = {"exp": 9_999_999_999, "sub": "unsloth", "role": "owner", **(claims or {})}
     payload = base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=")
     return f"gate.{payload}.gate"
+
+
+# Holiday modes run on Dec 20 to be in season; only Date is shifted, timers still tick.
+CHRISTMAS_SHIM = """(() => {
+  const Real = Date;
+  const now = new Real();
+  const offset = new Real(now.getFullYear(), 11, 20, 12).getTime() - now.getTime();
+  const shifted = () => Real.now() + offset;
+  // A Proxy, not a subclass: Date() called without new must still return a string.
+  globalThis.Date = new Proxy(Real, {
+    construct: (t, a, nt) => Reflect.construct(t, a.length ? a : [shifted()], nt),
+    apply: () => new Real(shifted()).toString(),
+    get: (t, p, r) => (p === "now" ? shifted : Reflect.get(t, p, r)),
+  });
+})"""
 
 
 def material_storage(mode: dict) -> str:
@@ -983,7 +1052,7 @@ def material_storage(mode: dict) -> str:
 
 
 def custom_storage(custom: dict) -> str:
-    """unsloth_appearance_customization at the store's current version, so no migration rewrites it."""
+    """Use the store's current version so no migration rewrites the settings."""
     version = int(
         re.search(
             r'name: "unsloth_appearance_customization",\s*version: (\d+)',
@@ -993,7 +1062,6 @@ def custom_storage(custom: dict) -> str:
     return json.dumps({"state": {"customization": custom}, "version": version})
 
 
-# Seeds a wallpaper into the app's chat-background database; a reload then hydrates it like an upload.
 SEED_WALLPAPER = """async (adjust) => {
   const dbs = await indexedDB.databases();
   const hit = dbs.find((d) => d.name && d.name.startsWith('unsloth-chat-background'));
@@ -1025,8 +1093,40 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+# Set by grammar-prewarm.ts, whose warm-up pauses look like rest.
+WARM_UP_DONE = "unsloth:grammar-prewarm-done"
+
+
+def wait_warm_up(page) -> bool:
+    """Wait for the app's syntax warm-up to end; False if it has not at QUIET_LIMIT_MS."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        page.wait_for_function(
+            "(name) => performance.getEntriesByName(name).length > 0",
+            arg = WARM_UP_DONE,
+            timeout = QUIET_LIMIT_MS,
+        )
+    except PlaywrightTimeout:
+        return False
+    return True
+
+
+def wait_quiet(script_ms, wait) -> bool:
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
-    """One app page at one chat length and one appearance mode."""
+    full_scroll = True
+    scrolled = None
 
     def __init__(self, browser, base: str, turns: int, mode: dict, settings_tabs: list[str]):
         self.browser, self.turns, self.mode, self.tabs = browser, turns, mode, settings_tabs
@@ -1043,6 +1143,8 @@ class Page:
             init["unsloth_appearance_customization"] = custom_storage(mode["set"]["custom"])
         if mode["set"].get("palette"):
             init["palette"] = mode["set"]["palette"]
+        if mode["set"].get("season") == "christmas":
+            self.ctx.add_init_script(f"{CHRISTMAS_SHIM}()")
         self.ctx.add_init_script(
             "(() => { const v = %s; for (const k in v) localStorage.setItem(k, v[k]); })()"
             % json.dumps(init)
@@ -1070,13 +1172,14 @@ class Page:
             )
 
         load()
+        if mode["set"].get("frame") and not page.evaluate(DESKTOP_FRAME):
+            raise RuntimeError(f"mode {mode['name']}: no sidebar container to frame")
         if mode["set"].get("wallpaper"):
             seeded = page.evaluate(SEED_WALLPAPER, mode["set"]["wallpaper"])
             if seeded != "ok":
                 raise RuntimeError(f"wallpaper not seeded: {seeded}")
             load()
             if mode["set"]["wallpaper"].get("blur"):
-                # Fail if the bake (artwork.tsx) never replaces the live, per-frame blur.
                 try:
                     page.wait_for_function(
                         "() => { const a = [...document.querySelectorAll('.chat-wallpaper-artwork')]"
@@ -1088,8 +1191,20 @@ class Page:
                     raise RuntimeError(
                         f"mode {mode['name']}: the blurred wallpaper never baked (live filter still on the artwork)"
                     ) from exc
+        if mode["set"].get("season") == "christmas":
+            # Wait for the frost: its page restyle must precede the sweep.
+            try:
+                page.wait_for_function(
+                    "() => ['--holiday-frost-bl', '--holiday-frost-tr'].every((v) =>"
+                    " document.documentElement.style.getPropertyValue(v))",
+                    timeout = 30_000,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"mode {mode['name']}: the holiday frost never applied (season not in effect)"
+                ) from exc
         if mode.get("expect"):
-            # A setting that did not reach the page would measure the default look and pass silently.
+            # An unapplied setting would measure the default look and pass silently.
             want = list(mode["expect"])
             try:
                 page.wait_for_function(
@@ -1114,13 +1229,27 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        warm = wait_warm_up(page)
+        self.quiet = (
+            wait_quiet(
+                lambda: next(
+                    1000 * m["value"]
+                    for m in metrics.send("Performance.getMetrics")["metrics"]
+                    if m["name"] == "ScriptDuration"
+                ),
+                page.wait_for_timeout,
+            )
+            and warm
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
 
     def target(self):
-        # A handle, not a locator: Playwright's selector engine walks the whole document (for shadow
-        # roots) on every resolve, inside the measured window, at a cost that grows with the chat.
+        # A handle, not a locator: locator resolves walk the whole document while measured.
         return self.page.evaluate_handle("() => window.__gateTarget").as_element()
 
     def chord(self, arg) -> str:
@@ -1145,8 +1274,26 @@ class Page:
             page.click(".aui-composer-input", timeout = 3_000)
             page.keyboard.insert_text(arg)
             return True
+        if kind == "rest":
+            page.wait_for_timeout(arg)
+            return True
+        if kind == "send":
+            page.click(".aui-composer-input", timeout = 3_000)
+            page.keyboard.insert_text(arg)
+            page.keyboard.press("Enter")
+            page.wait_for_function(PENDING, timeout = 6_000, polling = 50)
+            return True
         if kind == "scroll":
-            return bool(page.evaluate(SCROLL, [arg, 20, 60 if arg == "thread" else 40]))
+            thread = arg == "thread"
+            moved = page.evaluate(SCROLL, [arg, SCROLL_FRAMES, SCROLL_STEP_PX if thread else 40])
+            self.scrolled = moved
+            if moved is None:
+                return False
+            # A thread too short for SCROLL_PX times idle frames.
+            if thread and self.full_scroll and moved < SCROLL_PX - 1:
+                self.last_error = f"scrolled only {moved} of {SCROLL_PX} px"
+                return False
+            return True
         if kind == "tabs":
             got = page.evaluate(TABS, TAB_READY_MS)
             expected = len(settings_tabs())
@@ -1175,12 +1322,10 @@ class Page:
             self.hovered = True
             return True
         if kind == "pclick":
-            # A trusted click (mouse move, press, native focus), for areas whose cost is the focus change.
             self.target().click(timeout = 3_000, force = True)
             self.hovered = True
             return True
-        # Clicks are dispatched in the page: the pointer stays parked, so no tooltip or :hover state
-        # lands in a window by chance and the counts stay deterministic.
+        # Click in the page: a parked pointer keeps tooltips and :hover out of the counts.
         page.evaluate(CLICK, kind == "rclick")
         return True
 
@@ -1194,7 +1339,6 @@ class Page:
             if js:
                 self.page.wait_for_function(js, timeout = 3_000)
             elif kind == "sel":
-                # A hover card waits its open delay; a busy runner adds to it.
                 self.page.wait_for_function(
                     "(s) => window.__gateVisible(s)", arg = pred[1], timeout = 6_000
                 )
@@ -1215,10 +1359,17 @@ class Page:
                     timeout = 3_000,
                 )
             elif kind == "streamed":
-                # A reply that never draws is NOT_RUN, which fails on the default page.
                 self.page.wait_for_function(
                     STREAMED, arg = pred[1], timeout = STREAM_TIMEOUT_MS, polling = 50
                 )
+            elif kind == "hold":
+                self.page.wait_for_timeout(pred[1])
+                self.ambient = self.page.evaluate(AMBIENT_AUDIT)
+            elif kind == "pending":
+                self.page.wait_for_timeout(pred[1])
+                self.ambient = self.page.evaluate(AMBIENT_AUDIT)
+                if not self.page.evaluate(PENDING):
+                    raise RuntimeError("the reply stopped pending inside the window")
             elif kind == "focusin":
                 self.page.wait_for_function(
                     "([s, n]) => window.__gateFocusins.slice(n).some((t) => t instanceof Element && t.closest(s))",
@@ -1246,7 +1397,6 @@ class Page:
             self.hovered = False
 
     def sweep(self, areas: list[str]) -> dict[str, dict]:
-        """A failure still ends the browser-wide trace, so the next page can start its own."""
         try:
             return self._sweep(areas)
         except BaseException:
@@ -1259,7 +1409,6 @@ class Page:
             raise
 
     def _sweep(self, areas: list[str]) -> dict[str, dict]:
-        """Run the areas inside one trace; returns per-area status and counters."""
         page, cdp = self.page, self.cdp
         events: list = []
         done: list = []
@@ -1271,8 +1420,7 @@ class Page:
             {
                 "traceConfig": {
                     "includedCategories": TRACE_CATS,
-                    # Room for a whole page (a 200-turn sweep is ~200k events); a full buffer drops
-                    # events and is reported as data loss, which voids the page (TraceDataLoss).
+                    # A full trace buffer drops events, which voids the page (TraceDataLoss).
                     "recordMode": "recordAsMuchAsPossible",
                     "traceBufferSizeInKb": TRACE_BUFFER_KB,
                 },
@@ -1282,9 +1430,11 @@ class Page:
         self._tracing = True
         status: dict[str, str] = {}
         walls: dict[str, float] = {}
+        ambient: dict[str, list] = {}
         for name in areas:
             spec = AREAS[name]
             t_area = time.time()
+            self.ambient = None
             if not spec.get("keep"):
                 self.reset()
             try:
@@ -1314,6 +1464,8 @@ class Page:
                     closed = self.wait(spec["gone"], base + 1)
                 page.evaluate("(n) => console.timeStamp('gate:end:' + n)", name)
                 status[name] = area_status(spec, opened, closed)
+                if self.ambient is not None:
+                    ambient[name] = self.ambient
                 if spec.get("teardown"):
                     self.act(spec["teardown"])
                     self.wait(("settle",), 0)
@@ -1336,10 +1488,7 @@ class Page:
             "split_s": round(time.time() - t_split, 1),
             "events": len(events),
         }
-        return finish_cells(areas, status, walls, counters)
-
-
-# --- trace -> per-area counters --------------------------------------------------------------------
+        return finish_cells(areas, status, walls, counters, ambient)
 
 
 class TraceDataLoss(RuntimeError):
@@ -1349,9 +1498,13 @@ class TraceDataLoss(RuntimeError):
 TRACE_BUFFER_KB = int(os.environ.get("LONG_THREAD_AREAS_TRACE_BUFFER_KB", str(256 * 1024)))
 
 
-def finish_cells(areas: list[str], status: dict, walls: dict, counters: dict) -> dict[str, dict]:
-    """Per-area result. An area the page ran but whose trace window (both marks) is missing has no
-    counters to judge, so it is NOT_RUN, never an OK with zero cost."""
+def finish_cells(
+    areas: list[str],
+    status: dict,
+    walls: dict,
+    counters: dict,
+    ambient: dict | None = None,
+) -> dict[str, dict]:
     out = {}
     for name in areas:
         st = status.get(name, "NOT_RUN")
@@ -1359,11 +1512,12 @@ def finish_cells(areas: list[str], status: dict, walls: dict, counters: dict) ->
         if st == "OK" and not row:
             st = "NOT_RUN: its trace window is incomplete (a begin or end mark is missing)"
         out[name] = {"status": st, "wall_s": round(walls.get(name, 0.0), 2), **(row or {})}
+        if ambient and name in ambient:
+            out[name]["ambient"] = ambient[name]
     return out
 
 
 def area_status(spec: dict, opened: bool, closed: bool) -> str:
-    """OK only when the area visibly opened and, if it closes, visibly closed again."""
     if not opened:
         return f"NOT_RUN: never reached {spec['ready'][0]}"
     if not closed:
@@ -1440,22 +1594,16 @@ def split_trace(events: list) -> dict[str, dict]:
             elif name in ("Paint", "PrePaint", "Layerize", "PaintImage"):
                 row["paint_ms"] += dur
     for row in out.values():
-        # The renderer's main thread alone: raster and compositor threads (busy on every frame under
-        # software compositing) are noise for a "does this area do more work in a longer chat" check.
+        # Main thread only: raster and compositor threads are noise under software compositing.
         row["main_ms"] = row["threads"].get("CrRendererMain", 0.0)
     return out
 
 
-# --- matrix ---------------------------------------------------------------------------------------
-
-
-# The full product (every mode x every area x both lengths) is LONG_THREAD_AREAS_FULL=1. By default,
-# for CI time: every material x every area at SHORT turns; the default and glass at LONG turns; the
-# settings layered on a material (lens modes, glass menus off, dark) x VARIANT_AREAS, the areas
-# those settings change (the composer and its lens, menus and dialogs, scrolling, cards).
 FULL = os.environ.get("LONG_THREAD_AREAS_FULL") == "1"
 LONG_MODES = os.environ.get("LONG_THREAD_AREAS_LONG_MODES", "all" if FULL else f"default,{GLASS}")
 VARIANT_AREAS = [
+    "idle",
+    "wait",
     "type",
     "thread_scroll",
     "settings",
@@ -1465,12 +1613,11 @@ VARIANT_AREAS = [
     "message_menu",
     "source_card",
 ]
-# Two browsers: on a 4-CPU runner a third adds contention, not throughput (measured).
+# On a 4-CPU runner a third browser adds contention, not throughput.
 WORKERS = int(os.environ.get("LONG_THREAD_AREAS_WORKERS", "2"))
 
 
 def is_variant(mode: dict) -> bool:
-    """A setting layered on a material (lens, glass menus, theme), not a material itself."""
     return "+" in mode["name"]
 
 
@@ -1479,7 +1626,6 @@ def plan(
     long_modes: str = LONG_MODES,
     full: bool = FULL,
 ) -> list[tuple[int, dict, list[str]]]:
-    """Pages to load, with the areas each runs: every mode at SHORT turns, LONG_MODES at LONG turns."""
     wanted = {m.strip() for m in long_modes.split(",")}
     longs = [m for m in all_modes if "all" in wanted or m["name"] in wanted]
     every = list(AREAS)
@@ -1499,7 +1645,6 @@ def _run_jobs(
     started,
     page_factory = None,
 ) -> None:
-    """Measure each job's page into `out`; any failure is recorded as that page's error, never dropped."""
     page_factory = page_factory or Page
     for turns, mode, page_areas in jobs:
         key = (turns, mode["name"])
@@ -1517,7 +1662,6 @@ def _run_jobs(
             try:
                 cells = page.sweep(page_areas)
             except TraceDataLoss as exc:
-                # once more on a fresh page; a second loss is reported as this page's error
                 log(
                     f"  areas: {turns} turns, {mode['name']}: {exc}; measuring the page again",
                     flush = True,
@@ -1541,7 +1685,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(
@@ -1570,7 +1722,6 @@ def _worker(
 
 
 def fill_missing(out: dict, jobs) -> None:
-    """Every planned page must have a result; one that has none is an error, so the gate cannot pass."""
     for turns, mode, _ in jobs:
         out.setdefault(
             (turns, mode["name"]), {"error": "no result: the worker measuring it stopped"}
@@ -1585,7 +1736,6 @@ def measure(
     workers: int = WORKERS,
     log = print,
 ) -> dict:
-    """{(turns, mode): {cells, applied, ...}} for the planned pages, in `workers` browsers."""
     areas = areas or list(AREAS)
     all_modes = app_modes()
     jobs = plan(all_modes, long_modes)
@@ -1593,7 +1743,6 @@ def measure(
     started = time.time()
     out: dict = {}
     try:
-        # Balanced by expected cost (areas, and a long chat at about 1.5x), heaviest first.
         shards: list[list] = [[] for _ in range(max(1, workers))]
         load = [0.0] * len(shards)
         for job in sorted(jobs, key = lambda j: -len(j[2]) * (1.5 if j[0] == LONG else 1.0)):
@@ -1628,9 +1777,7 @@ def remeasure(
     items: list[tuple[int, str, str]],
     log = print,
 ) -> None:
-    """Measure (turns, mode, area) again on fresh pages, alternating with the base; keep every reading."""
     from playwright.sync_api import sync_playwright
-
     server, base = serve_app(result["dist"])
     try:
         with sync_playwright() as pw:
@@ -1643,8 +1790,7 @@ def remeasure(
                         by_page.setdefault((turns, name), set()).add(area)
                 for _ in range(RECHECKS):
                     for (turns, name), areas in sorted(by_page.items()):
-                        # A recheck only ever lowers a reading: one that cannot load or measure leaves
-                        # the first verdict standing instead of ending the gate with a traceback.
+                        # A failed recheck leaves the first verdict standing.
                         try:
                             page = Page(browser, base, turns, result["modes"][name], [])
                         except Exception as exc:  # noqa: BLE001
@@ -1671,7 +1817,7 @@ def remeasure(
 
 
 def _in_thread(fn, *args):
-    """Sync Playwright cannot start inside another sync Playwright's thread (the gate's own)."""
+    """Sync Playwright cannot start inside another sync Playwright's thread."""
     box: dict = {}
 
     def target():
@@ -1689,7 +1835,6 @@ def _in_thread(fn, *args):
 
 
 def with_deps(wanted) -> list[str]:
-    """The areas to run, in AREAS order, with the areas a "keep" area relies on (the one that opened its dialog)."""
     names = list(AREAS)
     need = set(wanted)
     for name in wanted:
@@ -1701,7 +1846,6 @@ def with_deps(wanted) -> list[str]:
 
 
 def settled(cell: dict) -> dict:
-    """A cell that did not run, but ran when measured again, counts as that later reading."""
     if cell.get("status") == "OK":
         return cell
     for again in cell.get("again", []):
@@ -1718,8 +1862,7 @@ def cheapest(cell: dict, key: str) -> float:
 
 
 def typical(cell: dict, key: str) -> float:
-    """Median of the first reading and its rechecks: the yardstick a length ratio divides by. The
-    cheapest short reading would let one unusually quiet sample inflate every ratio taken over it."""
+    """Median, not cheapest: one quiet short sample would inflate every length ratio."""
     vals = [cell.get(key, 0.0)] + [
         c.get(key, 0.0) for c in cell.get("again", []) if c.get("status") == "OK"
     ]
@@ -1727,7 +1870,6 @@ def typical(cell: dict, key: str) -> float:
 
 
 def judge(result: dict, known: str | None = None) -> list[dict]:
-    """Verdict rows: kind length / appearance / broken; `fail` set on the failing ones."""
     limits = known_limits(KNOWN if known is None else known)
     pages, out = result["pages"], []
     for (turns, mode), page in sorted(pages.items()):
@@ -1742,6 +1884,32 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                     "why": page["error"],
                 }
             )
+    for (turns, mode), page in sorted(pages.items()):
+        for area, cell in (page.get("cells") or {}).items():
+            bad = [
+                a
+                for a in cell.get("ambient") or []
+                if a["name"] not in AMBIENT_ALLOWED or a.get("blend", "normal") != "normal"
+            ]
+            if bad:
+                out.append(
+                    {
+                        "kind": "ambient",
+                        "turns": turns,
+                        "mode": mode,
+                        "area": area,
+                        "fail": True,
+                        "why": "; ".join(
+                            f"{a['name']} on {a['where']} ({a['easing']}"
+                            + (
+                                f", mix-blend-mode: {a['blend']})"
+                                if a.get("blend", "normal") != "normal"
+                                else ")"
+                            )
+                            for a in bad[:4]
+                        ),
+                    }
+                )
     for (turns, mode), page in sorted(pages.items()):
         if "cells" not in page:
             continue
@@ -1786,7 +1954,7 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                 continue
             limit = limits.get((mode, area), limits.get((mode, "*"), MAX_RATIO))
             mc, bc = cheapest(cell, "cpu_ms"), cheapest(bcell, "cpu_ms")
-            ratio = mc / max(bc, CPU_BASE_FLOOR_MS)
+            ratio = mc / max(bc, AREA_BASE_FLOOR_MS.get(area, CPU_BASE_FLOOR_MS))
             out.append(
                 {
                     "kind": "appearance",
@@ -1830,9 +1998,6 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
             lc, sc = settled(page["cells"].get(area, {})), settled(short.get(area, {}))
             if lc.get("status") != "OK" or sc.get("status") != "OK":
                 continue
-            # Time grows where counts may not (paint behind an overlay grows with the thread while style
-            # and layout stay flat): paint and main-thread CPU, the cheapest long reading over the
-            # median short one (a single quiet short sample cannot inflate the ratio).
             for metric, key in (("paint_ms", "paint"), ("main_ms", "cpu")):
                 lv, sv = cheapest(lc, metric), typical(sc, metric)
                 ratio = lv / max(sv, TIME_BASE_FLOOR_MS)
@@ -1928,7 +2093,6 @@ def uncovered(triggers: dict[str, int]) -> list[str]:
 
 
 def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
-    """Re-run one area with one paint property switched off at a time; name what removes the cost."""
     from playwright.sync_api import sync_playwright
 
     server, base = serve_app(result["dist"])
@@ -1937,32 +2101,37 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args = result["launch_args"])
             try:
-                page = Page(browser, base, turns, result["modes"][mode], [])
-                try:
-                    run = with_deps([area])
-                    shipped = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
+                run = with_deps([area])
+
+                def cpu(css: str = "") -> float:
+                    page = Page(browser, base, turns, result["modes"][mode], [])
+                    try:
+                        if css:
+                            page.page.evaluate(OVERRIDE, css)
+                            page.page.wait_for_timeout(300)
+                        cell = page.sweep(run)[area]
+                        if "cpu_ms" not in cell:
+                            raise RuntimeError(f"{area} did not run again: {cell.get('status')}")
+                        return cell["cpu_ms"]
+                    finally:
+                        page.close()
+
+                shipped = min(cpu() for _ in range(2))
+                out.append(
+                    f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                )
+                found = []
+                for prop, css in OFF.items():
+                    ms = min(cpu(css) for _ in range(2))
                     out.append(
-                        f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                        f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
                     )
-                    found = []
-                    for prop, css in OFF.items():
-                        page.page.evaluate(OVERRIDE, css)
-                        page.page.wait_for_timeout(300)
-                        ms = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
-                        page.page.evaluate(OVERRIDE, "")
-                        out.append(
-                            f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
-                        )
-                        if ms <= 0.8 * shipped:
-                            found.append((ms, prop))
-                    for _, prop in sorted(found):
-                        out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
-                    if not found:
-                        out.append(
-                            "    no single paint property explains it; see the threads above"
-                        )
-                finally:
-                    page.close()
+                    if ms <= 0.8 * shipped:
+                        found.append((ms, prop))
+                for _, prop in sorted(found):
+                    out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
+                if not found:
+                    out.append("    no single paint property explains it; see the threads above")
             finally:
                 browser.close()
     finally:
@@ -1976,14 +2145,10 @@ def thread_split(threads: dict[str, float]) -> str:
 
 
 def length_floor_ms(metric: str) -> float:
-    """How much a paint / main-thread length cell must grow, on top of the ratio, to fail."""
     return TIME_LENGTH_CPU_FLOOR_MS if metric == "main_ms" else TIME_LENGTH_FLOOR_MS
 
 
 def recheck_keys(verdicts: list[dict]) -> list[tuple[int, str, str]]:
-    """(turns, mode, area) to measure again: every failing CPU cell and broken area, and a paint /
-    main-thread length failure at both lengths (also while report-only: a single first reading at LONG
-    turns carries 100-250 ms of work spilled over from the areas run before it)."""
     keys = {
         (v["turns"], v["mode"], v["area"])
         for v in verdicts
@@ -2009,13 +2174,9 @@ def run(
     launch_args,
     log = print,
 ) -> tuple[list[str], list[str], list[str], dict]:
-    """(report lines, failures, details, result)."""
     started = time.time()
     result = measure(dist, launch_args, log = log)
     verdicts = judge(result)
-    # One reading per cell, so every CPU failure is measured again (fresh pages of the mode and its
-    # base, RECHECKS times, the cheapest reading kept). Grouped by page; at most RECHECK_PAGES pages,
-    # those with the fewest failing cells first (a lone outlier is the usual noise).
     again = recheck_keys(verdicts)
     per_page: dict = {}
     for t, m, _ in again:
@@ -2025,8 +2186,7 @@ def run(
     if again and RECHECKS:
         _in_thread(remeasure, result, again, log)
         verdicts = judge(result)
-        # A recheck can lower one side of a comparison and expose a new failure, so recheck those
-        # once.
+        # A recheck can lower one side of a comparison and expose a new failure.
         late = sorted(set(recheck_keys(verdicts)) - set(again))
         if late:
             _in_thread(remeasure, result, late, log)
@@ -2048,6 +2208,13 @@ def run(
             continue
         if v["kind"] == "broken":
             failures.append(f"area {v['area']} ({v['mode']}, {v['turns']} turns): {v['why']}")
+        elif v["kind"] == "ambient":
+            failures.append(
+                f"area {v['area']} ({v['mode']}): an endless animation runs unstepped or blended while nothing happens: {v['why']}. "
+                "It redraws at the display rate, re-blurring any glass over it; give it steps() "
+                "(see the .animate-spin rule in studio/frontend/src/index.css) or list it in AMBIENT_ALLOWED with why. "
+                "A mix-blend-mode is never allowed there: it redraws the page behind it on every frame"
+            )
         elif v["kind"] == "length" and v["metric"] in ("paint_ms", "main_ms"):
             what = "paint" if v["metric"] == "paint_ms" else "main-thread CPU"
             key = "paint" if v["metric"] == "paint_ms" else "cpu"

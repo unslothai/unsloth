@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video backend's multi-GPU call sites, on the fake runtime of test_video_backend, CPU only.
-
-The helpers are unit-tested in test_diffusion_multigpu.py; these pin that a real load / generate / status reaches them:
-the plan refinement, the CFG-parallel arming and the per-card floors of a split in load_pipeline, the CFG render
-release in generate, and the ``multi_gpu`` status key."""
-
 from __future__ import annotations
 
 import sys

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings tabs on the real dialog, no backend; PW_CHUNK_DELAY_MS and PW_CHUNK_FAIL inject faults."""
+"""PW_CHUNK_DELAY_MS and PW_CHUNK_FAIL inject faults."""
 
 import json
 import os
@@ -32,6 +32,7 @@ TABS = [
     "personalization",
     "voice",
     "connections",
+    "connectors",
     "library",
     "knowledge",
     "import-export",
@@ -43,6 +44,7 @@ TABS = [
     "browser",
     "computer-use",
     "characters",
+    "assistants",
     "debugging",
     "sandbox",
     "about",
@@ -122,8 +124,7 @@ def until(
     arg = None,
     timeout: int = 5000,
 ) -> None:
-    """Wait for the state a check reads, without failing here: a broken build spends the bound and
-    then fails on the same check. Replaces flat sleeps, which also asserted the runner's speed."""
+    """Never fails here: a broken build fails on the check that follows."""
     try:
         page.wait_for_function(condition, arg = arg, timeout = timeout)
     except PlaywrightTimeout:
@@ -144,7 +145,6 @@ def snapshot(page) -> dict:
 
 
 def settle(page, timeout_s: float = SETTLE_TIMEOUT_S) -> dict:
-    """Poll until the panel signature holds still for SETTLE_MS, then return it."""
     deadline = time.time() + timeout_s
     last = snapshot(page)
     stable_since = time.time()
@@ -162,7 +162,7 @@ def settle(page, timeout_s: float = SETTLE_TIMEOUT_S) -> dict:
 
 
 def settle_panel(page, timeout_s: float = SETTLE_TIMEOUT_S) -> dict:
-    """Waits past the deferred-render placeholder, which can outlast SETTLE_MS under load."""
+    """The deferred-render placeholder can outlast SETTLE_MS under load."""
     deadline = time.time() + timeout_s
     latest = settle(page, timeout_s = timeout_s)
     while latest.get("elements", 0) < 5 and time.time() < deadline:
@@ -172,7 +172,6 @@ def settle_panel(page, timeout_s: float = SETTLE_TIMEOUT_S) -> dict:
 
 
 def click_tab_and_observe(page, tab: str) -> dict:
-    """Click a tab; record how long the panel keeps the old content and whether it blanks."""
     before = snapshot(page)
     click_forced(page.locator(f'[data-testid="settings-tab-{tab}"]'), timeout = 15000)
     started = time.time()
@@ -200,7 +199,7 @@ def click_tab_and_observe(page, tab: str) -> dict:
 
 
 def require_harness(page) -> None:
-    """Fail if the harness page is gone: a real Unsloth on 127.0.0.1:8888 gives /api 401 and navigates."""
+    """A real Unsloth on 127.0.0.1:8888 makes /api return 401 and navigates off the harness."""
     if not page.evaluate("() => !!window.__settingsSmoke"):
         raise RuntimeError(
             "the harness page is gone (window.__settingsSmoke undefined). This smoke page "
@@ -239,7 +238,7 @@ ABANDON_DEEP_OPEN_JS = """(delay) => {
 def run_abandoned_deep_open(page) -> None:
     """Closing the dialog mid-fetch must not leave archivedRequested set for the next Data visit."""
 
-    # Match only the Data module: the handler sleeps on the driver thread, queueing every request it sees.
+    # Match only Data: the handler sleeps on the driver thread, queueing every request it sees.
     def hold_data(route):
         time.sleep(DEEP_OPEN_HOLD_MS / 1000)
         return route.continue_()
@@ -285,20 +284,17 @@ def run_abandoned_deep_open(page) -> None:
 
 
 def run_chunk_fail(page) -> None:
-    """One panel's module is blocked. The dialog must survive it, and so must the app."""
     open_dialog(page)
     settle_panel(page)
     click_forced(page.locator('[data-testid="settings-tab-general"]'), timeout = 15000)
     settle_panel(page)
-    # Read the nav size: the invariant is that a blocked panel does not collapse the dialog.
     nav_before = page.evaluate(
         "() => document.querySelectorAll('[data-testid^=\"settings-tab-\"]').length"
     )
     if nav_before < 2:
         fail(f"the settings nav was already empty before blocking anything ({nav_before})")
     click_forced(page.locator(f'[data-testid="settings-tab-{CHUNK_FAIL}"]'), timeout = 15000)
-    # Observation window: the blocked panel's failure (and the idle prefetch's) must play out
-    # without taking the dialog or the app down, so this watches for a fixed time.
+    # Fixed wait: the blocked panel's failure and the idle prefetch's must play out.
     page.wait_for_timeout(3000)
     state = page.evaluate(
         """() => ({
@@ -344,7 +340,6 @@ def run_chunk_fail(page) -> None:
 
 
 def run_lan_address_actions(page) -> None:
-    """Every listed address must own the actions that operate on it."""
     click_forced(page.locator('[data-testid="settings-tab-remote-lan"]'), timeout = 15000)
     settle_panel(page)
 
@@ -354,8 +349,7 @@ def run_lan_address_actions(page) -> None:
         if address.count() != 1:
             fail(f"LAN address {url}: expected one visible row, found {address.count()}")
             continue
-        # The row is the widest ancestor that still names only this address, not the text's
-        # parent: the copy button now sits inside the URL pill and the QR button beside it.
+        # The row is the widest ancestor naming only this address; buttons sit outside the text's parent.
         labels = address.evaluate(
             """(node, urls) => {
                 const names = (el) => urls.filter((u) => el.textContent.includes(u)).length;
@@ -397,7 +391,6 @@ def run_lan_address_actions(page) -> None:
 
 
 def assert_persisted_monitor_restores(page) -> None:
-    """An open resource monitor returns after reload without opening Settings."""
     page.evaluate(
         """() => localStorage.setItem(
             'unsloth_monitor_overlay',
@@ -455,13 +448,13 @@ def assert_persisted_monitor_restores(page) -> None:
 
 
 def run_keystroke_search(page) -> None:
-    """Chord press must beat both the shortcut it names and the dialog's own Escape to the search box."""
     open_dialog(page, "keyboard-shortcuts")
     settle_panel(page)
     rows_js = """() => [...document.querySelectorAll('[data-settings-label]')]
         .map(r => r.dataset.settingsLabel)"""
     box = page.locator(f"{PANEL} input")
-    toggle = page.locator(f"{PANEL} button[aria-pressed]")
+    # The category chips are aria-pressed buttons too, so exclude them.
+    toggle = page.locator(f"{PANEL} button[aria-pressed]:not([data-shortcut-category])")
     click_forced(toggle, timeout = 15000)
     until(page, "el => el?.getAttribute('aria-pressed') === 'true'", arg = toggle.element_handle())
     # bindingFromEvent drops Meta chords off macOS, so a hardcoded Meta records nothing on Linux.
@@ -486,8 +479,7 @@ def run_keystroke_search(page) -> None:
 
     # A dialog gone here means the press reached Radix before the box.
     page.keyboard.press("Escape")
-    # Observation window, not a readiness guess: the bug is the dialog closing, and a closing
-    # dialog stays mounted through its exit animation, so it needs the time to finish leaving.
+    # Fixed wait: a closing dialog stays mounted through its exit animation.
     page.wait_for_timeout(SETTLE_MS)
     open_after_first = page.locator('div[role="dialog"]').count()
     state["after_first_escape"] = {
@@ -535,25 +527,23 @@ def run_keystroke_search(page) -> None:
 
 
 def run_shortcut_recorder(page) -> None:
-    """Selecting a chord records the next one ahead of the shortcut it names and of the dialog's
-    own Escape; the row's switch and Backspace turn the action off without losing the dialog."""
     open_dialog(page, "keyboard-shortcuts")
     settle_panel(page)
     row = page.locator(f'{PANEL} [data-settings-label="New chat"]')
-    chord = row.locator('button[aria-label^="Change shortcut"]').first
+    pencil = row.locator('button[aria-label^="Change shortcut"]').first
+    trash = row.locator('button[aria-label^="Remove shortcut"]')
+    plus = row.locator('button[aria-label^="Add shortcut"]')
     box = row.locator("input")
     stored_js = "() => localStorage.getItem('unsloth_keyboard_shortcuts')"
-    # Same platform read as run_keystroke_search: Meta records nothing off macOS.
     mac = page.evaluate(
         "() => /mac|iphone|ipad|ipod/i.test(`${navigator.platform} ${navigator.userAgent}`)"
     )
     mod = "Meta" if mac else "Control"
     state: dict = {"mod": mod}
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     state["placeholder"] = box.get_attribute("placeholder")
-    # A dialog gone here means the press reached Radix before the recorder.
     page.keyboard.press("Escape")
     page.wait_for_timeout(SETTLE_MS)
     state["after_escape"] = {
@@ -561,38 +551,42 @@ def run_shortcut_recorder(page) -> None:
         "recording": box.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(pencil, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
     page.keyboard.press(f"{mod}+Shift+KeyY")
     until(page, f"() => ({stored_js})()?.includes('Mod+Shift+KeyY')")
-    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": chord.inner_text()}
+    state["recorded"] = {"stored": page.evaluate(stored_js), "shown": row.inner_text()}
 
-    switch = row.locator('button[role="switch"]')
-    click_forced(switch, timeout = 15000)
-    until(page, f"() => ({stored_js})()?.includes('\"disabled\":true')")
-    state["switched_off"] = {
-        "checked": switch.get_attribute("aria-checked"),
+    click_forced(pencil, timeout = 15000)
+    box.wait_for(state = "visible", timeout = 5000)
+    click_forced(row.get_by_role("button", name = "Cancel"), timeout = 15000)
+    box.wait_for(state = "detached", timeout = 5000)
+    state["cancelled"] = {"recording": box.count(), "stored": page.evaluate(stored_js)}
+
+    click_forced(trash, timeout = 15000)
+    plus.wait_for(state = "visible", timeout = 5000)
+    state["removed"] = {
         "stored": page.evaluate(stored_js),
+        "pencils": pencil.count(),
+        "trash": trash.count(),
     }
 
-    click_forced(chord, timeout = 15000)
+    click_forced(plus, timeout = 15000)
     box.wait_for(state = "visible", timeout = 5000)
-    # Hold the box before the key: Backspace closes the recorder in the same render (#14896), so
-    # resolving the locator afterwards waits 30 s for an input that is already gone.
+    # Hold the element first: Backspace closes the recorder in the same render (#14896).
     recorder = box.element_handle()
     page.keyboard.press("Backspace")
     until(page, "el => el && !el.isConnected", arg = recorder)
-    state["cleared"] = {"shown": chord.inner_text(), "stored": page.evaluate(stored_js)}
+    state["cleared"] = {"pencils": pencil.count(), "stored": page.evaluate(stored_js)}
 
-    click_forced(page.get_by_role("button", name = "Restore defaults"), timeout = 15000)
+    reset_all = page.get_by_role("button", name = "Reset all to defaults")
+    click_forced(reset_all, timeout = 15000)
     until(page, f"() => ({stored_js})() === null")
-    state["reset"] = {
-        "stored": page.evaluate(stored_js),
-        "checked": switch.get_attribute("aria-checked"),
-    }
+    reset_all.wait_for(state = "detached", timeout = 5000)
+    state["reset"] = {"stored": page.evaluate(stored_js), "pencils": pencil.count()}
     report["shortcut_recorder"] = state
 
-    if state["placeholder"] != "Press key sequence":
+    if state["placeholder"] != "Press shortcut":
         fail(f"shortcut recorder: no recorder box ({state['placeholder']})")
     if state["after_escape"]["dialog"] != 1:
         fail("shortcut recorder: Escape closed the dialog instead of cancelling")
@@ -602,18 +596,19 @@ def run_shortcut_recorder(page) -> None:
         fail(f"shortcut recorder: the chord was not stored ({state['recorded']})")
     if "Y" not in state["recorded"]["shown"]:
         fail(f"shortcut recorder: the row does not show the chord ({state['recorded']})")
-    if state["switched_off"]["checked"] != "false":
-        fail(f"shortcut recorder: the switch did not turn off ({state['switched_off']})")
-    if state["cleared"]["shown"].strip() != "none":
-        fail(f"shortcut recorder: Backspace did not clear the chord ({state['cleared']})")
-    if state["reset"]["stored"] is not None or state["reset"]["checked"] != "true":
+    if state["cancelled"]["recording"] != 0:
+        fail(f"shortcut recorder: Cancel left the recorder open ({state['cancelled']})")
+    if '"primary":null' not in (state["removed"]["stored"] or "") or state["removed"]["pencils"]:
+        fail(f"shortcut recorder: the trash did not remove the chords ({state['removed']})")
+    if state["cleared"]["pencils"]:
+        fail(f"shortcut recorder: Backspace on + recorded a chord ({state['cleared']})")
+    if state["reset"]["stored"] is not None or state["reset"]["pencils"] != 1:
         fail(f"shortcut recorder: Reset all left overrides ({state['reset']})")
     page.evaluate("() => window.__settingsSmoke.close()")
     report["steps"].append("shortcut-recorder")
 
 
 def assert_model_memory_rows() -> None:
-    """The image/video idle row moved to Model memory; keepKv renders without a backend."""
     labels = {
         tab: report["tabs"][tab]["settled"].get("labels", []) for tab in ("resources", "api-keys")
     }
@@ -635,7 +630,7 @@ PANEL_SCROLL_JS = """(sel) => {
 
 
 def run_scroll_resets_on_tab_switch(page) -> None:
-    """A tab opens at its top, not at the offset the previous tab was scrolled to (#14337)."""
+    """A tab opens at its top, not at the previous tab's scroll offset (#14337)."""
     until(page, DIALOG_GONE)
     open_dialog(page, "appearance")
     settle_panel(page)
@@ -675,7 +670,7 @@ SEARCH_STATE_JS = """() => {
 
 
 def run_search_reuse(page, query: str, first_label: str) -> None:
-    """A result click keeps the query, so the next result is one click away (#16313)."""
+    """A result click keeps the query (#16313)."""
     after_first = page.evaluate(SEARCH_STATE_JS)
     report["search_reuse"] = {"after_first": after_first}
     if not after_first or after_first["query"] != query:
@@ -686,7 +681,6 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
         fail(f"search reuse: results did not stay after opening '{first_label}' ({after_first})")
     if after_first["current"] != [first_label]:
         fail(f"search reuse: opened result not marked current ({after_first['current']})")
-    # The last result sits in another tab when the query spans tabs, so the jump crosses panels.
     second = next(
         (txt for txt in reversed(after_first["results"]) if txt and txt != first_label), None
     )
@@ -709,7 +703,7 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
         )
     else:
         log(f"search reuse: '{first_label}' then '{second}' opened from one '{query}' search")
-    # A panel link (Data > Manage storage) switches tabs through openDialog, not the list.
+    # A panel link switches tabs through openDialog, not the list.
     page.evaluate("() => window.__settingsSmoke.open('about')")
     until(page, "() => window.__settingsSmoke.state().activeTab === 'about'")
     page.wait_for_timeout(100)
@@ -725,6 +719,30 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
         fail(f"search reuse: the clear button did not bring the tab list back ({cleared})")
     close_dialog(page)
     report["steps"].append("search-reuse")
+
+
+def run_connector_navigation(page) -> None:
+    search = page.locator("[data-connectors-page] [data-connector-search]")
+    search.fill("workspace")
+    add = page.locator("[data-add-menu]")
+    add.click()
+    page.get_by_role("menuitem", name = "Add MCP server").click()
+    page.locator("[data-add-by-hand]").click()
+    page.get_by_text("Remote address", exact = True).click()
+    panel = page.locator('[data-connector-connect="custom"]')
+    panel.locator("#connector-url").fill("invalid")
+    panel.locator("#connector-name").focus()
+    if panel.locator("#connector-url").get_attribute("aria-invalid") != "true":
+        fail("connectors: invalid server URL was not flagged")
+    panel.locator("header button").click()
+    if search.input_value() != "workspace" or not add.evaluate(
+        "el => el === document.activeElement"
+    ):
+        fail("connectors: Back lost the query or keyboard focus")
+    search.press("Escape")
+    if not search.is_visible() or search.input_value():
+        fail("connectors: Escape should clear the filter and keep Settings open")
+    report["steps"].append("connector-navigation")
 
 
 def run(page) -> None:
@@ -756,6 +774,8 @@ def run(page) -> None:
                 f"{snap['elements']} elements, {len(snap['labels'])} labels, "
                 f"blank frames {obs['blank_frames']}/{obs['frames_sampled']}"
             )
+        if tab == "connectors" and snap.get("present"):
+            run_connector_navigation(page)
     report["steps"].append("all-tabs-render")
     assert_model_memory_rows()
 
@@ -848,27 +868,30 @@ def run(page) -> None:
     report["page_errors"] = page.evaluate("() => window.__settingsSmoke.errors()")
 
 
-# (label key, section title key) for each control moved out of Appearance into the Chat tab.
-# test_settings_tabs_composer_search_sections.py checks these against chat-tab.tsx, so a later
-# regrouping fails there in the unit tests instead of only in this browser run.
+# test_settings_tabs_composer_search_sections.py checks these against the tab sources.
 COMPOSER_SEARCH_SECTIONS = (
-    ("settings.appearance.custom.chatWidth.label", "settings.chat.groups.customization.title"),
-    ("settings.chat.composerPosition", "settings.chat.groups.customization.title"),
-    ("chatBackground.outline", "settings.chat.groups.customization.title"),
-    ("settings.appearance.custom.sentAttachments.label", "settings.general.chatDefaults"),
+    (
+        "settings.appearance.custom.chatWidth.label",
+        "appearance",
+        "settings.appearance.composer.title",
+    ),
+    ("settings.chat.composerPosition", "appearance", "settings.appearance.composer.title"),
+    ("chatBackground.outline", "appearance", "settings.appearance.composer.title"),
+    ("settings.appearance.custom.sentAttachments.label", "chat", "settings.general.chatDefaults"),
 )
+_OTHER_TAB = {"chat": "appearance", "appearance": "chat"}
 
 
 def run_composer_search(page) -> None:
-    """Composer controls moved from Appearance must stay searchable in the Chat tab (chat-tab.tsx)."""
     results = []
-    for key, section_key in COMPOSER_SEARCH_SECTIONS:
+    for key, home, section_key in COMPOSER_SEARCH_SECTIONS:
         label = en_string(key)
+        other = _OTHER_TAB[home]
         close_dialog(page)
-        open_dialog(page, "appearance")
+        open_dialog(page, other)
         settle_panel(page)
         if label in snapshot(page).get("labels", []):
-            fail(f"composer search: '{label}' still renders in Appearance")
+            fail(f"composer search: '{label}' still renders in {other}, not only in {home}")
         search = page.locator('div[role="dialog"] aside input').first
         search.fill(label)
         entry = page.locator('div[role="dialog"] aside').get_by_role(
@@ -892,7 +915,7 @@ def run_composer_search(page) -> None:
             }"""
         )
         results.append(state)
-        if state != {"tab": "chat", "label": label, "section": en_string(section_key)}:
+        if state != {"tab": home, "label": label, "section": en_string(section_key)}:
             fail(f"composer search: '{label}' reached {state}")
     report["composer_search"] = results
     report["steps"].append("composer-search")

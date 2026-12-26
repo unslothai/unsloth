@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The bitsandbytes stand-in's 8-bit Adam / AdamW on a GPU: the Triton kernels against the torch
-path and a float64 oracle, against an installed bitsandbytes bit for bit (optimizer checkpoints
-handed over in both directions), one compiled variant per weight dtype, CUDA graph capture,
-torch.compile, and bfloat16 stochastic rounding on top. Fresh interpreters, installer by path."""
-
 import json
 import os
 import subprocess
@@ -21,6 +16,13 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 NVIDIA = torch.version.hip is None
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
 
 
 def run(
@@ -60,9 +62,7 @@ def run(
     return json.loads(lines[-1][4:])
 
 
-# One training run: parameters on every path (8-bit with block tails, 32-bit under min_8bit_size,
-# an optim_bits=32 override, three weight dtypes, a group without weight decay), synthetic
-# gradients that depend on the weights, an lr schedule; optional checkpoint save / resume.
+# The parameters are chosen to cover every 8-bit and 32-bit path.
 TRAIN = """
 import json, sys, torch
 import bitsandbytes as bnb
@@ -125,8 +125,7 @@ def _bnb_usable():
 
 
 def _bnb_decays_after_step():
-    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step; the stand-in then
-    runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
+    """bitsandbytes <= 0.50 decays after the step; 0.375 means decay-after, 0.25 decay-first."""
     probe = (
         "import torch, bitsandbytes.functional as F; d = 'cuda';"
         "p, g = torch.ones(1, device = d), torch.ones(1, device = d);"
@@ -163,8 +162,7 @@ def _assert_same(a, b):
 
 @pytest.mark.parametrize("emb_env, emb_kind", [(None, "torch.uint8"), ("0", "torch.float32")])
 def test_stand_in_states_and_paths(tmp_path, emb_env, emb_kind):
-    # >= 4096 elements: 8-bit; below it: 32-bit. The optim_bits=32 embedding override: 8-bit state where
-    # Unsloth's own kernel steps it (CUDA, not ROCm), 32-bit with UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0.
+    # 8-bit from 4096 elements; the 8-bit embedding state needs Unsloth's kernel (CUDA, not ROCm).
     if emb_env is None and not NVIDIA:
         emb_kind = "torch.float32"
     extra = {} if emb_env is None else {"UNSLOTH_OWN_8BIT_EMBEDDING_STATE": emb_env}
@@ -186,10 +184,9 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path)
     if not _bnb_usable():
         pytest.skip("no working bitsandbytes installed")
     load = lambda p: torch.load(p, weights_only = False)
-    # the stand-in decays on the installed bitsandbytes' side of the step, and keeps bitsandbytes' 32-bit
-    # embedding state (Unsloth's 8-bit embedding state is its own, not bitsandbytes')
+    # Match bitsandbytes' decay order and its 32-bit embedding state, not Unsloth's 8-bit one.
     order = {**_order_env(), "UNSLOTH_OWN_8BIT_EMBEDDING_STATE": "0"}
-    for cls in ("AdamW8bit", "hf"):  # the class, and transformers' AdamW(optim_bits=8) route
+    for cls in ("AdamW8bit", "hf"):
         real, mine = tmp_path / f"real_{cls}.pt", tmp_path / f"shim_{cls}.pt"
         real_ck, mine_ck = tmp_path / f"real_{cls}_ck.pt", tmp_path / f"shim_{cls}_ck.pt"
         assert not run(TRAIN, shim = False, argv = (cls, str(real), str(real_ck), "-", "30", "15"))[
@@ -199,7 +196,6 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path)
             "shim"
         ]
         _assert_same(load(real), load(mine))
-    # stand-in checkpoint resumed by bitsandbytes, and the other way round
     a, b = tmp_path / "a.pt", tmp_path / "b.pt"
     run(
         TRAIN,
@@ -215,9 +211,7 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path)
     _assert_same(load(tmp_path / "real_AdamW8bit.pt"), load(b))
 
 
-# A rare embedding row shares its 256-element block with a frequent one: its second moment falls below the
-# block's smallest nonzero code. On the 8-bit embedding state it keeps a nonzero code (else m / eps throws the row
-# off once its gradient stops); an ordinary 8-bit weight with the same gradients encodes it to zero.
+# A rare row's second moment must keep a nonzero code on 8-bit embedding state, or m / eps blows up.
 V_FLOOR = """
 import json, sys, torch
 import bitsandbytes as bnb
@@ -258,8 +252,7 @@ def test_embedding_state_second_moment_keeps_a_code(multi_tensor):
     assert out["emb_zero_codes"] == 0, out
 
 
-# The multi-tensor and per-tensor routes give 8-bit embedding state the same update rule (bfloat16 weight, weight
-# decay: the floor must not switch on the fused decay rounding of adamw_4bit_unsloth).
+# The embedding floor must not switch on adamw_4bit_unsloth's fused decay rounding.
 ROUTE_PARITY = """
 import json, sys, torch
 import bitsandbytes as bnb
@@ -362,8 +355,7 @@ def test_triton_matches_torch_path_and_float64_oracle(exact):
     assert exact or "K._EXACT = False" in body
     out = run(body)
     for case, w in out.items():
-        # fast-math vs IEEE float32: the step agrees to 5e-4 of itself and the weight, rounded twice
-        # (step, then decay), is at most two representable values further; codes one step
+        # Fast-math vs IEEE float32: the weight, rounded after step and decay, may differ by two ulps.
         assert w["p_ulps"] <= 2 and w["oracle_ulps"] <= 2, (case, w)
         assert w["code"] <= 1 and w["absmax"] <= 1e-5, (case, w)
 
@@ -467,10 +459,9 @@ print("OUT " + json.dumps({"covered": covered, "fused": getattr(opt, "_unsloth_s
 
 def test_bf16_stochastic_rounding_drives_the_stand_in():
     out = run(SR)
-    # The rounding wrapper sees a bitsandbytes Adam with 8-bit state: the multi-tensor launch rounds it (the
-    # per-weight one-pass kernel when that launch declines).
+    # The multi-tensor launch does the rounding; the per-weight one-pass kernel only if it declines.
     assert out["covered"] == 1 and out["codes"] == "torch.uint8"
-    # below sm80 the stand-in has no bfloat16 Triton route, so the multi-tensor launch declines there
+    # Below sm80 there is no bfloat16 Triton route, so the multi-tensor launch declines.
     multi_ok = not NVIDIA or torch.cuda.get_device_capability()[0] >= 8
     assert (out["multi"], out["fused"]) == ((3, 0) if multi_ok else (0, 3)), out
 
@@ -534,12 +525,10 @@ print("OUT " + json.dumps({"same": same, "multi_steps": oa.__dict__.get("_unslot
 
 def test_multi_tensor_step_matches_per_tensor_step():
     out = run(MULTI_TENSOR)
-    # One launch per (dtype, state kind) per step, bit-identical to one launch per weight, across
-    # param groups, missing gradients and a state_dict reload.
     assert out["same"], out
     assert out["multi_steps"] == 12 and out["single_steps"] == 0, out
     assert out["fallback"] == [0, 0], out
-    # 8-bit: bf16 (fp16 below sm80) + fp16 + fp32 weights; 32-bit: small fp32 weights; at most 2 variants per dtype
+    # Variant bounds: at most two per weight dtype.
     assert out["variants"] <= 6 and out["variants32"] <= 2, out
 
 
@@ -687,10 +676,9 @@ print("OUT " + json.dumps(out))
 
 def test_recheck_kill_switch_modes_devices_capture():
     out = run(RECHECK)
-    # UNSLOTH_BNB_SHIM_TRITON is read on every step, per-tensor and multi-tensor routes alike
     assert out["kill_switch_multi0"] == [True, False, True], out
     assert out["kill_switch_multi1"] == [True, False, True], out
-    # under a dispatch mode the raw-pointer kernels stand down; a torch.device context does not count
+    # Raw-pointer kernels stand down under a dispatch mode, but not under a torch.device context.
     assert out["mode_multi0"] == [True, True] and out["mode_multi1"] == [True, True], out
     assert out["device_ctx_multi0"] and out["device_ctx_multi1"], out
     assert all(out["device_refused"]) and len(out["device_refused"]) == 11, out
@@ -699,8 +687,7 @@ def test_recheck_kill_switch_modes_devices_capture():
     assert out["multi_in_capture"] is False, out
 
 
-# int64 offsets past 2**31 elements: the tail of a 2**31 + 1000 element bfloat16 weight (about 13 GB
-# with its gradient and state) steps exactly like the same values in a small weight, on both routes.
+# int64 offsets: the tail past 2**31 elements must step like a small weight (needs about 13 GB).
 HUGE = """
 import json, os, sys, torch
 import bitsandbytes as bnb
@@ -790,7 +777,7 @@ print("OUT " + json.dumps(out))
 
 @pytest.mark.skipif(not NVIDIA, reason = "the PTX path; ROCm runs the same order through IEEE ops")
 def test_decay_before_step_matches_torch_adamw():
-    # torch.optim.AdamW, bitsandbytes >= 0.51: p * (1 - lr * wd) + step, the decay on the old weight
+    # torch.optim.AdamW and bitsandbytes >= 0.51 decay the old weight before adding the step.
     first = run(DECAY_ORDER)
     assert first["decay_first"] is True
     engaged = first.pop("engaged")
@@ -798,7 +785,7 @@ def test_decay_before_step_matches_torch_adamw():
     for key, err in first.items():
         if key != "decay_first":
             assert err < 1e-4, (key, err, first)
-    # UNSLOTH_BNB_DECAY_AFTER_STEP=1: bitsandbytes 0.50's (p + step) * (1 - lr * wd), about 1e-3 away
+    # UNSLOTH_BNB_DECAY_AFTER_STEP=1 gives bitsandbytes 0.50's (p + step) * (1 - lr * wd).
     after = run(DECAY_ORDER, extra_env = {"UNSLOTH_BNB_DECAY_AFTER_STEP": "1"})
     assert after["decay_first"] is False
     after.pop("engaged")

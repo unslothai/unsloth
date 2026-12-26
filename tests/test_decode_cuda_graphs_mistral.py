@@ -1,25 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mistral decode takes the CUDA-graph step by default, as Llama does: MistralForCausalLM's own forward
-routes a one-token decode step through _decode_graphs.decode_step, and a replayed step is bit for bit
-the eager one (16-bit and 4-bit, batch 1 and a left-padded batch, past the sliding window, after a LoRA
-scale change)."""
-
 import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 import unsloth.models._decode_graphs as G
 import unsloth.models.mistral as M
+from tests.test_decode_cuda_graphs import same_length
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 
 
 @pytest.fixture
 def runtime(monkeypatch):
-    # The unset default (plain generate() runs inside generate_scope()), not a programmatic override.
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.delenv(ENV, raising = False)
     return monkeypatch
@@ -57,7 +53,7 @@ def _decode(model, **kwargs):
 def test_mistral_is_a_graphed_family():
     model = types.SimpleNamespace(config = types.SimpleNamespace(model_type = "mistral"))
     assert G.graphable(model)
-    assert G._eligible(model, types.SimpleNamespace()) is None
+    assert G._eligible(model, torch.nn.ModuleList()) is None
 
 
 def _no_eager(runtime):
@@ -75,25 +71,20 @@ def _no_eager(runtime):
 
 def test_mistral_decode_step_takes_the_graph_path_by_default(runtime):
     runtime.setattr(G, "_DEFAULT_OK", True)
-    runtime.setattr(
-        G, "_STUDIO_DEFAULT_OK", True
-    )  # native Windows keeps the scope default off; test the scope itself
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)  # Native Windows keeps the scope default off.
     calls = _spy(runtime)
     _no_eager(runtime)
     model = _tiny_mistral()
     with G.generate_scope():
         out = _decode(model)
     assert len(calls) == 1
-    # The graphed step is the Llama decode step, whose attention reads the graph statics.
     assert getattr(calls[0], "_unsloth_graph_attention", None) in G._SUPPORTED_ATTENTION
     assert torch.equal(out.logits, torch.full((1, 1, 64), 7.0))
 
 
 def test_mistral_kill_switch_and_loss_steps_stay_eager(runtime):
     runtime.setattr(G, "_DEFAULT_OK", True)
-    runtime.setattr(
-        G, "_STUDIO_DEFAULT_OK", True
-    )  # native Windows keeps the scope default off; test the scope itself
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)
     calls = _spy(runtime)
     eager = _no_eager(runtime)
     model = _tiny_mistral()
@@ -106,14 +97,12 @@ def test_mistral_kill_switch_and_loss_steps_stay_eager(runtime):
     # A tensor logits_to_keep row selector is applied by the eager path only.
     with G.generate_scope(), pytest.raises(RuntimeError, match = "eager"):
         _decode(model, logits_to_keep = torch.tensor([0]))
-    # Outside generate() (a hand-written loop) the unset default is eager too.
     with pytest.raises(RuntimeError, match = "eager"):
         _decode(model)
     assert calls == [] and len(eager) == 4
 
 
-# GPU: bitwise against eager through the real generate().
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+cuda = pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 PROMPTS = ["Once upon a time there was", "The capital of France is Paris and"]
 NEW = 40
 
@@ -159,7 +148,7 @@ def _stats(model):
 
 
 def _gen(model, tok, bsz):
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = NEW, min_new_tokens = NEW, do_sample = False,
         pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
@@ -175,7 +164,7 @@ def _eager_then_graph(runtime, model, tok, bsz):
     graph = _gen(model, tok, bsz)
     stats = _stats(model)
     assert stats.get("disabled") is None, stats
-    # Every step but the first (eager: it fills the cache) replayed.
+    # The first step is eager: it fills the cache.
     assert stats["replays"] - before == NEW - 2, stats
     return eager, graph
 
@@ -186,7 +175,7 @@ def _eager_then_graph(runtime, model, tok, bsz):
     "name,sliding_window",
     [
         ("trl-internal-testing/tiny-MistralForCausalLM-0.2", None),
-        # n_heads * head_dim != hidden_size (Mistral Nemo layout); window 16 << prompt + 40 new tokens.
+        # n_heads * head_dim != hidden_size (Mistral Nemo layout).
         ("trl-internal-testing/tiny-MistralForCausalLM-0.1", 16),
     ],
 )
@@ -215,6 +204,6 @@ def test_mistral_lora_scale_change_recaptures(runtime, bsz):
             for key in scaling:
                 scaling[key] *= 3.0
     eager2, graph2 = _eager_then_graph(runtime, model, tok, bsz)
-    assert not torch.equal(eager[1], eager2[1])  # the scale change reaches the logits
+    assert not torch.equal(eager[1], eager2[1])
     assert torch.equal(eager2[0], graph2[0]) and torch.equal(eager2[1], graph2[1])
     assert _stats(model)["captures"] > captures

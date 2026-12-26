@@ -11,8 +11,9 @@ export interface InferenceParams {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
+  engineMtp?: "auto" | "on" | "off";
+  engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
-  /** Default engine only: quantize an unquantized Hugging Face checkpoint to 4 bits on load. Unset means on. */
   loadIn4bit?: boolean;
   temperature: number;
   topP: number;
@@ -26,18 +27,14 @@ export interface InferenceParams {
   systemPrompt: string;
   systemVariables: string;
   checkpoint: string;
-  /** Only enable for repos you trust. */
   trustRemoteCode?: boolean;
-  /** Opus 4.6 / 4.7 only; 6x Opus pricing. */
   fastMode?: boolean;
-  /** `null` leaves the backend to draw its own seed per request. */
   seed?: number | null;
 }
 
 /** llama.cpp reserves 0xFFFFFFFF as LLAMA_DEFAULT_SEED (draw one). */
 export const MAX_SAMPLING_SEED = 4_294_967_294;
 
-/** An absent flag reads as false, so a row omitting one makes the gate answer wrong. */
 export type SeedGateFlags = Required<
   Pick<ChatModelSummary, "isGguf" | "isMlx" | "isAudio" | "hasAudioInput">
 >;
@@ -48,11 +45,10 @@ export function modelReadsSamplingSeed(
   activeModel: SeedGateFlags | null | undefined,
   loadedEngine?: InferenceParams["engine"],
 ): boolean {
-  // Audio-output models use generateAudio, whose request carries no seed.
   if (activeModel?.isAudio && !activeModel.hasAudioInput) {
     return false;
   }
-  // SGLang needs --enable-deterministic-inference for seed; transformers has no seed kwarg.
+  // SGLang seed needs --enable-deterministic-inference; transformers has none.
   return (
     activeModel?.isGguf === true ||
     activeModel?.isMlx === true ||
@@ -70,6 +66,8 @@ export type PersistedInferenceParams = Partial<
     | "engineKvCacheDtype"
     | "engineSeed"
     | "engineGpuMemoryUtilization"
+    | "engineMtp"
+    | "engineParallelRequests"
     | "loadIn4bit"
   >
 >;
@@ -105,6 +103,7 @@ export interface ChatModelSummary {
   hasAudioInput?: boolean;
   hasVideoInput?: boolean;
   speaks?: boolean;
+  chatAudio?: boolean;
 }
 
 export interface ChatLoraSummary {

@@ -19,12 +19,15 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
+from core.inference.sse_control_frames import delta_reasoning_text
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
 from storage import scheduled_tasks_db as db
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
+from utils.reasoning_levels import closest_effort
 
 logger = get_logger(__name__)
 
@@ -36,6 +39,7 @@ _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
 # Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+_SECONDS_PER_MINUTE = 60
 # Not `: keep-alive`: the routes also send it while generation is stalled.
 _PROGRESS_MARKERS = (
     b": tool-heartbeat",
@@ -44,6 +48,9 @@ _PROGRESS_MARKERS = (
     b": admission-done",
 )
 _CANCEL_GRACE_SECONDS = 10.0
+_COMPUTER_AWAY_SECONDS = 300
+# Chat's Code group (features/chat/api/chat-adapter.ts).
+_CODE_TOOLS = ("python", "terminal", "edit_file", "view_image")
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
 _SETTLE_RETRY_SECONDS = 1.0
@@ -205,6 +212,7 @@ def _run_instructions(
     task: dict,
     now_ms: int,
     chat_settings: Optional[dict] = None,
+    character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
@@ -232,7 +240,9 @@ def _run_instructions(
             chat_settings.get("systemVariables"),
             task,
             now_ms,
-        ).strip(),
+        ).strip()
+        if character_system is None
+        else character_system,
         system_prompt(task, now_ms),
     ]
     return "\n\n".join(part for part in parts if part)
@@ -246,7 +256,9 @@ def _run_memory(task: dict) -> Optional[dict]:
         return chat_memory.thread_context(target["id"])
     if not chat_memory.enabled():
         return None
-    return {"projectId": _project_or_none(task.get("projectId"))}
+    project_id = _project_or_none(task.get("projectId"))
+    mode = chat_memory.project_mode(project_id)
+    return None if mode == "off" else {"projectId": project_id, "memoryMode": mode}
 
 
 def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
@@ -269,6 +281,31 @@ def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
         threshold = min(2_000_000, int(window * 0.75)) if window else None
     requested = threshold or window
     return min(requested, window) if window and requested else requested
+
+
+# Each serves whatever its owner put on it, so nothing here says which of its models read pictures.
+_SELF_HOSTED_PROVIDERS = frozenset(
+    {"custom", "lemonade", "llama_cpp", "ollama", "unsloth_studio", "vllm"}
+)
+
+
+def _connection_reads_pictures(config: dict, model: str) -> bool:
+    from core.inference.providers import get_provider_info
+    from routes.inference import _external_takes_mcp_images
+    from routes.providers import cached_catalog_model_inputs
+
+    provider_type = config["provider_type"]
+    if provider_type == "openai_codex":
+        return "image" in (cached_catalog_model_inputs("openai", model) or ())
+    info = get_provider_info(provider_type) or {}
+    if provider_type in _SELF_HOSTED_PROVIDERS or not _external_takes_mcp_images(
+        provider_type, bool(info.get("supports_vision")), model, info
+    ):
+        return False
+    if model in (info.get("model_capabilities") or {}):
+        return True
+    inputs = cached_catalog_model_inputs(provider_type, model)
+    return inputs is None or "image" in inputs
 
 
 _CHAT_SAMPLING_FIELDS = {
@@ -295,19 +332,20 @@ def _chat_setting_readable(key: str, value: Any) -> bool:
 _PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
 
 
-def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+def _without_quant(model: str) -> str:
     from core.inference.model_identity import is_local, split_variant
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        return match.group(1) if match else model
+    return split_variant(model)[0]
 
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
     if not isinstance(by_model, dict) or not model:
         return None
     if model in by_model:
         return by_model[model]
-    if is_local(model):
-        match = _PATH_WITH_QUANT.match(model)
-        base = match.group(1) if match else model
-    else:
-        base = split_variant(model)[0]
-    return by_model.get(base)
+    return by_model.get(_without_quant(model))
 
 
 def _chat_settings(task: dict, model: Optional[str]) -> dict:
@@ -343,6 +381,8 @@ def _chat_sampling(settings: dict) -> dict:
 
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_HISTORY_PICTURES = 8
+_PICTURE_OMITTED = "[image omitted]"
 _ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
@@ -354,6 +394,47 @@ def _target_chat(task: dict) -> Optional[dict]:
         return None
     thread = studio_db.get_chat_thread(thread_id)
     return thread if thread is not None and not thread.get("pairId") else None
+
+
+def _message_pictures(message: dict) -> list[str]:
+    parts = with_attachments(message) if message.get("role") == "user" else None
+    return [
+        part["image"]
+        for part in (parts if isinstance(parts, list) else [])
+        if isinstance(part, dict)
+        and part.get("type") == "image"
+        and part.get("mcpToolOnly") is not True
+        and str(part.get("image")).startswith("data:")
+    ]
+
+
+def show_pictures(payload: Any) -> None:
+    from models.inference import ImageContentPart, ImageUrl, TextContentPart
+    for index, (message, pictures) in enumerate(payload._scheduled_pictures):
+        text = message.content.replace(_PICTURE_OMITTED, "").strip()
+        words = [TextContentPart(type = "text", text = text)] if text else []
+        shown = [
+            ImageContentPart(type = "image_url", image_url = ImageUrl(url = url)) for url in pictures
+        ]
+        # Gemma 4 can miss a chat's first picture when its question comes before it.
+        message.content = [*shown, *words] if index == 0 else [*words, *shown]
+
+
+def serving_model_reads_pictures() -> bool:
+    from routes.inference import (
+        _peek_inference_backend,
+        _resident_npu_model,
+        get_llama_cpp_backend,
+    )
+
+    npu_model, llama = _resident_npu_model(), get_llama_cpp_backend()
+    if npu_model is not None:
+        return bool(npu_model.vision)
+    if getattr(llama, "is_loaded", False):
+        return bool(getattr(llama, "is_vision", False))
+    backend = _peek_inference_backend()
+    models = getattr(backend, "models", None) or {}
+    return bool((models.get(getattr(backend, "active_model_name", None)) or {}).get("is_vision"))
 
 
 _ROLE_ORDER = {"system": 0, "user": 1, "assistant": 2}
@@ -414,32 +495,99 @@ def _message_text(content: Any) -> str:
     ).strip()
 
 
-def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
-    """Text turns, alternating and opening on the user as chat templates expect, and the branch's leaf id."""
+def _chat_branch(task: dict) -> list[dict]:
     from storage import studio_db
+    thread = _target_chat(task)
+    return _shown_branch(studio_db.list_chat_messages(thread["id"])) if thread else []
+
+
+def _spoken(branch: list[dict]) -> list[dict]:
+    return [message for message in branch if message.get("role") in ("user", "assistant")]
+
+
+def _account_name(subject: str) -> str:
+    # Mirrors the browser's addressName and loginDisplayName.
+    from auth.storage import DEFAULT_ADMIN_USERNAME
+    from utils.personalization_settings import get_personalization
+
+    profile = get_personalization().get("profile")
+    profile = profile if isinstance(profile, dict) else {}
+    names = [
+        str(profile.get("nickname") or "").strip(),
+        *str(profile.get("displayName") or "").split(),
+    ]
+    login = "Unsloth" if subject == DEFAULT_ADMIN_USERNAME else subject
+    return next((name for name in names if name), login)
+
+
+def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[str]) -> ChatPrompt:
+    from core.characters.starters import is_downloaded
+    from storage import characters_db
+    from utils.device_sync_settings import get_client_preferences
 
     thread = _target_chat(task)
-    if thread is None:
-        return [], None
-    branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
+    spoken = _spoken(branch)
+    turns = [
+        ChatTurn(
+            message["role"],
+            _message_text(message.get("content")),
+            ((message.get("metadata") or {}).get("roleplay") or {}).get("kind"),
+        )
+        for message in spoken
+    ]
+    turns.append(ChatTurn("user", task["prompt"]))
+    scene = characters_db.get_chat_scene(thread["id"]) if thread else None
+    if scene is None or not scene["cast"]:
+        return plain_prompt(turns)
+    character = characters_db.get_character(scene["cast"][0]["characterId"])
+    if len(scene["cast"]) > 1 or character is None:
+        return plain_prompt(turns, "")
+    acts = {"code", "computer"} & set(task.get("tools") or ()) or task.get("mcpServerIds")
+    # Its hidden text could turn these tools on the user, and nobody is there to refuse a call.
+    if acts and is_downloaded(character):
+        return plain_prompt(turns, "")
+    persona = characters_db.get_persona(scene["personaId"]) if scene["personaId"] else None
+    preferences = get_client_preferences().get("characters") or {}
+    persona = persona or {"name": _account_name(task["ownerSubject"]), "description": ""}
+    return character_prompt(
+        character,
+        turns,
+        user = persona["name"],
+        about_user = persona["description"],
+        scene = scene["settings"],
+        seed = scene["threadId"],
+        started_at = _local_time(task, spoken[0]["createdAt"] if spoken else now_ms),
+        now = _local_time(task, now_ms),
+        model = re.split(r"[\\/]", _without_quant(model or "").rstrip("\\/"))[-1],
+        language = task.get("language") or "",
+        with_examples = preferences.get("exampleDialogue") != "never",
+    )
+
+
+def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], Optional[str]]:
     turns: list[dict] = []
     pieces: list[tuple[str, str]] = []
-    for message in branch:
-        typed = _message_text(message.get("content"))
+    starts: list[int] = []
+    for index, message in enumerate(_spoken(branch)):
+        typed = prompt.text(index)
         attached = _message_text(with_attachments({**message, "content": None}))
+        pictures = _message_pictures(message)
+        attached = attached or (_PICTURE_OMITTED if pictures and not typed else "")
         text = "\n".join(part for part in (typed, attached) if part)
-        if message.get("role") not in ("user", "assistant") or not text:
+        if not prompt.sent[index] or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            turns[-1]["pictures"] += pictures
             was_typed, was_attached = pieces[-1]
             pieces[-1] = (
                 f"{was_typed}\n\n{typed}".strip(),
                 f"{was_attached}\n\n{attached}".strip(),
             )
         else:
-            turns.append({"role": message["role"], "content": text})
+            turns.append({"role": message["role"], "content": text, "pictures": pictures})
             pieces.append((typed, attached))
+            starts.append(index)
     kept: list[dict] = []
     total = 0
     recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
@@ -454,9 +602,20 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         if total > _HISTORY_CHARS and kept:
             break
         kept.append(turn)
+    room = _HISTORY_PICTURES
+    for turn in kept:
+        turn["pictures"] = turn["pictures"][max(0, len(turn["pictures"]) - room) :]
+        room -= len(turn["pictures"])
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
+    last = len(prompt.texts) - 1
+    first = starts[-len(kept)] if kept else last
+    lost = [note for at in sorted(prompt.notes) if at < first for note in prompt.notes[at]]
+    if lost and kept:
+        kept[0]["content"] = "\n\n".join([kept[0]["content"], *lost])
+    elif lost:
+        prompt.notes[last] = lost + prompt.notes.get(last, [])
     return kept, (branch[-1]["id"] if branch else None)
 
 
@@ -475,6 +634,7 @@ def _producer_request(
     tz: str,
     loaded_only: bool = True,
 ) -> Request:
+    from core.inference.tool_time_zone import CHOSEN_ZONE_SCOPE_KEY
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
     from routes.inference import (
@@ -500,6 +660,7 @@ def _producer_request(
         "client": ("127.0.0.1", 0),
         "server": ("127.0.0.1", 0),
         "app": app,
+        CHOSEN_ZONE_SCOPE_KEY: True,
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
@@ -655,7 +816,18 @@ def _reasoning_fields(
     if connection:
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
-        return {"enable_thinking": True, "reasoning_effort": effort}
+        if flags is None:
+            return {"enable_thinking": True, "reasoning_effort": effort}
+        if not flags.get("supports_reasoning"):
+            return {}
+        style = flags.get("reasoning_style")
+        if style == "enable_thinking":
+            return {"enable_thinking": True}
+        offered = flags.get("reasoning_effort_levels") or ["low", "medium", "high"]
+        fields = {"reasoning_effort": closest_effort(effort, offered)}
+        if style == "enable_thinking_effort":
+            fields["enable_thinking"] = True
+        return fields
     if flags is None:
         if effort == "off":
             return {"enable_thinking": False}
@@ -701,6 +873,12 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
         config = providers_db.get_provider(provider_id)
         if config is None or not config["is_enabled"]:
             raise RunFailed("connection_unavailable")
+        if config["provider_type"] == "claude_agent":
+            from core.inference.providers import CLAUDE_AGENT_OFF, claude_agent_enabled
+
+            # Allowed on purpose: the owner's task runs on the owner's own Claude login.
+            if not claude_agent_enabled():
+                raise RunFailed(None, CLAUDE_AGENT_OFF)
         # The proxy relays a stream:false provider body as is, so stream and collect the chunks.
         return (
             {
@@ -717,6 +895,11 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():
+        from core.inference import pc_restart_guard
+
+        interrupted = pc_restart_guard.interrupted_load([model])
+        if interrupted is not None:
+            raise RunFailed(None, pc_restart_guard.blocked_message(interrupted))
         return {"model": model}, None, True
     raise RunFailed("model_not_loaded")
 
@@ -773,8 +956,6 @@ async def _plan_swap(task: dict, model: str, unattended: bool, carried: Optional
 
 
 def _require_still_away(swap: _Swap) -> None:
-    """Raise model_busy once someone came back since the swap was planned: an inference request ended,
-    a model load landed, or a request is running beside this run."""
     from core.inference.llama_keepwarm import attended_stamp, other_inference_request_count
     if attended_stamp() != swap.attended or other_inference_request_count(
         current_request_counted = True
@@ -807,8 +988,7 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         with unattended_activity():
             current = loaded_identity()
             if not _primary_serves(swap.model) and _model_is_loaded(swap.model):
-                # Primary is never replaced; unload runs in its own task so its context variable
-                # cannot stick.
+                # Unload runs in its own task so its context variable cannot stick.
                 await asyncio.ensure_future(
                     _unload_model_impl(UnloadRequest(model_path = swap.model), swap.subject)
                 )
@@ -856,33 +1036,94 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
-    """Use only tools explicitly enabled on the task, with no interactive approval."""
+def task_session_id(task: dict, run: dict) -> str:
+    from core.inference.tools import project_session_id
+
+    target = _target_chat(task)
+    # A deleted project's folder is not this task's to write.
+    project_id = _project_or_none((target or task).get("projectId"))
+    if project_id:
+        return project_session_id(project_id)
+    return target["id"] if target is not None else db.chat_id_for_run(run["id"])
+
+
+def _tool_fields(task: dict, run: dict) -> dict:
+    from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
+    tools = set(task.get("tools") or ())
+    skills_on = task.get("skills") is not None
+    mcp_enabled = bool(task.get("mcpServerIds"))
+    web_search = "web_search" in tools
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
-        if mcp_enabled:
-            raise RunFailed(
-                message = TOOL_CALLS_PAUSED_MESSAGE
-                if tool_calls_paused()
-                else "MCP tools are disabled in Unsloth."
-            )
+        if tools & {"code", "computer"} or skills_on or mcp_enabled:
+            if tool_calls_paused():
+                raise RunFailed(message = TOOL_CALLS_PAUSED_MESSAGE)
+            raise RunFailed("tools_disabled")
         web_search = False
-    if not web_search and not mcp_enabled:
-        # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
-        # means every built-in, python and terminal included.
+    enabled: list[str] = []
+    if web_search:
+        enabled.append("web_search")
+    if "code" in tools:
+        enabled.extend(_CODE_TOOLS)
+    if skills_on:
+        enabled.append("read_skill")
+    if "computer" in tools:
+        enabled.append(COMPUTER_TOOL_NAME)
+    if not enabled and not mcp_enabled:
+        # Both opt-outs: --enable-tools overrides enable_tools, and omitted enabled_tools means every built-in tool.
         return {"tool_choice": "none", "enabled_tools": []}
-    return {
+    fields: dict = {
         "enable_tools": True,
-        "enabled_tools": ["web_search"] if web_search else [],
+        "enabled_tools": enabled,
         "mcp_enabled": mcp_enabled,
-        "permission_mode": "off",
-        "confirm_tool_calls": False,
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
+        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 200),
     }
+    if task.get("access") == "full" and tools & {"code", "computer"}:
+        fields.update({"permission_mode": "full", "bypass_permissions": True})
+    else:
+        # confirm_tool_calls stays unset, as Chat sends Off: an explicit False opts out of the risky-call gate.
+        fields.update(
+            {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
+        )
+    if tools & {"code", "computer"}:
+        fields["session_id"] = task_session_id(task, run)
+    return fields
+
+
+def _computer_guard(since: Optional[float]) -> Any:
+    if since is None:
+        return contextlib.nullcontext()
+    from core.inference.computer_use import policy
+    return policy.unattended_computer_use(since = since)
+
+
+def _check_computer(task: dict) -> Optional[float]:
+    if "computer" not in (task.get("tools") or ()):
+        return None
+    from core.inference.computer_use import policy
+    from core.inference.computer_use.backends import get_backend
+
+    reason = policy.scheduled_unavailable_reason()
+    if reason:
+        code = {"off": "computer_off", "no_idle_time": "computer_no_idle_time"}.get(
+            policy.scheduled_unavailable_code(reason) or "", "computer_unavailable"
+        )
+        raise RunFailed(code, reason)
+    since = time.time()
+    backend = get_backend()
+    idle = backend.seconds_since_user_input()
+    if idle is None:
+        raise RunFailed("computer_no_idle_time", policy.NO_IDLE_TIME)
+    # A chat's input can hide the user's; a scheduled run's can't, so back-to-back tasks still run.
+    driven = since - backend.last_chat_input_at
+    if idle < _COMPUTER_AWAY_SECONDS or driven < _COMPUTER_AWAY_SECONDS:
+        raise RunFailed("computer_busy")
+    return since
 
 
 def _shows_progress(chunk: Any) -> bool:
@@ -989,8 +1230,9 @@ class _ToolSteps:
 
     def _delta(self, delta: dict) -> None:
         self.text += delta.get("content") or ""
-        if delta.get("reasoning_content"):
-            self.reasoning += delta["reasoning_content"]
+        thought = delta_reasoning_text(delta)
+        if thought:
+            self.reasoning += thought
             self._thought = [*self._thought[:1], time.monotonic()]
         for call in delta.get("tool_calls") or []:
             if not isinstance(call, dict):
@@ -1209,13 +1451,19 @@ async def generate_answer(
         require_for_model_switch,
     )
 
+    deadline = asyncio.get_running_loop().time() + _SECONDS_PER_MINUTE * int(
+        task.get("maxRunMinutes") or 30
+    )
     carried = holder.pending if holder is not None else None
     if carried is not None and not _pins_local_model(task.get("model")):
         holder.pending = None
         await _restore_after_swap(carried, app)
         carried = None
-    model_fields, provider, allow_switch = _model_fields(
-        task.get("model"), bool(task.get("allowModelLoad") or run.get("allowModelLoad"))
+    # Off the loop: after a PC restart this can read the Windows event log.
+    model_fields, provider, allow_switch = await asyncio.to_thread(
+        _model_fields,
+        task.get("model"),
+        bool(task.get("allowModelLoad") or run.get("allowModelLoad")),
     )
     unattended = run.get("source") == "schedule" and not run.get("allowModelLoad")
     swap = await _plan_swap(task, task["model"], unattended, carried) if allow_switch else None
@@ -1228,8 +1476,15 @@ async def generate_answer(
         nonlocal progressed_at
         progressed_at = loop.time()
 
+    def budget() -> tuple[float, str]:
+        stalled = progressed_at + _RUN_TIMEOUT_SECONDS - loop.time()
+        limited = deadline - loop.time()
+        if limited <= stalled:
+            return max(0.0, limited), "time_limit"
+        return max(0.0, stalled), "timeout"
+
     def time_left() -> float:
-        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+        return budget()[0]
 
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
@@ -1257,9 +1512,9 @@ async def generate_answer(
         try:
             # Also bounds a stuck model load or unload so one wait cannot block other tasks.
             try:
-                await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
+                await asyncio.wait_for(activity.start(cancel_event), timeout = time_left())
             except asyncio.TimeoutError:
-                raise RunFailed("timeout") from None
+                raise RunFailed(budget()[1]) from None
             stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
@@ -1272,10 +1527,13 @@ async def generate_answer(
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
             settings_model = task.get("model") or _chat_checkpoint(model_fields.get("model"))
+            started_ms = db.now_ms()
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 (
                     chat_settings,
+                    branch,
+                    prompt,
                     instructions,
                     (history, chat_parent_id),
                     memory,
@@ -1284,8 +1542,15 @@ async def generate_answer(
                     asyncio.to_thread(
                         lambda: (
                             settings := _chat_settings(task, settings_model),
-                            _run_instructions(task, db.now_ms(), settings),
-                            _chat_history(task),
+                            branch := _chat_branch(task),
+                            prompt := _chat_prompt(
+                                task,
+                                branch,
+                                started_ms,
+                                model_fields.get("external_model") or settings_model,
+                            ),
+                            _run_instructions(task, started_ms, settings, prompt.system),
+                            _chat_history(branch, prompt),
                             _run_memory(task),
                             provider
                             and _connection_memory_limit(provider, model_fields["external_model"]),
@@ -1294,11 +1559,12 @@ async def generate_answer(
                     timeout = time_left(),
                 )
             except asyncio.TimeoutError:
-                raise RunFailed("timeout") from None
+                raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
-            tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            tool_fields = _tool_fields(task, run)
             if tool_fields.get("tool_choice") != "none":
                 request.state.ui_stream_events = True
+            computer_since = _check_computer(task)
             if history and history[-1]["role"] == "user":
                 # Strict chat templates need alternating roles; the task prompt is a user turn.
                 history.append(
@@ -1312,17 +1578,19 @@ async def generate_answer(
                     "messages": [
                         {"role": "system", "content": instructions},
                         *history,
-                        {"role": "user", "content": task["prompt"]},
+                        {"role": "user", "content": prompt.text(len(prompt.texts) - 1)},
                     ],
+                    **({"stop": prompt.stop} if prompt.stop else {}),
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
-                    # History is budgeted in characters, so a small window must drop turns, not fail.
+                    # Overflow drops the oldest turns rather than failing the run.
                     **(
-                        {"context_overflow": "truncate_oldest", "context_policy": "rolling"}
-                        if history
+                        {"context_overflow": "truncate_oldest"}
+                        if history or provider is None
                         else {}
                     ),
+                    **({"context_policy": "rolling"} if history else {}),
                     **tool_fields,
                     **model_fields,
                     **(_chat_sampling(chat_settings) if provider is None else {}),
@@ -1333,6 +1601,15 @@ async def generate_answer(
                     ),
                 }
             )
+            payload._scheduled_pictures = [
+                (message, turn["pictures"])
+                for message, turn in zip(payload.messages[1:], history)
+                if turn.get("pictures")
+            ]
+            if provider is not None and _connection_reads_pictures(
+                provider, model_fields["external_model"]
+            ):
+                show_pictures(payload)
             payload._scheduled_memory = memory
             payload._scheduled_memory_limit = memory_limit
             if provider is None:
@@ -1340,6 +1617,8 @@ async def generate_answer(
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
                 payload._scheduled_seed = chat_settings.get("seed")
 
+            if isinstance(task.get("skills"), list):
+                payload._scheduled_skill_names = frozenset(task["skills"])
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids
                 # Stateful MCP sessions last one run, closed in release().
@@ -1351,6 +1630,9 @@ async def generate_answer(
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
                 reply = None
+                if payload._scheduled_skill_names is not None:
+                    from core.inference.skills import set_skill_scope
+                    set_skill_scope(payload._scheduled_skill_names)
                 try:
                     reply = await produce_openai_chat_completions(
                         payload,
@@ -1394,10 +1676,12 @@ async def generate_answer(
                         and int(getattr(reply, "status_code", 200)) < 400,
                     )
 
-            producer = asyncio.ensure_future(produce())
+            # The producer's task copies this context, so its computer calls see the guard.
+            with _computer_guard(computer_since):
+                producer = asyncio.ensure_future(produce())
             while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
                 if not time_left():
-                    raise RunFailed("timeout")
+                    raise RunFailed(budget()[1])
             try:
                 response = producer.result()
             except HTTPException as exc:
@@ -1758,6 +2042,34 @@ class ScheduledTaskScheduler:
         ):
             await asyncio.sleep(_YIELD_POLL_SECONDS)
 
+    async def _wait_out_start(self, task: dict, cancel_event: threading.Event) -> None:
+        from core.inference.llama_keepwarm import (
+            STARTED_AT,
+            attended_stamp,
+            idle_for,
+            inference_in_flight,
+        )
+
+        def fresh() -> bool:
+            return (
+                attended_stamp() == STARTED_AT
+                and not idle_for(_AWAY_SECONDS)
+                and not inference_in_flight()
+                and not cancel_event.is_set()
+                and not self._stopping
+            )
+
+        if not fresh():
+            return
+        try:
+            _, _, loads = await asyncio.to_thread(
+                _model_fields, task.get("model"), bool(task.get("allowModelLoad"))
+            )
+        except RunFailed:
+            return
+        while loads and fresh():
+            await asyncio.sleep(_YIELD_POLL_SECONDS)
+
     def _accounts(self) -> list[AccountContext]:
         accounts = job_accounts()
         for index, account in enumerate(accounts):
@@ -1815,6 +2127,8 @@ class ScheduledTaskScheduler:
                 return
             if run.get("source") == "schedule":
                 await self._yield_to_inference(cancel_event)
+                if not run.get("allowModelLoad"):
+                    await self._wait_out_start(task, cancel_event)
                 if cancel_event.is_set():
                     raise RunFailed("cancelled")
             answer = await generate_answer(self.app, task, run, cancel_event, self._swap)

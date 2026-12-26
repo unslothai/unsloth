@@ -7,13 +7,13 @@ export function toggleEditorPreviewTab(): void {
   const state = useBrowserStore.getState();
   const front = state.tabs.find((tab) => tab.id === state.activeTabId);
   if (state.open && front && isEditorPreviewTab(front)) {
-    state.closeTab(front.id);
+    state.closeTab(front.id, true);
     return;
   }
   state.openInternal("editor");
 }
 
-// The page shown now, not openKey: the tab may have navigated away.
+// Not openKey: the tab may have moved.
 export function isEditorPreviewTab(tab: BrowserTab): boolean {
   const entry = currentEntry(tab);
   return entry.kind === "internal" && entry.page === "editor";

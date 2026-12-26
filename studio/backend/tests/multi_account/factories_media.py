@@ -15,6 +15,7 @@ MODEL_ID = "media-local-model-Q4_K_M"
 IMAGE_LINK_QUERY: dict[str, str] = {}
 VIDEO_LINK_QUERY: dict[str, str] = {}
 AUDIO_LINK_QUERY: dict[str, str] = {}
+AUDIO_INPUT_LINK_QUERY: dict[str, str] = {}
 
 
 def _image_meta() -> dict:
@@ -168,6 +169,7 @@ def seed_audio_input(account) -> dict[str, str]:
     import hashlib
 
     from core.inference import audio_inputs
+    from routes import inference
     from utils.account_context import run_as
 
     data = _wav_bytes()
@@ -184,7 +186,11 @@ def seed_audio_input(account) -> dict[str, str]:
             upload.unlink(missing_ok = True)
         return record
 
-    return {"input_id": run_as(account, save)["id"]}
+    input_id = run_as(account, save)["id"]
+    AUDIO_INPUT_LINK_QUERY["token"] = run_as(
+        account, inference._sign_audio_id, input_id, inference._AUDIO_INPUT_LINK_SECRET
+    )
+    return {"input_id": input_id}
 
 
 @seeder("media-audio-voice")
@@ -434,6 +440,17 @@ FACTORIES = {
         "media-audio-project", {"project_id": MEDIA_PROJECT_ID}, fragment = "sandbox"
     ),
     "routes.inference:GET:/audio/inputs/{input_id}/file": Factory("media-audio-input"),
+    "routes.inference:GET:/audio/inputs/{input_id}/signed-url": Factory(
+        "media-audio-input", fragment = "file-signed"
+    ),
+    "routes.inference:GET:/audio/inputs/{input_id}/file-signed": Factory(
+        "media-audio-input",
+        query = AUDIO_INPUT_LINK_QUERY,
+        owner = (200,),
+        wrong = (200,),
+        unauthenticated = (200,),
+        reason = _LINK_IS_THE_CREDENTIAL,
+    ),
     "routes.inference:DELETE:/audio/inputs/{input_id}": Factory("media-audio-input"),
     "routes.inference:POST:/audio/inputs/{input_id}/transcribe": Factory(
         "media-audio-input",
@@ -536,6 +553,22 @@ SKIPPED = {
     "routes.npu:POST:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:GET:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:POST:/models/{model_id}/download/cancel": _NPU_INSTALLATION_MODEL,
+    "routes.inference:GET:/cancel/{cancel_id}": (
+        "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
+        "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
+    ),
+    "routes.inference:POST:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:GET:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:DELETE:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
     "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
         "serves the in-memory restyle runner's current job, not a stored object, so there is "
         "nothing to seed; media_path answers only the job's own account "

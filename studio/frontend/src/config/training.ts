@@ -56,7 +56,6 @@ export function getCptUiTargetModules(): readonly string[] {
   return CPT_UI_TARGET_MODULES;
 }
 
-/** all-linear is a chip outside CPT too: model defaults (Qwen3-VL, Qwen3.5, LFM2, ...) ship it. */
 const UI_TARGET_MODULES = ["all-linear", ...TARGET_MODULES] as const;
 
 export function getUiTargetModules(isCpt: boolean): readonly string[] {
@@ -109,7 +108,6 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  // Same optimizer as adamw_8bit (Unsloth's 8-bit kernels, with or without bitsandbytes).
   { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
@@ -147,13 +145,119 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
   { value: "constant", label: "Constant" },
 ];
 
-/** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
+/** LR defaults are mirrored in backend/assets/configs/. */
 export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
 export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
+export const LR_DEFAULT_GRPO = 5e-6;
+export const LR_DEFAULT_PREFERENCE = 5e-6;
 
-// Also the advanced-settings summary's "unchanged" reference while CPT is selected.
+export const PREFERENCE_METHODS = ["dpo", "orpo", "kto"] as const;
+export type PreferenceMethod = (typeof PREFERENCE_METHODS)[number];
+export type DpoLossType = "sigmoid" | "ipo" | "hinge";
+export type KtoLossType = "kto" | "apo_zero_unpaired";
+export type PreferenceLossType = DpoLossType | KtoLossType;
+
+/** Blank columns auto-detect; null numbers keep TRL's defaults. */
+export interface PreferenceConfig {
+  method: PreferenceMethod;
+  promptColumn: string;
+  chosenColumn: string;
+  rejectedColumn: string;
+  /** KTO only. */
+  completionColumn: string;
+  /** KTO only. */
+  labelColumn: string;
+  systemPrompt: string;
+  beta: number | null;
+  lossType: PreferenceLossType | null;
+  desirableWeight: number | null;
+  undesirableWeight: number | null;
+  maxPromptLength?: number;
+}
+
+export const DEFAULT_PREFERENCE_CONFIG: PreferenceConfig = {
+  method: "dpo",
+  promptColumn: "",
+  chosenColumn: "",
+  rejectedColumn: "",
+  completionColumn: "",
+  labelColumn: "",
+  systemPrompt: "",
+  beta: null,
+  lossType: null,
+  desirableWeight: null,
+  undesirableWeight: null,
+};
+
+export const GRPO_REWARD_TYPES = [
+  "numeric_match",
+  "exact_match",
+  "xml_format",
+  "regex_match",
+  "length_penalty",
+] as const;
+export type GrpoRewardType = (typeof GRPO_REWARD_TYPES)[number];
+
+export interface GrpoReward {
+  type: GrpoRewardType;
+  weight: number;
+  /** regex_match only. */
+  pattern?: string;
+  /** numeric_match only: absolute tolerance. */
+  tolerance?: number;
+  /** length_penalty only. */
+  targetChars?: number;
+  /** API/YAML fields with no UI control, sent back unchanged. */
+  options?: GrpoRewardOptions;
+}
+
+export interface GrpoRewardOptions {
+  extract?: "auto" | "full" | "xml_answer" | "boxed" | "hash" | "last_line" | "last_number";
+  case_sensitive?: boolean;
+  full_match?: boolean;
+  think_tag?: string;
+  answer_tag?: string | null;
+}
+
+export type GrpoLossType = "grpo" | "bnpo" | "dr_grpo" | "dapo";
+
+/** Null optional fields keep Unsloth's GRPO defaults. */
+export interface GrpoConfig {
+  promptColumn: string;
+  answerColumn: string;
+  systemPrompt: string;
+  numGenerations: number;
+  maxCompletionLength: number;
+  maxPromptLength?: number | null;
+  temperature: number;
+  beta: number | null;
+  lossType: GrpoLossType | null;
+  useVllm: boolean;
+  vllmGpuMemoryUtilization: number | null;
+  importanceSamplingCorrection: boolean | null;
+  rewards: GrpoReward[];
+}
+
+export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
+  promptColumn: "",
+  answerColumn: "",
+  systemPrompt: "",
+  numGenerations: 4,
+  maxCompletionLength: 256,
+  temperature: 1,
+  beta: null,
+  lossType: null,
+  useVllm: false,
+  vllmGpuMemoryUtilization: null,
+  importanceSamplingCorrection: null,
+  rewards: [
+    { type: "numeric_match", weight: 2 },
+    { type: "xml_format", weight: 0.5 },
+  ],
+};
+
 export const CPT_LORA_HYPERPARAMS = {
   loraRank: 128,
   loraAlpha: 32,
@@ -165,7 +269,7 @@ export const DEFAULT_HYPERPARAMS = {
   contextLength: 2048,
   visionImageSize: null as number | null,
   learningRate: LR_DEFAULT_LORA,
-  // null = let backend auto-compute (lr/10 per Unsloth CPT recipe). Only used by CPT.
+  // null lets the backend compute lr/10; only used by CPT.
   embeddingLearningRate: null as number | null,
   optimizerType: "adamw_8bit",
   lrSchedulerType: "linear",
@@ -173,6 +277,7 @@ export const DEFAULT_HYPERPARAMS = {
   loraAlpha: 32,
   loraDropout: 0,
   loraVariant: "lora" as const,
+  loraPlusRatio: null as number | null,
   batchSize: 4,
   gradientAccumulation: 8,
   weightDecay: 0.001,
@@ -195,10 +300,11 @@ export const DEFAULT_HYPERPARAMS = {
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
   qatScheme: "none" as QatScheme,
+  qatDistill: 0,
   fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,
-  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  // Off lets Windows silently spill oversized runs into RAM.
   offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
@@ -263,7 +369,6 @@ export const PRIORITY_TRAINING_MODELS: readonly string[] = [
 const LAYA_TRAINING_MODEL = "convaiinnovations/laya";
 const CLEF_OMNI_MLX_TRAINING_MODEL = "mlx-community/clef-omni-8bit";
 
-/** The pinned models for a device: Clef Omni trains only through MLX, so only a Mac lists it. */
 export function priorityTrainingModels(
   deviceType?: string | null,
 ): readonly string[] {
@@ -274,7 +379,6 @@ export function priorityTrainingModels(
     : PRIORITY_TRAINING_MODELS;
 }
 
-/** Pin priority models to the top of a list of model IDs, preserving their defined order. */
 export function applyPriorityOrdering(
   ids: string[],
   deviceType?: string | null,

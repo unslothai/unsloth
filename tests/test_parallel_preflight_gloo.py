@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Parallel preflight guards, on CPU (gloo ranks or no process group):
-
-- several pipeline stages per rank over a root mesh with an FSDP2 data parallel dimension (dp, dp_shard) is
-  refused before the model is cut and before pipeline_sharded_loading reads (a mesh factory too);
-- the native FSDP2, pipeline parallel and launcher (UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE) loaders refuse
-  transformers' own tp_plan / tp_size / ... (any value but None) as the tensor parallel loader does, before any
-  load runs, and the launcher's whole-load fallback does not swallow that refusal;
-- eval_loss with adjacent stages on one rank (V schedules, loop schedules at pp 1) runs forward only, matches
-  the one-process loss and frees its forward caches;
-- the launcher's mesh refuses a CUDA or ROCm layout on a PyTorch build without NCCL before init_process_group.
-
-Legal layouts (pp x dp with one stage per rank, pp 2 x dp 1 with two stages, several stages over a replicated
-dp_replicate axis, pp x tp / pp x cp under any axis names) pass the same guards unchanged."""
+"""Parallel preflight guards on CPU, including for the native FSDP2 loader."""
 
 import multiprocessing
 import os
@@ -21,7 +9,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import importlib  # noqa: E402
 import sys  # noqa: E402
@@ -62,7 +51,6 @@ def _error(fn):
 
 
 def _case_mesh4(rank, world, tmp):
-    """4 ranks: pp 2 x a data parallel dimension of 2 under the launcher's names."""
     from torch.distributed.device_mesh import init_device_mesh
 
     from transformers import LlamaForCausalLM
@@ -94,13 +82,11 @@ def _case_mesh4(rank, world, tmp):
                 )  # an empty local folder: a load would fail there
 
         out[key + ":factory"] = _error(enter_factory)
-        # One stage per rank composes with dp: accepted and cut.
         single = ppn.apply_pipeline_parallel(
             build(LLAMA, layers = 4), mesh[pp_name], n_microbatches = 2, schedule = "gpipe"
         )
         out[key + ":single"] = single.stages_per_rank
-    # Model parallel dimensions beside pp (under any name, pp's own included) and a replicated dp axis are not
-    # FSDP2 data parallel: two stages per rank are cut as before.
+    # tp / cp / dp_replicate dims beside pp, under any name, are not FSDP2 data parallel.
     for names in (
         ("pp", "tp"),
         ("pp", "cp"),
@@ -137,7 +123,6 @@ def _schedule_stages(schedule):
 
 
 def _case_eval1(rank, world, tmp):
-    """1 rank (pp 1): loop schedules put every stage, consecutive ones included, on this rank."""
     from torch.distributed.device_mesh import init_device_mesh
 
     out = {}
@@ -164,7 +149,6 @@ def _case_eval1(rank, world, tmp):
 
 
 def _case_eval2(rank, world, tmp):
-    """2 ranks: eval_loss on V schedules and on pp 2 x dp 1 with two stages per rank."""
     from torch.distributed.device_mesh import init_device_mesh
 
     out = {}
@@ -234,7 +218,7 @@ def _spawn(case, world):
         ]
         for p in procs:
             p.start()
-        deadline = time.monotonic() + 300  # one budget for every rank
+        deadline = time.monotonic() + 300
         try:
             for p in procs:
                 p.join(max(deadline - time.monotonic(), 0))
@@ -286,15 +270,13 @@ def test_v_schedule_eval_runs_forward_only_and_pp2_x_dp1_multi_stage_is_legal():
                 continue
             assert got["apply"] is None, (schedule, got)
             assert got["error"] is None, (schedule, got)
-            # Forward only, the same token mean loss as the model in one process, every rank.
             assert got["eval"] == pytest.approx(ref, rel = 1e-5, abs = 1e-6), (schedule, got, ref)
             assert got["train"] == pytest.approx(ref, rel = 1e-5, abs = 1e-6), (schedule, got, ref)
-            # step leaves the parameters as they were (no optimizer step): eval after training matches.
             assert got["eval_after"] == pytest.approx(got["eval"], rel = 1e-6, abs = 1e-7), (
                 schedule,
                 got,
             )
-            assert got["cached"] == 0, (schedule, got)  # eval frees its micro-batch forward caches
+            assert got["cached"] == 0, (schedule, got)
 
 
 def test_loop_schedule_eval_at_pp1_runs_forward_only():
@@ -306,9 +288,6 @@ def test_loop_schedule_eval_at_pp1_runs_forward_only():
         assert got["train"] == pytest.approx(res["ref"], rel = 1e-5, abs = 1e-6), (schedule, got)
         assert got["eval_after"] == pytest.approx(got["eval"], rel = 1e-6, abs = 1e-7), (schedule, got)
         assert got["cached"] == 0, (schedule, got)
-
-
-# ------------------------------------------------------------------- transformers' own distributed kwargs
 
 
 class _Mesh1D:
@@ -386,7 +365,7 @@ def test_pipeline_sharded_loading_refuses_hf_distributed_kwargs_before_loading(
     ids = ["empty_plan", "tp_size_1", "auto"],
 )
 def test_hf_distributed_kwargs_refused_by_value_not_truthiness(kwargs):
-    # transformers reads tp_plan / tp_size as given when they are not None (tp_plan = {} is a plan).
+    # transformers takes any non-None tp_plan / tp_size as given (tp_plan = {} is a plan).
     tpn = _load("tp_native")
     with pytest.raises(tpn.HFDistributedKwargsError, match = "cannot be combined"):
         tpn.refuse_hf_distributed_kwargs(kwargs, "tensor parallel", "apply_tensor_parallel")
@@ -405,7 +384,6 @@ class _EnvLayout:
 
 
 def _env_loader(monkeypatch, layout, inner_kwargs):
-    """A launcher-wrapped FastLanguageModel.from_pretrained stand-in that calls transformers itself."""
     from transformers import LlamaForCausalLM
 
     tpe = _load("tp_env")
@@ -428,19 +406,16 @@ def test_launcher_loader_refuses_hf_distributed_kwargs_on_every_branch(
     load, calls = _env_loader(monkeypatch, _EnvLayout(sharded), {})
     with pytest.raises(tpn.HFDistributedKwargsError, match = "transformers' own tp_plan"):
         load(str(tmp_path), tp_plan = "auto")
-    assert calls == []  # before transformers sees the kwarg
+    assert calls == []
 
 
 def test_launcher_sharded_load_refusal_is_not_retried_as_a_whole_load(monkeypatch, tmp_path):
-    # The loader adds tp_plan itself: the sharded path refuses it, and the whole-load retry would forward it.
+    # The loader adds tp_plan itself, so a whole-load retry would forward it to transformers.
     tpn = _load("tp_native")
     load, calls = _env_loader(monkeypatch, _EnvLayout(True), {"tp_plan": "auto"})
     with pytest.raises(tpn.HFDistributedKwargsError, match = "transformers' own tp_plan"):
         load(str(tmp_path))
     assert len(calls) == 1
-
-
-# ------------------------------------------------------------------------------------------- NCCL backend
 
 
 def _parallel_env():
@@ -501,6 +476,55 @@ def test_cpu_layout_without_nccl_still_uses_gloo(monkeypatch):
         layout.mesh()
     assert inits == ["gloo"]
     assert dist.is_nccl_available() is False
+
+
+def test_forced_cpu_layout_on_a_cuda_host_without_nccl_uses_gloo(monkeypatch):
+    env = _parallel_env()
+    inits = _fake_cuda(monkeypatch, nccl = False)
+    monkeypatch.setenv("UNSLOTH_FORCE_CPU", "1")
+    monkeypatch.delenv("UNSLOTH_ALLOW_CPU", raising = False)
+    layout = env.ParallelLayout(2, 1, 2, False)
+    with pytest.raises(RuntimeError, match = "init_process_group reached"):
+        layout.mesh()
+    assert inits == ["gloo"]
+
+
+@pytest.mark.parametrize("xccl", [False, None])
+def test_xpu_layout_without_xccl_gives_a_clear_error_before_init_process_group(monkeypatch, xccl):
+    import torch.distributed as dist
+
+    env = _parallel_env()
+    inits = _fake_cuda(monkeypatch, nccl = True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True, raising = False)
+    monkeypatch.setattr(torch.xpu, "set_device", lambda device: None, raising = False)
+    if xccl is None:
+        monkeypatch.delattr(dist, "is_xccl_available", raising = False)
+    else:
+        monkeypatch.setattr(dist, "is_xccl_available", lambda: xccl, raising = False)
+    for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU"):
+        monkeypatch.delenv(name, raising = False)
+    layout = env.ParallelLayout(2, 1, 2, False)
+    with pytest.raises(RuntimeError, match = "has no XCCL backend"):
+        layout.mesh()
+    assert inits == []
+
+
+def test_xpu_layout_with_xccl_reaches_init_process_group(monkeypatch):
+    import torch.distributed as dist
+
+    env = _parallel_env()
+    inits = _fake_cuda(monkeypatch, nccl = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True, raising = False)
+    monkeypatch.setattr(torch.xpu, "set_device", lambda device: None, raising = False)
+    monkeypatch.setattr(dist, "is_xccl_available", lambda: True, raising = False)
+    for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU"):
+        monkeypatch.delenv(name, raising = False)
+    layout = env.ParallelLayout(2, 1, 2, False)
+    with pytest.raises(RuntimeError, match = "init_process_group reached"):
+        layout.mesh()
+    assert inits == ["cpu:gloo,xpu:xccl"]
 
 
 def test_rocm_layout_without_rccl_gives_a_clear_error_before_init_process_group(monkeypatch):

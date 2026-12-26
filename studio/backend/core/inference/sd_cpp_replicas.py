@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One sd-server per card, started only once a request waits on a busy primary. Off: ``UNSLOTH_SD_CPP_REPLICAS=off``."""
+"""One sd-server per card; extra servers start only once a request waits on a busy primary."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import collections
 import dataclasses
 import os
 import threading
+import time
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
@@ -16,7 +17,9 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 REPLICAS_ENV = "UNSLOTH_SD_CPP_REPLICAS"
-# Host RAM an sd-server process holds beside its weights (measured 1.3-1.5 GB anon per server on Kaggle T4).
+# "0": a request for several pictures runs on one server.
+BATCH_SPLIT_ENV = "UNSLOTH_SD_CPP_BATCH_SPLIT"
+# Host RAM in MiB that an sd-server process holds beside its weights.
 PROCESS_HOST_MIB = 1536
 
 _OFF = ("0", "1", "off", "false", "no", "disable", "disabled", "none")
@@ -26,7 +29,7 @@ PRIMARY = "primary"
 
 
 def replica_setting() -> tuple[str, Optional[int]]:
-    """``("off", None)``, ``("auto", None)`` (one server per usable card) or ``("count", N)`` (at most N servers)."""
+    """ "auto" means one server per usable card; "count" means at most N servers."""
     raw = (os.environ.get(REPLICAS_ENV) or "").strip().lower()
     if raw in _OFF:
         return "off", None
@@ -43,7 +46,7 @@ def replica_setting() -> tuple[str, Optional[int]]:
 def host_spill_mib(
     diffusion_mib: int, text_encoder_mib: int, vae_mib: int, limit_mib: int
 ) -> Optional[int]:
-    """MiB auto-fit leaves on the host for a one-card load; None when the diffusion model does not fit the card."""
+    """MiB auto-fit leaves on the host for a one-card load; None when the diffusion model does not fit."""
     from .sd_cpp_multigpu import DENOISE_HEADROOM_MIB
 
     if diffusion_mib <= 0 or diffusion_mib + DENOISE_HEADROOM_MIB > limit_mib:
@@ -132,7 +135,6 @@ def model_sizes(files: Any) -> tuple[int, int, int]:
 
 
 def host_room_mib() -> Optional[int]:
-    """Host RAM a new server may take: cgroup-aware available less the small-host reserve."""
     from .diffusion_small_host import host_ram_mib, host_reserve_mib
 
     total, available = host_ram_mib()
@@ -148,7 +150,7 @@ def accelerator_ok(binary: Optional[str]) -> bool:
 
 
 def cuda_mask_entry(ordinal: int) -> str:
-    """The parent's CUDA_VISIBLE_DEVICES entry (index or UUID) for torch ordinal ``ordinal``."""
+    """The parent's CUDA_VISIBLE_DEVICES entry (index or UUID) for a torch ordinal."""
     raw = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip()
     entries = [e.strip() for e in raw.split(",") if e.strip()] if raw else []
     if entries:
@@ -178,8 +180,7 @@ def plan_for_load(
     limit_of: Optional[Callable[[int], Optional[int]]] = None,
     host_room: Optional[Callable[[], Optional[int]]] = None,
 ) -> Optional[ReplicaLoadPlan]:
-    """Replica cards, None for one server. Auto only for one-card primaries; an explicit count may drop a companion
-    split if the primary's spill and one replica fit the host; a block split always keeps."""
+    """An explicit count may drop a companion split if the host has room; a block split always stays."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     mode, cap = replica_setting()
@@ -276,9 +277,7 @@ class _Lane:
 
 
 def _replica_failure(exc: BaseException, server: Any) -> bool:
-    """A failure of the replica itself (its process died or timed out, or its card ran out of memory, which the
-    primary recovers from by restarting): the replica is retired and the request retried once elsewhere. Anything
-    else (a cancel, a bad request, a replaced model, a job error on a healthy server) fails the same everywhere."""
+    """The replica died, timed out or ran out of memory; any other error would fail the same on every server."""
     from . import sd_cpp_args
     from .diffusion_families import DIFFUSION_CANCELLED_MSG, DiffusionModelReplacedError
 
@@ -296,11 +295,120 @@ def _replica_failure(exc: BaseException, server: Any) -> bool:
         return False
 
 
+def split_size(kwargs: dict[str, Any]) -> int:
+    """Pictures of a plain text-to-image request that the servers may share, else 0."""
+    if (os.environ.get(BATCH_SPLIT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return 0
+    total = kwargs.get("batch_size", 1)
+    if not isinstance(total, int) or isinstance(total, bool) or total < 2:
+        return 0
+    conditioned = (
+        "init_image",
+        "mask_image",
+        "reference_images",
+        "workflow",
+        "reference_resolution",
+        "localized_edit",
+        "prompts",
+        "seeds",
+        "controlnet",
+        "upscale",
+    )
+    return 0 if any(kwargs.get(name) for name in conditioned) else total
+
+
+class _Split:
+    def __init__(self, total: int, account: Optional[str], seed: int) -> None:
+        from core.inference import finished_images
+        from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
+
+        self.total = total
+        self.account = account
+        self.seed = seed
+        self.finished = finished_images.current()
+        self.ticket = GenerationTicket()
+        self.stop = TicketStopEvent(self.ticket)
+        self.lock = threading.Lock()
+        self.next = 0
+        self.results: list[Any] = [None] * total
+        self.error: Optional[BaseException] = None
+        self.running: dict[int, Any] = {}
+        self.renderer: dict[int, Any] = {}
+        self.part_steps = 0
+        self.top = 0
+        self.first_step_at = 0.0
+
+    def take(self) -> Optional[int]:
+        with self.lock:
+            if self.error is not None or self.ticket.cancelled() or self.next >= self.total:
+                return None
+            self.next += 1
+            return self.next - 1
+
+    def started(self, part: int, backend: Any) -> None:
+        with self.lock:
+            self.running[part] = self.renderer[part] = backend
+
+    def part_ticket(self) -> Any:
+        """Ends with the request's Stop; a part cancelled alone does not end the others."""
+        from core.inference.generation_ticket import GenerationTicket, TicketStopEvent
+
+        ticket = GenerationTicket()
+        self.ticket.bind(TicketStopEvent(ticket))
+        return ticket
+
+    def finish(self, part: int, result: Any, error: Optional[BaseException]) -> None:
+        with self.lock:
+            self.running.pop(part, None)
+            if error is None:
+                self.results[part] = result
+                # In order: a finished picture waits for every earlier one.
+                done = next((i for i, r in enumerate(self.results) if r is None), self.total - 1)
+                if self.finished is not None and done:
+                    self._offer(self.results[:done])
+            elif self.error is None:
+                self.error = error
+        if error is not None:
+            self.ticket.stop()
+
+    def _offer(self, parts: list) -> None:
+        ready = self.merged(parts)
+        self.finished.offer(ready["images"], lambda: ready)
+
+    def offer_rest(self) -> None:
+        """After a Stop or an error: also the pictures that waited for an earlier one."""
+        if self.finished is not None and any(self.results):
+            self._offer(self.results)
+
+    def merged(self, parts: list) -> dict[str, Any]:
+        """A missing part leaves None in place of its pictures."""
+        out = dict(next(r for r in parts if r is not None))
+        gap = [None] * len(out["images"])
+        out["images"] = [image for r in parts for image in (r["images"] if r else gap)]
+        out["seeds"] = [s for r in parts for s in (r["seeds"] if r else gap)]
+        out["seed"] = self.seed
+        return out
+
+    def progress(self) -> tuple[int, int, float]:
+        """(steps done, steps in all, when the first one ran) over every part; it never goes back."""
+        with self.lock:
+            gens = [getattr(b, "_gen", None) for b in self.running.values()]
+            gens = [g for g in gens if g is not None and g.total_steps > 0]
+            self.part_steps = max([self.part_steps, *(g.total_steps for g in gens)])
+            done = sum(r is not None for r in self.results) * self.part_steps
+            done += sum(min(g.step, self.part_steps) for g in gens)
+            self.top = max(self.top, done)
+            if self.top and not self.first_step_at:
+                began = [g.first_step_at for g in gens if g.first_step_at]
+                self.first_step_at = min(began, default = time.time())
+            return self.top, self.part_steps * self.total, self.first_step_at
+
+
 class ReplicaPool:
-    """A load's extra servers plus the FIFO line in front of all its servers. ``owner`` provides ``_generate_impl``,
-    ``_start_replica(state, ordinal, mmap)`` and ``_stop_server(server)``."""
+    """Extra servers and the FIFO line for all; owner provides _generate_impl, _start_replica and _stop_server."""
 
     LOG_NAME = "sd_cpp.replicas"
+    _splits: Any = ()
 
     def __init__(self, owner: Any, state: Any, plan: ReplicaLoadPlan, token: int) -> None:
         self._owner = owner
@@ -313,6 +421,8 @@ class ReplicaPool:
         self._primary_dispatched = 0
         self._failovers = 0
         self._price_lock = threading.Lock()
+        self._waiting_cancels: dict[threading.Event, Optional[str]] = {}
+        self._splits: list[_Split] = []
         self.closed = False
         self.lanes = [_Lane(int(o)) for o in plan.cards]
 
@@ -321,8 +431,9 @@ class ReplicaPool:
         kwargs: dict[str, Any],
         *,
         primary_only: bool = False,
+        on_start: Optional[Callable[[Any], None]] = None,
     ) -> Any:
-        """``primary_only``: this request may run only on the primary (it still keeps its place in the line)."""
+        """``primary_only`` requests still keep their place in the line; ``on_start`` runs again on a retry."""
         from core.inference.generation_ticket import bind_generation_cancel
 
         waiting = threading.Event()
@@ -335,6 +446,8 @@ class ReplicaPool:
                 if primary_only
                 else self._acquire(waiting, front)
             )
+            if on_start is not None:
+                on_start(self._owner if target in (None, PRIMARY) else target.backend)
             if target is None:
                 return self._owner._generate_impl(**kwargs)
             if target == PRIMARY:
@@ -366,6 +479,102 @@ class ReplicaPool:
             finally:
                 self._release(lane)
 
+    def _split_servers(self) -> int:
+        with self._cond:
+            if self.closed:
+                return 1
+            lanes = [lane for lane in self.lanes if lane.status in ("planned", "spawning", "ready")]
+        if any(lane.status != "planned" for lane in lanes):
+            return 1 + sum(lane.status != "planned" for lane in lanes)
+        room = host_room_mib() if lanes else None
+        return 1 + sum(self._price_lane(lane, room).fits for lane in lanes)
+
+    def run_batch(self, kwargs: dict[str, Any]) -> Any:
+        """Shares a batch across servers per picture; sd.cpp seeds picture n with seed + n, so each renders the same."""
+        import contextvars
+
+        from core.inference.generation_ticket import bind_generation_cancel, generation_ticket
+        from utils.account_context import current_account_id
+        from .diffusion_families import DIFFUSION_CANCELLED_MSG
+
+        total = split_size(kwargs)
+        servers = min(total, self._split_servers()) if total else 1
+        if servers < 2:
+            return self.run(kwargs)
+        seed = kwargs.get("seed")
+        seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1) if seed is None else int(seed)
+        split = _Split(total, current_account_id(), seed)
+        bind_generation_cancel(split.stop)
+        with self._cond:
+            self._splits.append(split)
+            warm = any(lane.status == "ready" for lane in self.lanes)
+
+        def unloaded() -> bool:
+            return self.closed and self._owner._load_token != self.token
+
+        def render(part: int) -> Any:
+            call = {**kwargs, "seed": (seed + part) & ((1 << 63) - 1), "batch_size": 1}
+            while True:
+                if unloaded():
+                    raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+                try:
+                    with generation_ticket(split.part_ticket()):
+                        return self.run(call, on_start = lambda b: split.started(part, b))
+                except BaseException:
+                    # The primary restarted, which ends the other servers but not the load: it renders this part too.
+                    lane_part = split.renderer.get(part) not in (None, self._owner)
+                    if not (self.closed and lane_part) or split.stop.is_set() or unloaded():
+                        raise
+
+        def work() -> None:
+            while (part := split.take()) is not None:
+                result = error = None
+                try:
+                    result = render(part)
+                except BaseException as exc:  # noqa: BLE001 -- re-raised on the caller's thread
+                    error = exc
+                split.finish(part, result, error)
+
+        def help_out() -> None:
+            # A server is only started for a request that renders: a refused one fails before its first step.
+            while not warm and not split.progress()[0]:
+                if split.stop.wait(0.1) or split.error is not None or split.next >= split.total:
+                    return
+            work()
+
+        try:
+            helpers = [
+                threading.Thread(
+                    target = contextvars.copy_context().run,
+                    args = (help_out,),
+                    name = f"sd-server-batch-{n}",
+                    daemon = True,
+                )
+                for n in range(1, servers)
+            ]
+            for helper in helpers:
+                helper.start()
+            work()
+            for helper in helpers:
+                helper.join()
+        finally:
+            # with the line's lock, so a Stop that found this request always ends it
+            with self._cond:
+                self._splits.remove(split)
+                stopped = split.stop.is_set()
+        if split.error is not None or stopped or any(r is None for r in split.results):
+            split.offer_rest()
+            raise split.error or RuntimeError(DIFFUSION_CANCELLED_MSG)
+        return split.merged(split.results)
+
+    def split_progress(self) -> Optional[tuple[int, int, float]]:
+        """Covers the caller's oldest split request, never another account's."""
+        from utils.account_context import current_account_id
+
+        splits = list(self._splits)  # no lock: a progress poll never waits for the line
+        account = current_account_id() if splits else None
+        return next((s.progress() for s in splits if s.account == account), None)
+
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
 
@@ -375,8 +584,13 @@ class ReplicaPool:
         front: bool,
         primary_only: bool = False,
     ) -> Any:
+        from utils.account_context import current_account_id
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
+
+        account = current_account_id()
         with self._cond:
+            if waiting.is_set():
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             if self.closed:
                 return None
             if not front and not self._line and not self._primary_busy:
@@ -386,6 +600,9 @@ class ReplicaPool:
                 self._line.appendleft(ticket)
             else:
                 self._line.append(ticket)
+            waiting_cancels = getattr(self, "_waiting_cancels", None)
+            if waiting_cancels is not None:
+                waiting_cancels[waiting] = account
             self._spawn_planned_locked()
             try:
                 while True:
@@ -401,14 +618,49 @@ class ReplicaPool:
                             lane.busy = True
                             lane.dispatched += 1
                             return lane
-                    # Timed: cancels and idle replica deaths are polled, not signalled.
+                    # Timed: ticket cancels and idle replica deaths are polled; pool cancels notify _cond.
                     self._cond.wait(timeout = 0.1)
             finally:
+                if waiting_cancels is not None:
+                    waiting_cancels.pop(waiting, None)
                 try:
                     self._line.remove(ticket)
                 except ValueError:
                     pass
                 self._cond.notify_all()
+
+    def has_waiting(self) -> bool:
+        return bool(getattr(self, "_waiting_cancels", None) or self._splits)
+
+    def has_waiting_account(self, account_id: str) -> bool:
+        with self._cond:
+            return any(account == account_id for _event, account in self._cancels_locked())
+
+    def has_foreign_waiting(self, expected_account: str) -> bool:
+        with self._cond:
+            return any(
+                account not in (None, expected_account)
+                for _event, account in self._cancels_locked()
+            )
+
+    def _cancels_locked(self) -> list[tuple[threading.Event, Optional[str]]]:
+        """Includes split requests, which stay cancellable between two of their parts."""
+        waiting = getattr(self, "_waiting_cancels", None) or {}
+        return [*waiting.items(), *((s.stop, s.account) for s in self._splits)]
+
+    def cancel_waiting(self, expected_account: Optional[str] = None) -> bool:
+        with self._cond:
+            matched = [
+                event
+                for event, account in self._cancels_locked()
+                if expected_account is None or account == expected_account
+            ]
+            if not matched:
+                return False
+            for event in matched:
+                event.set()
+            self._cond.notify_all()
+            return True
 
     def _take_primary_locked(self) -> str:
         self._primary_busy = True
@@ -520,7 +772,7 @@ class ReplicaPool:
         )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:
-        """Called by the owner before ``server.start``, so a close during the load stops it. False once closed."""
+        """Call before ``server.start``, so a close during the load stops it. False once closed."""
         with self._cond:
             if self.closed:
                 return False
@@ -572,7 +824,6 @@ class ReplicaPool:
         return servers
 
     def wait_idle(self) -> None:
-        """Returns once no replica render runs."""
         for lane in self.lanes:
             lock = getattr(lane.backend, "_generate_lock", None)
             if lock is not None:

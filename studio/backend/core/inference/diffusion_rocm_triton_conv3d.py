@@ -1,31 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm gfx11: route a video VAE's ``nn.Conv3d`` through the Triton conv3d vendored from ROCm/aiter instead of MIOpen.
-
-gfx1151 Wan 2.2 5B VAE decode 1.61x, PSNR 54.7 dB vs MIOpen, but peak memory 11.8 -> 18.7 GiB, so each call checks
-free memory first. OOM and
-torch._dynamo errors are re-raised. ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D``: 1 on for any gfx11, 0 off, unset = only
-``DEFAULT_ON_ARCHES``; ``UNSLOTH_DIFFUSION_ROCM_AITER_CONV3D=1`` is an alias for 1. 3x3x3 convs run the direct
-(cblocked / general) kernels, bf16 per-conv error 0.70x MIOpen's; ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_WINOGRAD=1``
-opts into upstream's H/W Winograd routes (faster on wide layers, but 1.45-1.48x MIOpen's error, so never by default).
-
-Cold Triton cache: a call whose compiled variants are not on disk yet stays on MIOpen (counted ``fallback_cold``)
-instead of compiling inline (135 s Linux / 277 s Windows on the first 480p Wan decode). ``prebuild`` (from the video
-load, ``diffusion_vae_prebuild.maybe_kick_video``) compiles every layer's variants in a child process on tiny inputs
-(the direct kernels take spatial sizes at runtime, so a tiny input compiles the binary a real decode loads) and lists
-them in a manifest beside the Triton cache; calls route once their variant is listed. A variant first seen during a
-decode is built by a child after the decode goes quiet; a GPU fault in that child refuses the variant (MIOpen in every later process).
-``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD=0`` (or ``UNSLOTH_DIFFUSION_VAE_PREBUILD=0``) compiles inline instead.
-"""
+"""Routes a video VAE's nn.Conv3d on ROCm gfx11 through the Triton conv3d vendored from ROCm/aiter."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D"
@@ -33,21 +18,20 @@ LEGACY_ENABLE_ENV = "UNSLOTH_DIFFUSION_ROCM_AITER_CONV3D"
 SELFCHECK_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_SELFCHECK"
 WINOGRAD_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_WINOGRAD"
 PREBUILD_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD"
-# Self-check bound on rel L2 vs fp32 F.conv3d: observed <= 3.4e-3 in bf16 on gfx1151 (bf16 output rounding alone is
-# ~1e-3); a broken tile, mask or stride is O(1).
+# Bound on rel L2 vs fp32 F.conv3d: bf16 output rounding alone is ~1e-3; a broken tile, mask or stride is O(1).
 SELFCHECK_REL_L2 = 1e-2
-# Archs / VAE classes routed with the env unset (measured end to end).
+# Archs / VAE classes routed with the env unset.
 DEFAULT_ON_ARCHES: tuple = ("gfx1151",)
 DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
 VAE_KILL_ENVS: dict = {"AutoencoderKLLTX2Video": "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2"}
-# Archs whose kernel tables were tuned (ROCm/aiter PR #6973); other gfx11 archs borrow them (explicit opt-in only).
+# Archs with tuned kernel tables (ROCm/aiter PR #6973); other gfx11 archs borrow them by explicit opt-in only.
 TUNED_ARCHES = ("gfx1151",)
 # Free memory kept back beyond the workspace: the larger of these.
 MEM_MARGIN_BYTES = 512 << 20
 MEM_MARGIN_FRACTION = 0.03
-# mem_get_info is a driver call (~0.2 ms): only calls whose workspace could matter pay it.
+# mem_get_info is a driver call: only calls whose workspace could matter pay it.
 MEM_CHECK_MIN_BYTES = 64 << 20
-# Measured Triton releases (Linux 3.6, Windows triton-windows 3.8); older ones stay on MIOpen.
+# Oldest measured Triton release; older ones stay on MIOpen.
 MIN_TRITON = (3, 6)
 _INT32_MAX = 2**31 - 1
 _BLOCK = 64
@@ -74,13 +58,12 @@ _PB: dict = {}
 _PB_LOCK = threading.RLock()
 # A decode's cold variants go to one child once no new one appeared for this long.
 KICK_DEBOUNCE_S = 3.0
-# Manifest re-read at most this often while calls are cold.
 MANIFEST_POLL_S = 1.0
 # A variant a child fails to build twice stays on MIOpen until unload; an OOM skip is not charged.
 MAX_ATTEMPTS = 2
 # Free memory the prebuild child needs (its HIP context plus the largest literal-shape input).
 PREBUILD_MIN_FREE = 2 << 30
-# Compile budget of one child (Windows compiles about 2x slower than Linux); the manifest keeps partial progress.
+# Compile budget of one child; the manifest keeps partial progress.
 PREBUILD_TIMEOUT_S = 1500.0
 FAULT_EXIT = 97
 # Fault kill, no Python exception. SIGKILL / SIGTERM (our own stop) are not crashes.
@@ -123,7 +106,6 @@ def winograd_enabled() -> bool:
 
 
 def arch_enabled(arch: str) -> bool:
-    """Whether a card of ``arch`` (e.g. ``gfx1151``, ``gfx1151:xnack-``) is routed under the current env."""
     arch = (arch or "").split(":")[0].strip().lower()
     if not arch.startswith("gfx11"):
         return False
@@ -134,7 +116,7 @@ def arch_enabled(arch: str) -> bool:
 
 
 def requested() -> bool:
-    """Cheap pre-check: False when no arch can be on (env 0, or env unset with no default arch)."""
+    """Cheap pre-check: False when no arch can be on."""
     mode = _env_mode()
     return bool(DEFAULT_ON_ARCHES) if mode is None else mode
 
@@ -193,15 +175,7 @@ def plan(
     dilation,
     contiguous: bool = True,
 ) -> tuple:
-    """(route, extra bytes incl. the output, largest element count any kernel indexes); the route follows ``mod.ALLOW_WINOGRAD``.
-
-    y = N*K*OD*P*Q*elt (output, also MIOpen's); copy of x when not contiguous; per route:
-      1x1x1      : the squeezed weight
-      general    : K-major weight pack  K*ceil(C*T*R*S/64)*64*elt
-      cblocked   : NCDHWc input pack    N*ceil(C/64)*64*D*H*W*elt + weight pack K*27*C_pad*elt
-      winograd   : V 36*N*D*th*tw*C_pad*2 + M 36*N*OD*th*tw*K*4 + filter 3*36*K*C_pad*2 (+ its fp32 transform
-                   3*36*K*C*4), th = ceil(P/4), tw = ceil(Q/4); the cblocked variant adds the NCDHWc input pack.
-    """
+    """(route per mod.ALLOW_WINOGRAD, extra bytes incl. the output, largest element count any kernel indexes)."""
     N, C, D, H, W = x_shape
     K, _c, T, R, S = w_shape
     OD, P, Q = mod._out_dhw(D, H, W, T, R, S, stride, padding, dilation)
@@ -237,7 +211,7 @@ def plan(
 
 
 def _free_bytes(torch: Any, device: Any) -> int:
-    # Driver-free memory only: reserved-but-unallocated blocks are not counted (private pools, other allocators).
+    # Driver-free memory only: reserved-but-unallocated blocks are not counted.
     free, total = torch.cuda.mem_get_info(device)
     return int(free), int(total)
 
@@ -263,6 +237,52 @@ def _hip_oom(exc: BaseException) -> bool:
         or "hip error: out of memory" in msg
         or ("triton error [hip]" in msg and "code: 2," in msg and "out of memory" in msg)
     )
+
+
+def reset_unloaded_kernels(objs: Any) -> int:
+    """Clear cached Triton kernels that an OOM in module load left with a launcher but no module, so they reload."""
+    n = 0
+    for obj in objs:
+        for _ in range(4):
+            if obj is None or hasattr(obj, "device_caches"):
+                break
+            obj = getattr(obj, "fn", None)
+        caches = getattr(obj, "device_caches", None)
+        if not isinstance(caches, dict):
+            continue
+        for entry in list(caches.values()):
+            cache = entry[0] if isinstance(entry, tuple) and entry else None
+            if not isinstance(cache, dict):
+                continue
+            for k in list(cache.values()):
+                if (
+                    getattr(k, "_run", None) is not None
+                    and getattr(k, "module", 0) is None
+                    and getattr(k, "function", 0) is None
+                ):
+                    k._run = None
+                    n += 1
+    return n
+
+
+def _vendored_jit_objects() -> list:
+    prefix = __name__.rpartition(".")[0] + ".rocm_triton_conv3d"
+    out: list = []
+    for name, m in list(sys.modules.items()):
+        if m is not None and (name == prefix or name.startswith(prefix + ".")):
+            out.extend(vars(m).values())
+    return out
+
+
+def _consume_hip_error() -> None:
+    """Triton's HIP launcher leaves its runtime error pending: clear it, or the next launch raises it."""
+    from .host_pinning import consume_cuda_error
+
+    consume_cuda_error()
+    try:
+        reset_unloaded_kernels(_vendored_jit_objects())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
@@ -300,6 +320,7 @@ def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
             raise
         except Exception as exc:  # noqa: BLE001 - no Triton HIP backend, compile failure, ...
             if _hip_oom(exc):
+                _consume_hip_error()
                 raise torch.OutOfMemoryError(str(exc)[:500]) from exc
             ok = False
             _STATE["selfcheck_error"] = repr(exc)[:300]
@@ -365,6 +386,8 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except torch.OutOfMemoryError as exc:
             if not _hip_oom(exc.__cause__):
                 raise
+            checked = None
+        if checked is None:
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
@@ -416,18 +439,21 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except Exception as exc:  # noqa: BLE001 - MIOpen for this shape from now on
             if _reraise(torch, exc):
                 raise
+            y = None
             if _hip_oom(exc):
+                _consume_hip_error()
                 COUNTS["fallback_memory"] += 1
-                return original(input, weight, bias)
-            _FAILED.add(key)
-            COUNTS["fallback_error"] += 1
-            if logger is not None:
-                logger.warning(
-                    "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
-                    key[0],
-                    key[1],
-                    repr(exc)[:300],
-                )
+            else:
+                _FAILED.add(key)
+                COUNTS["fallback_error"] += 1
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
+                        key[0],
+                        key[1],
+                        repr(exc)[:300],
+                    )
+        if y is None:
             return original(input, weight, bias)
         COUNTS["routed"] += 1
         return y
@@ -460,8 +486,7 @@ def _source_digest() -> str:
 
 
 def _manifest_path() -> Optional[str]:
-    """Manifest beside the Triton cache, one per (kernel source, torch, HIP, Triton, arch, TRITON_* env): wiping the
-    cache drops it, and anything that changes Triton's own cache key starts a new one."""
+    """Lives beside the Triton cache, so wiping the cache drops it; the key must cover Triton's own cache key."""
     with _PB_LOCK:
         if "path" in _PB:
             return _PB["path"]
@@ -500,20 +525,34 @@ def _gated() -> bool:
     return prebuild_enabled() and _manifest_path() is not None
 
 
+# 2: a HIP refusal leaves no verdict; older negative entries are dropped once and rechecked.
+MANIFEST_VERSION = 2
+
+
+def _migrate_manifest(data: dict) -> dict:
+    if data.get("v", 1) >= MANIFEST_VERSION:
+        return data
+    out = dict(data)
+    out["selfcheck"] = {k: v for k, v in (data.get("selfcheck") or {}).items() if v}
+    out["refused"] = {
+        k: r for k, r in (data.get("refused") or {}).items() if not _hip_oom(RuntimeError(str(r)))
+    }
+    return out
+
+
 def _read_manifest(path: str) -> dict:
     import json
     try:
         with open(path, "r", encoding = "utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return data
+            return _migrate_manifest(data)
     except Exception:  # noqa: BLE001 - absent, or mid-replace on Windows: next poll
         pass
     return {}
 
 
 def _refresh(force: bool = False) -> None:
-    """Re-read the manifest when it changed (at most every ``MANIFEST_POLL_S`` unless forced)."""
     path = _manifest_path()
     if path is None:
         return
@@ -553,7 +592,7 @@ def _merge_manifest(
     bad = dict(data.get("refused") or {})
     bad.update(refused or {})
     tmp = f"{path}.{os.getpid()}.tmp"
-    out = {"keys": merged, "selfcheck": checks}
+    out = {"v": MANIFEST_VERSION, "keys": merged, "selfcheck": checks}
     if bad:
         out["refused"] = bad
     with open(tmp, "w", encoding = "utf-8") as f:
@@ -633,10 +672,7 @@ def _variant_key(
     aligned,
     arch = None,
 ) -> str:
-    """Key of the compiled variants ``mod.conv3d`` launches for this call, computed without compiling.
-
-    NCDHWc pack, ``D*H*W`` specialisation class (``_int_spec``), gfx target ``arch`` (None: current card).
-    Winograd keeps spatial constexprs: exact-shape key."""
+    """Key of the compiled variants mod.conv3d launches for this call, computed without compiling."""
     import json
 
     from .rocm_triton_conv3d._config import format_prepack_shape_key_3d, format_shape_key_3d
@@ -692,7 +728,7 @@ def _int_spec(v: int) -> str:
 
 
 def _literal_inputs(mod: Any, w_shape, stride, padding, dilation) -> list:
-    """Input shapes of the tuned literal table entries matching this layer (a config other than ``any``)."""
+    """Input shapes of the tuned literal table entries matching this layer."""
     from .rocm_triton_conv3d._config import _table
 
     K, C, T, R, S = (int(v) for v in w_shape)
@@ -772,7 +808,7 @@ def _shrink(mod: Any, spec: dict, vkey: str) -> dict:
 
 
 def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, logger: Any) -> bool:
-    """Gated: True when this call's compiled variants are listed in the manifest; else queue them for a child."""
+    """True when this call's compiled variants are listed in the manifest; else queue them for a child."""
     import torch
 
     aligned = (not input.is_contiguous()) or input.data_ptr() % 16 == 0
@@ -864,7 +900,7 @@ def _kick(logger: Any = None) -> bool:
         with _PB_LOCK:
             _PB["timer"] = None
             logger = logger or _PB.get("logger")
-            if _PB.get("live") or not _PENDING:
+            if _PB.get("held") or _PB.get("live") or not _PENDING:
                 return False
             device = next(iter(_PENDING.values()))["device"]
             free, _total = torch.cuda.mem_get_info(device)
@@ -908,6 +944,35 @@ def _kick(logger: Any = None) -> bool:
                 "diffusion.rocm_triton_conv3d: prebuild skipped (%s: %s)", type(exc).__name__, exc
             )
         return False
+
+
+@contextlib.contextmanager
+def hold_builds(tight: bool) -> Iterator[None]:
+    """A child build beside a clip whose load only just fits can run its decode out of memory."""
+    if not tight:
+        yield
+        return
+    with _PB_LOCK:
+        _PB["held"] = True
+        live = bool(_PB.get("live"))
+    try:
+        if live:
+            from . import diffusion_vae_prebuild
+            diffusion_vae_prebuild.cancel_all(
+                "video"
+            )  # what it finished stays; the decode asks for the rest again
+        yield
+    finally:
+        with _PB_LOCK:
+            _PB["held"] = False
+            waiting = bool(_PENDING)
+        if waiting:
+            try:
+                import torch
+                torch.cuda.empty_cache()  # the clip's cache is not free for the child
+            except Exception:  # noqa: BLE001 - a prebuild, never a failed clip
+                pass
+            _arm_timer()
 
 
 def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
@@ -998,7 +1063,7 @@ def _child_exit(exitcode: Any = None) -> None:
 
 
 def cancel_pending() -> None:
-    """Unload: no new child for this VAE's variants (``diffusion_vae_prebuild.cancel_all`` kills a live one)."""
+    """Unload: no new child for this VAE's variants; diffusion_vae_prebuild.cancel_all kills a live one."""
     with _PB_LOCK:
         t = _PB.get("timer")
         if t is not None:
@@ -1010,7 +1075,7 @@ def cancel_pending() -> None:
 
 
 def _ordered_convs(vae: Any) -> list:
-    """Wrapped convs, decoder side first (the first render decodes; an encoder runs only for image input)."""
+    """Decoder side first: the first render decodes; an encoder runs only for image input."""
     named = list(getattr(vae, "named_modules", lambda: [])())
     wrapped = [
         (n, m)
@@ -1023,8 +1088,7 @@ def _ordered_convs(vae: Any) -> list:
 
 
 def prebuild(vae: Any, logger: Any = None) -> int:
-    """After the VAE is placed: queue every wrapped conv's variants (tiny inputs plus tuned literal shapes) for a
-    prebuild child and start it. Returns the number of variants queued. Never blocks, never raises."""
+    """Call after the VAE is placed; returns the number of variants queued. Never blocks, never raises."""
     try:
         if vae is None or not _gated():
             return 0
@@ -1059,7 +1123,7 @@ def prebuild(vae: Any, logger: Any = None) -> int:
                     _r, _e, biggest = plan(mod, x, tuple(w.shape), w.element_size(), *args)
                 except Exception:  # noqa: BLE001
                     continue
-                # Past int32: the router keeps it on MIOpen, so nothing to build (a launch would fault).
+                # Past int32 the router keeps it on MIOpen, so nothing to build (a launch would fault).
                 if biggest > _INT32_MAX:
                     continue
                 if vk in _READY or vk in _REFUSED or vk in queued:
@@ -1132,7 +1196,7 @@ def _context_ok(torch: Any, dev: Any) -> bool:
 
 
 def _child_abort(rc: int) -> None:
-    """No interpreter teardown: on a poisoned context Triton's ``CompiledKernel.__del__`` raises again."""
+    """No interpreter teardown: on a poisoned context Triton's CompiledKernel.__del__ raises again."""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
@@ -1226,6 +1290,8 @@ def _prebuild_child_run(job: dict) -> int:
                 del x, w, b
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, torch.OutOfMemoryError) or _hip_oom(exc):
+                    if _hip_oom(exc):
+                        _consume_hip_error()
                     torch.cuda.empty_cache()
                     report["oom"].append(spec["key"])
                     report["current"] = None
@@ -1261,7 +1327,7 @@ def _default_on_vae(name: str) -> bool:
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Wrap each eligible ``nn.Conv3d`` per instance; returns the count. Device re-checked per call (placement can follow install)."""
+    """Wrap each eligible nn.Conv3d; the device is re-checked per call because placement can follow install."""
     if vae is None or not requested() or not callable(getattr(vae, "modules", None)):
         return 0
     if _env_mode() is None and not _default_on_vae(type(vae).__name__):
@@ -1309,7 +1375,7 @@ def install(vae: Any, logger: Any = None) -> int:
 
 
 def uninstall(vae: Any) -> int:
-    """Unwrap ``vae`` and drop the weight packs (they also go when their weight is freed: weak references)."""
+    """Unwrap vae and drop the weight packs."""
     cancel_pending()
     n = 0
     for m in getattr(vae, "modules", lambda: [])():

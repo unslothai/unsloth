@@ -161,3 +161,62 @@ def test_cyclic_scheduler_remap_after_split():
     want = [g["lr"] for g in src.param_groups]
     assert [g["lr"] for g in dst.param_groups] == pytest.approx([want[0], want[0], want[1]])
     assert len(dl.base_momentums) == len(dl.max_momentums) == 3
+
+
+@pytest.mark.parametrize(
+    "case", ["resume", "midswap", "disabled", "short", "scheduler", "packed", "full"]
+)
+def test_plain_trainer_sharded_adam_resume(case, tmp_path, monkeypatch):
+    import torch.distributed.checkpoint as dcp
+    from types import SimpleNamespace
+
+    pr = _portable()
+    model, named = _named([(1e-3, 0.1), (1e-5, 0.0)])
+    named["state"]["0.weight"]["exp_avg"].fill_(0.25)
+    if case == "packed":
+        named["state"]["0.weight"]["exp_avg"] = torch.zeros(4, 4, dtype = torch.uint8)
+    directory = tmp_path / "optimizer_dcp"
+    dcp.save(named, checkpoint_id = directory)
+    opt = torch.optim.AdamW([{"params": [p]} for p in reversed(list(model.parameters()))])
+    lr = torch.optim.lr_scheduler.StepLR(opt, step_size = 3)
+    if case != "scheduler":
+        state = dict(lr.state_dict(), last_epoch = 7, base_lrs = [1e-3, 1e-5])
+        torch.save(state, tmp_path / "scheduler.pt")
+    trainer = SimpleNamespace(
+        model = model,
+        optimizer = opt,
+        lr_scheduler = lr,
+        _load_optimizer_and_scheduler = lambda path: "ordinary",
+    )
+    assert pr.install_portable_resume(trainer)
+    monkeypatch.setenv("UNSLOTH_FSDP2_DCP_TO_FULL", "1")
+    if case == "disabled":
+        monkeypatch.delenv("UNSLOTH_FSDP2_DCP_TO_FULL")
+        monkeypatch.setattr(
+            dcp.FileSystemReader, "read_metadata", lambda self: pytest.fail("read DCP")
+        )
+    elif case == "short":
+        next(directory.glob("*.distcp")).write_bytes(b"")
+    elif case == "midswap":
+        directory.rename(tmp_path / "optimizer_dcp.tmp-2")
+    elif case == "full":
+        (tmp_path / "optimizer.pt").touch()
+        assert trainer._load_optimizer_and_scheduler(tmp_path) == "ordinary"
+        return
+    if case not in ("resume", "midswap"):
+        why = {
+            "disabled": "UNSLOTH_FSDP2_DCP_TO_FULL",
+            "short": "incomplete optimizer checkpoint",
+            "scheduler": "scheduler.pt",
+            "packed": "dense Adam moments",
+        }
+        with pytest.raises(RuntimeError, match = why[case]):
+            trainer._load_optimizer_and_scheduler(tmp_path)
+        assert not opt.state
+        return
+    trainer._load_optimizer_and_scheduler(tmp_path)
+    assert lr.last_epoch == 7 and lr.base_lrs == [1e-5, 1e-3]
+    assert [g["lr"] for g in opt.param_groups] == lr.base_lrs
+    for name, p in model.named_parameters():
+        for key in ("step", "exp_avg", "exp_avg_sq"):
+            assert torch.equal(opt.state[p][key], named["state"][name][key])

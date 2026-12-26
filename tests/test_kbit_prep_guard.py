@@ -1,4 +1,4 @@
-"""Below TRL 0.24.0, re-preparing an Unsloth model upcasts the frozen lm_head to fp32, risking OOM."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import linecache
 import sys
@@ -41,8 +41,6 @@ def _seed_linecache(filename, source):
 
 
 class FakePeftModel:
-    """Stands in for a model Unsloth has already applied LoRA to."""
-
     is_loaded_in_4bit = True
 
     def named_parameters(self):
@@ -62,7 +60,6 @@ class Args:
 
 @pytest.fixture
 def trl_modules(monkeypatch):
-    """A trl.models.utils plus the trainer modules that re-export the name."""
     calls = []
 
     utils = types.ModuleType("trl.models.utils")
@@ -110,14 +107,12 @@ def test_an_already_peft_model_skips_the_upcast(trl_modules):
 
 
 def test_a_plain_quantized_model_still_gets_prepared(trl_modules):
-    """The guard skips only PEFT models; a plain quantized model still gets TRL's preparation."""
     assert _guard_kbit_prep_against_peft_models() is True
     trl_modules.utils.prepare_peft_model(PlainModel(), None, Args())
     assert "kbit_prep" in trl_modules.calls
 
 
 def test_every_module_that_re_exports_the_name_is_rebound(trl_modules):
-    """Rebinding only the definition leaves six other trainers that re-export the original."""
     original = trl_modules.utils.prepare_peft_model
     assert _guard_kbit_prep_against_peft_models() is True
     for name, module in trl_modules.trainers.items():
@@ -131,7 +126,6 @@ def test_it_is_idempotent(trl_modules):
 
 
 def test_trl_at_or_above_0_24_is_left_alone(trl_modules):
-    """TRL 0.24.0 and above already carries the clause, so the function needs no patch."""
     trl_modules.trl.__version__ = "0.24.0"
     original = trl_modules.utils.prepare_peft_model
     assert _guard_kbit_prep_against_peft_models() is False
@@ -139,7 +133,6 @@ def test_trl_at_or_above_0_24_is_left_alone(trl_modules):
 
 
 def test_an_unrecognised_branch_is_left_alone(trl_modules, monkeypatch):
-    """If TRL respells the branch, bail rather than edit blindly."""
     src = TRL_0_22_2_SOURCE.replace(
         "if is_qlora and not is_sharded_qlora:",
         "if is_qlora and (not is_sharded_qlora):",
@@ -152,9 +145,6 @@ def test_an_unrecognised_branch_is_left_alone(trl_modules, monkeypatch):
 
 
 def test_a_source_checkout_with_no_metadata_is_still_guarded(trl_modules):
-    """TRL run from a source tree sets ``__version__ = "unknown"``, which does
-    not parse. Bailing there would leave exactly the pre-0.24 installs this
-    exists for on the upcast."""
     trl_modules.trl.__version__ = "unknown"
     assert _guard_kbit_prep_against_peft_models() is True
     trl_modules.utils.prepare_peft_model(FakePeftModel(), None, Args())
@@ -162,7 +152,6 @@ def test_a_source_checkout_with_no_metadata_is_still_guarded(trl_modules):
 
 
 def test_an_unparseable_version_does_not_patch_an_already_guarded_trl(trl_modules):
-    """Unparseable versions fall through safely: the source check self-guards from trl 0.24.0."""
     trl_modules.trl.__version__ = "unknown"
     src = TRL_0_22_2_SOURCE.replace(
         "if is_qlora and not is_sharded_qlora:",

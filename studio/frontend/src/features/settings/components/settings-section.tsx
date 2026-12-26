@@ -32,12 +32,10 @@ export function SettingsSection({
 }: {
   title: string;
   badge?: ReactNode;
-  /** Control shown beside the heading, e.g. Refresh. */
   action?: ReactNode;
-  /** Align an action’s top edge with the heading’s visible text. */
-  actionAlign?: "text";
+  /** "text" tops the action with the heading; "center" centres it. */
+  actionAlign?: "text" | "center";
   hideHeading?: boolean;
-  /** Danger zone: a divider above the heading sets it apart from the sections before it. */
   danger?: boolean;
   description?: ReactNode;
   children: ReactNode;
@@ -58,12 +56,14 @@ export function SettingsSection({
             <div
               className={cn(
                 "flex justify-between gap-3",
-                description || actionAlign === "text" ? "items-start" : "items-center",
+                (description || actionAlign === "text") && actionAlign !== "center"
+                  ? "items-start"
+                  : "items-center",
               )}
             >
               <SectionHeading title={title} badge={badge} />
-              {description || actionAlign === "text" ? (
-                // Top edge on the h2's cap top (text-base at leading 1.5; Hellix: 0.372em).
+              {(description || actionAlign === "text") && actionAlign !== "center" ? (
+                // Top edge on h2 cap top (Hellix: 0.372em).
                 <div
                   className={cn(
                     "mt-[calc(var(--text-base)*0.372)]",
@@ -89,8 +89,4 @@ export function SettingsSection({
       <div className="flex flex-col">{children}</div>
     </section>
   );
-}
-
-export function SettingsGroupDivider() {
-  return <div className="my-1 border-t border-border/60" />;
 }

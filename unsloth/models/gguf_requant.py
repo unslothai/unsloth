@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import torch
 
@@ -45,13 +35,12 @@ def _divs(t, denominator):
 
 
 def _sqrt(x):
-    """Correctly rounded float32 sqrt, as C's sqrtf: torch's vectorized CPU sqrt is 1 ulp off on ~0.7% of inputs.
-    A float64 sqrt rounded once to float32 is exact (53 >= 2 * 24 + 2 bits)."""
+    """Correctly rounded like C's sqrtf; torch's CPU sqrt can be 1 ulp off."""
     return torch.sqrt(x.to(torch.float64)).to(torch.float32)
 
 
 def _f32(value):
-    return torch.tensor(value, dtype = torch.float32).item()
+    return torch.tensor(value, dtype = torch.float32, device = "cpu").item()
 
 
 def _fp16_round_trip(x):
@@ -241,6 +230,8 @@ def _quantize_q8_0(x):
     d = _divs(amax, 127.0)
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     scaled = x * inverse[:, None]
+    # As in _pack_q4_legacy: a subnormal d makes id infinite, and CUDA's int8 of infinity is not the CPU's 0.
+    scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
     # roundf: half away from zero.
     q = torch.sign(scaled) * torch.floor(scaled.abs() + 0.5)
     return torch.cat([_fp16_bytes(d), q.to(torch.int8).view(torch.uint8).reshape(nb, 32)], dim = -1)
@@ -255,8 +246,7 @@ def _pack_q4_legacy(
     """ggml's legacy 4-bit codes: (int8_t)(x * id + bias), with the bias supplying the rounding."""
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     shifted = x if minimum is None else x - minimum[:, None]
-    # Multiply and add stay unfused: an FMA moves codes on exact .5 edges.
-    # A float32-subnormal d makes id infinite; x86's float to int conversion then yields 0, so keep 0 there.
+    # Keep multiply and add unfused: an FMA moves codes on exact .5 edges.
     scaled = shifted * inverse[:, None] + bias
     scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
     codes = torch.clamp(torch.trunc(scaled), 0, 15).to(torch.uint8)

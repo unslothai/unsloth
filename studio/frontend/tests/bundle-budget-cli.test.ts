@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Runs the script as CI does: every pass must also print a measurement, not exit 0 silently. */
-
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -25,7 +23,7 @@ const SCRIPT = join(
   "check-bundle-budget.ts",
 );
 
-/** Reuse this process's TS loader flags; `--experimental-strip-types` varies across node versions. */
+/** Reuse this process's TS flags, since strip-types flags vary by node version. */
 const TS_FLAGS = process.execArgv.filter((flag) =>
   /^--(experimental-)?(strip-types|transform-types)/.test(flag),
 );
@@ -50,7 +48,7 @@ function fixture(
     writeFileSync(join(root, "dist", "index.html"), html);
     writeFileSync(
       join(root, "dist", "assets", "index-aaa.js"),
-      "console.log(1)\n",
+      'import{a}from"./react-bbb.js";console.log(a)\n',
     );
     writeFileSync(
       join(root, "dist", "assets", "react-bbb.js"),
@@ -77,14 +75,13 @@ test("a passing run prints the measurement it passed on", () => {
 });
 
 test("running through a symlinked checkout still runs the check", () => {
-  // import.meta.url is the real path and argv[1] is as typed, so symlinked checkouts (macOS /tmp)
-  // must not be compared literally.
+  // argv[1] may be a symlinked path (macOS /tmp) while import.meta.url is real.
   const root = fixture();
   const link = `${root}-link`;
   try {
     symlinkSync(root, link, "junction");
   } catch {
-    return; // Unprivileged Windows without developer mode; nothing to assert.
+    return; // Windows may refuse symlinks without developer mode.
   }
   const { code, out } = runIn(root, link);
   assert.equal(code, 0);
@@ -94,16 +91,46 @@ test("running through a symlinked checkout still runs the check", () => {
   );
 });
 
-test("an entry with no modulepreload links is a shape change, not a small app", () => {
+test("an import the page does not preload is a shape change, not a small app", () => {
   const html = INDEX_HTML.replace(/<link rel="modulepreload"[^>]*>\n?/, "");
   const { code, err } = runIn(fixture({ html }));
   assert.equal(code, 2);
+  assert.ok(err.includes("assets/react-bbb.js"), err);
   assert.ok(err.includes("modulepreload"), err);
   assert.ok(err.includes("nothing trustworthy to measure"), err);
 });
 
+test("a start joined into one file is measured", () => {
+  const html = INDEX_HTML.replace(/<link rel="modulepreload"[^>]*>\n?/, "");
+  const root = fixture({ html });
+  writeFileSync(
+    join(root, "dist", "assets", "index-aaa.js"),
+    "const sample = 'import x from \"./not-built.js\"';console.log(sample);import(\"./react-bbb.js\")\n",
+  );
+  const { code, out } = runIn(root);
+  assert.equal(code, 0);
+  assert.match(out, /transfer, 1 chunks/);
+});
+
+test("a start split into many files exits 1 and names the plugin", () => {
+  const names = Array.from({ length: 40 }, (_, i) => `part-${i}.js`);
+  const links = names
+    .map(
+      (name) =>
+        `<link rel="modulepreload" crossorigin href="/assets/${name}">`,
+    )
+    .join("\n");
+  const root = fixture({ html: INDEX_HTML.replace("</head>", `${links}</head>`) });
+  for (const name of names) {
+    writeFileSync(join(root, "dist", "assets", name), "export {};\n");
+  }
+  const { code, err } = runIn(root);
+  assert.equal(code, 1);
+  assert.ok(err.includes("vite-plugin-start-files.ts"), err);
+});
+
 test("the inlined-entry layout is measured, not rejected", () => {
-  // An imports-only entry makes Vite emit one module script per chunk with no preloads; that must pass.
+  // Vite may emit one module script per chunk without preloads; that must pass.
   const html = `<!doctype html><html><head>
 <script type="module" crossorigin src="/assets/index-aaa.js"></script>
 <script type="module" crossorigin src="/assets/react-bbb.js"></script>

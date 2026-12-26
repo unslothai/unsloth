@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""search_conversation is offered per thread, not per backend, so this loop needs both GGUF guards."""
-
 import os
 import sys
 import threading
@@ -10,7 +8,6 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.inference.safetensors_agentic import run_safetensors_tool_loop  # noqa: E402
-from core.inference.tool_call_parser import RAG_MAX_SEARCHES_PER_TURN  # noqa: E402
 
 MESSAGES = [
     {"role": "user", "content": "what was the code from earlier"},
@@ -20,7 +17,6 @@ MESSAGES = [
 
 
 def _searching_model(calls_wanted):
-    """A model that issues one distinct conversation search per iteration."""
     state = {"n": 0}
 
     def single_turn(messages):
@@ -55,7 +51,6 @@ def _run(calls_wanted, execute_tool):
 
 
 def test_the_loop_hands_its_search_the_active_branch():
-    """Without it the search falls back to the whole stored DAG, siblings included."""
     seen = []
 
     def execute_tool(name, arguments, **kwargs):
@@ -68,21 +63,20 @@ def test_the_loop_hands_its_search_the_active_branch():
     assert branch[: len(MESSAGES)] == MESSAGES and len(branch) == len(MESSAGES) + 1
 
 
-def test_conversation_searches_share_the_per_turn_cap():
-    """Paraphrased re-searches slip past the duplicate guard, so one per-turn cap is shared by all."""
+def test_conversation_searches_run_for_as_long_as_the_tool_budget_lasts():
     executed = []
 
     def execute_tool(name, arguments, **kwargs):
         executed.append(arguments.get("query"))
         return "an earlier turn"
 
-    _run(RAG_MAX_SEARCHES_PER_TURN + 2, execute_tool)
+    _run(8, execute_tool)
 
-    assert len(executed) == RAG_MAX_SEARCHES_PER_TURN
+    assert len(executed) == 8
 
 
 def test_the_budget_charges_token_dense_text_at_its_real_rate():
-    """Four chars per token is wrong for CJK; spend must price non-ASCII at a token per character."""
+    """Four chars per token is wrong for CJK; non-ASCII must cost a token per character."""
     from core.inference.context_window import (
         estimate_messages_tokens,
         estimate_messages_tokens_dense,
@@ -118,7 +112,6 @@ def test_the_budget_charges_token_dense_text_at_its_real_rate():
 
 
 def test_the_dense_estimate_matches_the_flat_one_on_plain_ascii():
-    """It corrects a known undercount, it does not make every English chat pessimistic."""
     from core.inference.context_window import (
         estimate_messages_tokens,
         estimate_messages_tokens_dense,
@@ -127,7 +120,6 @@ def test_the_dense_estimate_matches_the_flat_one_on_plain_ascii():
 
 
 def test_the_loop_budgets_its_search_against_this_models_context():
-    """The loop must budget its search against this model's context, or top_k 8 appends unbudgeted."""
     from core.inference.context_window import estimate_messages_tokens, prompt_budget
 
     seen = {}
@@ -158,7 +150,6 @@ def test_the_loop_budgets_its_search_against_this_models_context():
 
 
 def _model_that_thinks_out_loud(preamble, stats_holder, reported):
-    """A model that writes prose before its one search, reporting usage as a turn does."""
     state = {"n": 0}
 
     def single_turn(messages):
@@ -204,7 +195,6 @@ def _budget_after_a_preamble(preamble, reported, stats_holder):
 
 
 def test_the_budget_charges_this_turns_own_output_in_tokens_not_bytes():
-    """Charge the turn's own output in tokens, not bytes: 4600 English chars are about 1150 tokens."""
     from core.inference.context_window import retrieval_budget
 
     preamble = "the answer is somewhere in the earlier turns. " * 100
@@ -215,14 +205,14 @@ def test_the_budget_charges_this_turns_own_output_in_tokens_not_bytes():
 
 
 def test_the_budget_spends_the_count_the_turn_reported():
-    """The reported prompt count beats the character estimate, which would hand out room not there."""
+    """The reported count beats the estimate, which would hand out room not there."""
     budget = _budget_after_a_preamble("thinking. ", 6_000, {})
 
     assert 0 < budget < 1_800
 
 
 def test_the_budget_estimates_when_no_usage_was_reported():
-    """Unreported turns fall back to the estimate, never zero, which would switch recall off entirely."""
+    """Unreported turns use the estimate, never zero, which would switch recall off."""
     from core.inference.context_window import (
         estimate_messages_tokens_dense,
         retrieval_budget,
@@ -254,7 +244,7 @@ def test_the_budget_estimates_when_no_usage_was_reported():
 
 
 def test_the_orchestrator_gives_the_loop_a_holder_of_its_own(monkeypatch):
-    """The loop needs its own per-turn stats holder; the request-wide holder accumulates every turn."""
+    """The loop needs its own per-turn holder; the request-wide one accumulates all turns."""
     import core.inference.safetensors_agentic as agentic
     from core.inference.orchestrator import InferenceOrchestrator
 
@@ -309,14 +299,13 @@ def _tool_loop_max_tokens(monkeypatch, max_tokens):
 
 
 def test_an_absent_client_limit_stays_absent_through_the_loop(monkeypatch):
-    """Zero counts as absent too; only a positive limit is forwarded."""
     assert _tool_loop_max_tokens(monkeypatch, None) is None
     assert _tool_loop_max_tokens(monkeypatch, 0) is None
     assert _tool_loop_max_tokens(monkeypatch, 512) == 512
 
 
 def test_the_loop_omits_the_budget_when_the_context_is_unknown():
-    """An absent budget must not become a budget of zero, which would refuse every search."""
+    """An absent budget must not become zero, which would refuse every search."""
     seen = {}
 
     def execute_tool(name, arguments, **kwargs):

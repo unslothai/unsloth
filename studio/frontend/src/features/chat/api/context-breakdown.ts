@@ -14,19 +14,18 @@ import {
 } from "./chat-adapter";
 import { type ChatCountTokensResponse, countChatInputTokens } from "./chat-api";
 
-/** The header recount's payload, split. Null when the model or branch moved while counting. */
 export async function countContext(
   branch: readonly ThreadMessage[],
   threadId: string | undefined,
   readBranch: () => readonly ThreadMessage[],
-): Promise<ChatCountTokensResponse | null> {
+): Promise<(ChatCountTokensResponse & { replayOnly?: true }) | null> {
   const start = useChatRuntimeStore.getState();
   const refusal = uncountable(branch, start.loadedIsGguf);
   if (refusal) throw new Error(refusal);
   const checkpoint = start.params.checkpoint;
   const signature = branchSignature(branch);
   const { rolling, ...history } = await buildLocalTokenCountHistory(branch, threadId);
-  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling);
+  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling, branch);
   const counted = await countChatInputTokens({
     model: checkpoint,
     ...history,
@@ -54,6 +53,12 @@ export async function countContext(
       !usage.estimated &&
       (!usage.modelId || usage.modelId === checkpoint)
     ) {
+      // Replaying a compacted reply can include tools evicted within that reply.
+      const window = counted.context_length || now.loadedContextLength;
+      if (
+        window && counted.input_tokens > window &&
+        usage.contextTokens != null && branch.at(-1)?.metadata?.custom?.contextTruncation
+      ) return { ...counted, replayOnly: true };
       now.setContextUsage({ ...usage, recountedTokens: counted.input_tokens });
     } else {
       now.setContextUsage({
@@ -67,7 +72,6 @@ export async function countContext(
   return counted;
 }
 
-// Declined like refreshContextUsage: media is not priced, and only GGUF counts the fitted prompt.
 function uncountable(
   branch: readonly ThreadMessage[],
   loadedIsGguf: boolean | null,
@@ -75,7 +79,7 @@ function uncountable(
   if (messagesContainImage(branch)) {
     return "Cannot count tokens for messages containing images.";
   }
-  // A clip still in the composer is not part of the chat being counted.
+  // false skips the composer's pending clip.
   if (hasUncountableChatAudio(branch, false)) {
     return "Cannot count tokens for messages containing audio.";
   }

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in engine envs share Studio torch/CUDA when locked, else isolated; none imported into Studio;
-installs serialized; runtime leases block removing an env in use"""
+"""Opt-in engine environments: never imported into Studio; runtime leases block removing one in use."""
 
 from __future__ import annotations
 
@@ -42,19 +41,29 @@ PROFILES = {
         "omit": ("flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         # vLLM samples with FlashInfer (nvcc JIT at first launch); Studio's SGLang flags never do.
         "flashinfer_kernels": True,
-        # Newest first; each release pins one torch build (vLLM 0.27+ needs torch 2.13, 0.20-0.26 torch 2.11).
+        # Newest first; each release pins one torch build. "fallback" marks the release for a torch no lock matches.
         "releases": (
-            {"version": "0.30.0", "torch": "2.13.0", "lock": "vllm-linux-cu130-torch213"},
+            {
+                "version": "0.35.0",
+                "torch": "2.14.1",
+                "lock": "vllm-linux-cu130-torch214",
+                # vLLM 0.35.0 declares torch==2.14.0; the lock overrides it to the ABI-compatible 2.14.1.
+                "overrides": ("torch",),
+                # Its FlashAttention 2 ships sm_80 SASS plus PTX; GPUs from Hopper (9.0) on JIT that, needing driver R595.
+                "ptx_driver": (595, 9.0),
+            },
+            {
+                "version": "0.30.0",
+                "torch": "2.13.0",
+                "lock": "vllm-linux-cu130-torch213",
+                "fallback": True,
+            },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
-        # AMD: vLLM's ROCm build, Python 3.12 only; its torch loads /opt/rocm, so always isolated.
         "rocm": {
             "cuda": None,
             "driver": None,
-            "index": "https://wheels.vllm.ai/rocm/0.30.0/rocm723",
             "python": (3, 12),
-            "glibc": (2, 39),
-            "rocm": (7, 2),
             "gfx": (
                 "gfx90a",
                 "gfx942",
@@ -71,7 +80,26 @@ PROFILES = {
             # The ROCm build has no bitsandbytes quantization, and TorchAO's packed INT4 is CUDA-only.
             "bitsandbytes": False,
             "precisions": tuple(p for p in PRECISIONS if p != "int4"),
-            "releases": ({"version": "0.30.0", "torch": "2.12.0", "lock": "vllm-linux-rocm723"},),
+            "releases": (
+                {
+                    "version": "0.34.0",
+                    "torch": "2.13.0",
+                    "lock": "vllm-linux-rocm100",
+                    "index": "https://wheels.vllm.ai/rocm/0.34.0/rocm100",
+                    "glibc": (2, 35),
+                    "rocm": None,
+                    # AMD publishes its `rocm` meta package only as an sdist.
+                    "sdists": ("rocm",),
+                },
+                {
+                    "version": "0.30.0",
+                    "torch": "2.12.0",
+                    "lock": "vllm-linux-rocm723",
+                    "index": "https://wheels.vllm.ai/rocm/0.30.0/rocm723",
+                    "glibc": (2, 39),
+                    "rocm": (7, 2),
+                },
+            ),
         },
     },
     "sglang": {
@@ -82,9 +110,24 @@ PROFILES = {
         "omit": ("outlines", "outlines-core", "flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         "releases": (
             {
+                "version": "1.0.0",
+                "torch": "2.14.1",
+                "lock": "sglang-linux-cu130-torch214",
+                # SGLang's pillow<13 is for a Rust server Studio never starts; Pillow 12 has critical flaws.
+                "overrides": ("pillow",),
+                "omit": (
+                    "outlines",
+                    "outlines-core",
+                    "flashinfer-cubin",
+                    "nvidia-cutlass-dsl-libs-cu12",
+                    "cuda-tile",
+                ),
+            },
+            {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
+                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
@@ -155,8 +198,7 @@ _kfd_has_amd_gpu: bool | None = None
 
 
 def gpu_platform() -> str:
-    """The GPU family the engine runs on: "rocm" for AMD, else "cuda". A host with both, and
-    every Windows host, follows Studio's own PyTorch."""
+    """ "rocm" for AMD, else "cuda"; hosts with both vendors, and all Windows hosts, follow Studio's PyTorch."""
     global _kfd_has_amd_gpu
     from utils.hardware import hardware
 
@@ -187,7 +229,6 @@ def gpu_platform() -> str:
 
 
 def _flavor(engine: str) -> dict:
-    """The engine's profile for this host's GPU platform, before a release is picked."""
     base = {
         "platform": "cuda",
         "python": PYTHON,
@@ -200,21 +241,61 @@ def _flavor(engine: str) -> dict:
     return base
 
 
+def _fallback_release(releases: tuple) -> dict:
+    """The release marked "fallback", else the newest; newer locks are only for a Studio on their exact torch."""
+    return next((release for release in releases if release.get("fallback")), releases[0])
+
+
 def _release(engine: str) -> dict:
-    """The release built on Studio's own torch, so the engine can share it; otherwise the newest,
-    which then gets an isolated environment of its own."""
+    """The release built on Studio's own torch, so the engine can share it; otherwise the isolated fallback."""
     from . import wsl_host
 
     flavor = _flavor(engine)
     releases = flavor["releases"]
-    if wsl_host.active() or flavor["platform"] == "rocm":
-        # The WSL guest has no Studio torch to share, so it always gets the newest.
-        return releases[0]
+    if flavor["platform"] == "rocm":
+        return _rocm_release(releases)
+    if wsl_host.active():
+        # The WSL guest has no Studio torch to share, so it always gets the fallback.
+        return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
-        if _same_build(torch, release["torch"], flavor["cuda"]):
+        # A release may name its own CUDA flavour (torch 2.15 ships cu132 builds only).
+        cuda = release.get("cuda", flavor["cuda"])
+        if _same_build(torch, release["torch"], cuda) and _driver_admits(release):
             return release
-    return releases[0]
+    return _fallback_release(releases)
+
+
+def _driver_admits(release: dict) -> bool:
+    """An unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    gate = release.get("ptx_driver")
+    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
+    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
+        return True
+    rows = _driver_rows(None, wait = False)
+    if rows is _PENDING or not rows:
+        return True
+    floor, capability = gate
+    try:
+        return not any(
+            float(row[1]) >= capability and int(row[0].strip().split(".")[0]) < floor
+            for row in rows
+            if len(row) == 2
+        )
+    except ValueError:
+        return True
+
+
+def _rocm_release(releases: tuple[dict, ...]) -> dict:
+    """The build that /opt/rocm's release meets (always in WSL), else the newest that brings its own ROCm."""
+    from . import wsl_host
+
+    found = None if wsl_host.active() else rocm_version()
+    for release in releases:
+        wanted = release["rocm"]
+        if wanted and (wsl_host.active() or (found and found[0] == wanted[0] and found >= wanted)):
+            return release
+    return next(release for release in releases if release["rocm"] is None)
 
 
 def profile(engine: str) -> dict:
@@ -237,10 +318,7 @@ def _python(engine: str) -> tuple[int, int]:
 
 
 def _venv_python_args(engine: str, guest: bool = False) -> list[str]:
-    """uv venv's interpreter. Triton compiles its HIP driver module against the interpreter's
-    Python.h at run time, and Ubuntu's python3.12 has none without python3.12-dev, so the ROCm
-    environment always gets a uv-managed CPython, which ships its headers. Studio's own
-    interpreter serves only a local environment, never the WSL guest's."""
+    """Triton's HIP driver build needs Python.h at run time, so ROCm always gets a uv-managed CPython."""
     version = "{}.{}".format(*_python(engine))
     if profile(engine)["platform"] == "rocm":
         return ["--python", version, "--python-preference", "only-managed"]
@@ -301,8 +379,7 @@ def _studio_site_key(sites: list[str]) -> tuple:
 
 
 def _studio_packages() -> dict[str, str]:
-    """Distributions in Studio's own site-packages, excluding sidecars on sys.path. Status polls
-    read this several times; the scan is redone only when an install changes a site directory."""
+    """Distributions in Studio's own site-packages, excluding sidecars on sys.path."""
     global _studio_seen
     import importlib.metadata as metadata
 
@@ -364,7 +441,6 @@ def _compat_file(engine: str) -> dict:
 
 
 def _compat(engine: str) -> dict[str, list[str]]:
-    """What the locked packages require of each other."""
     return _compat_file(engine).get("requires", {})
 
 
@@ -386,7 +462,6 @@ def _forget_priced_plans() -> None:
 
 
 def _priced_plan(engine: str) -> tuple[dict | None, frozenset[str]]:
-    """The lock's wheel sizes and the names Studio provides, as download_bytes prices them."""
     lock = requirements(engine)
     sites = _studio_site()
     key = (
@@ -411,7 +486,6 @@ def _priced_plan(engine: str) -> tuple[dict | None, frozenset[str]]:
 
 
 def download_bytes(engine: str) -> int | None:
-    """Wheel bytes an install of the selected release downloads: the lock minus what Studio provides."""
     from . import wsl_host
 
     wsl = wsl_host.active()
@@ -458,8 +532,7 @@ def _adapter_accepts(name: str, version: str) -> bool:
 def _reusable(
     engine: str, lock: dict, studio: dict[str, str], provided: dict[str, str]
 ) -> dict[str, str]:
-    """Studio's own versions every engine dependency accepts, kept only while their own
-    requirements still hold against what the engine will see."""
+    """Studio versions every engine dependency accepts, if their own requirements hold in the engine's environment."""
     from packaging.requirements import Requirement
     from packaging.specifiers import SpecifierSet
     import importlib.metadata as metadata
@@ -504,7 +577,6 @@ def _reusable(
 
 
 def install_plan(engine: str) -> dict:
-    """Split the lock into packages Studio already provides and the ones to install."""
     from packaging.specifiers import SpecifierSet
 
     lock = _pins(engine)
@@ -527,7 +599,7 @@ def install_plan(engine: str) -> dict:
             and all(SpecifierSet(spec).contains(studio[name], prereleases = True) for spec in specs)
         )
 
-    # The ROCm build's torch loads /opt/rocm rather than bundled libraries: never Studio's.
+    # vLLM's ROCm torch is another build than Studio's (AMD's per-arch index): never Studio's.
     shared = (
         profile(engine)["platform"] == "cuda"
         and sys.implementation.name == "cpython"
@@ -559,8 +631,7 @@ def _cuda_trees(env: Path, shared: bool) -> list[Path]:
 
 
 def link_cuda_home(env: Path, shared: bool) -> None:
-    """FlashInfer JIT-compiles some kernels; this CUDA_HOME is the locked pip nvcc, since a host may
-    have only the driver, or a toolkit of another CUDA major."""
+    """CUDA_HOME from the locked pip nvcc: a host may have only the driver, or a toolkit of another CUDA major."""
     home = env / "cuda"
     (home / "lib64").mkdir(parents = True, exist_ok = True)
     trees = _cuda_trees(env, shared)
@@ -599,10 +670,56 @@ def link_cuda_home(env: Path, shared: bool) -> None:
     )
     if cudart is not None and not (home / "lib64" / "libcudart.so").is_symlink():
         (home / "lib64" / "libcudart.so").symlink_to(cudart)
+    # FlashInfer 0.7 JIT modules link -lcuda from lib64/stubs; no pip wheel ships that stub.
+    stub = home / "lib64" / "stubs" / "libcuda.so"
+    driver = _driver_libcuda()
+    if driver is not None and not stub.is_symlink():
+        stub.parent.mkdir(exist_ok = True)
+        stub.symlink_to(driver)
+
+
+_LIBCUDA_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/local/nvidia/lib64",
+    "/usr/lib/wsl/lib",
+)
+
+
+def _driver_libcuda() -> Path | None:
+    folders = [
+        entry for entry in (driver_library_path(dict(os.environ)) or "").split(os.pathsep) if entry
+    ]
+    ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
+    try:
+        listing = subprocess.run(
+            [ldconfig, "-p"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+        ).stdout
+        folders += [
+            str(Path(line.rsplit("=>", 1)[1].strip()).parent)
+            for line in listing.splitlines()
+            if line.strip().startswith("libcuda.so.1 ") and "x86-64" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    folders += _LIBCUDA_DIRS
+    return next(
+        (
+            Path(folder) / "libcuda.so.1"
+            for folder in folders
+            if (Path(folder) / "libcuda.so.1").exists()
+        ),
+        None,
+    )
 
 
 def cuda_environment(info: dict) -> dict[str, str]:
-    """CUDA_HOME for the engine's JIT compiles; CPATH is its merged include tree for other compilers."""
+    """CPATH is CUDA_HOME's merged include tree for other compilers."""
     if info.get("host") == "wsl":
         return dict(info.get("cuda_environment") or {})
     env = Path(info["path"])
@@ -625,8 +742,7 @@ def stale(info: dict) -> bool:
 
 
 def built_for_this_gpu(engine: str, info: dict) -> bool:
-    """Whether an environment runs on this host's GPU platform; one from before AMD support is CUDA.
-    A restored environment skips the profile check, so this keeps it off the other vendor's GPU."""
+    """An environment without a recorded platform predates AMD support and is CUDA."""
     return info.get("platform", "cuda") == profile(engine)["platform"]
 
 
@@ -645,6 +761,9 @@ def normalize(name):
 omitted = set(sys.argv[2].split(",")) - {""}
 cuda = sys.argv[3]
 provided = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+# Packages whose locked version overrides what other locked packages declare (their own line still
+# has to match exactly).
+overridden = set(sys.argv[5].split(",")) - {""} if len(sys.argv) > 5 else set()
 problems = []
 for line in open(sys.argv[1], encoding = "utf-8"):
     match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line)
@@ -660,7 +779,7 @@ for line in open(sys.argv[1], encoding = "utf-8"):
         continue
     for raw in metadata.requires(name) or []:
         requirement = Requirement(raw)
-        if normalize(requirement.name) in omitted or (
+        if normalize(requirement.name) in omitted | overridden or (
             requirement.marker and not requirement.marker.evaluate({"extra": ""})
         ):
             continue
@@ -717,9 +836,7 @@ def _probe_rows(gpu_id):
 
 
 def _driver_rows(gpu_id: int | None, *, wait: bool = True):
-    """nvidia-smi rows, cached per process; a failure is retried after 5 minutes. A loaded
-    multi-GPU host can take over 20s to answer, so ``wait=False`` (status polls) never runs the
-    probe in the caller: it starts one in the background and returns ``_PENDING``."""
+    """wait=False (status polls) never blocks on nvidia-smi: it probes in the background and returns _PENDING."""
     rows = _cached_rows(gpu_id)
     if rows is not _PENDING:
         return rows
@@ -782,14 +899,24 @@ def support_reason(
             for row in rows or ()
             if len(row) == 2
         ):
-            return None
+            # Studio's own WSL distro gets build-essential with the engine.
+            return None if wsl_host.active() else _host_compiler_reason(engine)
     except ValueError:
         pass
     return f"Requires an NVIDIA GPU with compute capability 8.0 or newer and driver {profile(engine)['driver']} or newer."
 
 
+def _host_compiler_reason(engine: str) -> str | None:
+    """The engine compiles CUDA kernels at start with its own nvcc, which calls the system's g++."""
+    if shutil.which("g++") or os.environ.get("NVCC_CCBIN"):
+        return None
+    return (
+        f"Requires a C++ compiler, which {ENGINE_NAMES[engine]} uses when it starts "
+        "(on Ubuntu: sudo apt install g++)."
+    )
+
+
 ROCM_HOME = Path("/opt/rocm")
-# What vLLM's ROCm torch and kernels load from the host (their RUNPATH is /opt/rocm/lib).
 ROCM_LIBRARIES = (
     "libamdhip64.so.7",
     "libhiprtc.so.7",
@@ -818,7 +945,6 @@ ROCM_SYSTEM_LIBRARIES = {
 
 
 def rocm_version() -> tuple[int, int] | None:
-    """The ROCm release installed in /opt/rocm, where the ROCm engine's torch looks for it."""
     try:
         text = (ROCM_HOME / ".info" / "version").read_text(encoding = "utf-8")
     except (OSError, UnicodeDecodeError):
@@ -828,9 +954,7 @@ def rocm_version() -> tuple[int, int] | None:
 
 
 def rocm_loads_quantization(quant) -> bool:
-    """Whether vLLM's ROCm build loads a checkpoint with this ``quantization_config``. Measured on
-    gfx1151 with vLLM 0.30.0: AWQ and integer compressed-tensors (W8A8, W4A16) load; GPTQ, FP8 and
-    NVFP4 checkpoints fail at engine start."""
+    """Measured on gfx1151 with vLLM 0.30.0: GPTQ, FP8 and NVFP4 checkpoints fail at engine start on ROCm."""
     if not isinstance(quant, dict) or not quant:
         return True
     method = str(quant.get("quant_method") or "").strip().lower()
@@ -855,9 +979,7 @@ _rocm_arches: dict[int, str] | None = None
 
 
 def _rocm_gpu_arches() -> dict[int, str]:
-    """{physical GPU id: the gfx target it presents} from Studio's own ROCm torch, read once, or {}
-    when the ordinals cannot be mapped to physical ids. The engine inherits Studio's environment,
-    so an HSA_OVERRIDE_GFX_VERSION spoof applies to both."""
+    """{physical GPU id: gfx target}, or {} when the ordinals cannot be mapped to physical ids."""
     global _rocm_arches
     if _rocm_arches is None:
         _rocm_arches = {}
@@ -870,8 +992,7 @@ def _rocm_gpu_arches() -> dict[int, str]:
                 _torch_ordinal_physical_ids,
             )
 
-            # Stacked or ordinal masks renumber the devices; the KFD topology then answers instead.
-            # AMD's SDK / Radeon wheels leave torch.version.hip unset; their label carries ROCm.
+            # AMD's SDK / Radeon wheels leave torch.version.hip unset; their version label carries ROCm.
             if (
                 (getattr(torch.version, "hip", None) or "rocm" in torch.__version__.lower())
                 and torch.cuda.is_available()
@@ -890,11 +1011,7 @@ def _rocm_gpu_arches() -> dict[int, str]:
 
 
 def _known_rocm_gpu_arches(*, wait: bool) -> dict[int, str]:
-    """Status uses existing runtime information or sysfs; a load may initialize torch.
-
-    Do not cache an empty provisional answer: first use must still run the real
-    probe, including GPU masks and HSA_OVERRIDE_GFX_VERSION.
-    """
+    """Do not cache an empty provisional answer: first use must still run the real probe."""
     if wait or "torch" in sys.modules:
         return _rocm_gpu_arches()
     return _rocm_arches or {}
@@ -907,46 +1024,8 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
     )
 
 
-def _rocm_reason(
-    engine: str,
-    gpu_id: int | None,
-    wait: bool = True,
-) -> str | None:
-    from . import wsl_host
-
-    if "rocm" not in PROFILES[engine]:
-        return f"{ENGINE_NAMES[engine]} requires an NVIDIA GPU. Use vLLM on AMD GPUs."
-    wanted = profile(engine)
-    if wsl_host.active():
-        # ROCm is checked inside WSL; a target torch or the driver already names (the selected GPU's) refuses first.
-        arches = _known_rocm_gpu_arches(wait = wait) if gpu_id is not None else {}
-        if gpu_id in arches:
-            known = [arches[gpu_id]]
-        else:
-            from utils.hardware.hardware import get_physical_gpu_inventory
-            known = [
-                device["gfx"]
-                for device in get_physical_gpu_inventory(block = wait).get("devices") or []
-                if device.get("vendor") == "amd" and device.get("gfx")
-            ]
-        # Without a mapping for the selected GPU, another adapter's target is no evidence for it.
-        unmapped = gpu_id is not None and gpu_id not in arches
-        if known and not (all if unmapped else any)(target in wanted["gfx"] for target in known):
-            return _unsupported_amd_gpu(
-                [target for target in known if target not in wanted["gfx"]] if unmapped else known
-            )
-        return None
-    found = rocm_version()
-    # The ROCm 7 libraries the engine links keep one soname for every 7.x release.
-    if found is None or found[0] != wanted["rocm"][0] or found < wanted["rocm"]:
-        return "Requires ROCm {}.{} or a newer {}.x release installed in /opt/rocm".format(
-            *wanted["rocm"], wanted["rocm"][0]
-        ) + (" (found {}.{}).".format(*found) if found else ".")
-    from utils.hardware.amd import (
-        _a_bare_soname_resolves,
-        amd_kfd_gpu_gfx_targets,
-        hsa_override_gfx_target,
-    )
+def _host_rocm_reason() -> str | None:
+    from utils.hardware.amd import _a_bare_soname_resolves
 
     missing = [soname for soname in ROCM_LIBRARIES if not (ROCM_HOME / "lib" / soname).exists()]
     if missing:
@@ -966,7 +1045,46 @@ def _rocm_reason(
             f"Requires {', '.join(missing)}, which vLLM's AMD build links. "
             f"On Ubuntu: sudo apt install {' '.join(dict.fromkeys(missing.values()))}"
         )
-    if not (os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")):
+    return None
+
+
+def _rocm_reason(
+    engine: str,
+    gpu_id: int | None,
+    wait: bool = True,
+) -> str | None:
+    from . import wsl_host
+
+    if "rocm" not in PROFILES[engine]:
+        return f"{ENGINE_NAMES[engine]} requires an NVIDIA GPU. Use vLLM on AMD GPUs."
+    wanted = profile(engine)
+    if wsl_host.active():
+        # ROCm is checked inside WSL; a target torch or the driver already names refuses first.
+        arches = _known_rocm_gpu_arches(wait = wait) if gpu_id is not None else {}
+        if gpu_id in arches:
+            known = [arches[gpu_id]]
+        else:
+            from utils.hardware.hardware import get_physical_gpu_inventory
+            known = [
+                device["gfx"]
+                for device in get_physical_gpu_inventory(block = wait).get("devices") or []
+                if device.get("vendor") == "amd" and device.get("gfx")
+            ]
+        # Without a mapping for the selected GPU, another adapter's target is no evidence for it.
+        unmapped = gpu_id is not None and gpu_id not in arches
+        if known and not (all if unmapped else any)(target in wanted["gfx"] for target in known):
+            return _unsupported_amd_gpu(
+                [target for target in known if target not in wanted["gfx"]] if unmapped else known
+            )
+        return None
+    from utils.hardware.amd import amd_kfd_gpu_gfx_targets, hsa_override_gfx_target
+
+    # The ROCm 10 build preloads its own ROCm wheels; only the 7.2 build reads /opt/rocm.
+    if wanted["rocm"] and (reason := _host_rocm_reason()):
+        return reason
+    from core._linux_cc import compiler_can_be_had
+
+    if not compiler_can_be_had():
         # Triton builds its HIP driver module the first time the engine compiles a kernel.
         return "Requires a C compiler, which vLLM's AMD build uses at run time (on Ubuntu: sudo apt install gcc)."
     from utils.hardware.amd import amd_closed_nodes_block_the_runtime, amd_node_permission_hint
@@ -1009,9 +1127,7 @@ def _atomic_json(path: Path, data: dict) -> None:
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         tmp.write_text(json.dumps(data), encoding = "utf-8")
-        # Windows readers (including status polling in another Studio process) can
-        # briefly deny deletion of the destination. Keep the previous JSON intact
-        # and retry the atomic rename; permanent permission errors still surface.
+        # Windows readers can briefly deny replacing the destination, so retry the atomic rename.
         deadline = time.monotonic() + 1.0
         while True:
             try:
@@ -1036,7 +1152,7 @@ def engine_lease(
     exclusive: bool = False,
     wait: float = 1.0,
 ):
-    """``wait=0`` for status probes: real takers retry so a probe's instant hold never fails them."""
+    """wait=0 is for status probes: real takers retry so a probe's instant hold never fails them."""
     profile(engine)
     lock, unlock = _file_lock()
 
@@ -1061,8 +1177,7 @@ def engine_lease(
 
 
 def _file_lock():
-    """(lock, unlock) raising BlockingIOError when held: flock, or LockFileEx on Windows, which
-    also has shared and exclusive modes (msvcrt.locking is exclusive only)."""
+    """(lock, unlock) via flock or LockFileEx (shared or exclusive); raises BlockingIOError when held."""
     if os.name != "nt":
         import fcntl
         return (
@@ -1231,9 +1346,7 @@ def _update(engine: str, **values) -> None:
 
 
 def driver_library_path(env: dict[str, str]) -> str | None:
-    """The LD_LIBRARY_PATH entries that hold the NVIDIA driver. Hosts such as Colab keep libcuda
-    outside the loader cache and reach it only this way; every other entry is dropped, so a CUDA
-    runtime Studio's environment points at never shadows the engine's own."""
+    """Keep only LD_LIBRARY_PATH's driver entries (Colab needs them); others could shadow the engine's CUDA."""
     entries = [
         entry
         for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
@@ -1279,8 +1392,7 @@ def install_environment() -> dict[str, str]:
     }
     from utils.paths.storage_roots import cache_root
 
-    # Docker replaces the app tree (and /root) on update while engine venvs persist on the
-    # home volume, so their uv-managed interpreters must live beside them.
+    # Docker replaces the app tree on update, so uv-managed interpreters must live beside the engine venvs.
     app = os.environ.get("UNSLOTH_STUDIO_APP")
     python_home = env.get("UV_PYTHON_INSTALL_DIR")
     if app and (not python_home or Path(python_home).resolve().is_relative_to(Path(app).resolve())):
@@ -1310,7 +1422,6 @@ def install_environment() -> dict[str, str]:
 
 
 def package_link_mode(destination: Path) -> str:
-    """Probe Linux reflinks across the actual install paths, without keeping files."""
     if sys.platform != "linux":
         return "copy"
     import fcntl
@@ -1426,8 +1537,7 @@ def _run(
         return "\n".join(tail)
     finally:
         if proc.stdin is not None:
-            # Closing the WSL runner's pipe stops its guest process group, including
-            # apt/dpkg children; terminating wsl.exe alone can leave them running.
+            # Closing the WSL runner's pipe stops its guest process group; terminating wsl.exe alone can leave it running.
             try:
                 proc.stdin.close()
                 proc.wait(timeout = 15)
@@ -1440,6 +1550,20 @@ def _run(
         if reader.ident is not None:
             reader.join(timeout = 2)
         proc.stdout.close()
+
+
+def _build_arguments(engine: str) -> list[str]:
+    sdists = profile(engine).get("sdists", ())
+    if not sdists:
+        return ["--only-binary", ":all:"]
+    wheels = sorted(name for name in _pins(engine) if name not in sdists)
+    return [
+        "--only-binary",
+        ",".join(wheels),
+        "--build-constraints",
+        str(_REQUIREMENTS / f"{profile(engine)['lock']}.build.txt"),
+        "--require-build-hashes",
+    ]
 
 
 def _index_arguments(engine: str) -> list[str]:
@@ -1546,8 +1670,13 @@ def _install_flashinfer_kernels(
         return False
 
 
+def _cuda_version(flavour: str) -> str:
+    """cu130 -> 13.0, cu132 -> 13.2"""
+    digits = flavour.removeprefix("cu")
+    return f"{int(digits[:-1])}.{int(digits[-1])}"
+
+
 def _smoke_source(engine: str) -> str:
-    """Imports the engine and the precision libraries its lock carries, on the locked torch build."""
     wanted = profile(engine)
     pins = _pins(engine)
     modules = [
@@ -1560,7 +1689,7 @@ def _smoke_source(engine: str) -> str:
     runtime = (
         "assert torch.version.hip"
         if wanted["platform"] == "rocm"
-        else "assert torch.version.cuda == '13.0'"
+        else f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
     )
     return (
         "".join(f"import {module}\n" for module in modules)
@@ -1675,8 +1804,7 @@ def _install(
                     "--link-mode",
                     package_link_mode(destination),
                     "--require-hashes",
-                    "--only-binary",
-                    ":all:",
+                    *_build_arguments(engine),
                     *_index_arguments(engine),
                     str(packages),
                 ],
@@ -1706,6 +1834,7 @@ def _install(
                     ",".join(profile(engine).get("omit", ())),
                     profile(engine)["cuda"] or "",
                     json.dumps(plan["provided"]),
+                    ",".join(profile(engine).get("overrides", ())),
                 ],
                 cancel,
             )
@@ -1817,6 +1946,12 @@ for name in ("bin", "nvvm", "include"):
 cudart = tree / "lib" / "libcudart.so.13"
 if cudart.exists() and not (home / "lib64" / "libcudart.so").is_symlink():
     (home / "lib64" / "libcudart.so").symlink_to(cudart)
+# FlashInfer 0.7 JIT modules link -lcuda from lib64/stubs; the WSL driver ships libcuda.so.1 here.
+driver = Path("/usr/lib/wsl/lib/libcuda.so.1")
+stub = home / "lib64" / "stubs" / "libcuda.so"
+if driver.exists() and not stub.is_symlink():
+    stub.parent.mkdir(exist_ok = True)
+    stub.symlink_to(driver)
 vendored = site / "vllm" / "third_party" / "deep_gemm"
 tag = "cpython-3" + site.parent.name.removeprefix("python3.")
 print(json.dumps({
@@ -1830,8 +1965,7 @@ _PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy"
 
 
 def _install_wsl(engine: str, cancel: threading.Event) -> None:
-    """The same hash-pinned lock and checks as on Linux, run inside Studio's WSL distro. Always
-    isolated: Studio's Windows packages cannot serve a Linux interpreter."""
+    """Always isolated: Studio's Windows packages cannot serve a Linux interpreter."""
     from . import wsl_host
 
     guest_root = wsl_host.GUEST_ROOT
@@ -1911,6 +2045,7 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 ",".join(profile(engine).get("omit", ())),
                 profile(engine)["cuda"] or "",
                 "{}",
+                ",".join(profile(engine).get("overrides", ())),
             ]
         )
         guest_run([python, "-I", f"{destination}/smoke.py"])
@@ -1961,7 +2096,6 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
 
 
 def _install_wsl_rocm(engine: str, guest_run, progress, cancel: threading.Event) -> None:
-    """ROCm's userspace and the DXG bridge in the distro, then the GPU check the host cannot make."""
     from . import wsl_host
 
     _update(
@@ -2039,8 +2173,7 @@ def cancel_install(engine: str) -> dict:
 
 
 def _strata_cache_data(root: Path) -> set[Path]:
-    """Strata's catalog links and prepared files kept beside an HF cache, current or saved
-    by any of the engine's environments."""
+    """Strata's data directories beside an HF cache, current or saved by any of the engine's environments."""
     from .engine_strata import STRATA_CACHE_DIR, _saved_data_dir
     from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -2095,7 +2228,7 @@ def remove(engine: str) -> dict:
 
 
 def remove_wsl_environment() -> list[dict]:
-    """Unregister the private distro. Every engine lives in it, so all must be idle."""
+    """Every engine lives in the private distro, so all must be idle."""
     from contextlib import ExitStack
     from . import wsl_host
 

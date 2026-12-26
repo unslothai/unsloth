@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import re
 
@@ -28,6 +20,33 @@ def _format_ollama_system_line(system_message):
             'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
         )
     return f'SYSTEM """{system_message}"""'
+
+
+_OLLAMA_TURN_MARKERS = (
+    "<|im_start|>",
+    "<|im_sep|>",
+    "<|start_header_id|>",
+    "[INST]",
+    "<<SYS>>",
+    "<start_of_turn>",
+    "<|turn>",
+    "<|start|>",
+    "<|start_of_role|>",
+    "<|user|>",
+    "<|end|>",
+    "GPT4 Correct User:",
+    "### Instruction:",
+    "### Human:",
+    "USER:",
+    ">>> User:",
+)
+
+
+def _ollama_turn_format(modelfile):
+    # Qwen Modelfiles that name a built-in RENDERER have no TEMPLATE to read the markers from.
+    if "\nRENDERER qwen" in modelfile:
+        return ("<|im_start|>",)
+    return tuple(marker for marker in _OLLAMA_TURN_MARKERS if marker in modelfile)
 
 
 OLLAMA_TEMPLATES = {}
@@ -86,8 +105,57 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["chatml"] = chatml_ollama
 
-# Ollama templates from ollama.com/library/mistral (v0.1 blob 22e1b2e8dc2f, v0.2 blob e6836092461f).
-# =========================================== Mistral-1
+# Ollama's hermes3 library template (blob c7ec478a7939), changed to match Hermes-3's own tool_use template.
+hermes3_ollama = '''
+FROM {__FILE_LOCATION__}
+TEMPLATE """{{- if .Messages }}
+{{- if .Tools }}<|im_start|>system
+You are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don't make assumptions about what values to plug into functions. Here are the available tools: <tools>
+{{- range .Tools }}
+{"type": "function", "function": {{ .Function }}}
+{{- end }}  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:
+<tool_call>
+{"arguments": <args-dict>, "name": <function-name>}
+</tool_call><|im_end|>
+{{ end }}
+{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}
+{{- range $i, $_ := .Messages }}
+{{- $last := eq (len (slice $.Messages $i)) 1 -}}
+{{- if eq .Role "user" }}<|im_start|>user
+{{ .Content }}<|im_end|>
+{{ else if eq .Role "assistant" }}<|im_start|>assistant
+{{ .Content }}
+{{- if .ToolCalls }}{{ if .Content }}
+{{ end }}{{ range $j, $call := .ToolCalls }}{{ if $j }}
+{{ end }}<tool_call>
+{"name": "{{ $call.Function.Name }}", "arguments": {{ $call.Function.Arguments }}}
+</tool_call>{{ end }}
+{{- end }}{{ if not $last }}<|im_end|>
+{{ end }}
+{{- else if eq .Role "tool" }}<|im_start|>user
+<tool_response>
+{{ .Content }}
+</tool_response><|im_end|>
+{{ end }}
+{{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
+{{ end }}
+{{- end }}
+{{- else }}
+{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{ if .Prompt }}<|im_start|>user
+{{ .Prompt }}<|im_end|>
+{{ end }}<|im_start|>assistant
+{{ end }}{{ .Response }}{{ if .Response }}<|im_end|>{{ end }}"""
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+'''
+
+OLLAMA_TEMPLATES["hermes-3"] = hermes3_ollama
+
+# https://ollama.com/library/mistral (v0.1 blob 22e1b2e8dc2f, v0.2 blob e6836092461f)
 mistral_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST]"""
@@ -288,8 +356,7 @@ TEMPLATE """
 {{ end }}{{ .Prompt }} [/INST]
 {{- end }} {{ .Response }}
 {{- if .Response }}</s>
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 PARAMETER stop "[PREFIX]"
@@ -450,8 +517,7 @@ OLLAMA_TEMPLATES["magistral"] = magistral_ollama
 OLLAMA_TEMPLATES["codestral"] = codestral_ollama
 
 
-# Ollama from https://www.ollama.com/library/llama3
-# =========================================== Llama-2
+# https://ollama.com/library/llama3
 llama_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """[INST] <<SYS>>{{ .System }}<</SYS>>
@@ -464,8 +530,7 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["llama"] = llama_ollama
 
-# Ollama from https://www.ollama.com/library/vicuna
-# ===========================================  Vicuna
+# https://ollama.com/library/vicuna
 vicuna_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT: {{ .Response }} {__EOS_TOKEN__}"""
@@ -512,8 +577,7 @@ SYSTEM """Below are some instructions that describe some tasks. Write responses 
 
 OLLAMA_TEMPLATES["alpaca"] = alpaca_ollama
 
-# Ollama from https://www.ollama.com/library/gemma
-# =========================================== Gemma
+# https://ollama.com/library/gemma
 gemma_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """<start_of_turn>user
@@ -551,8 +615,7 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["gemma_chatml"] = gemma_chatml_ollama
 
-# Same as Gemma 1, but with sliding window attention; ollama.com/library/gemma2 blob 6522ca797f47.
-# =========================================== Gemma 2
+# Gemma 1 with sliding window attention: https://ollama.com/library/gemma2/blobs/6522ca797f47
 gemma2_ollama = gemma_ollama + "PARAMETER num_ctx 4096\n"
 OLLAMA_TEMPLATES["gemma2"] = gemma2_ollama
 
@@ -560,8 +623,7 @@ OLLAMA_TEMPLATES["gemma2"] = gemma2_ollama
 gemma2_chatml_ollama = gemma_chatml_ollama + "PARAMETER num_ctx 4096\n"
 OLLAMA_TEMPLATES["gemma2_chatml"] = gemma2_chatml_ollama
 
-# Ollama from https://www.ollama.com/library/llama3
-# =========================================== Llama-3
+# https://ollama.com/library/llama3
 llama3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}<|start_header_id|>system<|end_header_id|>
@@ -583,8 +645,7 @@ OLLAMA_TEMPLATES["llama-3"] = llama3_ollama
 OLLAMA_TEMPLATES["llama3"] = llama3_ollama
 
 
-# Ollama from https://www.ollama.com/library/phi3
-# =========================================== Phi-3
+# https://ollama.com/library/phi3
 phi3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}<|system|>
@@ -633,8 +694,8 @@ TEMPLATE """{{ if .Messages }}
 {{- if .Tools }}
 
 You are a helpful assistant with tool calling capabilities. When you receive a tool call response, use the output to format an answer to the original use question.
-{{- end }}
 {{- end }}<|eot_id|>
+{{- end }}
 {{- range $i, $_ := .Messages }}
 {{- $last := eq (len (slice $.Messages $i)) 1 }}
 {{- if eq .Role "user" }}<|start_header_id|>user<|end_header_id|>
@@ -652,12 +713,12 @@ Respond in the format {"name": function name, "parameters": dictionary of argume
 {{ end }}
 {{- else if eq .Role "assistant" }}<|start_header_id|>assistant<|end_header_id|>
 {{- if .ToolCalls }}
-
-{{- range .ToolCalls }}{"name": "{{ .Function.Name }}", "parameters": {{ .Function.Arguments }}}{{ end }}
+{{ range .ToolCalls }}
+{"name": "{{ .Function.Name }}", "parameters": {{ .Function.Arguments }}}{{ end }}
 {{- else }}
 
-{{ .Content }}{{ if not $last }}<|eot_id|>{{ end }}
-{{- end }}
+{{ .Content }}
+{{- end }}{{ if not $last }}<|eot_id|>{{ end }}
 {{- else if eq .Role "tool" }}<|start_header_id|>ipython<|end_header_id|>
 
 {{ .Content }}<|eot_id|>{{ if $last }}<|start_header_id|>assistant<|end_header_id|>
@@ -772,8 +833,7 @@ TEMPLATE """<|start_header_id|>system<|end_header_id|>
 
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<|start_header_id|>"
 PARAMETER stop "<|end_header_id|>"
 PARAMETER stop "<|eot_id|>"
@@ -803,8 +863,7 @@ OLLAMA_TEMPLATES["llama-32-vision"] = llama_32_vision_ollama
 for version in ("llama-3.2", "llama-3.3", "llama-32", "llama-33"):
     OLLAMA_TEMPLATES[version] = OLLAMA_TEMPLATES["llama-3.1"]
 
-# tinyllama-chat from ollama.com/library/tinyllama blob af0ddbdaaa26.
-# =========================================== tinyllama
+# https://ollama.com/library/tinyllama/blobs/af0ddbdaaa26
 tinyllama_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """<|system|>
@@ -822,8 +881,7 @@ SYSTEM """You are a helpful AI assistant."""
 OLLAMA_TEMPLATES["tinyllama"] = tinyllama_ollama
 
 
-# Qwen2 blob 77c91b422cc9; Qwen2.5 from ollama.com/library/qwen2.5 blob eb4402837c78.
-# =========================================== Qwen 2/2.5
+# https://ollama.com/library/qwen2.5/blobs/eb4402837c78 (Qwen2 blob 77c91b422cc9)
 qwen25_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- if .Messages }}
@@ -1065,8 +1123,7 @@ OLLAMA_TEMPLATES["phi-4-mini"] = phi_4_mini_ollama
 OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 
-# Ollama from https://ollama.com/library/gemma3/blobs/e0a42594d802
-# =========================================== Gemma-3
+# https://ollama.com/library/gemma3/blobs/e0a42594d802
 gemma3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- range $i, $_ := .Messages }}
@@ -1107,8 +1164,7 @@ TEMPLATE """{{- $systemPromptAdded := false }}
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 PARAMETER stop "<end_of_turn>"
 PARAMETER top_k 64
 PARAMETER top_p 0.95
@@ -1186,8 +1242,7 @@ OLLAMA_TEMPLATES["qwen-3"] = qwen3_ollama
 OLLAMA_TEMPLATES["qwen3"] = qwen3_ollama
 
 
-# Ollama from https://ollama.com/library/gemma3n/blobs/e0a42594d802
-# =========================================== Gemma-3n
+# https://ollama.com/library/gemma3n/blobs/e0a42594d802
 gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- range $i, $_ := .Messages }}
@@ -1222,8 +1277,7 @@ OLLAMA_TEMPLATES["gemma-4"] = gemma4_ollama
 OLLAMA_TEMPLATES["gemma4"] = gemma4_ollama
 
 
-# Ollama from https://ollama.com/library/gpt-oss:latest/blobs/fa6710a93d78
-# =========================================== GPT-OSS
+# https://ollama.com/library/gpt-oss:latest/blobs/fa6710a93d78
 
 gptoss_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1419,12 +1473,11 @@ TEMPLATE """
 {{- if eq $msg.Role "user" }}{{ $lastUserIdx = $idx }}{{ end -}}
 {{- end }}
 {{- if or .System .Tools }}<|im_start|>system
-{{ if .System }}
-{{ .System }}
+{{ if .System }}{{ .System }}
 {{- end }}
-{{- if .Tools }}
+{{- if .Tools }}{{ if .System }}
 
-# Tools
+{{ end }}# Tools
 
 You may call one or more functions to assist with the user query.
 
@@ -1463,8 +1516,7 @@ For each function call, return a json object with function name and arguments wi
 {{ end }}
 {{- if and (ne .Role "assistant") $last }}<|im_start|>assistant
 {{ end }}
-{{- end }}
-"""
+{{- end }}"""
 '''
 
 OLLAMA_TEMPLATES["qwen3-instruct"] = qwen3_ollama
@@ -1498,8 +1550,7 @@ OLLAMA_TEMPLATES["qwen4"] = qwen4_ollama
 
 
 
-# Ollama from https://ollama.com/library/starling-lm:7b/blobs/4b21bfc435b4
-# =========================================== Starling-LM
+# https://ollama.com/library/starling-lm:7b/blobs/4b21bfc435b4
 
 starling_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1519,8 +1570,7 @@ OLLAMA_TEMPLATES["starling"] = starling_ollama
 
 
 
-# Ollama from https://ollama.com/library/yi:34b-chat/blobs/62fbfd9ed093
-# =========================================== Yi-chat
+# https://ollama.com/library/yi:34b-chat/blobs/62fbfd9ed093
 
 yi_chat_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1535,8 +1585,7 @@ TEMPLATE """{{ if .System }}<|im_start|>system
 OLLAMA_TEMPLATES["yi-chat"] = yi_chat_ollama
 
 
-# Ollama from https://ollama.com/library/granite3.2:latest/blobs/3e7ca51acd6e
-# =========================================== Granite
+# https://ollama.com/library/granite3.2:latest/blobs/3e7ca51acd6e
 
 granite_32_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1912,20 +1961,6 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Meta-Llama-3.1-70B-Instruct-bnb-4bit",
         "unsloth/Meta-Llama-3.1-70B-Instruct",
         "meta-llama/Meta-Llama-3.1-70B-Instruct",
-        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-8B",
-        "NousResearch/Hermes-3-Llama-3.1-8B",
-        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-70B",
-        "NousResearch/Hermes-3-Llama-3.1-70B",
-        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
-        "NousResearch/Hermes-3-Llama-3.1-405B",
-        "unsloth/Llama-3.1-Tulu-3-8B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-8B",
-        "allenai/Llama-3.1-Tulu-3-8B",
-        "unsloth/Llama-3.1-Tulu-3-70B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-70B",
-        "allenai/Llama-3.1-Tulu-3-70B",
     ),
     "llama-31-storm": (
         "unsloth/Llama-3.1-Storm-8B-bnb-4bit",
@@ -2236,6 +2271,16 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/OpenHermes-2.5-Mistral-7B-bnb-4bit",
         "unsloth/OpenHermes-2.5-Mistral-7B",
         "teknium/OpenHermes-2.5-Mistral-7B",
+    ),
+    "hermes-3": (
+        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-8B",
+        "NousResearch/Hermes-3-Llama-3.1-8B",
+        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-70B",
+        "NousResearch/Hermes-3-Llama-3.1-70B",
+        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
+        "NousResearch/Hermes-3-Llama-3.1-405B",
     ),
     "gpt-oss": (
         "unsloth/gpt-oss-20b-unsloth-bnb-4bit",

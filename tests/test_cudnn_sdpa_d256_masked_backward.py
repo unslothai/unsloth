@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Masked head_dim-256 SDPA training must not get NaN gradients from cuDNN on SM100 (torch 2.14,
-cuDNN 9.24). The GPU tests only `import unsloth` in a fresh interpreter, so they fail on a tree
-without the fix wherever the bug exists."""
+"""Masked head_dim-256 SDPA training must not get NaN cuDNN gradients on SM100."""
 
 import json
 import os
@@ -17,7 +15,7 @@ torch = pytest.importorskip("torch")
 
 
 def _detour(*args):
-    # Per test, so the GPU tests still run (and fail) on a tree without the fix.
+    # Imported per test so the GPU tests still run without the fix.
     from unsloth.import_fixes import _sdpa_needs_cudnn_d256_detour
     return _sdpa_needs_cudnn_d256_detour(*args)
 
@@ -34,8 +32,6 @@ def _t(
 
 
 class TestDetourDecision:
-    """The detour is for masked, grad-building, half-precision head_dim-256 calls only."""
-
     def test_no_mask_is_never_detoured(self):
         q = _t(1, 2, 8, 256, requires_grad = True)
         assert not _detour(frozenset({0}), q, q, None)
@@ -139,7 +135,6 @@ def test_masked_head_dim_256_backward_is_finite_after_import():
 @pytest.mark.gpu
 @pytest.mark.skipif(not _gpu_sm100(), reason = "needs an SM100 (B200 / B300) GPU")
 def test_opt_out_env_leaves_torch_dispatch_alone():
-    """With the opt-out set the wrapper is not installed, so torch's own dispatch runs."""
     code = (
         "import unsloth, torch.nn.functional as F\n"
         "print('WRAPPED', getattr(F.scaled_dot_product_attention, '_unsloth_avoids_cudnn_d256_masked_backward', False))\n"
@@ -155,15 +150,29 @@ def test_opt_out_env_leaves_torch_dispatch_alone():
 
 
 @pytest.mark.parametrize(
-    "major, guarded", [(7, False), (8, False), (9, True), (10, True), (12, False)]
+    "major, cudnn, guarded",
+    [
+        (7, 92600, False),
+        (8, 92400, False),
+        (9, 92400, False),
+        (9, 92600, False),
+        (9, 92300, True),
+        (9, None, True),
+        (10, 92400, True),
+        (10, 92600, True),
+        (12, 92600, False),
+    ],
 )
-def test_guarded_devices_include_hopper_and_blackwell_datacenter(monkeypatch, major, guarded):
+def test_guarded_devices_are_blackwell_datacenter_and_old_cudnn_hopper(
+    monkeypatch, major, cudnn, guarded
+):
     from unsloth import import_fixes
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = 0: (major, 0))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.backends.cudnn, "version", lambda: cudnn)
     assert import_fixes._sdpa_cudnn_d256_sm100_devices() == (
         frozenset({0}) if guarded else frozenset()
     )

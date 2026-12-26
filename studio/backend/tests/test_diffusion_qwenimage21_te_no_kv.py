@@ -171,3 +171,121 @@ def test_final_state_selection_kill_switch(monkeypatch):
     pipe = _Pipe()
     assert te.select_final_hidden_state(pipe) is False
     assert te.select_final_hidden_state(object()) is False
+
+
+@pytest.mark.parametrize("text_first", [False, True])
+@pytest.mark.parametrize("host_rows", [False, True])
+def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
+    import contextlib
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from diffusers.hooks import group_offloading as go
+
+    from core.inference import diffusion_memory as memory
+
+    class WithImage(_Processor):
+        def __call__(self, text, **kwargs):
+            out = super().__call__(text, **kwargs)
+            if "images" in kwargs:
+                out.input_ids[:, 6] = IMG_PAD
+                out.update(
+                    pixel_values = torch.randn(4, 3 * 2 * 16 * 16),
+                    image_grid_thw = torch.tensor([[1, 2, 2]]),
+                    mm_token_type_ids = (out.input_ids == IMG_PAD).int(),
+                )
+            return out
+
+    pipe = _Pipe()
+    pipe.processor = WithImage()
+    pipe.prompt_template_ti2i = "<image1><|vision_start|><|image_pad|><|vision_end|>{}"
+    encoder = pipe.text_encoder
+    encoder.config.image_token_id = encoder.model.config.image_token_id = IMG_PAD
+    pipe.components = {"text_encoder": encoder}
+    vision = encoder.model.visual.patch_embed.proj
+    rot = encoder.model.language_model.rotary_emb
+    live, uploads = [], []
+    original = rot.forward
+
+    def observe(*args, **kwargs):
+        group = rot._diffusers_hook.get_hook(go._GROUP_OFFLOADING).group
+        live.append(rot.inv_freq.data_ptr() != group.cpu_param_dict[rot.inv_freq].data_ptr())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rot, "forward", observe)
+    stream = SimpleNamespace(synchronize = lambda: None)
+    backend = SimpleNamespace(
+        Stream = lambda: stream,
+        current_stream = lambda: stream,
+        stream = lambda s: contextlib.nullcontext(),
+    )
+
+    def transfer(group, tensor, source, default_stream):
+        uploads.append(group.onload_leader)
+        tensor.data = source.clone()
+
+    monkeypatch.setattr(go, "TorchDeviceBackend", lambda _: backend)
+    monkeypatch.setattr(go, "send_to_device", lambda x, *a, **k: x)
+    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
+    memory.install_group_offload_buffer_restore()
+    monkeypatch.setattr(
+        go.ModuleGroup,
+        "_pinned_memory_tensors",
+        lambda g: contextlib.nullcontext(g.cpu_param_dict),
+    )
+    monkeypatch.setattr(go.ModuleGroup, "_transfer_tensor_to_device", transfer)
+    monkeypatch.setattr(memory, "host_pinning_allowed", lambda *a: True)
+    monkeypatch.setattr(memory, "_streamed_pin_plan", lambda *a, **k: (False, False))
+    monkeypatch.delenv("UNSLOTH_QWEN3VL_TEXT_PREFETCH", raising = False)
+    if host_rows:
+        from core.inference import host_pinning, video_minimax_h3_te as h3
+
+        monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda *a: True)
+        monkeypatch.delenv(h3.H3_HOST_EMBED_ROWS_ENV, raising = False)
+        monkeypatch.delenv(h3.H3_TE_STREAM_ENV, raising = False)
+        manager = SimpleNamespace(model_hooks = [SimpleNamespace(model = encoder, remove = lambda: None)])
+        assert h3.stream_h3_text_encoder(manager, encoder, "cuda:0", pin = False) == "stream_lazy"
+        emb = encoder.model.language_model.embed_tokens
+        assert h3._HOST_ROWS_ATTR in emb.__dict__
+        emb.__dict__[h3._HOST_ROWS_ATTR] = torch.device("cpu")
+        origin = encoder.model
+    else:
+        assert memory.stream_text_encoders_onto(pipe, "cuda:0") == ["text_encoder"]
+        te.skip_text_encoder_kv_cache(pipe)
+        origin = encoder.model.language_model.embed_tokens
+    image = [Image.new("RGB", (32, 32))]
+
+    def encode(edit):
+        if host_rows:
+            inputs = pipe.processor(["red fox"], **({"images": image} if edit else {}))
+            return encoder.model(**inputs, use_cache = False)
+        return pipe._get_qwen_prompt_embeds(["red fox"], image if edit else None, device = "cpu")
+
+    with torch.inference_mode():
+        for edit in [not text_first, True, False, False, True]:
+            uploads.clear()
+            live.clear()
+            encode(edit)
+            assert live == [True], "text rotary buffer was still on its host storage"
+            assert (vision in uploads) == edit
+            for group in memory._offload_groups(encoder):
+                for weight, home in group.cpu_param_dict.items():
+                    assert weight.data_ptr() == home.data_ptr()
+
+        if not text_first:
+            previous = origin._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
+            before = previous.next_group
+
+            def interrupt(*args):
+                assert (
+                    previous.next_group is rot._diffusers_hook.get_hook(go._GROUP_OFFLOADING).group
+                )
+                raise RuntimeError("interrupted")
+
+            handle = encoder.model.register_forward_pre_hook(interrupt)
+            try:
+                with pytest.raises(RuntimeError, match = "interrupted"):
+                    encode(False)
+            finally:
+                handle.remove()
+            assert previous.next_group is before

@@ -175,6 +175,55 @@ def _case_replay(rank, world, tmp, head, overrides):
     return out
 
 
+def _case_keep(rank, world, tmp, head, overrides):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _build(head, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    lm_head = _head(model)
+    vocab, hidden_size = lm_head.weight.shape
+    g = torch.Generator().manual_seed(13)
+    labels = _labels("boundary", vocab, vocab // world, g)
+    base = torch.randn(2, 12, hidden_size, generator = g)
+    real = tpn._vocab_head_local
+    out = {}
+    for recompute in (True, False):
+        model.zero_grad(set_to_none = True)
+        hidden = base.clone().requires_grad_(True)
+        calls = [0]
+
+        def counted(*args, **kwargs):
+            calls[0] += 1
+            return real(*args, **kwargs)
+
+        tpn._vocab_head_local = counted
+        try:
+            loss = tpn.vocab_parallel_cross_entropy(
+                lm_head,
+                hidden,
+                labels,
+                logit_softcapping = 3.0,
+                logit_scale_multiply = 0.7,
+                chunk_tokens = _CHUNK,
+                recompute = recompute,
+            )
+            loss.backward()
+        finally:
+            tpn._vocab_head_local = real
+        out[recompute] = {
+            "loss": loss.detach().clone(),
+            "hidden": hidden.grad.detach().clone(),
+            "grads": {
+                n: tpn._full(p.grad, p).detach().clone()
+                for n, p in lm_head.named_parameters()
+                if p.grad is not None
+            },
+            "projections": calls[0],
+        }
+    return out
+
+
 def _worker(rank, world, port, tmp, kwargs):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -267,13 +316,28 @@ def test_compacted_vocab_ce_matches_the_uncompacted_path(world, head):
 
 @pytest.mark.parametrize("head", ["lora", "full"])
 def test_vocab_ce_backward_replays_no_row_reductions(head):
-    """Backward replays each checkpointed chunk's projection, but no MAX or SUM per chunk: the row maxima
-    are cached from forward and the SUM partials are reduced outside the checkpoint."""
+    """Backward replays projections but no per-chunk MAX or SUM."""
     for rank, res in enumerate(_spawn(2, case = _case_replay, head = head, overrides = {})):
         for compact in (True, False):
             many, one = res[(compact, _CHUNK)], res[(compact, 1024)]
             assert many["max"] == one["max"] == 0, (rank, compact, many, one)
             assert many["sum"] == one["sum"], (rank, compact, many, one)
+
+
+@pytest.mark.parametrize("head", ["lora", "full"])
+def test_vocab_ce_without_recompute_projects_once_and_matches(head):
+    for rank, res in enumerate(_spawn(2, case = _case_keep, head = head, overrides = {})):
+        replay, keep = res[True], res[False]
+        assert keep["projections"] > 0 and replay["projections"] == 2 * keep["projections"], (
+            rank,
+            replay["projections"],
+            keep["projections"],
+        )
+        torch.testing.assert_close(keep["loss"], replay["loss"], rtol = 1e-6, atol = 1e-7)
+        _close(keep["hidden"], replay["hidden"], f"rank {rank} hidden grad")
+        assert set(keep["grads"]) == set(replay["grads"]) and keep["grads"]
+        for name, grad in replay["grads"].items():
+            _close(keep["grads"][name], grad, f"rank {rank} {name}")
 
 
 def test_compaction_kill_switch_reads_the_environment(monkeypatch):

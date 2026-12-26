@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm gfx11 Triton conv3d for video VAEs (vendored from ROCm/aiter): gating, MIOpen fallback, memory check,
-uncovered shapes, license headers, and the vendored kernels' numerics under the Triton interpreter (no GPU)."""
-
 from __future__ import annotations
 
 import os
@@ -30,8 +27,6 @@ GiB = 1 << 30
 
 
 class _Kernels:
-    """Stand-in for the vendored module: the real route / size helpers when Triton imports, F.conv3d as the kernel."""
-
     def __init__(self, fail = None):
         self.calls = 0
         self.fail = fail
@@ -55,7 +50,6 @@ class _Kernels:
 
 @pytest.fixture
 def gpu(monkeypatch):
-    """A gfx1151 ROCm card with plenty of free memory; CPU tensors stand in for device tensors."""
     for k in (R.ENABLE_ENV, R.LEGACY_ENABLE_ENV, R.WINOGRAD_ENV):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setenv(R.SELFCHECK_ENV, "0")
@@ -137,8 +131,8 @@ def test_env_on_routes_any_vae_class(gpu, monkeypatch):
 def test_env_routes_and_matches_stock(gpu, monkeypatch, env):
     monkeypatch.setenv(env, "1")
     vae = _vae()
-    assert R.install(vae) == 2  # the two Conv3d; Conv2d untouched
-    assert R.install(vae) == 0  # idempotent
+    assert R.install(vae) == 2
+    assert R.install(vae) == 0
     x = _x()
     with torch.no_grad():
         y = vae.conv(x)
@@ -171,7 +165,7 @@ def test_stock_when_autograd_records_or_dtype_or_compiling(gpu, monkeypatch):
     R.install(vae)
     vae.conv(_x())  # grad enabled + weight requires grad: no Triton backward, so MIOpen
     with torch.no_grad():
-        vae.float().conv(_x().float())  # fp32
+        vae.float().conv(_x().float())
         vae.bfloat16()
         monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
         vae.conv(_x())
@@ -361,8 +355,7 @@ def test_direct_kernels_keep_spatial_sizes_out_of_the_compile_key():
     ],
 )
 def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
-    # A pack that is a view of the weight (contiguous, reduction already a multiple of the block) keeps the weight
-    # alive through _base; caching it would stop the weakref finalizer from ever dropping the entry.
+    # A pack viewing the weight keeps it alive through _base; caching it would block the finalizer.
     import gc
     import weakref
 
@@ -377,7 +370,7 @@ def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
         again = getattr(P, getter)(conv.weight)[0]
     torch.testing.assert_close(pack, again)
     if pack.untyped_storage().data_ptr() != conv.weight.untyped_storage().data_ptr():
-        assert len(cache) == 1  # an independent pack is still cached
+        assert len(cache) == 1
     ref = weakref.ref(conv.weight)
     del conv, pack, again
     gc.collect()
@@ -492,6 +485,14 @@ _INTERP = r"""
 import contextlib, os, sys
 os.environ["TRITON_INTERPRET"] = "1"
 import torch, torch.nn.functional as F
+import importlib.util
+# The interpreter splats a scalar comparison (`n < N`) with its integer operand's dtype; Triton 3.9 then rejects it as
+# a load mask (3.8 tolerated it). Compiled kernels are unaffected. The shared probe-gated fix splats it as bool.
+_spec = importlib.util.spec_from_file_location("_triton_interpret_splat", sys.argv[2])
+_splat = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_splat)
+_splat.fix_scalar_splat_dtype()
+assert _splat.splat_keeps_the_result_dtype()
 sys.path.insert(0, sys.argv[1])
 assert "aiter" not in sys.modules
 from core.inference.rocm_triton_conv3d import _config, conv3d as C
@@ -529,11 +530,14 @@ print("INTERP_OK")
 """
 
 
+_SPLAT_FIX = BACKEND.parent.parent / "tests" / "_shared" / "triton_interpret_splat.py"
+
+
 def test_vendored_kernels_match_conv3d_under_triton_interpreter():
     pytest.importorskip("triton")
     env = {k: v for k, v in os.environ.items() if "TOKEN" not in k}
     r = subprocess.run(
-        [sys.executable, "-c", _INTERP, str(BACKEND)],
+        [sys.executable, "-c", _INTERP, str(BACKEND), str(_SPLAT_FIX)],
         capture_output = True,
         text = True,
         timeout = 900,
@@ -542,9 +546,7 @@ def test_vendored_kernels_match_conv3d_under_triton_interpreter():
     assert r.returncode == 0 and "INTERP_OK" in r.stdout, (r.stdout + r.stderr)[-3000:]
 
 
-# ---- cold Triton cache: MIOpen until a prebuild child has compiled the variant ----
-
-# (weight, input at _conv_forward) of every distinct Wan 2.2 TI2V-5B decoder conv at 480x832 and 704x1280 (gfx1151 run).
+# (weight, input at _conv_forward) of each distinct Wan 2.2 TI2V-5B decoder conv at 480p and 720p.
 WAN_480 = [
     ([48, 48, 1, 1, 1], [1, 48, 3, 30, 52]),
     ([1024, 48, 3, 3, 3], [1, 48, 3, 32, 54]),
@@ -597,7 +599,6 @@ _O3 = (1, 1, 1)
 
 @pytest.fixture
 def cold(gpu, monkeypatch, tmp_path):
-    """The default gate (prebuild on) over an empty Triton cache dir; children recorded, never spawned."""
     cfg = pytest.importorskip("core.inference.rocm_triton_conv3d._config")
     monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
     monkeypatch.delenv(R.PREBUILD_ENV, raising = False)
@@ -638,7 +639,6 @@ def _keys(shapes, dtype = torch.bfloat16):
 
 
 def _wan_decoder():
-    """One bias-carrying Conv3d per distinct Wan 2.2 decoder layer, already causally padded (padding 0)."""
     vae = torch.nn.Module()
     vae.decoder = torch.nn.ModuleList()
     for w in sorted({tuple(w) for w, _x in WAN_480}):
@@ -647,8 +647,7 @@ def _wan_decoder():
 
 
 def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkeypatch):
-    """Spatial sizes are runtime ints, so the prebuild's tiny inputs plus the tuned literal shapes cover every
-    variant of both resolutions; 720p's extra variants are exactly its literal-config layers."""
+    """Spatial sizes are runtime ints, so tiny inputs plus tuned literal shapes cover both resolutions."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _wan_decoder()
     assert R.install(vae) == len(vae.decoder)
@@ -661,19 +660,21 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
     assert (
         len(tiny) >= len(vae.decoder) and len(job["specs"]) - len(tiny) <= 8
     )  # only literal shapes are big
-    assert _keys(WAN_720) - _keys(
-        WAN_480
-    )  # 720p hits tuned literal configs (5 more variants measured)
+    assert _keys(WAN_720) - _keys(WAN_480)  # 720p hits tuned literal configs
 
 
 def _triton_int_class(v: int):
     jit = pytest.importorskip("triton.runtime.jit")
+    if not hasattr(jit, "native_specialize_impl"):
+        # Triton < 3.6; the conv3d kernels themselves require >= 3.6 too
+        pytest.skip("triton.runtime.jit.native_specialize_impl needs Triton >= 3.6")
     from triton.backends.compiler import BaseBackend
+
     return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
 
 
 def test_a_shrunk_prebuild_input_keeps_the_pack_volume_specialisation(cold):
-    """Tiny input must specialise D*H*W as the real one does, or the manifest lists a binary never found."""
+    """A tiny input must specialise D*H*W as the real one does, or the manifest's binary is never found."""
     pytest.importorskip("triton")
     mod = R._kernels()
     w = (128, 128, 3, 3, 3)
@@ -705,9 +706,7 @@ def test_cold_call_runs_miopen_and_queues_the_variant(cold):
         y, y2
     )
     assert cold.calls == 0 and R.COUNTS["fallback_cold"] == 2 and R.COUNTS["routed"] == 0
-    assert any(
-        k.startswith("selfcheck|") for k in R._PENDING
-    )  # self-check compiles in the child too
+    assert any(k.startswith("selfcheck|") for k in R._PENDING)
     R._kick()
     assert len(cold.kicks) == 1 and cold.kicks[0]["selfcheck"] == ["bfloat16"]
     R._child_exit(0)  # the child died before writing anything: still MIOpen, no compile here
@@ -740,7 +739,7 @@ def test_manifest_listed_variant_routes_and_matches(cold, monkeypatch):
     R.install(vae)
     x = _x((1, 8, 3, 6, 6))
     with torch.no_grad():
-        vae.conv(x)  # cold: queues the self-check
+        vae.conv(x)
         vae.conv(x)  # self-check passes in this test (SELFCHECK_ENV=0): queues the variant
     R._kick()
     path = R._manifest_path()
@@ -934,6 +933,36 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     assert not R._PENDING and R._PB.get("timer") is None
 
 
+def test_no_child_runs_beside_a_clip_that_only_just_fits(cold, monkeypatch):
+    from core.inference import diffusion_vae_prebuild as VP
+
+    armed, emptied, stopped = [], [], []
+    monkeypatch.setattr(R, "_arm_timer", lambda: armed.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    monkeypatch.setattr(VP, "cancel_all", lambda owner = None: stopped.append(owner) or 1)
+    spec = {"device": 0, "x": [1]}
+    R._PENDING["k"] = dict(spec)
+    with R.hold_builds(True):
+        assert R._kick() is False and not cold.kicks and "k" in R._PENDING
+    # Built after the clip, once its cache is given back.
+    assert (len(armed), len(emptied), stopped) == (1, 1, [])
+    assert R._kick() is True and len(cold.kicks) == 1
+    # The next clip ends the child that is still building.
+    with R.hold_builds(True):
+        assert stopped == ["video"]
+    assert len(armed) == 1
+    R._PB["live"] = False
+    R._PENDING["k2"] = dict(spec)
+    with R.hold_builds(False):
+        assert R._kick() is True
+
+
+def test_a_failed_clip_ends_the_hold(cold):
+    with pytest.raises(RuntimeError), R.hold_builds(True):
+        raise RuntimeError("stopped")
+    assert not R._PB.get("held")
+
+
 _LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
 _WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
 _HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
@@ -965,7 +994,7 @@ def _vendored():
             (0, 0, 0),
             False,
         ),
-        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),  # general, small
+        ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),
         (
             (2, 600, 1, 1300, 1400),
             (8, 600, 1, 3, 3),
@@ -1269,3 +1298,142 @@ def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
         assert R.COUNTS["routed"] == 1
     for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
         R._STATE.pop(k)
+
+
+def _hip_refusal_holding(store):
+    def conv3d(x, w, b, stride, padding, dilation):
+        import weakref
+
+        out = torch.empty(4096)
+        store.append(weakref.ref(out))
+        raise RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+
+    return conv3d
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_hip_runtime_oom_fallback_frees_the_failed_launch_and_clears_the_error(
+    gpu, monkeypatch, check
+):
+    from core.inference import host_pinning
+
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            monkeypatch.delitem(R._STATE, k)
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    store, alive = [], []
+    monkeypatch.setattr(gpu, "conv3d", _hip_refusal_holding(store))
+    stock = torch.nn.Conv3d._conv_forward
+
+    def miopen(self, input, weight, bias):
+        alive.append(store[-1]() is not None)
+        return stock(self, input, weight, bias)
+
+    monkeypatch.setattr(torch.nn.Conv3d, "_conv_forward", miopen)
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
+        out = vae.conv(x)
+    assert torch.equal(out, ref)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    assert alive == [False], "MIOpen ran while the failed Triton launch still held its tensors"
+    assert consumed == [1], "the HIP refusal must not stay pending for MIOpen's launch"
+    if check:
+        assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
+        for k in [k for k in R._STATE if isinstance(k, tuple) and k[0] == "selfcheck"]:
+            R._STATE.pop(k)
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_hip_runtime_oom_in_conv_child_clears_the_pending_error(cold, monkeypatch, check):
+    from core.inference import host_pinning
+
+    consumed = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: consumed.append(1))
+    monkeypatch.setattr(R, "_child_device", lambda *_: torch.device("cpu"))
+    job = _job(cold, _TINY64[:1])
+    if check:
+        monkeypatch.setenv(R.SELFCHECK_ENV, "1")
+        job.update(selfcheck = ["bfloat16"], specs = [])
+    cold.fail = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    assert R._prebuild_child_run(job) == 0
+    R._child_exit(0)
+    assert consumed == [1], "the next variant's launch would raise the pending HIP refusal"
+
+
+def _half_loaded_kernel(monkeypatch, error):
+    from unittest import mock
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [error, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536)
+    with pytest.raises(RuntimeError):
+        kernel.run
+    jit = types.SimpleNamespace(device_caches = {0: ({"key": kernel}, None, None, None, None)})
+    return kernel, loader, jit
+
+
+def test_hip_runtime_oom_in_module_load_reloads_the_cached_kernel(gpu, monkeypatch):
+    err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    kernel, loader, jit = _half_loaded_kernel(monkeypatch, err)
+    fake = types.ModuleType(R.__name__.rpartition(".")[0] + ".rocm_triton_conv3d._oom_probe")
+    fake.jit = jit
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    vae = _vae()
+    R.install(vae)
+    x = _x()
+    with torch.no_grad():
+        gpu.fail = err
+        vae.conv(x)
+    assert R.COUNTS["fallback_memory"] == 1 and not R._FAILED
+    # the retry must load the module again, not launch the cached launcher with function=None
+    assert kernel.run(kernel.function) == 2 and loader.call_count == 2
+    kernel.module = None
+
+
+def test_a_legacy_manifest_drops_hip_refusal_verdicts_once(cold):
+    import json
+
+    path = R._manifest_path()
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    oom = "RuntimeError: Triton Error [HIP]:  Code: 2, Messsage: out of memory"
+    fault = "RuntimeError: Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access"
+    with open(path, "w", encoding = "utf-8") as f:
+        json.dump(
+            {
+                "keys": ["ok"],
+                "selfcheck": {"bad|sc": False, "good|sc": True},
+                "refused": {"oom": oom, "fault": fault},
+            },
+            f,
+        )
+    R._refresh(force = True)
+    assert "ok" in R._READY and R._PB["selfcheck"] == {"good|sc": True}
+    assert R._REFUSED == {
+        "fault"
+    }, "a refused HIP allocation would keep MIOpen forever after the upgrade"
+    R._merge_manifest(path, selfcheck = {"bad|sc": False})
+    data = R._read_manifest(path)
+    assert data["v"] == R.MANIFEST_VERSION and data["selfcheck"] == {
+        "bad|sc": False,
+        "good|sc": True,
+    }
+    assert data["refused"] == {"fault": fault} and data["keys"] == ["ok"]

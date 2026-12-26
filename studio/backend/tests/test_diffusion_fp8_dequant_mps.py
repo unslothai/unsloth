@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS one-pass widen: routing, gates, latch, and the kernel formula vs torch. The real kernel runs on Apple Silicon only."""
-
 from __future__ import annotations
 
 import os
@@ -10,6 +8,9 @@ import os
 import pytest
 
 torch = pytest.importorskip("torch")
+
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 
 import core.inference.diffusion_fp8_dequant as fd  # noqa: E402
 import core.inference.diffusion_fp8_dequant_mps as mk  # noqa: E402
@@ -58,7 +59,7 @@ class _Dev:
 
 
 class _FakeCodes:
-    """Stands in for an MPS tensor (none exists off Apple Silicon): only what the routing reads."""
+    """Stands in for an MPS tensor, which does not exist off Apple Silicon."""
 
     def __init__(
         self,
@@ -101,7 +102,7 @@ def _torch_ref(codes, scale, dtype, fmt):
 
 
 def _rne_bf16(f, nan_bits):
-    """The Metal ``unsloth_bf16_bits`` on int64 so the add cannot wrap."""
+    """The Metal `unsloth_bf16_bits` on int64 so the add cannot wrap."""
     u = f.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
     u = (u + 0x7FFF + ((u >> 16) & 1)) >> 16
     u = torch.where(torch.isnan(f), torch.full_like(u, nan_bits), u)
@@ -109,7 +110,7 @@ def _rne_bf16(f, nan_bits):
 
 
 class _EmulatedLib:
-    """Each kernel computed as the Metal source does, over the uchar4 / out4 buffers it is handed."""
+    """Computes each kernel as the Metal source does, over uchar4 / out4 buffers."""
 
     def __init__(self):
         self.calls = []
@@ -140,7 +141,6 @@ class _EmulatedLib:
 @pytest.mark.parametrize("fmt", FMTS)
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_launcher_and_kernel_formula_are_bitwise(monkeypatch, fmt, dtype):
-    """Every code byte x rounding / overflow / subnormal / signed-zero scales, through the real host launcher."""
     lib = _EmulatedLib()
     monkeypatch.setattr(mk, "_LIB", [lib, None, True])
     codes = _codes(fmt)
@@ -218,7 +218,7 @@ def test_dequant_rows_routes_mps_operands_to_the_kernel(monkeypatch):
     scale = torch.ones(8)
     assert fd.dequant_rows(codes, scale, torch.bfloat16, None, "float8_e4m3fn") is sentinel
     assert seen == [(codes, torch.bfloat16, "float8_e4m3fn")]
-    # The single-file fp8 loader's ``triton_ok=False`` call keeps its own path.
+    # The single-file fp8 loader's `triton_ok=False` call keeps its own path.
     monkeypatch.setattr(fd, "int8_one_pass_ok", lambda *a: False)
     monkeypatch.setattr(fd, "chunk_rows", lambda *a: 0)
     widen_calls = []
@@ -248,7 +248,6 @@ def test_declined_kernel_keeps_the_torch_loop(monkeypatch):
 
 @pytest.mark.parametrize("fmt", FMTS)
 def test_cpu_layers_never_touch_the_kernel(monkeypatch, fmt):
-    """CPU (and so CUDA, which never reaches the branch either) widen exactly as before."""
     monkeypatch.setattr(mk, "widen", lambda *a: pytest.fail("MPS kernel on a non-MPS operand"))
     monkeypatch.setattr(mk, "_library", lambda: pytest.fail("compiled on a non-MPS operand"))
     monkeypatch.setattr(fd, "CHUNK_SCRATCH_BYTES_CPU", 4)
@@ -281,6 +280,99 @@ def test_launch_failure_latches_and_returns_none(monkeypatch):
     assert mk._FAILED[0] is True
 
 
+class _Recorder:
+    def __init__(self):
+        self.calls = 0
+
+    def __getattr__(self, name):
+        def run(*a, **k):
+            self.calls += 1
+
+        return run
+
+
+@pytest.mark.parametrize("how", ["fake", "function_mode", "dispatch_mode", "jit_trace"])
+def test_traced_fake_or_mode_calls_never_launch(monkeypatch, how):
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    lib = _Recorder()
+    monkeypatch.setattr(mk, "eligible", lambda *a: True)
+    monkeypatch.setattr(mk, "_LIB", [lib, None, True])
+    monkeypatch.setattr(mk, "_table", lambda fmt, device: torch.zeros(256))
+    codes = _codes("float8_e4m3fn")
+    scale = torch.ones(codes.shape[0])
+    assert mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn") is not None and lib.calls == 1
+
+    class _F(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    class _D(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    got = []
+    if how == "fake":
+        from torch._subclasses.fake_tensor import FakeTensorMode
+
+        mode = FakeTensorMode()
+        fake = mode.from_tensor(codes)
+        got.append(mk.widen(fake, scale, torch.bfloat16, "float8_e4m3fn"))
+        with mode:
+            got.append(mk.widen(fake, mode.from_tensor(scale), torch.bfloat16, "float8_e4m3fn"))
+    elif how == "function_mode":
+        with _F():
+            got.append(mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn"))
+    elif how == "dispatch_mode":
+        with _D():
+            got.append(mk.widen(codes, scale, torch.bfloat16, "float8_e4m3fn"))
+    else:
+
+        def fn(c, s):
+            out = mk.widen(c, s, torch.bfloat16, "float8_e4m3fn")
+            got.append(out)
+            return s if out is None else out
+
+        _jit_trace(fn, (codes, scale), check_trace = False)
+    assert got and all(o is None for o in got)
+    assert lib.calls == 1
+
+
+@pytest.mark.parametrize("stage", ["compile", "self_check"])
+def test_oom_while_resolving_propagates_and_retries(monkeypatch, stage):
+    oom = getattr(torch, "OutOfMemoryError", RuntimeError)
+    lib = _Recorder()
+
+    def boom(*a, **k):
+        raise oom("MPS backend out of memory")
+
+    if stage == "compile":
+        monkeypatch.setattr(torch.mps, "compile_shader", boom, raising = False)
+    else:
+        monkeypatch.setattr(torch.mps, "compile_shader", lambda src: lib, raising = False)
+        monkeypatch.setattr(mk, "_self_check", boom)
+    with pytest.raises(oom):
+        mk._library()
+    assert mk.status()["compiled"] is None and mk.status()["reason"] is None
+    monkeypatch.setattr(torch.mps, "compile_shader", lambda src: lib, raising = False)
+    monkeypatch.setattr(mk, "_self_check", lambda: None)
+    assert mk._library() is lib
+    assert mk.status()["compiled"] is True
+
+
 def test_no_compiler_declines(monkeypatch):
     monkeypatch.setattr(mk, "eligible", lambda *a: True)
     monkeypatch.delattr(torch.mps, "compile_shader", raising = False)
@@ -307,12 +399,27 @@ def test_real_kernel_matches_the_mps_torch_loop(monkeypatch, fmt):
     layer = nq.native_linear_class()(
         lin, nq.NATIVE_FP8 if fmt else nq.NATIVE_INT8, codes = store, scale = scale
     ).to("mps")
+    launches = []
+    real_launch = mk._launch
+
+    def counted(c, *a, **k):
+        out = real_launch(c, *a, **k)
+        if tuple(c.shape) == (515, 1028):  # the production layer, not the self-check
+            launches.append(out.dtype)
+        return out
+
+    monkeypatch.setattr(mk, "_launch", counted)
     for dtype in DTYPES:
+        before = len(launches)
         monkeypatch.setenv(mk.MPS_DEQUANT_ENV, "0")
         ref = layer._stored_weight(dtype)
+        assert len(launches) == before
         monkeypatch.delenv(mk.MPS_DEQUANT_ENV)
         got = layer._stored_weight(dtype)
         assert mk.status()["compiled"] is True
+        # A failed launch falls back to torch and would also match ref, so prove the shader ran.
+        assert mk.status()["failed"] is False
+        assert launches[before:] == [dtype]
         nan = torch.isnan(ref)
         assert torch.equal(torch.isnan(got), nan)
         assert torch.equal(

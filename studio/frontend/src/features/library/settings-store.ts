@@ -52,19 +52,17 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   showGeneratedMedia: true,
   showFineTunes: true,
   confirmDelete: true,
-  // Opt-in: every download already carries the recipe in its metadata.
   imageInfoStamp: false,
 };
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 
-/** `max` per row down to `minWidth`; more only once every card can be `wideMinWidth`. */
 export const CARD_COLUMNS: Record<
   LibrarySettings["cardSize"],
   { minWidth: number; max: number; wideMinWidth: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
-  medium: { minWidth: 170, max: 5, wideMinWidth: 225 },
+  medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
 };
 
@@ -88,9 +86,7 @@ interface LibrarySettingsState extends LibrarySettings {
   reset: () => void;
 }
 
-/** v1 had one mediaTabs switch for Images, Videos and Audio together; before v3, Fine-tunes
- * always showed; before v4, Images showed only once there were images; before v5, the info stamp
- * defaulted on, and a saved `true` cannot be told apart from that default. */
+/** Before v5 the info stamp defaulted on; a saved `true` is indistinguishable from it. */
 export function migrateLibrarySettings(persisted: unknown, version: number): Record<string, unknown> {
   const state = { ...(persisted as Record<string, unknown>) };
   if (version < 2) {
@@ -176,7 +172,6 @@ export function lastActivity(item: { updatedAt: number; openedAt?: number | null
   return Math.max(item.updatedAt, item.openedAt ?? 0);
 }
 
-/** Last activity, with `openedAt` from before this visit for the items in `openedBefore`. */
 export function activityBeforeVisit(
   item: { id: string; updatedAt: number; openedAt?: number | null },
   openedBefore: ReadonlyMap<string, number | null>,

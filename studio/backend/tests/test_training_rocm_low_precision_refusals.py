@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA precision choices Core decides per GPU (lora_base_precision 'fp8_lora', gguf_int8_base 'on') follow Core's
-own verdict: a child process asks Core (unsloth.precision.fp8_lora_available / int8_lora_available when this Core
-ships them, else the checks Core runs at load time), /api/system reports it with Core's reason, and /start refuses
-an explicit pick Core would refuse only after loading the model (fp8_lora) or silently ignore (the GGUF int8 base)."""
+"""Refuse fp8_lora / GGUF int8 'on' picks by Core's own per-GPU verdict."""
 
 from __future__ import annotations
 

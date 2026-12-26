@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure and React-free so node --test can import them.
-
 import {
   AUDIO_CPP_AUDIO_TYPES,
   audioCppDictationModelFor,
@@ -18,7 +16,6 @@ import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
 
-/** What the row is, for the icon and label. */
 export type LoadedModelKind =
   | "text"
   | "tts"
@@ -27,7 +24,6 @@ export type LoadedModelKind =
   | "stt"
   | "embedding";
 
-/** Which runtime holds the weights, so which endpoint releases them. */
 export type LoadedModelSource =
   | "chat"
   | "image"
@@ -38,20 +34,18 @@ export type LoadedModelSource =
 export type SttEngine = "transformers" | "mtmd" | "gguf" | "audiocpp";
 
 export type LoadedModelEntry = {
-  /** Stable across polls, so a row does not remount mid-eject. */
   id: string;
   kind: LoadedModelKind;
   source: LoadedModelSource;
   name: string;
   label?: string;
   servingCheckpoint?: string;
+  residentLoadId?: string;
   residentMib?: number;
   residentOnGpu?: boolean;
   /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
-  /** One short line: quantisation, family, device. */
   detail: string;
-  /** Only on a `tts` row: the Audio page workflows that run the model, first one first. */
   workflows?: AudioWorkflowId[];
   sttEngine?: SttEngine;
   inactive?: boolean;
@@ -78,15 +72,7 @@ const STT_ENGINE_LABELS: Record<SttEngine, string> = {
   audiocpp: "GGUF",
 };
 
-/**
- * Where a row's model is actually used, so clicking it goes there. Keyed on the
- * runtime holding the weights rather than the kind: a Whisper checkpoint in the
- * chat slot belongs to Chat, while the dictation sidecars belong to Voice.
- *
- * An audio model in the chat slot opens the Audio page on its workflow, since
- * Chat refuses it. The dictation sidecars are shared with chat dictation, so
- * they open the settings tab that drives them.
- */
+/** Where a row's model is used, keyed on the runtime holding the weights, not the model kind. */
 export type LoadedModelTarget =
   | {
       open: "route";
@@ -102,8 +88,7 @@ export function loadedModelTarget(
   currentAudioWorkflow?: AudioWorkflowId,
 ): LoadedModelTarget {
   if (source === "chat" && workflows?.length) {
-    // An Audio page already on a workflow this model runs stays there: switching it would
-    // also stop a generation running on that workflow.
+    // Switching workflow would stop a generation running on it.
     if (currentAudioWorkflow && workflows.includes(currentAudioWorkflow)) {
       return { open: "route", to: "/audio", label: "Audio" };
     }
@@ -153,11 +138,6 @@ export function loadedModelKindLabel(
   );
 }
 
-/**
- * Join the known parts, so no row shows a stray separator, and drop repeats:
- * the llama.cpp and whisper.cpp dictation sidecars report their engine name as
- * the device, which would otherwise print twice.
- */
 function joinDetail(...parts: (string | null | undefined)[]): string {
   const seen = new Set<string>();
   const kept: string[] = [];
@@ -210,8 +190,6 @@ function residentVulkanMib(value: unknown): { residentVulkanMib?: Record<string,
   return Object.keys(sizes).length > 0 ? { residentVulkanMib: sizes } : {};
 }
 
-/** Rows for whatever the chat runtime holds. `audio_type` splits TTS and whisper
- *  out of the chat row: same picker, but neither answers prompts. */
 export function describeInferenceStatus(
   status: InferenceStatusResponse | null,
 ): LoadedModelEntry[] {
@@ -220,8 +198,7 @@ export function describeInferenceStatus(
   const active = status.active_model;
   if (active) {
     const audioType = status.audio_type ?? null;
-    // is_audio means TTS here (see mlx_inference); whisper is ASR and audio_vlm is a chat model,
-    // so only the remaining audio types belong under Speech.
+    // is_audio means TTS here, except whisper (ASR) and audio_vlm (chat).
     const isTts =
       Boolean(status.is_audio) &&
       audioType !== "whisper" &&
@@ -230,7 +207,7 @@ export function describeInferenceStatus(
     const audioWorkflows = (status.audio_workflows ?? []).filter(
       isAudioWorkflowId,
     );
-    // The GGUF audio runtime reports is_gguf false, but it serves GGUFs too.
+    // The GGUF audio runtime reports is_gguf false.
     const runtime =
       status.is_gguf || AUDIO_CPP_AUDIO_TYPES.has(audioType ?? "")
         ? "GGUF"
@@ -243,7 +220,6 @@ export function describeInferenceStatus(
       id: `chat:${active}`,
       kind: isTts ? "tts" : isStt ? "stt" : "text",
       source: "chat",
-      // An older backend sends no workflows: the audio type still tells Music from Speak.
       ...(isTts
         ? {
             workflows:
@@ -263,7 +239,6 @@ export function describeInferenceStatus(
       ...residentVulkanMib(status.resident_vulkan_mib),
     });
   }
-  // /status reports the whole load, so loads started in another tab still show.
   for (const name of status.loading ?? []) {
     if (entries.some((entry) => entry.name === name)) continue;
     entries.push({
@@ -275,14 +250,13 @@ export function describeInferenceStatus(
       loading: true,
     });
   }
-  // Matched by checkpoint, which /unload routes on: two local files can share a label.
+  // Match by checkpoint, which /unload routes on; labels can collide.
   const serving = status.serving ?? [];
   const checkpoints = status.serving_checkpoints ?? [];
   const activeCheckpoint = status.model_identifier || active;
   for (let i = 0; i < serving.length; i++) {
     const name = serving[i];
     const checkpoint = checkpoints[i] || name;
-    // By checkpoint when both are known: a kept model may share the active one's label.
     const isActive =
       checkpoints[i] && status.model_identifier
         ? checkpoint === status.model_identifier
@@ -305,8 +279,6 @@ export function describeInferenceStatus(
       shown.label = `${active}:${status.gguf_variant}`;
     }
   }
-  // Only the Transformers backend caches past the active model, but it is memory
-  // nothing else surfaces or releases.
   for (const name of status.loaded ?? []) {
     if (name === active) continue;
     if (entries.some((entry) => entry.name === name)) continue;
@@ -327,7 +299,7 @@ export function withServingResident(
   status: InferenceStatusResponse | null,
 ): LoadedModelEntry {
   if (!status || !entry.servingCheckpoint) return entry;
-  // By checkpoint when known: the primary wins a routing tie and may share this row's label.
+  // Match by checkpoint: the primary may share this row's label.
   const answered = status.model_identifier
     ? status.model_identifier === entry.servingCheckpoint
     : status.active_model === entry.name;
@@ -340,7 +312,6 @@ export function withServingResident(
   };
 }
 
-/** Unrecognised values are shown upper-cased, which keeps quants like "Q8_0" readable. */
 export function precisionLabel(value: string | null | undefined): string | null {
   if (!value || value === "none") return null;
   const known: Record<string, string> = {
@@ -376,14 +347,15 @@ export function describeDiffusionStatus(
       kind: "image",
       source: "image",
       name: status.repo_id,
+      ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
-        // Only when the GGUF ran: a dense fast path replaces it with a torchao build.
+        // A dense fast path replaces the GGUF with a torchao build.
         isGguf && !status.transformer_quant ? "GGUF" : null,
-        // `dtype` is the compute dtype (bf16 on every CUDA load), so prefer the actual quant.
+        // `dtype` is compute dtype, so prefer the actual quant.
         precisionLabel(status.transformer_quant) ??
           precisionLabel(status.gguf_variant) ??
           precisionLabel(status.dtype),
@@ -404,13 +376,14 @@ export function describeVideoStatus(
       kind: "video",
       source: "video",
       name: status.repo_id,
+      ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
         status.model_kind === "gguf" || status.gguf_variant ? "GGUF" : null,
-        // `dtype` is compute precision, so it would label a Q4_K_M as BF16.
+        // `dtype` is compute precision, so it goes last.
         precisionLabel(status.gguf_variant) ??
           precisionLabel(status.transformer_quant) ??
           precisionLabel(status.dtype),
@@ -458,7 +431,7 @@ export function describeSttStatus(
       kind: "stt",
       source: "stt",
       name: block.loaded_model,
-      // The audio runtime reports its own name as the device, which is not one.
+      // The audio.cpp runtime reports its own name as the device.
       detail: joinDetail(
         STT_ENGINE_LABELS[engine],
         engine === "audiocpp" && block.device?.startsWith("audio.cpp")
@@ -498,7 +471,6 @@ export function mergeLoadedModels(
   return merged;
 }
 
-/** Optimistic rows for loads announced before the 5s poll; a status row always wins. */
 export function withPendingLoads(
   rows: LoadedModelEntry[],
   pending: Map<LoadedModelSource, string | null>,
@@ -506,8 +478,7 @@ export function withPendingLoads(
   if (pending.size === 0) return rows;
   const extra: LoadedModelEntry[] = [];
   for (const [source, model] of pending) {
-    // A status row wins only for the same load: images and video keep the old pipeline resident
-    // while the new one downloads. A loading row always wins, to avoid double announcements.
+    // A status row wins only if loading or for the same load; images/video keep the old pipeline while downloading.
     if (
       rows.some(
         (row) =>
@@ -592,6 +563,7 @@ export function sameLoadedModels(
       entry.loading === other.loading &&
       entry.sttEngine === other.sttEngine &&
       entry.servingCheckpoint === other.servingCheckpoint &&
+      entry.residentLoadId === other.residentLoadId &&
       entry.residentMib === other.residentMib &&
       entry.residentOnGpu === other.residentOnGpu &&
       JSON.stringify(entry.residentVulkanMib ?? null) ===
@@ -601,13 +573,15 @@ export function sameLoadedModels(
   });
 }
 
-export type LoadedModelsCardState = "rows" | "otherAccount" | "empty" | null;
+export type LoadedModelsCardState = "rows" | "otherAccount" | "empty" | "reconnecting" | null;
 
 export function loadedModelsCardState(
   rowCount: number,
   heldByOther: boolean,
   justEnabled: boolean,
+  statusUnavailable = false,
 ): LoadedModelsCardState {
+  if (statusUnavailable) return "reconnecting";
   if (rowCount > 0) return "rows";
   if (heldByOther) return "otherAccount";
   return justEnabled ? "empty" : null;

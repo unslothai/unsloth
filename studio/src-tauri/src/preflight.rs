@@ -69,8 +69,7 @@ fn stale_reason(managed: &ManagedProbe, reason: &str) -> String {
     reason.to_string()
 }
 
-/// While our own install/update/repair runs, the probe reads a half-written environment, so
-/// acting on it would mutate over the running operation.
+/// Our running install, update or repair leaves a half-written env; never mutate over it.
 pub fn busy_managed_environment(result: DesktopPreflightResult) -> DesktopPreflightResult {
     let disposition = match result.disposition {
         DesktopPreflightDisposition::AttachedReady
@@ -199,34 +198,6 @@ fn choose_owned_transitional_preflight(
     }
 }
 
-fn choose_ownerless_spawned_preflight(
-    managed: &ManagedProbe,
-    backend: &BackendProbe,
-    port: Option<u16>,
-) -> DesktopPreflightResult {
-    match (port, backend) {
-        (Some(owned_port), BackendProbe::Ready { port }) if owned_port == *port => {
-            DesktopPreflightResult {
-                disposition: DesktopPreflightDisposition::OwnedReady,
-                reason: None,
-                port: Some(*port),
-                can_auto_repair: false,
-                managed_bin: managed_bin_for_result(managed),
-            }
-        }
-        (Some(owned_port), BackendProbe::Old { port, reason }) if owned_port == *port => {
-            DesktopPreflightResult {
-                disposition: DesktopPreflightDisposition::OwnedStale,
-                reason: Some(stale_reason(managed, reason)),
-                port: Some(*port),
-                can_auto_repair: stale_auto_repair(managed),
-                managed_bin: managed_bin_for_result(managed),
-            }
-        }
-        _ => choose_owned_transitional_preflight(managed, port),
-    }
-}
-
 fn mutation_blocker_from_probe(
     probe: BackendProbe,
     live_local_backend: &dyn Fn(u16) -> Option<u32>,
@@ -235,8 +206,7 @@ fn mutation_blocker_from_probe(
         BackendProbe::ExternalConflict { port, reason } => {
             Some(ExternalBackendConflict { port, reason })
         }
-        // An id-less backend may be this install from a terminal or a remote one over a port forward;
-        // the local per-port record, not the port, tells them apart.
+        // The per-port record tells an id-less local backend from a forwarded one.
         BackendProbe::Unrelated { port, reason } => match live_local_backend(port) {
             Some(pid) => {
                 info!("Desktop preflight: mutation blocked by local backend {pid} on port {port}");
@@ -267,16 +237,19 @@ pub async fn mutation_blocking_backend_ignoring(
 }
 
 /// Whether `port` still serves a backend the app would attach to; the probe sends no real secret.
-pub async fn attachable_backend_on(port: u16) -> bool {
-    backend::probe_backend_ports(&[])
-        .await
-        .iter()
-        .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
+pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> bool {
+    matches!(
+        backend::probe_backend_port(port, timeout).await,
+        BackendProbe::Ready { .. }
+    )
 }
 
-pub async fn desktop_preflight_result() -> DesktopPreflightResult {
-    let (managed, backend) = tokio::join!(probe_managed_install(), probe_existing_backends(&[]));
-    choose_preflight(managed, backend)
+/// Never starts the managed install's CLI.
+pub async fn attached_backend_port() -> Option<u16> {
+    match probe_existing_backends(&[]).await {
+        BackendProbe::Ready { port } => Some(port),
+        _ => None,
+    }
 }
 
 pub async fn desktop_preflight_result_with_state(
@@ -298,20 +271,8 @@ pub async fn desktop_preflight_result_with_state(
     );
 
     if let Some(snapshot) = crate::process::owned_backend_snapshot(state)? {
-        let Some(owner) = snapshot.owner.clone() else {
-            // Fallback for legacy ownerless handles: wait for full health so auth is ready.
-
-            let probe = match snapshot.port {
-                Some(port) => backend::probe_ownerless_spawned_backend(port).await,
-                None => backend,
-            };
-            return Ok((
-                choose_ownerless_spawned_preflight(&managed, &probe, snapshot.port),
-                None,
-            ));
-        };
         match crate::desktop_backend_owner::probe_owned_backend_state(
-            owner,
+            snapshot.owner,
             snapshot.port,
             snapshot.is_adopted,
         )
@@ -353,8 +314,7 @@ pub async fn desktop_preflight_result_with_state(
                     );
                     return Ok((choose_preflight(managed, backend), None));
                 }
-                // Clear only a child that actually exited: a portless handle is usually a cold start,
-                // but a dead child whose stdout never hit EOF would otherwise block every launch.
+                // A dead child with no stdout EOF would block every launch.
                 if crate::process::clear_spawned_backend_if_exited(
                     state,
                     snapshot.generation,
@@ -544,20 +504,8 @@ mod tests {
                 },
             },
         );
-        let ownerless = choose_ownerless_spawned_preflight(
-            &busy,
-            &BackendProbe::Old {
-                port: 8000,
-                reason: "backend_outdated".to_string(),
-            },
-            Some(8000),
-        );
 
-        for result in [
-            owned,
-            ownerless,
-            choose_preflight(busy, BackendProbe::Missing),
-        ] {
+        for result in [owned, choose_preflight(busy, BackendProbe::Missing)] {
             assert!(!result.can_auto_repair, "{result:?}");
             assert_eq!(
                 result.reason.as_deref(),
@@ -635,43 +583,31 @@ mod tests {
                 },
             )
         };
-        let ownerless = |managed: &ManagedProbe| {
-            choose_ownerless_spawned_preflight(
-                managed,
-                &BackendProbe::Old {
-                    port: 8000,
-                    reason: "backend_outdated".to_string(),
-                },
-                Some(8000),
-            )
-        };
 
         for managed in &unreachable {
             assert!(managed_profile_unreachable(managed), "{managed:?}");
             assert!(!stale_auto_repair(managed), "{managed:?}");
-            for result in [owned(managed), ownerless(managed)] {
-                assert_eq!(result.disposition, DesktopPreflightDisposition::OwnedStale);
-                assert_eq!(result.port, Some(8000));
-                assert!(!result.can_auto_repair, "{managed:?}");
-                assert_eq!(
-                    result.reason.as_deref(),
-                    Some(managed::WORKING_DIRECTORY_UNAVAILABLE),
-                    "{managed:?}"
-                );
-            }
+            let result = owned(managed);
+            assert_eq!(result.disposition, DesktopPreflightDisposition::OwnedStale);
+            assert_eq!(result.port, Some(8000));
+            assert!(!result.can_auto_repair, "{managed:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some(managed::WORKING_DIRECTORY_UNAVAILABLE),
+                "{managed:?}"
+            );
         }
 
         for managed in &reachable {
             assert!(!managed_profile_unreachable(managed), "{managed:?}");
             assert_eq!(stale_auto_repair(managed), release_auto_repair());
-            for result in [owned(managed), ownerless(managed)] {
-                assert_eq!(result.can_auto_repair, release_auto_repair(), "{managed:?}");
-                assert_eq!(
-                    result.reason.as_deref(),
-                    Some("backend_outdated"),
-                    "{managed:?}"
-                );
-            }
+            let result = owned(managed);
+            assert_eq!(result.can_auto_repair, release_auto_repair(), "{managed:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("backend_outdated"),
+                "{managed:?}"
+            );
         }
     }
 
@@ -821,8 +757,7 @@ mod tests {
     struct ManagedCapabilityCacheHome {
         path: PathBuf,
         previous: Option<std::ffi::OsString>,
-        /// Held while the override is installed: env writes must happen under `PROCESS_ENV_LOCK`.
-        /// Declared last so it outlives the restore in `Drop`.
+        /// Declared last so the env lock outlives the restore in `Drop`.
         _env: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -951,8 +886,6 @@ exit 1
         let _cache_home = ManagedCapabilityCacheHome::new("cache-hit");
 
         remove_managed_capability_cache();
-        // `modeh`/`modecap` break -h and the capability probe: -h runs every time, the capability
-        // probe only on a cold cache.
         let fake = fake_cli(
             "cap-cache-hit",
             r#"#!/bin/sh
@@ -1294,6 +1227,78 @@ exit 1
         fs::write(&fail_once, "").unwrap();
         install_launch_cli_probe_like_setup(bin.clone());
         assert!(ready(probe_managed_bin(bin.clone()).await));
+        assert_eq!(capability_calls(), 2, "{}", read_calls());
+
+        remove_managed_capability_cache();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tree_changed_while_the_launch_help_runs_is_not_admitted_on_the_launch_answer() {
+        use std::fs;
+
+        let _cache_guard = MANAGED_CAPABILITY_CACHE_TEST_LOCK.lock().await;
+        let _cache_home = ManagedCapabilityCacheHome::new("launch-capability-stale");
+        remove_managed_capability_cache();
+        let fake = fake_cli(
+            "launch-capability-stale",
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.calls"
+if [ "$1" = "-h" ]; then
+  i=0
+  while [ ! -f "$0.release" ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 100 ]; then exit 42; fi
+    sleep 0.1
+  done
+  exit 0
+fi
+if [ "$1" = "studio" ] && [ "$2" = "desktop-capabilities" ] && [ "$3" = "--json" ]; then
+  if [ -f "$0.broken" ]; then
+    printf '{"desktop_protocol_version":1,"desktop_manageability_version":2,"supports_api_only":true,"supports_provision_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_install_ok":false,"studio_install_reason":"studio_install_incomplete","version":"2026.8.4"}'
+  else
+    printf '{"desktop_protocol_version":1,"desktop_manageability_version":2,"supports_api_only":true,"supports_provision_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_install_ok":true,"version":"2026.8.4"}'
+  fi
+  exit 0
+fi
+exit 1
+"#,
+        );
+        let bin = fake.bin.clone();
+        let calls = bin.with_extension("calls");
+        let read_calls = || fs::read_to_string(&calls).unwrap_or_default();
+        let capability_calls = || {
+            read_calls()
+                .matches("studio desktop-capabilities --json\n")
+                .count()
+        };
+
+        install_launch_cli_probe_like_setup(bin.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while capability_calls() == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(capability_calls(), 1, "{}", read_calls());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // An update changes the tree after the preflight fingerprints it, before `-h` finishes.
+        let change_tree_then_release_help = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            fs::write(fake.dir.join("uv.lock"), "changed").unwrap();
+            fs::write(bin.with_extension("broken"), "").unwrap();
+            fs::write(bin.with_extension("release"), "").unwrap();
+        };
+        let (probe, ()) = tokio::join!(
+            probe_managed_bin(bin.clone()),
+            change_tree_then_release_help
+        );
+        match probe {
+            ManagedProbe::Stale { reason, .. } => {
+                assert_eq!(reason, "studio_install_incomplete", "{}", read_calls())
+            }
+            other => panic!("expected Stale for the changed tree, got {other:?}"),
+        }
+        assert_eq!(read_calls().matches("-h\n").count(), 1, "{}", read_calls());
         assert_eq!(capability_calls(), 2, "{}", read_calls());
 
         remove_managed_capability_cache();

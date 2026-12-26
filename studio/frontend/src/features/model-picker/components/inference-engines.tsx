@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +28,7 @@ import {
 } from "@/hooks/use-gpu-info";
 import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
@@ -60,6 +62,7 @@ const PRECISION_LABELS = [
 ] as const;
 // Ceilings below Studio's measured budget; it never raises the engine past what is free.
 const GPU_MEMORY_LIMITS = [0.95, 0.9, 0.8, 0.7, 0.5, 0.3] as const;
+const STRATA_PARALLEL_CHOICES = [1, 2, 4, 8, 16, 32, 64] as const;
 
 export function EngineInstall({
   engine,
@@ -135,7 +138,7 @@ export function EngineInstall({
     } catch (err) {
       useAfterInstall.current = false;
       setAutoConfirm(true);
-      setError(err instanceof Error ? err.message : "Engine operation failed");
+      setError(err instanceof Error ? err.message : t("modelConfigPage.helpers.engineOperationFailed"));
     } finally {
       setBusy(false);
     }
@@ -283,7 +286,7 @@ export function EngineInstall({
       )}
       {failed && (
         <details>
-          <summary>{t("managedEngines.details")}</summary>
+          <DisclosureSummary className="w-fit">{t("managedEngines.details")}</DisclosureSummary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-ui-11">
             {engine.job.message}
           </pre>
@@ -451,6 +454,10 @@ export function InferenceEnginePicker({
   onSeedChange,
   onGpuChange,
   isGguf = false,
+  mtp = "auto",
+  onMtpChange,
+  parallelRequests = null,
+  onParallelRequestsChange,
 }: {
   expanded: boolean;
   value: InferenceEngine;
@@ -473,6 +480,10 @@ export function InferenceEnginePicker({
   // Physical cards, or CUDA devices on an R570+ MIG host: the kind the listed cards carry.
   onGpuChange: (ids: number[], indexKind: GpuIndexKind | null) => void;
   isGguf?: boolean;
+  mtp?: "auto" | "on" | "off";
+  onMtpChange?: (mtp: "auto" | "on" | "off") => void;
+  parallelRequests?: number | null;
+  onParallelRequestsChange?: (count: number | null) => void;
 }) {
   const { engines: allEngines, error } = useEngines();
   const engines = enginesForModel(allEngines, { isGguf });
@@ -491,8 +502,7 @@ export function InferenceEnginePicker({
   useEffect(() => {
     onReadyChange(ready);
   }, [ready, onReadyChange]);
-  // A precision kept from another GPU (INT4 saved on NVIDIA, opened on AMD) resets once the
-  // engine's status says it is unsupported, not only on an engine switch.
+  // Resets an unsupported precision once engine status says so, not only on an engine switch.
   useEffect(() => {
     if (!selected) return;
     const kept = precisionAfterEngineSwitch(precision, selected);
@@ -516,7 +526,7 @@ export function InferenceEnginePicker({
         <span>{t("managedEngines.picker")}</span>
         {showInstallNotice && allBlocked ? (
           <span className="pe-2 text-ui-13 text-muted-foreground">
-            {needsFallback && selected ? nameOf(selected) : "llama.cpp"}
+            {needsFallback && selected ? nameOf(selected) : UNSLOTH_LLAMA_CPP_NAME}
           </span>
         ) : (
           <Select
@@ -801,6 +811,80 @@ export function InferenceEnginePicker({
                 </div>
                 <p className="text-ui-12 text-muted-foreground">
                   {t("managedEngines.seedHelp")}
+                </p>
+              </div>
+            </>
+          )}
+          {selected.engine === "strata" && (
+            <>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.strataMtp")}</span>
+                  <Select
+                    value={mtp}
+                    onValueChange={(value) => onMtpChange?.(value as typeof mtp)}
+                  >
+                    <SelectTrigger
+                      className="w-44"
+                      aria-label={t("managedEngines.strataMtp")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("managedEngines.strataAuto")}
+                      </SelectItem>
+                      <SelectItem value="on">
+                        {t("managedEngines.strataOn")}
+                      </SelectItem>
+                      <SelectItem value="off">
+                        {t("managedEngines.strataOff")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.strataMtpHelp")}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.strataParallel")}</span>
+                  <Select
+                    value={parallelRequests == null ? "auto" : String(parallelRequests)}
+                    onValueChange={(value) =>
+                      onParallelRequestsChange?.(
+                        value === "auto" ? null : Number(value),
+                      )
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-44"
+                      aria-label={t("managedEngines.strataParallel")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("managedEngines.strataAuto")}
+                      </SelectItem>
+                      {[
+                        ...new Set([
+                          ...STRATA_PARALLEL_CHOICES,
+                          ...(parallelRequests == null ? [] : [parallelRequests]),
+                        ]),
+                      ]
+                        .sort((a, b) => a - b)
+                        .map((count) => (
+                          <SelectItem key={count} value={String(count)}>
+                            {count}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.strataParallelHelp")}
                 </p>
               </div>
             </>

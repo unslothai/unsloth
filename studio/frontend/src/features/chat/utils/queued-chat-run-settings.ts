@@ -4,6 +4,7 @@
 import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -15,14 +16,15 @@ const QUEUED_SETTING_KEYS = [
   "reasoningEffortLevels",
   "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -30,6 +32,7 @@ const QUEUED_SETTING_KEYS = [
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
+  "pillsUnderResearch",
   "researchWebsitePolicy",
   "researchMcpSources",
   "researchModelTimeoutSeconds",
@@ -40,7 +43,6 @@ const QUEUED_SETTING_KEYS = [
   "ragAutoInject",
   "ragAutoInjectMinScore",
   "loadedContextLength",
-  // A queued local turn is served by the model it was queued against; keeps GGUF compaction policy.
   "loadedIsGguf",
   "loadedIsMlx",
   "loadedEngine",
@@ -50,9 +52,11 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
-  // A queued send keeps the tab-close choice it was sent with, like every setting above.
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   "keepRunningWhenTabClosed",
-  // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
   "activePresetSource",
   "presetEditedKeys",
 ] as const;
@@ -64,10 +68,13 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
-  // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
+  // Sampling keys the chat itself held at queue time; the load's recommendation cannot replace them.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
-  // When the turn was decided: a pick made after queueing outranks this turn's model.
+  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
+  chatThinking?: boolean;
+  // A model pick made after this time outranks the turn's model.
   modelIntent?: number;
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -84,6 +91,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatThinking?: boolean;
     modelIntent?: number;
   },
 ): QueuedChatRunSettings {
@@ -93,8 +101,12 @@ export function snapshotQueuedChatRunSettings(
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
   }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.chatThinking !== undefined) {
+    snapshot.chatThinking = options.chatThinking;
   }
   if (options?.modelIntent !== undefined) {
     snapshot.modelIntent = options.modelIntent;
@@ -189,12 +201,6 @@ export function discardQueuedChatRunSettingsForThread(
   }
 }
 
-export function hasQueuedChatRunSettings(threadId?: string | null): boolean {
-  return Boolean(
-    threadId && pendingSettings.some((entry) => entry.threadIds.has(threadId)),
-  );
-}
-
 export function consumeQueuedChatRunSettings(
   threadId?: string | null,
 ): QueuedChatRunSettings | null {
@@ -205,6 +211,6 @@ export function consumeQueuedChatRunSettings(
   if (index < 0) {
     return null;
   }
-  // Tool calls invoke the adapter repeatedly per run; the owning queue discards it when idle.
+  // Tool calls re-invoke the adapter; the queue discards this when idle.
   return pendingSettings[index].settings;
 }

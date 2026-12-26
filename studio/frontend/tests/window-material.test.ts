@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -85,7 +86,7 @@ test("the thread fades out under the see-through header of a background or macOS
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(
 		css,
-		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
+		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, var\(--thread-header-mask-stops\)\),/,
 	);
 });
 
@@ -93,7 +94,7 @@ test("the header fade covers both thread edges, unmasking only a classic scrollb
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(
 		css,
-		/\+ 1\.5rem\)\),\n    linear-gradient\(#000, #000\);\n  mask-size: 100% 100%, min\(var\(--thread-scrollbar-gutter, 10px\), var\(--classic-scrollbar-width, 0px\)\) 100%;\n  mask-position: 0 0, right;/,
+		/var\(--thread-header-mask-stops\)\),\n    linear-gradient\(#000, #000\);\n  mask-size: 100% 100%, min\(var\(--thread-scrollbar-gutter, 10px\), var\(--classic-scrollbar-width, 0px\)\) 100%;\n  mask-position: 0 0, right;/,
 	);
 });
 
@@ -183,27 +184,27 @@ test("the pinned caption strip stops at docked Run settings, whose glass runs to
 	const frame = /\[data-slot="sidebar-container"\]\[data-windows-glass-frame\]::before \{([^}]*)\}/.exec(css)?.[1] ?? "";
 	assert.ok(frame.includes("left top / calc(100% - var(--studio-chat-settings-docked-width, 0px)) var(--studio-custom-titlebar-height)"));
 	const glassFrame = 'html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready]';
-	const panel = new RegExp(glassFrame.replace(/[[\]()|]/g, "\\$&") + ' aside\\[data-slot="chat-settings-panel"\\] \\{([^}]*)\\}').exec(css)?.[1] ?? "";
-	assert.ok(panel.includes("--chat-settings-top: 0px;"), panel);
-	assert.ok(panel.includes("padding-top: var(--studio-custom-titlebar-height, 0px);"), panel);
+	const dockedPanel = glassFrame + ' aside[data-chat-settings-layout="docked"]';
+	assert.ok(sheet.includes('data-chat-settings-layout={dockSlot ? "popover" : "docked"}'));
+	assert.ok(!css.includes(glassFrame + ' aside[data-slot="chat-settings-panel"]'), "the browser popover must keep its own glass");
+	assert.ok(css.includes(dockedPanel + ' {\n  --chat-settings-top: 0px;\n  padding-top: var(--studio-custom-titlebar-height, 0px);\n  background: transparent;\n  -webkit-backdrop-filter: none;\n  backdrop-filter: none;\n  box-shadow: none;'));
 	assert.ok(css.includes(glassFrame + ' [data-slot="chat-settings-resize-handle"] {\n  top: var(--studio-custom-titlebar-height, 0px);'));
 	assert.ok(frame.includes("linear-gradient(black 0 0) right top / var(--studio-chat-settings-docked-width, 0px) 100% no-repeat"), frame);
 	assert.ok(frame.includes("background-attachment: fixed;"), frame);
-	assert.ok(css.includes('html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {\n  background: transparent;\n  -webkit-backdrop-filter: none;\n  backdrop-filter: none;\n  box-shadow: none;'));
-	assert.ok(css.includes('html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]::before {\n  -webkit-backdrop-filter: none;\n  backdrop-filter: none;'));
+	assert.ok(css.includes(dockedPanel + '::before {\n  -webkit-backdrop-filter: none;\n  backdrop-filter: none;'));
 	assert.ok(frame.includes("radial-gradient(circle at left bottom, transparent calc(var(--studio-run-settings-fillet) - 1px), black var(--studio-run-settings-fillet))"), frame);
 	assert.ok(frame.includes("calc(100vw - var(--studio-chat-settings-docked-width, 0px) - var(--studio-run-settings-fillet)) var(--studio-custom-titlebar-height)"), frame);
 	assert.ok(frame.includes("--studio-run-settings-fillet: min(var(--radius-md), var(--studio-chat-settings-docked-width, 0px));"), frame);
-	assert.ok(css.includes('html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {\n  border-left-color: transparent;'));
+	assert.ok(css.includes(dockedPanel + ' > [data-chat-settings-content] {\n  border-left-color: transparent;'));
 	assert.ok(sheet.includes('"var(--chat-settings-top, var(--studio-custom-titlebar-height, 0px))"'));
-	assert.match(sheet, /marginTop: CHAT_SETTINGS_TOP,/);
+	assert.match(sheet, /marginTop: dockSlot \? 0 : CHAT_SETTINGS_TOP,/);
 	assert.match(sheet, /'\[data-slot="sidebar-container"\]\[data-windows-glass-frame\]'/);
 	assert.match(sheet, /frame\?\.style\.setProperty\(\n\s*CHAT_SETTINGS_DOCKED_WIDTH_VAR,\n\s*`\$\{panel\.getBoundingClientRect\(\)\.width\}px`,/);
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(el\.matches\(STRIP_PANEL\)\) return true;/);
 	assert.match(lens, /const source = glassSource\(host\);/);
-	assert.match(lens, /'html\[data-glass\]\[data-sidebar-glass-frame\]/);
-	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && "border-l border-panel-edge"/);
+	assert.ok(lens.includes('html[data-glass][data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready]:not(.webkit-legacy-compositor) aside[data-chat-settings-layout="docked"]'));
+	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && !dockSlot && "border-l border-panel-edge"/);
 	assert.doesNotMatch(css, /chat-settings-panel"\] > div:last-child/);
 	assert.match(sheet, /attributeFilter: \["data-sidebar-glass-frame"\]/);
 	assert.doesNotMatch(sheet, /documentElement\.style\.setProperty\(CHAT_SETTINGS_DOCKED_WIDTH_VAR/);
@@ -328,15 +329,15 @@ test("glass gives the chat header's icon buttons the model picker's glass, not a
 	assert.match(page, /data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto/);
 	const titlebar = readFileSync(new URL("../src/components/tauri/window-titlebar.tsx", import.meta.url), "utf8");
 	assert.match(titlebar, /role="toolbar"\n\s*aria-label=\{t\("desktopShell\.navigation"\)\}\n\s*data-titlebar-nav=""/);
-	assert.match(page, /aria-label="New chat"\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
+	assert.match(page, /aria-label=\{t\("chatPage\.newChat"\)\}\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
 });
 
 test("docked Run settings rounds its top corner only while no pinned sidebar strip meets it", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const panel = String.raw`html\[data-glass\]\[data-chat-wallpaper-workspace-ready\]`;
-	assert.match(css, new RegExp(String.raw`${panel} aside\[data-slot="chat-settings-panel"\] \{\n  transition: border-top-left-radius \.2s ease;`));
-	assert.match(css, new RegExp(String.raw`${panel}:not\(\[data-sidebar-glass-frame\]\) aside\[data-slot="chat-settings-panel"\] \{\n  border-top-left-radius: min\(14px, var\(--studio-custom-titlebar-height, 0px\)\);`));
-	assert.match(css, new RegExp(String.raw`${panel} aside\[data-slot="chat-settings-panel"\] > \[data-chat-settings-content\] \{\n  border-top-left-radius: inherit;`));
+	assert.match(css, new RegExp(String.raw`${panel} aside\[data-chat-settings-layout="docked"\] \{\n  transition: border-top-left-radius \.2s ease;`));
+	assert.match(css, new RegExp(String.raw`${panel}:not\(\[data-sidebar-glass-frame\]\) aside\[data-chat-settings-layout="docked"\] \{\n  border-top-left-radius: min\(14px, var\(--studio-custom-titlebar-height, 0px\)\);`));
+	assert.match(css, new RegExp(String.raw`${panel} aside\[data-chat-settings-layout="docked"\] > \[data-chat-settings-content\] \{\n  border-top-left-radius: inherit;`));
 	const sidebar = readFileSync(new URL("../src/components/app-sidebar.tsx", import.meta.url), "utf8");
 	assert.match(sidebar, /data-windows-glass-frame=\{\(pinned && usesCustomTitlebar\) \|\| undefined\}/);
 	assert.match(sidebar, /const glassFrame = pinned && usesCustomTitlebar;\n\s*useEffect\(\(\) => \{\n\s*const el = document\.documentElement;\n\s*el\.toggleAttribute\("data-sidebar-glass-frame", glassFrame\);\n\s*return \(\) => el\.removeAttribute\("data-sidebar-glass-frame"\);/);
@@ -526,7 +527,7 @@ test("light glass pages keep the borders of boxed panels and select triggers", (
 
 test("light glass border clearing leaves focused and invalid fields their ring border", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	const cleared = [...css.matchAll(/([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
+	const cleared = [...css.matchAll(/(?<![^{}])([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
 	assert.ok(cleared.length >= 1);
 	for (const sel of cleared) assert.match(sel, /:focus-visible, \[aria-invalid="true"\]\)/, sel);
 });
@@ -640,8 +641,9 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	// A host that was only moving drops its lens when the motion flag clears.
 	assert.match(lens, /motion\.observe\(preview \? workspace : document\.body, \{ attributes: true, subtree: true, attributeFilter: \[GLASS_MOVING_ATTR\] \}\);/);
 	// The Desktop sidebar frame and layered panels draw their glass (and fill) on ::before.
-	assert.match(lens, /for \(const pseudo of \[null, "::before"\]\)/);
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	const still = readFileSync(new URL("../src/features/chat-background/static-glass.ts", import.meta.url), "utf8");
+	assert.match(still, /for \(const pseudo of \[null, "::before"\]\)/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
 	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
@@ -668,8 +670,7 @@ test("glass strength scales the blur and the fill of every glass surface, with n
 	assert.doesNotMatch(css, /max\(var\(--glass-blur\), \d+px\)/);
 	assert.doesNotMatch(css, /\+ 5px \+ var\(--glass-repaint/);
 	assert.doesNotMatch(css, /calc\(var\(--glass-blur\) \+ 8px\)/);
-	// Every backdrop blur on a glass surface reads the strength, except the clear (Transparent) theme's,
-	// and sticky headers, which frost their own panel's scrolled content rather than the wallpaper.
+	// Sticky headers are exempt: they frost panel content, not wallpaper.
 	const off: string[] = [];
 	for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
 		if (!/data-glass(?!-clear)/.test(selector) || /data-glass-clear|\.sticky|data-config-header-row|data-pinned-footer|data-glass-motion/.test(selector)) continue;
@@ -698,8 +699,7 @@ const glassCss = readFileSync(new URL("../src/index.css", import.meta.url), "utf
 const glassRootVar = (name: string) =>
 	new RegExp(`html\\[data-glass\\] \\{[^}]*--${name}: ([^;]+);`).exec(glassCss)?.[1] ?? assert.fail(`no --${name}`);
 
-// Evaluates a glass blur() argument from index.css at a slider value and material base blur (no repaint nudge).
-// Unset (as material.ts leaves them at 50%), --glass-level and --glass-strength take their CSS fallbacks.
+// Unset: the glass vars take CSS fallbacks, as at 50%.
 function glassBlurPx(expr: string, slider: number, base = 10, unset = false): number {
 	const env: Record<string, number> = { "glass-blur-base": base, "glass-repaint": 0 };
 	if (!unset) Object.assign(env, { "glass-level": slider / 100, "glass-strength": glassStrengthVars(slider).blur });
@@ -771,7 +771,7 @@ test("each lens portal is keyed by its host, so a host joining the list does not
 
 test("the lens tint copies the host's fill when only its ::before carries the blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /:not\(\[data-glass-layers\]\) \[data-slot="dialog-content"\]\[data-settings-dialog\] \{\s*-webkit-backdrop-filter: none;/);
 });
@@ -813,7 +813,7 @@ test("the Appearance preview composers wrap their prompt, so a lens can mount in
 test("a lens copy drops its blur while its host is moving, instead of falling back to the CSS blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"\] \}\);/);
+	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"\] \}\);/);
 	assert.match(lens, /for \(let node = host\.parentElement; node && node !== document\.body; node = node\.parentElement\)\s*motion\.observe\(node, \{ attributes: true, attributeFilter: \["style"\] \}\);/);
 	assert.match(lens, /motion\.disconnect\(\);/);
 });

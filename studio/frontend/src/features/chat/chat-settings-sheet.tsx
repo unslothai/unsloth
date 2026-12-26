@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
+import { createPortal } from "react-dom";
+import {
+  runSettingsPlace,
+  useInstructionsRequest,
+  useRunSettingsDock,
+} from "./stores/run-settings-dock";
+import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -56,12 +64,13 @@ import {
   useChatSettingsWidth,
 } from "@/hooks/use-chat-settings-width";
 import { useIsCompact } from "@/hooks/use-mobile";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
-import { Edit03Icon, LinkSquare02Icon, PanelRightIcon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
@@ -78,13 +87,13 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
-  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
 import { ensureServedWindow } from "./served-window-refresh";
 import { servedWindowsVersion, subscribeServedWindows } from "./served-windows";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
+import { useSystemPromptDraft } from "./hooks/use-system-prompt-draft";
 import {
   type ExternalProviderConfig,
   getExternalProviderApiKey,
@@ -128,11 +137,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -153,6 +161,30 @@ const SamplingFooter = lazy(() => import("./components/sampling-footer"));
 const CHAT_SETTINGS_TOP =
   "var(--chat-settings-top, var(--studio-custom-titlebar-height, 0px))";
 const CHAT_SETTINGS_DOCKED_WIDTH_VAR = "--studio-chat-settings-docked-width";
+const CHAT_SETTINGS_POPOVER_WIDTH = 420;
+const CHAT_SETTINGS_POPOVER_MIN = 300;
+const CHAT_SETTINGS_POPOVER_MAX = 640;
+const CHAT_SETTINGS_POPOVER_KEY = "unsloth_run_settings_popover_width";
+
+function clampPopoverWidth(width: number): number {
+  return Math.round(Math.min(CHAT_SETTINGS_POPOVER_MAX, Math.max(CHAT_SETTINGS_POPOVER_MIN, width)));
+}
+
+function storedPopoverWidth(): number {
+  try {
+    const value = Number(window.localStorage.getItem(CHAT_SETTINGS_POPOVER_KEY));
+    return value > 0 ? clampPopoverWidth(value) : CHAT_SETTINGS_POPOVER_WIDTH;
+  } catch {
+    return CHAT_SETTINGS_POPOVER_WIDTH;
+  }
+}
+
+function rememberPopoverWidth(width: number): void {
+  try {
+    window.localStorage.setItem(CHAT_SETTINGS_POPOVER_KEY, String(width));
+  } catch {
+  }
+}
 
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
@@ -161,7 +193,7 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -174,6 +206,8 @@ export function ParamSlider({
   valueSize,
   disabled,
   inline,
+  labelClassName,
+  sliderClassName,
   commitWhileDragging = false,
 }: {
   label: string;
@@ -188,6 +222,8 @@ export function ParamSlider({
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
+  labelClassName?: string;
+  sliderClassName?: string;
   commitWhileDragging?: boolean;
 }) {
   const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
@@ -203,7 +239,12 @@ export function ParamSlider({
   if (inline) {
     return (
       <div className="flex items-center gap-3">
-        <div className="flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5">
+        <div
+          className={cn(
+            "flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5",
+            labelClassName,
+          )}
+        >
           <span className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
             {label}
           </span>
@@ -214,7 +255,7 @@ export function ParamSlider({
           max={max}
           step={step}
           {...sliderProps}
-          className="min-w-0 flex-1"
+          className={cn("min-w-0 flex-1", sliderClassName)}
           disabled={disabled}
         />
         <NumericValueInput
@@ -263,7 +304,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
+}, ["onChange", "onDraft"]);
 
 const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
 
@@ -304,6 +345,7 @@ function saveCollapsibleOpen(label: string, open: boolean) {
 
 function CollapsibleSection({
   label,
+  stateKey = label,
   labelHref,
   headerAction,
   onLabelClick,
@@ -314,6 +356,8 @@ function CollapsibleSection({
   onRevealed,
 }: {
   label: string;
+  /** Saved open state is filed under this, so it survives a language change. */
+  stateKey?: string;
   /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
   labelHref?: string;
   headerAction?: ReactNode;
@@ -325,9 +369,10 @@ function CollapsibleSection({
   reveal?: boolean;
   onRevealed?: () => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(() => {
     const saved = loadCollapsibleState();
-    return Object.hasOwn(saved, label) ? saved[label] : defaultOpen;
+    return Object.hasOwn(saved, stateKey) ? saved[stateKey] : defaultOpen;
   });
   if (reveal && !open) setOpen(true);
   const sectionRef = useRef<HTMLDivElement>(null);
@@ -340,7 +385,7 @@ function CollapsibleSection({
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    saveCollapsibleOpen(label, next);
+    saveCollapsibleOpen(stateKey, next);
   };
 
   const headerClasses = cn(
@@ -370,7 +415,7 @@ function CollapsibleSection({
           <button
             type="button"
             onClick={toggle}
-            aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+            aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
             className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
           >
             <HugeiconsIcon
@@ -393,7 +438,7 @@ function CollapsibleSection({
             <button
               type="button"
               onClick={toggle}
-              aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+              aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
               className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
             >
               <HugeiconsIcon
@@ -425,7 +470,11 @@ function CollapsibleSection({
 
 interface ChatSettingsPanelProps {
   open: boolean;
+  /** Stays the same when a new chat gets its id. */
+  chatKey: string;
   onOpenChange?: (open: boolean) => void;
+  actionsBefore?: ReactNode;
+  actionsAfter?: ReactNode;
   modelConfig?: ReactNode;
   /** Rendered last, collapsed by default. */
   modelInfo?: ReactNode;
@@ -449,44 +498,51 @@ function specFallbackMessage({
 }): string {
   switch (reason) {
     case "mla_mtp_disabled":
-      return "MTP is disabled by default for this model architecture because it currently runs slower than standard decoding. Choose MTP in the model picker to force it.";
+      return translate("runSettings.specFallback.mlaMtpDisabled");
     case "mtp_partial_offload":
       // Not the default copy: this build supports MTP, and a Manual layer count is the user's choice.
-      return "With MTP on, part of this model would have to run on the CPU, where MTP's extra state costs more than the drafting wins back, so Auto turned it off for this load. Give the GPU room for every layer to get it back, or choose MTP in Settings to force it.";
+      return translate("runSettings.specFallback.mtpPartialOffload");
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
-      return `This model fits in VRAM but its ${drafter} drafter does not, so Auto kept your context window and turned ${drafter} off for this load. Choose ${drafter} in Settings to force it, at a smaller context.`;
+      return translate("runSettings.specFallback.drafterNoVram", { drafter });
     case "drafter_moe_spill":
-      return `Part of this model's experts already run from system RAM, and the ${drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned ${drafter} off for this load. Choose ${drafter} in Settings to force it.`;
+      return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
     case "runtime_error":
-      return `${drafter} could not start for this model, so it is running without speculative decoding. Lowering the context length or Parallel Slots can give it room.`;
+      return translate("runSettings.specFallback.runtimeError", { drafter });
     case "drafter_unloadable":
       // The file is present but unloadable as a draft, so neither placement nor network is the remedy.
-      return "This model's MTP drafter file cannot be loaded as a draft model, so it is running without MTP. The sidecar beside the model is a head-only file that llama.cpp cannot open on its own. Replace it with a self-contained mtp-*.gguf, then reload the model.";
+      return translate("runSettings.specFallback.drafterUnloadable");
+    case "drafter_not_published":
+      return translate("runSettings.specFallback.drafterNotPublished", { drafter });
+    case "mtp_not_in_model":
+      return translate("runSettings.specFallback.mtpNotInModel");
     case "drafter_not_found":
       if (drafter === "DSpark") {
         return isLocalGguf
-          ? "No matching DSpark sidecar was found. Place its dspark-*.gguf beside the model or in its dspark folder, then reload the model."
-          : "The DSpark sidecar could not be downloaded, so this model is running without speculative decoding. Check network or Hugging Face access, then reload it.";
+          ? translate("runSettings.specFallback.dsparkNotFoundLocal")
+          : translate("runSettings.specFallback.dsparkNotFoundRemote");
       }
       if (drafter === "DFlash") {
         return isLocalGguf
-          ? "No matching DFlash sidecar was found. Place its dflash-*.gguf beside the model, then reload the model."
-          : "The DFlash sidecar could not be downloaded, so this model is running without speculative decoding. Check network or Hugging Face access, then reload it.";
+          ? translate("runSettings.specFallback.dflashNotFoundLocal")
+          : translate("runSettings.specFallback.dflashNotFoundRemote");
       }
       return isLocalGguf
-        ? "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model."
-        : "This model supports MTP, but its drafter file could not be downloaded, so MTP is off and it falls back to n-gram speculative decoding where the llama.cpp build supports it. Check your network connection or Hugging Face access, then reload the model to retry the drafter.";
+        ? translate("runSettings.specFallback.mtpNotFoundLocal")
+        : translate("runSettings.specFallback.mtpNotFoundRemote");
     default:
-      return `${drafter} is not available in the installed llama.cpp build, so this model is running without it.${
-        updateAvailable ? " Update llama.cpp to enable it." : ""
+      return `${translate("runSettings.specFallback.notInBuild", { drafter })}${
+        updateAvailable ? ` ${translate("runSettings.specFallback.updateToEnable")}` : ""
       }`;
   }
 }
 
 export function ChatSettingsPanel({
   open,
+  chatKey,
   onOpenChange,
+  actionsBefore = null,
+  actionsAfter = null,
   modelConfig = null,
   modelInfo = null,
   isExternalModel = false,
@@ -500,7 +556,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -522,6 +579,11 @@ export function ChatSettingsPanel({
   const showPresencePenalty =
     !isExternalModel || Boolean(providerCapabilities?.presencePenalty);
   const isCompact = useIsCompact();
+  const slot = useRunSettingsDock((state) => state.slot);
+  const [placed, setPlaced] = useState(slot);
+  const dockSlot = runSettingsPlace(open, placed, slot);
+  if (placed !== dockSlot) setPlaced(dockSlot);
+  const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const loadedIsGguf = useChatRuntimeStore((s) => s.loadedIsGguf);
@@ -529,17 +591,50 @@ export function ChatSettingsPanel({
     (s) => s.activeNativePathToken,
   );
   useEffect(() => {
-    if (!open || isCompact) return;
+    const aside = asideRef.current;
+    const scroller = aside?.querySelector<HTMLElement>(".run-settings-scroll");
+    if (!open || isCompact || !dockSlot || !aside || !scroller) return;
+    const measure = () =>
+      aside.style.setProperty("--run-settings-scrollbar", `${scroller.offsetWidth - scroller.clientWidth}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => {
+      observer.disconnect();
+      aside.style.removeProperty("--run-settings-scrollbar");
+    };
+  }, [open, isCompact, dockSlot]);
+  useEffect(() => {
+    if (!open || isCompact || !dockSlot) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || asideRef.current?.contains(target)) return;
+      if (target.closest("[data-run-settings-toggle], [data-radix-popper-content-wrapper], [role=dialog]")) return;
+      onOpenChange?.(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) onOpenChange?.(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, isCompact, dockSlot, onOpenChange]);
+  useEffect(() => {
+    if (!open || isCompact || dockSlot) return;
     return watchChatSettingsInset(
       cornerInsets,
       asideRef.current,
       settingsWidth * settingsScale,
       uiSpaceScale,
     );
-  }, [open, isCompact, settingsWidth, settingsScale, uiSpaceScale]);
+  }, [open, isCompact, dockSlot, settingsWidth, settingsScale, uiSpaceScale]);
   useEffect(() => {
     const panel = asideRef.current;
-    if (!open || isCompact || !panel) return;
+    if (!open || isCompact || dockSlot || !panel) return;
     // On the strip, not <html>: an inherited root var restyles the thread every drag frame.
     let frame: HTMLElement | null = null;
     const apply = () => {
@@ -548,8 +643,10 @@ export function ChatSettingsPanel({
       );
       if (frame && frame !== next) {
         frame.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+        frame.removeAttribute("data-run-settings-docked");
       }
       frame = next;
+      frame?.setAttribute("data-run-settings-docked", "");
       // Unrounded: offsetWidth leaves a sub-pixel seam.
       frame?.style.setProperty(
         CHAT_SETTINGS_DOCKED_WIDTH_VAR,
@@ -567,8 +664,9 @@ export function ChatSettingsPanel({
       observer.disconnect();
       pinObserver.disconnect();
       frame?.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+      frame?.removeAttribute("data-run-settings-docked");
     };
-  }, [open, isCompact]);
+  }, [open, isCompact, dockSlot]);
   const currentCheckpoint = params.checkpoint;
   const activeModelIsLocal = useChatRuntimeStore(
     (s) => s.activeModelIsLocal,
@@ -597,8 +695,7 @@ export function ChatSettingsPanel({
     platformChatOnlyReason,
     platformMlxInference,
   );
-  // The backend's own classification: the native token survives a switch to a remote GGUF, and
-  // org/name.gguf is a repo id, not a file.
+  // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =
     isGguf && (activeModelIsLocal || isLocalModelPath(currentCheckpoint ?? ""));
   const maxContextLength = useChatRuntimeStore(
@@ -659,14 +756,20 @@ export function ChatSettingsPanel({
     if (result.ok) {
       const reloadHint = result.reloadRequired
         ? /reloaded/i.test(result.message ?? "")
-          ? " Your model was reloaded."
-          : ` Reload your model to enable ${speculativeDrafterLabel}.`
+          ? ` ${translate("runSettings.llama.modelReloaded")}`
+          : ` ${translate("runSettings.llama.reloadToEnable", { drafter: speculativeDrafterLabel })}`
         : "";
       toast.success(
-        `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,
+        `${translate("runSettings.llama.updated", {
+          tag: result.tag ?? translate("runSettings.llama.latestBuild"),
+        })}${reloadHint}`,
       );
     } else {
-      toast.error(`Update failed: ${result.error ?? "unknown error"}`);
+      toast.error(
+        translate("runSettings.llama.updateFailed", {
+          error: result.error ?? translate("runSettings.llama.unknownError"),
+        }),
+      );
     }
   }, [applyLlamaUpdate, speculativeDrafterLabel]);
   const loadedEffectiveContext = customContextLength ?? loadedContextLength;
@@ -718,8 +821,7 @@ export function ChatSettingsPanel({
       inheritedSystemPrompt() !== undefined,
   );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
-  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorDraft | null>(null);
+  const systemPromptDraft = useSystemPromptDraft(chatKey);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -743,7 +845,6 @@ export function ChatSettingsPanel({
     setSeedDraft(null);
   }, [currentCheckpoint, showSeed]);
   const systemPromptBoxRef = useRef<HTMLTextAreaElement>(null);
-  const [systemPromptOverflows, setSystemPromptOverflows] = useState(false);
   const promptObserverRef = useRef<ResizeObserver | null>(null);
   const measurePromptRef = useRef<() => void>(() => {});
   // Callback ref: the textarea remounts when the section reopens.
@@ -755,6 +856,8 @@ export function ChatSettingsPanel({
     // A drag resizes via a custom property without re-rendering.
     const observer = new ResizeObserver(() => measurePromptRef.current());
     observer.observe(node);
+    // The height is inline, so watch the frame: opening a panel changes the wrap width.
+    if (node.parentElement) observer.observe(node.parentElement);
     promptObserverRef.current = observer;
     measurePromptRef.current();
   }, []);
@@ -858,8 +961,6 @@ export function ChatSettingsPanel({
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
-  // Budget, duration and dedupe are knobs of Unsloth's own tool loop, which external turns run
-  // only when the provider supports Unsloth tools (`=== true`, the same test the request uses).
   const showStudioToolLoopControls =
     !isExternalModel ||
     providerModelSupportsStudioTools(
@@ -913,7 +1014,7 @@ export function ChatSettingsPanel({
     ) &&
     activeExternalProvider.providerType === "openai";
   const showFastModeControl =
-    activeExternalProvider != null &&
+    activeExternalProvider?.providerType === "anthropic" &&
     providerSupportsFastMode(
       activeExternalProvider.providerType,
       externalSelection?.modelId,
@@ -1010,7 +1111,7 @@ export function ChatSettingsPanel({
       setActivePreset(name);
       setActivePresetSource(getPresetSource(name));
       if (p.loadConfig && params.checkpoint) {
-        toast.info("Reload the model to apply load settings from this preset.");
+        toast.info(translate("runSettings.preset.reloadToApply"));
       }
     }
   }
@@ -1021,7 +1122,7 @@ export function ChatSettingsPanel({
     }
     const trimmed = rawName.trim();
     if (!trimmed) {
-      toast.error("Enter a preset name");
+      toast.error(translate("runSettings.preset.enterName"));
       return;
     }
     const usedNames = new Set([
@@ -1084,7 +1185,7 @@ export function ChatSettingsPanel({
   const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
-    setSystemPromptEditorDraft(null);
+    systemPromptDraft.open();
     const state = useChatRuntimeStore.getState();
     editorContext.current = {
       epoch: state.activeThreadEpoch,
@@ -1094,13 +1195,22 @@ export function ChatSettingsPanel({
     setSystemPromptEditorOpen(true);
   }
 
+  const instructionsAsked = useInstructionsRequest((state) => state.asked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a request opens it
+  useEffect(() => {
+    if (!instructionsAsked) return;
+    useInstructionsRequest.setState({ asked: false });
+    if (isCompact) onOpenChange?.(true);
+    openSystemPromptEditor();
+  }, [instructionsAsked]);
+
   async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
     const context = editorContext.current;
     function currentParams() {
       const state = useChatRuntimeStore.getState();
       if (state.activeThreadEpoch !== context.epoch || state.params.checkpoint !== context.checkpoint ||
           (state.params.systemPrompt ?? "") !== context.prompt) {
-        throw new Error("The chat or prompt changed. Reopen the editor before saving.");
+        throw new Error(translate("runSettings.systemPrompt.changed"));
       }
       return state.params;
     }
@@ -1160,12 +1270,14 @@ export function ChatSettingsPanel({
   useEffect(() => {
     measurePromptRef.current = () => {
       const el = systemPromptBoxRef.current;
-      setSystemPromptOverflows(
-        currentSystemPrompt.length > 0 &&
-          el != null &&
-          el.clientHeight > 0 &&
-          el.scrollHeight > el.clientHeight + 1,
-      );
+      if (!el || el.clientWidth === 0) {
+        return;
+      }
+      // Not `field-sizing: content`: WebKit (Desktop, Safari) lacks it.
+      el.style.height = "auto";
+      const full = el.scrollHeight;
+      const cap = Number.parseFloat(getComputedStyle(el).maxHeight);
+      el.style.height = `${Number.isFinite(cap) ? Math.min(full, cap) : full}px`;
     };
     measurePromptRef.current();
   }, [currentSystemPrompt, open]);
@@ -1182,40 +1294,37 @@ export function ChatSettingsPanel({
     <>
       <div className="hint-on-hover flex h-full min-h-0 flex-col">
       {/* Header outside the scroll area so the scrollbar never shifts the close button. */}
-      <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 bg-panel-surface pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(18px*var(--ui-space-scale,1))] pt-[var(--studio-chat-header-padding-top,11px)]">
-        {isCompact ? (
-          <span className="flex h-[var(--studio-chat-control-height,34px)] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
-            Run settings
-          </span>
-        ) : (
-          <>
-            <span className="flex h-[var(--studio-chat-control-height,34px)] flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
-              Run settings
-            </span>
+      <div className={cn("flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))] pr-[var(--studio-top-bar-end)] pt-[var(--studio-chat-header-padding-top,11px)]", dockSlot
+        ? "bg-transparent !pl-[calc(26px*var(--ui-space-scale,1))] !pr-[calc(26px*var(--ui-space-scale,1))] !pt-[calc(14px*var(--ui-space-scale,1))]"
+        : "bg-panel-surface")}>
+        <span className="flex h-[calc(30px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold tracking-[0em] dark:tracking-[0.015em] text-nav-fg">
+          <span className="truncate">{t("runSettings.title")}</span>
+        </span>
+        {isCompact || dockSlot ? null : (
+          <div className="flex items-center gap-1 *:shrink-0">
+            {actionsBefore}
             <Tooltip key={open ? "open" : "closed"}>
-                <TooltipPrimitive.Trigger asChild={true}>
+              <TooltipPrimitive.Trigger asChild={true}>
                 <button
                   type="button"
                   onClick={() => onOpenChange?.(false)}
-                  className="mt-[calc((var(--studio-chat-control-height,33px)-30px*var(--ui-space-scale,1))/2)] flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-label="Close run settings"
+                  aria-pressed={true}
+                  className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full bg-nav-surface-hover text-foreground transition-colors hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  aria-label={t("runSettings.close")}
                 >
                   <HugeiconsIcon
-                    icon={PanelRightIcon}
+                    icon={FilterHorizontalCircleIcon}
                     strokeWidth={1.75}
                     className="size-icon"
                   />
                 </button>
               </TooltipPrimitive.Trigger>
-              <TooltipContent
-                side="bottom"
-                sideOffset={6}
-                className="tooltip-compact"
-              >
-                Close run settings
+              <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+                {t("runSettings.close")}
               </TooltipContent>
             </Tooltip>
-          </>
+            {actionsAfter}
+          </div>
         )}
       </div>
 
@@ -1227,7 +1336,13 @@ export function ChatSettingsPanel({
           settingsFadeClass,
         )}
       >
-      <div className="px-[calc(18px*var(--ui-space-scale,1))] pt-3">
+      <div
+        className={cn(
+          "px-[calc(18px*var(--ui-space-scale,1))] pt-3",
+                dockSlot &&
+            "!pl-[calc(26px*var(--ui-space-scale,1))] !pr-[max(0px,calc(26px*var(--ui-space-scale,1)-var(--run-settings-scrollbar,0px)))] pb-4",
+        )}
+      >
         {characterChat && activeThreadId ? (
           <CollapsibleSection label={t("characters.panel.title")} defaultOpen={true} first={true} reveal={castReveal} onRevealed={consumeCastReveal}>
             <Suspense fallback={null}>
@@ -1236,7 +1351,7 @@ export function ChatSettingsPanel({
           </CollapsibleSection>
         ) : null}
         {(hasModelContent || modelConfig) && (
-              <CollapsibleSection label="Model" defaultOpen={true} first={!characterChat}>
+              <CollapsibleSection label={t("runSettings.sections.model")} stateKey="Model" defaultOpen={true} first={!characterChat}>
             <div className="flex flex-col gap-5">
               {modelConfig}
               {showSpecFallback && (
@@ -1257,7 +1372,7 @@ export function ChatSettingsPanel({
                       disabled={llamaUpdating}
                       data-test-id="mtp-update-button"
                     >
-                      {llamaUpdating ? "Updating..." : "Update llama.cpp"}
+                      {llamaUpdating ? t("runSettings.llama.updating") : t("runSettings.llama.update")}
                     </Button>
                   )}
                 </div>
@@ -1269,20 +1384,11 @@ export function ChatSettingsPanel({
               )}
               {showContextVramWarning && (
                 <p className="text-ui-11 text-amber-500">
-                  {isUnifiedMemory ? (
-                    <>
-                      Context window is above Unsloth&apos;s free-memory estimate
-                      ({maxContextLength?.toLocaleString()} tokens). It may
-                      still load, but macOS may have to compress or swap other
-                      apps and generation may slow down. Lower the context,
-                      leave it on Auto, or set the KV cache to q8_0.
-                    </>
-                  ) : (
-                    <>
-                      Context window exceeds the estimated VRAM capacity (
-                      {maxContextLength?.toLocaleString()} tokens). The
-                      model may use system RAM.
-                    </>
+                  {t(
+                    isUnifiedMemory
+                      ? "runSettings.context.aboveFreeMemory"
+                      : "runSettings.context.aboveVram",
+                    { count: maxContextLength?.toLocaleString() },
                   )}
                 </p>
               )}
@@ -1291,22 +1397,21 @@ export function ChatSettingsPanel({
         )}
 
         <CollapsibleSection
-          label="Preset"
+          label={t("runSettings.sections.preset")} stateKey="Preset"
           headerAction={
             <InfoHint>
-              Saving a preset also stores current load settings (
-              {loadSettingNames}).
+              {t("runSettings.preset.hint", { names: loadSettingNames })}
               {currentLoadSummary ? (
                 <>
                   {" "}
-                  Active now: {currentLoadSummary}.
+                  {t("runSettings.preset.activeNow", { summary: currentLoadSummary })}
                 </>
               ) : null}
               {activePresetLoadSummary &&
               activePresetLoadSummary !== currentLoadSummary ? (
                 <>
                   {" "}
-                  Saved in preset: {activePresetLoadSummary}.
+                  {t("runSettings.preset.savedInPreset", { summary: activePresetLoadSummary })}
                 </>
               ) : null}
             </InfoHint>
@@ -1319,7 +1424,7 @@ export function ChatSettingsPanel({
                   <DropdownMenuTrigger asChild={true}>
                 <div
                   className="w-full min-w-0 cursor-pointer outline-none focus-visible:outline-none"
-                  aria-label="Open preset list"
+                  aria-label={t("runSettings.preset.openList")}
                 >
                   <InputGroup className="panel-input-group">
                     <InputGroupInput
@@ -1339,7 +1444,7 @@ export function ChatSettingsPanel({
                         }
                         e.stopPropagation();
                       }}
-                      placeholder="Preset name"
+                      placeholder={t("runSettings.preset.namePlaceholder")}
                       maxLength={80}
                       autoComplete="off"
                       className={cn(
@@ -1347,7 +1452,7 @@ export function ChatSettingsPanel({
                         presetSaveState.isSaveReady &&
                           "placeholder:text-foreground/50",
                       )}
-                      aria-label="Inference preset name"
+                      aria-label={t("runSettings.preset.nameLabel")}
                     />
                     <InputGroupAddon
                       align="inline-end"
@@ -1402,10 +1507,10 @@ export function ChatSettingsPanel({
                 disabled={!(settingsHydrated && presetSaveState.canSubmit)}
                 variant={presetSaveState.isSaveReady ? "default" : "outline"}
                 size="sm"
-                title={presetSaveState.title}
-                aria-label={presetSaveState.title}
+                title={t(presetSaveState.titleKey, { name: presetSaveState.titleName ?? "" })}
+                aria-label={t(presetSaveState.titleKey, { name: presetSaveState.titleName ?? "" })}
               >
-                {presetSaveState.buttonLabel}
+                {presetSaveState.buttonLabel === "Saved" ? t("runSettings.preset.saved") : t("common.save")}
               </Button>
               <Button
                 type="button"
@@ -1417,27 +1522,26 @@ export function ChatSettingsPanel({
                 title={
                   activeCustomPreset
                     ? activeBuiltinPreset
-                      ? "Reset selected preset to built-in defaults"
-                      : "Delete selected preset"
-                    : "No saved override to delete"
+                      ? t("runSettings.preset.resetBuiltin")
+                      : t("runSettings.preset.deleteSelected")
+                    : t("runSettings.preset.nothingToDelete")
                 }
               >
-                Delete
+                {t("common.delete")}
               </Button>
             </div>
           </div>
         </CollapsibleSection>
 
         {showPromptCachingControl && activeExternalProvider ? (
-          <CollapsibleSection label="Provider" defaultOpen={true}>
+          <CollapsibleSection label={t("runSettings.sections.provider")} stateKey="Provider" defaultOpen={true}>
             <div className="flex min-h-8 items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-                  Prompt caching
+                  {t("runSettings.provider.promptCaching")}
                 </span>
                 <InfoHint>
-                      Reuse compatible prompt prefixes for lower latency and
-                      cost.
+                    {t("runSettings.provider.promptCachingHint")}
                 </InfoHint>
               </div>
               <Switch
@@ -1449,21 +1553,17 @@ export function ChatSettingsPanel({
                     enablePromptCaching: checked,
                   });
                 }}
-                aria-label="Enable prompt caching"
+                aria-label={t("runSettings.provider.enablePromptCaching")}
               />
             </div>
             {showPromptCacheTtlControl && promptCachingEnabled ? (
               <div className="flex min-h-8 items-center justify-between gap-3 pt-5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-                    Cache TTL
+                    {t("runSettings.provider.cacheTtl")}
                   </span>
                   <InfoHint>
-                    Anthropic exposes a 5 minute and a 1 hour ephemeral
-                        cache pool. The 1 hour pool costs 2x base input on write
-                        vs 1.25x for 5 minute, but reads stay 0.1x for both, so
-                        a single read landing more than 5 minutes after the
-                        write pays off the premium.
+                    {t("runSettings.provider.cacheTtlHint")}
                   </InfoHint>
                 </div>
                 <Select
@@ -1481,13 +1581,13 @@ export function ChatSettingsPanel({
                     icon={ChevronDownStandardIcon}
                     iconClassName="size-3.5"
                     className="panel-select-trigger shrink-0"
-                    aria-label="Prompt cache TTL"
+                    aria-label={t("runSettings.provider.cacheTtlLabel")}
                   >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="5m">5 minutes</SelectItem>
-                    <SelectItem value="1h">1 hour</SelectItem>
+                    <SelectItem value="5m">{t("runSettings.provider.fiveMinutes")}</SelectItem>
+                    <SelectItem value="1h">{t("runSettings.provider.oneHour")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1496,22 +1596,17 @@ export function ChatSettingsPanel({
               <div className="flex min-h-8 items-center justify-between gap-3 pt-5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-                    Fast mode
+                    {t("runSettings.provider.fastMode")}
                   </span>
                   <InfoHint>
-                    Research preview. Up to 2.5x higher output tokens per
-                    second on Claude Opus 5 and 4.8 at 2x standard Opus
-                    pricing.
-                    Switching between fast and standard invalidates the
-                    prompt cache and is incompatible with the Priority
-                    service tier.
+                    {t("runSettings.provider.fastModeHint")}
                   </InfoHint>
                 </div>
                 <Switch
                   className="shrink-0"
                   checked={Boolean(params.fastMode)}
                   onCheckedChange={set("fastMode")}
-                  aria-label="Fast mode"
+                  aria-label={t("runSettings.provider.fastMode")}
                 />
               </div>
             ) : null}
@@ -1519,7 +1614,7 @@ export function ChatSettingsPanel({
         ) : null}
 
         {showOpenAICodeExecSection && activeExternalProvider ? (
-          <CollapsibleSection label="Code Execution" defaultOpen={false}>
+          <CollapsibleSection label={t("runSettings.sections.codeExecution")} stateKey="Code Execution" defaultOpen={false}>
             <OpenAICodeExecSection
               provider={activeExternalProvider}
               apiKey={openAiApiKeyForSection}
@@ -1530,7 +1625,7 @@ export function ChatSettingsPanel({
         ) : null}
 
         <CollapsibleSection
-          label="System Prompt"
+          label={t("runSettings.sections.systemPrompt")} stateKey="System Prompt"
           defaultOpen={true}
           onLabelClick={openSystemPromptEditor}
           headerAction={
@@ -1541,7 +1636,7 @@ export function ChatSettingsPanel({
                   onClick={openSystemPromptEditor}
                   // 28px target laid out at the chevron's 14px.
                   className="nav-icon-btn -my-1.75 text-nav-icon-idle hover:bg-panel-surface-hover hover:text-black dark:hover:text-white"
-                  aria-label="Edit system prompt"
+                  aria-label={t("runSettings.systemPrompt.edit")}
                 >
                   <HugeiconsIcon
                     icon={Edit03Icon}
@@ -1555,75 +1650,74 @@ export function ChatSettingsPanel({
                 sideOffset={6}
                 className="tooltip-compact"
               >
-                Edit prompt
+                {t("runSettings.systemPrompt.editTooltip")}
               </TooltipContent>
             </Tooltip>
           }
         >
+          {threadScene ? (
+            <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
+            </p>
+          ) : (
           <div
-            className={cn(
-              "panel-text-surface h-20 w-full overflow-hidden corner-squircle",
-              systemPromptOverflows && "cursor-pointer",
-            )}
+            className="panel-text-surface w-full overflow-hidden !rounded-lg"
           >
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
-              onChange={(e) => set("systemPrompt")(e.target.value)}
-              onMouseDown={(e) => {
-                if (
-                  systemPromptOverflows &&
-                  document.activeElement !== e.currentTarget
-                ) {
-                  e.preventDefault();
-                  openSystemPromptEditor();
-                }
+              onChange={(e) => {
+                set("systemPrompt")(e.target.value);
+                systemPromptDraft.typedBeside();
               }}
-              placeholder="Example: You are a helpful assistant..."
-              aria-label="System prompt"
-              className={cn(
-                "block size-full resize-none bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground",
-                systemPromptOverflows && "cursor-pointer",
-              )}
+              rows={2}
+              placeholder={t("runSettings.systemPrompt.placeholder")}
+              aria-label={t("runSettings.systemPrompt.label")}
+              className={"system-prompt-box block min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground"}
             />
           </div>
+          )}
         </CollapsibleSection>
 
-        <CollapsibleSection label="Sampling" defaultOpen={true}>
+        <CollapsibleSection label={t("runSettings.sections.sampling")} stateKey="Sampling" defaultOpen={true}>
           <div className="flex flex-col gap-5">
             {showTemperature ? (
               <ParamSlider
-                label="Temperature"
+                label={t("runSettings.sampling.temperature")}
                 value={params.temperature}
                 min={0}
                 max={2}
                 step={0.01}
                 onChange={set("temperature")}
-                info="Controls randomness. Lower values make output focused and deterministic; higher values increase variety and creativity."
+                info={t("runSettings.sampling.temperatureInfo")}
               />
             ) : null}
             {showTopP ? (
               <ParamSlider
-                label="Top P"
+                label={t("runSettings.sampling.topP")}
                 value={params.topP}
                 min={0}
                 max={1}
                 step={0.01}
                 onChange={set("topP")}
-                format={(v) => (v === 1 ? "Off" : undefined)}
-                info="Nucleus sampling. Restricts choices to the smallest set of tokens whose cumulative probability reaches this threshold. 1.0 = off."
+                format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
+                info={t("runSettings.sampling.topPInfo")}
               />
             ) : null}
             {showTopK ? (
               <ParamSlider
-                label="Top K"
+                label={t("runSettings.sampling.topK")}
                 value={params.topK}
                 min={0}
                 max={100}
                 step={1}
                 onChange={set("topK")}
-                format={(v) => (v === 0 ? "Off" : undefined)}
-                info="Limits sampling to the K most likely tokens at each step. 0 = off."
+                format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+                info={t("runSettings.sampling.topKInfo")}
               />
             ) : null}
             {showMinP ? (
@@ -1636,25 +1730,25 @@ export function ChatSettingsPanel({
                         if (isMinPMode(value)) set("minPMode")(value);
                       }}
                     >
-                      <SelectTrigger aria-label="Min P mode" className="w-full">
+                      <SelectTrigger aria-label={t("runSettings.sampling.minPMode")} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="server-default">
-                          Server default
+                          {t("runSettings.sampling.serverDefault")}
                         </SelectItem>
-                        <SelectItem value="custom">Custom</SelectItem>
+                        <SelectItem value="custom">{t("runSettings.sampling.custom")}</SelectItem>
                       </SelectContent>
                     </Select>
                     {effectiveMinPMode(params) === "server-default" ? (
                       <p className="text-ui-11 text-muted-foreground">
-                        Uses the server’s sampling settings.
+                        {t("runSettings.sampling.serverDefaultHint")}
                       </p>
                     ) : null}
                   </div>
                 ) : null}
                 <ParamSlider
-                  label="Min P"
+                  label={t("runSettings.sampling.minP")}
                   value={params.minP}
                   disabled={
                     isVllm && effectiveMinPMode(params) === "server-default"
@@ -1663,37 +1757,38 @@ export function ChatSettingsPanel({
                   max={1}
                   step={0.01}
                   onChange={set("minP")}
-                  info="Drops tokens whose probability is below this fraction of the top token's probability. Filters unlikely candidates."
+                  info={t("runSettings.sampling.minPInfo")}
                 />
               </div>
             ) : null}
             {showRepetitionPenalty ? (
               <ParamSlider
-                label="Repetition Penalty"
+                label={t("runSettings.sampling.repetitionPenalty")}
                 value={params.repetitionPenalty}
                 min={1}
                 max={2}
                 step={0.01}
                 onChange={set("repetitionPenalty")}
-                format={(v) => (v === 1 ? "Off" : undefined)}
-                info="Down-weights tokens that have already appeared, reducing repetition. 1.0 = off; higher values penalize more strongly."
+                format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
+                info={t("runSettings.sampling.repetitionPenaltyInfo")}
               />
             ) : null}
             {showPresencePenalty ? (
               <ParamSlider
-                label="Presence Penalty"
+                label={t("runSettings.sampling.presencePenalty")}
                 value={params.presencePenalty}
                 min={0}
                 max={2}
                 step={0.01}
                 onChange={set("presencePenalty")}
-                format={(v) => (v === 0 ? "Off" : undefined)}
-                info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."
+                format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+                info={t("runSettings.sampling.presencePenaltyInfo")}
               />
             ) : null}
-            {externalProviderType !== "github_copilot" ? (
+            {externalProviderType !== "github_copilot" &&
+            externalProviderType !== "claude_agent" ? (
               <ParamSlider
-                label="Max Tokens"
+                label={t("runSettings.sampling.maxTokens")}
                 value={params.maxTokens}
                 min={
                   isExternalModel
@@ -1706,29 +1801,22 @@ export function ChatSettingsPanel({
                 format={(v) =>
                   (!isExternalModel || maxTokensUnboundedAtMax) &&
                   v >= maxTokensMax
-                    ? "Max"
+                    ? t("runSettings.max")
                     : undefined
                 }
-                info="Maximum number of tokens to generate per response. Generation stops at this limit or when the model emits an end-of-sequence token."
+                info={t("runSettings.sampling.maxTokensInfo")}
               />
             ) : (
-              <p className="text-xs text-muted-foreground">Copilot manages response length.</p>
+              <p className="text-xs text-muted-foreground">{t("runSettings.sampling.copilotLength")}</p>
             )}
             {showSeed ? (
               <div className="flex min-h-8 items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-                    Seed
+                    {t("runSettings.sampling.seed")}
                   </span>
                   <InfoHint>
-                    Pins the sampling draw so the same prompt and settings can
-                    reproduce the same reply. Leave blank to draw a fresh seed
-                    each request. It only fixes the draw, so the other sampling
-                    settings have to stay put as well; at Temperature 0 decoding
-                    is already greedy and a seed changes nothing. Matching a
-                    reply also needs the model loaded with Parallel Slots at 1
-                    and Speculative Decoding off, since both change how tokens
-                    are batched and that moves the result.
+                    {t("runSettings.sampling.seedInfo")}
                   </InfoHint>
                 </div>
                 <input
@@ -1753,8 +1841,8 @@ export function ChatSettingsPanel({
                     // Blur is the only commit, so Enter has to reach it.
                     if (e.key === "Enter") e.currentTarget.blur();
                   }}
-                  placeholder="Random"
-                  aria-label="Seed"
+                  placeholder={t("runSettings.sampling.seedPlaceholder")}
+                  aria-label={t("runSettings.sampling.seed")}
                   className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
                 />
               </div>
@@ -1774,7 +1862,7 @@ export function ChatSettingsPanel({
         </CollapsibleSection>
 
             {showStudioToolLoopControls ? (
-          <CollapsibleSection label="Tools">
+          <CollapsibleSection label={t("runSettings.sections.tools")} stateKey="Tools">
             <div className="flex flex-col gap-5">
               {isExternalModel ? null : (
                 <>
@@ -1796,13 +1884,13 @@ export function ChatSettingsPanel({
             ) : null}
 
             {isExternalModel ? null : (
-          <CollapsibleSection label="Retrieval">
+          <CollapsibleSection label={t("runSettings.sections.retrieval")} stateKey="Retrieval">
             <RetrievalSettingsSection />
           </CollapsibleSection>
             )}
 
         {modelInfo && (
-          <CollapsibleSection label="Information">{modelInfo}</CollapsibleSection>
+          <CollapsibleSection label={t("runSettings.sections.information")} stateKey="Information">{modelInfo}</CollapsibleSection>
         )}
 
       </div>
@@ -1814,14 +1902,14 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
-        clearLabel="Clear"
+        clearLabel={t("runSettings.systemPrompt.clear")}
         canClearDefault={systemPromptInherited}
         saveDisabled={!settingsHydrated || threadScopedSettingsPending}
-        draft={systemPromptEditorDraft}
-        onDraftChange={setSystemPromptEditorDraft}
-        title="Edit System Prompt"
-        description="This prompt is part of the current configuration and saves with the preset."
-        helperText="Changes take effect when you save. Insert variables with {{ env }}."
+        draft={systemPromptDraft.draft}
+        onDraftChange={systemPromptDraft.keep}
+        title={t("runSettings.systemPrompt.editorTitle")}
+        description={t("runSettings.systemPrompt.editorDescription")}
+        helperText={t("runSettings.systemPrompt.editorHelper")}
       />
     </>
   );
@@ -1829,10 +1917,10 @@ export function ChatSettingsPanel({
   if (isCompact) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] p-0 font-heading">
+        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] max-sm:data-[side=right]:w-[min(calc(24rem*var(--ui-space-scale,1)),90vw)] p-0 font-heading *:data-[slot=sheet-close]:top-2.5">
           <SheetHeader className="sr-only">
-            <SheetTitle>Run settings</SheetTitle>
-            <SheetDescription>Chat inference settings</SheetDescription>
+            <SheetTitle>{t("runSettings.title")}</SheetTitle>
+            <SheetDescription>{t("runSettings.description")}</SheetDescription>
           </SheetHeader>
           {/* The docked panel's slot, so the sheet gets its glass. */}
           <div data-tour="chat-settings" data-slot="chat-settings-panel" className="relative flex h-full flex-col">
@@ -1843,25 +1931,63 @@ export function ChatSettingsPanel({
     );
   }
 
-  return (
+  const aside = (
     <aside
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
-        "relative z-50 shrink-0 bg-panel-surface text-panel-surface-fg font-heading",
+        "relative z-50 shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",
+        dockSlot
+          ? open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"
+          : "bg-panel-surface text-panel-surface-fg",
       )}
       style={
         {
           "--chat-settings-width": `${settingsWidth * settingsScale}px`,
-          height: `calc(100% - ${CHAT_SETTINGS_TOP})`,
-          marginTop: CHAT_SETTINGS_TOP,
+          ...(dockSlot
+            ? { "--chat-settings-width": `${popoverWidth * settingsScale}px` }
+            : {}),
+          height: dockSlot ? "100%" : `calc(100% - ${CHAT_SETTINGS_TOP})`,
+          marginTop: dockSlot ? 0 : CHAT_SETTINGS_TOP,
         } as CSSProperties
       }
     >
-      {open ? (
+      {open && dockSlot ? (
+        <PanelResizeHandle
+          edge="left"
+          open={open}
+          width={popoverWidth}
+          stored={popoverWidth}
+          min={CHAT_SETTINGS_POPOVER_MIN}
+          max={CHAT_SETTINGS_POPOVER_MAX}
+          scale={settingsScale}
+          clamp={clampPopoverWidth}
+          setWidth={(width) => {
+            setPopoverWidth(width);
+            rememberPopoverWidth(width);
+          }}
+          resetWidth={() => {
+            setPopoverWidth(CHAT_SETTINGS_POPOVER_WIDTH);
+            rememberPopoverWidth(CHAT_SETTINGS_POPOVER_WIDTH);
+          }}
+          onToggle={() => onOpenChange?.(false)}
+          target={() => asideRef.current}
+          cssVar="--chat-settings-width"
+          measure={() => (asideRef.current?.getBoundingClientRect().width ?? 0) / settingsScale}
+          label={t("shell.aria.resizeRunSettings")}
+          toggleLabel={t("shell.aria.openRunSettings")}
+          collapseHint={t("shell.resize.collapse")}
+          expandHint={t("shell.resize.expand")}
+          dragHint={t("shell.resize.drag")}
+          dataSlot="run-settings-popover-resize"
+          className="top-[calc(18px*var(--ui-space-scale,1))] bottom-[calc(18px*var(--ui-space-scale,1))]"
+        />
+      ) : null}
+      {open && !dockSlot ? (
       <PanelResizeHandle
         edge="left"
         open={open}
@@ -1889,16 +2015,20 @@ export function ChatSettingsPanel({
         data-chat-settings-content=""
         className={cn(
           "h-full w-full overflow-hidden",
-          open && "border-l border-panel-edge",
+          open && !dockSlot && "border-l border-panel-edge",
+          // The aside can't clip, or the resize handle on its edge would be cut off.
+          dockSlot && "rounded-[inherit]",
         )}
       >
         {settingsContent}
       </div>
     </aside>
   );
+  return dockSlot ? createPortal(aside, dockSlot) : aside;
 }
 
 function MaxToolCallsSlider() {
+  const t = useT();
   const maxToolCalls = useChatRuntimeStore((s) => s.maxToolCallsPerMessage);
   const setMaxToolCalls = useChatRuntimeStore(
     (s) => s.setMaxToolCallsPerMessage,
@@ -1910,19 +2040,20 @@ function MaxToolCallsSlider() {
 
   return (
     <ParamSlider
-      label="Max Tool Calls Per Message"
+      label={t("runSettings.tools.maxCalls")}
       value={sliderValue}
       min={0}
       max={51}
       step={1}
       onChange={(v) => setMaxToolCalls(v >= 51 ? UNLIMITED_TOOL_CALLS : v)}
-      format={(v) => (v >= 51 ? "Max" : v === 0 ? "Off" : undefined)}
-      info="Cap on tool/function calls the model may invoke within a single response. 0 disables tool use; Max removes the cap. Turning on MCP sets it to Max."
+      format={(v) => (v >= 51 ? t("runSettings.max") : v === 0 ? t("runSettings.off") : undefined)}
+      info={t("runSettings.tools.maxCallsInfo")}
     />
   );
 }
 
 function ToolCallTimeoutSlider() {
+  const t = useT();
   const timeout = useChatRuntimeStore((s) => s.toolCallTimeout);
   const setTimeout_ = useChatRuntimeStore((s) => s.setToolCallTimeout);
 
@@ -1931,22 +2062,23 @@ function ToolCallTimeoutSlider() {
 
   return (
     <ParamSlider
-      label="Max Tool Call Duration"
+      label={t("runSettings.tools.maxDuration")}
       value={sliderValue}
       min={1}
       max={31}
       step={1}
       onChange={(v) => setTimeout_(v >= 31 ? 9999 : v)}
       format={(v) =>
-        v >= 31 ? "Max" : v === 1 ? "1 minute" : `${v} minutes`
+        v >= 31 ? t("runSettings.max") : v === 1 ? t("runSettings.tools.oneMinute") : t("runSettings.tools.minutes", { count: v })
       }
       valueSize={10}
-      info="Per-call wall-clock limit. Python and Terminal calls still running when it elapses move to the background and keep running, and the model can check on or stop them. Other tools are stopped. Max waits for every call to finish."
+      info={t("runSettings.tools.maxDurationInfo")}
     />
   );
 }
 
 function AutoHealToolCallsToggle() {
+  const t = useT();
   const autoHealToolCalls = useChatRuntimeStore((s) => s.autoHealToolCalls);
   const setAutoHealToolCalls = useChatRuntimeStore(
     (s) => s.setAutoHealToolCalls,
@@ -1956,11 +2088,10 @@ function AutoHealToolCallsToggle() {
     <div className="flex min-h-8 items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-          Auto-Healing Tool Calls
+          {t("runSettings.tools.autoHeal")}
         </span>
         <InfoHint>
-          Unsloth auto-fixes broken tool calls so inference output is never
-          broken.
+          {t("runSettings.tools.autoHealInfo")}
         </InfoHint>
       </div>
       <Switch
@@ -1973,6 +2104,7 @@ function AutoHealToolCallsToggle() {
 }
 
 function NudgeToolCallsToggle() {
+  const t = useT();
   const nudgeToolCalls = useChatRuntimeStore((s) => s.nudgeToolCalls);
   const setNudgeToolCalls = useChatRuntimeStore((s) => s.setNudgeToolCalls);
 
@@ -1980,11 +2112,10 @@ function NudgeToolCallsToggle() {
     <div className="flex min-h-8 items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-          Nudge Tool Calls
+          {t("runSettings.tools.nudge")}
         </span>
         <InfoHint>
-          When a tool call cannot be repaired, re-ask the model once so the
-          intended tool still runs. API requests stay opt-in.
+          {t("runSettings.tools.nudgeInfo")}
         </InfoHint>
       </div>
       <Switch
@@ -1997,6 +2128,7 @@ function NudgeToolCallsToggle() {
 }
 
 function DeduplicateToolCallsToggle() {
+  const t = useT();
   const deduplicateToolCalls = useChatRuntimeStore(
     (s) => s.deduplicateToolCalls,
   );
@@ -2008,12 +2140,10 @@ function DeduplicateToolCallsToggle() {
     <div className="flex min-h-8 items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-          Deduplicate Tool Calls
+          {t("runSettings.tools.deduplicate")}
         </span>
         <InfoHint>
-          Skips a tool call identical to one that already succeeded in this
-          response and tells the model it was a duplicate. Turn off to let a
-          repeated call run again.
+          {t("runSettings.tools.deduplicateInfo")}
         </InfoHint>
       </div>
       <Switch
@@ -2026,6 +2156,7 @@ function DeduplicateToolCallsToggle() {
 }
 
 function ConfirmToolCallsToggle() {
+  const t = useT();
   const setConfirmToolCalls = useChatRuntimeStore((s) => s.setConfirmToolCalls);
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
@@ -2040,20 +2171,15 @@ function ConfirmToolCallsToggle() {
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-            Confirm tool calls
+            {t("runSettings.tools.confirm")}
           </span>
           <InfoHint>
-            When on, every local Unsloth tool call pauses for your approval
-            before it runs (the "Ask for approval" level). When off, tool calls
-            run without prompts inside the sandbox (the "Run automatically"
-            level); on a computer without a working OS sandbox, risky Python
-            and Terminal calls still ask.
-            Provider-hosted tools are not gated here.
+            {t("runSettings.tools.confirmInfo")}
           </InfoHint>
         </div>
         {permissionMode === "full" ? (
           <span className="text-ui-11 text-muted-foreground">
-            Overridden by Full access
+            {t("runSettings.tools.overriddenByFullAccess")}
           </span>
         ) : null}
       </div>
@@ -2079,23 +2205,23 @@ function ConfirmToolCallsToggle() {
 }
 
 function BypassPermissionsToggle() {
+  const t = useT();
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="whitespace-nowrap text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
-          Tool permissions
+          {t("runSettings.tools.permissions")}
         </span>
         <InfoHint>
-          Choose how Unsloth approves tool calls before they run. Full access
-          disables confirmations and the code sandbox.
+          {t("runSettings.tools.permissionsInfo")}
         </InfoHint>
       </div>
       <PermissionModeDropdown triggerClassName="h-9 w-full justify-between rounded-full border-0 bg-[var(--panel-input-surface)] px-3.5 text-ui-13 font-medium text-nav-fg shadow-none hover:bg-[var(--panel-input-surface)]" />
       {permissionMode === "full" ? (
         <span className="text-ui-11 text-muted-foreground">
-          Tool calls run with no confirmation and no sandbox.
+          {t("runSettings.tools.fullAccessNote")}
         </span>
       ) : null}
     </div>

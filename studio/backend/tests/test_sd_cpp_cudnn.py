@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""cuDNN fused attention for the sd.cpp fork: who gets a CUDA 12 cuDNN, how it is installed, what the status says."""
-
 from __future__ import annotations
 
 import json
@@ -13,15 +11,16 @@ from pathlib import Path
 import pytest
 
 from core.inference import sd_cpp_cudnn as cd
+from utils import binary_scan
 
 RT = cd.CUDNN_RUNTIMES[12]
 
-# Sibling imports (the H3 load harness) need the tests dir on the path: pytest inserts rootdir, not this package.
+# Sibling imports need the tests dir on sys.path: pytest inserts rootdir only.
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-# Lines the fork prints at INFO level (copied from a B200 sd-server log of the cuDNN build).
+# INFO lines copied from a real sd-server log of the cuDNN build.
 LOADED = "[INFO   ] ggml - load_locked: cuDNN 92700 loaded from /x/nvidia/cudnn/lib/libcudnn.so.9 for attention"
 PLAN_DIT = (
     "[INFO   ] ggml - ggml_cuda_cudnn_sdpa_prepare: cuDNN SDPA plan b=1 hq=56 hk=56 sq=19315 skv=19315 "
@@ -66,7 +65,7 @@ def _clean(monkeypatch):
     for var in (cd.CUDNN_INSTALL_ENV, cd.GGML_CUDNN_LIB_ENV, cd.GGML_CUDNN_ATTN_ENV):
         monkeypatch.delenv(var, raising = False)
     cd._FAILED.clear()
-    cd._SCAN_MEMO.clear()
+    binary_scan.clear()
     yield
     cd._FAILED.clear()
 
@@ -99,7 +98,6 @@ def test_binary_scan_reads_a_shared_ggml_beside_the_binary(tmp_path):
     ],
 )
 def test_inert_off_linux_below_sm80_and_unknown_card(monkeypatch, tmp_path, platform, cc):
-    """Windows, macOS, T4 (sm75) and unreported-capability cards get no install, env or status."""
     monkeypatch.setattr(cd, "ensure_library", _no_install)
     plan = cd.plan_cudnn_attention(
         _binary(tmp_path, cudnn = True), cc, platform = platform, root = tmp_path
@@ -162,8 +160,7 @@ def test_offline_load_never_installs(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("uv", ["/usr/bin/uv", None])
 def test_install_command_targets_a_studio_dir_never_the_venv(tmp_path, uv):
-    """The CUDA 12 and CUDA 13 cuDNN wheels both write nvidia/cudnn/lib/libcudnn.so.9: installed into the venv,
-    nvidia-cudnn-cu12 would replace torch's own. --target a separate dir, --no-deps, exact pins, wheels only."""
+    """CUDA 12 and 13 cuDNN wheels share libcudnn.so.9 path: a venv install would replace torch's."""
     cmd = cd.install_command(RT, tmp_path / "stage", uv)
     assert cmd[cmd.index("--target") + 1] == str(tmp_path / "stage")
     assert "--no-deps" in cmd and cmd[cmd.index("--only-binary") + 1] == ":all:"
@@ -262,8 +259,7 @@ def test_unreachable_index_refuses_before_downloading(monkeypatch, tmp_path):
 
 
 def test_a_configured_mirror_skips_the_pypi_probe(monkeypatch, tmp_path):
-    """A mirror named only in uv.toml / pip.conf (read by the NVFP4 installer's config reader) is the installer's to
-    reach, so an unreachable pypi.org does not refuse the install."""
+    """A mirror set only in uv.toml or pip.conf must not be refused because pypi.org is unreachable."""
     calls = _fake_installer(monkeypatch)
     monkeypatch.setattr(cd, "_reachable", _no_install)
     monkeypatch.setattr(cd, "_installer_config", lambda _uv: {"mirror": True, "unprobed": False})
@@ -272,7 +268,7 @@ def test_a_configured_mirror_skips_the_pypi_probe(monkeypatch, tmp_path):
 
 
 def test_a_pip_only_mirror_reaches_uv(monkeypatch, tmp_path):
-    """uv does not read PIP_INDEX_URL: the command carries it over as --index-url."""
+    """uv does not read PIP_INDEX_URL, so it is passed as --index-url."""
     for var in ("UV_INDEX_URL", "UV_DEFAULT_INDEX"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setenv("PIP_INDEX_URL", "https://mirror.example/simple")
@@ -281,7 +277,6 @@ def test_a_pip_only_mirror_reaches_uv(monkeypatch, tmp_path):
 
 
 def test_cancel_kills_the_install_and_is_not_remembered(monkeypatch, tmp_path):
-    """A cancelled load stops the installer at once; the next load installs again."""
     import threading
     import time
 
@@ -300,6 +295,25 @@ def test_cancel_kills_the_install_and_is_not_remembered(monkeypatch, tmp_path):
     assert lib is None and reason == "cancelled" and time.monotonic() - t < 10
     assert RT.cuda_major not in cd._FAILED
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".staging-")]
+
+
+def test_the_next_install_removes_what_a_killed_one_left(monkeypatch, tmp_path):
+    left = tmp_path / ".staging-ylpvo_h0" / "nvidia"
+    left.mkdir(parents = True)
+    (left / "part.so").write_bytes(b"half a download")
+    _fake_installer(monkeypatch)
+    lib, reason = cd.ensure_library(RT, root = tmp_path)
+    assert reason is None and lib
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == [RT.dirname]
+
+
+def test_without_a_lock_file_another_process_keeps_its_staging_dir(monkeypatch, tmp_path):
+    other = tmp_path / ".staging-ylpvo_h0"
+    other.mkdir()
+    monkeypatch.setattr(cd, "_file_lock", lambda _path: None)
+    _fake_installer(monkeypatch)
+    lib, _reason = cd.ensure_library(RT, root = tmp_path)
+    assert lib and other.is_dir()
 
 
 def test_low_disk_refuses(monkeypatch, tmp_path):
@@ -350,6 +364,7 @@ def _h3_load(
 ):
     import test_video_backend as tvb
 
+    tvb.roomy_host_ram(monkeypatch)
     monkeypatch.setattr(cd, "binary_cudnn_build", lambda _b: (carries, 12))
     root = tmp_path / "cudnn_root"
     lib = _preinstall(root)
@@ -362,6 +377,7 @@ def _h3_load(
     return state, lib
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "cuDNN attention is Linux only")
 def test_h3_load_on_sm100_names_the_library_and_reports_ready(monkeypatch, tmp_path):
     import test_video_backend as tvb
     from core.inference.video import _sd_cpp_cudnn_status
@@ -396,7 +412,7 @@ def test_status_route_model_carries_the_fields():
 
 
 def test_preflight_refusals_are_rechecked_on_the_next_load(monkeypatch, tmp_path):
-    """Low disk and an unreachable index are rechecked; only a real install failure is remembered."""
+    """Low disk and unreachable index are rechecked; only real install failures are remembered."""
     calls = _fake_installer(monkeypatch)
     monkeypatch.setattr(cd, "_reachable", lambda _url: False)
     lib, reason = cd.ensure_library(RT, root = tmp_path)
@@ -420,7 +436,6 @@ def test_a_plan_that_fails_to_execute_reports_fallback():
 
 
 def test_the_installer_own_index_is_not_overridden(monkeypatch, tmp_path):
-    """A uv config naming its own default index keeps it; PIP_INDEX_URL is not forced over it."""
     monkeypatch.delenv("UV_INDEX_URL", raising = False)
     monkeypatch.delenv("UV_DEFAULT_INDEX", raising = False)
     monkeypatch.setenv("PIP_INDEX_URL", "https://mirror.example/simple")
@@ -434,8 +449,6 @@ def test_status_reason_is_redacted_for_remote_callers():
 
 
 def test_installer_output_is_redacted_and_copies_files(monkeypatch):
-    """Index credentials in installer output never reach the status reason; uv copies, never links, the target."""
-
     def fake_child_env():
         return {"UV_LINK_MODE": "symlink", "PATH": os.environ.get("PATH", "")}
 

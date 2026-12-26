@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import * as sandboxFiles from "../src/components/assistant-ui/sandbox-files.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
@@ -22,6 +22,8 @@ import { orderByParentChain } from "../src/features/chat/utils/message-order.ts"
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
+import { en } from "../src/i18n/locales/en.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -29,12 +31,12 @@ const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx")
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-const pythonCall = (id: string, image: string) => ({
+const pythonCall = (id: string, image: string, ran: object = { sessionId: "t1" }) => ({
   type: "tool-call",
   toolCallId: id,
   toolName: "python",
   args: { code: "import matplotlib.pyplot as plt" },
-  result: { text: "ok", images: [image], sessionId: "t1", files: [] },
+  result: { text: "ok", images: [image], files: [], ...ran },
 });
 
 const TURNS = [
@@ -87,7 +89,7 @@ function slice(source: string, startMarker: string, endMarker: string): string {
   return source.slice(start, end);
 }
 
-async function exportedBodies(turns: unknown[] = TURNS) {
+async function exportedBodies(turns: unknown[] = TURNS, pairId?: string) {
   const javascript = ts.transpileModule(
     [
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
@@ -106,7 +108,7 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     exports: {},
     toast: { info: () => {}, loading: () => 0, dismiss: () => {} },
     listStoredChatMessages: async () => turns,
-    getStoredChatThread: async () => ({ id: "t1", title: "Plot", createdAt: 0, settings: {} }),
+    getStoredChatThread: async () => ({ id: "t1", title: "Plot", createdAt: 0, settings: {}, pairId }),
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: () => "",
     resolveChatInstructions: async () => "",
@@ -114,6 +116,7 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "plot",
     conversationModelLabel,
+    replyModel,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,
@@ -127,10 +130,17 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     ...sandboxFiles,
     ...conversationHtml,
     FileReader,
+    translate: (_key: string, { name }: { name: string }) =>
+      en.linkMenu.versionNotKept.replace("{name}", name),
     authFetch: async (url: string) =>
-      url === "/api/inference/sandbox/t1/plot.png"
+      ["t1/plot.png", "project-p1%401/plot.png", "project-p1%400/plot.png?chat=t1", "project-p1%400/big_plot.png?chat=t1"].some(
+        (path) => url === `/api/inference/sandbox/${path}`,
+      )
         ? new Response(Buffer.from(PNG_BASE64, "base64"), {
-            headers: { "content-type": "image/png" },
+            headers: {
+              "content-type": "image/png",
+              ...(url.includes("big") ? { "X-Unsloth-File-Changed": "1" } : {}),
+            },
           })
         : url === "/api/inference/sandbox/t1/photo.png"
           ? new Response(new Uint8Array(7 * 1024 * 1024), {
@@ -162,6 +172,24 @@ test("HTML and PDF chat exports keep the pictures the python tool drew", async (
     assert.notEqual(picture, -1);
     assert.ok(picture > document.indexOf("import matplotlib.pyplot as plt"));
     assert.ok(picture < document.indexOf("Here is the chart."));
+  }
+});
+
+test("a picture is exported from the folder its project used when it was drawn", async () => {
+  const drawn = (folder?: number) => pythonCall("c1", "plot.png", { sessionId: "project-p1", folder });
+  const bodies = (call: object) => exportedBodies([TURNS[0], { ...TURNS[1], content: [call] }]);
+  assert.ok((await bodies(drawn(1))).html.includes(`base64,${PNG_BASE64}" alt="plot.png">`));
+  assert.ok((await bodies(drawn())).html.includes("[image: plot.png]"));
+});
+
+test("an exported Compare side says when a picture is not the one it drew", async () => {
+  const drawn = ["plot.png", "big_plot.png"].map((name) => pythonCall(name, name, { sessionId: "project-p1" }));
+  const { html, pdf } = await exportedBodies([TURNS[0], { ...TURNS[1], content: drawn }], "pair");
+  for (const document of [html, pdf]) {
+    assert.equal(document.split(`<img src="data:image/png;base64,${PNG_BASE64}"`).length - 1, 2);
+    const note = document.indexOf("version of big_plot.png was not kept.");
+    assert.ok(note > document.indexOf('alt="big_plot.png">'));
+    assert.equal(document.split("was not kept").length - 1, 1);
   }
 });
 

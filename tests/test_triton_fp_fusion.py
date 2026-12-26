@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Every Triton launch passes enable_fp_fusion=True: Triton 3.9 defaults it to False.
-The GPU check emulates that via TRITON_DEFAULT_FP_FUSION=0 in a fresh process."""
+"""Triton 3.9 defaults enable_fp_fusion to False; TRITON_DEFAULT_FP_FUSION=0 emulates it."""
 
 import ast
 import json
@@ -14,19 +13,17 @@ import sys
 import pytest
 
 KERNELS = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "kernels"
-# Optimizers launch Triton too; their stochastic rounding kernels state False on purpose.
+# Optimizer stochastic rounding kernels state enable_fp_fusion=False on purpose.
 OPTIMIZERS = KERNELS.parent / "optimizers"
 
-# Subscript calls that are not launches, or forward options already carrying enable_fp_fusion.
+# Not launches, or they forward options already carrying enable_fp_fusion.
 _NOT_LAUNCHES = {
     "bnb_override.py": {"_FALLBACK"},
     "int4_packed.py": {
         "compiled",
         "call",
-    },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
-    "adam8bit_blockwise.py": {
-        "compiled"
-    },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
+    },  # built by warmup(enable_fp_fusion=True)
+    "adam8bit_blockwise.py": {"compiled"},  # built by warmup(enable_fp_fusion=True)
     "utils.py": {"plan"},
     "nf4.py": {"kernel"},
     "triton_launch.py": {"kernel"},
@@ -34,7 +31,7 @@ _NOT_LAUNCHES = {
     "rms_layernorm.py": {"wrap(kernel)"},
     "large_head_attention.py": {"kernel", "kernel.fn"},
 }
-# Launch helpers forwarding options to the excluded sites above: each call is checked instead.
+# These helpers forward to excluded sites, so each helper call is checked.
 _LAUNCH_HELPERS = {
     "layernorm.py": "_launch",
     "rms_layernorm.py": "_launch",
@@ -55,12 +52,10 @@ def _launch_sites():
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == helper
+                and node.func.id in (helper, "launch_eager")
             ):
-                yield f"{rel}:{node.lineno}:{helper}", node
+                yield f"{rel}:{node.lineno}:{node.func.id}", node
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript):
-                # Not launches: `refs[1]()` (a launch always passes arguments) and `table["name"](...)`
-                # (a grid is a tuple or callable, never a string key).
                 key = node.func.slice
                 if (not node.args and not node.keywords) or (
                     isinstance(key, ast.Constant) and isinstance(key.value, str)
@@ -73,8 +68,6 @@ def _launch_sites():
 
 
 def _option_dicts(tree):
-    """Names bound to `dict(..., enable_fp_fusion = ...)` or `{"enable_fp_fusion": ...}`, which a launch
-    may spread as `**name`."""
     names = set()
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
@@ -141,11 +134,10 @@ def test_nf4_options_and_warmup_carry_fp_fusion():
 
 
 def _compiled_options(kernel):
-    """enable_fp_fusion of every compiled entry of a Triton JITFunction (3.0 - 3.9 layouts)."""
     from triton.runtime.jit import JITFunction
 
     seen = []
-    while not isinstance(kernel, JITFunction) and hasattr(kernel, "fn"):  # autotune / heuristics
+    while not isinstance(kernel, JITFunction) and hasattr(kernel, "fn"):
         kernel = kernel.fn
     if not isinstance(kernel, JITFunction):
         return seen
@@ -168,7 +160,6 @@ def _compiled_options(kernel):
 
 
 def exercise(device = "cuda"):
-    """Run the representative kernels once each; returns {name: output tensors}."""
     import torch
     import triton  # noqa: F401
 
@@ -208,7 +199,6 @@ def exercise(device = "cuda"):
     q2, k2 = rope_embedding.fast_rope_embedding(Q.detach(), K.detach(), cos, sin, idx)
     out["rope_qk"] = (q2, k2)
 
-    # Chunked path needs vocab > 65536.
     for name, vocab in (("ce", 1000), ("ce_chunked", 70000)):
         logits = rnd(2, 8, vocab).requires_grad_()
         labels = torch.randint(0, vocab, (2, 8), generator = g, device = device)
@@ -231,7 +221,6 @@ def exercise(device = "cuda"):
         t.clone() for t in geglu.geglu_approx_backward_kernel(dw.clone(), e.clone(), gg.clone())
     )
 
-    # Hand-built NF4 state so bitsandbytes is not needed.
     n, kk, bs, bs2 = 256, 512, 64, 256
     W_u8 = torch.randint(
         0, 256, (n * kk // 2, 1), generator = g, device = device, dtype = torch.int32
@@ -346,7 +335,6 @@ def test_compiled_kernels_keep_fp_fusion(tmp_path, default):
     bad = {name: opts for name, opts in meta.items() if any(value is not True for value, _ in opts)}
     assert not bad, f"compiled without enable_fp_fusion=True: {bad}"
     if not result["hip"]:
-        # Contraction really happened: fma.rn in PTX.
         for name in (
             "rope_embedding._rope_embedding_QK",
             "geglu._exact_forward_kernel",

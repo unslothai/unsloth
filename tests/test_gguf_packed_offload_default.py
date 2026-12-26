@@ -237,8 +237,7 @@ def test_discrete_rocm_still_leaves_a_fitting_file_alone(tmp_path, card, monkeyp
 
 @pytest.mark.parametrize("hip,engages", [(None, False), ("7.13", True)])
 def test_a_16gb_card_share(tmp_path, card, monkeypatch, hip, engages):
-    # gemma-4-26B-A4B UD-IQ2_XXS (9.24 GiB) with 15.65 GiB free: OOMs on a discrete ROCm card without "auto",
-    # so ROCm engages at a 50% share; CUDA keeps its 60% share.
+    # ROCm engages at a 50% share to avoid OOM; CUDA at 60%.
     if hip:
         _hip_card(monkeypatch, "gfx1200")
     card["free"] = 15.65
@@ -298,3 +297,62 @@ def test_fast_language_model_decides_the_delegation_after_the_default():
         and any(getattr(t, "id", None) == "_gguf_packed_offload" for t in n.targets)
     ]
     assert assign and default < min(assign)
+
+
+def _adapter(tmp_path, base):
+    import json
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": str(base)})
+    )
+    return adapter
+
+
+def test_an_adapter_trained_on_a_gguf_checks_its_base(tmp_path, card, capsys):
+    base = tmp_path / "UD-IQ4_XS"
+    base.mkdir()
+    first = _sparse(base / "m-00001-of-00002.gguf", 6 * GIB)
+    _sparse(base / "m-00002-of-00002.gguf", 4 * GIB)
+    kwargs = _kwargs(first, local_files_only = True)
+    assert _call(_adapter(tmp_path, base), kwargs) is True
+    assert kwargs["offload_layers"] == "auto"
+    assert "m-00001-of-00002.gguf` is 10.0 GiB" in capsys.readouterr().out
+
+
+def test_an_adapter_whose_base_fits_loads_as_before(tmp_path, card):
+    base = tmp_path / "base"
+    base.mkdir()
+    path = _sparse(base / "small.gguf", 2 * GIB)
+    kwargs = _kwargs(path, local_files_only = True)
+    assert _call(_adapter(tmp_path, base), kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+def test_a_hub_adapter_looks_up_its_base_without_the_adapter_revision(card, monkeypatch, tmp_path):
+    from unsloth import _gguf_load
+
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    calls = []
+
+    def lookup(model_name, gguf_file, hub_kwargs):
+        calls.append((model_name, hub_kwargs.get("revision"), hub_kwargs.get("token")))
+        if model_name != "org/base":
+            raise OSError("not in this repo")
+        return [str(path)]
+
+    monkeypatch.setattr(gp, "_gguf_local_paths", lookup)
+    monkeypatch.setattr(
+        _gguf_load, "adapter_base", lambda name, *a: "org/base" if name == "org/lora" else None
+    )
+    kwargs = _kwargs(path)
+    assert _call("org/lora", kwargs, token = "t", revision = "v1") is True
+    assert kwargs["offload_layers"] == "auto"
+    assert calls == [("org/lora", "v1", "t"), ("org/base", None, "t")]
+
+
+def test_a_folder_without_the_gguf_that_is_no_adapter_is_left_alone(tmp_path, card):
+    kwargs = _kwargs(tmp_path / "missing.gguf", local_files_only = True)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs

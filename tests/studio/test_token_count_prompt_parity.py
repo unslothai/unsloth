@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recount must price the Canvas prompt and reasoning kwargs the completion sends, or it reads low."""
-
 from __future__ import annotations
 
 import math
@@ -34,7 +32,6 @@ SOURCES = (ADAPTER, CAPABILITIES, MODEL_SIZE, COMPACTION, MODEL_CONFIG, EXTERNAL
 
 
 def _prune_helpers() -> str:
-    """isAbandonedAssistantTurn + pruneOutboundHistory, which the outbound builder calls."""
     return slice_between(
         read(ADAPTER),
         "function assistantTurnCarriesPayload(",
@@ -51,7 +48,7 @@ def _outbound_builder() -> str:
 
 
 def _extras_builder() -> str:
-    """Joined on blank lines, else a slice starting on the previous brace is not seen as a declaration."""
+    """Joined on blank lines, else a slice starting on a previous brace is not seen as a declaration."""
     parts = [
         read(COMPACTION),
         slice_between(
@@ -80,7 +77,6 @@ def _extras_builder() -> str:
 
 
 def _reasoning_builder() -> str:
-    """buildLocalTokenCountReasoning plus the clamp it shares with the request build."""
     clamp = slice_between(
         read(CAPABILITIES),
         "export function clampReasoningEffortToLevels(",
@@ -113,13 +109,32 @@ const state: any = {
   // The browser panel's agent store (#13372): off by default, as in agent-store.ts. The count
   // and the request both call browserAgentToolsForTurn(), so parity holds either way.
   browserAgent: { enabled: false, historyAccess: "ask" },
+  // The characters store (#24104), empty as in characters/store.ts: no scene casts an assistant,
+  // so assistantMcpServerIds() answers undefined and the count carries no MCP server scope.
+  characters: { characters: {}, scenes: {} },
 };
 
 const useChatRuntimeStore: any = { getState: () => state };
+// Only a chat forked from a Compare has a Max Tokens of its own.
+const withChatMaxTokens = (chat: any) => chat;
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
+const useCharactersStore: any = { getState: () => state.characters };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// Follow-up questions on, as by default, and no Skip in these chats: askUserTool() then offers
+// ask_user to the count exactly as to the request.
+const useChatPreferencesStore: any = { getState: () => ({ followUpQuestions: true }) };
+const ASK_USER_TOOL_NAME = "ask_user";
+function askUserSkipped(_lastUserText: any, _skipMessage: any): boolean {
+  return false;
+}
+function translate(key: string): string {
+  return key;
+}
+// The composer's Create image switch (#23782), off as on a fresh install. The count and the
+// request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),
@@ -275,8 +290,6 @@ WITH_PROMPT = (
     ],
 )
 def test_the_recount_prices_only_the_prompt_the_completion_sends(seed_patch, prompt):
-    """#7450's bar answers "does this chat still fit": it prices the user's own system prompt
-    and nothing else now that Canvas is gone."""
     out = _run(_count_script(seed_patch))
     assert out.get("system") == (prompt or None)
     assert out.get("inputTokens") == _estimate(([prompt] if prompt else []) + [USER_TURN])
@@ -310,15 +323,24 @@ def test_no_canvas_instruction_is_left_in_the_request_path():
             id = "effort_clamped_to_the_template_levels",
         ),
         pytest.param(
-            "{ supportsPreserveThinking: true, preserveThinking: true }",
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: true }",
             {"preserve_thinking": True},
             id = "preserve_thinking",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: false }",
+            {},
+            id = "preserve_thinking_left_to_the_server",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: false, autoCompactEnabled: false }",
+            {"preserve_thinking": False},
+            id = "preserve_thinking_turned_off",
         ),
     ],
 )
 def test_the_recount_sends_the_reasoning_mode_the_completion_would(seed_patch, expected):
-    """llama-server layers a request's chat_template_kwargs over the load-time
-    --chat-template-kwargs, so a count omitting them prices the mode the model was LOADED in."""
+    """llama-server layers request chat_template_kwargs over load-time ones, so the count must send them."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -333,13 +355,11 @@ def test_the_recount_sends_the_reasoning_mode_the_completion_would(seed_patch, e
 
 
 def test_the_request_path_clamps_the_effort_the_same_way():
-    """Both payloads have to clamp against the loaded template's levels, or the count
-    sends a level the backend drops and prices the template default instead."""
+    """Both payloads must clamp to the template's levels, or the count sends a level the backend drops."""
     import re
 
     src = " ".join(read(ADAPTER).split())
-    # Any extra argument (#22271 added the model's own effort default) is fine as long as
-    # both sites pass the same store fields; one site drifting is what this guards.
+    # Extra arguments are fine if both sites pass the same store fields; this guards against drift.
     calls = re.findall(
         r"clampReasoningEffortToLevels\( (reasoningEffort, reasoningEffortLevels,[^()]*)\)", src
     )
@@ -350,6 +370,13 @@ def test_the_request_path_clamps_the_effort_the_same_way():
     assert (
         calls[0] == calls[1]
     ), f"the request build and the token recount must clamp from the same store fields: {calls}"
+
+
+def test_the_request_and_the_recount_share_the_preserve_thinking_rule():
+    src = read(ADAPTER)
+    request = slice_between(src, "cancel_id: cancelId,", "confirm_tool_calls")
+    assert "...localPreserveThinkingField(runtime)," in request
+    assert "...localPreserveThinkingField(state)," in _reasoning_builder()
 
 
 RAG_ON = (
@@ -366,9 +393,7 @@ RAG_ON = (
     ids = ["unpersisted_new_chat", "persisted_thread"],
 )
 def test_the_rag_scope_a_count_sends_is_never_empty(thread_id, expected_thread_id):
-    """The backend keeps search_knowledge_base and its grounding nudge only while rag_scope
-    is truthy, and ``{}`` is falsy in Python. A New Chat has no thread and no project, so an
-    id-only scope would drop from the count a tool schema and a nudge the send still pays."""
+    """An empty rag_scope is falsy in Python, which drops the search tool and nudge from the count."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -394,8 +419,6 @@ def test_the_rag_scope_a_count_sends_is_never_empty(thread_id, expected_thread_i
 
 
 def test_the_count_sends_every_setting_that_changes_the_rendered_prompt():
-    """The backend prices the tool loop the settings describe: its gate, its call budget,
-    and whether it retrieves. Omitting one priced the server's defaults."""
     settings = RAG_ON.rstrip(" }") + ', permissionMode: "ask", maxToolCallsPerMessage: 0 }'
     out = _run(
         textwrap.dedent(
@@ -441,7 +464,6 @@ TOOLS_ON_RAG_OFF = (
     ids = ["unpersisted_new_chat", "persisted_thread"],
 )
 def test_the_count_sends_the_thread_id_at_top_level_even_with_rag_off(thread_id, expected):
-    """Thread id is read from top level, not the RAG scope, or archived threads are under-counted."""
     out = _run(
         textwrap.dedent(
             f"""
@@ -460,3 +482,29 @@ def test_the_count_sends_the_thread_id_at_top_level_even_with_rag_off(thread_id,
     assert (
         out.get("threadId") == expected
     ), "the archive tool and its nudge are gated on the top-level thread id"
+
+
+def test_the_count_sends_the_mcp_servers_an_assistant_chat_is_limited_to():
+    assistant = (
+        "{ characters: { characters: { ada: { assistant: { mcpTools: true, "
+        'mcpServers: ["srv-a"] } } }, scenes: { "thread-a": { cast: [{ characterId: "ada" }] } } } }'
+    )
+    out = _run(
+        textwrap.dedent(
+            f"""
+            // @ts-nocheck
+            import {{ buildLocalTokenCountExtras, seed }} from "./harness.ts";
+            seed({TOOLS_ON_RAG_OFF});
+            seed({{ mcpEnabledForChat: true }});
+            const plain = await buildLocalTokenCountExtras("thread-a");
+            seed({assistant});
+            const scoped = await buildLocalTokenCountExtras("thread-a");
+            const other = await buildLocalTokenCountExtras("thread-b");
+            console.log(JSON.stringify({{ plain, scoped, other }}));
+            """
+        )
+    )
+    assert "mcp_server_ids" not in out["plain"], "an ordinary chat is not narrowed"
+    assert out["scoped"].get("mcp_enabled") is True
+    assert out["scoped"].get("mcp_server_ids") == ["srv-a"]
+    assert "mcp_server_ids" not in out["other"], "the scope belongs to the assistant's thread only"

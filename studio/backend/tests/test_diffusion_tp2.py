@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-process TP-2 (diffusion_tp2): a tiny real Qwen-Image-2.1 transformer split over two CPU "cards" matches
-the unsplit model (prefill, KV-cache extract and cached steps); native int8 ConvRot Linears shard exactly."""
-
 from __future__ import annotations
 
 import copy
@@ -12,7 +9,7 @@ import os
 import pytest
 
 if os.environ.get("UNSLOTH_TP2_REQUIRE_REAL_MODEL") == "1":
-    # the CI step that installs the Studio diffusers pin: a missing import fails collection instead of skipping
+    # In the CI step pinning Studio's diffusers, a missing import must fail, not skip.
     import torch
     from diffusers.models.transformers import transformer_qwenimage21 as q21
 else:
@@ -78,7 +75,7 @@ def test_tp2_matches_one_card_prefill_and_kv_cache():
     rec = tp2.install(tp, CPU2)
     assert rec["blocks"] == 3 and rec["comm"] == "cpu"
     assert len(tp.transformer_blocks) == 1
-    # shards are outside the module tree: the transformer reports only its prologue / epilogue
+    # Shards live outside the module tree.
     assert sum(p.numel() for p in tp.parameters()) < sum(p.numel() for p in ref.parameters()) / 2
     shard = tp.transformer_blocks[0].shards()[1][0]
     assert (
@@ -97,7 +94,6 @@ def test_tp2_matches_one_card_prefill_and_kv_cache():
     torch.testing.assert_close(
         _run(tp, c_tp, "cached"), _run(ref, c_ref, "cached"), rtol = 1e-5, atol = 1e-5
     )
-    # each card cached only its own heads
     per = tp.transformer_blocks[0]._kv[c_tp.get_layer(0)]
     assert per[0][0].k.shape[2] == 2 and per[1][0].k.shape[2] == 2
     assert tp2.status(tp)["calls"] == 3
@@ -126,14 +122,13 @@ def test_native_int8_shards(rot_group):
         y = full(x)
         cols = [tp2.shard_linear(full, 0, i, 2, "cpu") for i in range(2)]
         assert [c.out_features for c in cols] == [256, 256]
-        assert torch.equal(torch.cat([c(x) for c in cols], -1), y)  # column split: bit-equal
+        assert torch.equal(torch.cat([c(x) for c in cols], -1), y)
         rows = [tp2.shard_linear(full, 1, i, 2, "cpu") for i in range(2)]
         assert [r.in_features for r in rows] == [512, 512]
         assert torch.equal(rows[0].weight_scale, full.weight_scale)
         torch.testing.assert_close(
             rows[0](x[:, :512]) + rows[1](x[:, 512:]), y, rtol = 1e-4, atol = 1e-4
         )
-    # the full layer is untouched
     assert full.weight_q.shape == (512, 1024) and full.in_features == 1024
 
 
@@ -173,7 +168,7 @@ def test_engage_for_plan(monkeypatch):
     assert tp2.engage_for_plan(pipe, plan) is plan
     monkeypatch.setenv(tp2.TP_ENV, "1")
     monkeypatch.setattr(mg, "current_selection", lambda: None)
-    assert tp2.engage_for_plan(pipe, plan) is plan  # one card
+    assert tp2.engage_for_plan(pipe, plan) is plan
     monkeypatch.setattr(
         mg, "current_selection", lambda: mg.MultiGpuSelection(primary = 0, secondaries = (1,))
     )
@@ -194,9 +189,49 @@ def test_engage_for_plan(monkeypatch):
         and out.secondary_components is None
     )
     assert out.resident_transformer_mib is None and "tensor parallel" in out.reasons[-1]
-    assert out.stream_text_encoders is True  # the plan's offload now covers only the encoders
+    assert out.stream_text_encoders is True
     monkeypatch.setattr(tp2, "refusal", lambda tr, devs: "nope")
     assert tp2.engage_for_plan(pipe, plan) is plan
+
+
+def test_engage_keeps_the_plan_when_the_load_baked_loras(monkeypatch):
+    """Shards would keep baked load-time LoRAs that the request path treats as unbaked."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_multigpu as mg
+
+    @dataclasses.dataclass(frozen = True)
+    class Plan:
+        stream_transformer: bool = True
+        resident_transformer_mib: int = 100
+        secondary_ordinal: int = 1
+        secondary_components: tuple = ()
+        layer_split: object = "split"
+        fallback_plan: object = None
+        reasons: tuple = ("planned",)
+        offload_policy: str = "group"
+        stream_text_encoders: bool = False
+
+    plan = Plan()
+    monkeypatch.setenv(tp2.TP_ENV, "1")
+    monkeypatch.setattr(
+        mg, "current_selection", lambda: mg.MultiGpuSelection(primary = 0, secondaries = (1,))
+    )
+    monkeypatch.setattr(tp2, "refusal", lambda tr, devs: None)
+    monkeypatch.setattr(tp2, "_card_free_total_mib", lambda d: (15000, 15360))
+    seen = []
+    monkeypatch.setattr(
+        tp2,
+        "install",
+        lambda tr, devs, comm = None, logger = None, retire = True: seen.append(devs)
+        or {"devices": [str(d) for d in devs]},
+    )
+    baked = SimpleNamespace(transformer = _tiny(layers = 1), _unsloth_loras_baked = True)
+    assert tp2.engage_for_plan(baked, plan, loras = [("style", 0.8)]) is plan
+    assert seen == []
+    plain = SimpleNamespace(transformer = _tiny(layers = 1))
+    assert tp2.engage_for_plan(plain, plan) is not plan and len(seen) == 1
 
 
 def test_compiled_block_shard_runs_eager_on_its_own_weights():
@@ -253,11 +288,10 @@ def test_install_marks_graph_unsafe_and_keeps_regional_compile(monkeypatch):
     assert all(kw == {"fullgraph": False, "dynamic": False} for _, kw in compiled)
     assert m.__dict__[tp2.GRAPH_UNSAFE_ATTR]
     assert m._repeated_blocks == ("TPStack",)
-    # both cards' shards of a block share its processor object (configuration only, never copied)
+    # Both cards' shards of a block share one processor object.
     shards = m.transformer_blocks[0].shards()
     assert all(a.attn.processor is b.attn.processor for a, b in zip(*shards))
     torch.testing.assert_close(_run(m), _run(ref), rtol = 1e-5, atol = 1e-5)
-    # default (unset) and explicit off keep the stages eager, even under a regional compile
     for off in (None, "0"):
         compiled.clear()
         if off is None:
@@ -269,7 +303,6 @@ def test_install_marks_graph_unsafe_and_keeps_regional_compile(monkeypatch):
         assert tp2.install(e, CPU2)["stage_compile"] is False and compiled == []
         e.compile_repeated_blocks(fullgraph = True)
         assert compiled == [] and not tp2.status(e)["stage_compiled"]
-    # opted in: a later compile_repeated_blocks reaches the stages
     monkeypatch.setenv(tp2.TP_COMPILE_ENV, "1")
     e.compile_repeated_blocks(fullgraph = True)
     assert [n for n, _ in compiled] == ["_attn_half", "_mlp_half"]
@@ -287,7 +320,6 @@ def test_int8_attention_census_sees_the_shards():
     before = len(ia.int8_processors(m))
     tp2.install(m, CPU2)
     assert before == 2
-    # both cards' shards share each block's processor: the census still finds the attention modules
     assert len(ia.int8_processors(m)) == 4
     assert tp2.shard_modules(_tiny(layers = 1)) == []
 
@@ -455,7 +487,7 @@ def test_final_step_release_frees_the_per_card_prefix_kv():
 
 
 def test_fp16_row_partials_do_not_overflow_into_nan():
-    # unsplit: 3e4 * 4 - 3e4 * 4 = 0; per card: +1.2e5 -> +Inf and -1.2e5 -> -Inf, NaN after the sum
+    # Unsplit sums to 0; per-card fp16 partials would overflow to +Inf and -Inf, giving NaN.
     lin = nn.Linear(4, 1, bias = False).half()
     with torch.no_grad():
         lin.weight.copy_(torch.tensor([[4.0, 4.0, -4.0, -4.0]]))
@@ -493,11 +525,11 @@ def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards(monkeypatch):
 
     cfg = peft.LoraConfig(r = 4, target_modules = ["to_q"])
     stock = _tiny(layers = 1)
-    peft.inject_adapter_in_model(cfg, stock)  # stock blocks: found
+    peft.inject_adapter_in_model(cfg, stock)
     m = _tiny(layers = 1)
     tp2.install(m, CPU2)
     with pytest.raises(ValueError):
-        peft.inject_adapter_in_model(cfg, m)  # the reason render-time adapters are refused under TP
+        peft.inject_adapter_in_model(cfg, m)  # Why render-time adapters are refused under TP.
     reason = tp2.lora_block_reason(SimpleNamespace(transformer = m))
     assert reason and tp2.TP_ENV in reason and tp2.TP_LORA_ENV in reason
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _tiny(layers = 1))) is None
@@ -506,8 +538,8 @@ def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards(monkeypatch):
 
 
 def test_comm_choice_prefers_nccl_within_the_margin():
-    assert tp2.choose_comm({"nccl": 4.4, "swap": 4.3, "peer": 7.0}) == "nccl"  # 2 % faster: noise
-    assert tp2.choose_comm({"nccl": 5.7, "swap": 4.4, "peer": 7.5}) == "swap"  # 23 % faster
+    assert tp2.choose_comm({"nccl": 4.4, "swap": 4.3, "peer": 7.0}) == "nccl"
+    assert tp2.choose_comm({"nccl": 5.7, "swap": 4.4, "peer": 7.5}) == "swap"
     assert tp2.choose_comm({"nccl": "failed: x", "swap": 4.4, "peer": 4.3}) == "peer"
     assert tp2.choose_comm({"nccl": "failed: x"}) is None
 
@@ -536,7 +568,7 @@ def test_render_time_lora_gate_names_tp(monkeypatch):
 
 
 def test_row_parallel_wrapper_is_one_class():
-    # one class for every shard: a compiled stage guards on the module type and would retrace per block otherwise
+    # A compiled stage guards on module type, so per-shard classes would retrace.
     m = _tiny(layers = 3)
     tp2.install(m, CPU2)
     kinds = {type(blk.attn.to_out[0]) for card in m.transformer_blocks[0].shards() for blk in card}
@@ -556,7 +588,6 @@ def test_int8_dispatch_route_census_and_remove_see_the_shards(monkeypatch):
     monkeypatch.setattr(disp, "_dits", lambda p: [p.transformer])
     assert disp.routed_count(pipe) == 2
     tp2.install(m, CPU2)
-    # both cards' shards share each block's processor: the census still finds the routes, and remove reaches them
     assert disp.routed_count(pipe) == 4
     assert disp.status(pipe)["modules"] == 4
     disp.remove(pipe)
@@ -564,8 +595,7 @@ def test_int8_dispatch_route_census_and_remove_see_the_shards(monkeypatch):
 
 
 def test_compiled_style_view_caches_are_compacted_per_card(monkeypatch):
-    # Inductor lowers the extract step's prefix clone to a view of the full K/V; Studio compacts the unsplit cache,
-    # and the per-card TP caches must get the same copy or they pin the full prefill K/V through decode
+    # TP caches need the compaction too, or compiled views pin the full prefill K/V.
     def view_store(self, k, v):
         self.k = torch.cat([k, k], 1)[:, : k.shape[1]]
         self.v = torch.cat([v, v], 1)[:, : v.shape[1]]
@@ -599,6 +629,6 @@ def test_speed_profile_backend_change_is_refused_under_tp():
     pipe = SimpleNamespace(transformer = m)
     kept = getattr(m, da.ATTENTION_BACKEND_ATTR, None)
     engaged = da.apply_attention_backend(pipe, "_native_math")
-    # the shards cannot be reached by diffusers' setter, so nothing changes and nothing new is reported
+    # diffusers' setter cannot reach the shards, so nothing new may be reported.
     assert engaged == kept and getattr(m, da.ATTENTION_BACKEND_ATTR, None) == kept
     assert [getattr(p, "_attention_backend", None) for p in procs] == before

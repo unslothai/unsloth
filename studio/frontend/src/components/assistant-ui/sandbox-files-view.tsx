@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
 import { SandboxHtmlPreviews } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
+import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,7 @@ function SandboxFileRow({
       const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
+          sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
           code: await blob.text(),
@@ -152,19 +154,22 @@ function SandboxFolderLabel({
 export function SandboxFiles({
   sessionId,
   files,
+  edited = false,
   className,
 }: {
   sessionId: string;
   files: SandboxFile[];
+  edited?: boolean;
   className?: string;
 }) {
+  const t = useT();
   if (!sessionId || files.length === 0) return null;
   return (
     // No divider: the row is outside the collapsible, so collapsed cards keep no stray rule.
     <div className={cn("mt-2", className)}>
       <SandboxFolderLabel
         sessionId={sessionId}
-        label={files.length === 1 ? "file created" : "files created"}
+        label={edited ? t("chatFiles.edited") : files.length === 1 ? "file created" : "files created"}
       />
       <div className="mt-1 flex flex-wrap gap-1.5">
         {files.map((file) => (

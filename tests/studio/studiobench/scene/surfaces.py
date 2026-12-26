@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UI surface registry for the parity sweep; roots must target the active route, not hidden pages."""
+"""Surface roots must target the active route, not the hidden persistent pages."""
 
 from __future__ import annotations
 
@@ -9,19 +9,14 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any, Optional
 
-#: A fresh empty chat: the keep-alive chat container is in every surface's digest scope.
 KNOWN_STATE_PATH = "/chat"
 
-#: Steps are declarative (verb, *args) so the registry is testable without a browser.
-#: `click` is a real mouse click (Radix opens on pointerdown); `hover` is required before
-#: sidebar row actions that ship `pointer-events-none` until hovered.
+# `click` is a real mouse click; `hover` must precede sidebar row actions hidden until hovered.
 Step = tuple
 
 
 @dataclass(frozen = True)
 class Surface:
-    """One reachable UI surface."""
-
     id: str
     group: str
     title: str
@@ -29,11 +24,9 @@ class Surface:
     restore: tuple[Step, ...]
     root: tuple[str, ...]
     settle: Optional[dict] = None
-    #: Set when absence is a property of this install (no provider, no network), not a bad selector.
+    # Set when absence is a property of this install, not a bad selector.
     conditional: Optional[str] = None
-    #: Already driven by the film; flagged so coverage is not double-counted.
     also_in_film: bool = False
-    #: Why this surface's digest moves between runs of the same build (measured, not assumed).
     volatile: Optional[str] = None
     notes: str = ""
 
@@ -70,7 +63,6 @@ ROOT_SHELL = ("@shell",)
 ROOT_SIDEBAR = ("@sidebar",)
 
 
-#: The empty chat greeting is random (`pickRandom` in thread.tsx), so its digest varies.
 GREETING_IS_RANDOM = (
     "the empty chat's greeting is chosen by pickRandom "
     "(components/assistant-ui/thread.tsx:2019), so two loads of the same build "
@@ -82,7 +74,7 @@ HUB_IS_REMOTE = (
     "both move independently of the build under test"
 )
 
-#: Measured to move between sweeps of one build, mechanism unknown; deliberately not guessed.
+# The drift mechanism is unknown and deliberately not guessed.
 UNEXPLAINED_DRIFT = (
     "measured to differ between sweeps of the SAME build while a back-to-back "
     "pair of visits produced byte-identical markup. The mechanism is NOT "
@@ -125,7 +117,7 @@ def _settings_tab(tab_id: str, title: str) -> Surface:
             ("click", f'[data-testid="settings-tab-{tab_id}"]'),
             ("wait", 400),
         ),
-        # Panels are lazy per tab: wait for the pressed tab and a settled body, not the Suspense fallback.
+        # Panels are lazy per tab: wait for a settled body, not the Suspense fallback.
         settle = {
             "js": f"!!document.querySelector('[data-testid=\"settings-tab-{tab_id}\"]')"
             f' && !!document.querySelector(".settings-surface main")'
@@ -205,7 +197,7 @@ _SURFACES: list[Surface] = [
     ),
     _settings_tab("chat", "Settings: Chat"),
     _settings_tab("voice", "Settings: Voice"),
-    _settings_tab("connections", "Settings: Connections"),
+    _settings_tab("connections", "Settings: Model providers"),
     _settings_tab("data", "Settings: Data"),
     _settings_tab("api-keys", "Settings: API keys"),
     dataclasses.replace(_settings_tab("agents", "Settings: Agents"), volatile = UNEXPLAINED_DRIFT),
@@ -247,7 +239,6 @@ _SURFACES: list[Surface] = [
         group = "sidebar",
         title = "Sidebar, collapsed to the rail",
         reach = (("click", 'button[aria-label="Close sidebar"]'), ("wait", 500)),
-        # The rail stays mounted collapsed, so wait for the reopen control.
         settle = {"visible": 'button[aria-label="Open sidebar"]'},
         restore = (("click_if", 'button[aria-label="Open sidebar"]'), ("wait", 400)) + HOME,
         root = ROOT_SIDEBAR,
@@ -331,7 +322,7 @@ _SURFACES: list[Surface] = [
         id = "chat:model-picker",
         group = "chat",
         title = "Model picker",
-        # Chat's picker is the composer chip; click its name, since its logo ejects a loaded model.
+        # Click the composer chip's name, since clicking its logo ejects a loaded model.
         reach = (
             ("click", '[data-tour="chat-model-selector"] .composer-model-chip-name'),
             ("wait", 600),
@@ -373,7 +364,7 @@ _SURFACES: list[Surface] = [
         reach = (("click", 'button[aria-label="Open run settings"]'), ("wait", 600)),
         settle = {"visible": 'button[aria-label="Close run settings"]'},
         restore = (("click_if", 'button[aria-label="Close run settings"]'), ("wait", 400)) + HOME,
-        # Rendered as a docked column, not an overlay, so `[role="dialog"]` would fall back to body.
+        # A docked column, not an overlay, so `[role="dialog"]` would fall back to body.
         root = ('[data-slot="chat-settings-panel"]',),
     ),
     Surface(
@@ -389,7 +380,6 @@ _SURFACES: list[Surface] = [
         id = "chat:system-prompt",
         group = "chat",
         title = "System prompt editor",
-        # The edit control is off screen while the panel is closed, so reach it through the panel.
         reach = (
             ("click", 'button[aria-label="Open run settings"]'),
             ("wait", 800),
@@ -415,7 +405,7 @@ _SURFACES: list[Surface] = [
         group = "chat",
         title = "Composer holding text",
         reach = (("fill", COMPOSER, "studiobench surface sweep"), ("wait", 400)),
-        # With text in the box, Stop becomes Queue; must be one expression (wrapped in return).
+        # The settle js must be one expression, because it is wrapped in return.
         settle = {
             "js": "(document.querySelector("
             "'textarea[aria-label=\"Message input\"]') || {}).value ? true : false"
@@ -652,7 +642,6 @@ _SURFACES: list[Surface] = [
 ]
 
 
-#: Existing surfaces that are NOT swept, with why; reported so coverage is not overstated.
 KNOWN_UNCOVERED: tuple[dict, ...] = (
     {
         "id": "route:login",
@@ -760,7 +749,6 @@ VERBS = {"goto": 1, "click": 1, "click_if": 1, "hover": 1, "press": 1, "fill": 2
 
 
 def validate_registry(entries: Optional[list[Surface]] = None) -> None:
-    """Run before any browser opens, so a malformed entry cannot cost the surfaces after it."""
     entries = surfaces() if entries is None else entries
     seen: set[str] = set()
     for s in entries:

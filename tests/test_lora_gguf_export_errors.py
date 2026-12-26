@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LoRA GGUF export errors, run on stand-in converters without `import unsloth` (which wants a GPU)."""
 
 import ast
 import collections
+import json
 import os
 import pathlib
 import re
@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -57,8 +57,15 @@ def _no_hub_push(*args, **kwargs):
     raise AssertionError("these exports never push to the Hub")
 
 
+def _module_constant(name):
+    return next(
+        ast.literal_eval(node.value)
+        for node in _TREE.body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
+    )
+
+
 def _assert_save_helpers_resolve(nodes, namespace):
-    """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
     module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
     lifted = {n.name for n in nodes if isinstance(n, ast.FunctionDef)}
     used = {
@@ -109,6 +116,7 @@ def _writer(
         scratch_dir,
         **kwargs: lora_dir,
         "collections": collections,
+        "json": json,
         "os": os,
         "re": re,
         "shutil": shutil,
@@ -117,6 +125,7 @@ def _writer(
         "tempfile": tempfile,
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
+        "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
     names = {
@@ -126,9 +135,15 @@ def _writer(
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
         "_live_base_config_dir",
+        "_converter_base_config",
+        "_converter_text_only_config",
         "_place_gguf_output",
         "_partial_gguf_path",
-        "_is_glm5_next_config",
+        "_is_split_kv_b_config",
+        "_lora_gguf_split_kv_b_adapter",
+        "_lora_gguf_adapter_name",
+        "_lora_gguf_adapter_dir",
+        "_newer_lora_gguf_converter",
     }
     nodes = _load(names)
     _assert_save_helpers_resolve(nodes, namespace)
@@ -143,8 +158,7 @@ def _writer(
     return namespace["_unsloth_save_lora_gguf"]
 
 
-# Stands in for llama.cpp's converter, which indexes every tensor in --base: Inkling2 rejects bnb's packed 4-bit
-# weights there (uint8 / quant_state companions), and a LoRA needs only the config.
+# Mimics llama.cpp's converter, which rejects bnb's packed 4-bit weights in --base for Inkling2.
 _CONVERTER_READS_BASE = """
 import json, os, sys
 base = sys.argv[sys.argv.index("--base") + 1]
@@ -183,7 +197,6 @@ def test_prequantized_local_base_gives_the_converter_only_its_config(tmp_path):
         "model_type": "inkling2_loop",
         "text_config": {"model_type": "inkling2_loop_text"},
     }
-    # The config-only folder is temporary; the checkpoint is untouched.
     assert not os.path.exists(seen["base"])
     assert sorted(os.listdir(base)) == ["config.json", "model.safetensors"]
 
@@ -198,8 +211,52 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
 
 
+def test_a_newer_converter_replaces_only_the_converter_in_the_command(tmp_path):
+    import json
+
+    base = _local_checkpoint(tmp_path, "inkling2_bf16", quant = False)
+    os.remove(os.path.join(base, "model.safetensors"))
+    save = _writer(tmp_path, "raise SystemExit('the installed converter ran')", base = base)
+    newer = tmp_path / "newer" / "convert_lora_to_gguf.py"
+    newer.parent.mkdir()
+    # llama.cpp's parser takes the adapter folder as the first argument.
+    first = "import os, sys\nassert os.path.isdir(sys.argv[1]), sys.argv\n"
+    newer.write_text(first + _CONVERTER_READS_BASE, encoding = "utf-8")
+    save.__globals__["_newer_lora_gguf_converter"] = lambda *args: str(newer)
+    gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
+    assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
+
+
+@pytest.mark.parametrize("source", ("local", "hub", "live"))
+def test_a_text_only_base_gives_the_converter_the_published_class(tmp_path, source):
+    # The converter knows only the image + text class of a merged text-only save.
+    pytest.importorskip("unsloth.models.muse_glimmer")
+    folder = tmp_path / "base"
+    folder.mkdir()
+    config = {
+        "model_type": "muse_glimmer_text",
+        "architectures": ["MuseGlimmerForCausalLM"],
+        "hidden_size": 64,
+    }
+    original = json.dumps(config)
+    (folder / "config.json").write_text(original, encoding = "utf-8")
+    save = _writer(
+        tmp_path, _CONVERTER_READS_BASE, base = str(folder) if source == "local" else "me/merged"
+    )
+    save.__globals__["__package__"] = "unsloth"
+    if source == "hub":
+        hub = tmp_path / "hub"
+        shutil.copytree(folder, hub)
+        save.__globals__["_base_config_dir"] = lambda base, token: str(hub)
+    out = save(_GgufPeft(config, "MuseGlimmerForCausalLM"), None, str(tmp_path / "out"))
+    seen = json.loads(pathlib.Path(out).read_text(encoding = "utf-8"))
+    assert seen["config"]["architectures"] == ["MuseGlimmerForConditionalGeneration"]
+    assert seen["config"]["text_config"]["hidden_size"] == 64
+    assert (folder / "config.json").read_text(encoding = "utf-8") == original
+
+
 class _GgufPeft(_Peft):
-    """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
+    """A LoRA over a GGUF base: the config is only in memory and names no architecture."""
 
     def __init__(
         self,
@@ -218,7 +275,7 @@ class _GgufPeft(_Peft):
 
 @pytest.mark.parametrize("local", (False, True))
 def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
-    # A GGUF base without config.json failed the export with "Unrecognized model" / FileNotFoundError.
+    # A GGUF base without config.json must not fail the export.
     import json
 
     folder = tmp_path / "ggufs"
@@ -240,7 +297,7 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
     assert seen["config"]["architectures"] == ["Qwen3_5ForCausalLM"]
     assert seen["config"]["mtp_num_hidden_layers"] == 1
     assert "quantization_config" not in seen["config"]
-    assert not os.path.exists(seen["base"])  # the temporary config folder is removed
+    assert not os.path.exists(seen["base"])
 
 
 @pytest.mark.parametrize(
@@ -254,7 +311,7 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
 def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
     tmp_path, model_type, architecture
 ):
-    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; a GGUF-read config has none.
+    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; GGUF configs have none.
     import json
 
     config = {"model_type": model_type, "hidden_size": 64, "architectures": None}
@@ -267,8 +324,60 @@ def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
     assert seen["config"]["mtp_num_hidden_layers"] == 1
 
 
+@pytest.mark.parametrize("source", ("local", "hub", "live"))
+@pytest.mark.parametrize(
+    "config",
+    (
+        {"model_type": "qwen3_next", "architectures": ["Qwen3NextForCausalLM"]},
+        {
+            "model_type": "qwen3_5_moe",
+            "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+            "text_config": {"model_type": "qwen3_5_moe_text", "mtp_num_hidden_layers": 0},
+        },
+    ),
+    ids = ("qwen3_next", "qwen3_5_moe"),
+)
+def test_a_qwen_config_without_an_mtp_layer_count_gets_one(tmp_path, source, config):
+    import json
+
+    folder = tmp_path / "base"
+    folder.mkdir()
+    original = json.dumps(config)
+    (folder / "config.json").write_text(original, encoding = "utf-8")
+    base = str(folder) if source == "local" else "Qwen/base"
+    save = _writer(tmp_path, _CONVERTER_READS_BASE, base = base)
+    if source == "hub":
+        hub = tmp_path / "hub"
+        shutil.copytree(folder, hub)
+        save.__globals__["_base_config_dir"] = lambda base, token: str(hub)
+    out = save(
+        _GgufPeft(json.loads(original), config["architectures"][0]), None, str(tmp_path / "out")
+    )
+    seen = json.loads(pathlib.Path(out).read_text(encoding = "utf-8"))
+    assert {**seen["config"], **seen["config"].get("text_config", {})}["mtp_num_hidden_layers"] == 1
+    assert not os.path.exists(seen["base"])
+    assert (folder / "config.json").read_text(encoding = "utf-8") == original
+
+
+def test_a_qwen_base_with_an_mtp_layer_count_is_passed_as_is(tmp_path):
+    import json
+
+    folder = tmp_path / "base"
+    folder.mkdir()
+    config = {
+        "model_type": "qwen3_5",
+        "text_config": {"model_type": "qwen3_5_text", "mtp_num_hidden_layers": 1},
+    }
+    (folder / "config.json").write_text(json.dumps(config), encoding = "utf-8")
+    save = _writer(tmp_path, _CONVERTER_READS_BASE, base = str(folder))
+    seen = json.loads(
+        pathlib.Path(save(_Peft(), None, str(tmp_path / "out"))).read_text(encoding = "utf-8")
+    )
+    assert seen["base"] == str(folder) and seen["config"] == config
+
+
 def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
-    # A GGUF config has only flat loop_* fields; the converter raised KeyError: 'loop_config'.
+    # A GGUF config has only flat loop_* fields, but the converter needs loop_config.
     import json
 
     config = {
@@ -431,7 +540,7 @@ def test_converter_error_line_is_the_last_exception_line():
     assert (
         line(["Traceback (most recent call last):", "NotImplementedError"]) == "NotImplementedError"
     )
-    # Unsupported architectures and adapter layouts exit 1 through logger.error, with no traceback.
+    # Unsupported architectures and adapter layouts exit 1 via logger.error, without a traceback.
     logged = [
         "INFO:lora-to-gguf:Loading base model: base",
         "ERROR:lora-to-gguf:Model Foo is not supported",
@@ -441,7 +550,6 @@ def test_converter_error_line_is_the_last_exception_line():
 
 
 def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away(monkeypatch):
-    # A Q4_K_M export of a LoRA trained on packed Q4_K_M weights answered like the untrained model, silently.
     tree = [
         n
         for n in _TREE.body
@@ -460,16 +568,33 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
     packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
     model = _Peft()
-    assert note(model, ["q4_k_m"]) is None  # not a packed base
+    model.modules = lambda: []
+    assert note(model, ["q4_k_m"]) is None
     model.packed = True
     for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
+    # Via the 16-bit copy, Q6_K and Q8_0 lose the LoRA if adapted weights already have that type.
+    layer = SimpleNamespace(base_layer = SimpleNamespace(ggml_type = 8))
+    model.modules = lambda: [layer]
+    assert note(model, ["q6_k"]) is None
+    text = note(model, ["q8_0"])
+    assert "q8_0" in text and '"q8_0"' not in text
+    layer.base_layer.ggml_type = 14
+    assert note(model, ["q8_0"]) is None
+    assert '"q8_0" or "bf16"' in note(model, ["q6_k"])
+    # In the base's own types Q6_K and Q8_0 lose the LoRA too, so neither is recommended.
+    for method in ("q8_0", "q6_k", "q4_k_m"):
+        text = note(model, [method], same_types = True)
+        assert method in text and "--lora" in text and 'quantization_method = "bf16"' in text
+        assert '"q8_0"' not in text
+    for method in ("bf16", "f16"):
+        assert note(model, [method], same_types = True) is None, method
 
 
 def test_unprocessed_experts_is_the_same_named_refusal():
-    # The Qwen MoE converters raise this instead of "Can not map tensor", listing every layer's tensors.
+    # Qwen MoE converters raise this instead of "Can not map tensor".
     namespace = {"re": re}
     nodes = _load({"_lora_gguf_conversion_error"})
     exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
@@ -520,9 +645,7 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
             return self._base
 
     save = _writer(tmp_path, _CONVERTER_WRITES_A_LORA_GGUF, base = "unsloth/Qwen3-0.6B-GGUF")
-    save.__globals__["__package__"] = (
-        "unsloth"  # the stamp is imported from unsloth.models.gguf_packed
-    )
+    save.__globals__["__package__"] = "unsloth"
     path = save(_PackedPeft(), None, str(tmp_path / "export"))
     reader = gguf.GGUFReader(path)
     fields = {
@@ -551,3 +674,94 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
         "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
     }
     assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
+
+
+def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
+    nodes = _load({"_is_split_kv_b_config"})
+    namespace = {}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    split = namespace["_is_split_kv_b_config"]
+
+    def config(model_type):
+        text = SimpleNamespace(
+            model_type = model_type, kv_lora_rank = 16, qk_nope_head_dim = 24, v_head_dim = 16
+        )
+        return SimpleNamespace(model_type = "wrapper", get_text_config = lambda: text)
+
+    for name in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    ):
+        assert split(config(name)), name
+    assert not split(config("minicpm3"))
+
+
+_CONVERTER_TOO_OLD = """
+import sys
+print("INFO:lora-to-gguf:Loading base model: base")
+print("ERROR:lora-to-gguf:Model BrandNewForCausalLM is not supported")
+sys.exit(1)
+"""
+
+
+def _old_install_and_new_model(
+    tmp_path,
+    monkeypatch,
+    newer,
+    config = None,
+):
+    zoo = ModuleType("unsloth_zoo.llama_cpp")
+    if newer is not None:
+        zoo._newer_converter_for = newer
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.llama_cpp", zoo)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text(
+        json.dumps(config or {"architectures": ["BrandNewForCausalLM"]}), encoding = "utf-8"
+    )
+    return _writer(tmp_path, _CONVERTER_TOO_OLD, base = str(base))
+
+
+_NESTED = {
+    "architectures": ["KnownWrapper"],
+    "text_config": {"architectures": ["BrandNewForCausalLM"]},
+}
+
+
+@pytest.mark.parametrize("config", [None, _NESTED], ids = ["top-level", "text_config"])
+def test_an_install_older_than_the_base_model_uses_the_newer_converter(
+    tmp_path, monkeypatch, config
+):
+    stage = tmp_path / "cache" / "b9999"
+    stage.mkdir(parents = True)
+    (stage / "convert_lora_to_gguf.py").write_text(_CONVERTER_FUTURE, encoding = "utf-8")
+    asked = []
+
+    def newer(architecture, converter_location):
+        asked.append((architecture, converter_location))
+        return str(stage / "unsloth_convert_hf_to_gguf.py"), {architecture}, set()
+
+    save = _old_install_and_new_model(tmp_path, monkeypatch, newer, config)
+    out = save(_Peft(), None, str(tmp_path / "out"))
+    assert os.path.getsize(out) > 0
+    installed = tmp_path / "llama.cpp"
+    assert asked == [("BrandNewForCausalLM", str(installed / "convert_hf_to_gguf.py"))]
+    assert os.listdir(installed) == ["convert_lora_to_gguf.py"]
+    assert (installed / "convert_lora_to_gguf.py").read_text(encoding = "utf-8") == _CONVERTER_TOO_OLD
+
+
+@pytest.mark.parametrize(
+    "newer", [None, lambda *a: None], ids = ["older-unsloth_zoo", "pinned-or-offline"]
+)
+def test_without_a_newer_converter_the_error_names_the_model(tmp_path, monkeypatch, newer):
+    save = _old_install_and_new_model(tmp_path, monkeypatch, newer)
+    with pytest.raises(RuntimeError, match = "Model BrandNewForCausalLM is not supported"):
+        save(_Peft(), None, str(tmp_path / "out"))

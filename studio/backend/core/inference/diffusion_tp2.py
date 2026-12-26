@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-process tensor parallelism of a DiT over two cards (UNSLOTH_DIFFUSION_TP=1; ``=0`` disables auto-engage).
-
-Megatron split of every block: q/k/v and the MLP input layers by output rows (each card its heads and its share
-of the hidden width), attention out-proj and MLP out by input channels, one all-reduce after each. One Python
-thread drives both cards. Shards live outside the module tree, so moving / hooking the transformer never touches
-them. Qwen-Image-2.1 and Krea 2. INT8 row splits quantize per card, so results differ slightly from one card's.
-"""
+"""One-process Megatron-style tensor parallelism of a DiT on two cards; UNSLOTH_DIFFUSION_TP=1 (0: no auto)."""
 
 from __future__ import annotations
 
@@ -24,14 +18,13 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 TP_ENV = "UNSLOTH_DIFFUSION_TP"
 TP_COMM_ENV = "UNSLOTH_DIFFUSION_TP_COMM"  # auto | nccl | swap | peer
-# 1 compiles each card's stages when the denoiser compiles; default eager (2x T4: no per-step gain, +58 s first image)
+# 1 compiles each card's stages when the denoiser compiles; default eager
 TP_COMPILE_ENV = "UNSLOTH_DIFFUSION_TP_COMPILE"
 TP_REDUCE_ENV = "UNSLOTH_DIFFUSION_TP_REDUCE"  # fp32 (default on fp16 cards) | native (reduce in the model dtype)
 TP_LORA_ENV = "UNSLOTH_DIFFUSION_TP_LORA"
 GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
 # Prefer NCCL unless another backend beats it by more than this (probe noise).
 COMM_MARGIN = 0.05
-# HostSwap keeps pinned / device buffers for this many (numel, dtype) sizes, least recently used dropped.
 HOSTSWAP_SIZES = 2
 TP_ATTR = "_unsloth_tp2"
 _KREA2 = "Krea2Transformer2DModel"
@@ -39,7 +32,6 @@ _DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
 _AUTO_DITS = frozenset({"QwenImage21Transformer2DModel", _KREA2})
 _COLUMN = ("attn.to_q", "attn.to_k", "attn.to_v", "img_mlp.gate_layer", "img_mlp.proj")
 _ROW = ("attn.to_out.0", "img_mlp.out")
-# Krea 2: GQA q / k / v and the sigmoid output gate by heads, SwiGLU gate / up by width; out-proj / down by input
 _KREA2_COLUMN = ("attn.to_q", "attn.to_k", "attn.to_v", "attn.to_gate", "ff.gate", "ff.up")
 _KREA2_ROW = ("attn.to_out.0", "ff.down")
 _KREA2_PROCESSORS = frozenset({"Krea2AttnProcessor", "Krea2PrefixKVAttnProcessor"})
@@ -53,7 +45,6 @@ def requested() -> bool:
 
 
 def _env_auto() -> bool:
-    """The env is unset / ``auto``: neither forced on nor turned off."""
     v = (os.environ.get(TP_ENV) or "").strip().lower()
     return v in ("", "auto")
 
@@ -63,19 +54,14 @@ def _is_krea2_block(block: Any) -> bool:
 
 
 def _paths(block: Any) -> tuple:
-    """(column-parallel paths, row-parallel paths) of one block."""
     return (_KREA2_COLUMN, _KREA2_ROW) if _is_krea2_block(block) else (_COLUMN, _ROW)
 
 
-# A plan whose resident share is within this of the whole denoiser holds it whole (planner estimate vs storage).
 _WHOLE_SLACK_MIB = 64
 
 
 def _streams_denoiser(plan: Any, denoiser_mib: Optional[int] = None) -> bool:
-    """An Automatic plan that streams part of the denoiser's weights from host memory every step (group or leaf
-    streaming with less than the whole denoiser resident). A streaming / group policy that pins the whole denoiser
-    (``resident_transformer_mib`` covering it) does not stream it; an unknown denoiser size with a resident share
-    set counts as resident."""
+    """An unknown denoiser size with a resident share set counts as resident."""
     if (getattr(plan, "requested_mode", None) or "auto") != "auto":
         return False  # an explicit memory mode is the user's call
     if (getattr(plan, "estimates", None) or {}).get("fast_fell_back_to_auto"):
@@ -90,7 +76,7 @@ def _streams_denoiser(plan: Any, denoiser_mib: Optional[int] = None) -> bool:
         return False
     resident = getattr(plan, "resident_transformer_mib", None)
     if not resident:
-        return True  # every group streams
+        return True
     if not denoiser_mib:
         return False
     return int(resident) + _WHOLE_SLACK_MIB < int(denoiser_mib)
@@ -104,9 +90,6 @@ def _denoiser_mib(transformer: Any) -> Optional[int]:
 
 
 def auto_wanted(transformer: Any, plan: Any) -> bool:
-    """Unset env: TP for a family in ``_AUTO_DITS`` whose Automatic plan streams the denoiser from host memory. Two
-    cards then each hold half the blocks resident and run half of every block, instead of one card running all of
-    it while the rest streams. A plan that keeps the denoiser on one card (or splits it by layers) is unchanged."""
     return (
         _env_auto()
         and type(transformer).__name__ in _AUTO_DITS
@@ -139,7 +122,6 @@ def _is_native(lin: Any) -> bool:
 
 
 def _is_int8w(lin: Any) -> bool:
-    """The small-host load's ``Int8WeightLinear`` (diffusion_small_host): int8 rows, one scale per output row."""
     if type(lin).__name__ != "Int8WeightLinear":
         return False
     q, s = getattr(lin, "qweight", None), getattr(lin, "scale", None)
@@ -157,18 +139,13 @@ def _linear_refusal(
     row: Sequence[str] = _ROW,
     int8w_ok: bool = False,
 ) -> Optional[str]:
-    """Only layer types this module shards explicitly: plain ``nn.Linear`` with a plain floating weight, Studio's
-    ``NativeWeightOnlyLinear`` or the small-host ``Int8WeightLinear``. Exact types, not ``isinstance``: a subclass
-    (ConvRotLinear rotates its input in ``forward``) or a tensor-subclass weight (torchao) would lose its behaviour in
-    a plain sliced Linear."""
+    """Exact types, not isinstance: a subclass or tensor-subclass weight would lose its behaviour when sliced."""
     import torch
 
-    if _is_native(lin):
+    if _is_native(lin) or (int8w_ok and _is_int8w(lin)):
         g = int(getattr(lin, "rot_group", 0) or 0)
         if path in row and g and (lin.in_features // 2) % g:
             return f"{path}: half of {lin.in_features} input channels is not whole {g}-channel ConvRot groups"
-        return None
-    if int8w_ok and _is_int8w(lin):
         return None
     if type(lin) is not torch.nn.Linear:
         return f"{path} is a {type(lin).__name__} (only nn.Linear and native int8 / fp8 Linears are sharded)"
@@ -183,12 +160,6 @@ _CAST_HOOK = "layerwise_casting"
 
 
 def _mapped_cast(sub: Any) -> Optional[tuple]:
-    """``(storage, compute)`` dtypes of the small-host route's per-Linear cast on ``sub``, else None.
-
-    ``diffusion_small_host.prepare_streamed_encoder_`` leaves a dense denoiser's Linears at their stored float dtype
-    (memory-mapped) with one diffusers ``layerwise_casting`` hook each, cast to the compute dtype on every call. A
-    shard owns a fresh copy of its weights on its card, so it takes that cast once there (``_cast_shard_``) and
-    carries no hook. Anything else (an offload hook, another hook, fp8 storage) is not this route."""
     import torch
 
     reg = sub.__dict__.get("_diffusers_hook")
@@ -214,7 +185,6 @@ def _flex_name(block: Any) -> Optional[str]:
 
 
 def refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
-    """Why TP-2 cannot run this transformer on these cards, or None."""
     import torch
 
     name = type(transformer).__name__
@@ -250,7 +220,7 @@ def refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
     for blk in transformer.transformer_blocks:
         flex = _flex_name(blk)
         if flex is not None:
-            # its BlockMask's mask_mod closes over tensors built on the first card, which no .to() reaches
+            # The BlockMask's mask_mod closes over first-card tensors, which no .to() reaches.
             return f"{flex} drives flex attention through a BlockMask built on the first card"
         if krea2:
             if not _is_krea2_block(blk):
@@ -270,8 +240,7 @@ def refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
                 # the small-host load's per-Linear cast: each shard casts its own copy once (shard_block)
                 continue
             if getattr(sub, "_diffusers_hook", None) is not None:
-                # block level: offload hooks (TP replaces offload); a leaf: any other hook or cast that a plain
-                # shard would not carry
+                # Block level: TP replaces offload hooks; leaf: a plain shard would not carry the hook or cast.
                 where = f" on {sub_name}" if sub_name else ""
                 return f"the denoiser carries diffusers hooks{where} (offload or layerwise casting)"
             if getattr(sub, "_unsloth_mmap_streamed", False):
@@ -287,8 +256,6 @@ _MM_OUT_DTYPE: dict = {}
 
 
 def _mm_fp32(x2: Any, w: Any) -> Any:
-    """``x2 @ w.T`` with float32 output from half inputs: one GEMM with ``out_dtype`` where torch has it for this
-    device, else the float32 product."""
     import torch
 
     key = (x2.device.type, x2.dtype)
@@ -303,8 +270,7 @@ def _mm_fp32(x2: Any, w: Any) -> Any:
 
 
 def _own(t: Any, device: Any) -> Any:
-    """``t`` on ``device`` in a fresh allocation of exactly its size: a slice ``.contiguous().to()`` on the same
-    device can return a view that keeps the whole original weight alive."""
+    """A fresh exact-size allocation: .contiguous().to() can return a view that keeps the whole weight alive."""
     import torch
 
     out = torch.empty(t.shape, dtype = t.dtype, device = device)
@@ -325,7 +291,6 @@ def _is_compile_failure(exc: BaseException) -> bool:
 
 
 def _autocast_fp16(x: Any) -> bool:
-    """True inside an fp16 autocast region for ``x``'s device."""
     import torch
     try:
         kind = x.device.type
@@ -338,8 +303,7 @@ def _autocast_fp16(x: Any) -> bool:
 
 
 def _stage_compile_failure(exc: BaseException) -> bool:
-    """Studio's compile-time failure predicate, plus Dynamo's recompile limit under ``fullgraph=True``: the stages
-    trace per token length / cache mode / card, and hitting the limit raises before anything ran."""
+    """Compile-time failures, plus Dynamo's recompile limit under fullgraph=True, which raises before anything ran."""
     if _is_compile_failure(exc):
         return True
     try:
@@ -356,9 +320,7 @@ def _row_parallel_class():
     from torch import nn
 
     class RowParallelOut(nn.Module):
-        """A row-parallel shard whose partial sum leaves in float32 on half-precision activations: two partials of
-        +6e4 and -6e4 overflow to +Inf / -Inf in fp16 and reduce to NaN, where the unsplit layer gives a finite
-        result. The caller casts after the all-reduce (one rounding, as the unsplit layer)."""
+        """Partial sums leave in float32: fp16 partials can overflow to +Inf / -Inf and reduce to NaN."""
 
         def __init__(self, inner: Any):
             super().__init__()
@@ -374,7 +336,7 @@ def _row_parallel_class():
             import torch
 
             inner = self.inner
-            # fp16 autocast turns a bf16 / fp32 activation into fp16 partials inside inner(x): same overflow
+            # fp16 autocast turns a bf16 / fp32 activation into fp16 partials inside inner(x).
             cast16 = x.dtype != torch.float16 and _autocast_fp16(x)
             if (x.dtype != torch.float16 and not cast16) or not reduce_fp32():
                 return inner(x)
@@ -399,7 +361,7 @@ def _row_parallel_class():
 
 
 def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any:
-    """Card ``index`` of ``parts``: dim 0 = output rows (column parallel), dim 1 = input channels (row parallel)."""
+    """dim 0 = output rows (column parallel), dim 1 = input channels (row parallel)."""
     import torch
     from torch import nn
 
@@ -440,8 +402,9 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
         )
         return new
     if _is_int8w(lin):
-        # per-output-row scales: a row split keeps the rows' scales whole, a column split slices them with the rows
+        # One scale per output row: dim 0 slices the scales with the rows, dim 1 keeps them whole.
         q, s = lin.qweight.detach(), lin.scale.detach()
+        g = int(getattr(lin, "rot_group", 0) or 0)
         if dim == 0:
             k = lin.out_features // parts
             sl = slice(index * k, (index + 1) * k)
@@ -449,6 +412,10 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             bias = lin.bias[sl] if lin.bias is not None else None
         else:
             k = lin.in_features // parts
+            if g and k % g:
+                raise ValueError(
+                    f"row split of {lin.in_features} channels cuts a {g}-channel ConvRot group"
+                )
             qk, sk, ins, outs = q[:, index * k : (index + 1) * k], s, k, lin.out_features
             bias = lin.bias if (lin.bias is not None and index == 0) else None
         new = type(lin)(
@@ -457,6 +424,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             None if bias is None else _own(bias.detach(), device),
             ins,
             outs,
+            g,
         )
         new.act_int8 = bool(getattr(lin, "act_int8", False))
         return new
@@ -481,8 +449,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
 
 
 def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
-    """A copy of ``block`` on ``device`` holding card ``index``'s heads and MLP width; big weights are not copied
-    whole (the memo shares them, then the split layers are replaced by their slices)."""
+    """Copy of the block on `device` with card `index`'s heads and MLP width; big weights are not copied whole."""
     memo: dict = {}
     column, row = _paths(block)
     krea2 = _is_krea2_block(block)
@@ -490,19 +457,17 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
         lin = _get(block, path)
         for t in list(lin.parameters(recurse = False)) + list(lin.buffers(recurse = False)):
             memo[id(t)] = t
-    # Attention processors hold configuration only: both cards' shards share the block's own (never copied).
+    # Attention processors hold configuration only, so both shards share the block's own.
     proc = getattr(block.attn, "processor", None)
     if proc is not None:
         memo[id(proc)] = proc
-    # Fused whole-width projections (diffusion_qwenimage21_dense_fused / _fused) are left behind: they hold all
-    # heads; the shard runs the stock per-layer path, which those installers may fuse again per card.
+    # Fused whole-width projections hold all heads, so the shard must not inherit them.
     stripped = []
     for sub in (block.attn, block.ff if krea2 else block.img_mlp):
         for key in _FUSED_ATTRS + ("forward",):
             if key in sub.__dict__:
                 stripped.append((sub, key, sub.__dict__.pop(key)))
-    # The small-host route's per-Linear casts: the copy takes no hook (the original keeps its own for uninstall)
-    # and its weights are cast once on the card below, as the dense load would have converted them.
+    # The shard takes no cast hook (its weights are cast once below); the original keeps its own for uninstall.
     casts = []
     for name, sub in block.named_modules():
         cast = _mapped_cast(sub)
@@ -518,7 +483,7 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
         for sub, key, value in stripped:
             sub.__dict__[key] = value
     for sub in sb.modules():
-        # a regional compile wraps the ORIGINAL module's call; the shard runs eager (per-card compile: follow-up)
+        # A regional compile wraps the original module's call, so the shard must drop it.
         if sub.__dict__.get("_compiled_call_impl") is not None:
             sub._compiled_call_impl = None
     for path in column:
@@ -527,7 +492,7 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
     for path in row:
         _set(sb, path, row_cls(shard_linear(_get(block, path), 1, index, parts, device)))
     if krea2:
-        # GQA: card c holds query heads [c*H/2, (c+1)*H/2), which read exactly key-value heads [c*KV/2, (c+1)*KV/2)
+        # GQA: card c's query heads [c*H/2, (c+1)*H/2) read exactly KV heads [c*KV/2, (c+1)*KV/2).
         sb.attn.num_heads = block.attn.num_heads // parts
         sb.attn.num_kv_heads = block.attn.num_kv_heads // parts
         if "heads" in block.attn.__dict__:
@@ -542,14 +507,10 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
 
 
 def _cast_shard_(sb: Any, casts: list) -> None:
-    """Cast the shard's copies of the small-host route's mapped Linears (``(path, (storage, compute))``) to their
-    compute dtype, on the shard's card: the weights each call saw through the hook, converted once."""
     import torch
     with torch.no_grad():
         for path, (storage, compute) in casts:
-            mod = _get(
-                sb, path
-            )  # a row-parallel path is its RowParallelOut wrapper; its inner shard is cast
+            mod = _get(sb, path)
             for sub in mod.modules():
                 for pname, p in list(sub._parameters.items()):
                     if p is not None and p.dtype == storage:
@@ -560,9 +521,7 @@ def _cast_shard_(sb: Any, casts: list) -> None:
 
 
 def _evict(host: Any, tmp: Any, keep: int) -> None:
-    """Drop the least recently used sizes until ``keep`` remain. Safe while copies are in flight: the pinned
-    allocator holds a freed block until its recorded copies finish, and every later use of a device scratch
-    buffer on the compute stream was ordered after its H2D writes."""
+    """Drops least recently used sizes; safe with copies in flight (pinned blocks are held, scratch use is ordered)."""
     while len(host) > max(0, keep):
         key = next(iter(host))
         host.pop(key, None)
@@ -570,9 +529,7 @@ def _evict(host: Any, tmp: Any, keep: int) -> None:
 
 
 class HostSwap:
-    """All-reduce of two equal tensors through pinned host memory (no P2P needed), chunk-pipelined: each card
-    copies its partial D2H on one copy stream; the other card copies it H2D on a second stream once that chunk
-    landed, so D2H of chunk i+1 overlaps H2D of chunk i. Both cards then add; x0 + x1 == x1 + x0 bit-for-bit."""
+    """All-reduce through pinned host memory, chunked so D2H of chunk i+1 overlaps H2D of chunk i."""
 
     def __init__(
         self,
@@ -587,8 +544,11 @@ class HostSwap:
         self._host: OrderedDict = OrderedDict()
         self._tmp: OrderedDict = OrderedDict()
         self._read_done: list = [None, None]
-        # the add that last read tmp[c], recorded on the stream that ran it (the caller's stream can change)
+        # The add that last read tmp[c], as an event: the caller's stream can change.
         self._add_done: list = [None, None]
+        from .host_pinning import host_pinning_allowed
+
+        self.pin = all(host_pinning_allowed(d) for d in self.devices)
 
     def _bufs(self, n: int, dtype: Any) -> tuple:
         import torch
@@ -599,8 +559,8 @@ class HostSwap:
             self._tmp.move_to_end(key)
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
-            # publish only after all four allocate: a scratch OOM must not leave a host-only key (KeyError on retry)
-            host = [torch.empty(n, dtype = dtype, pin_memory = True) for _ in self.devices]
+            # Publish only after all four allocate: a scratch OOM must not leave a host-only key.
+            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]
@@ -618,9 +578,7 @@ class HostSwap:
             )  # partial written; previous add (reads tmp[c]) done
             self.d2h[c].wait_event(ready)
             self.h2d[c].wait_event(ready)
-            if (
-                self._add_done[c] is not None
-            ):  # the previous add read tmp[c], maybe on another stream
+            if self._add_done[c] is not None:
                 self.h2d[c].wait_event(self._add_done[c])
             if self._read_done[c] is not None:  # the other card finished reading host[c] last call
                 self.d2h[c].wait_event(self._read_done[c])
@@ -652,7 +610,7 @@ class HostSwap:
             added = torch.cuda.Event()
             added.record(cur)
             self._add_done[c] = added
-            # the scratch was written on h2d and read on this stream: an evicted size must not be reused early
+            # The scratch is used on two streams: an evicted size must not be reused early.
             tmp[c].record_stream(cur)
             tmp[c].record_stream(self.h2d[c])
         return xs
@@ -661,7 +619,7 @@ class HostSwap:
 def make_all_reduce(kind: str, devices: Sequence[Any]) -> Callable[[list], list]:
     if all(getattr(d, "type", None) == "cpu" for d in devices):
 
-        def cpu_sum(xs: list) -> list:  # tests: two "cards" on the CPU
+        def cpu_sum(xs: list) -> list:
             total = xs[0] + xs[1]
             return [total, total.clone()]
 
@@ -695,7 +653,6 @@ def _sync(devices: Sequence[Any]) -> None:
 
 
 def choose_comm(timings: dict) -> Optional[str]:
-    """NCCL unless a working backend is more than ``COMM_MARGIN`` faster (a single-size probe is noisy)."""
     ok = {k: v for k, v in timings.items() if isinstance(v, (int, float))}
     if not ok:
         return None
@@ -712,10 +669,7 @@ def pick_all_reduce(
     logger: Any = None,
     only: Optional[str] = None,
 ) -> tuple:
-    """(name, fn, {name: ms}): the fastest working backend for one ``numel`` all-reduce. A pin (``only`` or the
-    env) is probed the same way (one real collective, result checked) and raises when it does not work, so a build
-    without NCCL (native Windows) never publishes a load that fails on the first denoise step. Picked once per load
-    at one size: on 2x T4 the all-reduce is 4-7 % of a TP block, so per-shape picks gain little."""
+    """Picks the fastest working all-reduce; a forced backend is probed too, so a broken one fails at load."""
     import torch
 
     forced = only or _comm_choice()
@@ -765,7 +719,6 @@ def _move(t: Any, device: Any) -> Any:
 
 
 def _attn_half(blk: Any, h: Any, modulation: Any, ttm: Any, **kw: Any) -> tuple:
-    """QwenImage21TransformerBlock.forward up to the attention output (a partial sum on a shard)."""
     mod1, mod2 = modulation.chunk(2, dim = -1)
     x, gate1 = blk._modulate(blk.img_norm1(h), mod1, ttm)
     return blk.attn(hidden_states = x, **kw), gate1, mod2
@@ -797,8 +750,6 @@ class _CardContext:
 def _stack_class():
     from torch import nn
     class TPStack(nn.Module):
-        """Stands in for ``transformer_blocks`` (a one-entry ModuleList): runs every block on both cards."""
-
         def __init__(self, shards: list, devices: list, all_reduce: Callable, comm: str):
             super().__init__()
             # Not registered: .to() / offload / parameters() of the transformer must not see the shards.
@@ -807,6 +758,7 @@ def _stack_class():
             object.__setattr__(self, "_all_reduce", all_reduce)
             self.comm = comm
             self.calls = 0
+            self.pair_calls = 0
             self.compiled = False
             object.__setattr__(self, "_stage_attn", _attn_half)
             object.__setattr__(self, "_stage_mlp", _mlp_half)
@@ -834,8 +786,6 @@ def _stack_class():
             return per
 
         def compile(self, *args: Any, **kwargs: Any) -> None:  # noqa: A003 - nn.Module.compile's name
-            """Opt-in (``UNSLOTH_DIFFUSION_TP_COMPILE=1``) compile of the two per-card stages; the all-reduce stays
-            eager. Reached via ``compile_repeated_blocks`` or at install when the blocks were compiled already."""
             import torch
 
             if not stages_compile():
@@ -852,8 +802,7 @@ def _stack_class():
             self.compiled = True
 
         def _guarded(self, compiled: Any, eager: Any) -> Callable:
-            """Studio's compile recovery for the stages: a failure while BUILDING the graph (``is_compile_failure``)
-            puts both stages back on eager for this and every later call; any other error propagates."""
+            """A failure while building the graph puts both stages back on eager for every later call."""
             stack = self
 
             def call(*args: Any, **kwargs: Any) -> Any:
@@ -887,10 +836,27 @@ def _stack_class():
         ) -> Any:
             import torch
 
+            from . import diffusion_tp2_rows
+
+            paired = diffusion_tp2_rows.run(
+                self,
+                hidden_states = hidden_states,
+                modulation = modulation,
+                rotary_emb = rotary_emb,
+                target_token_mask = target_token_mask,
+                layer_cache = layer_cache,
+                kv_cache_mode = kv_cache_mode,
+                cache_write_slice = cache_write_slice,
+                segments = segments,
+                key_valid = key_valid,
+            )
+            if paired is not None:
+                self.calls += 1
+                self.pair_calls += 1
+                return paired
             devs, ar = self._devices, self._all_reduce
             home = hidden_states.device
             if attention_mask is not None and not torch.is_tensor(attention_mask):
-                # a flex BlockMask (processor switched after install): its mask_mod captures first-card tensors
                 raise RuntimeError(
                     "tensor parallelism cannot run a flex-attention BlockMask on the second card; "
                     f"reload without {TP_ENV} or with the default attention processor"
@@ -905,10 +871,16 @@ def _stack_class():
             compact = (
                 _kv_compactor() if caches is not None and cache_write_slice is not None else None
             )
+            from . import diffusion_q21_host_prefix as host_prefix
+
+            stores = host_prefix.card_stores(self) or [None] * len(devs)
             for i in range(len(self._shards[0])):
                 parts, gates, mod2s = [], [], []
                 for c, d in enumerate(devs):
+                    entry = None if caches is None else caches[c][i]
                     with _CardContext(d):
+                        if entry is not None and kv_cache_mode == "cached":
+                            entry = host_prefix.onload(entry)
                         a, g1, m2 = self._stage_attn(
                             self._shards[c][i],
                             hs[c],
@@ -916,7 +888,7 @@ def _stack_class():
                             ttms[c],
                             attention_mask = masks[c],
                             rotary_emb = ropes[c],
-                            layer_cache = None if caches is None else caches[c][i],
+                            layer_cache = entry,
                             kv_cache_mode = kv_cache_mode,
                             cache_write_slice = cache_write_slice,
                             segments = segments,
@@ -925,8 +897,12 @@ def _stack_class():
                     parts.append(a)
                     gates.append(g1)
                     mod2s.append(m2)
-                    if compact and caches is not None and cache_write_slice is not None:
-                        compact(caches[c][i])
+                if caches is not None and cache_write_slice is not None:
+                    # after both cards got their work: the copy to system memory waits for its card
+                    for c, d in enumerate(devs):
+                        with _CardContext(d):
+                            if not host_prefix.offload_to(stores[c], caches[c][i]) and compact:
+                                compact(caches[c][i])
                 # otherwise the loop variable `a` keeps the last card's partial alive through the MLP
                 a = None
                 parts = ar(parts)
@@ -955,7 +931,7 @@ def _stack_class():
 
 
 def _krea2_attn_half(blk: Any, h: Any, temb: Any, rope: Any, mask: Any) -> tuple:
-    """``Krea2TransformerBlock.forward`` up to the attention output (a partial sum on a shard), stock arithmetic."""
+    """Krea2TransformerBlock.forward up to the attention output (a partial sum on a shard)."""
     modulation = temb.unflatten(-1, (6, -1)) + blk.scale_shift_table
     prescale, preshift, pregate, postscale, postshift, postgate = modulation.unbind(-2)
     a = blk.attn(
@@ -972,7 +948,6 @@ def _krea2_mlp_half(blk: Any, h: Any, post: tuple) -> tuple:
 
 
 def _move_any(t: Any, device: Any) -> Any:
-    """``_move`` that also reaches into a tuple (Krea 2's rotary embedding is a ``(cos, sin)`` pair)."""
     if isinstance(t, tuple):
         return tuple(_move(x, device) for x in t)
     return _move(t, device)
@@ -982,10 +957,7 @@ def _krea2_stack_class():
     base = _stack_class()
 
     class TPStack(base):
-        """Krea 2's block loop on both cards: ``(hidden_states, temb, image_rotary_emb, attention_mask)`` as the
-        model calls each block. Eager: regional compile (``compile_repeated_blocks``) is a no-op on a TP load (the
-        opt-in per-card stage compile covers Qwen-Image-2.1 only); an outer ``torch.compile`` of the whole model
-        traces it without extra recompiles."""
+        """Regional compile is a no-op on a Krea 2 TP load: the per-card stage compile covers Qwen-Image-2.1 only."""
 
         def compile(self, *args: Any, **kwargs: Any) -> None:  # noqa: A003 - nn.Module.compile's name
             return None
@@ -998,7 +970,7 @@ def _krea2_stack_class():
             attention_mask: Any = None,
         ) -> Any:
             devs, ar = self._devices, self._all_reduce
-            # a decode that never reached its restore (an exception between lend and restore) left them lent
+            # A decode that raised before its restore leaves the shards lent.
             _return_lent(self)
             home = hidden_states.device
             hs = [_move(hidden_states, d) for d in devs]
@@ -1042,8 +1014,7 @@ def _krea2_stack_class():
 
 
 def _kv_compactor() -> Optional[Callable]:
-    """Studio's prefix K/V compaction (diffusion_qwenimage21): a compiled extract step stores views of the full K/V,
-    which would pin the whole prefill through decode; the per-card caches get the same copy-down."""
+    """Studio's K/V compactor for per-card caches, or None: compiled extract views would pin the whole prefill."""
     try:
         from .diffusion_qwenimage21 import _compact_layer_cache, compact_kv_enabled
     except Exception:  # noqa: BLE001 - no Studio compaction available: keep the entries as stored
@@ -1060,7 +1031,6 @@ _LEND_RESERVE_MIB = 1024
 
 
 def _shard_tensors(card: list) -> list:
-    """(module, kind, name) for every own parameter / buffer of one card's block shards."""
     out = []
     for blk in card:
         for m in blk.modules():
@@ -1079,8 +1049,7 @@ def _move_card(entries: list, device: Any) -> None:
 
 
 def _return_lent(stack: Any) -> None:
-    """Bring every lent tensor home; the record is dropped only once all of them are back, so a failure here raises
-    and leaves it for the next call (never a silent mixed placement)."""
+    """The record is dropped only once all tensors are back, so a failure raises and the next call retries."""
     lent = stack.__dict__.get(_LENT_ATTR)
     if lent is None:
         return
@@ -1099,9 +1068,7 @@ def _lend_card(
     dst: Any,
     logger: Any = None,
 ) -> bool:
-    """Move ``entries`` from ``home`` to ``dst``; True when all moved. The lend is recorded BEFORE the first move,
-    so a failure part way is always recoverable: the rollback runs through ``_return_lent``, and if the rollback
-    fails too the record stays and the next denoiser call retries it (raising there if it still cannot)."""
+    """The lend is recorded before the first move, so a failure part way is always recoverable."""
     import torch
 
     stack.__dict__[_LENT_ATTR] = (entries, home)
@@ -1128,12 +1095,7 @@ def _lend_card(
 
 
 def lend_for_decode(pipe: Any, logger: Any = None) -> Optional[Callable[[], None]]:
-    """Krea 2 under TP: the first card holds its half of the blocks, the prologue and the VAE, and the VAE decode
-    (fp32 on T4, ~6 GiB at 1024 px) does not fit beside them, so its OOM retry moved models off the card or tiled
-    (output then depends on free memory). The second card is idle during the decode: the first card's shards move
-    there for it and come back after (``restore``; also on the next denoiser call). Weights move unchanged, so the
-    images are bit-identical. None when TP is not installed, the denoiser is not Krea 2, or the second card lacks
-    the room."""
+    """Moves the first card's Krea 2 shards to the second card for the VAE decode; call the result to restore."""
     tr = getattr(pipe, "transformer", None)
     if type(tr).__name__ != _KREA2 or not is_installed(tr):
         return None
@@ -1211,8 +1173,7 @@ def _free_cards(devices: Sequence[Any]) -> None:
 
 
 def release_kv(transformer: Any) -> int:
-    """Drop every per-card prefix K/V the TP stack holds (bytes freed); Studio's final-step release calls it, since
-    the pipeline's own cache objects stay empty under TP. Only safe after the last denoiser call."""
+    """Drops the per-card prefix K/V and returns bytes freed; only safe after the last denoiser call."""
     import torch
 
     if getattr(transformer, TP_ATTR, None) is None:
@@ -1243,9 +1204,7 @@ def install(
     probe_tokens: int = 4096,
     retire: bool = True,
 ) -> dict:
-    """Shard ``transformer``'s blocks over ``devices`` and route its block loop through them. The prologue /
-    epilogue (embedders, shared modulation, norm_out, proj_out) move to ``devices[0]``. Returns a status record.
-    ``retire=False`` keeps the original blocks (where they were) for ``uninstall`` until ``commit``."""
+    """retire=False keeps the original blocks for uninstall until commit."""
     import torch
     from torch import nn
 
@@ -1260,15 +1219,12 @@ def install(
         b.__dict__.get("_compiled_call_impl") is not None for b in blocks
     )
     act_dtype = getattr(transformer, "dtype", None) or torch.float16
-    # the dtype the row-parallel partials travel in (float32 on fp16 activations, see RowParallelOut)
     red_dtype = torch.float32 if (act_dtype == torch.float16 and reduce_fp32()) else act_dtype
-    # 1. the all-reduce first: nothing of the model has changed yet
     if devices[0].type == "cpu" and comm in (None, "cpu"):
         name, fn, probe = "cpu", make_all_reduce("cpu", devices), {}
     else:
         dim = int(transformer.config.num_attention_heads * transformer.config.attention_head_dim)
         name, fn, probe = pick_all_reduce(devices, probe_tokens * dim, red_dtype, logger, only = comm)
-    # 2. shards next to the untouched blocks; 3. swap; the originals go only once everything is placed
     shards: list = [[] for _ in devices]
     original_blocks = transformer.transformer_blocks
     home = next((p.device for p in transformer.parameters()), None)
@@ -1297,7 +1253,7 @@ def install(
     setattr(transformer, TP_ATTR, {"devices": [str(d) for d in devices], "comm": name})
 
     def _local_mib(c: int) -> int:
-        # storage bytes, not logical ones: a view would keep (and should report) its whole storage
+        # Storage bytes, not logical ones: a view keeps its whole storage alive.
         seen, total = set(), 0
         for blk in shards[c]:
             for t in list(blk.parameters()) + list(blk.buffers()):
@@ -1329,8 +1285,7 @@ def install(
 
 
 class PlacementError(RuntimeError):
-    """The placement could not keep the TP denoiser resident (the encoders' group offload failed); the load must
-    uninstall TP and place the unsplit denoiser instead of letting a fallback hook or stream the TP stack."""
+    """On this error the load must uninstall TP and place the unsplit denoiser."""
 
 
 def _stack(transformer: Any) -> Any:
@@ -1342,7 +1297,6 @@ def _stack(transformer: Any) -> Any:
 
 
 def commit(transformer: Any, logger: Any = None) -> None:
-    """Free the original blocks (to meta) once TP is placed; TP stays complete whatever happens here."""
     import torch
 
     stack = _stack(transformer)
@@ -1363,7 +1317,7 @@ def commit(transformer: Any, logger: Any = None) -> None:
 
 
 def uninstall(transformer: Any, logger: Any = None) -> bool:
-    """Put the original blocks back (before ``commit`` only) and drop the shards. False when they are gone."""
+    """Works before commit only; False when the original blocks are gone."""
     stack = _stack(transformer)
     originals = getattr(stack, "_originals", None) if stack is not None else None
     if originals is None:
@@ -1393,9 +1347,7 @@ def place_atomically(
     apply: Callable[[Any], Any],
     logger: Any = None,
 ) -> tuple:
-    """``(apply(plan), plan)`` with TP committed, or, when the placement cannot keep the TP denoiser resident
-    (``PlacementError``), TP uninstalled and ``(apply(plan_without_tp), plan_without_tp)``. Any other failure
-    uninstalls TP and propagates. Without TP: ``(apply(plan), plan)``."""
+    """Returns (apply(plan), plan); if TP cannot stay resident, uninstalls it and applies the plan without TP."""
     tr = getattr(pipe, "transformer", None)
     if not is_installed(tr):
         return apply(plan), plan
@@ -1427,8 +1379,7 @@ def place_atomically(
 
 
 def shard_named_modules(transformer: Any) -> list:
-    """``(name, module)`` for every card's block shards, named as the unsplit tree would name them
-    (``transformer_blocks.<i>.<sub>``), so per-block rules (INT8 attention's native block 0) reach the shards."""
+    """Names match the unsplit tree, so per-block rules (INT8 attention's native block 0) reach the shards."""
     stack = _stack(transformer) if getattr(transformer, TP_ATTR, None) is not None else None
     if stack is None:
         return []
@@ -1474,6 +1425,7 @@ def status(transformer: Any) -> Optional[dict]:
     out = dict(rec)
     stack = transformer.transformer_blocks[0]
     out["calls"] = int(getattr(stack, "calls", 0))
+    out["pair_calls"] = int(getattr(stack, "pair_calls", 0))
     out["decode_lends"] = int(getattr(stack, "lends", 0))
     out["stage_compiled"] = bool(getattr(stack, "compiled", False))
     out["lora_layers"] = int(getattr(stack, "lora_layers", 0))
@@ -1501,7 +1453,6 @@ def _storage_mib(tensors: Any) -> int:
 
 
 def _cast_delta_bytes(blocks: Any) -> int:
-    """Bytes the small-host route's mapped Linears in ``blocks`` gain (or lose) once cast to their compute dtype."""
     delta = 0
     for b in blocks:
         for sub in b.modules():
@@ -1517,10 +1468,7 @@ def _cast_delta_bytes(blocks: Any) -> int:
 
 
 def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
-    """Per-card render headroom: each card holds half the blocks plus Studio's denoiser working set (twice on the
-    first card, which also runs the embedders, encode and decode) and the reserve a CFG replica keeps; the first card
-    also holds the prologue / epilogue. None when both fit. VAE decode is not priced: Studio's decode OOM recovery
-    owns it."""
+    """VAE decode is not priced: Studio's decode OOM recovery owns it."""
     try:
         blocks = list(transformer.transformer_blocks)
         block_mib = _storage_mib(t for b in blocks for t in (*b.parameters(), *b.buffers()))
@@ -1549,9 +1497,7 @@ def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
 
 
 def _tp_plan(plan: Any, record: dict) -> Any:
-    """The plan with the denoiser resident on its shards: no split, no denoiser offload. A plan that offloads keeps
-    offloading the encoders through group offload (the only tier whose denoiser can stay resident); the others
-    (whole-module, sequential, streaming) would move or hook the denoiser."""
+    """The denoiser stays resident; a plan that offloads keeps offloading only the encoders, by group offload."""
     import dataclasses
 
     policy = getattr(plan, "offload_policy", "none")
@@ -1571,7 +1517,6 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         secondary_components = None,
         layer_split = None,
         fallback_plan = None,
-        # the shards take the second card: nothing parks beside them there
         **(
             {"parked_ordinal": None, "parked_components": None}
             if hasattr(plan, "parked_ordinal")
@@ -1588,10 +1533,6 @@ def engage_for_plan(
     logger: Any = None,
     loras: Any = None,
 ) -> Any:
-    """Opt-in (``UNSLOTH_DIFFUSION_TP=1``, or ``auto_wanted`` with the env unset) step after the multi-GPU plan
-    refinement: shard the denoiser over the selection's primary and the secondary with the most headroom that fits,
-    and return the plan with the denoiser resident and no split (``_tp_plan``). Any refusal or failure keeps
-    ``plan``."""
     if not (requested() or auto_wanted(getattr(pipe, "transformer", None), plan)):
         return plan
     import torch
@@ -1610,6 +1551,9 @@ def engage_for_plan(
         return keep("one card selected")
     if any(w for (_i, w) in _lora_pairs(loras)) and not lora_enabled():
         return keep(f"the load names LoRA adapters ({TP_LORA_ENV}=0)")
+    if getattr(pipe, "_unsloth_loras_baked", False):
+        # The shards would copy merged weights, while the request path runs TP adapters as side branches.
+        return keep("the load baked its LoRA adapters into the weights")
     if (
         getattr(plan, "secondary_components", None)
         and getattr(plan, "offload_policy", None) == "none"
@@ -1821,7 +1765,7 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
     return None
 
 
-def adapter_file_refusal(path: Any) -> Optional[str]:
+def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str]:
     import json
     import struct
 
@@ -1830,7 +1774,7 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
             (n,) = struct.unpack("<Q", f.read(8))
             keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
     except Exception:  # noqa: BLE001
-        return "its file header could not be read"
+        return None if unreadable_ok else "its file header could not be read"
     for key in keys:
         if ".lokr_" in key:
             return "it is a LoKR adapter"
@@ -1842,6 +1786,8 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
 
 
 def check_loras(transformer: Any) -> None:
+    from .diffusion_lora import LoraSelectionError
+
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1850,7 +1796,7 @@ def check_loras(transformer: Any) -> None:
         for name, m in blk.named_modules():
             if type(m).__name__ == "KronLinear":
                 # sync_loras only slices PEFT LoRA layers: LoKR would silently not run
-                raise ValueError(
+                raise LoraSelectionError(
                     "tensor parallelism cannot run this adapter: "
                     f"transformer_blocks.{i}.{name} is a LoKR adapter (plain LoRA on a Linear only)"
                 )
@@ -1858,7 +1804,7 @@ def check_loras(transformer: Any) -> None:
     for i, name, layer in layers:
         why = _layer_refusal(layer, f"transformer_blocks.{i}.{name}")
         if why is not None:
-            raise ValueError(f"tensor parallelism cannot run this adapter: {why}")
+            raise LoraSelectionError(f"tensor parallelism cannot run this adapter: {why}")
     if layers:
         for card in stack.shards():
             for blk in card:
@@ -1871,7 +1817,7 @@ def check_loras(transformer: Any) -> None:
                         k in sub.__dict__ for k in _FUSED_ATTRS + ("forward",)
                     ):
                         # a fused projection reads the weights itself: the per-Linear side branch would not run
-                        raise ValueError(
+                        raise LoraSelectionError(
                             "tensor parallelism cannot run adapters on fused per-card projections"
                         )
 
@@ -1883,6 +1829,20 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
     def hook(module: Any, args: tuple, kwargs: dict, out: Any) -> Any:
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         acc = out
+        if out.dtype == torch.float32 and (
+            x.dtype in (torch.float16, torch.bfloat16) or _autocast_fp16(x)
+        ):
+            # The adapter partial stays float32: shard-local +-Inf rank activations would reduce to NaN.
+            with torch.autocast(device_type = x.device.type, enabled = False):
+                for a, b, scale in adapters:
+                    xa = x.to(a.dtype)
+                    x2 = xa.reshape(-1, xa.shape[-1])
+                    h = _mm_fp32(x2, a) if xa.dtype != torch.float32 else F.linear(x2, a)
+                    h = F.linear(h, b.float()) * scale
+                    acc = acc + h.reshape(*x.shape[:-1], h.shape[-1])
+            if not _thread_compiling():
+                stack.lora_calls = int(getattr(stack, "lora_calls", 0)) + 1
+            return acc
         for a, b, scale in adapters:
             acc = acc + F.linear(F.linear(x.to(a.dtype), a), b) * scale
         if not _thread_compiling():
@@ -1933,7 +1893,6 @@ def sync_loras(transformer: Any, logger: Any = None) -> int:
                 if not adapters:
                     continue
                 blk = cards[c][i]
-                # row-parallel: the hook sees the partial, before the all-reduce
                 target = _get(blk, name)
                 handle = target.register_forward_hook(
                     _side_branch(stack, adapters), with_kwargs = True
@@ -1950,8 +1909,6 @@ def sync_loras(transformer: Any, logger: Any = None) -> int:
 
 
 def shard_modules(transformer: Any, first_card_only: bool = False) -> list:
-    """Every module of every card's block shards (outside the module tree), for censuses that walk the attention
-    modules (INT8 attention routing and its status); empty when ``transformer`` is not tensor parallel."""
     if getattr(transformer, TP_ATTR, None) is None:
         return []
     try:

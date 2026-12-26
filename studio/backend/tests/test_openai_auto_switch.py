@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in /v1 model auto-switch tests; the backend and load route are mocked, no llama-server."""
-
 import asyncio
 import json
 import os
@@ -47,7 +45,6 @@ import state.tool_policy as _tp
 
 @pytest.fixture(autouse = True)
 def _auto_switch_waiters_are_not_carried_between_tests(request, monkeypatch):
-    """Fail any unmarked test that leaves a waiter staged, since _switch_waiter_count sums every key."""
     before = dict(inference_route._auto_switch_waiters)
     try:
         yield
@@ -55,7 +52,7 @@ def _auto_switch_waiters_are_not_carried_between_tests(request, monkeypatch):
         after = dict(inference_route._auto_switch_waiters)
         inference_route._auto_switch_waiters.clear()
         inference_route._auto_switch_waiters.update(before)
-    # Only growth is flagged, since tests that reset the registry are cleaning up, not leaking.
+    # Only growth is flagged; tests that reset the registry are cleaning up.
     leaked = {key: count for key, count in after.items() if count > before.get(key, 0)}
     if leaked and request.node.get_closest_marker("stages_switch_waiter") is None:
         raise AssertionError(
@@ -72,7 +69,6 @@ async def _boom(*a, **k):
 
 
 def _reset_keepwarm():
-    """Clear the keep-warm counters and mark the model long idle."""
     kw._inflight = 0
     kw._pending = 0
     kw._last_active = time.monotonic() - 3600
@@ -83,7 +79,6 @@ def _reset_keepwarm():
 
 
 def _vision_gguf_cache_repo(tmp_path):
-    """An HF cache repo whose older snapshot holds the weights and newer one the companions."""
     repo = tmp_path / "models--org--Vision-GGUF"
     old = repo / "snapshots" / "weights-revision"
     old.mkdir(parents = True)
@@ -131,15 +126,15 @@ _REAL_HOST_HAS_NON_GGUF_BACKEND = resolver._host_has_a_non_gguf_backend
 
 @pytest.fixture(autouse = True)
 def _host_serves_non_gguf(monkeypatch):
-    """Pin host gates so classifier tests do not depend on whether torch or MLX is installed."""
+    """Host gates are pinned so results do not depend on whether torch or MLX is installed."""
     monkeypatch.setattr(resolver, "_host_has_a_non_gguf_backend", lambda: True)
-    # the device itself, not the helper, so a test setting DEVICE for itself still wins.
+    # Patch the device, not the helper, so a test setting DEVICE itself still wins.
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def _clean_resolver_index():
-    """Clear the scan cache per test; the /v1 hook's background warm-up would leak it across the TTL."""
+    """The /v1 hook's background warm-up would leak the scan cache across tests."""
     resolver.invalidate_index()
     yield
     resolver.invalidate_index()
@@ -180,8 +175,6 @@ class _FakeBackend:
 
 
 class _LoadRecorder:
-    """Stand-in for the load route: records calls and simulates a load."""
-
     def __init__(
         self,
         backend,
@@ -225,7 +218,6 @@ class _LoadRecorder:
         return None
 
 
-# Reload checks use the configured idle TTL, not the effective one residency may zero.
 def _wire(monkeypatch, *, enabled, resolves_to, backend, recorder):
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: enabled)
     monkeypatch.setattr(resolver, "resolve_local_gguf", lambda _m, **_kw: resolves_to)
@@ -241,7 +233,6 @@ def _wire_on(
     enabled = True,
     **kwargs,
 ):
-    """_wire with auto-switch enabled."""
     return _wire(*args, enabled = enabled, **kwargs)
 
 
@@ -253,7 +244,6 @@ def _wired(
     enabled = True,
     fail = False,
 ):
-    """Load recorder + _wire around a backend: the setup nearly every test below repeats."""
     rec = _LoadRecorder(backend, fail = fail)
     _wire(monkeypatch, enabled = enabled, resolves_to = resolves_to, backend = backend, recorder = rec)
     return backend, rec
@@ -274,7 +264,6 @@ def test_flag_off_never_loads(monkeypatch):
         ("unsloth/B-GGUF", None, "unsloth/B-GGUF"),
         enabled = False,
     )
-    # Off means no load, but A must not answer as B either: say why instead.
     with pytest.raises(HTTPException) as excinfo:
         _run_hook("unsloth/B-GGUF")
     assert excinfo.value.status_code == 404
@@ -293,6 +282,672 @@ def test_already_loaded_does_not_reload(monkeypatch):
         monkeypatch, _FakeBackend("unsloth/A-GGUF"), ("unsloth/a-gguf", None, "unsloth/a-gguf")
     )
     _run_hook("unsloth/A-GGUF")
+    assert rec.calls == []
+
+
+def _picked_file(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
+    weights = tmp_path / folder / filename
+    weights.parent.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    return weights
+
+
+def _picked_file_resident(
+    tmp_path,
+    folder,
+    filename = "abliterated-Q6_K.gguf",
+):
+    weights = _picked_file(tmp_path, folder, filename)
+    backend = _FakeBackend(str(weights), hf_variant = "Q6_K")
+    backend._gguf_path = str(weights)
+    backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+        str(weights), None
+    )
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(str(weights))
+    backend._loaded_by_user_action = True
+    return backend, weights
+
+
+def _gguf_lora_folder(folder):
+    (folder / "adapter.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+    base = folder / "abliterated-Q6_K.gguf"
+    (folder / "unsloth_gguf_lora.json").write_text(
+        json.dumps({"lora_gguf": "adapter.gguf", "base_gguf": str(base)})
+    )
+
+
+def _stamped_adapter(folder):
+    import gguf
+    import numpy as np
+
+    writer = gguf.GGUFWriter(str(folder / "adapter.gguf"), arch = "qwen3")
+    writer.add_type("adapter")
+    writer.add_string("adapter.type", "lora")
+    writer.add_float32("adapter.lora.alpha", 16.0)
+    writer.add_string("adapter.unsloth.base_gguf", "abliterated-Q6_K.gguf")
+    writer.add_tensor("blk.0.attn_q.weight.lora_a", np.zeros(64, dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+@pytest.mark.parametrize("folder_row", [False, True])
+def test_folder_load_reads_the_picked_files_settings(monkeypatch, tmp_path, folder_row):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144, n_parallel = 1)
+    if folder_row:
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    backend, rec = _wired(
+        monkeypatch,
+        _FakeBackend(),
+        (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated"),
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [(c.model_path, c.max_seq_length, c.n_parallel) for c in rec.calls] == [
+        (str(weights.parent), 4096, None) if folder_row else (str(weights.parent), 6144, 1)
+    ]
+
+
+def test_the_shared_resolver_finds_the_picked_files_row(monkeypatch, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    folder, alias = str(weights.parent), "Qwen4-35B-A3b/abliterated"
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K") == (None, {})
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M") == (None, {})
+    other = weights.with_name("abliterated-IQ2_M.gguf")
+    other.write_bytes(weights.read_bytes())
+    settings.set_model_override(str(other), max_seq_length = 2048)
+    assert settings.resolve_override_for_load(folder, alias, "IQ2_M")[0] == str(other)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == str(weights)
+    settings.set_model_override(f"{alias}:Q6_K", max_seq_length = 4096)
+    assert settings.resolve_override_for_load(folder, alias, "Q6_K")[0] == f"{alias}:Q6_K"
+
+
+def test_a_managed_account_does_not_read_the_owners_file_row_by_folder(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    managed = AccountContext("acct-2", "guest")
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert run_as(managed, settings.resolve_override_for_load, *lookup) == (None, {})
+    assert settings.resolve_override_for_load(*lookup)[0] == str(weights)
+    settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    assert (
+        run_as(managed, settings.resolve_override_for_load, *lookup)[0] == f"{weights.parent}:Q6_K"
+    )
+
+
+def test_the_owner_chosen_check_reads_the_file_row_for_the_owner_only(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--mmproj", "/owner/p.gguf"])
+    lookup = (str(weights.parent), None, "Q6_K")
+    assert ("--mmproj", "/owner/p.gguf") in inference_route._owner_chosen_launch(*lookup)
+    managed = AccountContext("acct-2", "guest")
+    assert run_as(managed, inference_route._owner_chosen_launch, *lookup) == set()
+
+
+def test_a_partial_folder_save_keeps_what_its_loads_inherited(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"], load_mode = "mmap")
+    folder = f"{weights.parent}:Q6_K"
+    _put(folder, custom_context_length = 4096)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert (resolved["llama_extra_args"], resolved["load_mode"]) == (["--keep", "16"], "mmap")
+
+
+@pytest.mark.parametrize("action", ["save", "forget"])
+@pytest.mark.parametrize("own_row", ["{folder}:Q6_K", "{folder}"])
+def test_a_folder_with_its_own_row_leaves_the_file_row_alone(
+    override_store, tmp_path, own_row, action
+):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    settings.set_model_override(own_row.format(folder = weights.parent), custom_context_length = 4096)
+    folder = f"{weights.parent}:Q6_K"
+    if action == "save":
+        _put(folder, custom_context_length = 8192)
+        saved = settings.get_model_override(folder)
+        assert saved["custom_context_length"] == 8192 and "llama_extra_args" not in saved
+    else:
+        _put(folder, remove = True)
+        assert settings.get_model_override(own_row.format(folder = weights.parent)) == {}
+    assert settings.get_model_override(str(weights))["llama_extra_args"] == ["--keep", "16"]
+
+
+def test_forgetting_the_folder_keeps_the_picked_files_row(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    removed = _put(f"{weights.parent}:Q6_K", remove = True)
+    assert settings.get_model_override(str(weights)) == {"max_seq_length": 6144}
+    assert str(weights) not in removed.removed_keys
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget", "own_extra_args"])
+def test_a_folder_row_can_clear_the_picked_files_flags(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    folder = f"{weights.parent}:Q6_K"
+    if cleared != "reasoning_budget":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        if cleared == "own_extra_args":
+            settings.set_model_override(folder, llama_extra_args = ["--keep", "8"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert key == folder
+    assert not resolved.get("llama_extra_args") and resolved.get("reasoning_budget", -1) == -1
+
+
+def test_a_path_qualified_selector_can_clear_the_picked_files_flags(override_store, tmp_path):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/distilled")
+    folder = weights.parent.parent
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    selector = "distilled/abliterated-Q6_K"
+    assert settings.resolve_override_for_load(str(folder), None, selector)[0] == str(weights)
+    _put(f"{folder}:{selector}", llama_extra_args = [])
+    key, resolved = settings.resolve_override_for_load(str(folder), None, selector)
+    assert key == f"{folder}:{selector}" and not resolved.get("llama_extra_args")
+
+
+@pytest.mark.parametrize("repo_row", ["org/M-GGUF:Q6_K", "org/M-GGUF"])
+def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
+    override_store, tmp_path, repo_row
+):
+    snapshot = tmp_path / "models--org--M-GGUF" / "snapshots" / "abc"
+    weights = snapshot / "M-Q6_K.gguf"
+    snapshot.mkdir(parents = True)
+    weights.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(repo_row, llama_extra_args = ["--keep", "8"])
+    settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+    _put(f"{snapshot}:Q6_K", custom_context_length = 4096)
+    _, resolved = settings.resolve_override_for_load(str(snapshot), "org/M-GGUF", "Q6_K")
+    # The load read the repo row, so the dormant file row's flags must not be promoted.
+    assert resolved.get("llama_extra_args") != ["--keep", "16"]
+
+
+def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
+    other = tmp_path / "M" / "Q6_K.gguf"
+    other.parent.mkdir()
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    standalone = tmp_path / "M:Q6_K.gguf"
+    standalone.write_bytes(b"GGUF" + b"\0" * 64)
+    settings.set_model_override(str(other), llama_extra_args = ["--keep", "16"])
+    _put(str(standalone), custom_context_length = 4096)
+    assert "llama_extra_args" not in settings.get_model_override(str(standalone))
+
+
+@pytest.mark.parametrize("cleared", ["llama_extra_args", "reasoning_budget"])
+def test_a_clear_under_a_bare_folder_row_keeps_reading_it(override_store, tmp_path, cleared):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    settings.set_model_override(str(weights.parent), custom_context_length = 8192)
+    folder = f"{weights.parent}:Q6_K"
+    if cleared == "llama_extra_args":
+        settings.set_model_override(str(weights), llama_extra_args = ["--keep", "16"])
+        _put(folder, llama_extra_args = [])
+    else:
+        settings.set_model_override(str(weights), reasoning_budget = 512)
+        _put(folder, reasoning_budget = -1, mirrors_reasoning_budget = True)
+        _put(folder, mirrors_reasoning_budget = True)
+    key, resolved = settings.resolve_override_for_load(str(weights.parent), None, "Q6_K")
+    assert (key, resolved.get("custom_context_length")) == (str(weights.parent), 8192)
+
+
+@pytest.mark.parametrize("make_lora", [_gguf_lora_folder, _stamped_adapter])
+def test_a_gguf_lora_folder_does_not_read_its_base_files_settings(monkeypatch, tmp_path, make_lora):
+    weights = _picked_file(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 6144)
+    make_lora(weights.parent)
+    assert settings.resolve_override_for_load(str(weights.parent), None, "Q6_K") == (None, {})
+
+
+def test_folder_name_serves_resident_picked_file(monkeypatch, tmp_path):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert rec.calls == []
+    assert backend.model_identifier == str(weights)
+    assert backend._openai_advertised_id == "Qwen4-35B-A3b/abliterated"
+
+
+@pytest.mark.parametrize(
+    "loaded, saved, reload",
+    [("Q5_1", None, True), (None, "Q5_1", True), ("Q5_1", "Q8_0", True), ("Q5_1", "q5_1", False)],
+)
+def test_folder_reuse_checks_the_engram_table(monkeypatch, tmp_path, loaded, saved, reload):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "models--org--M-GGUF/snapshots/abc/Q6_K")
+    backend._engram_precision = loaded
+    backend.last_load_intent = replace(backend.last_load_intent, engram_precision = loaded)
+    if saved:
+        settings.set_model_override(str(weights), engram_precision = saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "Q6_K", False))
+    _run_hook("Q6_K:Q6_K")
+    assert [call.engram_precision for call in rec.calls] == ([saved] if reload else [])
+
+
+def test_folder_reuse_does_not_inherit_a_concurrent_loads_template(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    previous = weights.with_name("abliterated-Q4_K_M.gguf")
+    previous.write_bytes(weights.read_bytes())
+    backend.model_identifier = backend._gguf_path = str(previous)
+    backend.hf_variant = "Q4_K_M"
+    backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(previous))
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(str(previous))
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+
+    @asynccontextmanager
+    async def waited_load_gate():
+        backend.model_identifier = backend._gguf_path = str(weights)
+        backend.hf_variant = "Q6_K"
+        backend._gguf_load_identity = LlamaCppBackend._gguf_load_source_identity(str(weights))
+        backend._chat_template_override = "{{ messages }}"
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), chat_template_override = backend._chat_template_override
+        )
+        yield
+
+    monkeypatch.setattr(kw, "model_load_gate", waited_load_gate)
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"chat_template_override": "{{ messages }}"},
+        {"disable_vision": True},
+        {"llama_extra_args": ["--keep", "16"]},
+        {"reasoning_budget": 128},
+        {"reasoning_budget_message": "Answer now"},
+        {"speculative_type": "off"},
+    ],
+)
+def test_folder_reuse_respects_the_picked_files_saved_components(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    settings.set_model_override(str(weights), **saved)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    [request] = rec.calls
+    for name, value in saved.items():
+        assert getattr(request, name) == value
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_folder_reuse_checks_a_zero_reasoning_budget(monkeypatch, tmp_path, saved):
+    _mock_override_store(monkeypatch)
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    backend._requested_reasoning_budget = 0
+    backend.last_load_intent = replace(backend.last_load_intent, reasoning_budget = 0)
+    if saved:
+        settings.set_model_override(str(weights), reasoning_budget = 0)
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.reasoning_budget for call in rec.calls] == ([] if saved else [-1])
+
+
+@pytest.mark.parametrize(
+    "file_temp, folder_temp",
+    [(0.9, 0.0), (None, 0.0), (0.9, None), (0.0, 0.0)],
+)
+def test_folder_reuse_respects_sampling_defaults(
+    override_store, monkeypatch, tmp_path, file_temp, folder_temp
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    if file_temp is not None:
+        set_model_sampling_defaults(str(weights), {"temperature": file_temp})
+    if folder_temp is not None:
+        set_model_sampling_defaults(str(weights.parent), {"temperature": folder_temp})
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == (
+        [] if file_temp == folder_temp else [str(weights.parent)]
+    )
+
+
+@pytest.mark.parametrize(
+    "folder, file_stem, reload",
+    [
+        ("Qwen3.5", "Qwen3.5-9B", True),
+        ("Qwen3.6", "Qwen3.6-800M", True),
+        ("Qwen3.5-9B", "Qwen3.5-9B", False),
+        ("Qwen3.5", "Qwen3.5-35B-A3B", False),
+    ],
+)
+def test_folder_reuse_checks_the_default_thinking_mode(
+    override_store, monkeypatch, tmp_path, folder, file_stem, reload
+):
+    backend, weights = _picked_file_resident(tmp_path, folder, f"{file_stem}-Q6_K.gguf")
+    backend.chat_template = "{{ enable_thinking }}"
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", folder))
+    _run_hook(f"{folder}:Q6_K")
+    assert [call.model_path for call in rec.calls] == ([str(weights.parent)] if reload else [])
+
+
+@pytest.mark.parametrize("name", ["abliterated", "abliterated:Q6_K"])
+def test_folder_reuse_reads_sampling_changes_after_recording_the_alias(
+    override_store, monkeypatch, tmp_path, name
+):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _, rec = _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook(name)
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    _run_hook(name)
+    assert rec.calls == []
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.0
+    assert inference_route._sampling_defaults_for(str(weights))["temperature"] == 0.9
+    backend.last_load_intent = replace(backend.last_load_intent)
+    assert inference_route._sampling_defaults_for(name)["temperature"] == 0.9
+
+
+def test_folder_reuse_ignores_non_string_model_for_sampling(override_store, monkeypatch, tmp_path):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    assert inference_route._gguf_sampling_identifier(backend, "abliterated") == str(weights.parent)
+    for model in (None, "", 123, ["abliterated"], {"model": "abliterated"}):
+        assert inference_route._gguf_sampling_identifier(backend, model) == str(weights)
+
+
+def test_folder_reuse_keeps_sampling_after_matching_gpu_request(
+    override_store, monkeypatch, tmp_path
+):
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._last_load_intent = backend.last_load_intent
+    resident._model_identifier = backend.model_identifier
+    resident._openai_advertised_id = backend._openai_advertised_id
+    resident._openai_reused_gguf = backend._openai_reused_gguf
+    resident._record_matching_gpu_request(None)
+    assert inference_route._gguf_sampling_identifier(resident, "abliterated") == str(weights.parent)
+
+
+def test_folder_reuse_survives_automatic_recovery_only():
+    resident = LlamaCppBackend(manages_processes = False)
+    resident._model_identifier = "model/file.gguf"
+    resident._openai_advertised_id = "model"
+    intent = llama_cpp_mod.GgufLoadIntent(resident.model_identifier)
+    resident._last_load_intent = intent
+    resident._openai_reused_gguf = (intent, "model", "folder")
+    with llama_cpp_mod._automatic_recovery_load():
+        resident._last_load_intent = replace(intent)
+        resident._refresh_reused_gguf(intent)
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "folder"
+    previous = resident.last_load_intent
+    resident._last_load_intent = replace(intent)
+    resident._refresh_reused_gguf(previous)
+    assert inference_route._gguf_sampling_identifier(resident, "model") == "model/file.gguf"
+
+
+def test_folder_reuse_streaming_responses_use_the_folder(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend.is_vision = False
+    backend.context_length = 4096
+    backend.supports_reasoning = False
+
+    class BodyReady(Exception):
+        pass
+
+    async def record_body(chat_req, **kwargs):
+        assert chat_req.temperature == 0.0
+        raise BodyReady
+
+    monkeypatch.setattr(inference_route, "_build_openai_passthrough_body_async", record_body)
+    payload = ResponsesRequest(model = "abliterated", input = "hello", stream = True)
+    with pytest.raises(BodyReady):
+        asyncio.run(
+            inference_route._responses_stream(
+                payload, [ChatMessage(role = "user", content = "hello")], object()
+            )
+        )
+
+
+def test_folder_reuse_speech_uses_updated_folder_sampling(override_store, monkeypatch, tmp_path):
+    from utils.model_sampling_defaults import set_model_sampling_defaults
+
+    backend, weights = _picked_file_resident(tmp_path, "abliterated")
+    _wired(monkeypatch, backend, (str(weights.parent), "Q6_K", "abliterated"))
+    _run_hook("abliterated")
+    set_model_sampling_defaults(str(weights), {"temperature": 0.9})
+    set_model_sampling_defaults(str(weights.parent), {"temperature": 0.0})
+    backend._is_audio = True
+    backend._audio_type = "snac"
+    backend.context_length = 4096
+    seen = []
+
+    def generate(**kwargs):
+        seen.append(kwargs["temperature"])
+        return b"RIFFfake", 24000
+
+    backend.generate_audio_response = generate
+    monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", AsyncMock())
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "hello"}])
+    asyncio.run(
+        inference_route._generate_tts_wav(
+            "hello", payload, None, "tester", requested_model = "abliterated"
+        )
+    )
+    assert seen == [0.0]
+
+
+def _one_companion_root(monkeypatch, tmp_path):
+    """Both sides search one empty root, so only the check under test can refuse the reuse."""
+    from utils.models import model_config
+
+    root = tmp_path / "companions"
+    root.mkdir()
+    monkeypatch.setattr(model_config, "_local_gguf_companion_search_root", lambda *_a: str(root))
+
+
+def test_an_ollama_tag_sharing_the_blob_is_not_the_folder(monkeypatch, tmp_path):
+    # The tag brings its own template and system prompt.
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend.model_identifier = "ollama-manifest:%2Fstore%2Fmanifests%2Fns%2Fabliterated%2FQ6K"
+    _one_companion_root(monkeypatch, tmp_path)
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+def test_a_managed_account_does_not_reach_the_owners_resident_by_its_folder(monkeypatch, tmp_path):
+    # A managed account's own load runs the access checks on the base and companions.
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(inference_route.account_access, "require_model_access", lambda _m: None)
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+def test_a_file_picked_from_a_subfolder_does_not_serve_the_parent(monkeypatch, tmp_path):
+    # The parent folder's load searches the parent for companion drafters.
+    backend, weights = _picked_file_resident(tmp_path, "abliterated/weights")
+    folder = str(weights.parent.parent)
+    backend, rec = _wired(monkeypatch, backend, (folder, "Q6_K", "abliterated"))
+    _run_hook("abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [folder]
+
+
+def test_folder_with_other_weights_still_loads(monkeypatch, tmp_path):
+    backend, _ = _picked_file_resident(tmp_path, "a/abliterated")
+    other = tmp_path / "b" / "abliterated" / "abliterated-Q6_K.gguf"
+    other.parent.mkdir(parents = True)
+    other.write_bytes(b"GGUF" + b"\0" * 64)
+    _one_companion_root(monkeypatch, tmp_path)
+    backend, rec = _wired(monkeypatch, backend, (str(other.parent), "Q6_K", "b/abliterated"))
+    _run_hook("b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(other.parent)]
+
+
+@pytest.mark.parametrize(
+    "differs",
+    [
+        "lora_resident",
+        "lora_folder",
+        "stamped_adapter",
+        "projector",
+        "other_projector",
+        "hard_link",
+        "folder_row",
+        "advertised_row",
+        "mtp_draft_path",
+        "dspark_draft_path",
+        "dflash_draft_path",
+        "folder_drafter",
+        "split_drafter",
+        "extra_args",
+        "vision_off",
+        "chat_template",
+    ],
+)
+def test_a_resident_unlike_the_folder_load_still_reloads(monkeypatch, tmp_path, differs):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    if differs == "lora_resident":
+        adapter = weights.parent / "adapter.gguf"
+        adapter.write_bytes(b"GGUF" + b"\0" * 64)
+        backend._gguf_lora_identity = llama_cpp_mod._lora_file_identity(str(adapter))
+    elif differs == "lora_folder":
+        _gguf_lora_folder(weights.parent)
+    elif differs == "stamped_adapter":
+        _stamped_adapter(weights.parent)
+    elif differs == "folder_row":
+        _mock_override_store(monkeypatch)
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 4096)
+    elif differs == "advertised_row":
+        _mock_override_store(monkeypatch)
+        backend._openai_advertised_id = "abliterated"
+        settings.set_model_override("abliterated", n_parallel = 1)
+    elif differs.endswith("_draft_path"):
+        drafter = tmp_path / "elsewhere" / "drafter.gguf"
+        drafter.parent.mkdir()
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), **{differs: str(drafter)}
+        )
+    elif differs == "folder_drafter":
+        drafter = weights.parent / "assets" / "mtp-abliterated.gguf"
+        drafter.parent.mkdir()
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+    elif differs == "split_drafter":
+        # The folder's split drafter shares only its first shard with the resident's.
+        launched = tmp_path / "elsewhere" / "mtp-abliterated-00001-of-00002.gguf"
+        launched.parent.mkdir()
+        for shard in (launched, launched.with_name("mtp-abliterated-00002-of-00002.gguf")):
+            shard.write_bytes(b"GGUF" + b"\0" * 64)
+        found = weights.parent / "assets" / launched.name
+        found.parent.mkdir()
+        found.symlink_to(launched)
+        found.with_name("mtp-abliterated-00002-of-00002.gguf").write_bytes(b"GGUF" + b"\1" * 64)
+        backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+            str(weights), mtp_draft_path = str(launched)
+        )
+    elif differs == "extra_args":
+        backend.requested_extra_args = ["--lora", str(tmp_path / "adapter.gguf")]
+    elif differs == "vision_off":
+        backend._disable_vision = True
+    elif differs == "chat_template":
+        backend._chat_template_override = "{{ messages }}"
+    elif differs == "hard_link":
+        other = tmp_path / "other" / weights.name
+        other.parent.mkdir()
+        os.link(weights, other)
+        _one_companion_root(monkeypatch, tmp_path)
+        backend.model_identifier = backend._gguf_path = str(other)
+        backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+            str(other), None
+        )
+    elif differs in ("projector", "other_projector"):
+        (weights.parent / "mmproj-abliterated-F16.gguf").write_bytes(b"GGUF" + b"\0" * 64)
+        if differs == "other_projector":
+            mmproj = tmp_path / "elsewhere" / "mmproj-abliterated-F16.gguf"
+            mmproj.parent.mkdir()
+            mmproj.write_bytes(b"GGUF" + b"\0" * 64)
+            backend._gguf_load_identity = llama_cpp_mod.LlamaCppBackend._gguf_load_source_identity(
+                str(weights), str(mmproj)
+            )
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    assert [call.model_path for call in rec.calls] == [str(weights.parent)]
+
+
+@pytest.mark.parametrize("folder_row", [False, True])
+def test_a_folder_without_settings_of_its_own_is_the_residents_other_name(
+    monkeypatch, tmp_path, folder_row
+):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    _mock_override_store(monkeypatch)
+    settings.set_model_override(str(weights), max_seq_length = 8192)
+    if folder_row:
+        settings.set_model_override(f"{weights.parent}:Q6_K", max_seq_length = 8192)
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
+    if folder_row:
+        assert [(c.model_path, c.max_seq_length) for c in rec.calls] == [
+            (str(weights.parent), 8192)
+        ]
+    else:
+        # Still the Chat pick: idle unload that spares Chat loads keeps sparing it.
+        assert rec.calls == [] and backend._loaded_by_user_action is True
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_drafter_both_loads_find_keeps_the_resident(monkeypatch, tmp_path, split):
+    backend, weights = _picked_file_resident(tmp_path, "Qwen4-35B-A3b/abliterated")
+    assets = weights.parent / "assets"
+    assets.mkdir()
+    if split:
+        names = [f"mtp-abliterated-0000{i}-of-00002.gguf" for i in (1, 2)]
+        (tmp_path / "launched").mkdir()
+        for name in names:
+            (tmp_path / "launched" / name).write_bytes(b"GGUF" + b"\0" * 64)
+            (assets / name).symlink_to(tmp_path / "launched" / name)
+        drafter = tmp_path / "launched" / names[0]
+    else:
+        drafter = assets / "mtp-abliterated.gguf"
+        drafter.write_bytes(b"GGUF" + b"\0" * 64)
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        str(weights), mtp_draft_path = str(drafter)
+    )
+    backend, rec = _wired(
+        monkeypatch, backend, (str(weights.parent), "Q6_K", "Qwen4-35B-A3b/abliterated")
+    )
+    _run_hook("Qwen4-35B-A3b/abliterated:Q6_K")
     assert rec.calls == []
 
 
@@ -509,7 +1164,6 @@ def _loaded_like_the_fast_alias(
     flags,
     cache_types = ("q4_0", "q4_0"),
 ):
-    """A resident whose recorded fields equal the fast alias, launched with extra flags."""
     rec = _loaded_with_other_settings(monkeypatch, enabled = True)
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
         "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "q4_0"
@@ -524,7 +1178,6 @@ def _loaded_like_the_fast_alias(
     "flags, cache_types",
     [
         (["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"], ("q8_0", "q8_0")),
-        # Two types are no alias type at all.
         (["--cache-type-v", "q8_0"], ("q4_0", "q8_0")),
         (["-c", "32768"], ("q4_0", "q4_0")),
     ],
@@ -546,7 +1199,6 @@ def test_launch_flags_that_agree_with_the_alias_do_not_reload(monkeypatch, flags
 
 
 def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch):
-    # A setting neither the alias nor the saved row names loads with the resident's own flags.
     rec = _loaded_like_the_fast_alias(
         monkeypatch,
         flags = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
@@ -559,7 +1211,7 @@ def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch)
 
 @pytest.mark.parametrize("pinned, reloads", [(False, True), (True, False)])
 def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch, pinned, reloads):
-    # Auto plans the same (f16, f16) pair as a pinned f16 but may have stepped the cache to q8_0.
+    # Auto plans the same (f16, f16) pair as pinned f16 but may have stepped the cache to q8_0.
     rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
         "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
@@ -681,7 +1333,6 @@ def test_an_alias_with_load_settings_is_refused_when_another_kind_of_model_answe
 
 
 def test_a_diffusion_model_loaded_with_other_settings_refuses_the_alias(monkeypatch):
-    # Without a recorded launch the settings check passes, so the alias would be served as is.
     rec = _loaded_with_other_settings(monkeypatch, enabled = True)
     rec.backend.last_load_intent = None
     rec.backend.is_diffusion = True
@@ -749,6 +1400,39 @@ def _as_chat_tools_key(account, fn, *args, **kwargs):
     return run_as(key, fn, *args, **kwargs)
 
 
+@pytest.mark.parametrize(
+    "opted_in, enabled, downloaded, status, loads",
+    [
+        (True, True, True, None, 1),
+        (True, False, True, 404, 0),
+        (True, True, False, 404, 0),
+        (False, True, True, 403, 0),
+    ],
+)
+def test_an_inference_key_switches_only_when_opted_in(
+    monkeypatch, opted_in, enabled, downloaded, status, loads
+):
+    b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF") if downloaded else None
+    _, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), b, enabled = enabled)
+    downloads = []
+
+    async def download(*args, **_kw):
+        downloads.append(args)
+
+    monkeypatch.setattr(inference_route, "_maybe_auto_download_model", download)
+    key = replace(OWNER, via_api_key = True, load_policy = "never", model_switch = opted_in)
+    error = None
+    try:
+        run_as(key, _run_hook, "unsloth/B-GGUF:Q4_K_M")
+    except HTTPException as exc:
+        error = exc
+    assert (error and error.status_code) == status
+    assert len(rec.calls) == loads and downloads == []
+    if status == 403:
+        assert "allow model switching for this key in Settings > API" in str(error.detail)
+        assert "Always" not in str(error.detail)
+
+
 def test_a_chat_tools_key_never_replaces_the_loaded_model(monkeypatch):
     monkeypatch.setattr("utils.multi_model_settings.get_multi_model_enabled", lambda: False)
     b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")
@@ -757,7 +1441,7 @@ def test_a_chat_tools_key_never_replaces_the_loaded_model(monkeypatch):
         _as_chat_tools_key(OWNER, _run_hook, "unsloth/B-GGUF:Q4_K_M")
     assert excinfo.value.headers["X-Unsloth-Problem"].startswith("needs_user_load kind=llm")
     assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
-    _run_hook("unsloth/B-GGUF:Q4_K_M")  # any other credential still switches
+    _run_hook("unsloth/B-GGUF:Q4_K_M")
     assert len(rec.calls) == 1
 
 
@@ -781,7 +1465,7 @@ def test_a_chat_tools_key_loads_music_beside_the_chat_model_even_with_switch_off
     if mode == "off":
         problem = excinfo.value.headers["X-Unsloth-Problem"]
         assert problem == "needs_user_load kind=audio model=org/Music-GGUF:Q4_K_M page=Audio"
-        assert "Keep multiple models loaded" in excinfo.value.detail  # the reason, for the user
+        assert "Keep multiple models loaded" in excinfo.value.detail
 
 
 AUDIO_CPP_MUSIC = "audio-cpp/audio.cpp-gguf/Stable-Audio-3-Small-Music-GGUF"
@@ -792,8 +1476,8 @@ _MUSIC_RUN = dict(claim_resident = False, require_speech = True, require_audio_w
     "account, problem",
     [
         (None, f"not_loaded kind=audio model={AUDIO_CPP_MUSIC} page=Audio"),
-        (OWNER, "needs_download kind=audio model=audio-cpp/"),  # not on disk: not "would unload"
-        (AccountContext("acct-alice", "alice"), "needs_user_load kind=audio"),  # needs the switch
+        (OWNER, "needs_download kind=audio model=audio-cpp/"),
+        (AccountContext("acct-alice", "alice"), "needs_user_load kind=audio"),
     ],
 )
 def test_switch_off_refuses_an_audio_cpp_model_that_is_not_loaded(monkeypatch, account, problem):
@@ -802,6 +1486,101 @@ def test_switch_off_refuses_an_audio_cpp_model_that_is_not_loaded(monkeypatch, a
     with pytest.raises(HTTPException) as excinfo:
         _as_chat_tools_key(account, _run_hook, AUDIO_CPP_MUSIC, **_MUSIC_RUN)
     assert excinfo.value.headers["X-Unsloth-Problem"].startswith(problem) and rec.calls == []
+
+
+@pytest.fixture
+def _asr_gguf(tmp_path, monkeypatch):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    gguf = _put(
+        _snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    assert acm.resolve(repo, network = False).task == "asr"
+    yield repo, str(gguf)
+    acm.forget()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_speech_to_text_model_named_on_a_chat_route_says_where_it_runs(
+    monkeypatch, _asr_gguf, enabled
+):
+    repo, gguf = _asr_gguf
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (gguf, "Q8_0", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    with pytest.raises(HTTPException) as excinfo:
+        _run_hook(repo)
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert "/v1/audio/transcriptions" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_spec_vouched_asr_repo_with_an_llm_header_says_where_it_runs(
+    tmp_path, monkeypatch, enabled
+):
+    """The decoder says nemotron_h_moe; only the runtime spec makes it audio.cpp."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    repo = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF"
+    decoder, encoder = (
+        "nemotron-transcribe-30b-a4b-experts-IQ4_NL.gguf",
+        "mmproj-NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-Encoder-F16.gguf",
+    )
+    spec = {
+        "family": "nemotron_transcribe",
+        "category": "asr",
+        "tasks": ["asr"],
+        "package_defaults": {"download": {"kind": "huggingface_snapshot", "repo": repo}},
+        "packages": [
+            {"id": "iq4_nl", "default": True, "format": "gguf", "files": [decoder, encoder]}
+        ],
+    }
+    specs = {"nemotron_transcribe": spec}
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_specs", lambda: specs)
+    monkeypatch.setattr(acm, "runtime_spec", specs.get)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: family in specs or None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    monkeypatch.setattr(acm, "_vouched_cache", [])
+    acm.forget()
+    snap = _snapshot(tmp_path, repo)
+    gguf = _put(snap, decoder, _gguf_bytes(arch = "nemotron_h_moe", family = "nemotron_transcribe"))
+    _put(snap, encoder, _gguf_bytes(arch = "pee"))
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (str(gguf), "IQ4_NL", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    try:
+        with pytest.raises(HTTPException) as excinfo:
+            _run_hook(repo)
+    finally:
+        acm.forget()
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
 
 
 def test_known_unloaded_model_switches_once(monkeypatch):
@@ -968,7 +1747,6 @@ def test_an_expired_positive_hit_refreshes_before_switching(monkeypatch):
 
     monkeypatch.setattr(resolver, "resolve_local_gguf", _resolve)
 
-    # A hub-style id is a concrete reference, so a name proven absent is refused, not served.
     with pytest.raises(HTTPException) as excinfo:
         _run_hook("unsloth/B-GGUF")
 
@@ -1043,7 +1821,6 @@ def test_load_failure_propagates(monkeypatch):
 
 
 def test_same_repo_different_variant_switches(monkeypatch):
-    # Q4_K_M loaded, Q8_0 requested: a different quant must trigger a reload.
     backend, rec = _wired(
         monkeypatch,
         _FakeBackend("unsloth/B-GGUF", hf_variant = "Q4_K_M"),
@@ -1103,23 +1880,19 @@ def test_nonstreaming_responses_passes_subject_to_chat(monkeypatch):
 
 
 def test_embeddings_endpoint_wires_auto_switch_before_loaded_check():
-    # /v1/embeddings carries a model, so it must auto-switch before the loaded-state gate.
-
     src = inspect.getsource(inference_route.openai_embeddings)
     assert "_auto_switch_from_request_body" in src
     assert src.index("_auto_switch_from_request_body") < src.index("is_loaded")
 
 
 def test_count_tokens_endpoint_wires_auto_switch_before_loaded_check():
-    # The Anthropic token-count endpoint must count with the requested model.
-
     src = inspect.getsource(inference_route.anthropic_count_tokens)
     assert "_maybe_auto_switch_model" in src
     assert src.index("_maybe_auto_switch_model") < src.index("is_loaded")
 
 
 def test_openai_compat_routes_bound_to_handlers_with_auth():
-    # A helper inserted under @router.post silently rebinds the route and drops auth; lock the mapping.
+    # A helper inserted under @router.post silently rebinds the route and drops auth.
     expected = {
         ("POST", "/chat/completions"): "openai_chat_completions",
         ("POST", "/completions"): "openai_completions",
@@ -1151,7 +1924,6 @@ def test_openai_compat_routes_bound_to_handlers_with_auth():
 
 
 def test_local_gguf_entry_filters_non_gguf_and_recurses(tmp_path):
-    # Transformers/safetensors folder: not a GGUF, must be rejected.
     tf = tmp_path / "tf-model"
     tf.mkdir()
     (tf / "config.json").write_text("{}")
@@ -1163,7 +1935,6 @@ def test_local_gguf_entry_filters_non_gguf_and_recurses(tmp_path):
     e = resolver._local_gguf_entry("x", SimpleNamespace(path = str(bare)))
     assert e is not None and e.variants == ()
 
-    # Nested quant subdirs in HF-cache snapshots must still be detected.
     repo = tmp_path / "models--org--repo"
     (repo / "snapshots" / "abc" / "BF16").mkdir(parents = True)
     (repo / "snapshots" / "abc" / "BF16" / "model-BF16.gguf").write_text("x")
@@ -1343,7 +2114,6 @@ def test_a_quant_directory_build_pin_is_authorized_by_its_base_model(monkeypatch
     monkeypatch.setattr(resolver, "local_gguf_pinned_variant", _pinned)
 
     asyncio.run(inference_route._require_named_model_access(pinned))
-    # a cold index after restart must not refuse the pin, so this lookup may scan
     assert scans[-1] is True
     with pytest.raises(HTTPException) as refused:
         asyncio.run(inference_route._require_named_model_access("custom-model:Q4_K_M/other"))
@@ -1351,8 +2121,6 @@ def test_a_quant_directory_build_pin_is_authorized_by_its_base_model(monkeypatch
 
 
 def test_local_gguf_entry_labels_a_quantless_filename_as_the_picker_does(tmp_path):
-    # With no quant token, the picker and saved settings key this variant by the file stem.
-
     from utils.openai_auto_switch_settings import override_lookup_candidates
 
     repo = tmp_path / "models--org--KAT-GGUF"
@@ -1394,7 +2162,6 @@ def test_local_gguf_entry_skips_a_quant_whose_blob_is_gone(tmp_path):
 
 
 def _one_gguf_repo(tmp_path, name, filenames):
-    """An HF-cache repo dir holding *filenames*, and the entry the index builds for it."""
     snapshot = tmp_path / f"models--org--{name}" / "snapshots" / "abc"
     snapshot.mkdir(parents = True)
     for index, filename in enumerate(filenames):
@@ -1415,13 +2182,11 @@ def test_a_quant_id_v1_models_used_to_publish_still_resolves(tmp_path):
     for requested in ("org/float-then-k:BF16", "org/float-then-k:bf16"):
         resolved = resolver._resolve_from_index(requested, index)
         assert resolved is not None, requested
-        # the CURRENT label, so the override lookup reads the key the UI wrote
         assert resolved[1] == "Q4_K_M"
     assert resolver._resolve_from_index("org/float-then-k:Q8_0", index) is None
 
 
 def test_a_legacy_quant_id_never_shadows_a_quant_that_is_really_there(tmp_path):
-    # The real BF16 file keeps the name, so no alias is offered for the renamed one.
     entry = _one_gguf_repo(tmp_path, "collide", ["a-BF16-Q4_K_M.gguf", "b-BF16.gguf"])
     assert entry is not None
     assert set(entry.variants) == {"Q4_K_M", "BF16"}
@@ -1441,7 +2206,7 @@ def test_an_ambiguous_legacy_quant_id_resolves_to_nothing(tmp_path):
 
 
 def test_a_quantless_pin_keeps_its_own_weights_instead_of_quietly_getting_the_quant(tmp_path):
-    # Quantless labels alias too, else an old pin quietly falls through to a different quant.
+    # Quantless labels alias too, else an old pin falls through to a different quant.
     entry = _one_gguf_repo(
         tmp_path, "quantless-pin", ["Meta-Llama-3-8B.gguf", "Meta-Llama-3-8B-Q4_K_M.gguf"]
     )
@@ -1449,7 +2214,6 @@ def test_a_quantless_pin_keeps_its_own_weights_instead_of_quietly_getting_the_qu
     assert entry.aliases == (("8b", "Meta-Llama-3-8B"),)
     resolved = resolver._resolve_from_index("org/quantless-pin:8b", {"org/quantless-pin": entry})
     assert resolved is not None and resolved[1] == "Meta-Llama-3-8B"
-    # the bare id never reaches an alias, so preferred_quant still decides it
     bare = resolver._resolve_from_index("org/quantless-pin", {"org/quantless-pin": entry})
     assert bare[1] == entry.variants[0] == "Q4_K_M"
 
@@ -1490,7 +2254,6 @@ def test_a_broken_alias_helper_costs_the_aliases_and_not_the_model(tmp_path, mon
 
 
 def test_a_repo_the_two_listers_agree_on_carries_no_aliases(tmp_path):
-    # Aliases only exist when needed, and an id naming no local quant still misses.
     entry = _one_gguf_repo(tmp_path, "ordinary", ["m-Q4_K_M.gguf", "m-Q8_0.gguf"])
     assert entry is not None
     assert entry.aliases == ()
@@ -1498,8 +2261,6 @@ def test_a_repo_the_two_listers_agree_on_carries_no_aliases(tmp_path):
 
 
 def test_local_gguf_entry_rejects_standalone_companions(tmp_path, monkeypatch):
-    # A standalone mmproj projector is not servable, so the resolver must never return it.
-
     proj = tmp_path / "mmproj-F16.gguf"
     proj.write_text("x")
     assert resolver._local_gguf_entry("p", SimpleNamespace(path = str(proj))) is None
@@ -1533,20 +2294,18 @@ def test_resolver_matches_and_splits_variant(monkeypatch):
         "UD-Q5_K_XL",
         "unsloth/B-GGUF",
     )
-    # A bare id resolves to a concrete local quant, never a remote one.
     assert resolver.resolve_local_gguf("unsloth/B-GGUF") == (
         "unsloth/B-GGUF",
         "UD-Q5_K_XL",
         "unsloth/B-GGUF",
     )
-    # A variant that is not on disk must not resolve (no remote download).
     assert resolver.resolve_local_gguf("unsloth/B-GGUF:Q8_0") is None
     assert resolver.resolve_local_gguf("totally/unknown") is None
     assert resolver.resolve_local_gguf("") is None
 
 
 def test_resolver_failsafe_on_internal_error(monkeypatch):
-    # Best-effort: any failure returns None; the hook has no guard of its own, so it lives here.
+    # The hook has no guard of its own, so the resolver must swallow failures.
     def boom():
         raise RuntimeError("scan blew up")
 
@@ -1556,7 +2315,6 @@ def test_resolver_failsafe_on_internal_error(monkeypatch):
 
 
 def test_resolver_nonstring_model_is_failsafe():
-    # Raw-body endpoints pass the model through, so a non-string must not crash on .strip().
     assert resolver.resolve_local_gguf(123) is None
     assert resolver.resolve_local_gguf({"a": 1}) is None
     assert resolver.resolve_local_gguf(None) is None
@@ -1573,7 +2331,6 @@ def test_describe_local_miss_separates_missing_repo_from_missing_quant(monkeypat
         resolver.MISS_VARIANT_NOT_FOUND,
         ("UD-Q5_K_XL", "Q4_K_M"),
     )
-    # Split the same way resolve_local_gguf does, so the two never disagree.
     assert resolver.describe_local_miss("unsloth/b-gguf:q8_0")[0] == (
         resolver.MISS_VARIANT_NOT_FOUND
     )
@@ -1585,7 +2342,6 @@ def test_describe_local_miss_separates_missing_repo_from_missing_quant(monkeypat
 
 
 def test_describe_local_miss_is_failsafe(monkeypatch):
-    # Runs inside an error path, so a broken scan must degrade, not turn a 4xx into a 500.
     def boom():
         raise RuntimeError("scan blew up")
 
@@ -1600,7 +2356,6 @@ def test_describe_local_miss_is_failsafe(monkeypatch):
 
 
 def test_resolver_exact_id_with_colon_wins(monkeypatch):
-    # A local id containing a colon, like a Windows path, must match exactly, not be split.
     win = r"C:\models\foo.gguf"
     monkeypatch.setattr(resolver, "_build_index", lambda: {win.lower(): _entry(win)})
     resolver._scan = (0.0, {})
@@ -1617,8 +2372,6 @@ def test_setting_coercion():
 
 
 def test_idle_loop_does_not_unload_freshly_loaded_model(monkeypatch):
-    # The load transition stamps activity, so a long-idle server does not unload a fresh model.
-
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 1)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 1 > 0)
     kw._inflight = 0
@@ -1643,8 +2396,6 @@ def test_idle_loop_does_not_unload_freshly_loaded_model(monkeypatch):
 
 
 def test_idle_loop_unloads_after_ttl_and_stashes_for_reload(monkeypatch):
-    # With nothing in flight past the TTL, the GGUF is freed once and its identity stashed.
-
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 0.005)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 0.005 > 0)
     kw._inflight = 0
@@ -1664,13 +2415,13 @@ def test_idle_loop_unloads_after_ttl_and_stashes_for_reload(monkeypatch):
 
     async def _drive():
         task = asyncio.create_task(kw.idle_unload_loop(poll_seconds = 0.02))
-        # Use a generous wall-clock deadline, since a fixed short sleep flakes on loaded runners.
+        # A fixed short sleep flakes on loaded runners.
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             await asyncio.sleep(0.01)
             if unloads:
                 break
-        # Keep polling after the first unload so a loop that frees repeatedly is still caught.
+        # Keep polling after the first unload to catch a loop that frees repeatedly.
         await asyncio.sleep(0.15)
         task.cancel()
         try:
@@ -1760,7 +2511,7 @@ def test_idle_loop_deletes_saved_kv_when_unload_fails(monkeypatch, tmp_path):
 
     async def _drive():
         task = asyncio.create_task(kw.idle_unload_loop(poll_seconds = 0.01))
-        # Wall clock, not an iteration count: Windows rounds a 10 ms sleep to its ~15.6 ms tick.
+        # Wall clock, not iterations: Windows rounds a 10 ms sleep to its ~15.6 ms tick.
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             await asyncio.sleep(0.01)
@@ -1778,8 +2529,6 @@ def test_idle_loop_deletes_saved_kv_when_unload_fails(monkeypatch, tmp_path):
 
 
 def test_disabling_idle_unload_purges_saved_kv(monkeypatch, tmp_path):
-    # PUT leaves keep-KV on but makes idle unload inactive: saved KV must go too.
-
     saved = tmp_path / "resume-abc-slot0.bin"
     saved.write_bytes(b"kv")
     kw._kv_resume = {
@@ -1801,7 +2550,7 @@ def test_disabling_idle_unload_purges_saved_kv(monkeypatch, tmp_path):
 
 
 def test_residency_does_not_purge_saved_kv(monkeypatch, tmp_path):
-    # Residency zeroes only the effective TTL; idle unload is still on, so the saved KV stays.
+    # Residency zeroes only the effective TTL; idle unload is still on.
 
     saved = tmp_path / "resume-abc-slot0.bin"
     saved.write_bytes(b"kv")
@@ -1829,7 +2578,6 @@ def test_residency_does_not_purge_saved_kv(monkeypatch, tmp_path):
 
 
 def test_idle_unload_is_configured_ignores_the_residency_veto(monkeypatch):
-    # The reader the purge uses must report the user's setting, not the veto.
     import utils.model_memory_settings as mm
     import utils.openai_auto_switch_settings as settings
 
@@ -1845,16 +2593,12 @@ def test_idle_unload_is_configured_ignores_the_residency_veto(monkeypatch):
 
 
 def test_audio_generate_is_tracked_as_inference_path():
-    # Direct GGUF TTS uses the llama backend, so keep-warm must count it as in-flight.
-
     assert _is_inference_path("/api/inference/audio/generate") is True
     assert _is_inference_path("/v1/chat/completions") is True
     assert _is_inference_path("/api/inference/models/list") is False
 
 
 def test_idle_loop_does_not_unload_while_request_inflight(monkeypatch):
-    # An in-flight request protects the model from unload even past the idle TTL.
-
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 0.01)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 0.01 > 0)
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -1937,7 +2681,6 @@ def test_auto_switch_applies_reasoning_budget_override(monkeypatch):
 
 
 def _mock_override_store(monkeypatch):
-    """Back the override read + atomic-merge write with an in-memory dict."""
     store = {}
 
     def _merge_entry(
@@ -1976,12 +2719,10 @@ def _mock_override_store(monkeypatch):
 
 @pytest.fixture
 def override_store(monkeypatch):
-    """The in-memory override store, for a test that needs nothing else mocked."""
     _mock_override_store(monkeypatch)
 
 
 def _put(model_id, **fields):
-    """One override PUT through the route, spelled the way the UI sends it."""
     return settings_route.update_openai_auto_switch_override(
         settings_route.ModelOverridePayload(model_id = model_id, **fields),
         "tester",
@@ -2165,7 +2906,6 @@ def test_override_route_rejects_managed_flag_and_removes(monkeypatch):
 
 
 def test_override_route_stores_llama_server_tuning(override_store):
-    """The override route must store load mode, draft KV dtype, checkpoints and cache RAM."""
     _put(
         "unsloth/B-GGUF",
         load_mode = "mmap+mlock",
@@ -2193,7 +2933,6 @@ def test_override_route_keeps_a_row_holding_only_tuning(override_store):
 
 
 def test_model_override_rejects_zero_max_seq_length():
-    # The setter drops falsy values, so 0 must be rejected at the boundary, not silently ignored.
     import pydantic
     with pytest.raises(pydantic.ValidationError):
         settings_route.ModelOverridePayload(model_id = "x", max_seq_length = 0)
@@ -2201,7 +2940,6 @@ def test_model_override_rejects_zero_max_seq_length():
 
 
 def test_update_openai_auto_switch_writes_both_keys_in_one_transaction(monkeypatch):
-    # Enabled and idle persist in one upsert so a write cannot leave one key stale.
     from utils.openai_auto_switch_settings import (
         AUTO_UNLOAD_IDLE_SETTING_KEY,
         OPENAI_AUTO_SWITCH_SETTING_KEY,
@@ -2226,8 +2964,6 @@ def test_update_openai_auto_switch_writes_both_keys_in_one_transaction(monkeypat
 
 
 def test_settings_report_idle_unload_active_when_env_backed(monkeypatch):
-    # An env-driven idle TTL must report idle_unload_active so the UI shows it as active.
-
     monkeypatch.setattr(settings_route, "get_openai_auto_switch_enabled", lambda: False)
     monkeypatch.setattr(settings_route, "get_stored_auto_unload_idle_seconds", lambda: 600)
     monkeypatch.setattr(settings_route, "get_auto_unload_idle_seconds", lambda: 600)
@@ -2238,8 +2974,6 @@ def test_settings_report_idle_unload_active_when_env_backed(monkeypatch):
 
 
 def test_v1_models_retrieve_is_case_insensitive(monkeypatch):
-    # The resolver lowercases its index, so a case-only mismatch on retrieve must still return 200.
-
     monkeypatch.setattr(inference_route, "_openai_model_objects", lambda: [])
 
     async def _catalog():
@@ -2258,7 +2992,6 @@ def test_v1_models_retrieve_is_case_insensitive(monkeypatch):
 
 
 def _local_sources(monkeypatch, tmp_path, **roots):
-    """Point the shared local scan at empty roots under tmp_path, plus the given ones."""
     from hub.services.models import local_inventory
 
     sources = local_inventory._LocalInventorySources(
@@ -2296,7 +3029,6 @@ def _scanned_row(
 
 
 def test_index_excludes_hidden_models(tmp_path, monkeypatch):
-    # The validation probe and RAG embedding weights must never become auto-switch targets.
     from hub.services.models import local_inventory
 
     normal = tmp_path / "normal-Q4_K_M.gguf"
@@ -2336,7 +3068,6 @@ def test_index_excludes_hidden_models(tmp_path, monkeypatch):
 
 
 def test_idle_disabled_when_auto_switch_off(monkeypatch):
-    # With auto-switch off the idle TTL reports 0, so nothing can unload the model.
     store = {settings.AUTO_UNLOAD_IDLE_SETTING_KEY: 60}
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: False)
@@ -2346,8 +3077,6 @@ def test_idle_disabled_when_auto_switch_off(monkeypatch):
 
 
 def test_count_tokens_is_tracked_as_inference_path():
-    # count_tokens uses the loaded tokenizer, so it must be tracked as in-flight.
-
     assert _is_inference_path("/v1/messages/count_tokens") is True
     assert _is_inference_path("/api/inference/messages/count_tokens") is True
     assert _is_inference_path("/api/inference/chat/count_tokens") is True
@@ -2355,7 +3084,6 @@ def test_count_tokens_is_tracked_as_inference_path():
 
 
 def test_bare_id_tolerates_any_loaded_variant(monkeypatch):
-    # A bare request for the loaded repo must not reload a different (larger) quant.
     backend, rec = _wired(
         monkeypatch,
         _FakeBackend("unsloth/B-GGUF", hf_variant = "Q4_K_M"),
@@ -2369,15 +3097,13 @@ def test_bare_id_tolerates_any_loaded_variant(monkeypatch):
 
 
 def test_responses_hook_runs_after_input_validation():
-    # The auto-switch hook must run after input validation so an empty request loads nothing.
-
     src = inspect.getsource(inference_route.openai_responses)
     assert "No input provided" in src
     assert src.index("No input provided") < src.index("_maybe_auto_switch_model")
 
 
 def test_responses_system_only_rejected_before_switch(monkeypatch):
-    # Instructions-only input passes the empty check, so it must 400 before the switch.
+    # Instructions-only input passes the empty check.
 
     async def _boom(*a, **k):
         raise AssertionError("must not switch a system-only Responses request")
@@ -2390,8 +3116,6 @@ def test_responses_system_only_rejected_before_switch(monkeypatch):
 
 
 def test_keepwarm_tracks_inflight_when_enabled_even_if_idle_zero(monkeypatch):
-    # In-flight is counted whenever auto-switch is on, so enabling idle mid-stream is safe.
-
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
     kw._inflight = 0
     seen = {}
@@ -2420,8 +3144,6 @@ def _bad_body_request():
 
 
 def test_completions_malformed_body_503_not_500_when_unloaded(monkeypatch):
-    # Off, unloaded and unparseable must still 503 as before, not 500 from the early body read.
-
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(inference_route.openai_completions(_bad_body_request(), "tester"))
@@ -2436,8 +3158,6 @@ def test_embeddings_malformed_body_503_not_500_when_unloaded(monkeypatch):
 
 
 def test_non_string_model_falls_through_without_error(monkeypatch):
-    # A non-string model is treated as absent and must not raise, even with an idle stash.
-
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None)
     monkeypatch.setattr(kw, "_last_unloaded_model", ("unsloth/A-GGUF", None))
     asyncio.run(inference_route._maybe_auto_switch_model(123, object(), "tester"))
@@ -2445,8 +3165,6 @@ def test_non_string_model_falls_through_without_error(monkeypatch):
 
 
 def test_anthropic_validates_max_tokens_before_auto_switch():
-    # A missing max_tokens must 400 before the hook so an invalid request never loads a model.
-
     src = inspect.getsource(inference_route.anthropic_messages)
     assert "_maybe_auto_switch_model" in src
     assert src.index("max_tokens: field required") < src.index("_maybe_auto_switch_model")
@@ -2472,8 +3190,6 @@ def test_alias_does_not_reload_when_model_already_loaded(monkeypatch):
 
 
 def test_idle_loop_does_not_unload_while_request_pending(monkeypatch):
-    # A pending request waiting on the unload gate must still block idle unload.
-
     monkeypatch.setattr(kw, "_inflight", 0)
     monkeypatch.setattr(kw, "_pending", 0)
     monkeypatch.setattr(kw, "_last_active", 0.0)
@@ -2486,8 +3202,6 @@ def test_idle_loop_does_not_unload_while_request_pending(monkeypatch):
 
 
 def test_keepwarm_tracks_inflight_even_when_auto_switch_off(monkeypatch):
-    # A stream started while the feature is off must be counted so enabling it cannot unload it.
-
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: False)
     monkeypatch.setattr(kw, "_inflight", 0)
     seen = {}
@@ -2507,7 +3221,6 @@ def test_keepwarm_tracks_inflight_even_when_auto_switch_off(monkeypatch):
 
 
 def test_build_index_covers_legacy_default_lmstudio_and_custom_roots(monkeypatch, tmp_path):
-    # _build_index must scan every root the picker lists, or shown models get the loaded one.
     from hub.services.models import local_inventory
     import storage.studio_db as studio_db
 
@@ -2555,7 +3268,6 @@ def test_build_index_covers_legacy_default_lmstudio_and_custom_roots(monkeypatch
 
 
 def test_build_index_covers_hermes_downloads(monkeypatch, tmp_path):
-    # Hermes requests its staged GGUF by name, so the name must resolve to that exact file.
     from pathlib import Path
     from hub.services.models import local_inventory
     import storage.studio_db as studio_db
@@ -2579,7 +3291,7 @@ def test_build_index_covers_hermes_downloads(monkeypatch, tmp_path):
     index = resolver._build_index()
 
     assert scanned == [str(hermes_models.resolve())]
-    # The id Hermes configures as model.default is the stem; it must land on the staged file.
+    # Hermes configures the stem as model.default.
     entry = index.get("qwen3.8-27b-ud-q4_k_m")
     assert entry is not None
     assert entry.is_gguf
@@ -2587,7 +3299,6 @@ def test_build_index_covers_hermes_downloads(monkeypatch, tmp_path):
 
 
 def _switch_through_the_local_catalog(monkeypatch):
-    """Auto-switch and /v1/models over the real local scan, with a recorded load."""
     backend = _FakeBackend(None)
     rec = _LoadRecorder(backend)
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
@@ -2621,7 +3332,7 @@ def _switch_through_the_local_catalog(monkeypatch):
 def test_a_folder_with_gguf_and_safetensors_is_listed_and_loaded_as_its_name(
     monkeypatch, tmp_path, weights
 ):
-    # The Model Hub labels each format "both (GGUF)"; every other reader names the folder "both".
+    # The Model Hub labels each format "both (GGUF)"; other readers name the folder "both".
     from hub.services.models import local_inventory
 
     scan = tmp_path / "scan"
@@ -2630,7 +3341,6 @@ def test_a_folder_with_gguf_and_safetensors_is_listed_and_loaded_as_its_name(
     (both / "both-Q6_K.gguf").write_bytes(b"GGUF" + b"\0" * 60)
     (both / "config.json").write_text(json.dumps({"model_type": "llama"}))
     (both / weights).write_bytes(b"\0" * 64)
-    # A folder whose own name ends in a format label keeps it.
     literal = scan / "Literal (GGUF)"
     literal.mkdir()
     (literal / "lit-Q4_K_M.gguf").write_bytes(b"GGUF" + b"\0" * 60)
@@ -2668,7 +3378,6 @@ def test_a_folder_with_gguf_and_safetensors_is_listed_and_loaded_as_its_name(
 
 
 def test_a_split_hermes_download_loads_under_its_hermes_name_and_settings(monkeypatch, tmp_path):
-    # Hermes names a split download without its split suffix; the load and saved settings use that name.
     monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
     hermes_models = tmp_path / ".hermes" / "models"
     hermes_models.mkdir(parents = True)
@@ -2718,8 +3427,6 @@ def test_embeddings_list_body_is_400_not_500(monkeypatch):
 
 
 def test_middleware_ignores_non_post(monkeypatch):
-    # CORS preflight (OPTIONS) on an inference path must not be tracked as in-flight.
-
     monkeypatch.setattr(kw, "_inflight", 0)
     seen = {}
 
@@ -2758,8 +3465,6 @@ def test_auto_switch_waits_for_another_inference_to_finish(monkeypatch):
 
 
 def test_auto_switch_swaps_when_only_caller_is_active(monkeypatch):
-    # Only the caller is in flight: nothing else to protect, so the swap proceeds.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", None, "org/B-GGUF"))
     monkeypatch.setattr(kw, "_inflight", 1)
     monkeypatch.setattr(kw, "_pending", 0)
@@ -2769,8 +3474,6 @@ def test_auto_switch_swaps_when_only_caller_is_active(monkeypatch):
 
 
 def test_idle_loop_resets_timer_for_same_repo_different_variant(monkeypatch):
-    # A different quant of the same repo resets the idle timer, so it gets a full TTL of its own.
-
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 0.05)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 0.05 > 0)
     monkeypatch.setattr(kw, "_inflight", 0)
@@ -2785,7 +3488,7 @@ def test_idle_loop_resets_timer_for_same_repo_different_variant(monkeypatch):
         task = asyncio.create_task(kw.idle_unload_loop(poll_seconds = 0.01))
         await asyncio.sleep(0.03)
         assert unloads == []
-        # Write under the loop's gate so the reset cannot race; acquire off-loop (`with` deadlocks).
+        # Write under the loop's gate to avoid a race; acquire off-loop, since `with` deadlocks.
         await asyncio.to_thread(kw._lifecycle_lock.acquire)
         try:
             kw._last_active = time.monotonic() - 60
@@ -2833,7 +3536,6 @@ def test_hf_cache_entry_loads_from_local_snapshot_path(tmp_path):
 
 
 def test_hf_cache_entry_skips_newer_companion_only_snapshot(tmp_path):
-    """A companion fetched at a newer revision must not hide older complete weights."""
     repo = tmp_path / "models--unsloth--Qwen3.8-Flash-Next-GGUF"
     old = repo / "snapshots" / "weights-revision"
     quant_dir = old / "UD-Q4_K_XL"
@@ -2849,7 +3551,6 @@ def test_hf_cache_entry_skips_newer_companion_only_snapshot(tmp_path):
     os.utime(old, (1_000, 1_000))
     os.utime(newer.parent, (2_000, 2_000))
 
-    # GGUF discovery needs a stronger rule than latest revision, since this one has no weights.
     assert Path(resolver._resolve_load_dir(repo)) == newer.parent.resolve()
     info = SimpleNamespace(id = "unsloth/Qwen3.8-Flash-Next-GGUF", path = str(repo), source = "hf_cache")
     entry = resolver._local_gguf_entry(
@@ -2908,7 +3609,6 @@ def test_snapshot_selection_preserves_legacy_alias_companion_scope(
 
 
 def test_hf_cache_entry_keeps_newer_companions_for_auto_switch(tmp_path, monkeypatch):
-    """Selected weights stay pinned while request and load probes see companions."""
     from utils.models import model_config as model_config_module
     from utils.models.drafters import dflash as dflash_module
 
@@ -3079,15 +3779,12 @@ def test_snapshot_selector_skips_only_the_unreadable_child(tmp_path, monkeypatch
 
 
 def test_path_companion_roots_widen_only_the_snapshot_the_repo_would_hand_out(tmp_path):
-    """#10599: loading by path widens to the sibling revisions of the SAME repo dir,
-    and only when the path is the one a repo-level selection resolves to."""
     repo, old, newer = _vision_gguf_cache_repo(tmp_path)
     (newer / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
     os.utime(old, (1_000, 1_000))
     os.utime(newer, (2_000, 2_000))
 
     assert tuple(map(Path, resolver.local_path_gguf_companion_roots(str(old)))) == (old, newer)
-    # A revision the selector would not hand out is pinned, so it keeps its own root only.
     assert resolver.local_path_gguf_companion_roots(str(newer)) == ()
 
     pinned = repo / "snapshots" / "newer-weights-revision"
@@ -3104,7 +3801,6 @@ def test_path_companion_roots_widen_only_the_snapshot_the_repo_would_hand_out(tm
 
 @pytest.mark.parametrize("kind", ["plain_dir", "repo_dir", "missing", "file", "repo_id"])
 def test_path_companion_roots_refuse_anything_outside_an_hf_cache_snapshot(tmp_path, kind):
-    """The widening reaches sibling revisions of one ``models--`` dir and nothing else."""
     repo, old, _newer = _vision_gguf_cache_repo(tmp_path)
     candidates = {
         "plain_dir": tmp_path / "loose-model-dir",
@@ -3121,7 +3817,6 @@ def test_path_companion_roots_refuse_anything_outside_an_hf_cache_snapshot(tmp_p
 
 
 def test_disjoint_companion_roots_preserve_selected_snapshot_ancestor_walk(tmp_path):
-    """A selected snapshot still walks intermediate parents before sibling revisions."""
     from utils.models.model_config import detect_mmproj_file
 
     snapshot = tmp_path / "models--org--Vision-GGUF" / "snapshots" / "weights-revision"
@@ -3249,6 +3944,182 @@ def test_resident_repo_reloads_when_companion_finishes_in_existing_snapshot(
         assert len(recorder.calls) == 2
 
     asyncio.run(run())
+
+
+@pytest.fixture
+def chat_snapshot(tmp_path, monkeypatch):
+    repo, weights, companion = _vision_gguf_cache_repo(tmp_path)
+    (weights / "vision-model-Q8_0.gguf").write_bytes(b"GGUF weights")
+    (companion / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
+    (repo / "blobs").mkdir()
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(weights.name)
+    os.utime(weights, (3_000, 3_000))
+    os.utime(companion, (2_000, 2_000))
+    _local_sources(monkeypatch, tmp_path, known_hf_caches = (tmp_path,))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
+
+    assert resolver.resolve_local_gguf(str(weights), include_companion_scope = True) == (
+        str(weights),
+        "Q4_K_M",
+        "org/Vision-GGUF",
+        False,
+    )
+    backend = _FakeBackend(str(weights), "Q8_0")
+    roots = resolver.local_path_gguf_companion_roots(str(weights))
+    assert roots == (str(weights), str(companion))
+    backend._openai_gguf_companion_roots = roots
+    backend._openai_gguf_companion_state = resolver.local_gguf_companion_state(roots)
+    recorder = _LoadRecorder(backend)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    return backend, recorder
+
+
+def _chat_snapshot_request(path = "/v1/chat/completions", *, choice = "1"):
+    from starlette.requests import Request
+
+    headers = (
+        [(b"x-unsloth-events", b"1")]
+        if path.startswith("/v1/")
+        else [(b"x-unsloth-require-text", b"1")]
+    )
+    if choice is not None:
+        headers.append((b"x-unsloth-chat-model", choice.encode()))
+    return Request({"type": "http", "method": "POST", "path": path, "headers": headers})
+
+
+@pytest.mark.parametrize("idle", [False, True])
+@pytest.mark.parametrize("turn", ["image", "qualified", "lowercase", "draft", "legacy"])
+def test_chat_snapshot_keeps_the_projector_from_the_original_load(
+    chat_snapshot, monkeypatch, idle, turn
+):
+    backend, recorder = chat_snapshot
+    checkpoint = inference_route._llama_status_checkpoint_id(backend)
+    if turn in ("qualified", "lowercase"):
+        checkpoint += ":Q8_0" if turn == "qualified" else ":q8_0"
+    roots = backend._openai_gguf_companion_roots
+    if idle:
+        monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend))
+        monkeypatch.setattr(kw, "_last_unloaded_intent", {"kwargs": {"n_batch": 128}})
+        backend.model_identifier = None
+        backend.is_loaded = False
+
+    request = _chat_snapshot_request(choice = None if turn == "legacy" else "1")
+    if turn == "draft":
+        request = _chat_snapshot_request("/api/inference/chat/completions")
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint,
+            request,
+            "tester",
+            require_vision = turn != "draft",
+            modality_label = "image",
+            cancel_id = "chat-turn" if turn == "legacy" else None,
+        )
+    )
+    if idle:
+        (reload,) = recorder.calls
+        assert reload._gguf_companion_roots == roots
+        assert reload.gguf_variant == "Q8_0"
+        assert reload.n_batch == 128
+    else:
+        assert recorder.calls == []
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint, _chat_snapshot_request(), "tester", require_vision = True
+        )
+    )
+    assert len(recorder.calls) == int(idle)
+    assert backend._openai_advertised_id is None
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        "path",
+        "api-key",
+        "revision",
+        "other-quant",
+        "cold",
+        "events-only",
+        "opt-out",
+        "alias",
+        "delegate",
+        "scheduler",
+        "require-text-only",
+        "old-stash",
+        "missing-projector",
+    ],
+)
+def test_chat_snapshot_preserves_exact_revision_pins(chat_snapshot, monkeypatch, pin):
+    from utils.model_aliases import ALIAS_SCOPE_KEY
+
+    backend, recorder = chat_snapshot
+    requested = backend.model_identifier
+    request = _chat_snapshot_request()
+    if pin == "revision":
+        requested = Path(requested).name
+    elif pin == "other-quant":
+        requested += ":Q4_K_M"
+    elif pin in ("cold", "old-stash"):
+        if pin == "old-stash":
+            monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend)[:3])
+        backend.model_identifier = None
+        backend.is_loaded = False
+    elif pin == "missing-projector":
+        companion = Path(backend._openai_gguf_companion_roots[1])
+        (companion / "mmproj-vision-model-F16.gguf").unlink()
+    elif pin == "path":
+        request = SimpleNamespace(headers = {})
+    elif pin == "events-only":
+        request = _chat_snapshot_request(choice = None)
+    elif pin == "require-text-only":
+        request = _chat_snapshot_request("/api/inference/chat/completions", choice = None)
+    elif pin == "opt-out":
+        request = _chat_snapshot_request(choice = "0")
+    elif pin == "alias":
+        request.scope[ALIAS_SCOPE_KEY] = {"name": "pinned", "model": requested}
+    elif pin == "delegate":
+        request.state.ui_stream_events = True
+    elif pin == "scheduler":
+        request = _chat_snapshot_request("/api/scheduled-tasks/runs/task")
+        request.state.ui_stream_events = True
+    account = replace(OWNER, via_api_key = pin == "api-key")
+    with pytest.raises(HTTPException) as exc:
+        run_as(
+            account,
+            asyncio.run,
+            inference_route._maybe_auto_switch_model(
+                requested,
+                request,
+                "tester",
+                require_vision = True,
+                cancel_id = None if pin == "events-only" else "turn",
+            ),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error"]["code"] == "invalid_value"
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_chat_snapshot_preserves_a_previously_advertised_id(chat_snapshot, monkeypatch, idle):
+    backend, recorder = chat_snapshot
+    checkpoint = backend.model_identifier
+    backend._openai_advertised_id = "org/My-Alias"
+    if idle:
+        monkeypatch.setattr(kw, "_last_unloaded_model", kw._loaded_identity(backend))
+        backend.model_identifier = None
+        backend.is_loaded = False
+    asyncio.run(
+        inference_route._maybe_auto_switch_model(
+            checkpoint, _chat_snapshot_request(), "tester", require_vision = True
+        )
+    )
+    assert len(recorder.calls) == int(idle)
+    assert backend._openai_advertised_id == "org/My-Alias"
 
 
 def test_auto_switch_exact_revision_does_not_widen_companion_roots(tmp_path, monkeypatch):
@@ -3393,7 +4264,7 @@ def test_companion_root_scan_does_not_block_the_event_loop(tmp_path, monkeypatch
     loop_thread = asyncio.run(_drive())
     assert len(recorder.calls) == 1
 
-    # Assert which thread ran the scan; elapsed time was a flaky proxy on busy runners.
+    # Check which thread ran the scan; elapsed time was flaky on busy runners.
     assert scan_thread.get("ident") is not None, "the companion scan never ran"
     assert scan_thread["ident"] != loop_thread, (
         "the companion scan ran on the event loop thread, so it blocks every other request "
@@ -3402,7 +4273,6 @@ def test_companion_root_scan_does_not_block_the_event_loop(tmp_path, monkeypatch
 
 
 def test_inactive_hf_cache_entry_skips_newer_companion_only_snapshot(tmp_path):
-    """Inactive cache rows point at a snapshot but still select complete weights."""
     repo = tmp_path / "models--org--Repo"
     old = repo / "snapshots" / "weights-revision"
     old.mkdir(parents = True)
@@ -3427,7 +4297,6 @@ def test_inactive_hf_cache_entry_skips_newer_companion_only_snapshot(tmp_path):
 
 
 def test_hf_cache_entry_stays_within_the_scanned_case_variant(tmp_path):
-    """A cache row must load from its exact repo directory, not a case-folded peer."""
     (tmp_path / "Case").mkdir()
     if (tmp_path / "case").exists():
         pytest.skip("case-insensitive file system: the two repo directories are one")
@@ -3454,7 +4323,6 @@ def test_hf_cache_entry_stays_within_the_scanned_case_variant(tmp_path):
 
 
 def test_hf_cache_entry_excludes_torn_quant_from_selected_snapshot(tmp_path):
-    """Only complete quants from the selected snapshot may be advertised as loadable."""
     repo = tmp_path / "models--org--Repo"
     snapshot = repo / "snapshots" / "revision"
     snapshot.mkdir(parents = True)
@@ -3485,7 +4353,6 @@ def test_hf_cache_entry_offers_no_quant_from_a_partial_only_repo(tmp_path):
 
 
 def test_selected_snapshot_preserves_local_variant_labels(tmp_path):
-    """Selected snapshots use picker identities and still accept legacy API pins."""
     repo = tmp_path / "models--org--Repo"
     snapshot = repo / "snapshots" / "revision"
     snapshot.mkdir(parents = True)
@@ -3506,7 +4373,6 @@ def test_selected_snapshot_preserves_local_variant_labels(tmp_path):
 
 
 def test_model_dir_with_snapshots_subdir_keeps_root_gguf(tmp_path):
-    """A regular model dir is not an HF cache just because snapshots/ exists."""
     nested = tmp_path / "snapshots" / "revision"
     nested.mkdir(parents = True)
     (nested / "mmproj-model-F16.gguf").write_bytes(b"GGUF companion")
@@ -3523,7 +4389,6 @@ def test_model_dir_with_snapshots_subdir_keeps_root_gguf(tmp_path):
 
 
 def test_hf_cache_entries_do_not_rescan_the_cache_root(monkeypatch, tmp_path):
-    """Each scanned row already owns an exact repo directory under the cache root."""
     infos = []
     for index in range(3):
         repo = tmp_path / f"models--org--Repo-{index}"
@@ -3547,7 +4412,6 @@ def test_hf_cache_entries_do_not_rescan_the_cache_root(monkeypatch, tmp_path):
 
 
 def _revision_pair(root, complete: bool):
-    """Two revisions of one cache repo; the newer one is optionally half-downloaded."""
     snaps = root / "models--org--Repo" / "snapshots"
     old, new = snaps / "rev-old", snaps / "rev-new"
     for path in (old, new):
@@ -3561,7 +4425,6 @@ def _revision_pair(root, complete: bool):
 
 
 def test_sibling_revision_resolves_to_its_own_weights(tmp_path):
-    # A pinned old revision must resolve to its own directory, not be redirected to the newest.
     old, new = _revision_pair(tmp_path, complete = True)
 
     found = dict(resolver._sibling_revision_entries(str(new), "org/Repo"))
@@ -3571,7 +4434,6 @@ def test_sibling_revision_resolves_to_its_own_weights(tmp_path):
 
 
 def test_incomplete_sibling_revision_is_not_indexed(tmp_path):
-    # A half-downloaded revision cannot load, so naming it must not resolve to it.
     old, _new = _revision_pair(tmp_path, complete = False)
     found = dict(resolver._sibling_revision_entries(str(old), "org/Repo"))
 
@@ -3579,7 +4441,6 @@ def test_incomplete_sibling_revision_is_not_indexed(tmp_path):
 
 
 def test_sibling_revisions_ignore_a_scan_folder_named_snapshots(tmp_path):
-    # A user folder named "snapshots" holds unrelated models, not revisions of one repo.
     snaps = tmp_path / "snapshots"
     for name in ("model-a", "model-b"):
         (snaps / name).mkdir(parents = True)
@@ -3595,7 +4456,7 @@ def test_sibling_revisions_skip_plain_repo_ids():
 
 
 def test_already_loaded_by_repo_id_is_not_reswapped(monkeypatch):
-    # The resolver returns the load path, so a request by repo id must count as already serving.
+    # The resolver returns the load path, so a repo-id request must count as already serving.
 
     backend, rec = _wired(
         monkeypatch,
@@ -3619,7 +4480,6 @@ def test_auto_switch_advertises_repo_id_after_load(monkeypatch):
 
 
 def test_already_serving_by_path_records_advertised_alias(monkeypatch):
-    # An alias resolving to the loaded path must be recorded as the advertised id, not the basename.
     path = "/cache/models--org--Repo-GGUF/snapshots/abc"
     backend = _FakeBackend(path, hf_variant = "Q4_K_M")
     rec = _LoadRecorder(backend)
@@ -3636,7 +4496,6 @@ def test_already_serving_by_path_records_advertised_alias(monkeypatch):
 
 
 def test_already_serving_requested_by_path_records_advertised_alias(monkeypatch):
-    # The resident short circuit must still record the alias, or a loose .gguf shows its filename.
     path = "/models/lmstudio/TheBloke/weights-file-01.gguf"
     backend = _FakeBackend(path)
     rec = _LoadRecorder(backend)
@@ -3650,7 +4509,6 @@ def test_already_serving_requested_by_path_records_advertised_alias(monkeypatch)
     assert rec.calls == []
     assert backend._openai_advertised_id == "Qwen3-4B-Instruct-GGUF"
     assert inference_route._llama_public_model_id(backend) == "Qwen3-4B-Instruct-GGUF"
-    # Recorded, so the path now short circuits without the resolver.
     monkeypatch.setattr(
         resolver, "resolve_local_gguf", lambda _m, **_kw: pytest.fail("resolver re-entered")
     )
@@ -3658,8 +4516,6 @@ def test_already_serving_requested_by_path_records_advertised_alias(monkeypatch)
 
 
 def test_streaming_responses_uses_advertised_id_helper():
-    # Streamed responses must use _llama_public_model_id so they report the repo id, not a path.
-
     src = inspect.getsource(inference_route._responses_stream)
     assert "_clean_model = _llama_public_model_id(llama_backend" in src
     assert 'public_model_id(getattr(llama_backend, "model_identifier"' not in src
@@ -3667,8 +4523,6 @@ def test_streaming_responses_uses_advertised_id_helper():
 
 @pytest.mark.stages_switch_waiter
 def test_concurrent_same_target_requests_load_once(monkeypatch):
-    # Two concurrent requests for one unloaded model must load once, not 409 each other.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     monkeypatch.setattr(kw, "_inflight", 2)
     monkeypatch.setattr(kw, "_pending", 0)
@@ -3679,8 +4533,6 @@ def test_concurrent_same_target_requests_load_once(monkeypatch):
 
 @pytest.mark.stages_switch_waiter
 def test_queued_different_target_does_not_deadlock_current_swap(monkeypatch):
-    # A request queued for another target is not generating, so it must not block this swap.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     monkeypatch.setattr(kw, "_inflight", 2)
     monkeypatch.setattr(kw, "_pending", 0)
@@ -3690,8 +4542,6 @@ def test_queued_different_target_does_not_deadlock_current_swap(monkeypatch):
 
 
 def test_v1_models_advertises_repo_id_not_load_path(monkeypatch):
-    # /v1/models must report the advertised repo id, never the host load path.
-
     llama = _FakeBackend("/cache/models--org--Repo/snapshots/abc")
     llama._openai_advertised_id = "org/Repo-GGUF"
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: llama)
@@ -3703,8 +4553,6 @@ def test_v1_models_advertises_repo_id_not_load_path(monkeypatch):
 
 
 def test_idle_alias_reload_preserves_override_via_advertised_id(monkeypatch):
-    # An alias reload looks up overrides by the advertised id so saved launch flags survive.
-
     backend = _FakeBackend(None)
     rec = _LoadRecorder(backend)
     _wire(monkeypatch, enabled = True, resolves_to = None, backend = backend, recorder = rec)
@@ -4070,7 +4918,6 @@ def test_the_saved_context_follows_the_placement_the_load_sent(monkeypatch, save
     [
         (True, ["--split-mode", "tensor", "-cmoe"], ["-cmoe"]),
         (False, ["--split-mode", "tensor", "-cmoe"], ["-cmoe"]),
-        # Only the tensor toggle overrides a split mode; row survives an explicit off.
         (False, ["--split-mode", "row", "-cmoe"], ["--split-mode", "row", "-cmoe"]),
     ],
 )
@@ -4250,15 +5097,13 @@ def test_managed_caller_may_reload_the_owners_idle_freed_projector(monkeypatch):
 
 
 def test_load_route_holds_lifecycle_gate(monkeypatch):
-    # The /load route must hold inference_lifecycle_gate so idle-unload cannot fire mid-load.
-
     src = inspect.getsource(inference_route.load_model_gated)
     assert "inference_lifecycle_gate" in src
     assert "_load_model_impl" in src
 
 
 def test_model_replacements_recheck_sidecar_swap_before_either_backend_is_unloaded():
-    # The sidecar-reservation recheck is the last rejection point, so the destructive cancel follows it.
+    # The sidecar-reservation recheck is the last rejection point before the destructive cancel.
 
     src = inspect.getsource(inference_route._load_model_impl)
     already_loaded = src.index('status = "already_loaded"')
@@ -4280,7 +5125,7 @@ def test_model_replacements_recheck_sidecar_swap_before_either_backend_is_unload
 
 
 def test_switch_waiter_deregisters_before_swap_gate_release():
-    # A stale waiter after release lets another loop's swap drain early and unload a live request.
+    # A waiter left after release lets another loop's swap drain early and unload a live request.
 
     src = inspect.getsource(inference_route._maybe_auto_switch_model)
     deregister = src.index("_note_switch_waiter(key, -1)")
@@ -4316,8 +5161,6 @@ def test_anthropic_400_when_auto_switch_on_and_max_tokens_missing(monkeypatch):
 
 
 def test_pending_same_target_request_does_not_block_swap(monkeypatch):
-    # A pending same-target request in the middleware must not block the first one.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     monkeypatch.setattr(kw, "_inflight", 1)
     monkeypatch.setattr(kw, "_pending", 1)
@@ -4330,7 +5173,7 @@ def test_swap_waits_until_concurrent_request_finishes_resolving(monkeypatch):
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     monkeypatch.setattr(kw, "_inflight", 2)
     monkeypatch.setattr(kw, "_pending", 0)
-    # The twin is counted in-flight but has not yet joined the concrete target queue.
+    # The twin is counted in-flight but has not yet joined the target queue.
 
     async def _drive():
         task = asyncio.create_task(
@@ -4403,7 +5246,6 @@ def test_public_model_id_prefers_advertised_over_path():
     backend._openai_advertised_id = "org/Repo-GGUF"
     assert inference_route._llama_public_model_id(backend) == "org/Repo-GGUF"
     backend._openai_advertised_id = None
-    # Without an advertised id the identifier is cleaned to a public id, never the raw path.
     cleaned = inference_route._llama_public_model_id(backend)
     assert cleaned and "/cache/" not in cleaned and not cleaned.endswith(".gguf")
     backend.model_identifier = "org/Repo-GGUF"
@@ -4413,7 +5255,6 @@ def test_public_model_id_prefers_advertised_over_path():
 
 
 def test_chat_validates_non_system_message_before_auto_switch():
-    # A system-only chat must be rejected before the hook so it never swaps the model.
     src = inspect.getsource(inference_route.produce_openai_chat_completions)
     assert src.index("At least one non-system message is required.") < src.index(
         "_maybe_auto_switch_model"
@@ -4421,7 +5262,6 @@ def test_chat_validates_non_system_message_before_auto_switch():
 
 
 def test_chat_untracks_external_provider_before_proxy():
-    # External-provider requests untrack before proxying so they cannot block a local switch.
     src = inspect.getsource(inference_route.produce_openai_chat_completions)
     assert src.index("untrack_current_request") < src.index("_proxy_to_external_provider")
 
@@ -4444,7 +5284,6 @@ def _training_request():
 
 
 def test_api_training_refused_while_inference_active(monkeypatch):
-    # Training is refused while a request streams, so it cannot unload the model mid-stream.
     import routes.training as training_route
 
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -4499,8 +5338,6 @@ def test_env_idle_ttl_invalid_is_ignored(monkeypatch):
 
 
 def test_env_idle_standalone_reloads_freed_model_with_auto_switch_off(monkeypatch):
-    # An env idle TTL with auto-switch off must still restore exactly the freed model.
-
     backend = _FakeBackend(None)
     rec = _LoadRecorder(backend)
     _wire(
@@ -4524,8 +5361,6 @@ def test_env_idle_standalone_reloads_freed_model_with_auto_switch_off(monkeypatc
 
 
 def test_no_stash_reload_when_idle_off_and_auto_switch_off(monkeypatch):
-    # With both features off the hook is a no-op and must not resurrect a stashed model.
-
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 0)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 0 > 0)
@@ -4536,8 +5371,6 @@ def test_no_stash_reload_when_idle_off_and_auto_switch_off(monkeypatch):
 
 
 def test_stash_reload_skipped_while_unsloth_model_active(monkeypatch):
-    # A live Unsloth model after idle-unload must not be torn down to restore the GGUF stash.
-
     backend = _FakeBackend(None)
     rec = _LoadRecorder(backend)
     _wire(monkeypatch, enabled = True, resolves_to = None, backend = backend, recorder = rec)
@@ -4564,7 +5397,6 @@ def test_advertised_loader_id_prefers_alias_over_abs_path():
         f(SimpleNamespace(id = "/home/me/models/x", model_id = "org/X-GGUF", display_name = "X"))
         == "org/X-GGUF"
     )
-    # No alias available: strip the path to a public id so a host path is never advertised.
     assert (
         f(
             SimpleNamespace(
@@ -4579,8 +5411,6 @@ def test_advertised_loader_id_prefers_alias_over_abs_path():
 
 
 def test_index_advertises_alias_not_filesystem_path(tmp_path, monkeypatch):
-    # A path-as-id scanner must not leak the host path in /v1/models, yet stay resolvable by it.
-
     gguf = tmp_path / "model-Q4_K_M.gguf"
     gguf.write_bytes(b"x" * 32)
     info = SimpleNamespace(
@@ -4592,7 +5422,6 @@ def test_index_advertises_alias_not_filesystem_path(tmp_path, monkeypatch):
     monkeypatch.setattr(models_route, "collect_local_models", lambda *a, **k: [info])
     resolver._scan = (0.0, {})
 
-    # The advertised id is the alias, never the absolute path.
     index = resolver._index()
     advertised = sorted({entry.loader_id for entry in index.values()})
     assert advertised == ["org/Repo-GGUF"]
@@ -4640,7 +5469,6 @@ def test_inactive_cache_revision_aliases_keep_exact_companion_scope(tmp_path, mo
 
 
 def test_a_repo_in_two_hf_caches_keeps_the_other_copys_revision_pins(tmp_path, monkeypatch):
-    # The listing keeps the active cache's copy; a pin on the other copy's exact revision still loads it.
     active, previous = tmp_path / "active", tmp_path / "previous"
     for hub, revision, quant in ((active, "a" * 40, "Q4_K_M"), (previous, "b" * 40, "Q8_0")):
         snapshot = hub / "models--org--Two-GGUF" / "snapshots" / revision
@@ -4656,8 +5484,6 @@ def test_a_repo_in_two_hf_caches_keeps_the_other_copys_revision_pins(tmp_path, m
 
 
 def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
-    # One failing scanner must drop only its own source, not abort the whole index.
-
     def _boom(*a, **k):
         raise OSError("permission denied")
 
@@ -4738,7 +5564,7 @@ def test_non_gguf_entries_skip_gguf_sibling_revision_scans(tmp_path, monkeypatch
 
 
 def test_local_servable_model_reads_files_not_model_format(tmp_path):
-    # HF-cache snapshots lack model_format, so detect from files; a model needs a root config.json.
+    # HF-cache snapshots lack model_format; a model needs a root config.json.
 
     gguf = tmp_path / "model-Q4_K_M.gguf"
     gguf.write_bytes(b"x" * 32)
@@ -4761,7 +5587,7 @@ def test_local_servable_model_reads_files_not_model_format(tmp_path):
 
 
 def test_local_servable_model_excludes_ollama_links(tmp_path):
-    # Ollama entries never resolve through _build_index, so they must not be reported as servable.
+    # Ollama entries never resolve through _build_index, so they must not be reported servable.
 
     links = tmp_path / ".studio_links"
     links.mkdir()
@@ -4792,8 +5618,6 @@ def test_embeddings_input_present_helper():
 
 
 def test_embeddings_rejects_missing_input_before_switch(monkeypatch):
-    # An embeddings request with no input must 400 before the hook so it never swaps the model.
-
     backend = _FakeBackend("org/A-GGUF")
     rec = _LoadRecorder(backend)
     _wire_on(
@@ -4811,8 +5635,6 @@ def test_embeddings_rejects_missing_input_before_switch(monkeypatch):
 
 
 def test_retrieve_model_tolerates_non_string_id(monkeypatch):
-    # A model with a non-string id is skipped rather than crashing the .lower() compare.
-
     async def _objs():
         return [{"id": 123, "object": "model"}, {"id": "org/B-GGUF", "object": "model"}]
 
@@ -4826,8 +5648,6 @@ def test_retrieve_model_tolerates_non_string_id(monkeypatch):
 
 
 def test_retrieve_model_resolves_raw_path_to_advertised_id(monkeypatch):
-    # A legacy absolute .gguf path must map to the advertised repo id, or a loaded model 404s.
-
     raw_path = "/cache/models--org--B-GGUF/snapshots/abc/model.gguf"
     llama = SimpleNamespace(
         is_loaded = True, model_identifier = raw_path, _openai_advertised_id = "org/B-GGUF"
@@ -4850,8 +5670,6 @@ def test_retrieve_model_resolves_raw_path_to_advertised_id(monkeypatch):
 
 
 def test_chat_streaming_n_gt_1_rejected_before_switch(monkeypatch):
-    # stream=true with n>1 is invalid everywhere, so it must 400 before loading another model.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     payload = _chat_request(model = "org/B-GGUF", stream = True, n = 2)
     with pytest.raises(HTTPException) as exc:
@@ -4873,7 +5691,6 @@ def test_chat_conflicting_raw_grammar_rejected_before_switch(monkeypatch):
 
 
 def test_resolver_cache_stamped_after_slow_build(monkeypatch):
-    # Stamp the cache after _build_index, or a slow scan stores an already-expired cache.
     import core.inference.local_model_resolver as r
 
     clock = {"t": 1000.0}
@@ -4925,7 +5742,6 @@ def test_keepwarm_does_not_stamp_activity_on_401(monkeypatch):
 
 
 def _stash(monkeypatch, *, idle = 600):
-    """Standalone-idle reload setup: idle-freed model stashed, nothing loaded or in flight."""
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: idle)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: idle > 0)
     monkeypatch.setattr(kw, "_inflight", 0)
@@ -4942,8 +5758,6 @@ def test_completions_prompt_present_helper():
 
 
 def test_completions_rejects_missing_prompt_before_switch(monkeypatch):
-    # /v1/completions must 400 a malformed prompt before loading a different GGUF.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
@@ -4966,8 +5780,6 @@ def test_chat_system_only_rejected_before_idle_reload(monkeypatch):
 
 
 def test_embeddings_missing_input_rejected_before_idle_reload(monkeypatch):
-    # /v1/embeddings must 400 missing input under a standalone idle TTL too.
-
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
     _stash(monkeypatch)
     with pytest.raises(HTTPException) as exc:
@@ -4977,7 +5789,6 @@ def test_embeddings_missing_input_rejected_before_idle_reload(monkeypatch):
 
 
 def test_messages_does_not_503_before_reload_hook_when_idle_on(monkeypatch):
-    # /v1/messages must defer its early 503 so a standalone idle TTL can restore the model.
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
     _stash(monkeypatch)
     try:
@@ -4993,7 +5804,6 @@ def test_messages_does_not_503_before_reload_hook_when_idle_on(monkeypatch):
 
 
 def test_messages_503_gated_on_automatic_load_predicate():
-    # Lock the #3 fix at the source: the early 503 must check the shared predicate.
     src = inspect.getsource(inference_route.anthropic_messages)
     assert "_automatic_model_load_may_run" in src
 
@@ -5025,8 +5835,6 @@ def test_audio_generate_reloads_idle_freed_model(monkeypatch):
 
 
 def test_audio_generate_does_not_reload_on_invalid_request(monkeypatch):
-    # The audio reload hook runs after validation so an empty request never reloads.
-
     backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
     _stash(monkeypatch)
     payload = ChatCompletionRequest(model = "x", messages = [])
@@ -5037,7 +5845,6 @@ def test_audio_generate_does_not_reload_on_invalid_request(monkeypatch):
 
 
 def test_preview_scope_disables_auto_switch(monkeypatch):
-    # The preview route must stay on its pinned checkpoint, so the hook is opted out there.
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
 
     class _Req:
@@ -5049,14 +5856,12 @@ def test_preview_scope_disables_auto_switch(monkeypatch):
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", req, "tester"))
     assert rec.calls == []
 
-    # Control: a fresh request without the flag would switch.
     req2 = _Req()
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", req2, "tester"))
     assert len(rec.calls) == 1
 
 
 def test_loaded_models_only_scope_routes_but_never_loads(monkeypatch):
-    # Scheduled runs name the model kept alongside; one unloaded before routing must not come back.
     backend, rec = _wired(monkeypatch, _FakeBackend(None), ("/p/B", "Q8_0", "org/B-GGUF"))
     routed = []
 
@@ -5089,8 +5894,7 @@ def test_loaded_models_only_scope_routes_but_never_loads(monkeypatch):
     )
     assert rec.calls == []
 
-    # A resident answering to the name serves it, but only under the resident access check:
-    # an account's request never lands on another account's hidden primary.
+    # A resident answering to the name serves it only under the resident access check.
     monkeypatch.setattr(inference_route, "_loaded_identity_satisfies", lambda name: True)
     switch(only())
     assert rec.calls == []
@@ -5117,23 +5921,18 @@ def test_loaded_models_only_scope_routes_but_never_loads(monkeypatch):
     assert hidden.value.status_code == 404 and rec.calls == []
     monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
 
-    # Control: without the flag the same request loads it.
     monkeypatch.setattr(inference_route, "_loaded_identity_satisfies", lambda name: False)
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", _Req({}), "tester"))
     assert len(rec.calls) == 1
 
 
 def test_preview_chat_is_tracked_as_inference_path():
-    # Keep-warm counts long preview streams so the idle loop cannot unload mid-response.
-
     assert _is_inference_path("/p/my-run/v1/chat/completions") is True
     assert _is_inference_path("/p/my-run/ckpt-100/v1/chat/completions") is True
     assert _is_inference_path("/p/my-run/v1/models") is False
 
 
 def test_untrack_does_not_reset_idle_timer():
-    # Untracking external traffic must not restamp activity, or the local GGUF never idles.
-
     kw._inflight = 1
     kw._last_active = time.monotonic() - 3600
     before = kw._last_active
@@ -5159,7 +5958,6 @@ def test_note_start_does_not_reset_idle_timer():
 
 
 def test_omitted_model_does_not_resolve_to_a_named_gguf(monkeypatch):
-    # An omitted model must never run the resolver, so a GGUF named "default" is not switched to.
     backend = _FakeBackend("org/A-GGUF")
     rec = _LoadRecorder(backend)
     _wire_on(
@@ -5178,8 +5976,6 @@ def test_omitted_model_does_not_resolve_to_a_named_gguf(monkeypatch):
 
 
 def test_omitted_model_still_reloads_idle_freed_model(monkeypatch):
-    # The reload-only sentinel still restores an idle-freed model without running the resolver.
-
     backend = _FakeBackend(None)
     rec = _LoadRecorder(backend)
     _wire(monkeypatch, enabled = False, resolves_to = None, backend = backend, recorder = rec)
@@ -5207,8 +6003,6 @@ def _anthropic_payload_with_tools(tools, max_tokens = 16):
 
 
 def test_anthropic_invalid_tool_rejected_before_switch(monkeypatch):
-    # A malformed client tool must 400 before the hook so it never evicts the model.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     payload = _anthropic_payload_with_tools([{"name": "broken"}])
     with pytest.raises(HTTPException) as exc:
@@ -5224,8 +6018,6 @@ def test_anthropic_validates_tools_before_auto_switch():
 
 
 def test_anthropic_mixed_tools_rejected_before_switch(monkeypatch):
-    # Mixing server and custom client tools is unsupported, so it must 400 before the switch.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     payload = _anthropic_payload_with_tools(
         [
@@ -5261,8 +6053,6 @@ def _responses_payload(
 
 
 def test_switch_model_for_payload_only_switches_when_explicit():
-    # An omitted model is reload-only, while an explicit model, even "default", is honored.
-
     omitted = ChatCompletionRequest(messages = [_chat_msg()])
     assert inference_route._switch_model_for_payload(omitted) == inference_route._RELOAD_ONLY_MODEL
     explicit_default = ChatCompletionRequest(model = "default", messages = [_chat_msg()])
@@ -5272,8 +6062,6 @@ def test_switch_model_for_payload_only_switches_when_explicit():
 
 
 def test_omitted_schema_model_skips_resolver(monkeypatch):
-    # An omitted model never runs the resolver, while an explicit model still switches.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", "Q8_0", "org/B-GGUF")
     )
@@ -5294,7 +6082,6 @@ def test_omitted_schema_model_skips_resolver(monkeypatch):
 
 
 def test_build_chat_request_propagates_omitted_model():
-    # An omitted Responses model must not become "default", or the chat re-check would switch.
     omitted = _responses_payload(set_model = False)
     chat_req = inference_route._build_chat_request(omitted, [_chat_msg()], stream = False)
     assert "model" not in chat_req.model_fields_set
@@ -5304,8 +6091,6 @@ def test_build_chat_request_propagates_omitted_model():
 
 
 def test_responses_invalid_function_tool_rejected_before_switch(monkeypatch):
-    # A function tool with no name must 400 before the hook so it never evicts the model.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", "Q8_0", "org/B-GGUF")
     )
@@ -5317,7 +6102,6 @@ def test_responses_invalid_function_tool_rejected_before_switch(monkeypatch):
 
 
 def test_responses_valid_and_builtin_tools_pass_validation(monkeypatch):
-    # Valid function and built-in tools pass; the hook is stubbed to stop after validation.
     monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", _boom)
     payload = _responses_payload(
         tools = [{"type": "function", "name": "ok", "parameters": {}}, {"type": "web_search"}]
@@ -5334,8 +6118,6 @@ def test_responses_validates_tools_before_auto_switch():
 
 
 def test_responses_forcing_tool_choice_without_name_rejected_before_switch(monkeypatch):
-    # A function tool_choice with no name must 400 before the switch so it cannot evict the model.
-
     async def _boom(*a, **k):
         raise AssertionError("must not switch on an invalid tool_choice")
 
@@ -5352,8 +6134,6 @@ def test_responses_forcing_tool_choice_without_name_rejected_before_switch(monke
 
 
 def test_swap_acquires_process_gate_before_load():
-    # The process-wide gate wraps the load and is always released, guarding cross-loop swaps.
-
     src = inspect.getsource(inference_route._maybe_auto_switch_model)
     assert src.index("_acquire_swap_gate") < src.index("_load_model_impl")
     assert "_auto_switch_process_lock.release()" in src
@@ -5370,13 +6150,10 @@ def _chat_request_b(
     model = "org/B-GGUF",
     **kwargs,
 ):
-    """_chat_request for the org/B-GGUF model these cases switch to."""
     return _chat_request(*args, model = model, **kwargs)
 
 
 def test_chat_confirm_without_stream_rejected_before_switch(monkeypatch):
-    # confirm_tool_calls without streaming plus local tools is invalid and must 400 before the switch.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", "Q8_0", "org/B-GGUF")
     )
@@ -5388,7 +6165,6 @@ def test_chat_confirm_without_stream_rejected_before_switch(monkeypatch):
 
 
 def test_chat_confirm_with_bypass_permissions_reaches_hook(monkeypatch):
-    # bypass_permissions disables the confirm gate, so the request must reach the switch hook.
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
     monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", _boom)
     payload = _chat_request_b(
@@ -5402,7 +6178,7 @@ def test_chat_confirm_with_bypass_permissions_reaches_hook(monkeypatch):
 
 
 def test_chat_audio_input_guards_target_before_switch(monkeypatch):
-    # Audio uses the mmproj too, so require the projector, but not a vision tower, before switching.
+    # Audio uses the mmproj, so require the projector, but not a vision tower, before switching.
 
     captured = {}
 
@@ -5424,6 +6200,7 @@ def test_chat_audio_input_guards_target_before_switch(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
@@ -5498,8 +6275,6 @@ def test_chat_audio_input_guards_target_before_switch(monkeypatch):
 
 
 def test_completions_rejects_object_prompt_before_switch(monkeypatch):
-    # A non-string, non-array prompt must 400 before the switch so it cannot evict the model.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
@@ -5577,8 +6352,6 @@ def test_embeddings_rejects_object_input_before_switch(monkeypatch):
 
 
 def test_chat_oversized_audio_rejected_before_switch(monkeypatch):
-    # The audio size cap is cheap and target-independent, so it must 413 before any load.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     big = "A" * (inference_route._MAX_AUDIO_B64_CHARS + 1)
     payload = _chat_request(model = "org/B-GGUF", audio_base64 = big)
@@ -5589,8 +6362,6 @@ def test_chat_oversized_audio_rejected_before_switch(monkeypatch):
 
 
 def test_chat_confirm_without_stream_mcp_rejected_before_switch(monkeypatch):
-    # mcp_enabled opens the tool loop alone, so confirm without streaming plus MCP must 400 too.
-
     monkeypatch.setattr(_tp, "get_tool_policy", lambda: None)
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", "Q8_0", "org/B-GGUF")
@@ -5603,8 +6374,6 @@ def test_chat_confirm_without_stream_mcp_rejected_before_switch(monkeypatch):
 
 
 def test_require_vision_rejects_text_target_before_switch(monkeypatch):
-    # An image request for a text-only GGUF must 400 before evicting the vision model.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("/local/B.gguf", "Q8_0", "org/B-GGUF")
     )
@@ -5657,7 +6426,6 @@ def test_require_vision_allows_vision_target(monkeypatch):
 
 
 def test_an_audio_only_target_still_switches_for_an_audio_request(monkeypatch, tmp_path):
-    # An audio-only projector snapshot must still be swapped in for an audio request.
     import struct
 
     key = "clip.has_audio_encoder"
@@ -5681,7 +6449,6 @@ def test_an_audio_only_target_still_switches_for_an_audio_request(monkeypatch, t
 
 
 def test_require_vision_probes_the_quant_the_load_will_open(monkeypatch):
-    # The probe must see the same directory and quant pair that the load uses.
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("/cache/snap", "UD-Q4_K_XL", "org/B-GGUF")
     )
@@ -5700,7 +6467,6 @@ def test_require_vision_probes_the_quant_the_load_will_open(monkeypatch):
 
 
 def test_an_audio_request_is_not_refused_for_want_of_a_vision_tower(tmp_path):
-    # Audio models have projectors with no vision tower, so gating on image support would 400 them.
     import struct
 
     key = "clip.has_audio_encoder"
@@ -5733,7 +6499,7 @@ def test_require_vision_ignores_reload_stash(monkeypatch):
     monkeypatch.setattr(kw, "_inflight", 0)
     monkeypatch.setattr(kw, "_last_unloaded_model", ("/cache/snap/A", "Q4_K_M", "org/A-GGUF"))
     monkeypatch.setattr(inference_route, "_target_is_vision", lambda _p, _v = None, _i = True: False)
-    # 404 because the restored A is not the requested B, whose quant makes it a real reference.
+    # 404 because restored A is not B; B's quant makes it a real reference.
     with pytest.raises(HTTPException):
         asyncio.run(
             inference_route._maybe_auto_switch_model(
@@ -5796,8 +6562,6 @@ def test_anthropic_request_has_image_helper():
 
 
 def test_responses_and_anthropic_wire_require_vision_from_images():
-    # Responses and Messages hooks must derive require_vision from images like chat does.
-
     responses_src = inspect.getsource(inference_route.openai_responses)
     assert "_responses_has_image = _messages_have_image(" in responses_src
     assert "require_vision = _responses_has_image" in responses_src
@@ -5805,14 +6569,11 @@ def test_responses_and_anthropic_wire_require_vision_from_images():
     guard = "_anthropic_request_has_image(payload, tool_results = False)"
     assert f"_anthropic_top_level_image = {guard}" in anthropic_src
     assert "require_vision = _anthropic_top_level_image" in anthropic_src
-    # count_tokens shares the /messages translation, so it needs the same vision guard.
     count_src = inspect.getsource(inference_route.anthropic_count_tokens)
     assert f"require_vision = {guard}" in count_src
 
 
 def test_count_tokens_rejects_malformed_tool_before_switch(monkeypatch):
-    # count_tokens must reject a malformed tool before the switch, like /messages.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("/p/B", "Q8_0", "org/B-GGUF"))
     payload = _anthropic_payload_with_tools([{"name": "broken"}])
     with pytest.raises(HTTPException) as exc:
@@ -5835,10 +6596,7 @@ def test_count_tokens_rejects_malformed_tool_before_switch(monkeypatch):
 def test_count_tokens_forwards_vision_guard_to_switch(
     monkeypatch, image, server_tools, device, gguf_only, reason
 ):
-    # Codex P2: an image /v1/messages/count_tokens naming a text-only GGUF must
-    # carry the same require_vision guard as /messages, so it can't evict a loaded
-    # vision model for a swap that can't serve the request. A non-GGUF target is
-    # loaded only when the resident-MLX count can price the request.
+    # A non-GGUF target is loaded only when the resident-MLX count can price the request.
     from utils.hardware import DeviceType
 
     captured = {}
@@ -5888,8 +6646,7 @@ def _count_tokens_backend(
     supports_tools = False,
     reasoning_style = "enable_thinking",
 ):
-    """A loaded GGUF backend wired into the count endpoint, as ``(switched, counted)``: auto-switch
-    attempts, and the messages/system/tools/template kwargs the route hands to the tokenizer."""
+    """Returns (switched, counted): auto-switch attempts and the kwargs the route gives the tokenizer."""
     backend = _FakeBackend(loaded_id)
     backend.supports_tools = supports_tools
     backend._supports_reasoning = True
@@ -5940,7 +6697,6 @@ def _count_request(
     model = "org/A-GGUF",
     **fields,
 ):
-    """A /chat/count_tokens payload built from plain message dicts."""
     from models.inference import ChatCountTokensRequest, ChatMessage
     return ChatCountTokensRequest(
         model = model,
@@ -5950,7 +6706,6 @@ def _count_request(
 
 
 def _counted_body(payload):
-    """Run the count endpoint and return its decoded JSON body."""
     response = asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
     return json.loads(response.body)
 
@@ -6001,6 +6756,8 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     _count_tokens_backend(monkeypatch, supports_tools = True)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = 2048
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     counted = []
 
     def count(messages, *_args, **_kwargs):
@@ -6059,7 +6816,7 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    # Served: the replayed prompt. A checkpoint also prices restating a turn the window has no room for.
+    # A checkpoint also prices restating a turn the window has no room for.
     assert len(counted) == (3 if policy == "checkpoint" else 2)
     final = counted[1]
     assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
@@ -6161,13 +6918,15 @@ def test_chat_count_tokens_does_not_replay_studio_compaction_on_passthrough(monk
 
 
 @pytest.mark.parametrize("checkpoint_boundary", [True, False])
-@pytest.mark.parametrize("context_length", [2048, 16384])
+@pytest.mark.parametrize(("context_length", "percent"), [(2048, None), (16384, None), (15360, 10)])
 def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
-    monkeypatch, checkpoint_boundary, context_length
+    monkeypatch, checkpoint_boundary, context_length, percent
 ):
     _count_tokens_backend(monkeypatch)
     backend = inference_route.get_llama_cpp_backend()
     backend._effective_context_length = context_length
+    # Shows no thoughts, so no count goes into them.
+    backend._chat_template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     messages = []
     for index in range(3):
         messages.extend(
@@ -6194,16 +6953,19 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
         thread_id = "compacted-thread",
         context_overflow = "truncate_oldest",
         context_policy = "checkpoint" if checkpoint_boundary else "rolling",
+        compaction_percent = percent,
         max_tokens = 512,
         enable_tools = False,
     )
 
     body = _counted_body(payload)
 
-    if context_length == 2048:
+    if context_length == 2048 or percent:
         assert 1536 < body["input_tokens"] < 2048
         final = counted[1]
         assert "Passage 0" not in json.dumps(final)
+        if percent:
+            assert "Passage 1" not in json.dumps(counted.pop())
         # A checkpoint replay also prices restating the compacted turn, which does not fit here.
         assert len(counted) == (3 if checkpoint_boundary else 2)
         assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
@@ -6243,7 +7005,7 @@ def test_chat_count_tokens_checks_checkpoint_recall_off_the_event_loop(monkeypat
     ],
 )
 def test_chat_count_tokens_prices_the_loaded_model_without_switching(monkeypatch, content):
-    # The recount has no abort signal, so a stale payload naming A must not drag the backend back.
+    # The recount has no abort signal, so a stale payload must not switch the backend back.
     switched, _counted = _count_tokens_backend(monkeypatch, "org/B-GGUF", count = 42)
     payload = _count_request([{"role": "user", "content": content}])
     assert _counted_body(payload) == {"input_tokens": 42, "model": "org/B-GGUF"}
@@ -6282,6 +7044,29 @@ def test_chat_count_tokens_forwards_enabled_tools(monkeypatch):
     )
 
 
+def test_chat_count_tokens_hoists_late_system_turns_on_the_studio_tool_loop(monkeypatch):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+
+    async def _select(payload, **_kwargs):
+        return [{"type": "function", "function": {"name": "web_search"}}]
+
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select)
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "system", "content": "Summarize now."},
+        ],
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    _counted_body(payload)
+    messages = counted.get("messages") or []
+    assert [m.get("role") for m in messages] == ["system", "user"]
+    assert "Runtime rules." in messages[0]["content"] and "Summarize now." in messages[0]["content"]
+
+
 _LEAKED_TOOL_HISTORY = [
     {"role": "user", "content": "weather?"},
     {
@@ -6303,8 +7088,6 @@ _LEAKED_TOOL_HISTORY = [
     ],
 )
 def test_chat_count_tokens_strips_replayed_tool_markup(monkeypatch, fields, expect_markup):
-    """The GGUF tool path strips stale tool-call XML out of replayed assistant turns before
-    rendering, so a count that keeps it prices text the completion removes."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
 
     async def _select(
@@ -6404,7 +7187,7 @@ _PASSTHROUGH_PLAIN = [{"role": "user", "content": "hi"}]
 def test_chat_count_tokens_prices_the_route_the_completion_takes(
     monkeypatch, cli_policy, messages, fields, priced_tools
 ):
-    """The count must match the route the completion takes; applying tool policy first overprices it."""
+    """Applying tool policy before matching the completion's route overprices the count."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
 
     async def _select(
@@ -6435,8 +7218,6 @@ def test_chat_count_tokens_prices_the_route_the_completion_takes(
 
 
 def _select_only(*names):
-    """A _select_request_tools stand-in returning schemas for ``names``."""
-
     async def _select(
         payload,
         *,
@@ -6496,7 +7277,7 @@ def test_chat_count_tokens_breakdown_splits_the_total(monkeypatch, overflow, bud
     )
     body = _counted_body(payload)
     parts = body["breakdown"]
-    # Default template framing belongs to the conversation. The tool nudge follows the catalog.
+    # Default template framing counts as conversation; the tool nudge follows the catalog.
     assert parts["system"] == len((system or "").split())
     assert parts["tools"] > 40
     assert parts["messages"] == 3 + 5
@@ -6570,7 +7351,6 @@ def test_breakdown_attributes_only_selected_context_and_preserves_the_total():
 
 
 def test_chat_count_tokens_breakdown_returns_the_full_prompt_it_priced(monkeypatch):
-    # /context's prompt view: the full render, never one of the breakdown's prefixes.
     _count_tokens_backend(monkeypatch, count = 5)
     payload = _count_request(
         [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
@@ -6580,7 +7360,6 @@ def test_chat_count_tokens_breakdown_returns_the_full_prompt_it_priced(monkeypat
 
 
 def test_chat_count_tokens_without_breakdown_renders_once(monkeypatch):
-    # The header bar recounts every turn: /context's extra renders must not reach it.
     _count_tokens_backend(monkeypatch, count = 7)
     backend = inference_route.get_llama_cpp_backend()
     calls = []
@@ -6592,7 +7371,6 @@ def test_chat_count_tokens_without_breakdown_renders_once(monkeypatch):
 
 
 def test_chat_count_tokens_follows_the_launcher_tool_default(monkeypatch):
-    # Where the completion withdraws a tools-on default, the count must not price its catalog.
     _switched, counted = _count_tokens_backend(monkeypatch, supports_tools = True)
     monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("web_search"))
     monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda _p: True)
@@ -6602,7 +7380,6 @@ def test_chat_count_tokens_follows_the_launcher_tool_default(monkeypatch):
 
 
 def test_chat_count_tokens_keeps_adjacent_user_turns_on_the_passthrough(monkeypatch):
-    """Passthrough keeps adjacent user turns uncoalesced, so the count must not merge them."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
     sentinel_thread = [
         {"role": "user", "content": "first"},
@@ -6623,7 +7400,6 @@ def test_chat_count_tokens_keeps_adjacent_user_turns_on_the_passthrough(monkeypa
 
 
 def test_chat_count_tokens_folds_a_stopped_studio_tool_thread(monkeypatch):
-    """A stopped studio tool thread must be folded to alternate roles, or the counted prompt 400s."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 99)
     thread = [
         {"role": "user", "content": "what did we say about seeds?"},
@@ -6664,7 +7440,7 @@ def test_chat_count_tokens_folds_a_stopped_studio_tool_thread(monkeypatch):
 
 
 def test_chat_count_tokens_prices_the_current_date(monkeypatch):
-    """The bar has to price what generation sends, and only the passthrough is sent undated."""
+    """Only the passthrough is sent undated; the count must price what generation sends."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 99, supports_tools = True)
     monkeypatch.setattr(
         inference_route,
@@ -6680,7 +7456,6 @@ def test_chat_count_tokens_prices_the_current_date(monkeypatch):
         {"role": "user", "content": "hi"},
     ]
 
-    # The passthrough sends the request verbatim, so counting an unsent date would overcount.
     _counted_body(_count_request(thread, tools = _PASSTHROUGH_CATALOG))
     assert all(message.get("role") != "system" for message in counted["messages"])
 
@@ -6730,13 +7505,12 @@ def test_chat_count_tokens_dates_only_api_server_tool_prompts(monkeypatch):
 
 
 def _in_flight_generation():
-    """One registered generation, as the completion path registers it."""
     from state import active_generations
     return active_generations.ActiveGeneration(threading.Event(), thread_id = "t1")
 
 
 def test_chat_count_tokens_refuses_while_a_generation_is_in_flight(monkeypatch):
-    # A count must never share llama-server with a decode, and the frontend gate is not enough.
+    # A count must never share llama-server with a decode; the frontend gate is not enough.
     switched, counted = _count_tokens_backend(monkeypatch, count = 1234)
     # Reached after tool selection and rewriting, proving the refusal happens on entry.
     reached: list = []
@@ -6769,7 +7543,6 @@ def test_chat_count_tokens_counts_again_once_the_generation_ends(monkeypatch):
 
 
 def test_chat_count_tokens_refuses_a_generation_that_starts_mid_count(monkeypatch):
-    # A generation can start between the guards, so starting one here must make the count abandon.
     _switched, counted = _count_tokens_backend(monkeypatch, count = 1234)
     started: list = []
     real = inference_route._llama_status_checkpoint_id
@@ -6802,7 +7575,7 @@ def _enabled_mcp_server(
     cached = None,
     cooloff = False,
 ):
-    """Replace the MCP discovery caches rather than mutate them, or a leftover entry fakes discovery."""
+    """Replace the MCP discovery caches, not mutate them, or a leftover entry fakes discovery."""
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
     from storage import mcp_servers_db
@@ -6820,7 +7593,6 @@ def _enabled_mcp_server(
     if cooloff:
         mcp_client.record_probe_failure("s1")
 
-    # Any probe at all is a failure of the whole design: a count must not reach the network.
     async def _no_probes(**_kwargs):
         raise AssertionError("a count must never probe an MCP server")
 
@@ -6848,8 +7620,6 @@ def test_cached_mcp_tools_reports_an_undiscovered_server_as_incomplete(tmp_path,
 
 
 def test_cached_mcp_tools_counts_a_cooloff_server_as_complete(tmp_path, monkeypatch):
-    # The completion renders nothing for a cool-off server, so skipping it here is exact.
-
     _enabled_mcp_server(tmp_path, monkeypatch, cooloff = True)
     specs, complete = cached_mcp_tools()
     assert specs == []
@@ -6923,7 +7693,6 @@ def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, 
 
 
 def test_chat_count_tokens_ignores_an_mcp_server_the_request_did_not_enable(tmp_path, monkeypatch):
-    # The decline keys on the request asking for MCP, not on a server existing.
     _switched, counted = _count_tokens_backend(monkeypatch, count = 1234, supports_tools = True)
     _enabled_mcp_server(tmp_path, monkeypatch)
     body = _counted_body(_count_request([{"role": "user", "content": "hello"}]))
@@ -6932,9 +7701,6 @@ def test_chat_count_tokens_ignores_an_mcp_server_the_request_did_not_enable(tmp_
 
 
 def test_a_count_admitted_while_idle_stands_down_if_a_run_starts(monkeypatch):
-    """Admission and the work are separate steps. A run that registers in between cannot be
-    prevented without a lock in front of generation startup, so the count abandons at the
-    checkpoint between /apply-template and /tokenize instead of spending the second trip."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 1234)
     payload = _count_request([{"role": "user", "content": "hello"}])
     started: list = []
@@ -7094,7 +7860,6 @@ def test_chat_count_tokens_still_counts_without_audio(monkeypatch):
 
 
 def test_chat_count_tokens_refuses_an_empty_prompt(monkeypatch):
-    """An empty chat renders just the generation marker, so it is refused rather than reported as usage."""
     switched, counted = _count_tokens_backend(monkeypatch, count = 1)
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(inference_route.chat_count_tokens(_count_request([]), "tester"))
@@ -7105,7 +7870,6 @@ def test_chat_count_tokens_refuses_an_empty_prompt(monkeypatch):
 
 
 def test_chat_count_tokens_counts_an_empty_chat_carrying_a_system_prompt(monkeypatch):
-    # The system prompt is in every request the chat will send, so it occupies the window already.
     _switched, counted = _count_tokens_backend(monkeypatch, count = 7)
     body = _counted_body(_count_request([{"role": "system", "content": "You are helpful."}]))
     assert body["input_tokens"] == 7
@@ -7113,7 +7877,7 @@ def test_chat_count_tokens_counts_an_empty_chat_carrying_a_system_prompt(monkeyp
 
 
 def test_chat_count_tokens_counts_an_empty_chat_the_cli_policy_fills(monkeypatch):
-    """--enable-tools outranks enable_tools: false, so the server, not the client, judges emptiness."""
+    """--enable-tools outranks enable_tools: false, so the server judges emptiness, not the client."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 850, supports_tools = True)
 
     async def _select(
@@ -7175,8 +7939,7 @@ _SETTLED_TURN = [
 def test_chat_count_tokens_declines_a_pending_turn_that_would_retrieve(
     monkeypatch, messages, rag_scope, expected_total
 ):
-    """A recount that omits RAG injection under-reports, the one direction the context bar must
-    never be wrong in. Decline as the image case does and leave the usage the bar already had."""
+    """A recount omitting RAG injection under-reports, which the context bar must never do."""
     _switched, counted = _count_tokens_backend(monkeypatch, count = 4242)
     payload = _count_request(
         messages,
@@ -7198,8 +7961,6 @@ def test_chat_count_tokens_declines_a_pending_turn_that_would_retrieve(
 
 
 def test_chat_count_tokens_declines_when_the_model_changes_mid_count(monkeypatch):
-    """A load landing while the tokenizer runs leaves a total attributable to neither model, and
-    the caller's checkpoint guard never moved, so either identity would have it trust the number."""
     _switched, counted = _count_tokens_backend(monkeypatch, "org/A-GGUF", count = 555)
     backend = inference_route.get_llama_cpp_backend()
     inner = backend.count_chat_tokens
@@ -7239,6 +8000,47 @@ def test_chat_count_tokens_collapses_system_turns(monkeypatch):
     assert len(systems) == 1, messages
     assert "Runtime rules." in systems[0].get("content", "")
     assert "Unsloth prompt." in systems[0].get("content", "")
+
+
+@pytest.mark.parametrize("renders_late", [True, False])
+def test_chat_count_tokens_places_a_late_system_turn_like_generation(monkeypatch, renders_late):
+    _switched, counted = _count_tokens_backend(monkeypatch, count = 13)
+    counted_backend = inference_route.get_llama_cpp_backend()
+    counted_backend.renders_late_system_turns = lambda: renders_late
+    payload = _count_request(
+        [
+            {"role": "system", "content": "Runtime rules."},
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "system", "content": "Summarize now."},
+        ]
+    )
+    asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    roles = [m.get("role") for m in counted.get("messages") or []]
+    contents = [m.get("content") for m in counted.get("messages") or []]
+    if renders_late:
+        assert roles == ["system", "user", "assistant", "system"]
+        assert "Summarize now." not in contents[0] and contents[-1] == "Summarize now."
+    else:
+        assert roles == ["system", "user", "assistant"]
+        assert "Runtime rules." in contents[0] and "Summarize now." in contents[0]
+
+
+def test_chat_count_tokens_refuses_a_pending_rag_turn_behind_a_late_system_turn(monkeypatch):
+    _count_tokens_backend(monkeypatch, count = 13)
+    inference_route.get_llama_cpp_backend().renders_late_system_turns = lambda: True
+    payload = _count_request(
+        [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "what do my files say?"},
+            {"role": "system", "content": "Answer briefly."},
+        ],
+        rag_scope = {"thread_id": "t1"},
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference_route.chat_count_tokens(payload, "tester"))
+    assert exc.value.status_code == 503
 
 
 @pytest.mark.parametrize(
@@ -7298,8 +8100,7 @@ def test_chat_count_tokens_renders_the_requested_reasoning_mode(
 def test_count_chat_tokens_renders_with_the_requested_template_kwargs(
     monkeypatch, template_kwargs, expected_tokens
 ):
-    """The kwargs have to reach llama-server itself: /apply-template runs the same parser
-    as /v1/chat/completions, so the rendered prompt only moves when they are in the body."""
+    """The kwargs must reach llama-server's /apply-template body, or the rendered prompt does not change."""
 
     class _FakeResponse:
         status_code = 200
@@ -7351,9 +8152,7 @@ def test_count_chat_tokens_renders_with_the_requested_template_kwargs(
     ],
 )
 def test_strict_count_refuses_a_text_only_template_fallback(monkeypatch, failure):
-    """/apply-template failing on a TEXT-ONLY prompt used to fall through to concatenating message
-    text, dropping every role marker, special token and tool schema (~30% of a six-turn two-tool
-    prompt). Strict callers publish what they get, so it must be an error, not an estimate."""
+    """Strict callers publish the count, so a failed text-only render must raise, not estimate."""
 
     class _FakeResponse:
         def __init__(
@@ -7398,7 +8197,7 @@ def test_strict_count_refuses_a_text_only_template_fallback(monkeypatch, failure
 
 
 def test_an_empty_chat_sends_the_empty_list_unchanged(monkeypatch):
-    """Send the empty message list as-is; a placeholder system turn would overcount the empty chat."""
+    """A placeholder system turn would overcount the empty chat."""
     seen = {}
 
     class _FakeResponse:
@@ -7441,8 +8240,6 @@ def test_an_empty_chat_sends_the_empty_list_unchanged(monkeypatch):
 
 
 class _RefusingEmptyRenderClient:
-    """llama-server with a Qwen3.5+ template that raises on no messages; strips a trailing assistant."""
-
     sent = []
     down = False
     empty_status = 500
@@ -7515,7 +8312,7 @@ def refusing_client(monkeypatch):
 def test_a_template_refusing_an_empty_render_is_priced_behind_one_empty_user_turn(
     refusing_client, prefer_native, messages
 ):
-    """#12327: an empty render the template refuses is priced behind one empty user turn, once per load."""
+    """#12327: a refused empty render is priced behind one empty user turn, once per load."""
     backend = _CountBackend()
     count = backend.count_chat_tokens(
         messages, None, None, strict = True, prefer_native = prefer_native
@@ -7535,7 +8332,6 @@ def test_a_template_refusing_an_empty_render_is_priced_behind_one_empty_user_tur
 
 
 def test_a_conversation_the_template_renders_costs_one_request(refusing_client):
-    """The chat path counts real conversations on every turn; the fallback must add nothing there."""
     backend = _CountBackend()
     backend._empty_chat_render_refused = True
     conversation = [
@@ -7547,7 +8343,6 @@ def test_a_conversation_the_template_renders_costs_one_request(refusing_client):
 
 
 def test_an_unreachable_server_is_not_retried_or_taken_for_a_refusal(refusing_client):
-    """A timeout says nothing about the template: no second round trip, and no remembered refusal."""
     refusing_client.down = True
     backend = _CountBackend()
     with pytest.raises(RuntimeError):
@@ -7567,8 +8362,6 @@ def test_a_busy_server_is_not_taken_for_a_refusal(refusing_client):
 
 
 class _NoUserQueryClient(_RefusingEmptyRenderClient):
-    """llama-server with the stock Qwen3.5 template: 'No user query found' without a user turn."""
-
     def post(
         self,
         url,
@@ -7612,7 +8405,6 @@ def test_instructions_a_template_will_not_render_alone_are_priced_behind_an_empt
 
 
 def test_instructions_a_template_renders_alone_are_priced_as_sent(refusing_client):
-    """A remembered empty-chat refusal says nothing of instructions alone, which this template renders."""
     backend = _CountBackend()
     backend._empty_chat_render_refused = True
     backend.count_chat_tokens([_RULES], None, None, strict = True)
@@ -7620,7 +8412,7 @@ def test_instructions_a_template_renders_alone_are_priced_as_sent(refusing_clien
 
 
 def test_a_count_never_spawns_mcp_servers():
-    """The count path pins mcp_allowed False, since get_enabled_mcp_tools would spawn stdio MCP servers."""
+    """get_enabled_mcp_tools would spawn stdio MCP servers, so the count pins mcp_allowed False."""
     import ast
     import pathlib
 
@@ -7632,7 +8424,6 @@ def test_a_count_never_spawns_mcp_servers():
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "chat_count_tokens"
     )
 
-    # The only assignment to _mcp_allowed in the handler must be the constant False.
     assigned = [
         node.value
         for node in ast.walk(handler)
@@ -7679,7 +8470,6 @@ def test_audio_generate_model_selection(monkeypatch, model):
 
 
 def test_note_model_unloaded_clears_reload_stash(monkeypatch):
-    # A deliberate unload drops the idle stash so the next request cannot resurrect the model.
     import core.inference.llama_keepwarm as kw
 
     kw._set_last_unloaded(("org/A-GGUF", "Q4_K_M"))
@@ -7689,14 +8479,12 @@ def test_note_model_unloaded_clears_reload_stash(monkeypatch):
 
 
 def test_unload_route_clears_reload_stash(monkeypatch):
-    # /unload must clear the stash on both GGUF and non-GGUF branches.
     src = inspect.getsource(inference_route._unload_model_impl)
     assert src.count("note_model_unloaded()") >= 2
 
 
 def test_non_gguf_load_clears_reload_stash():
-    # A non-GGUF load clears the stash too, so it never lingers when idle-unload is off; it is
-    # handed the orchestrator, which restores an MLX chat context kept across a media swap.
+    # note_model_loaded takes the orchestrator, which restores an MLX chat context kept across a media swap.
 
     src = inspect.getsource(inference_route._load_model_impl)
     assert "to_thread(note_model_loaded, backend)" in src
@@ -7704,8 +8492,6 @@ def test_non_gguf_load_clears_reload_stash():
 
 
 def test_chat_rejects_malformed_tool_choice_before_switch(monkeypatch):
-    # A forcing object with no function name must 400 before the switch.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", "Q8_0", "org/B-GGUF")
     )
@@ -7717,7 +8503,6 @@ def test_chat_rejects_malformed_tool_choice_before_switch(monkeypatch):
 
 
 def test_chat_valid_tool_choice_reaches_hook(monkeypatch):
-    # A well-formed forcing object must pass the pre-check and reach the hook.
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
     monkeypatch.setattr(inference_route, "_maybe_auto_switch_model", _boom)
     payload = _chat_request_b(tool_choice = {"type": "function", "function": {"name": "ok"}})
@@ -7726,8 +8511,6 @@ def test_chat_valid_tool_choice_reaches_hook(monkeypatch):
 
 
 def test_lifecycle_gate_serializes_across_loops():
-    # The lifecycle gate is process-wide so two event loops never hold it at once.
-
     state = {"cur": 0, "max": 0}
     slock = threading.Lock()
 
@@ -7755,8 +8538,6 @@ def test_lifecycle_gate_serializes_across_loops():
 
 
 def test_auto_switch_serializes_across_event_loops(monkeypatch):
-    # Per-loop asyncio locks cannot serialize swaps across loops; the process-wide gate must.
-
     backend = _FakeBackend("org/A-GGUF")
     state = {"cur": 0, "max": 0}
     loaded: list = []
@@ -7806,7 +8587,7 @@ def test_auto_switch_serializes_across_event_loops(monkeypatch):
 
 
 def test_acquire_swap_gate_is_cancellation_safe():
-    # A cancelled waiter must not leak the gate; a to_thread acquire would keep it forever.
+    # A to_thread acquire would let a cancelled waiter keep the gate forever.
     async def main():
         await inference_route._acquire_swap_gate()
         try:
@@ -7821,7 +8602,6 @@ def test_acquire_swap_gate_is_cancellation_safe():
                 await t
         finally:
             inference_route._auto_switch_process_lock.release()
-        # Gate is free again (the cancelled waiter never acquired it).
         await asyncio.wait_for(inference_route._acquire_swap_gate(), timeout = 1)
         inference_route._auto_switch_process_lock.release()
 
@@ -7829,7 +8609,6 @@ def test_acquire_swap_gate_is_cancellation_safe():
 
 
 def test_no_model_loaded_detail_appends_hint_only_when_off(monkeypatch):
-    # The auto-switch hint appears only when it is off; with it on the name simply did not resolve.
     base = "No GGUF model loaded. Load a GGUF model first."
 
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: False)
@@ -7848,7 +8627,6 @@ def _wire_unloaded_chat(
     catalog = ("org/A-GGUF", "org/B-GGUF"),
     downloaded = (),
 ):
-    # Nothing loaded, so a chat request hits "no model loaded". Pin the catalog for determinism.
     async def _catalog():
         return [{"id": mid} for mid in catalog]
 
@@ -7884,8 +8662,6 @@ def _chat_error(payload):
 
 
 def test_chat_mistyped_gguf_repo_404s_before_vision_guard(monkeypatch):
-    # An image request with a mistyped GGUF id must 404, not 400 on the loaded model.
-
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/text-only-GGUF", "UD-Q4_K_XL"), None)
     monkeypatch.setattr(
         "utils.openai_auto_switch_settings.get_openai_auto_download_enabled", lambda: False
@@ -7905,7 +8681,6 @@ def test_chat_mistyped_gguf_repo_404s_before_vision_guard(monkeypatch):
 
 
 def test_chat_names_undownloaded_model_404s_with_available_ids(monkeypatch):
-    # The model is absent, so the error names it and lists what can serve instead.
     _wire_unloaded_chat(monkeypatch, enabled = True)
     status, detail = _chat_error(_chat_request(model = "unsloth/gemma-4-E4B-it-GGUF:UD-Q5_K_XL"))
     assert status == 404
@@ -7916,7 +8691,6 @@ def test_chat_names_undownloaded_model_404s_with_available_ids(monkeypatch):
 
 
 def test_chat_undownloaded_model_with_empty_catalog(monkeypatch):
-    # Nothing downloaded: an empty list would read as a bug, so say so plainly.
     _wire_unloaded_chat(monkeypatch, enabled = True, catalog = ())
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 404
@@ -7945,7 +8719,6 @@ def _wire_withheld_chat(monkeypatch, *, objects, downloaded):
 
 
 def test_chat_withheld_model_is_not_offered_back_as_available(monkeypatch):
-    # Whisper rows are withheld from chat, so they must not be suggested as alternatives.
     _wire_withheld_chat(
         monkeypatch,
         objects = [
@@ -7962,7 +8735,6 @@ def test_chat_withheld_model_is_not_offered_back_as_available(monkeypatch):
 
 
 def test_chat_absent_model_with_only_task_rows_says_no_chat_model_is_here(monkeypatch):
-    # Whisper is downloaded, so "no models are downloaded yet" would contradict GET /v1/models.
     _wire_withheld_chat(
         monkeypatch,
         objects = [{"id": "openai/whisper-large-v3", "task": "automatic-speech-recognition"}],
@@ -8015,7 +8787,6 @@ def test_no_model_loaded_hint_names_a_served_route(monkeypatch):
 
 
 def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
-    # Layered onto an already-failing path, so a broken scan must not make it a 500.
     async def _boom():
         raise RuntimeError("catalog scan blew up")
 
@@ -8027,7 +8798,6 @@ def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
 
 
 def test_chat_available_id_list_is_capped(monkeypatch):
-    # A machine with 40 GGUFs must not print all 40 into a terminal error.
     _wire_unloaded_chat(
         monkeypatch, enabled = True, catalog = tuple(f"org/m{i:02d}-GGUF" for i in range(20))
     )
@@ -8038,8 +8808,6 @@ def test_chat_available_id_list_is_capped(monkeypatch):
 
 
 def test_anthropic_undownloaded_model_uses_the_anthropic_envelope(monkeypatch):
-    # Shared with /v1/messages, so the 404 must not leak an OpenAI-shaped body.
-
     async def _noop_switch(*a, **k):
         return None
 
@@ -8092,9 +8860,6 @@ def test_completions_keeps_the_generic_error_for_the_resident_non_gguf_model(mon
     assert "not downloaded" not in exc.value.detail
 
 
-# ── idle-unload KV persistence (slot save/restore) ──────────────────
-
-
 def _seed_kv_manifest(
     tmp_path,
     identity = ("unsloth/A-GGUF", "Q4_K_M", "unsloth/A-GGUF"),
@@ -8125,7 +8890,7 @@ def _drive_idle_loop(
     until = None,
     timeout = 10.0,
 ):
-    """Pass until naming the last state asserted; an earlier one cancels the loop's bookkeeping."""
+    """`until` must name the last state asserted, or the loop's bookkeeping is cancelled early."""
     import time as _time
 
     async def _drive():
@@ -8171,7 +8936,7 @@ def test_idle_unload_saves_slots_before_unload_and_stashes_manifest(monkeypatch,
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
 
     _drive_idle_loop(kw, until = lambda: events == ["save", "unload"] and kw._kv_resume)
-    # KV must be saved while the server is still alive, then exactly one unload.
+    # KV must be saved while the server is still alive.
     assert events == ["save", "unload"]
     assert kw.get_last_unloaded_model()[:2] == ("unsloth/Idle-GGUF", "Q4_K_M")
     resume = kw.take_kv_resume()
@@ -8453,8 +9218,6 @@ def test_keep_kv_setting_roundtrip_and_default(monkeypatch):
 
 
 def test_stale_stash_cleanup_waits_for_lifecycle_gate(monkeypatch, tmp_path):
-    # The loop's stale-stash purge must wait on the gate a mid-reload holds.
-
     monkeypatch.setattr(settings, "get_auto_unload_idle_seconds", lambda: 3600)
     monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: 3600 > 0)
     kw._inflight = 0
@@ -8493,8 +9256,6 @@ def test_put_route_disabling_keep_kv_purges_saved_state(monkeypatch, tmp_path):
 
 
 def test_keep_kv_only_update_leaves_env_idle_ttl_active(monkeypatch):
-    # A keep-KV-only update must not materialize the env TTL as a stored value.
-
     store = {}
     monkeypatch.setattr(db, "upsert_app_settings", lambda m: store.update(m))
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
@@ -8568,8 +9329,6 @@ def test_setter_rejects_idle_below_floor(monkeypatch):
 
 
 def test_media_idle_setting_roundtrip_and_default(monkeypatch):
-    # The image/video TTL has its own key and starts off, so a chat TTL never evicts a pipeline.
-
     store = {}
     monkeypatch.setattr(db, "upsert_app_settings", lambda m: store.update(m))
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
@@ -8597,7 +9356,6 @@ def test_settings_route_reports_the_media_idle_ttl(monkeypatch):
     resp = settings_route.get_openai_auto_switch("tester")
     assert resp.media_auto_unload_idle_seconds == 600
     assert resp.media_idle_unload_active is True
-    # On a veto the saved number stays but the flag drops, so the UI can show unload as paused.
     monkeypatch.setattr(settings_route, "get_media_auto_unload_idle_seconds", lambda: 0)
     resp = settings_route.get_openai_auto_switch("tester")
     assert resp.media_auto_unload_idle_seconds == 600
@@ -8643,7 +9401,6 @@ def test_env_idle_below_floor_is_clamped(monkeypatch):
 
 
 def test_normalize_model_override_drops_unusable_fields_and_keeps_the_rest():
-    # Bad fields are dropped individually so one stale value does not reject the whole config.
     entry = settings.normalize_model_override(
         {
             "max_seq_length": 8192,
@@ -8662,7 +9419,7 @@ def test_normalize_model_override_drops_unusable_fields_and_keeps_the_rest():
 
 
 def test_gpu_index_kind_is_stored_only_when_it_is_not_the_legacy_default():
-    # Absent means physical, so writing it back would churn every row for no information.
+    # An absent gpu_index_kind means physical.
     physical = settings.normalize_model_override({"gpu_ids": [0], "gpu_index_kind": "physical"})
     assert physical == {"gpu_ids": [0]}
     assert settings.normalize_model_override({"gpu_ids": [0]}) == {"gpu_ids": [0]}
@@ -8688,7 +9445,7 @@ def test_stored_gpu_index_kind_reads_absent_as_physical(override, expected):
 def test_normalize_model_override_rejects_oversized_chat_template():
     small = settings.normalize_model_override({"chat_template_override": "{{ bos }}"})
     assert small["chat_template_override"] == "{{ bos }}"
-    # The limit is in bytes, so a multi-byte template under the character limit can exceed it.
+    # The limit is in bytes.
     huge = "é" * settings.MAX_CHAT_TEMPLATE_OVERRIDE_BYTES
     assert "chat_template_override" not in settings.normalize_model_override(
         {"chat_template_override": huge}
@@ -8698,7 +9455,6 @@ def test_normalize_model_override_rejects_oversized_chat_template():
 def test_spec_draft_n_max_only_stored_for_mtp_modes():
     mtp = settings.normalize_model_override({"speculative_type": "mtp", "spec_draft_n_max": 4})
     assert mtp["spec_draft_n_max"] == 4
-    # Non-MTP modes ignore the draft count, so storing it would show an edit with no effect.
     ngram = settings.normalize_model_override({"speculative_type": "ngram", "spec_draft_n_max": 4})
     assert "spec_draft_n_max" not in ngram
 
@@ -8715,7 +9471,7 @@ def test_mlx_speculative_modes_and_drafter_survive_to_the_load():
 
 
 def test_resolve_fit_max_seq_length_hands_sizing_to_fit_under_manual_auto_layers():
-    # Manual GPU memory with Auto layers lets llama.cpp --fit size context, so send the pin or 0.
+    # Manual GPU memory with Auto layers lets llama.cpp --fit size context: send the pin or 0.
     override = {"gpu_memory_mode": "manual", "max_seq_length": 8192}
     assert settings.resolve_fit_max_seq_length(override, is_gguf = True) == 0
     assert (
@@ -8752,7 +9508,6 @@ def test_model_override_load_kwargs_gates_gpu_placement_on_gguf():
     assert "n_cpu_moe" not in safetensors
     assert "gpu_memory_mode" not in safetensors
 
-    # Every key must be a real LoadRequest field, or the load raises TypeError.
     LoadRequest(model_path = "unsloth/B-GGUF", **gguf)
 
 
@@ -8813,13 +9568,12 @@ def test_a_matching_explicit_ctx_flag_survives_auto_switch(monkeypatch):
     _run_hook("unsloth/B-GGUF")
     request = rec.calls[0]
     assert request.max_seq_length == 100352
-    # The context opt-in survives; the speculative flag is stripped as its fields always send.
+    # The speculative flag is stripped because its first-class fields are always sent.
     assert request.llama_extra_args == ["--ctx-size", "100352"]
 
 
 def test_a_ctx_flag_saved_from_the_picker_reaches_an_api_load(monkeypatch):
-    """11511: picker saves its slider context beside a typed -c; llama.cpp takes the last -c, so API
-    auto-switch must keep it, not strip it as a stale shadow."""
+    """#11511: llama.cpp takes the last -c, so a typed -c saved by the picker must survive auto-switch."""
     _mock_override_store(monkeypatch)
     saved = _put(
         "unsloth/B-GGUF:Q4_K_M",
@@ -8880,8 +9634,7 @@ def test_context_save_preserves_managed_engine_settings(monkeypatch, engine):
 
 
 def test_a_fill_keeps_the_sent_context_when_it_does_not_store_the_flag(monkeypatch):
-    """A fill (the localStorage migration) keeps a stored row's flags, so a -c in its payload is
-    not what any load will run with and must not rewrite the context."""
+    """A fill keeps a stored row's flags, so a -c in its payload must not rewrite the context."""
     _mock_override_store(monkeypatch)
     _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = ["--top-k", "7"])
     saved = _put(
@@ -8900,7 +9653,6 @@ def test_a_fill_keeps_the_sent_context_when_it_does_not_store_the_flag(monkeypat
     ["100352", "not-a-number", 100352.0, True, [100352], {"v": 100352}],
 )
 def test_a_legacy_override_row_cannot_break_the_loader(stored_max_seq_length):
-    """Legacy override rows can hold any JSON type; the loader must degrade, never raise, on them."""
     from utils.openai_auto_switch_settings import model_override_load_kwargs
 
     out = model_override_load_kwargs(
@@ -8916,9 +9668,7 @@ def test_a_legacy_override_row_cannot_break_the_loader(stored_max_seq_length):
 
 @pytest.mark.parametrize("stored_max_seq_length", ["", False, None, 0])
 def test_a_falsy_legacy_context_leaves_the_flag_as_the_only_control(stored_max_seq_length):
-    """Falsy legacy context values send no context field, so the pass-through flag is the only control."""
     from utils.openai_auto_switch_settings import model_override_load_kwargs
-
     out = model_override_load_kwargs(
         {
             "llama_extra_args": ["--ctx-size", "100352", "--top-k", "40"],
@@ -8930,7 +9680,6 @@ def test_a_falsy_legacy_context_leaves_the_flag_as_the_only_control(stored_max_s
 
 
 def test_load_kwargs_strip_only_the_shadow_groups_the_override_supplies():
-    # Strip one group per first-class field actually sent, so unshadowed flags pass through.
     override = {
         "llama_extra_args": [
             "-c",
@@ -8986,7 +9735,7 @@ def test_parallel_slots_are_stored_and_reach_either_backend():
     assert gguf["n_parallel"] == 8
     safetensors = settings.model_override_load_kwargs(override, is_gguf = False)
     assert safetensors["n_parallel"] == 8
-    # MLX reads these too: its prefill step, its batched-prefill cap and its prompt cache size.
+    # MLX reads these too: prefill step, batched-prefill cap and prompt cache size.
     for flag in ("n_batch", "n_ubatch", "cache_ram"):
         stored = settings.normalize_model_override({flag: 512})
         assert settings.model_override_load_kwargs(stored, is_gguf = False)[flag] == 512
@@ -8995,7 +9744,6 @@ def test_parallel_slots_are_stored_and_reach_either_backend():
 
 
 def test_override_route_persists_parallel_slots(override_store):
-    # The picker's mirror must carry the field, or a slot-count-only change saves as empty.
     resp = _put("unsloth/B-GGUF:Q4_K_M", n_parallel = 8)
     assert resp.overrides["unsloth/B-GGUF:Q4_K_M"] == {"n_parallel": 8}
 
@@ -9010,7 +9758,6 @@ def test_eviction_cleanup_clears_mirrored_fields_but_keeps_launch_flags(override
     resp = _put("unsloth/B-GGUF:Q4_K_M", remove = False)
     assert resp.overrides["unsloth/B-GGUF:Q4_K_M"] == {"llama_extra_args": ["--flash-attn"]}
 
-    # Nothing server-owned left, so the row goes rather than lingering empty.
     settings.set_model_override("unsloth/C-GGUF:Q4_K_M", custom_context_length = 32768)
     gone = _put("unsloth/C-GGUF:Q4_K_M", remove = False)
     assert "unsloth/C-GGUF:Q4_K_M" not in gone.overrides
@@ -9044,7 +9791,6 @@ def test_auto_switch_falls_back_to_bare_repo_override(monkeypatch):
 
 
 def test_override_route_preserves_launch_flags_across_a_settings_only_update(override_store):
-    # The settings page has no control for llama_extra_args, so it omits the field.
     _put("unsloth/B-GGUF", llama_extra_args = ["--flash-attn"])
     resp = _put("unsloth/B-GGUF", max_seq_length = 4096)
     entry = resp.overrides["unsloth/B-GGUF"]
@@ -9056,7 +9802,6 @@ def test_override_route_preserves_launch_flags_across_a_settings_only_update(ove
 
 
 def test_override_found_under_a_concrete_path_with_variant(monkeypatch):
-    # A local folder resolves to repo id + path; settings saved against the path must be found.
     backend, rec = _wired(
         monkeypatch,
         _FakeBackend(None),
@@ -9110,7 +9855,6 @@ _LEGACY_SNAPSHOT = "/home/u/.cache/hub-alt/models--unsloth--B-GGUF/snapshots/2f1
 
 
 def test_a_repo_save_retires_the_legacy_snapshot_path_entry(monkeypatch):
-    """A repo save must retire the legacy snapshot-path key, or the loader reads the stale row first."""
     _mock_override_store(monkeypatch)
     settings.set_model_override(f"{_LEGACY_SNAPSHOT}:Q4_K_M", max_seq_length = 4096)
 
@@ -9141,14 +9885,13 @@ def test_the_retired_snapshot_path_entry_hands_over_its_launch_flags(override_st
 
 
 def test_the_retired_snapshot_path_entry_hands_over_its_mlx_offload(override_store):
-    # A client that predates the offload knobs omits them, so retiring the row a load read keeps them.
+    # Older clients omit the offload knobs, so retiring a row must hand them over.
     settings.set_model_override(f"{_LEGACY_SNAPSHOT}:Q4_K_M", mlx_ple_offload = 1.0)
 
     resp = _put("unsloth/B-GGUF:Q4_K_M", max_seq_length = 32768)
     entry = resp.overrides["unsloth/B-GGUF:Q4_K_M"]
     assert entry["mlx_ple_offload"] == 1.0 and entry["max_seq_length"] == 32768
     assert f"{_LEGACY_SNAPSHOT}:Q4_K_M" not in resp.overrides
-    # An explicit null still resets it.
     resp = _put("unsloth/B-GGUF:Q4_K_M", max_seq_length = 32768, mlx_ple_offload = None)
     assert "mlx_ple_offload" not in resp.overrides["unsloth/B-GGUF:Q4_K_M"]
 
@@ -9168,7 +9911,6 @@ def test_a_standalone_gguf_save_keeps_its_filename_label_launch_flags(override_s
 
 
 def test_a_snapshot_path_save_retires_the_repo_id_entry(override_store):
-    # A row the picker keys by path must not be shadowed, so the last saved spelling survives.
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", max_seq_length = 32768)
 
     resp = _put(f"{_LEGACY_SNAPSHOT}:Q4_K_M", max_seq_length = 4096)
@@ -9177,7 +9919,6 @@ def test_a_snapshot_path_save_retires_the_repo_id_entry(override_store):
 
 
 def test_forgetting_a_cached_repo_also_clears_its_snapshot_path_entry(override_store):
-    # Clearing only the repo id would leave the path entry applying what was forgotten.
     settings.set_model_override(f"{_LEGACY_SNAPSHOT}:Q4_K_M", max_seq_length = 4096)
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", max_seq_length = 32768)
 
@@ -9244,7 +9985,7 @@ def test_retiring_a_spelling_leaves_every_other_entry_alone(override_store):
 
 
 def test_a_fill_never_labels_the_server_s_gpu_pin_with_this_browser_s_index_space(override_store):
-    # The stored pin is physical while this offers Vulkan ordinals, so qualifier and ids travel together.
+    # The stored pin is physical and this one is Vulkan, so index kind and ids travel together.
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", gpu_ids = [0, 1])
 
     resp = _put(
@@ -9271,7 +10012,7 @@ def test_the_one_time_fill_retires_nothing(override_store):
 
 
 def test_a_fill_never_creates_a_snapshot_path_key_over_a_repo_id_entry(override_store):
-    # Fill the existing entry, since a new path key would shadow newer server config on API loads.
+    # A new path key would shadow newer server config on API loads.
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", max_seq_length = 32768)
 
     resp = _put(
@@ -9305,7 +10046,6 @@ def test_stale_gpu_ids_are_dropped_not_fatal(monkeypatch):
     req = rec.calls[0]
     assert not req.gpu_ids
     assert req.tensor_split is None
-    # The rest of the config still applies.
     assert req.max_seq_length == 4096
 
 
@@ -9325,7 +10065,6 @@ def test_usable_gpu_ids_are_kept(monkeypatch):
 
 
 def test_override_gpu_ids_probe_never_raises(monkeypatch):
-    # On the load path, so a hardware error must read as "unusable", not a 500.
     import utils.hardware.hardware as hw
 
     def boom(*args, **kwargs):
@@ -9349,15 +10088,13 @@ def test_vulkan_ordinal_absent_from_the_probe_is_unusable(monkeypatch):
 
 
 def test_vulkan_probe_without_a_binary_does_not_block_the_load(monkeypatch):
-    # Nothing to probe with, and refusing would drop a valid pin on every load.
-
     monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda: True))
     monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: None))
     assert asyncio.run(inference_route._override_gpu_ids_still_resolve([0], "vulkan")) is True
 
 
 def _pin_resolves_on_a_host_with_device_0(monkeypatch):
-    """Make device 0 exist, or CPU runners fall to False and mismatch tests pass for the wrong reason."""
+    """Make device 0 exist, or CPU runners get False and mismatch tests pass for the wrong reason."""
     import utils.hardware as hardware_pkg
     from utils.hardware import DeviceType
     from utils.hardware import hardware as hardware_mod
@@ -9453,16 +10190,13 @@ def test_request_used_api_key_distinguishes_key_from_session():
     assert inference_route._request_used_api_key(_Req("Bearer eyJhbGciOiJIUzI1NiJ9.x")) is False
     assert inference_route._request_used_api_key(_Req("")) is False
     assert inference_route._request_used_api_key(_Req(None)) is False
-    # Hot path: a malformed request object must read as "not an API key" rather than raise.
     assert inference_route._request_used_api_key(object()) is False
-    # A monitor label must never take a load down, whatever the stand-in headers return.
     from unittest.mock import MagicMock
 
     assert inference_route._request_used_api_key(MagicMock()) is False
 
 
 def test_case_fallback_never_applies_to_a_posix_path(override_store):
-    # Two casings are two models on Linux, so a near miss loads defaults, not the other's pin.
     settings.set_model_override("/models/foo.gguf", max_seq_length = 8192, gpu_ids = [1])
     assert settings.get_model_override("/models/Foo.gguf") == {}
     assert settings.get_model_override("/models/foo.gguf")["max_seq_length"] == 8192
@@ -9487,7 +10221,6 @@ def test_a_plain_posix_path_under_mnt_stays_case_sensitive(override_store):
 
 
 def test_an_ambiguous_windows_case_fallback_still_matches_nothing(override_store):
-    # Two keys folding to one has no single answer, so the load takes defaults.
     settings.set_model_override(r"c:\models\foo.gguf", max_seq_length = 1024)
     settings.set_model_override("C:/models/FOO.gguf", max_seq_length = 8192)
     assert settings.get_model_override(r"C:\Models\Foo.gguf") == {}
@@ -9499,14 +10232,12 @@ def test_case_fallback_still_covers_repo_ids(override_store):
 
 
 def test_explicit_remove_is_not_blocked_by_stale_invalid_flags(override_store):
-    # remove is the operation discriminator: a rejected flag must not turn a forget into a 400.
     settings.set_model_override("unsloth/B-GGUF", max_seq_length = 4096)
     resp = _put("unsloth/B-GGUF", remove = True, llama_extra_args = ["--port", "1234"])
     assert "unsloth/B-GGUF" not in resp.overrides
 
 
 def test_explicit_remove_wins_over_config_fields_in_the_same_payload(override_store):
-    # remove is the operation discriminator: a stale field beside it must not make it an update.
     settings.set_model_override("unsloth/B-GGUF", max_seq_length = 4096)
     resp = _put("unsloth/B-GGUF", remove = True, max_seq_length = 8192, tensor_parallel = True)
     assert "unsloth/B-GGUF" not in resp.overrides
@@ -9552,7 +10283,6 @@ def test_a_posix_colon_filename_is_not_folded_as_a_variant(override_store):
 
 
 def test_a_suffix_the_scanner_would_not_derive_carries_nothing_over(override_store):
-    # Only the scanner's exact label is accepted, so a stray colon suffix reaches nothing.
     settings.set_model_override("/models/custom.gguf", llama_extra_args = ["--flash-attn"])
     resp = _put("/models/custom.gguf:something-else", max_seq_length = 4096)
     assert "llama_extra_args" not in resp.overrides["/models/custom.gguf:something-else"]
@@ -9571,8 +10301,6 @@ def test_real_quant_suffix_on_a_path_still_carries_flags_over(override_store):
 
 
 def test_load_retries_without_gpu_ids_when_the_loader_rejects_the_pin(monkeypatch):
-    # The pre-flight check can't mirror every loader rule, and a stale pin must not block a load.
-
     backend, rec = _wired(
         monkeypatch, _FakeBackend(None), ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")
     )
@@ -9645,7 +10373,6 @@ def test_save_updates_the_existing_case_variant_instead_of_forking_it(override_s
 def test_removal_of_a_path_still_only_touches_the_exact_key(override_store):
     settings.set_model_override("/models/foo.gguf", max_seq_length = 8192)
     _put("/models/Foo.gguf", remove = True)
-    # A different file must survive its neighbour being forgotten.
     assert settings.get_model_override("/models/foo.gguf")["max_seq_length"] == 8192
 
 
@@ -9672,7 +10399,6 @@ def test_forget_clears_the_bare_repo_entry_the_quant_inherited_from(override_sto
 
 
 def test_forget_keeps_a_bare_entry_another_quant_still_has_settings_under(override_store):
-    # The bare entry backs other quants, so forgetting Q4 must not strip it while Q8 remains.
     settings.set_model_override("unsloth/B-GGUF", max_seq_length = 8192)
     settings.set_model_override("unsloth/B-GGUF:Q8_0", max_seq_length = 2048)
     _put("unsloth/B-GGUF:Q4_K_M", max_seq_length = 4096)
@@ -9682,7 +10408,7 @@ def test_forget_keeps_a_bare_entry_another_quant_still_has_settings_under(overri
 
 
 def test_forget_clears_every_spelling_of_one_model(override_store):
-    # Clear both spellings, or the survivor becomes the fold match and reapplies the forgotten flags.
+    # Both spellings must go, or the survivor becomes the fold match and reapplies forgotten flags.
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", max_seq_length = 8192)
     settings.set_model_override("unsloth/b-gguf:q4_k_m", max_seq_length = 8192)
     _put("unsloth/B-GGUF:Q4_K_M", remove = True)
@@ -9698,7 +10424,6 @@ def test_forget_of_one_windows_spelling_clears_the_other(override_store):
 
 
 def test_forget_of_a_posix_path_still_spares_its_case_sibling(override_store):
-    # POSIX paths do not fold: two casings are two files, so a forget spares the sibling.
     settings.set_model_override("/models/foo.gguf", max_seq_length = 8192)
     settings.set_model_override("/models/Foo.gguf", max_seq_length = 4096)
     _put("/models/foo.gguf", remove = True)
@@ -9706,7 +10431,6 @@ def test_forget_of_a_posix_path_still_spares_its_case_sibling(override_store):
 
 
 def test_forget_leaves_another_file_own_derived_key_alone(override_store):
-    # The derived key uses the forgotten file's own path, so a quant-sharing neighbour survives.
     settings.set_model_override("/models/Other-Q4_K_M.gguf:q4_k_m", max_seq_length = 4096)
     _put("/models/Qwen3-8B-Q4_K_M.gguf", remove = True)
     assert settings.get_model_override("/models/Other-Q4_K_M.gguf:Q4_K_M")["max_seq_length"] == 4096
@@ -9719,7 +10443,6 @@ def test_forget_of_a_repo_quant_key_derives_nothing(override_store):
 
 
 def test_a_tag_that_names_no_quant_resolves_to_the_repo(monkeypatch):
-    # org/model:latest must resolve a local GGUF, while a real quant not on disk must still miss.
     from core.inference.local_model_resolver import _LocalGgufEntry
 
     entry = _LocalGgufEntry("org/model", "/srv/models/org--model", ("Q4_K_M",))
@@ -9739,8 +10462,6 @@ def test_a_tag_that_names_no_quant_resolves_to_the_repo(monkeypatch):
 
 
 def test_any_finished_download_drops_the_resolver_cache(monkeypatch):
-    # Every worker exits here, so invalidate for Hub UI downloads too, not just API auto-download.
-
     class _Registry:
         def cancel_requested(self, key):
             return False
@@ -9775,7 +10496,7 @@ def test_any_finished_download_drops_the_resolver_cache(monkeypatch):
 
 
 def test_invalidating_keeps_the_entries_it_already_had(monkeypatch):
-    # The request path never scans, so keep entries until the rebuild lands; downloads only add.
+    # The request path never scans, so entries are kept until the rebuild lands.
     entry = resolver._LocalGgufEntry("org/old", "/srv/models/org--old", ("Q4_K_M",))
     monkeypatch.setattr(resolver, "_scan", (time.monotonic(), {"org/old": entry}))
     resolver.invalidate_index()
@@ -9873,7 +10594,6 @@ def test_scan_folder_removal_revokes_additions_only_cache_trust(monkeypatch):
 
 
 def test_scan_folder_storage_removals_report_if_a_row_changed(monkeypatch):
-    from hub.storage import scan_folders
     class _Connection:
         def __init__(self, rowcount):
             self.rowcount = rowcount
@@ -9889,26 +10609,23 @@ def test_scan_folder_storage_removals_report_if_a_row_changed(monkeypatch):
         def close(self):
             self.closed = True
 
-    for storage in (studio_db, scan_folders):
-        for rowcount, expected in ((1, True), (0, False)):
-            connection = _Connection(rowcount)
-            monkeypatch.setattr(storage, "get_connection", lambda connection = connection: connection)
+    for rowcount, expected in ((1, True), (0, False)):
+        connection = _Connection(rowcount)
+        monkeypatch.setattr(studio_db, "get_connection", lambda connection = connection: connection)
 
-            assert storage.remove_scan_folder(7) is expected
-            assert connection.committed
-            assert connection.closed
+        assert studio_db.remove_scan_folder(7) is expected
+        assert connection.committed
+        assert connection.closed
 
 
 def test_out_of_range_scan_folder_ids_remove_nothing(monkeypatch):
     import sqlite3
 
-    from hub.storage import scan_folders
-    for storage in (studio_db, scan_folders):
-        connection = sqlite3.connect(":memory:")
-        connection.execute("CREATE TABLE scan_folders (id INTEGER PRIMARY KEY, path TEXT)")
-        monkeypatch.setattr(storage, "get_connection", lambda connection = connection: connection)
-        for folder_id in (2**63, -(2**63) - 1):
-            assert storage.remove_scan_folder(folder_id) is False
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE scan_folders (id INTEGER PRIMARY KEY, path TEXT)")
+    monkeypatch.setattr(studio_db, "get_connection", lambda: connection)
+    for folder_id in (2**63, -(2**63) - 1):
+        assert studio_db.remove_scan_folder(folder_id) is False
 
 
 def test_noop_scan_folder_removals_do_not_invalidate_the_index(monkeypatch):
@@ -9930,7 +10647,6 @@ def test_noop_scan_folder_removals_do_not_invalidate_the_index(monkeypatch):
 
 
 def test_a_bare_local_id_takes_the_quant_a_plain_load_would(monkeypatch, tmp_path):
-    # Variants sort largest first, so a bare id must not resolve to the head and risk OOM.
     from core.inference.local_model_resolver import _local_gguf_entry
 
     for name, size in (("model-F16.gguf", 900), ("model-Q4_K_M.gguf", 100)):
@@ -9942,7 +10658,6 @@ def test_a_bare_local_id_takes_the_quant_a_plain_load_would(monkeypatch, tmp_pat
 
 
 def test_local_and_remote_agree_on_the_preferred_quant():
-    # A bare id must mean the same quant whichever side answered it.
     from core.inference.openai_auto_download import _match_variant, preferred_quant
 
     labels = ("F16", "Q8_0", "UD-Q4_K_XL", "Q4_K_M")
@@ -9986,8 +10701,6 @@ def test_a_just_downloaded_model_is_evidence_before_the_scan_indexes_it(monkeypa
 
 
 def test_a_finished_dataset_is_not_recorded_as_a_local_model(monkeypatch):
-    # This is shared with dataset downloads, which must not be noted as local models.
-
     class _Registry:
         def cancel_requested(self, key):
             return False
@@ -10019,8 +10732,6 @@ def test_a_finished_dataset_is_not_recorded_as_a_local_model(monkeypatch):
 
 
 def test_two_local_paths_differing_only_in_case_are_not_the_same_model(monkeypatch):
-    # Paths are case-sensitive, so only repo aliases may match case-insensitively.
-
     loaded = _FakeBackend(loaded_id = "/srv/models/Foo.gguf")
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
     monkeypatch.setattr(
@@ -10038,8 +10749,7 @@ def test_two_local_paths_differing_only_in_case_are_not_the_same_model(monkeypat
 
 
 def test_a_cold_index_does_not_answer_a_build_stem_with_the_resident_sibling(monkeypatch):
-    # alpha-Q4_K_M is resident under the bare Q4_K_M key; before the first scan nothing can
-    # pin beta-Q4_K_M, so the resident sibling must not count as serving it (#13957).
+    # #13957: before the first scan, a resident sibling must not count as serving another build.
     loaded = _FakeBackend(loaded_id = "local/model")
     loaded.hf_variant = "Q4_K_M"
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
@@ -10053,7 +10763,6 @@ def test_a_cold_index_does_not_answer_a_build_stem_with_the_resident_sibling(mon
 
 
 def test_abs_path_ids_are_recognised_in_either_platform_spelling():
-    """Path ids must be detected in every OS spelling; Path() follows the host, but ids outlive it."""
     for spelling in ("/home/me/models/x.gguf", "C:\\models\\x.gguf", "//host/share/x.gguf"):
         assert resolver._is_abs_path_id(spelling) is True, spelling
         assert (
@@ -10073,7 +10782,6 @@ def test_abs_path_ids_are_recognised_in_either_platform_spelling():
 
 
 def test_fill_absent_fields_put_never_replaces_a_newer_server_value(override_store):
-    """A backfill must only fill absent fields, so a stale browser copy cannot overwrite the server."""
     newer = settings_route.ModelOverridePayload(model_id = "unsloth/B-GGUF", max_seq_length = 8192)
     settings_route.update_openai_auto_switch_override(newer, "tester")
 
@@ -10083,7 +10791,6 @@ def test_fill_absent_fields_put_never_replaces_a_newer_server_value(override_sto
     resp = settings_route.update_openai_auto_switch_override(backfill, "tester")
     assert resp.overrides["unsloth/B-GGUF"]["max_seq_length"] == 8192
 
-    # With nothing stored it still creates, or the migration would never run.
     fresh = settings_route.ModelOverridePayload(
         model_id = "unsloth/C-GGUF", max_seq_length = 2048, fill_absent_fields = True
     )
@@ -10092,7 +10799,6 @@ def test_fill_absent_fields_put_never_replaces_a_newer_server_value(override_sto
 
 
 def test_fill_absent_fields_carries_the_browser_only_settings_into_a_legacy_entry(monkeypatch):
-    """A legacy entry lacking browser-only settings must still be filled, not skipped whole."""
     store = _mock_override_store(monkeypatch)
 
     legacy = settings_route.ModelOverridePayload(
@@ -10124,7 +10830,6 @@ def test_fill_absent_fields_carries_the_browser_only_settings_into_a_legacy_entr
     assert settings.model_override_load_kwargs(entry, is_gguf = False)["mlx_kv_quant"] == "8"
     assert list(store[settings.MODEL_OVERRIDES_SETTING_KEY]) == ["unsloth/B-GGUF:Q4_K_M"]
 
-    # An ordinary save is still a replacement, or an edit could never clear a field.
     edit = settings_route.ModelOverridePayload(
         model_id = "unsloth/B-GGUF:Q4_K_M", max_seq_length = 4096
     )
@@ -10134,7 +10839,6 @@ def test_fill_absent_fields_carries_the_browser_only_settings_into_a_legacy_entr
 
 
 def test_fill_absent_fields_matches_a_legacy_casing_and_never_deletes(override_store):
-    """A legacy-cased key matches the folded spelling; a fill must not duplicate or empty it."""
     stored = settings_route.ModelOverridePayload(
         model_id = "Unsloth/B-GGUF:Q4_K_M", max_seq_length = 8192
     )
@@ -10159,9 +10863,7 @@ def test_fill_absent_fields_matches_a_legacy_casing_and_never_deletes(override_s
 
 
 def test_fill_absent_fields_does_not_break_the_empty_payload_removal(override_store):
-    """fill_absent_fields is a write mode, not a saved field: leaving it in the dumped
-    payload would make every request look non-empty and silently retire the legacy
-    "a payload carrying only model_id forgets this model" contract."""
+    """fill_absent_fields left in the dump would make a model_id-only removal look non-empty."""
     stored = settings_route.ModelOverridePayload(model_id = "unsloth/B-GGUF", max_seq_length = 4096)
     settings_route.update_openai_auto_switch_override(stored, "tester")
     empty = settings_route.ModelOverridePayload(model_id = "unsloth/B-GGUF")
@@ -10170,7 +10872,7 @@ def test_fill_absent_fields_does_not_break_the_empty_payload_removal(override_st
 
 
 def test_map_entry_fill_reads_and_writes_in_one_transaction(tmp_path, monkeypatch):
-    """The read must share the write's transaction; else a concurrent writer slips between."""
+    """The read must share the write's transaction, or a concurrent writer slips between."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(db, "_schema_ready", set())
 
@@ -10188,7 +10890,6 @@ def test_map_entry_fill_reads_and_writes_in_one_transaction(tmp_path, monkeypatc
         "a": {"v": 1, "w": 7},
         "b": {"v": 3},
     }
-    # A fill never deletes, even with nothing to store.
     assert db.upsert_app_setting_map_entry(key, "a", None, fill_absent_fields = True) == {
         "a": {"v": 1, "w": 7},
         "b": {"v": 3},
@@ -10199,7 +10900,6 @@ def test_map_entry_fill_reads_and_writes_in_one_transaction(tmp_path, monkeypatc
 
 
 def test_a_first_writer_entry_collapses_a_conflicting_claim_inside_the_write(tmp_path, monkeypatch):
-    """Compare credential provenance inside the write transaction, or two first writers race."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(db, "_schema_ready", set())
 
@@ -10250,7 +10950,6 @@ def test_a_first_writer_entry_collapses_a_conflicting_claim_inside_the_write(tmp
 def test_a_fill_never_relabels_a_stored_gpu_pin_with_this_browser_s_index_space(
     tmp_path, monkeypatch
 ):
-    """A GPU pin and its index space are one value; a fill must not add this browser's qualifier."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(db, "_schema_ready", set())
 
@@ -10275,7 +10974,6 @@ def test_a_fill_never_relabels_a_stored_gpu_pin_with_this_browser_s_index_space(
 
 
 def test_gpu_ids_dedupe_is_not_a_scan_of_the_list_being_built():
-    """Dedupe gpu_ids with a set, not a scan of the growing list, so the pass stays linear."""
     from utils.openai_auto_switch_settings import MAX_GPU_ID, normalize_model_override
 
     assert normalize_model_override({"gpu_ids": [3, 1, 3, 0, 1, 2]})["gpu_ids"] == [3, 1, 0, 2]
@@ -10292,7 +10990,6 @@ def test_gpu_ids_dedupe_is_not_a_scan_of_the_list_being_built():
 
 
 def test_gpu_ids_payload_is_bounded():
-    """A list longer than the normalizer can store adds only work, so the payload rejects it."""
     import pydantic
 
     from utils.openai_auto_switch_settings import MAX_GPU_ID
@@ -10310,7 +11007,6 @@ def test_gpu_ids_payload_is_bounded():
 
 
 def _switch_with_overrides(monkeypatch, resolves_to, stored, requested):
-    """Run the auto-switch hook against a real override map and return the load."""
     backend, rec = _wired(monkeypatch, _FakeBackend(None), resolves_to)
     _mock_override_store(monkeypatch)
     for key, max_seq_length in stored.items():
@@ -10321,7 +11017,6 @@ def _switch_with_overrides(monkeypatch, resolves_to, stored, requested):
 
 
 def test_a_loose_gguf_prefers_its_path_keyed_settings_over_the_alias(monkeypatch):
-    """A loose .gguf's path-keyed settings must win over the filename alias, which can shadow them."""
     path = "/srv/models/Qwen3-8B-Q4_K_M.gguf"
     alias = "Qwen3-8B-Q4_K_M"
     req = _switch_with_overrides(
@@ -10342,7 +11037,6 @@ def test_a_loose_gguf_prefers_its_path_keyed_settings_over_the_alias(monkeypatch
 
 
 def test_the_filename_label_key_no_longer_shadows_the_bare_path(monkeypatch):
-    """Old filename-label keys stay readable, but the bare path the picker writes must win."""
     path = "/srv/models/Qwen3-8B-Q4_K_M.gguf"
     alias = "Qwen3-8B-Q4_K_M"
     req = _switch_with_overrides(
@@ -10363,7 +11057,6 @@ def test_the_filename_label_key_no_longer_shadows_the_bare_path(monkeypatch):
 
 
 def test_a_variant_qualified_path_key_beats_the_same_quant_under_the_alias(monkeypatch):
-    """Path-keyed rows (LM Studio, non-active HF cache) must beat a same-quant repo-id entry."""
     path = "/srv/lmstudio/publisher/Qwen3-8B-GGUF"
     repo = "publisher/Qwen3-8B-GGUF"
     req = _switch_with_overrides(
@@ -10376,7 +11069,6 @@ def test_a_variant_qualified_path_key_beats_the_same_quant_under_the_alias(monke
 
 
 def test_a_cached_repo_still_resolves_by_its_repo_id(monkeypatch):
-    """Cached repos have no path entry, so the advertised repo id resolves them on retry."""
     snapshot = "/mnt/old-cache/models--unsloth--Qwen3-8B-GGUF/snapshots/abc123"
     repo = "unsloth/Qwen3-8B-GGUF"
     req = _switch_with_overrides(
@@ -10397,13 +11089,11 @@ def test_a_cached_repo_still_resolves_by_its_repo_id(monkeypatch):
 
 
 def test_a_fill_does_not_replay_a_stored_flag_through_validation(monkeypatch):
-    """A fill keeps stored llama_extra_args and never replays them, since a denylisted flag would 400."""
     from core.inference import llama_server_args
 
     store = _mock_override_store(monkeypatch)
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", llama_extra_args = ["--flash-attn"])
 
-    # The flag is refused from now on, as a later release's denylist would.
     real_validate = llama_server_args.validate_extra_args
 
     def _reject_flash_attn(args):
@@ -10428,7 +11118,7 @@ def test_a_fill_does_not_replay_a_stored_flag_through_validation(monkeypatch):
 
 
 def test_override_payload_rejects_booleans_for_numeric_fields():
-    """Pydantic coerces true to 1, so the route rejects booleans before _bounded_int can see them."""
+    """Pydantic coerces true to 1, so the route must reject booleans before _bounded_int."""
     import pytest
     from pydantic import ValidationError
     from routes.settings import ModelOverridePayload
@@ -10465,7 +11155,6 @@ def test_override_payload_rejects_booleans_for_numeric_fields():
 
 
 def test_two_spellings_of_one_cached_quant_do_not_delete_each_others_save(monkeypatch):
-    """Two threadpool saves of one quant under different spellings must not retire each other's row."""
     _mock_override_store(monkeypatch)
     repo = "unsloth/Qwen3-8B-GGUF:Q4_K_M"
     snapshot = "/mnt/old-cache/models--unsloth--Qwen3-8B-GGUF/snapshots/abc123:Q4_K_M"
@@ -10517,7 +11206,6 @@ def test_two_spellings_of_one_cached_quant_do_not_delete_each_others_save(monkey
 
 
 def test_mlx_kv_quant_survives_the_whole_override_projection():
-    # Dropping this would make an API auto-switch load an MLX model at full precision.
     for quant in ("8", "6", "5", "4", "3", "2", "tq-4", "tq-3.5", "tq-3", "tq-2"):
         assert settings.normalize_model_override({"mlx_kv_quant": quant}) == {"mlx_kv_quant": quant}
 
@@ -10576,7 +11264,6 @@ def test_mlx_offload_is_stored_unless_auto_and_survives_a_client_that_omits_it(m
 
 
 def _idle_backend(kw, monkeypatch, *, user_loaded):
-    """A loaded, long-idle GGUF backend wired into the idle loop."""
     _reset_keepwarm()
     backend = _FakeBackend("unsloth/Idle-GGUF", hf_variant = "Q4_K_M")
     backend._loaded_by_user_action = user_loaded
@@ -10597,7 +11284,6 @@ def test_api_only_setting_roundtrip_and_default(monkeypatch):
     monkeypatch.setattr(db, "upsert_app_settings", lambda m: store.update(m))
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
 
-    # Off on an install that never stored it, so existing setups are unchanged.
     assert settings.get_auto_unload_api_only() is False
     assert settings.AUTO_UNLOAD_API_ONLY_SETTING_KEY not in store
     assert settings.set_openai_auto_switch(True, 60, None, None, True)[4] is True
@@ -10629,8 +11315,6 @@ def test_api_only_spares_a_user_loaded_model_but_not_an_api_one(monkeypatch):
 
 
 def test_an_idle_restored_model_is_api_provenance(monkeypatch):
-    # The restore goes through auto-switch, so the model stays idle-unloadable afterwards.
-
     monkeypatch.setattr(settings, "get_auto_unload_api_only", lambda: True)
     backend = _idle_backend(kw, monkeypatch, user_loaded = True)
     backend.is_loaded = False
@@ -10651,14 +11335,12 @@ def test_an_idle_restored_model_is_api_provenance(monkeypatch):
 
 
 def test_unload_clears_the_user_load_flag():
-    # Otherwise the next API load inherits the pin and never frees its VRAM.
-
     backend = LlamaCppBackend()
     assert backend._loaded_by_user_action is False
     backend._loaded_by_user_action = True
     backend.unload_model()
     assert backend._loaded_by_user_action is False
-    # A bare kill keeps provenance since a respawn replays the same load; check both halves.
+    # A bare kill keeps provenance, since a respawn replays the same load.
     assert "_loaded_by_user_action" not in (
         inspect.getsource(LlamaCppBackend._kill_process)
         + inspect.getsource(LlamaCppBackend._kill_process_body)
@@ -10683,7 +11365,7 @@ def test_the_load_route_pins_and_other_load_surfaces_do_not(monkeypatch):
     assert backend._loaded_by_user_action is True
     assert standard._loaded_by_user_action is True
 
-    # Preview shares this helper and must not pin, so it keeps the default.
+    # Preview shares this helper and must not pin.
     asyncio.run(inference_route.load_model_gated(request, object(), "tester"))
     assert backend._loaded_by_user_action is False
     assert standard._loaded_by_user_action is False
@@ -10693,7 +11375,6 @@ def test_the_load_route_pins_and_other_load_surfaces_do_not(monkeypatch):
 
 
 def test_every_orchestrator_load_publish_clears_the_ui_pin():
-    # Loads that bypass the /load route (preview, auto-switch) must not inherit an earlier UI pin.
     from core.inference.orchestrator import InferenceOrchestrator
     for publisher in (InferenceOrchestrator.load_model, InferenceOrchestrator._load_managed_engine):
         assert "self._loaded_by_user_action = False" in inspect.getsource(publisher)
@@ -10736,7 +11417,6 @@ class _FakeMlxOrchestrator:
 
 
 def _idle_mlx(monkeypatch, **kwargs):
-    """A long-idle MLX primary on the orchestrator, with the llama backend empty."""
     llama = _idle_backend(kw, monkeypatch, user_loaded = False)
     llama.is_loaded = False
     llama.model_identifier = None
@@ -10767,7 +11447,6 @@ def test_idle_unload_frees_an_api_loaded_mlx_primary_and_the_next_request_reload
     assert saved["engine"] == "mlx" and saved["origin"] == "idle"
     assert saved["identity"] == ("/models/Qwen-MLX", None, "org/Qwen-MLX-Alias")
 
-    # The reload is an auto-switch load, so the restored model stays idle-unloadable.
     orch._loaded_by_user_action = True
     calls = []
 
@@ -10806,7 +11485,7 @@ def test_the_stash_format_belongs_to_that_stash_only():
     mlx_stash = ("mlx-community/Qwen-MLX", None, "mlx-community/Qwen-MLX")
     kw._set_last_unloaded(mlx_stash, mlx = True)
     assert kw.stash_is_mlx(kw.get_last_unloaded_model()) is True
-    # An equal tuple from elsewhere (a test, another stash) is not the stash the loop recorded.
+    # The tuple is equal but is not the stash object the loop recorded.
     assert kw.stash_is_mlx(tuple(list(mlx_stash))) is False
 
     gguf_stash = ("unsloth/A-GGUF", "Q4_K_M", "unsloth/A-GGUF")
@@ -10857,13 +11536,12 @@ def test_api_only_turned_on_mid_save_still_spares_the_model(monkeypatch, tmp_pat
 
 
 def _age_resolver_clock(monkeypatch, seconds):
-    """Age by patching the clock: subtracting from a stamp goes negative on a fresh CI runner."""
+    """Patch the clock: subtracting from a stamp can go negative on a fresh CI runner."""
     base = time.monotonic()
     monkeypatch.setattr(resolver, "time", types.SimpleNamespace(monotonic = lambda: base + seconds))
 
 
 def test_additions_only_trust_expires_if_the_rebuild_never_lands(monkeypatch):
-    # Retained entries must expire if rebuilds keep failing, or deleted models still trigger switches.
     entry = resolver._LocalGgufEntry("org/a", "/srv/models/org--a", ("Q4_K_M",))
     monkeypatch.setattr(resolver, "_scan", (time.monotonic(), {"org/a": entry}))
     monkeypatch.setattr(resolver, "_last_scan_s", 0.0)
@@ -10874,7 +11552,6 @@ def test_additions_only_trust_expires_if_the_rebuild_never_lands(monkeypatch):
 
 
 def test_additions_only_trust_outlasts_a_scan_slower_than_the_ttl(monkeypatch):
-    # The window tracks the rebuild's cost so a slow multi-root scan stays off the request path.
     entry = resolver._LocalGgufEntry("org/a", "/srv/models/org--a", ("Q4_K_M",))
     monkeypatch.setattr(resolver, "_scan", (time.monotonic(), {"org/a": entry}))
     monkeypatch.setattr(resolver, "_last_scan_s", 16.0)
@@ -10903,7 +11580,7 @@ def test_a_dead_warm_worker_releases_the_slot(monkeypatch):
 
 
 def test_an_invalidated_index_rebuilds_on_a_host_that_just_booted(monkeypatch):
-    # Patch the module's time, not the real one: a frozen global clock hangs stray warm threads.
+    # Patch the module's time: a frozen global clock hangs stray warm threads.
     monkeypatch.setattr(resolver, "time", types.SimpleNamespace(monotonic = lambda: 1.0))
     for kwargs in ({}, {"additions_only": True}):
         monkeypatch.setattr(resolver, "_scan", (1.0, {"org/a": "entry"}))
@@ -10915,7 +11592,6 @@ def test_an_invalidated_index_rebuilds_on_a_host_that_just_booted(monkeypatch):
 
 
 def _settable_resolver_clock(monkeypatch):
-    """Advance resolver time by assigning ``clock.now``."""
     clock = types.SimpleNamespace(now = 1000.0)
     monkeypatch.setattr(resolver, "time", types.SimpleNamespace(monotonic = lambda: clock.now))
     return clock
@@ -10974,14 +11650,12 @@ def test_a_remembered_miss_still_finds_a_model_that_appears_later(monkeypatch):
     monkeypatch.setattr(resolver, "_scan", (clock.now, added))
     assert resolver.resolve_local_gguf_for_switch("org/b") is not None
 
-    # Stale hits must rescan before switching.
     clock.now += resolver._CACHE_TTL_S + 1
     assert resolver.resolve_local_gguf_for_switch("org/b") is None
     assert scans == [1, 1]
 
 
 def test_an_invalidation_forgets_a_remembered_miss(monkeypatch):
-    # Download completion must make the new model discoverable immediately.
     clock = _settable_resolver_clock(monkeypatch)
     monkeypatch.setattr(resolver, "_scan", (clock.now - 60.0, {}))
     scans = _counted_scans(monkeypatch)
@@ -11003,7 +11677,6 @@ def test_a_remembered_miss_expires_and_a_failed_scan_proves_nothing(monkeypatch)
     monkeypatch.setattr(resolver, "warm_index_soon", lambda: None)
     assert resolver.resolve_local_gguf_for_switch("org/b") is None
 
-    # Misses expire if background refresh never completes.
     clock.now += 2 * resolver._duty_window() + 1
     assert resolver.resolve_local_gguf_for_switch("org/b") is None
     assert scans == [1, 1]
@@ -11031,7 +11704,6 @@ def test_an_oversized_name_is_not_remembered(monkeypatch):
     assert [len(name) for _scope, name in resolver._misses] == [resolver._MAX_MISS_NAME]
 
 
-# The resident short circuit must never accept what the pre-existing resident check rejects.
 _IDENTITIES = [
     "unsloth/Muse-GGUF",
     "/srv/models/unsloth--Muse-GGUF",
@@ -11092,7 +11764,6 @@ def test_clearing_the_box_for_a_quant_survives_the_next_load(override_store):
 
 
 def test_the_clear_leaves_the_legacy_row_for_the_quants_still_reading_it(override_store):
-    # The bare row is the fallback for other quants, so clearing Q4 must not touch Q6's flags.
     settings.set_model_override(
         "unsloth/B-GGUF",
         llama_extra_args = ["--numa", "distribute"],
@@ -11107,7 +11778,6 @@ def test_the_clear_leaves_the_legacy_row_for_the_quants_still_reading_it(overrid
 
 
 def test_the_clear_holds_when_another_quant_has_a_row_of_its_own(override_store):
-    # A sibling with its own row never reads the bare one, so gating on siblings was wrong.
     settings.set_model_override("unsloth/B-GGUF", llama_extra_args = ["--numa", "distribute"])
     settings.set_model_override("unsloth/B-GGUF:Q8_0", max_seq_length = 4096)
     _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = [], remove = False)
@@ -11120,14 +11790,12 @@ def test_the_clear_holds_when_another_quant_has_a_row_of_its_own(override_store)
 
 
 def test_a_clear_with_no_fallback_behind_it_stores_nothing(override_store):
-    # With no fallback to stop, the row is removed rather than leaving a tombstone.
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", llama_extra_args = ["--numa", "distribute"])
     cleared = _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = [], remove = False)
     assert "unsloth/B-GGUF:Q4_K_M" not in cleared.overrides
 
 
 def test_an_explicit_forget_still_removes_the_row(override_store):
-    # remove=True must not leave a tombstone the picker would read as a saved setting.
     settings.set_model_override("unsloth/B-GGUF", llama_extra_args = ["--numa", "distribute"])
     settings.set_model_override("unsloth/B-GGUF:Q4_K_M", llama_extra_args = ["--top-k", "20"])
     forgotten = _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = [], remove = True)
@@ -11135,7 +11803,6 @@ def test_an_explicit_forget_still_removes_the_row(override_store):
 
 
 def test_a_save_that_did_not_touch_the_box_leaves_the_fallback(override_store):
-    # An omitted field means keep the flags, as for every save that never opened the editor.
     settings.set_model_override("unsloth/B-GGUF", llama_extra_args = ["--numa", "distribute"])
     _put("unsloth/B-GGUF:Q4_K_M", max_seq_length = 4096)
     assert settings.get_model_override("unsloth/B-GGUF")["llama_extra_args"] == [
@@ -11145,7 +11812,6 @@ def test_a_save_that_did_not_touch_the_box_leaves_the_fallback(override_store):
 
 
 def test_a_fill_pass_never_clears_a_fallback(override_store):
-    # The migration only adds what is missing, so it must never clear flags.
     settings.set_model_override("unsloth/B-GGUF", llama_extra_args = ["--numa", "distribute"])
     _put(
         "unsloth/B-GGUF:Q4_K_M",
@@ -11168,7 +11834,6 @@ def test_clearing_one_quant_stops_the_legacy_repo_row_from_answering(monkeypatch
     key, override = settings.resolve_override_for_load("unsloth/B-GGUF", None, "Q4_K_M")
     assert key == "unsloth/B-GGUF:Q4_K_M"
     assert override.get("llama_extra_args") == []
-    # The bare row stays as the fallback for every other quant of this repo.
     assert settings.get_model_override("unsloth/B-GGUF")["llama_extra_args"] == ["--top-k", "40"]
     other_key, other = settings.resolve_override_for_load("unsloth/B-GGUF", None, "Q8_0")
     assert other_key == "unsloth/B-GGUF"
@@ -11176,7 +11841,6 @@ def test_clearing_one_quant_stops_the_legacy_repo_row_from_answering(monkeypatch
 
 
 def test_an_empty_save_with_nothing_to_suppress_still_stores_nothing(monkeypatch):
-    # With no row behind it, an empty row would just show up as configured, so write nothing.
     _mock_override_store(monkeypatch)
     _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = [])
     assert settings.get_model_override("unsloth/B-GGUF:Q4_K_M") == {}
@@ -11184,7 +11848,6 @@ def test_an_empty_save_with_nothing_to_suppress_still_stores_nothing(monkeypatch
 
 
 def test_a_fill_never_writes_the_tombstone(monkeypatch):
-    # An empty list in a fill means no request, so writing a row would suppress the fallback.
     _mock_override_store(monkeypatch)
     settings.set_model_override("unsloth/B-GGUF", llama_extra_args = ["--top-k", "40"])
     _put("unsloth/B-GGUF:Q4_K_M", llama_extra_args = [], fill_absent_fields = True)
@@ -11198,7 +11861,6 @@ def test_normalize_keeps_an_explicit_empty_list_only_when_asked(monkeypatch):
     assert settings.normalize_model_override(
         {"llama_extra_args": []}, keep_empty_extra_args = True
     ) == {"llama_extra_args": []}
-    # The flag only governs empty lists; non-empty lists are stored, as validation ran upstream.
     for keep in (False, True):
         assert settings.normalize_model_override(
             {"llama_extra_args": ["--top-k", "40"]}, keep_empty_extra_args = keep
@@ -11226,7 +11888,6 @@ def _refusal_detail(monkeypatch, **kwargs) -> str:
 
 
 def test_the_switch_refusal_names_the_modality_the_request_carried(monkeypatch):
-    # Video joins require_vision, so the error must mention video to make sense to the user.
     detail = _refusal_detail(monkeypatch, modality_label = "video")
     assert "video input" in detail
     assert "image or audio" not in detail
@@ -11243,9 +11904,6 @@ def test_the_refusal_wording_is_unchanged_for_callers_that_pass_no_label(monkeyp
 
 
 def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
-    """End to end through the handler: video joins require_vision, so the label
-    has to follow or the user who attached a clip is told about image or audio."""
-
     captured = {}
 
     async def _capture(
@@ -11266,6 +11924,7 @@ def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
         tool_images_only = False,
         serves_npu = False,
         npu_request_check = None,
+        cancel_id = None,
     ):
         captured.update(
             require_vision = require_vision,
@@ -11293,7 +11952,6 @@ def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
 def test_a_video_request_switches_to_a_non_gguf_target_only_with_a_video_token(
     tmp_path, monkeypatch
 ):
-    """Loaded for video only if the config names a video token; no config is left to the load."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.MLX, raising = False)
@@ -11411,12 +12069,10 @@ _CHAT_CONFIG = '{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}'
 
 
 def _safetensors_bytes(nbytes = 32):
-    """Filler for a .safetensors file; the resolver checks the name, not the bytes."""
     return b"\0" * nbytes
 
 
 def _local_checkpoint(root, name = "Qwen3-MLX-4bit"):
-    """An on-disk non-GGUF checkpoint: config.json and a tokenizer beside safetensors."""
     path = root / name
     path.mkdir()
     (path / "config.json").write_text(_CHAT_CONFIG)
@@ -11511,8 +12167,6 @@ def test_a_diffusers_pipeline_is_not_a_servable_chat_model(tmp_path):
 
 
 def test_a_partial_download_is_not_a_servable_chat_model(tmp_path):
-    # Advertising an incomplete snapshot hands out an id whose load must fail.
-
     path = _local_checkpoint(tmp_path)
     info = SimpleNamespace(id = str(path), path = str(path), partial = True)
     assert resolver.local_servable_model(info) is None
@@ -11528,7 +12182,6 @@ def test_an_adapter_only_directory_is_not_a_servable_chat_model(tmp_path):
 
 
 def test_an_installed_mlx_model_is_indexed_and_resolves(tmp_path, monkeypatch):
-    # An unloaded MLX model must be visible to the resolver, not 404 as not downloaded.
     path = _local_checkpoint(tmp_path)
     (path / "config.json").write_text(
         '{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "quantization": {"group_size": 64, "bits": 4}}'
@@ -11541,7 +12194,6 @@ def test_an_installed_mlx_model_is_indexed_and_resolves(tmp_path, monkeypatch):
     assert resolver.resolve_local_gguf(str(path)) == (str(path), None, path.name)
     assert resolver.resolve_local_gguf(f"{path.name}:Q4_K_M") is None
     assert resolver.local_target_is_gguf(str(path), path.name) is False
-    # An index that no longer carries the entry must not flip the answer to GGUF.
     resolver._scan = (0.0, {})
     assert resolver.local_target_is_gguf(str(path), path.name) is False
 
@@ -11576,7 +12228,6 @@ def test_a_family_mlx_lm_remaps_is_listed_in_the_catalog(tmp_path, monkeypatch, 
 
 
 def test_mlx_lm_resolves_these_families_only_after_the_remap():
-    # Read from mlx-lm itself so the catalog cannot drift from its release cadence.
     from importlib.util import find_spec
     mlx_lm_utils = pytest.importorskip("mlx_lm.utils")
     for model_type in _REMAPPED_MLX_FAMILIES:
@@ -11587,7 +12238,6 @@ def test_mlx_lm_resolves_these_families_only_after_the_remap():
 
 
 def test_auto_switch_loads_an_unloaded_mlx_model(monkeypatch):
-    # The switch must load an MLX model through the orchestrator.
     llama = _FakeBackend(None)
 
     class _FakeOrchestrator:
@@ -11658,7 +12308,6 @@ def test_auto_switch_does_not_reload_a_resident_mlx_model(monkeypatch):
 
 
 def test_a_resident_mlx_alias_counts_as_a_namespaced_identity(monkeypatch):
-    # Without the alias an unknown org/model would be answered by the resident MLX model.
     class _FakeOrchestrator:
         active_model_name = "/srv/models/Qwen3-MLX"
         _openai_advertised_id = "unsloth/Qwen3-MLX"
@@ -11705,7 +12354,6 @@ def test_a_gguf_only_endpoint_refuses_a_non_gguf_target_before_loading(monkeypat
 
 
 def test_two_scan_roots_sharing_a_basename_do_not_answer_for_each_other(monkeypatch):
-    """Shared basenames across scan roots must not count as residency; exact filesystem keys decide."""
     llama = _FakeBackend("org/A-GGUF")
     llama.is_loaded = False
 
@@ -11740,7 +12388,6 @@ def test_two_scan_roots_sharing_a_basename_do_not_answer_for_each_other(monkeypa
 
 
 def test_the_resident_path_still_short_circuits_its_own_request(monkeypatch):
-    # the guard above must not cost a reload when the request names the resident path.
     llama = _FakeBackend("org/A-GGUF")
     llama.is_loaded = False
 
@@ -11772,7 +12419,6 @@ def test_the_resident_path_still_short_circuits_its_own_request(monkeypatch):
 
 
 def test_a_repo_id_resident_still_matches_a_path_request_through_the_alias(monkeypatch):
-    # A repo-id resident is not a path, so the alias arm answers path requests for the same model.
     llama = _FakeBackend("org/A-GGUF")
     llama.is_loaded = False
 
@@ -11843,10 +12489,8 @@ def _custom_code_checkpoint(root):
 
 
 def _approve_custom_code(subject, code = _CUSTOM_CODE):
-    """What the UI's consent dialog stores for org/CustomCode: keyed and fingerprinted by repo id."""
     from utils.security import remote_code_approvals as approvals
     from utils.security.remote_code_scan import remote_code_fingerprint
-
     approvals.record(
         subject,
         "org/customcode",
@@ -11871,7 +12515,6 @@ def test_a_custom_code_checkpoint_is_switchable_only_with_its_approval(tmp_path)
 
 
 def test_a_path_approved_folder_checkpoint_lists_and_switches_alike(tmp_path):
-    """A ./models or LM Studio folder is approved by its path; the index keys it by alias."""
     from utils.security import remote_code_approvals as approvals
     from utils.security.consent import _fingerprint_target_key
     from utils.security.remote_code_scan import remote_code_fingerprint, repo_remote_code_files
@@ -11918,7 +12561,6 @@ def test_an_approved_custom_code_target_loads_with_its_approval(
     if approved:
         _approve_custom_code("tester")
     if via_stash:
-        # An idle unload of the API-loaded model, restored by a request that names no model.
         monkeypatch.setattr(kw, "_inflight", 0)
         monkeypatch.setattr(kw, "_last_unloaded_model", (path, None, "org/CustomCode"))
         monkeypatch.setattr(kw, "_last_unloaded_mlx", True)
@@ -11928,7 +12570,6 @@ def test_an_approved_custom_code_target_loads_with_its_approval(
 
     assert [c.model_path for c in calls] == [path]
     assert calls[0].trust_remote_code is approved
-    # The worker's own consent check must accept what the switch passes.
     decision = evaluate_remote_code_consent_for_targets(
         [path],
         trust_remote_code = True,
@@ -11938,8 +12579,6 @@ def test_an_approved_custom_code_target_loads_with_its_approval(
 
 
 def test_an_embedding_checkpoint_is_not_switchable(tmp_path):
-    # /v1/embeddings is GGUF-only, so a SentenceTransformer must not evict the resident model.
-
     path = _local_checkpoint(tmp_path, "bge-small")
     info = SimpleNamespace(id = str(path), path = str(path))
     assert resolver.local_servable_model(info) is not None
@@ -11963,7 +12602,6 @@ _PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 def test_streaming_responses_refuses_before_load_what_chat_refuses(
     monkeypatch, stream, text, images, mlx_host
 ):
-    # Streams carry chat's image facts; grammar-constrained text.format pins GGUF off MLX hosts.
     import utils.hardware as hardware
 
     device = hardware.DeviceType.MLX if mlx_host else hardware.DeviceType.CUDA
@@ -11994,7 +12632,6 @@ def test_streaming_responses_refuses_before_load_what_chat_refuses(
 
 
 def test_streaming_responses_setup_failures_leave_nothing_behind(monkeypatch):
-    # A cancel while the stream is being built still closes the monitor entry.
     from starlette.requests import Request
 
     async def _switch(*_a, **_kw):
@@ -12017,8 +12654,6 @@ def test_streaming_responses_setup_failures_leave_nothing_behind(monkeypatch):
 
 
 def test_a_pickle_checkpoint_is_not_switchable(tmp_path):
-    # .bin weights are pickle-backed, so an API request must not load one implicitly.
-
     path = _local_checkpoint(tmp_path, "PickleOnly")
     (path / "model.safetensors").unlink()
     (path / "pytorch_model.bin").write_bytes(b"x" * 32)
@@ -12038,8 +12673,6 @@ def test_auto_map_in_a_processor_config_is_not_switchable(tmp_path):
 
 
 def test_a_non_generative_checkpoint_is_not_switchable(tmp_path):
-    # Only chat generation uses these entries, so encoder-only or classifier checkpoints are refused.
-
     path = _local_checkpoint(tmp_path, "bert-base")
     (path / "config.json").write_text('{"architectures": ["BertForSequenceClassification"]}')
     info = SimpleNamespace(id = str(path), path = str(path))
@@ -12047,8 +12680,6 @@ def test_a_non_generative_checkpoint_is_not_switchable(tmp_path):
 
 
 def test_a_lora_directory_with_a_copied_config_is_not_switchable(tmp_path):
-    # Adapters resolve a base model that may need downloading, which this resolver must never do.
-
     path = _local_checkpoint(tmp_path, "SomeLoRA")
     info = SimpleNamespace(id = str(path), path = str(path))
     assert resolver.local_servable_model(info) is not None
@@ -12057,7 +12688,6 @@ def test_a_lora_directory_with_a_copied_config_is_not_switchable(tmp_path):
 
 
 def test_an_audio_only_request_does_not_demand_vision_from_a_non_gguf_target(monkeypatch):
-    # needs_vision for audio applies to GGUF projectors only, not to non-GGUF audio checkpoints.
     monkeypatch.setattr(inference_route, "_target_accepts_audio_input", lambda path: True)
     monkeypatch.setattr(
         inference_route, "_target_is_vision", lambda *_a: pytest.fail("vision probed")
@@ -12071,7 +12701,6 @@ def test_an_audio_only_request_does_not_demand_vision_from_a_non_gguf_target(mon
 
 
 def test_a_nested_non_gguf_row_is_not_marked_resident(monkeypatch):
-    # A non-GGUF model loads from its own dir, so a nested catalog row is different weights.
     class _FakeOrchestrator:
         active_model_name = "/models/A"
 
@@ -12095,7 +12724,6 @@ def test_a_text_seq2seq_checkpoint_is_not_switchable(tmp_path):
 
 
 def test_a_whisper_checkpoint_is_switchable(tmp_path):
-    """Whisper has no multimodal sub-config, so a sub-config requirement must not filter it out."""
     path = _local_checkpoint(tmp_path, "whisper-large-v3")
     info = SimpleNamespace(id = str(path), path = str(path))
     (path / "config.json").write_text(
@@ -12128,9 +12756,7 @@ def test_unsupported_conditional_audio_checkpoints_are_not_switchable(
 
 
 def test_an_mlx_host_does_not_advertise_an_asr_checkpoint(tmp_path, monkeypatch):
-    """The MLX worker refuses ASR outright at worker.py:823 and TTS at 1103, so a Whisper
-    checkpoint on Apple Silicon can only be loaded to fail. Same host-capability rule as
-    _host_has_a_non_gguf_backend, not a prediction about the load."""
+    """The MLX worker refuses ASR and TTS, so an MLX host must not list Whisper."""
     path = _local_checkpoint(tmp_path, "whisper-large-v3")
     info = SimpleNamespace(id = str(path), path = str(path))
     (path / "config.json").write_text(
@@ -12139,7 +12765,6 @@ def test_an_mlx_host_does_not_advertise_an_asr_checkpoint(tmp_path, monkeypatch)
     )
     monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
     assert resolver.local_servable_model(info) is None
-    # an audio VLM declares a multimodal sub-config, which MLX does serve, so it stays listed.
     (path / "config.json").write_text(
         '{"architectures": ["Gemma3nForConditionalGeneration"], "model_type": "gemma3n",'
         ' "audio_config": {}}'
@@ -12148,7 +12773,6 @@ def test_an_mlx_host_does_not_advertise_an_asr_checkpoint(tmp_path, monkeypatch)
 
 
 def test_a_conditional_checkpoint_with_no_vision_sub_config_is_switchable(tmp_path, monkeypatch):
-    """A checkpoint whose conversion dropped the vision tower has no vision_config; still switchable."""
     path = _local_checkpoint(tmp_path, "Ornith-MLX-4bit")
     info = SimpleNamespace(id = str(path), path = str(path))
     (path / "config.json").write_text(
@@ -12170,7 +12794,6 @@ def test_a_conditional_checkpoint_with_no_vision_sub_config_is_switchable(tmp_pa
             ' "model_type": "qwen3_5_moe", %s}' % marker
         )
         assert resolver.local_servable_model(info) == (False, ()), marker
-    # A config with no modality marker looks like text seq2seq, so it stays refused.
     (path / "config.json").write_text(
         '{"architectures": ["Qwen3_5MoeForConditionalGeneration"], "model_type": "qwen3_5_moe"}'
     )
@@ -12178,8 +12801,6 @@ def test_a_conditional_checkpoint_with_no_vision_sub_config_is_switchable(tmp_pa
 
 
 def test_a_multimodal_encoder_decoder_is_not_switchable(tmp_path):
-    """The modality marker is not enough: udop, an encoder-decoder with image_size, has no
-    AutoModelForSeq2SeqLM serving branch, and the flag is what refuses it."""
     path = _local_checkpoint(tmp_path, "udop-large")
     info = SimpleNamespace(id = str(path), path = str(path))
     (path / "config.json").write_text(
@@ -12195,8 +12816,7 @@ def test_a_multimodal_encoder_decoder_is_not_switchable(tmp_path):
 
 
 def test_a_revision_key_does_not_pass_as_a_modality_marker(tmp_path):
-    """The marker is matched on whole words: `revision` ends in one, is common in a saved config,
-    and would otherwise admit every text seq2seq that carries it."""
+    """ "revision" ends in a modality marker, so markers must match whole words."""
     path = _local_checkpoint(tmp_path, "t5-with-revision")
     info = SimpleNamespace(id = str(path), path = str(path))
     (path / "config.json").write_text(
@@ -12211,7 +12831,6 @@ def test_a_revision_key_does_not_pass_as_a_modality_marker(tmp_path):
 def test_a_config_declaring_model_file_is_not_switchable(
     tmp_path, monkeypatch, architecture, mlx_host
 ):
-    """model_file executes checkpoint code without trust_remote_code, so it is refused like auto_map."""
     monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: mlx_host)
     path = _local_checkpoint(tmp_path, "CustomModelFile")
     info = SimpleNamespace(id = str(path), path = str(path))
@@ -12224,13 +12843,11 @@ def test_a_config_declaring_model_file_is_not_switchable(
     assert resolver.local_servable_model(info) == (False, ())
     (path / "config.json").write_text(base % ', "model_file": "custom.py"')
     assert resolver.local_servable_model(info) is None
-    # Empty names no file, so it runs nothing, like the auto_map rule just below.
     (path / "config.json").write_text(base % ', "model_file": ""')
     assert resolver.local_servable_model(info) == (False, ())
 
 
 def test_a_conditional_family_the_model_picker_refuses_is_not_switchable(tmp_path):
-    """Conditional checkpoints defer to the picker's classifier; refused families stay unswitchable."""
     from hub.services.models.common import _local_transformers_can_chat
 
     path = _local_checkpoint(tmp_path, "Shared")
@@ -12257,7 +12874,6 @@ def test_a_conditional_family_the_model_picker_refuses_is_not_switchable(tmp_pat
 
 
 def test_an_empty_auto_map_is_not_remote_code(tmp_path):
-    """Empty or null auto_map is not remote code: the consent gate checks truthiness, not key presence."""
     path = _local_checkpoint(tmp_path, "EmptyAutoMap")
     info = SimpleNamespace(id = str(path), path = str(path))
     base = '{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "auto_map": %s}'
@@ -12276,7 +12892,6 @@ def test_a_host_without_a_non_gguf_backend_advertises_none(tmp_path, monkeypatch
 
 
 def test_a_nested_row_is_not_resident_against_a_loaded_gguf_directory(monkeypatch):
-    # Loading /models/A must not mark a nested /models/A/sub/B as resident via the prefix rule.
     llama = _FakeBackend("/models/A")
     llama.gguf_path = "/models/A"
 
@@ -12320,8 +12935,6 @@ def test_a_model_type_without_architectures_is_not_switchable(tmp_path):
 
 
 def test_the_advertised_alias_is_cleared_before_a_replacement_load(tmp_path):
-    # Clear the alias before load_model, or the old name briefly matches the new weights.
-
     src = inspect.getsource(inference_route._load_model_impl)
     # Anchor on line start so llama_backend.load_model is not matched as a substring.
     clear = src.index("\n        backend._openai_advertised_id = None")
@@ -12330,8 +12943,6 @@ def test_the_advertised_alias_is_cleared_before_a_replacement_load(tmp_path):
 
 
 def test_a_failed_replacement_keeps_the_surviving_model_advertised():
-    """A failed swap must restore the active alias, or the surviving model loses its advertised id."""
-
     class _Orchestrator:
         def __init__(self, active):
             self.active_model_name = active
@@ -12349,7 +12960,6 @@ def test_a_failed_replacement_keeps_the_surviving_model_advertised():
     )
     assert torn_down._openai_advertised_id is None
 
-    # a different model is resident, so the old alias must not be pinned onto it.
     replaced = _Orchestrator("/srv/models/Other")
     inference_route._restore_alias_if_failed_load_left_the_prior_model(
         replaced, "mlx-community/Qwen3-8B-4bit", "/srv/models/Qwen3-8B-MLX"
@@ -12406,7 +13016,6 @@ def test_the_audio_preflight_only_binds_a_non_gguf_target(monkeypatch):
     assert preflight["prepared"][0][1] == "wav"
     assert "decoded" not in preflight
 
-    # the non-GGUF branch runs _decode_audio_base64, so it refuses the same input, before the load.
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(inference_route._preflight_audio_for_switch(dict(preflight), False))
@@ -12447,6 +13056,19 @@ def test_a_prior_turn_image_does_not_block_a_non_gguf_audio_switch(monkeypatch):
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda _b64: "pcm")
 
+    monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
+    for omni, image, n in (
+        (True, {"b64": "bm90IGFuIGltYWdl", "multiple": False}, 1),
+        (False, None, 2),
+        (False, None, 1),
+    ):
+        monkeypatch.setattr(inference_route, "_target_hears_audio_in_chat", lambda _p: omni)
+        audio = {"clips": ["ok"] * n, "has_image": False, "mlx_chat": True, "replay": n == 1}
+        kw = {"require_audio_input": True, "audio_preflight": audio, "image_preflight": image}
+        switch = inference_route._maybe_auto_switch_model("org/Whisper", object(), "tester", **kw)
+        with pytest.raises(HTTPException):
+            asyncio.run(switch)
+    assert calls == []
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/Whisper",
@@ -12680,7 +13302,6 @@ def test_chat_rejects_an_empty_data_url_before_non_gguf_switch(monkeypatch):
 
 @pytest.mark.parametrize("count", [1, 2])
 def test_chat_loads_a_non_gguf_target_for_remote_images(monkeypatch, count):
-    # The loaded model fetches the URLs as a resident one does, so the switch is not refused.
     _, recorder = _wire_image_switch_target(monkeypatch, target_is_gguf = False)
     monkeypatch.setattr(inference_route, "_local_target_may_take_several_images", lambda *_a: True)
     recorder.fail = True
@@ -12727,7 +13348,6 @@ def test_chat_refuses_an_unfetchable_scheme_before_non_gguf_switch(monkeypatch, 
 
 
 def test_chat_leaves_an_unread_older_image_to_the_loaded_model(monkeypatch):
-    # The newer remote image is the one the model reads, so the older one is not validated.
     _, recorder = _wire_image_switch_target(monkeypatch, target_is_gguf = False)
     recorder.fail = True
     turns = ["data:image/png;base64,Zm9v", "https://example.com/0.png"]
@@ -12957,7 +13577,6 @@ def test_mixed_audio_and_image_is_rejected_before_a_non_gguf_switch(monkeypatch)
 
 
 def test_audio_beside_a_clip_is_rejected_before_a_non_gguf_switch(monkeypatch):
-    """The clip conflict is the first audio rule served, so the switch orders it first."""
     llama = _FakeBackend("org/A-GGUF")
 
     class _FakeOrchestrator:
@@ -13003,7 +13622,6 @@ def test_audio_beside_a_clip_is_rejected_before_a_non_gguf_switch(monkeypatch):
 
 
 def test_the_gguf_audio_preflight_takes_the_base64_llama_cpp_takes():
-    """Audio preflight must refuse exactly what _prepare_audio_for_llama refuses; wrapped base64 passes."""
     import wave
 
     wav = io.BytesIO()
@@ -13132,7 +13750,7 @@ def test_a_host_with_no_accelerator_serves_gguf_only(monkeypatch):
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU, raising = False)
     assert _REAL_HOST_HAS_NON_GGUF_BACKEND() is False
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA, raising = False)
-    # The check also asks for torch, which a runner without it would answer False.
+    # The check also needs torch, which the runner may lack.
     import importlib.util
 
     monkeypatch.setattr(
@@ -13242,9 +13860,7 @@ def test_audio_workflow_switch_admission(
         assert error.value.status_code == 400
         assert error.value.detail["error"]["param"] == "model"
         assert error.value.detail["error"]["code"] == "invalid_value"
-        # Names the pages by label and id, with no host path from the request or the target.
         assert error.value.detail["error"]["message"].startswith(f"B can't run {message}")
-        # Refused before the resident model is evicted.
         assert recorder.calls == [] and backend.model_identifier == "org/A-GGUF"
     assert seen == [("/local/B", speech_type)]
 
@@ -13285,6 +13901,28 @@ def test_speech_switch_preserves_staged_assets_and_identity(monkeypatch, audio_t
     assert recorder.speech_codec_path == staged.codec_path
     assert recorder.anonymous_hf_access is (token is None)
     assert recorder.calls[0].hf_token == token
+
+
+@pytest.mark.parametrize("audio_type", ["snac", "bicodec", "dac", "higgs_tts2"])
+def test_an_inference_only_key_is_refused_before_the_codec_download(monkeypatch, audio_type):
+    from core.inference import load_policy
+    from starlette.requests import Request
+
+    _, recorder = _speech_case(monkeypatch, audio_type, audio_type != "higgs_tts2")
+    seen = []
+    monkeypatch.setattr(
+        inference_route, "_preflight_speech_codec_for_switch", lambda *a: seen.append(a)
+    )
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    request = Request({"type": "http", "path": "/v1/audio/speech", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference_route._maybe_auto_switch_model(
+                "org/B-GGUF", request, "tester", require_speech = True
+            )
+        )
+    assert error.value.status_code == 403
+    assert seen == [] and recorder.calls == []
 
 
 @pytest.mark.parametrize("condition", ["complete", "missing", "unsafe"])
@@ -13396,7 +14034,6 @@ def test_speech_probe_refuses_remote_code(monkeypatch, audio_type, allowed):
 
 
 def test_chat_withheld_model_named_by_its_advertised_alias(monkeypatch):
-    # /v1/models shows "tiny" for unsloth/whisper-tiny, so that name must read as downloaded.
     _wire_withheld_chat(
         monkeypatch,
         objects = [
@@ -13448,7 +14085,6 @@ def test_the_settings_memo_is_cleared_around_every_test():
 
 
 def test_withheld_refusal_survives_a_leaked_auto_download_flag(monkeypatch):
-    # Seed the process-wide auto-download memo as a neighbour would; the 404 must not change.
     import time
 
     _wire_withheld_chat(monkeypatch, objects = [], downloaded = ("org/has-auto-map",))
@@ -13462,7 +14098,6 @@ def test_withheld_refusal_survives_a_leaked_auto_download_flag(monkeypatch):
 
 
 def test_a_stale_idle_reload_stash_diverts_a_refusal_into_a_reload(monkeypatch):
-    # The idle stash reloads what was freed, which is only wrong when another test left it behind.
     asked: list = []
 
     _wire_withheld_chat(
@@ -13537,7 +14172,6 @@ def test_the_idle_reload_stash_is_cleared_around_every_test(tmp_path):
 
 
 def test_chat_withheld_model_does_not_send_the_caller_to_load_it(monkeypatch):
-    # A truthy model_file is exec'd by MLX loaders, so do not suggest a manual load.
     _wire_withheld_chat(
         monkeypatch,
         objects = [
@@ -13871,7 +14505,6 @@ _NPU_MODEL = "lemonade:qwen3-0.6b-FLM"
 
 
 def test_an_npu_model_named_by_a_request_switches_when_on(monkeypatch):
-    # The GGUF resolver cannot find an NPU id, so this used to 404 even with the switch on.
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     _run_hook(_NPU_MODEL, serves_npu = True)
     assert [call.model_path for call in rec.calls] == [_NPU_MODEL]
@@ -13881,7 +14514,6 @@ def test_a_chat_model_that_lands_before_the_npu_gates_still_refuses_a_chat_tools
     monkeypatch,
 ):
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
-    # The preflight sees no chat model; one is resident by the time the swap gates are held.
     checks: list = []
     monkeypatch.setattr(
         inference_route, "_chat_model_resident", lambda **_kw: checks.append(1) or len(checks) > 1
@@ -13904,8 +14536,6 @@ def test_an_npu_switch_loads_with_the_saved_context_length(monkeypatch):
 
 
 def test_a_deferred_npu_switch_leaves_the_model_preview_owned(monkeypatch):
-    # Chat defers its claim and can still reject after the switch (n > 1 on the NPU); unmarked, the
-    # NPU model then read as Studio-owned and every public preview got 503.
     _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     monkeypatch.setattr(inference_route, "_preview_resident_ident", None)
     asyncio.run(
@@ -13917,7 +14547,6 @@ def test_a_deferred_npu_switch_leaves_the_model_preview_owned(monkeypatch):
 
 
 def test_an_npu_switch_keeps_the_setting_read_on_entry(monkeypatch):
-    # Turned off mid-request, a second read loaded nothing and the resident GGUF answered instead.
     _, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     state = {"on": True}
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: state["on"])
@@ -13949,7 +14578,6 @@ def test_a_resident_npu_model_is_not_reloaded(monkeypatch):
 
 
 def test_messages_with_an_npu_model_loaded_names_it(monkeypatch):
-    # "No GGUF model loaded" read as "nothing is loaded" while the NPU model was serving.
     from models.inference import AnthropicMessagesRequest
 
     _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
@@ -13971,7 +14599,6 @@ def test_messages_with_an_npu_model_loaded_names_it(monkeypatch):
 
 
 def test_messages_with_switching_on_and_an_npu_model_loaded_names_it(monkeypatch):
-    # The early check is skipped once automatic loads may run; the later one must say the same.
     from models.inference import AnthropicMessagesRequest
 
     _wired(monkeypatch, _FakeBackend(None), None, enabled = True)
@@ -14018,7 +14645,6 @@ def _npu_catalog_entry(
     ],
 )
 def test_a_request_the_npu_model_cannot_serve_never_switches(monkeypatch, kwargs, words):
-    # Loading first evicted the resident GGUF, then the endpoint failed on the NPU model anyway.
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     _npu_catalog_entry(monkeypatch, vision = False)
     with pytest.raises(HTTPException) as excinfo:
@@ -14044,7 +14670,6 @@ def test_a_request_the_npu_model_cannot_serve_never_switches(monkeypatch, kwargs
     ],
 )
 def test_a_chat_request_the_npu_model_would_refuse_never_switches(monkeypatch, fields, param):
-    # NPU chat checked these only after the switch had already evicted the resident GGUF.
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     _npu_catalog_entry(monkeypatch, vision = False, tools = False)
     payload = _chat_request(model = _NPU_MODEL, **fields)
@@ -14058,7 +14683,6 @@ def test_a_chat_request_the_npu_model_would_refuse_never_switches(monkeypatch, f
 
 @pytest.mark.parametrize("route", ["/v1/responses", "/v1/messages"])
 def test_a_route_the_npu_model_cannot_serve_never_switches_to_it(monkeypatch, route):
-    # Both routes relax gguf_only for in-process models, so the NPU switch evicted the GGUF first.
     from starlette.requests import Request
 
     from models.inference import AnthropicMessagesRequest
@@ -14083,7 +14707,6 @@ def test_a_route_the_npu_model_cannot_serve_never_switches_to_it(monkeypatch, ro
 
 
 def test_an_mcp_image_request_never_switches_to_an_npu_model(monkeypatch):
-    # NPU chat runs no MCP tool loop, so it refused the image only after evicting the GGUF.
     backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     _npu_catalog_entry(monkeypatch, vision = True, tools = True)
 
@@ -14144,7 +14767,7 @@ def test_a_tool_result_image_never_switches_to_a_text_only_npu_model(monkeypatch
 
 
 def test_an_npu_switch_counts_as_a_queued_switch_while_it_loads(monkeypatch):
-    # Uncounted, a GGUF switch waiting on the lock this one holds kept its drain from finishing.
+    # Uncounted, a GGUF switch waiting on this lock kept its drain from finishing.
     _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
     seen = []
 
@@ -14222,7 +14845,6 @@ def _beside_case(
     primary_speaks,
     audio_type = "snac",
 ):
-    """A switch to a target of ``audio_type`` with a GGUF primary that is (or is not) a speech model."""
     from core.inference import model_slots
     from utils import multi_model_settings
 
@@ -14362,8 +14984,7 @@ def test_a_background_tracked_load_keeps_the_request_cancel_and_no_user_warnings
 def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replacing_the_primary(
     monkeypatch,
 ):
-    # Keep multiple models loaded: the switch checks before load_model_gated takes the load gate,
-    # so a user load that lands during that wait must still refuse a load onto the primary.
+    # A user load landing during the load gate wait must still refuse a load onto the primary.
     from contextlib import asynccontextmanager
     from starlette.requests import Request
     from core.scheduled_tasks import scheduler
@@ -14381,13 +15002,13 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
 
     @asynccontextmanager
     async def waited_load_gate():
-        stamp[0] = 2.0  # the user's own load finishes while this one queues for the gate
+        stamp[0] = 2.0  # the user's load finishes while this one queues
         yield
 
     monkeypatch.setattr(kw, "model_load_gate", waited_load_gate)
 
     async def select_primary(_request):
-        return None  # as for a managed-engine or NPU primary: the load would replace it
+        return None
 
     monkeypatch.setattr(inference_route, "_select_load_slot", select_primary)
 
@@ -14574,3 +15195,60 @@ def test_overlapping_scan_folders_keep_the_publisher_qualified_name(tmp_path, mo
     for name in ("publisher/Model", "Model"):
         hit = resolver._resolve_from_index(name, index)
         assert hit is not None and hit[0] == str(model), name
+
+
+@pytest.mark.parametrize(
+    "saved, engine, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, "strata", None),
+        ({"engram_precision": "Q8_0"}, "auto", "Q8_0"),
+    ],
+)
+def test_an_api_switch_sends_a_saved_engram_table_only_to_llama_cpp(
+    monkeypatch, saved, engine, engram
+):
+    orchestrator = _StrataOrchestrator()
+    orchestrator.active_model_name = None
+    orchestrator.models = {}
+    rec = _wire_strata(monkeypatch, orchestrator)
+    monkeypatch.setattr(settings, "resolve_override_for_load", lambda *_a: (_STRATA_REPO, saved))
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    (load,) = rec.calls
+    assert (load.engine, load.engram_precision) == (engine, engram)
+
+
+@pytest.mark.parametrize(
+    "saved, sent, engram",
+    [
+        ({"engine": "strata", "engram_precision": "Q8_0"}, {}, None),
+        ({"engram_precision": "Q8_0"}, {"engine": "strata"}, None),
+        ({"engram_precision": "Q8_0"}, {}, "Q8_0"),
+        # A caller-named table is left for the load to refuse.
+        ({"engine": "strata"}, {"engram_precision": "Q8_0"}, "Q8_0"),
+    ],
+)
+def test_saved_settings_fill_an_engram_table_only_for_llama_cpp(monkeypatch, saved, sent, engram):
+    _saved(monkeypatch, saved)
+    request = LoadRequest(
+        model_path = _STRATA_REPO, gguf_variant = "UD-Q4_K_XL", use_saved_settings = True, **sent
+    )
+    filled = asyncio.run(inference_route._with_saved_settings(request))
+    assert filled.engram_precision == engram
+
+
+def test_a_new_cache_revision_still_reads_the_quants_saved_context(monkeypatch):
+    store = _mock_override_store(monkeypatch)
+    old = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/aaa111:Q4_K_M"
+    store[settings.MODEL_OVERRIDES_SETTING_KEY] = {old: {"max_seq_length": 32768}}
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    new = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/bbb222"
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (
+        old,
+        {"max_seq_length": 32768},
+    )
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q8_0") == (None, {})
+    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {
+        "max_seq_length": 8192
+    }
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (None, {})

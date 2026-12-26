@@ -9,15 +9,15 @@ import re
 import uuid
 from typing import Optional
 
-from core.characters.cards import MAX_FIELD_CHARS, MAX_GREETINGS, card_data
+from core.characters.cards import MAX_FIELD_CHARS, MAX_GREETINGS, assistant_config, card_data
 from storage import characters_db as db
 from storage.studio_db import now_ms
+from utils.reasoning_levels import closest_effort
 
 # Tools stay off in a character chat unless the user turns them on there.
 CHARACTER_CHAT_SETTINGS = {
     "toolsEnabled": False,
     "codeToolsEnabled": False,
-    "imageToolsEnabled": False,
     "webFetchToolsEnabled": False,
     "deepResearchEnabled": False,
     "artifactsEnabled": False,
@@ -25,11 +25,49 @@ CHARACTER_CHAT_SETTINGS = {
     "ragEnabled": False,
 }
 OPENING_TEXT = "[Start a new chat]"
+
+
+def assistant_chat_settings(
+    assistant: dict,
+    levels: Optional[list[str]] = None,
+    search_opens_links: bool = False,
+) -> dict:
+    settings: dict = {}
+    for key in ("temperature", "topP", "topK", "minP", "presencePenalty"):
+        if key in assistant:
+            settings[key] = assistant[key]
+            settings[f"{key}Edited"] = True
+    if "minP" in assistant:
+        settings["minPMode"] = "custom"
+    if "repetitionPenalty" in assistant:
+        settings["repetitionPenalty"] = assistant["repetitionPenalty"]
+    if "webSearch" in assistant:
+        settings["toolsEnabled"] = assistant["webSearch"]
+    if "webFetch" in assistant:
+        settings["webFetchToolsEnabled"] = assistant["webFetch"]
+    if "deepResearch" in assistant:
+        settings["deepResearchEnabled"] = assistant["deepResearch"]
+    if search_opens_links and assistant.get("webFetch"):
+        settings.setdefault("toolsEnabled", True)
+    if "codeTools" in assistant:
+        settings["codeToolsEnabled"] = assistant["codeTools"]
+    if "mcpTools" in assistant:
+        settings["mcpEnabledForChat"] = assistant["mcpTools"]
+    if "thinking" in assistant:
+        settings["reasoningEnabled"] = assistant["thinking"]
+    if assistant.get("thinking") is not False and "thinkingEffort" in assistant:
+        settings["reasoningEffort"] = closest_effort(assistant["thinkingEffort"], levels)
+    if assistant.get("knowledgeBaseId"):
+        settings["ragEnabled"] = True
+        settings["ragSource"] = {"type": "kb", "kbId": assistant["knowledgeBaseId"]}
+    return settings
+
+
 # Caps the later members' greetings copied under each alternate greeting in a group.
 MAX_GREETING_COPY_ROWS = 512
 
 _MACRO_PATTERNS = (
-    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>", re.IGNORECASE), "char"),
+    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>|<CHAR>", re.IGNORECASE), "char"),
     (re.compile(r"\{\{\s*user\s*\}\}|<USER>", re.IGNORECASE), "user"),
 )
 
@@ -57,7 +95,7 @@ def group_only_greetings(character: dict) -> list[str]:
     greetings = card_data(card)[0].get("group_only_greetings")
     if not isinstance(greetings, list):
         return []
-    # Not normalized at import like the other greetings, so bounded the same way here.
+    # Group-only greetings aren't normalized at import, so they are bounded here.
     return [g[:MAX_FIELD_CHARS] for g in greetings if isinstance(g, str)][:MAX_GREETINGS]
 
 
@@ -68,8 +106,6 @@ def opening_messages(
     greetings: Optional[dict],
     created: int,
 ) -> tuple[list[dict], list[str], str]:
-    """The opening turn and each member's greetings, with the greeting ids and the head id."""
-
     def message(parent_id: Optional[str], role: str, text: str, roleplay: dict) -> dict:
         nonlocal created
         created += 1
@@ -119,7 +155,6 @@ def opening_messages(
     def members_from(
         index: int, parent_id: str, alternates: bool
     ) -> tuple[list[dict], list[str], str]:
-        """Member `index` onward under `parent_id`; without `alternates`, main greetings only."""
         nonlocal copies_left
         rows: list[dict] = []
         ids: list[str] = []
@@ -141,14 +176,12 @@ def opening_messages(
             for source_index, text in texts[1:] if alternates else []:
                 alternate = reply(parent_id, character, source_index, text)
                 rows.append(alternate)
-                # In a group, a swiped greeting keeps the members after it: each alternate gets
-                # their main greetings too, so flipping Ann's greeting does not hide Bo's.
+                # Each alternate repeats later members' main greetings, so swiping one doesn't hide them.
                 later = 2 * (len(characters) - 1 - at)
                 if later and copies_left >= later:
                     copies_left -= later
                     rows.extend(members_from(at + 1, alternate["id"], False)[0])
-            # Alternates first: with no saved branch choice a chat opens on its newest row, which
-            # should be the main greeting and the members after it, here and on every device.
+            # Alternates first: a chat with no saved branch opens on its newest row, meant to be the main greeting.
             main = reply(parent_id, character, *texts[0])
             rows.append(main)
             ids.append(main["id"])
@@ -168,9 +201,11 @@ def create_character_chat(
     project_id: Optional[str] = None,
     settings: Optional[dict] = None,
     greetings: Optional[dict[str, list[str]]] = None,
+    reasoning_levels: Optional[list[str]] = None,
+    search_opens_links: bool = False,
+    temporary: bool = False,
 ) -> dict:
-    """Thread, cast, scene and opening turn. Greetings hang under a hidden user turn so alternates are
-    sibling replies and strict chat templates see a user turn first."""
+    """A temporary chat stores nothing; the client keeps the returned messages, scene and settings."""
     requested = list(dict.fromkeys(character_ids))
     if len(requested) > db.MAX_CAST:
         raise db.CharacterLimitReached(f"A chat can have up to {db.MAX_CAST} characters.")
@@ -182,11 +217,28 @@ def create_character_chat(
     if persona_id and persona is None:
         raise db.PersonaNotFound(persona_id)
     speaker_name = (persona or {}).get("name") or user_name or "User"
+    assistant = assistant_config(characters[0].get("extensions")) if len(characters) == 1 else None
     thread_id = str(uuid.uuid4())
     now = now_ms()
     messages, greeting_ids, head_id = opening_messages(
         thread_id, characters, speaker_name, greetings, now
     )
+    opened = {"threadId": thread_id, "greetingIds": greeting_ids, "headId": head_id}
+    chat_settings = {
+        **CHARACTER_CHAT_SETTINGS,
+        **assistant_chat_settings(assistant or {}, reasoning_levels, search_opens_links),
+    }
+    if temporary:
+        scene = {
+            "threadId": thread_id,
+            "personaId": persona["id"] if persona else None,
+            "settings": settings or {},
+            "cast": [
+                {"characterId": c["id"], "position": i, "muted": False}
+                for i, c in enumerate(characters)
+            ],
+        }
+        return {**opened, "scene": scene, "chatSettings": chat_settings, "messages": messages}
     db.create_character_chat(
         thread = {
             "id": thread_id,
@@ -196,11 +248,11 @@ def create_character_chat(
             "projectId": project_id,
             "createdAt": now,
             "updatedAt": now,
-            "settings": dict(CHARACTER_CHAT_SETTINGS),
+            "settings": chat_settings,
         },
         character_ids = [c["id"] for c in characters],
         persona_id = persona["id"] if persona else None,
         settings = settings,
         messages = messages,
     )
-    return {"threadId": thread_id, "greetingIds": greeting_ids, "headId": head_id}
+    return opened

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row AdaLN modulation and gated residual for MiniMax-H3 blocks via Triton, reading AdaLN rows through
-``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
-with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
-product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
-a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
-"""
+"""Per-row AdaLN modulation and gated residual, bit-identical to eager."""
 
 from __future__ import annotations
 
@@ -22,11 +16,20 @@ from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
+from .diffusion_probe_cache import (
+    TRITON_KERNEL_ENVS,
+    CardStore,
+    RaceRecheck,
+    race_clear,
+    race_recheck_enabled,
+)
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+# "0": streamed (offloaded, uncompiled) denoisers keep the stock row ops instead of the fused ones under the hooks.
+ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
+_HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"
 _BLOCK = 1024
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
@@ -36,6 +39,7 @@ _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 _ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
+_RECHECK = RaceRecheck()
 
 
 def row_mod_enabled() -> bool:
@@ -49,6 +53,10 @@ def _env_on(name: str) -> bool:
 def rocm_refused(torch: Any) -> bool:
     """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
     return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def row_mod_streamed_enabled() -> bool:
+    return _env_on(ROW_MOD_STREAMED_ENV)
 
 
 def _launch_opts() -> dict:
@@ -71,8 +79,7 @@ def _kernels() -> Any:
     import triton
     import triton.language as tl
 
-    # HIP (constexpr, ROCm launches only): no PTX on AMD, so plain IEEE fp32 ops (round to nearest even) built with
-    # enable_fp_fusion=False; the PTX branch is never compiled there. CUDA launches leave HIP at False.
+    # HIP has no PTX: plain fp32 ops, which must be built with enable_fp_fusion=False.
     @triton.jit
     def _mul_rn(a, b, HIP: tl.constexpr):
         if HIP:
@@ -172,6 +179,8 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
+    if type(x) is not torch.Tensor:  # FakeTensor and other subclasses
+        return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
     if rocm_refused(torch) or _rows(x) is None:
@@ -183,12 +192,17 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if idx.shape[0] != _rows(x)[0]:
         return False
-    return all(_table_ok(t, x) for t in tables)
+    # the kernels read idx[row] at idx_ptr + row and every table at one row stride
+    if idx.shape[0] > 1 and idx.stride(0) != 1:
+        return False
+    if not all(_table_ok(t, x) for t in tables) or len({t.stride(0) for t in tables}) > 1:
+        return False
+    # no autograd graph for the raw launch: grad-enabled inputs keep the differentiable stock ops
+    return not (torch.is_grad_enabled() and any(t.requires_grad for t in (x, *tables)))
 
 
 def _on_card(t: Any) -> Any:
-    """Triton launches on the current device and stream: switch to the operand's card when another one is current
-    (a pooled or unpinned render thread on a multi-GPU host). Same card: no switch."""
+    """Triton launches on the current device, so switch to the operand's card."""
     import torch
 
     index = t.device.index
@@ -292,8 +306,7 @@ def _race_ms(fn: Any, reps: int = 7) -> float:
 
 
 def _check(device: Any, dtype: Any, dim: int) -> dict:
-    """Bit-exact check, then the timed race. Optional: any failure in either (an OOM from the probe's own tensors
-    on a tightly placed card, a JIT / launch / timing error) keeps the stock math and is never stored."""
+    """Any failure, OOM included, keeps the stock math and is never stored."""
     import torch
 
     exact = True
@@ -372,9 +385,44 @@ def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim)
-        if _CHECK_ERRORS[0] == errors and _storable(found):
-            _STORE.put(index, slot, found)
+        if _CHECK_ERRORS[0] == errors:
+            if _lost_exact(found) and race_recheck_enabled():
+                return {**found, "use": True, "recheck": True}
+            if _storable(found):
+                _STORE.put(index, slot, found)
     return found
+
+
+def _lost_exact(found: Any) -> bool:
+    return bool(isinstance(found, dict) and found.get("exact") is True and not found.get("use"))
+
+
+def _recheck(key: tuple, x: Any, found: dict) -> dict:
+    import torch
+    if not _RECHECK.due(key):
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return found
+        with _LOCK:
+            found = _VERDICTS.get(key, found)
+            if not (found.get("recheck") and _RECHECK.due(key)):
+                return found
+            errors = _CHECK_ERRORS[0]
+            again = _check(x.device, x.dtype, int(x.shape[-1]))
+            if _CHECK_ERRORS[0] != errors:
+                _RECHECK.clear(key)
+                _ERRORED.add(key)
+                _VERDICTS[key] = again
+                return again
+            if _lost_exact(again) and _RECHECK.lost_again(key):
+                again = {**again, "use": True, "recheck": True}
+            else:
+                _RECHECK.clear(key)
+                if _storable(again):
+                    _STORE.put(key[0], f"{key[1]}|{key[2]}", again)
+            _VERDICTS[key] = again
+            return again
 
 
 def verdict(x: Any) -> Optional[dict]:
@@ -385,6 +433,8 @@ def verdict(x: Any) -> Optional[dict]:
     key = (index, x.dtype, int(x.shape[-1]))
     found = _VERDICTS.get(key)
     if found is not None:
+        if _RECHECK and found.get("recheck"):
+            return _recheck(key, x, found)
         return found
     # capture query reads the current device: ask on the operand's card
     with torch.cuda.device(x.device):
@@ -395,6 +445,9 @@ def verdict(x: Any) -> Optional[dict]:
             if found is None:
                 errors = _CHECK_ERRORS[0]
                 found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                if found.get("recheck") and not _RECHECK.arm(key):
+                    found = {k: v for k, v in found.items() if k != "recheck"}
+                    found["use"] = False
                 _VERDICTS[key] = found
                 if _CHECK_ERRORS[0] != errors:
                     _ERRORED.add(key)
@@ -402,8 +455,7 @@ def verdict(x: Any) -> Optional[dict]:
 
 
 def _launch_failed(x: Any, exc: BaseException) -> None:
-    """A fused launch raised (e.g. a JIT on a cold Triton cache behind a stored winner): stock for this key until
-    the next install(). OOM propagates as from the stock math."""
+    """Keeps stock for this key until the next install(); OOM propagates."""
     import torch
 
     if isinstance(exc, torch.OutOfMemoryError):
@@ -415,16 +467,25 @@ def _launch_failed(x: Any, exc: BaseException) -> None:
         _ERRORED.add(key)
 
 
+def _raw_launch_blind() -> bool:
+    try:
+        from .diffusion_native_w8a8_cuda import eager_traced
+        return eager_traced()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
-    if not (row_mod_enabled() and _eligible(x, idx, *tables)):
+    if not row_mod_enabled() or _raw_launch_blind():
+        return False
+    if not _eligible(x, idx, *tables):
         return False
     v = verdict(x)
     return bool(v and v["use"])
 
 
 def _tracing() -> bool:
-    """Under torch.compile the stock math is traced as is: no ``STATS`` counters (a changing Python int is a
-    recompile guard) and no cold ``verdict`` probe (its lock and timing cannot be traced)."""
+    """Compile traces the stock math: STATS ints would be recompile guards and the probe cannot be traced."""
     try:
         return _thread_compiling()
     except Exception:  # noqa: BLE001
@@ -446,6 +507,11 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     return reference_modulate(x, scale, shift, idx)
 
 
+def _grad_on() -> bool:
+    import torch
+    return torch.is_grad_enabled()
+
+
 def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
     if _tracing():
         return reference_gated_residual(residual, gate, out, idx)
@@ -453,6 +519,7 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         out.dtype == residual.dtype
         and out.shape == residual.shape
         and _rows(out) is not None
+        and not (out.requires_grad and _grad_on())
         and _use(residual, idx, gate)
     ):
         try:
@@ -551,8 +618,35 @@ def matches_stock_block(block: Any) -> bool:
     return tuple(_norm(s) for s in body) == tuple(_norm(s) for s in _STOCK_BODY)
 
 
+def _is_stock_bound_forward(fn: Any, block: Any) -> bool:
+    return (
+        getattr(fn, "__func__", None) is type(block).forward
+        and getattr(fn, "__self__", None) is block
+    )
+
+
+def _hook_forward_target(block: Any) -> Optional[Any]:
+    import functools
+
+    registry = getattr(block, "_diffusers_hook", None)
+    fn_refs = list(getattr(registry, "_fn_refs", None) or ())
+    if not fn_refs:
+        return None
+    fwd = block.__dict__.get("forward")
+    if not isinstance(fwd, functools.partial):
+        return None
+    closure = getattr(getattr(fwd, "func", None), "__closure__", None) or ()
+    if not any(cell.cell_contents is fn_refs[-1] for cell in closure):
+        return None
+    if any(getattr(ref, "original_forward", None) is not None for ref in fn_refs):
+        return None
+    return next(
+        (ref for ref in fn_refs if _is_stock_bound_forward(getattr(ref, "forward", None), block)),
+        None,
+    )
+
+
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
     with _LOCK:
         for key in _ERRORED:
             _VERDICTS.pop(key, None)
@@ -569,19 +663,36 @@ def install(transformer: Any, logger: Any = None) -> int:
     # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
     if not callable(getattr(triton, "jit", None)):
         return 0
+    streamed_ok = row_mod_streamed_enabled()
     n = 0
+    hooked = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
-        if block.__dict__.get(_FORWARD_MARK) or "forward" in block.__dict__:
-            continue  # an instance forward someone else installed: leave it
+        if block.__dict__.get(_FORWARD_MARK):
+            continue
+        if "forward" in block.__dict__:
+            if not streamed_ok:
+                continue
+            target = _hook_forward_target(block)
+            if target is None or not matches_stock_block(block):
+                continue
+            original = target.forward
+            target.forward = types.MethodType(_row_mod_block_forward, block)
+            block.__dict__[_HOOK_TARGET_ATTR] = (target, original)
+            block.__dict__[_FORWARD_MARK] = True
+            n += 1
+            hooked += 1
+            continue
         if not matches_stock_block(block):
             continue
         block.forward = types.MethodType(_row_mod_block_forward, block)
         block.__dict__[_FORWARD_MARK] = True
         n += 1
     if n and logger is not None:
+        suffix = f" ({hooked} below offload hooks)" if hooked else ""
         logger.info(
-            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks",
+            "video.h3_rowmod: per-row AdaLN modulation + gated residual without gathers on %d blocks%s",
             n,
+            suffix,
         )
     return n
 
@@ -590,6 +701,21 @@ def uninstall(transformer: Any) -> int:
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
         if block.__dict__.pop(_FORWARD_MARK, None):
-            block.__dict__.pop("forward", None)
+            saved = block.__dict__.pop(_HOOK_TARGET_ATTR, None)
+            if saved is not None:
+                target, original = saved
+                if (
+                    getattr(getattr(target, "forward", None), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    target.forward = original
+                # a removed offload hook hands its forward (the row-op form) back to the block itself
+                if (
+                    getattr(block.__dict__.get("forward"), "__func__", None)
+                    is _row_mod_block_forward
+                ):
+                    block.__dict__.pop("forward", None)
+            else:
+                block.__dict__.pop("forward", None)
             n += 1
     return n

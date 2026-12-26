@@ -6,6 +6,7 @@
 import base64
 import io
 import json
+import time
 import shutil
 import struct
 import uuid
@@ -281,7 +282,9 @@ def test_import_list_edit_export_and_delete(client):
     character_id = character["id"]
 
     listed = client.get("/api/characters").json()["characters"]
-    assert [c["id"] for c in listed if "Starter" not in c["tags"]] == [character_id]
+    assert [c["id"] for c in listed if "Starter" not in c["tags"] and not c["assistant"]] == [
+        character_id
+    ]
 
     patched = client.patch(
         f"/api/characters/{character_id}", json = {"name": "Mira II", "clear": ["characterBook"]}
@@ -418,6 +421,33 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
         json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
+    own = {
+        "engine": "custom",
+        "providerId": "macbook",
+        "providerModel": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "providerVoice": "v1",
+        "providerInstructions": "Warm and slow.",
+    }
+    patched = client.patch(f"/api/characters/{created['id']}", json = {"voice": own}).json()
+    assert patched["voice"] == own
+    too_long = {"providerInstructions": "x" * 2001}
+    rejected = client.patch(f"/api/characters/{created['id']}", json = {"voice": too_long})
+    assert rejected.status_code == 422
+
+
+def test_model_is_kept_in_extensions_and_never_exports(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    model = {"id": "unsloth/Qwen3-0.6B-GGUF", "variant": "Q4_K_M"}
+    patched = client.patch(f"/api/characters/{character_id}", json = {"model": model}).json()
+    assert patched["model"] == model
+
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_model" not in exported["data"]["extensions"]
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_model"] = {"id": "from-card"}
+    imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
+    assert imported["model"] is None
 
 
 def test_create_validates_and_uploads_a_portrait(client):
@@ -509,6 +539,65 @@ def test_a_one_on_one_chat_opens_with_its_greetings_as_siblings(client):
     chats = client.get(f"/api/characters/{character['id']}/chats").json()["chats"]
     assert [c["threadId"] for c in chats] == [thread_id]
     assert client.get(f"/api/characters/{character['id']}").json()["lastChatAt"] is not None
+
+
+def test_a_temporary_chat_opens_like_a_saved_one_and_stores_nothing(client):
+    ids = [
+        client.post(
+            "/api/characters", json = {"name": name, "firstMes": f"{name} here, {{{{user}}}}."}
+        ).json()["id"]
+        for name in ("Ann", "Bo")
+    ]
+    body = {"characterIds": ids, "userName": "Pat", "settings": {"view": "stage"}}
+    before = client.get("/api/characters").json()
+
+    def shape(messages):
+        order = {m["id"]: i for i, m in enumerate(messages)}
+        return [
+            (m["role"], m["content"], m["metadata"], order.get(m["parentId"])) for m in messages
+        ]
+
+    temporary = client.post("/api/characters/chats", json = {**body, "temporary": True})
+    assert temporary.status_code == 201, temporary.text
+    temporary = temporary.json()
+    assert studio_db.get_chat_thread(temporary["threadId"]) is None
+    assert client.get(f"/api/characters/chats/{temporary['threadId']}").status_code == 204
+    assert client.get("/api/characters/chat-index").json()["chats"] == {}
+    assert client.get("/api/characters").json() == before
+
+    saved = client.post("/api/characters/chats", json = body).json()
+    stored = sorted(_messages(saved["threadId"]), key = lambda m: m["createdAt"])
+    assert shape(temporary["messages"]) == shape(stored)
+    assert temporary["headId"] == temporary["messages"][-1]["id"]
+    assert {**temporary["scene"], "threadId": None} == {**saved["scene"], "threadId": None}
+    settings = studio_db.get_chat_thread(saved["threadId"])["settings"]
+    assert temporary["chatSettings"] == settings
+
+
+def test_saving_a_temporary_chat_keeps_its_cast_and_scene_and_can_be_retried(client):
+    ids = [client.post("/api/characters", json = {"name": n}).json()["id"] for n in ("Ann", "Bo")]
+    now = studio_db.now_ms()
+    studio_db.upsert_chat_thread(
+        {"id": "kept", "title": "Ann & Bo", "modelType": "base", "createdAt": now, "updatedAt": now}
+    )
+    patch = {
+        "add": ids,
+        "mute": {ids[0]: False, ids[1]: True},
+        "personaId": None,
+        "settings": {"scenario": "A train.", "authorsNote": {"text": "Brief.", "depth": 2}},
+    }
+    first = client.put("/api/characters/chats/kept", json = patch)
+    assert first.status_code == 200, first.text
+    assert [(m["characterId"], m["muted"]) for m in first.json()["cast"]] == [
+        (ids[0], False),
+        (ids[1], True),
+    ]
+    assert first.json()["settings"] == patch["settings"]
+    assert client.put("/api/characters/chats/kept", json = patch).json() == first.json()
+    edited = {"remove": ids, "settings": {"scenario": None, "authorsNote": None}}
+    for cast in (ids[::-1], ids[1:]):
+        retried = client.put("/api/characters/chats/kept", json = {"add": cast, **edited}).json()
+        assert [m["characterId"] for m in retried["cast"]] == cast and retried["settings"] == {}
 
 
 def test_a_chat_stores_the_greetings_the_client_resolved(client):
@@ -698,6 +787,7 @@ def test_fill_names_handles_both_macro_spellings():
         chats.fill_names("{{char}} & <USER> & {{ User }}", "Ann", "Pat\\1")
         == "Ann & Pat\\1 & Pat\\1"
     )
+    assert chats.fill_names("<CHAR> waves at <char>", "Ann", "Pat") == "Ann waves at Ann"
 
 
 def test_malformed_cards_are_read_or_refused_cleanly():
@@ -774,35 +864,54 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
-    assert {c["name"] for c in starters} == {
-        "Leo",
-        "Rin Takeda",
-        "Valentin Ashcombe",
-        "Kip",
-        "Brannoc Steele",
-        "Elowen",
-        "Kael Ardent",
-        "Dr. Vivienne Hart",
-        "Julian Cross",
-        "Magnus Fairweather",
-        "Ashvin Varendra",
-        "Sloane Mercer",
-    }
-    assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
-    rin = next(c for c in starters if c["name"] == "Rin Takeda")
-    full = client.get(f"/api/characters/{rin['id']}").json()
-    assert full["firstMes"] and full["alternateGreetings"] and full["characterBook"]["entries"]
-    assert client.get(f"/api/characters/{rin['id']}/avatar").headers["content-type"] == "image/webp"
+    assert [c["name"] for c in starters] == ["Leo"]
+    leo = starters[0]
+    assert leo["hasAvatar"] and leo["creator"] == "Unsloth"
+    full = client.get(f"/api/characters/{leo['id']}").json()
+    assert full["firstMes"] and full["alternateGreetings"]
+    assert client.get(f"/api/characters/{leo['id']}/avatar").headers["content-type"] == "image/webp"
     # The tutor replaces the roleplay instructions with its own.
-    leo = next(c for c in starters if c["name"] == "Leo")
-    tutor = client.get(f"/api/characters/{leo['id']}").json()
-    assert "language tutor" in tutor["systemPrompt"] and tutor["postHistoryInstructions"]
+    assert "language tutor" in full["systemPrompt"] and full["postHistoryInstructions"]
 
     # A second load adds nothing, and a deleted starter does not come back.
-    assert client.delete(f"/api/characters/{rin['id']}").status_code == 204
+    assert client.delete(f"/api/characters/{leo['id']}").status_code == 204
     again = client.get("/api/characters").json()["characters"]
-    assert len([c for c in again if "Starter" in c["tags"]]) == len(STARTERS) - 1
-    assert all(c["name"] != "Rin Takeda" for c in again)
+    assert not [c for c in again if "Starter" in c["tags"]]
+
+
+def test_retired_starters_leave_only_when_never_edited_or_chatted_with(client):
+    from storage import characters_db
+
+    def seed_old(starter, name):
+        fields = {"name": name, "creator": "Unsloth", "tags": ["Starter"]}
+        return characters_db.create_character(fields, starter_id = starter)
+
+    untouched = seed_old("sloane-mercer", "Sloane Mercer")
+    time.sleep(0.005)
+    # A customized copy imported with the same name, creator and tag is the user's, not the starter.
+    imported = characters_db.create_character(
+        {"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"], "description": "Mine."}
+    )
+    edited = seed_old("vivienne-hart", "Dr. Vivienne Hart")
+    client.patch(f"/api/characters/{edited['id']}", json = {"favorite": True})
+    chatted = seed_old("julian-cross", "Julian Cross")
+    thread = client.post("/api/characters/chats", json = {"characterIds": [chatted["id"]]})
+    # A chat deleted since still counts: the character was used.
+    studio_db.delete_chat_threads_with_active_runs([thread.json()["threadId"]])
+    assert not db.chat_index()
+
+    listed = {c["id"] for c in client.get("/api/characters").json()["characters"]}
+    assert untouched["id"] not in listed
+    assert {imported["id"], edited["id"], chatted["id"]} <= listed
+    assert characters_db.get_character(untouched["id"]) is None
+    assert characters_db.get_character(imported["id"]) is not None
+
+    # Once per account: a card the user makes later under the same name stays.
+    later = characters_db.create_character(
+        {"name": "Sloane Mercer", "creator": "Unsloth", "tags": ["Starter"]}
+    )
+    client.get("/api/characters")
+    assert characters_db.get_character(later["id"]) is not None
 
 
 def test_starters_list_in_the_curated_order(client):
@@ -826,6 +935,235 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     character = client.get("/api/characters").json()["characters"][0]
     exported = client.get(f"/api/characters/{character['id']}/export?format=png")
     assert exported.status_code == 200 and exported.content.startswith(b"\x89PNG")
+
+
+def test_assistant_templates_list_and_add_copies(client):
+    from core.characters.assistants import TEMPLATES
+
+    templates = client.get("/api/characters/assistant-templates").json()["templates"]
+    assert [t["id"] for t in templates] == list(TEMPLATES)
+    assert all(t["name"] and t["category"] and t["summary"] and t["emoji"] for t in templates)
+    assert all(t["instructions"] and "greeting" not in t for t in templates)
+    added = client.post("/api/characters/assistant-templates/financial-advisor")
+    assert added.status_code == 201, added.text
+    character = added.json()
+    assert character["name"] == "Financial Advisor" and character["tags"] == ["Finance"]
+    budget = next(t for t in templates if t["id"] == "financial-advisor")
+    assert character["assistant"]["starters"] == budget["starters"]
+    chat = client.post("/api/characters/chats", json = {"characterIds": [character["id"]]}).json()
+    assert chat["greetingIds"] == []
+    second = client.post("/api/characters/assistant-templates/financial-advisor").json()
+    assert second["id"] != character["id"]
+    assert client.post("/api/characters/assistant-templates/nope").status_code == 404
+    researcher = client.post("/api/characters/assistant-templates/research-assistant").json()
+    assert researcher["assistant"]["webSearch"] is True
+    assert client.post("/api/characters/assistant-templates/..%2Fteacher").status_code == 404
+
+
+def test_assistant_settings_save_clear_and_travel_with_the_card(client):
+    created = client.post(
+        "/api/characters",
+        json = {
+            "name": "Tutor",
+            "description": "Explains things.",
+            "assistant": {"emoji": "📚", "starters": ["Teach me fractions"]},
+            "voice": {"engine": "system", "rate": 1.2},
+        },
+    ).json()
+    assert created["assistant"] == {"emoji": "📚", "starters": ["Teach me fractions"]}
+    patched = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"emoji": "", "starters": []}}
+    ).json()
+    assert patched["assistant"] == {"emoji": "", "starters": []}
+    assert patched["voice"] == {"engine": "system", "rate": 1.2}
+    patched = client.patch(
+        f"/api/characters/{created['id']}",
+        json = {"assistant": {"emoji": "🧮", "starters": ["Quiz me"]}},
+    ).json()
+    exported = client.get(f"/api/characters/{created['id']}/export?format=json").json()
+    assert exported["data"]["extensions"]["unsloth_assistant"] == {
+        "emoji": "🧮",
+        "starters": ["Quiz me"],
+    }
+    assert "unsloth_voice" not in exported["data"]["extensions"]
+    imported = _import(client, json.dumps(exported).encode(), "tutor.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "🧮", "starters": ["Quiz me"]}
+    cleared = client.patch(f"/api/characters/{created['id']}", json = {"clear": ["assistant"]}).json()
+    assert cleared["assistant"] is None and cleared["voice"]
+    too_many = client.patch(
+        f"/api/characters/{created['id']}", json = {"assistant": {"starters": ["x"] * 9}}
+    )
+    assert too_many.status_code == 422
+
+
+def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
+    defaults = {
+        "emoji": "💰",
+        "starters": [],
+        "temperature": 0.3,
+        "topP": 0.8,
+        "webSearch": True,
+        "codeTools": False,
+        "knowledgeBaseId": "kb-1",
+        "contextMessages": 12,
+        "replyLanguage": "Spanish",
+        "mcpTools": True,
+        "thinking": True,
+        "thinkingEffort": "high",
+        "preferredModel": "unsloth/Qwen3-8B-GGUF",
+    }
+    advisor = client.post(
+        "/api/characters", json = {"name": "Advisor", "description": "Money.", "assistant": defaults}
+    ).json()
+    assert advisor["assistant"] == defaults
+    solo = client.post("/api/characters/chats", json = {"characterIds": [advisor["id"]]}).json()
+    settings = studio_db.get_chat_thread(solo["threadId"])["settings"]
+    assert settings["temperature"] == 0.3 and settings["temperatureEdited"] is True
+    assert settings["topP"] == 0.8 and settings["topPEdited"] is True
+    assert settings["toolsEnabled"] is True and settings["codeToolsEnabled"] is False
+    assert settings["ragEnabled"] is True
+    assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
+    assert settings["mcpEnabledForChat"] is True
+    assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
+    assert settings["webFetchToolsEnabled"] is False
+
+    other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
+    group = client.post(
+        "/api/characters/chats", json = {"characterIds": [advisor["id"], other.json()["id"]]}
+    ).json()
+    group_settings = studio_db.get_chat_thread(group["threadId"])["settings"]
+    assert group_settings["toolsEnabled"] is False and "temperature" not in group_settings
+
+    plain = client.post(
+        "/api/characters",
+        json = {"name": "Tutor", "description": "Teaches.", "assistant": {"emoji": "📚"}},
+    ).json()
+    plain_chat = client.post("/api/characters/chats", json = {"characterIds": [plain["id"]]}).json()
+    plain_settings = studio_db.get_chat_thread(plain_chat["threadId"])["settings"]
+    assert plain_settings["toolsEnabled"] is False and "temperature" not in plain_settings
+
+    bad = client.patch(f"/api/characters/{advisor['id']}", json = {"assistant": {"temperature": 3}})
+    assert bad.status_code == 422
+    bad = client.patch(
+        f"/api/characters/{advisor['id']}", json = {"assistant": {"thinkingEffort": "ultra"}}
+    )
+    assert bad.status_code == 422
+    quiet = client.post(
+        "/api/characters",
+        json = {
+            "name": "Quiet",
+            "description": "Short answers.",
+            "assistant": {"thinking": False, "thinkingEffort": "low"},
+        },
+    ).json()
+    quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
+    quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
+    assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
+
+
+def test_assistant_sampling_and_research_defaults_seed_the_chat(client):
+    defaults = {
+        "emoji": "",
+        "starters": [],
+        "topK": 40,
+        "minP": 0.05,
+        "repetitionPenalty": 1.1,
+        "presencePenalty": 0.5,
+        "webFetch": True,
+        "deepResearch": True,
+    }
+    analyst = client.post(
+        "/api/characters", json = {"name": "Analyst", "description": "Digs.", "assistant": defaults}
+    ).json()
+    assert analyst["assistant"] == defaults
+    chat = client.post("/api/characters/chats", json = {"characterIds": [analyst["id"]]}).json()
+    settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+    assert settings["topK"] == 40 and settings["topKEdited"] is True
+    assert settings["minP"] == 0.05 and settings["minPMode"] == "custom"
+    assert settings["minPEdited"] is True
+    assert settings["repetitionPenalty"] == 1.1
+    assert settings["presencePenalty"] == 0.5 and settings["presencePenaltyEdited"] is True
+    assert settings["webFetchToolsEnabled"] is True and settings["deepResearchEnabled"] is True
+    for bad in ({"topK": 101}, {"minP": 1.5}, {"repetitionPenalty": 0.9}, {"presencePenalty": -1}):
+        response = client.patch(f"/api/characters/{analyst['id']}", json = {"assistant": bad})
+        assert response.status_code == 422, bad
+
+
+def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
+    deep = client.post(
+        "/api/characters",
+        json = {
+            "name": "Deep",
+            "description": "Thinks hard.",
+            "assistant": {"thinkingEffort": "xhigh"},
+        },
+    ).json()
+
+    def start(levels):
+        body = {"characterIds": [deep["id"]], "reasoningLevels": levels}
+        chat = client.post("/api/characters/chats", json = body).json()
+        return studio_db.get_chat_thread(chat["threadId"])["settings"]["reasoningEffort"]
+
+    assert start(None) == "xhigh"
+    assert start(["low", "medium", "high"]) == "high"
+    assert start(["low", "high", "max"]) == "max"
+    assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
+
+
+def test_an_assistant_that_reads_web_pages_starts_with_search_when_the_model_needs_it(client):
+    def start(assistant, **body):
+        made = client.post(
+            "/api/characters",
+            json = {"name": "Reader", "description": "Reads links.", "assistant": assistant},
+        ).json()
+        body = {"characterIds": [made["id"]], **body}
+        chat = client.post("/api/characters/chats", json = body).json()
+        settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+        temporary = client.post("/api/characters/chats", json = {**body, "temporary": True}).json()
+        assert temporary["chatSettings"] == settings
+        return settings
+
+    for assistant in ({"webFetch": True}, {"webFetch": True, "deepResearch": True}):
+        plain = start(assistant)
+        assert (plain["toolsEnabled"], plain["webFetchToolsEnabled"]) == (False, True)
+        assert start(assistant, searchOpensLinks = False) == plain
+        assert start(assistant, searchOpensLinks = True) == {**plain, "toolsEnabled": True}
+    for assistant in ({}, {"webFetch": False}, {"webFetch": True, "webSearch": False}):
+        assert start(assistant, searchOpensLinks = True) == start(assistant)
+
+
+def test_malformed_assistant_extension_reads_as_clean_settings(client):
+    card = {
+        **V2,
+        "data": {
+            **V2["data"],
+            "extensions": {
+                "unsloth_assistant": {
+                    "emoji": 5,
+                    "starters": "a,b",
+                    "temperature": "hot",
+                    "topP": 10**400,
+                    "webSearch": "yes",
+                    "contextMessages": 0,
+                    "replyLanguage": "  ",
+                }
+            },
+        },
+    }
+    imported = _import(client, json.dumps(card).encode(), "odd.json").json()["character"]
+    assert imported["assistant"] == {"emoji": "", "starters": []}
+    plain = _import(client, json.dumps(V2).encode(), "plain.json").json()["character"]
+    assert plain["assistant"] is None
+
+
+def test_a_cleared_assistant_is_not_restored_by_its_source_card(client):
+    from core.characters import cards
+
+    added = client.post("/api/characters/assistant-templates/financial-advisor").json()
+    client.patch(f"/api/characters/{added['id']}", json = {"clear": ["assistant"]})
+    stored = db.get_character(added["id"])
+    for build in (cards.build_card_v2, cards.build_card_v3):
+        assert "unsloth_assistant" not in build(stored)["data"]["extensions"]
 
 
 def test_imported_tags_fit_the_editor_and_charx_assets_do_not_leak_into_exports(client):
@@ -1451,3 +1789,134 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
+    picked = {"emoji": "", "starters": [], "mcpTools": True, "mcpServers": ["srv-a", " srv-b "]}
+    helper = client.post(
+        "/api/characters", json = {"name": "Helper", "description": "Helps.", "assistant": picked}
+    ).json()
+    assert helper["assistant"]["mcpServers"] == ["srv-a", "srv-b"]
+    too_many = {"mcpServers": [f"s{i}" for i in range(65)]}
+    assert (
+        client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code
+        == 422
+    )
+
+
+_LIST_URL = "/api/characters"
+
+
+def _fastapi_body(characters):
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    return JSONResponse(jsonable_encoder({"characters": characters})).body
+
+
+def _odd_value(rng, depth = 0):
+    kinds = [
+        lambda: rng.choice(
+            ["", "a\u2014b", "\u65e5\u672c \U0001f600", '"_sa" \\ </x>', "\x00\x1f\u2028"]
+        ),
+        lambda: rng.choice([0, -1, 2**63, 0.1, 1e300, -0.0, 1.0]),
+        lambda: rng.choice([None, True, False]),
+    ]
+    if depth < 3:
+        keys = ["k", "", "_sa_kept_out", "\u00e9", "5"]
+        kinds += [
+            lambda: {rng.choice(keys): _odd_value(rng, depth + 1) for _ in range(3)},
+            lambda: [_odd_value(rng, depth + 1) for _ in range(rng.randint(0, 3))],
+        ]
+    return rng.choice(kinds)()
+
+
+def test_the_library_is_sent_exactly_as_fastapi_encoded_it(client):
+    import random
+    from routes import characters as routes
+
+    client.get(_LIST_URL)
+    rng = random.Random(7)
+    for i in range(60):
+        db.create_character(
+            {
+                "name": f"C{i} {_odd_value(rng, 3)}",
+                "description": str(_odd_value(rng)),
+                "tags": [str(_odd_value(rng, 3))],
+                "characterBook": {"entries": [_odd_value(rng)], "x": _odd_value(rng)},
+                "extensions": {"custom": _odd_value(rng), "_sa_x": 1},
+            }
+        )
+    expected = _fastapi_body([routes._without_card(c) for c in db.list_characters()])
+    response = client.get(_LIST_URL)
+    assert response.content == expected
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_the_library_is_encoded_off_the_event_loop(client, monkeypatch):
+    import threading
+
+    _character(client, name = "Ada of the loop")
+    loop_thread = client.portal.call(threading.get_ident)
+    threads = []
+    dumps = json.dumps
+
+    def recorded(value, *args, **kwargs):
+        text = dumps(value, *args, **kwargs)
+        if "Ada of the loop" in text:
+            threads.append(threading.get_ident())
+        return text
+
+    monkeypatch.setattr(json, "dumps", recorded)
+    assert client.get(_LIST_URL).status_code == 200
+    assert threads and loop_thread not in threads
+
+
+def test_an_unchanged_library_answers_304_and_any_change_sends_it_again(client):
+    def tag(asked = None):
+        response = client.get(_LIST_URL, headers = {"If-None-Match": asked} if asked else {})
+        if response.status_code == 304:
+            assert response.content == b""
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["etag"] == asked.split(", ")[-1].removeprefix("W/")
+            return None
+        assert response.status_code == 200
+        return response.headers["etag"]
+
+    ada = _character(client, name = "Ada", firstMes = "Hi")["id"]
+    url = f"{_LIST_URL}/{ada}"
+    current = tag()
+    chat = []
+
+    def start_chat():
+        chat.append(client.post(f"{_LIST_URL}/chats", json = {"characterIds": [ada]}).json())
+
+    changes = [
+        lambda: client.patch(url, json = {"description": "New"}),
+        lambda: client.patch(url, json = {"favorite": True}),
+        lambda: client.put(f"{url}/avatar", content = _png()),
+        lambda: client.delete(f"{url}/avatar"),
+        start_chat,
+        lambda: studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()]),
+        lambda: _character(client, name = "Bo"),
+        lambda: client.delete(url),
+    ]
+    for change in changes:
+        assert tag(current) is None
+        assert tag(f'"other", W/{current}') is None
+        time.sleep(0.02)  # Windows' clock ticks every 16 ms.
+        change()
+        newer = tag(current)
+        assert newer is not None and newer != current
+        current = newer
+    assert tag('"other"') == current
+
+
+def test_the_library_tag_is_readable_by_the_desktop_app():
+    import main
+    exposed = {
+        header.lower()
+        for middleware in main.app.user_middleware
+        for header in middleware.kwargs.get("expose_headers", ())
+    }
+    assert "etag" in exposed

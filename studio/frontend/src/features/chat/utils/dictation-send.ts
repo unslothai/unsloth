@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Only when the recording added text, so silence never sends a half-finished draft. */
+/** Silence must never send a half-finished draft. */
 export function dictationProducedText(before: string, after: string): boolean {
   const trimmed = after.trim();
   return trimmed.length > 0 && trimmed !== before.trim();
@@ -29,7 +29,6 @@ export function dictationSendBlocked(state: {
   );
 }
 
-/** Refuse on a thread switch, a text change not from speech, or silence; an attached clip always sends. */
 export function shouldSubmitDictation(input: {
   originComposer: string;
   currentComposer: string;
