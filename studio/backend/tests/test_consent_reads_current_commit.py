@@ -15,7 +15,9 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 import huggingface_hub.constants as hf_constants
+import huggingface_hub.file_download as file_download
 import huggingface_hub.hf_api as hf_api
+import huggingface_hub.utils as hf_utils
 from utils import hf_cache_settings
 from utils.models import model_config
 from utils.security import consent
@@ -34,6 +36,16 @@ LORA = {
     "tokenizer_config.json": "{}",
 }
 GGUF = {"README.md": "x", "model-Q4_K_M.gguf": "w", "model-Q8_0.gguf": "w"}
+
+
+# huggingface_hub 0.36 reads the offline flag only when it opens a session.
+_new_sessions = getattr(hf_utils, "reset_sessions", lambda: None)
+
+
+def _go_offline(monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+    _new_sessions()
 
 
 class _Hub:
@@ -131,17 +143,17 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_ENDPOINT", fake.endpoint)
     monkeypatch.setattr(hf_constants, "ENDPOINT", fake.endpoint)
     monkeypatch.setattr(hf_api.api, "endpoint", fake.endpoint)
-    monkeypatch.setattr(
-        hf_constants,
-        "HUGGINGFACE_CO_URL_TEMPLATE",
-        fake.endpoint + "/{repo_id}/resolve/{revision}/{filename}",
-    )
+    template = fake.endpoint + "/{repo_id}/resolve/{revision}/{filename}"
+    # huggingface_hub 0.36 binds the template in file_download, too.
+    for module in (hf_constants, file_download):
+        monkeypatch.setattr(module, "HUGGINGFACE_CO_URL_TEMPLATE", template, raising = False)
     for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(hf_constants, "HF_TOKEN_PATH", str(tmp_path / "no-token"))
     fake.cache = Path(cache)
     yield fake
+    _new_sessions()
     fake.server.shutdown()
     fake.server.server_close()
 
@@ -361,8 +373,7 @@ def test_the_commit_judged_online_is_the_one_an_offline_load_reads(hub, monkeypa
     refs.write_text(older, encoding = "utf-8")
     assert _verdict("org/repo") is False
     assert refs.read_text(encoding = "utf-8") == hub.commit("org/repo")
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+    _go_offline(monkeypatch)
     assert _verdict("org/repo") is False
 
 
@@ -456,8 +467,7 @@ def test_a_failing_api_changes_nothing(hub, status):
 @pytest.mark.parametrize("config", [PLAIN, CODE], ids = ["none", "code"])
 def test_offline_is_as_before(hub, monkeypatch, config):
     _publish(hub, "org/repo", {**TEXT, "config.json": config})
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+    _go_offline(monkeypatch)
     verdict, asked = hub.requests(lambda: _verdict("org/repo"))
     assert asked == []
     assert verdict is _verdict_file_by_file("org/repo")
