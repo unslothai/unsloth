@@ -1947,7 +1947,7 @@ def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypat
             seen.append(model_path)
             return {"total_bytes": 0 if not self.entries else 5, "entries": self.entries}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
     # seed cached: nothing to fetch, and the planner was asked about the repo the switch loads, not the folder
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner([])])
@@ -1983,7 +1983,7 @@ def test_a_seeded_snapshot_is_planned_with_its_manifest_family(tmp_path, monkeyp
             seen.append((model_path, kwargs.get("family_override")))
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     assert locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(repo, str(snapshot))) == 0
     assert seen == [(repo, family)]
@@ -2031,7 +2031,7 @@ def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
             seen.append(model_path)
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0

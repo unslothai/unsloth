@@ -3515,6 +3515,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         "core/inference/stt_transformers_worker.py",
         "core/inference/video_ltx25.py",
         "core/rag/embed_llama_server.py",
+        "core/rag/pdf_worker.py",
         "core/systemone/clef_runtime.py",
         "core/systemone/native_worker.py",
         "core/systemone/laya_worker.py",
@@ -3546,24 +3547,39 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         f"shutdown gate and put it in one of them: {adopters ^ (guarded | not_gated_here)}"
     )
     for rel in sorted(guarded):
-        src = (backend / rel).read_text(encoding = "utf-8")
-        tree = ast.parse(src)
-        adopts = [
-            n.lineno
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "adopt_pid"
-        ]
-        checks = [
-            n.lineno
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "is_process_shutting_down"
-        ]
+        tree = ast.parse((backend / rel).read_text(encoding = "utf-8"))
+        adopts = _lines_calling(tree, {"adopt_pid"})
         assert adopts, f"{rel} no longer adopts a child"
+        checks = _lines_calling(tree, _shutdown_checks(tree))
         assert checks, f"{rel} adopts a child without ever consulting the shutdown latch"
         assert any(c > min(adopts) for c in checks), (
             f"{rel} never rechecks the latch after adopting, so a spawn that raced it "
             "is left outside a sweep that has already finished"
         )
+
+
+def _lines_calling(tree, names):
+    import ast
+    return [
+        n.lineno
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in names
+    ]
+
+
+def _shutdown_checks(tree):
+    """The latch, and the module's own functions that only return what it says."""
+    import ast
+
+    latch = "is_process_shutting_down"
+    return {latch} | {
+        fn.name
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        and isinstance(fn.body[-1], ast.Return)
+        and isinstance(fn.body[-1].value, ast.Call)
+        and getattr(fn.body[-1].value.func, "id", None) == latch
+    }
 
 
 def test_the_adapter_path_accepts_the_same_images_kwarg_as_the_locked_one():

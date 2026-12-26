@@ -72,7 +72,6 @@ def test_a_96_gb_carve_out_with_32_gb_of_ram_is_not_refused_before_the_download(
         (96, "discrete_vram", {}),  # a discrete card's load reads its weights through host RAM
         (48, "unified_memory", {}),  # the set does not fit the pool: it is parked in host RAM
         (96, "unified_memory", {"transformer_quant": "none"}),  # the bf16 denoiser does not fit
-        (96, "unified_memory", {"loras_active": True}),  # LoRAs merge into the bf16 denoiser
         (96, "unified_memory", {"speed_mode": "off"}),  # speed off keeps the CPU-offload rotation
         # Hosted int8 files are the canonical repo's only: a derivative loads its own bf16 weights.
         (96, "unified_memory", {"checkpoint_repo": "someone/MiniMax-H3-tuned"}),
@@ -89,6 +88,19 @@ def test_every_other_32_gb_host_is_still_refused(host, card, monkeypatch, total_
     card(total_gib, kind)
     with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
         _gate(**kwargs)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_lora_loads_where_the_model_does(host, card, monkeypatch, merged):
+    monkeypatch.setattr(v.platform, "system", lambda: "Linux")
+    host(total_gb = 33.4, available_gb = 24.0)
+    card(96, "unified_memory")
+    if not merged:
+        _gate(loras_active = True)
+        return
+    monkeypatch.setenv(v.video_lora.SIDE_BRANCH_ENV, "0")
+    with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
+        _gate(loras_active = True)
 
 
 @pytest.mark.parametrize(

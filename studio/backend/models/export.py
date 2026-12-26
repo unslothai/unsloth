@@ -64,6 +64,11 @@ class LoadCheckpointRequest(BaseModel):
         None,
         description = "Hugging Face token used to scan/load gated checkpoints and their base models.",
     )
+    adapter_only: bool = Field(
+        False,
+        description = "Only LoRA exports follow: a plain LoRA then loads without its base model's weights. "
+        "/api/export/run sets it by itself.",
+    )
     op_id: Optional[str] = Field(
         None,
         max_length = 128,

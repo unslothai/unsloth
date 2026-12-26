@@ -19,7 +19,7 @@ import contextlib
 import contextvars
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from loggers import get_logger
 
@@ -28,6 +28,7 @@ logger = get_logger(__name__)
 # Keeps the load POST far below the ~100 s a quick tunnel allows a silent request.
 SWAP_KV_SAVE_BUDGET_S = 45.0
 SAVING_CHAT_CONTEXT = "saving_chat_context"
+load_cancelled = contextvars.ContextVar("load_cancelled", default = lambda: False)
 
 _lock = threading.Lock()
 # {"identity", "origin": "swap", **manifest}, waiting for _evict_chat to unload that model.
@@ -259,10 +260,15 @@ async def acquire_then_close(swap: SwapSave, acquire):
     return await asyncio.shield(task)
 
 
-def _keep_kv() -> bool:
+def _keep_kv(origin: Optional[str] = None) -> bool:
     try:
-        from utils.openai_auto_switch_settings import get_auto_unload_keep_kv
-        return bool(get_auto_unload_keep_kv())
+        from utils.openai_auto_switch_settings import (
+            get_auto_unload_keep_kv,
+            idle_unload_is_configured,
+        )
+
+        # Turning idle unload off discards its saves, so one still running is not kept.
+        return bool(get_auto_unload_keep_kv() and (origin != "idle" or idle_unload_is_configured()))
     except Exception:
         return False
 
@@ -298,17 +304,14 @@ def _chat_account() -> Optional[str]:
 
 
 def _unload_account() -> Optional[str]:
-    account = _chat_account()
-    if account is not None:
-        return account
-    # A zero-VRAM primary drops its CHAT claim; fall back to the account that loaded it.
     from core.inference.llama_keepwarm import loaded_account
     from routes.inference import get_llama_cpp_backend
 
     llama = get_llama_cpp_backend()
-    if not getattr(llama, "holds_no_vram", False):
-        return None
-    return loaded_account(getattr(llama, "_gguf_path", None))
+    # A zero-VRAM primary drops its CHAT claim: a claim then is another load's, not its loader's.
+    if getattr(llama, "holds_no_vram", False):
+        return loaded_account(getattr(llama, "_gguf_path", None))
+    return _chat_account()
 
 
 def mlx_chat_identity(orchestrator):
@@ -316,7 +319,17 @@ def mlx_chat_identity(orchestrator):
     if not callable(serves_mlx) or not serves_mlx():
         return None
     name = orchestrator.active_model_name
+    if ((getattr(orchestrator, "models", None) or {}).get(name) or {}).get("is_audio"):
+        return None
     return (name, None, getattr(orchestrator, "_openai_advertised_id", None) or name, "mlx")
+
+
+def _mlx_saver():
+    from core.inference.orchestrator import peek_inference_backend
+
+    orchestrator = peek_inference_backend()
+    identity = mlx_chat_identity(orchestrator)
+    return None if identity is None else (identity, orchestrator.save_prompt_cache_for_resume)
 
 
 def _chat_saver():
@@ -329,11 +342,7 @@ def _chat_saver():
         if not getattr(llama, "_gguf_path", None):
             return None
         return identity, llama.save_slots_for_resume
-    from core.inference.orchestrator import peek_inference_backend
-
-    orchestrator = peek_inference_backend()
-    identity = mlx_chat_identity(orchestrator)
-    return None if identity is None else (identity, orchestrator.save_prompt_cache_for_resume)
+    return _mlx_saver()
 
 
 def _save_in_thread(save, should_abort, abort: threading.Event, loop, future) -> None:
@@ -361,7 +370,18 @@ def _save_in_thread(save, should_abort, abort: threading.Event, loop, future) ->
         _delete(manifest)
 
 
-async def save_chat_kv_before_unload() -> None:
+def _switch_busy(counted: bool) -> bool:
+    from routes.inference import model_switch_busy
+    return model_switch_busy(counted)
+
+
+async def save_chat_kv_before_unload(
+    *,
+    mlx: bool = False,
+    counted: bool = False,
+    cancelled: Callable[[], bool] = lambda: False,
+    owner: Optional[Callable[[], Optional[str]]] = None,
+) -> None:
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -369,16 +389,19 @@ async def save_chat_kv_before_unload() -> None:
     future = loop.create_future()
     deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
     try:
-        saver = _chat_saver()
-        if saver is None or saver[0][-1] == "mlx" or not _keep_kv():
+        saver = _mlx_saver() if mlx else _chat_saver()
+        if saver is None or (saver[0][-1] == "mlx") != mlx or not _keep_kv():
             return
-        if _unload_account() != _account_id() or _chat_busy():
+        if (owner or _unload_account)() != _account_id() or _switch_busy(counted) or cancelled():
             return
         threading.Thread(
             target = _save_in_thread,
             args = (
                 saver[1],
-                lambda: abort.is_set() or time.monotonic() >= deadline or _chat_busy(),
+                lambda: abort.is_set()
+                or time.monotonic() >= deadline
+                or _switch_busy(counted)
+                or cancelled(),
                 abort,
                 loop,
                 future,
@@ -387,8 +410,8 @@ async def save_chat_kv_before_unload() -> None:
             daemon = True,
         ).start()
         manifest = await asyncio.wait_for(asyncio.shield(future), SWAP_KV_SAVE_BUDGET_S)
-        if manifest and _keep_kv():
-            stash_unload_kv(manifest)
+        if manifest and _keep_kv() and not cancelled():
+            stash_unload_kv({"identity": saver[0], **manifest} if mlx else manifest)
         else:
             _delete(manifest)
     except BaseException as exc:  # noqa: BLE001
@@ -399,6 +422,96 @@ async def save_chat_kv_before_unload() -> None:
         if isinstance(exc, asyncio.CancelledError):
             raise
         logger.debug("chat KV save before unload failed: %s", exc)
+
+
+def saved_on_loop(save: Callable) -> Callable[..., None]:
+    """``save``, a coroutine function, as a blocking call for a worker thread of this event loop."""
+    loop = asyncio.get_running_loop()
+
+    def run(*args) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(save(*args), loop).result(SWAP_KV_SAVE_BUDGET_S + 5)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("chat KV save before a load's teardown failed: %s", exc)
+
+    return run
+
+
+def saving_claimed_kept(free: Callable, *args, **kwargs):
+    from core.inference import gpu_residency, model_slots
+
+    claimed: list = []
+    token = gpu_residency.kept_to_save.set(claimed)
+    try:
+        return free(*args, **kwargs)
+    finally:
+        gpu_residency.kept_to_save.reset(token)
+        saver = kept_kv_saver(_account_id())
+        for slot in claimed:
+            model_slots.drop(slot, saver)
+
+
+def kept_kv_saver(
+    account: Optional[str] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+    origin: Optional[str] = None,
+):
+    deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
+    cancelled = cancelled or load_cancelled.get()
+
+    def save(slot) -> bool:
+        _save_kept_kv(slot, deadline, account, cancelled, origin)
+        return cancelled()
+
+    return save
+
+
+def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled, origin) -> None:
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import stash_unload_kv
+    try:
+        if slot.generations or account not in (None, slot.account) or not _keep_kv(origin):
+            return
+        if cancelled() or time.monotonic() >= deadline:
+            return
+        saver = model_slots.in_slot(slot, _chat_saver)
+        if saver is None:
+            return
+        identity, save = saver
+        lock, abort, saved = threading.Lock(), threading.Event(), []
+
+        def run() -> None:
+            manifest = None
+            try:
+                manifest = save(
+                    lambda: abort.is_set()
+                    or time.monotonic() >= deadline
+                    or bool(slot.generations)
+                    or cancelled()
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("chat KV save before a kept model's unload failed: %s", exc)
+            with lock:
+                late = abort.is_set()
+                if not late:
+                    saved.append(manifest)
+            if late:
+                _delete(manifest)
+
+        # On a thread of its own, so a hung save never holds the teardown past the budget.
+        thread = threading.Thread(target = run, name = "chat-kv-kept-save", daemon = True)
+        thread.start()
+        thread.join(max(0.0, deadline - time.monotonic()))
+        with lock:
+            abort.set()
+            manifest = saved[0] if saved else None
+        if manifest and _keep_kv(origin) and not cancelled():
+            mlx = {"identity": identity} if identity[-1] == "mlx" else {}
+            stash_unload_kv({**mlx, **manifest, "kept": slot.account, "origin": origin})
+        else:
+            _delete(manifest)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("chat KV save before a kept model's unload failed: %s", exc)
 
 
 async def save_chat_kv_before_swap(

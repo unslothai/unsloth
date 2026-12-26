@@ -139,7 +139,10 @@ _MEDIA_INPUT_KEYS = (
     "audio_values",
     "mm_encoder_outputs",
 )
-_STEP_KWARGS = ("attention_mask", "position_ids")
+# [micro-batch rows, seq] 0 / 1: tokens the router auxiliary loss counts when no attention_mask says so (a packed
+# row's padding tail is 0). Read by the stage, never passed to the model.
+_REAL_TOKENS = "_unsloth_pp_real_tokens"
+_STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
 _MULTI_STAGE_DP = (
     "Unsloth: native FSDP2 data parallel over a pipeline with several stages per rank is not supported "
@@ -1024,6 +1027,67 @@ def _moe_marker(text, layers):
     return None
 
 
+# Router probabilities handled at once (8 MiB in bfloat16, 8 layers of 2,048 tokens and 256 experts). One layer at a
+# time, 40 layers cost 10 ms more per step on a slow CPU; all at once needs more memory for no gain.
+_ROUTER_CHUNK = 1 << 22
+
+
+def _same_shape_runs(logits):
+    """`logits` in order, cut where the shape or dtype changes or a run reaches _ROUTER_CHUNK elements."""
+    run = []
+    for gate in logits:
+        if run and (
+            gate.shape != run[0].shape
+            or gate.dtype != run[0].dtype
+            or (len(run) + 1) * gate.numel() > _ROUTER_CHUNK
+        ):
+            yield run
+            run = []
+        run.append(gate)
+    if run:
+        yield run
+
+
+class _LayerStatistics(torch.autograd.Function):
+    """Sums of one run of layers: top-k counts per expert, routing probabilities per expert, both weighted by `flat`.
+    Saves the router logits only, which the layers hold anyway: 40 layers of 8,192 tokens and 256 experts would hold
+    320 MB of float32 probabilities (autocast runs softmax in float32) until the backward."""
+
+    @staticmethod
+    def forward(ctx, flat, num_experts, top_k, *gates):
+        ctx.save_for_backward(flat, *gates)
+        # Off: the probabilities stay in the logits' own dtype, the sums in float32.
+        with torch.autocast(gates[0].device.type, enabled = False):
+            stacked = torch.stack(gates)
+            # Not from the probabilities: bfloat16 rounds close ones to ties, which moves up to 11% of the tokens.
+            selected = torch.topk(stacked, top_k, dim = -1).indices.reshape(-1)
+            weights = torch.softmax(stacked, dim = -1)
+            del stacked
+            per_token = weights.sum(dim = 0, dtype = torch.float32)
+            if flat is None:
+                taken = per_token.new_ones(()).expand(selected.numel())
+            else:
+                taken = flat.repeat_interleave(top_k).repeat(len(gates))
+                per_token *= flat.unsqueeze(-1)
+            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
+            counts = per_token.new_zeros(num_experts).scatter_add_(0, selected, taken)
+            ctx.mark_non_differentiable(counts)
+            return counts, per_token.sum(dim = 0)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, _, grad):
+        flat, *gates = ctx.saved_tensors
+        with torch.autocast(gates[0].device.type, enabled = False):
+            stacked = torch.stack(gates).requires_grad_()
+            slope = grad if flat is None else grad * flat.unsqueeze(-1)
+            with torch.enable_grad():
+                weights = torch.softmax(stacked, dim = -1)
+            slope = slope.to(stacked.dtype).expand_as(stacked)
+            (out,) = torch.autograd.grad(weights, stacked, slope)
+        return None, None, None, *out.unbind(0)
+
+
 def _router_statistics(
     logits,
     num_experts,
@@ -1049,36 +1113,30 @@ def _router_statistics(
                 f"(the router auxiliary loss weights tokens by it), got {tuple(attention_mask.shape)}."
             )
         flat = attention_mask.reshape(-1).to(device = device, dtype = torch.float32)
-    for gate in logits:
-        weights = torch.nn.functional.softmax(gate.to(device), dim = -1)
-        _, selected = torch.topk(weights, top_k, dim = -1)
-        if flat is None:
-            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
-            index = selected.reshape(-1)
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, index, torch.ones_like(index, dtype = torch.float32))
-            probs = probs + weights.float().sum(dim = 0)
-            rows = rows + weights.shape[0]
-        else:
-            if weights.shape[0] != flat.numel():
-                raise ValueError(
-                    f"Unsloth: router logits have {weights.shape[0]} rows but the attention_mask "
-                    f"{flat.numel()} tokens."
-                )
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, selected.reshape(-1), flat.repeat_interleave(top_k))
-            probs = probs + (weights.float() * flat.unsqueeze(-1)).sum(dim = 0)
-            rows = rows + flat.sum()
+    for gates in _same_shape_runs(logits):
+        layers, tokens = len(gates), gates[0].shape[0]
+        if flat is not None and tokens != flat.numel():
+            raise ValueError(
+                f"Unsloth: router logits have {tokens} rows but the attention_mask {flat.numel()} tokens."
+            )
+        run_counts, run_probs = _LayerStatistics.apply(
+            flat, num_experts, top_k, *(g.to(device) for g in gates)
+        )
+        counts, probs = counts + run_counts, probs + run_probs
+        rows = rows + layers * (tokens if flat is None else flat.sum())
     return torch.cat([counts, probs, rows.reshape(1)])
 
 
 def _load_balancing_from_statistics(stats, num_experts):
+    """The loss from `_router_statistics`, with a gradient that survives bfloat16: a token's router probabilities sum
+    to 1, so a constant in every expert's share changes no gradient, but the bfloat16 softmax backward subtracts it
+    badly (19% off on a Radeon with 40 layers). The mean share is taken out first."""
     counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
     # An all-masked micro-batch has no routed rows (counts and probs are 0 too): 0, not 0 / 0 = NaN.
     rows = rows.clamp_min(1)
-    return torch.sum((counts / rows) * (probs / rows)) * num_experts
+    share, probs = counts / rows, probs / rows
+    mean = share.mean()
+    return (torch.sum((share - mean) * probs) + (mean * probs.sum()).detach()) * num_experts
 
 
 class _CarriedRouterAux:
@@ -1130,7 +1188,8 @@ class _CarriedRouterAux:
             weight = self.weight()
             if torch.is_tensor(weight):
                 weight = weight.to(device = stats.device, dtype = stats.dtype)
-            grad[E : 2 * E] = weight * E * stats[:E] / (rows * rows)
+            # Without the mean count, as in _load_balancing_from_statistics.
+            grad[E : 2 * E] = weight * E * (stats[:E] - stats[:E].mean()) / (rows * rows)
             self._grad = grad
         return self._grad.to(device = like.device)
 
@@ -1595,6 +1654,8 @@ def _layer_call_format(decoder, layers_name):
                 formats.add("tensor")
             elif f"{out}[0]" in text:
                 formats.add("tuple")
+            elif isinstance(first, ast.Name) and f"{first.id} = {out}" in text.splitlines():
+                formats.add("tensor")  # `out = layer(hidden, ...); hidden = out` (Qwen3-VL)
         # A layer handed to a checkpoint function would run the pass-through inside the checkpoint.
         for node in ast.walk(body):
             if (
@@ -2004,6 +2065,7 @@ class _PPEmbeddingStub(nn.Module):
         self.__dict__["_pp_out_dtype"] = _embedding_output_dtype(source)
 
     def forward(self, input_ids, *args, **kwargs):
+        self.__dict__["_last_ids"] = input_ids  # pp_driver: a wrapper that embeds the tokens itself
         return torch.zeros(
             (*input_ids.shape, self._pp_width), dtype = self._pp_out_dtype, device = input_ids.device
         )
@@ -2086,6 +2148,9 @@ class _StageContext:
         self.ple_input = None
         self.ple_output = None
         self.wire_dtypes = None
+        # pp_driver.generate: this stage's KV cache of the running micro-batch (_StagePast) and its new tokens.
+        self.past = None
+        self.past_seq = 0
 
     def layout(self, boundary):
         """The carried tensors' layout at the stage boundary before layer `boundary`."""
@@ -2119,6 +2184,10 @@ class _StageContext:
                 raise _StageOutput(hidden)
         if self.carry is not None:
             return hidden
+        if self.past is not None:
+            if self.past.fast:
+                return hidden, self.past.stand_in(self.past_seq)
+            self.past.advance(index, self.past_seq, hidden.device)
         return (hidden,) if self.tuple_format else hidden
 
 
@@ -2249,6 +2318,11 @@ def _fused_stage_loss(
         shift_labels = True,
         **({"lm_head_module": head} if packed else {}),
     )
+
+
+def _requires_grad_output(module, args, output):
+    if output.is_leaf and output.is_floating_point() and not output.is_inference():
+        output.requires_grad_(True)
 
 
 class _PPStageModule(nn.Module):
@@ -2398,6 +2472,98 @@ class _PPStageModule(nn.Module):
             out = out.clone(memory_format = torch.contiguous_format)
         return out
 
+    def _hand_over(self, hidden):
+        """The tensors this stage sends for its last layer's hidden states (one carried stream)."""
+        ctx = self._pp_ctx
+        if hidden.shape[-1] != self._pp_hidden or hidden.dim() != 3:
+            raise RuntimeError(
+                f"Unsloth: pipeline stage output has shape {tuple(hidden.shape)}, expected "
+                f"[micro-batch, seq, {self._pp_hidden}]."
+            ) from None
+        if ctx.wire_dtypes is not None:
+            self._publish(
+                (hidden,) if ctx.ple is None or ctx.ple_output is None else (hidden, ctx.ple_output)
+            )
+        if hidden.dtype != self._pp_dtype:
+            if not self._pp_warned and ctx.wire_dtypes is None:
+                self.__dict__["_pp_warned"] = True
+                warnings.warn(
+                    f"Unsloth: pipeline stage hidden states are {hidden.dtype}, sent as "
+                    f"{self._pp_dtype} (PPConfig.activation_dtype).",
+                    stacklevel = 3,
+                )
+            hidden = hidden.to(self._pp_dtype)
+        return (hidden,) if ctx.ple is None else (hidden, self._ple_wire(hidden))
+
+    def _take_over(self, received):
+        """Sets the stage's input from the tensors the previous stage sent."""
+        ctx = self._pp_ctx
+        received = self._restore(received)
+        if ctx.carry is not None:
+            ctx.stage_input = tuple(
+                w.view(*w.shape[:2], *shape)
+                for w, (shape, _) in zip(received, ctx.layout(ctx.start))
+            )
+        elif ctx.ple is not None:
+            ctx.stage_input, ctx.ple_input = received
+        else:
+            (ctx.stage_input,) = received
+
+    def decoder_forward(
+        self,
+        forward,
+        decoder,
+        received,
+        kwargs,
+        embeds = False,
+        past = None,
+        routers = None,
+    ):
+        """pp_driver: this stage's layers of one micro-batch through the decoder's own forward. Returns the tensors
+        for the next stage, or on the last stage the decoder's output. `embeds`: the caller embeds the tokens
+        itself, as multimodal wrappers do. `past`: this stage's KV cache (generate). `routers`: a list that gets
+        the router logits of this stage's layers."""
+        ctx = self._pp_ctx
+        kwargs = dict(kwargs, use_cache = past is not None, return_dict = True)
+        kwargs.update(output_attentions = False, output_hidden_states = False)
+        ids = kwargs["input_ids"]
+        hook = None
+        if (
+            received is None
+            and torch.is_grad_enabled()
+            and getattr(decoder, "gradient_checkpointing", False)
+        ):
+            # Reentrant checkpointing needs an input that requires grad. Trainers that switch checkpointing off and
+            # on around a rollout do so on the driver only, and transformers 4.x forgets its own hook there.
+            hook = decoder.get_input_embeddings().register_forward_hook(_requires_grad_output)
+        try:
+            if received is not None:
+                self._take_over(received)
+            if embeds and ctx.ple is not None:
+                kwargs["per_layer_inputs"] = decoder.get_per_layer_inputs(ids, None)
+            if embeds:
+                kwargs["inputs_embeds"] = decoder.get_input_embeddings()(kwargs.pop("input_ids"))
+            if past is not None:
+                kwargs["past_key_values"] = past.argument()
+                ctx.past, ctx.past_seq = past, ids.shape[1]
+            ctx.active = True
+            ctx.router_logits = routers
+            out = forward(**kwargs)
+        except _StageOutput as stop:
+            hidden = stop.args[0]
+            return self._wire(hidden) if ctx.carry is not None else self._hand_over(hidden)
+        finally:
+            ctx.active = False
+            ctx.past = ctx.router_logits = None
+            if hook is not None:
+                hook.remove()
+            ctx.stage_input = ctx.ple_input = ctx.ple_output = None
+        if not ctx.is_last:
+            raise RuntimeError(
+                "Unsloth: a pipeline stage finished its forward without reaching its boundary."
+            )
+        return out
+
     def _router_statistics(self, captured, carry, attention_mask, device):
         """This stage's load-balancing statistics added to the received ones (`carry`, from the previous
         stage), or None when the auxiliary loss is off (output_router_logits: the step's, else the config's)."""
@@ -2450,6 +2616,7 @@ class _PPStageModule(nn.Module):
         moe = ctx.moe
         # Later stages get real input_ids (stub ignores them), so model code matches one GPU.
         ids = kwargs.pop(_STAGE_IDS, None)
+        real_tokens = kwargs.pop(_REAL_TOKENS, None)
         if ctx.is_first:
             input_ids = x
         else:
@@ -2492,7 +2659,10 @@ class _PPStageModule(nn.Module):
                 if moe is None:
                     return outs
                 stats = self._router_statistics(
-                    ctx.router_logits, carry, kwargs.get("attention_mask"), outs[0].device
+                    ctx.router_logits,
+                    carry,
+                    kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                    outs[0].device,
                 )
                 if stats is None:
                     stats = (
@@ -2503,34 +2673,15 @@ class _PPStageModule(nn.Module):
                         )
                     )
                 return (*outs, stats)
-            if hidden.shape[-1] != self._pp_hidden or hidden.dim() != 3:
-                raise RuntimeError(
-                    f"Unsloth: pipeline stage output has shape {tuple(hidden.shape)}, expected "
-                    f"[micro-batch, seq, {self._pp_hidden}]."
-                ) from None
-            if ctx.wire_dtypes is not None:
-                self._publish(
-                    (hidden,)
-                    if ctx.ple is None or ctx.ple_output is None
-                    else (hidden, ctx.ple_output)
-                )
-            if hidden.dtype != self._pp_dtype:
-                if not self._pp_warned and ctx.wire_dtypes is None:
-                    self.__dict__["_pp_warned"] = True
-                    warnings.warn(
-                        f"Unsloth: pipeline stage hidden states are {hidden.dtype}, sent as "
-                        f"{self._pp_dtype} (PPConfig.activation_dtype).",
-                        stacklevel = 2,
-                    )
-                hidden = hidden.to(self._pp_dtype)
-            if ctx.ple is not None:
-                hidden = (hidden, self._ple_wire(hidden))
+            sent = self._hand_over(hidden)
             if moe is None:
-                return hidden
-            sent = hidden if isinstance(hidden, tuple) else (hidden,)
+                return sent if len(sent) > 1 else sent[0]
             device = sent[0].device
             stats = self._router_statistics(
-                ctx.router_logits, carry, kwargs.get("attention_mask"), device
+                ctx.router_logits,
+                carry,
+                kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                device,
             )
             if stats is None:  # auxiliary loss off: nothing to carry (a zero placeholder)
                 if carry:
@@ -2555,7 +2706,10 @@ class _PPStageModule(nn.Module):
             raise RuntimeError("Unsloth: the last pipeline stage needs labels to return a loss.")
         if moe is not None:
             stats = self._router_statistics(
-                captured, carry, kwargs.get("attention_mask"), loss.device
+                captured,
+                carry,
+                kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                loss.device,
             )
             if stats is not None and ctx.carried_aux is not None:
                 loss = self._carried_router_aux(loss, stats, kwargs)
@@ -3102,8 +3256,8 @@ class PipelineParallel:
         unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
         if unknown:
             raise ValueError(
-                f"Unsloth: PipelineParallel.step takes input_ids, labels, {', '.join(_STEP_KWARGS)}; got "
-                f"{unknown} (packed sequences / extra inputs are v2)."
+                f"Unsloth: PipelineParallel.step takes input_ids, labels, attention_mask, position_ids; got "
+                f"{unknown}. A row of packed sequences: position_ids that restart at 0 per document, no attention_mask."
             )
         if labels is None:
             raise ValueError(

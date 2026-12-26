@@ -688,11 +688,17 @@ def _apply_lean_lora(peft_model):
 
 def _prepare_encoder_lora(peft_model):
     from ._utils import _mark_unsloth_disable_data_parallel
-    from .llama import _unfreeze_modules_to_save
+    from .llama import ModulesToSaveWrapper, _keep_input_dtype, _unfreeze_modules_to_save
 
     _apply_lean_lora(peft_model)
     # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
     _unfreeze_modules_to_save(peft_model)
+    # encode() runs without autocast, and an encoder has float16 layers behind such a copy.
+    for module in peft_model.modules():
+        if isinstance(module, ModulesToSaveWrapper):
+            for copy in module.modules_to_save.values():
+                if not isinstance(copy, torch.nn.Embedding):
+                    _keep_input_dtype(copy)
     _mark_unsloth_disable_data_parallel(peft_model)
 
 
@@ -3128,6 +3134,12 @@ class FastSentenceTransformer(FastModel):
             ):
                 print("Unsloth: Device does not support bfloat16. Using float16 instead.")
                 dtype = torch.float16
+            if full_finetuning and dtype == torch.float16:
+                # As FastModel does: fp16 = True refuses float16 gradients, and AdamW underflows in them.
+                print(
+                    "Unsloth: Float16 full finetuning uses more memory since we upcast weights to float32."
+                )
+                dtype = torch.float32
 
             st_device = device_map
             if isinstance(st_device, dict) or (

@@ -14,6 +14,7 @@ import torch
 import torch.nn.functional as F_nn
 
 from .. import functional as F
+from ..cextension import _is_rocm_torch
 
 _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
 # torch 2.6 has no hook getter: track checkpoint-hook nesting depth per thread.
@@ -100,8 +101,7 @@ _TRACES_4BIT = tuple(int(x) for x in torch.__version__.split(".")[:2]) >= (2, 8)
 
 
 def _traced_linear(A, decode, weight, bias):
-    """The decoded weight as a checkpoint: torch.compile would save it from the forward to the backward, for every
-    layer at once, which is the whole model in 16 bit."""
+    """Checkpointed: torch.compile would otherwise save every layer's decoded 16-bit weight for the backward."""
     import torch.utils.checkpoint
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
@@ -110,8 +110,6 @@ def _traced_linear(A, decode, weight, bias):
 
 
 class _State:
-    """What the kernels read off a QuantState, from the operands of _nf4_matmul."""
-
     quant_type = "nf4"
     nested = False
     state2 = offset = None
@@ -150,8 +148,6 @@ def _nf4_matmul(
     blocksize: int,
     blocksize2: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """A @ W.T (+ bias) as one step of a compiled graph, and what the backward needs of W: the decoded weight while the
-    GPU has room for it, else the same tensor with its memory given back, and the backward decodes again."""
     state = _packed_state(
         A.dtype, absmax, code, code2, absmax2, offset, N, K, blocksize, blocksize2
     )
@@ -201,10 +197,8 @@ def _nf4_matmul_backward_fake(
     return G.new_empty((*G.shape[:-1], K))
 
 
-# Rows up to which reading the packed weight in one pass beats keeping the decoded one for the backward.
 _ONE_PASS_ROWS = 256
-# Decoded weights stay until the backward, as they always did, unless they leave less than this share of the GPU free:
-# activations, gradients and fragmentation need about that much, so there a step was about to run out of memory.
+# Decoded weights stay only while this share of the GPU stays free: activations and fragmentation need about that much.
 _MIN_FREE = 0.15
 _ROOM = {}
 
@@ -216,7 +210,6 @@ def _free_above_limit(device):
 
 
 def _room_to_keep(W):
-    """Whether this decoded weight may stay until the backward, asked every half second and counted down in between."""
     now, (until, left) = time.monotonic(), _ROOM.get(W.device, (0.0, 0))
     if now >= until:
         until, left = now + 0.5, _free_above_limit(W.device)
@@ -225,16 +218,14 @@ def _room_to_keep(W):
     return left >= size
 
 
-LAYERS = weakref.WeakSet()  # every Linear4bit
+LAYERS = weakref.WeakSet()
 _FITS = {}
 
 
 @torch._dynamo.assume_constant_result
 def _fits(index):
-    """Whether the decoded weights of the whole model may stay on this GPU. Asked once per model: a later trace already
-    finds some of them decoded."""
+    """Whether the model's decoded weights may stay on this GPU. Cached: a later trace finds some already decoded."""
     weights = [layer.weight for layer in list(LAYERS)]
-    # 16 bit takes 4 times the packed bytes.
     decoded = 4 * sum(
         w.numel() * w.element_size() for w in weights if w.is_cuda and w.device.index == index
     )
@@ -245,9 +236,7 @@ def _fits(index):
 
 @torch._dynamo.assume_constant_result
 def _compiled_route(index):
-    """How torch.compile runs the 4-bit layers of this GPU. "one step": the kernel of _nf4_matmul is fast here. "keep":
-    decoded once, the weights stay until the backward. "twice": they do not, where the GPU has no room for them."""
-    kernels = _radeon_kernels() if torch.version.hip is not None else None
+    kernels = _radeon_kernels() if _is_rocm_torch(torch) else None
     if kernels is not None and kernels.most_rows(index) > 0:
         return "one step"
     return "keep" if _fits(index) else "twice"
@@ -258,11 +247,13 @@ def _one_step(A, quant_state):
         torch.compiler.is_compiling()
         and A.device.type == "cuda"
         and A.dtype in (torch.bfloat16, torch.float16)
+        # The kernel computes in A's dtype, F.linear in autocast's.
+        and not (torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") != A.dtype)
         and quant_state.quant_type == "nf4"
         and quant_state.code is not None
         and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))
         and _compiled_route(A.device.index) == "one step"
-        # More rows than the kernel takes: the graph keeps the decoded weight by itself, if there is room.
+        # More rows than one pass takes (_ONE_PASS_ROWS): the graph keeps the decoded weight by itself, if there is room.
         and (A.numel() <= A.shape[-1] * _ONE_PASS_ROWS or not _fits(A.device.index))
     )
 
@@ -304,7 +295,8 @@ class MatMul4Bit(torch.autograd.Function):
             ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
-        if out is None and _one_step(A, quant_state):
+        ctx.one_step = out is None and _one_step(A, quant_state)
+        if ctx.one_step:
             tensors, sizes = _operands(quant_state)
             bias = None if bias is None else bias.to(A.dtype)
             output, ctx.W = _nf4_matmul(A, B, *tensors, bias, *sizes)
@@ -330,7 +322,7 @@ class MatMul4Bit(torch.autograd.Function):
             grad_bias = grad_bias.to(ctx.dtype_bias)
         if req_A:
             B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
-            if _one_step(grad_output, ctx.state):
+            if ctx.one_step:
                 tensors, sizes = _operands(ctx.state)
                 grad_A = _nf4_matmul_backward(grad_output, ctx.W, B, *tensors, *sizes)
             else:
@@ -357,7 +349,7 @@ def _unsloth_kernels():
 def _radeon_kernels():
     if not _RADEON:
         module = None
-        if torch.version.hip is not None:
+        if _is_rocm_torch(torch):
             try:
                 module = F._Q.kernel_module("nf4_rows_hip")
             except Exception:
@@ -391,7 +383,7 @@ def _raw_pointers_declined(A, B):
 
 def _radeon_rows(A, B, quant_state, bias):
     """1 to 512 rows on a Radeon, in one pass over the packed weight; None where that does not apply."""
-    if torch.version.hip is None or torch.compiler.is_compiling():
+    if not _is_rocm_torch(torch) or torch.compiler.is_compiling():
         return None
     if not A.is_cuda or B.device != A.device:
         return None
@@ -419,7 +411,7 @@ def _radeon_rows(A, B, quant_state, bias):
 def _decode_rows(A, B, quant_state, bias):
     """Inference with up to 16 rows on Unsloth's NF4 GEMV / small batch kernels, where bitsandbytes runs its
     gemv_4bit (1 row) or fused gemm_4bit; None = dequantize the whole weight."""
-    if torch.version.hip is not None:
+    if _is_rocm_torch(torch):
         return _radeon_rows(A, B, quant_state, bias)
     if (
         not A.is_cuda

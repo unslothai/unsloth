@@ -12,6 +12,7 @@ import os
 
 import torch
 
+from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
 
 __all__ = ["applies", "nf4_linear", "nf4_rows", "supported", "MAX_ROWS"]
@@ -175,7 +176,7 @@ def most_rows(index):
 
 
 def supported(device):
-    return device.type == "cuda" and torch.version.hip is not None and most_rows(device.index) > 0
+    return device.type == "cuda" and is_rocm_torch(torch) and most_rows(device.index) > 0
 
 
 def _config(
