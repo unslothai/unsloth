@@ -44160,6 +44160,8 @@ async def produce_openai_chat_completions(
                 "messages": fitted["messages"],
                 "system_prompt": fitted["system_prompt"],
             }
+            if fitted.get("thoughts_off"):
+                fitted_kwargs["preserve_thinking"] = False
             if fitted.get("dropped_images"):
                 fitted_kwargs["image"] = None
             if fitted.get("dropped_audio"):
@@ -52679,6 +52681,8 @@ def _count_chat_context_tokens(
             )
             if truncation is not None and not payload.breakdown:
                 return int(truncation["prompt_tokens_after"]), None, None
+            if truncation and truncation.get("thoughts_off"):
+                template_kwargs = {**(template_kwargs or {}), "preserve_thinking": False}
             messages = fitted
     if not payload.breakdown:
         return count_tokens(messages), None, None

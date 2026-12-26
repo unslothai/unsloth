@@ -275,7 +275,7 @@ def test_empty_tags_do_not_pass_the_window_when_the_reply_needs_little(can_reset
             headroom_ratio = 0.0,
             count_tokens = lambda rows: len(_render_switch(rows)),
         )
-        size = len(_render_switch(fitted))
+        size = len(_render_switch(fitted, not truncation.get("thoughts_off")))
         assert truncation["fits"] and size == truncation["prompt_tokens_after"] < window
 
 
@@ -314,21 +314,32 @@ def test_a_compacted_chat_without_thoughts_is_counted_as_often_as_with_the_switc
     assert on == off
 
 
-def test_the_empty_tags_of_a_chat_without_thoughts_do_not_pass_the_window():
-    chat = _without_any_thought(60, answer = 1)
-    for window in range(1000, 5000, 125):
-        prefix_boundary.clear()
-        fitted, truncation = llama_cpp._fit_context(
-            chat,
-            thoughts_first = True,
-            can_reset = False,
-            archive_health = {"degraded": False},
-            context_length = window,
-            max_tokens = 1,
-            headroom_ratio = 0.0,
-            count_tokens = lambda rows: len(_render_switch(rows)),
-        )
-        assert truncation["fits"] and len(_render_switch(fitted)) < window
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("max_tokens", [1, 64, 256])
+@pytest.mark.parametrize("thought", [0, 5, 300])
+def test_with_a_small_reply_limit_no_message_leaves_earlier(thought, max_tokens, can_reset):
+    chat = _chat(60, thought = thought, answer = 1) if thought else _without_any_thought(60)
+    switched_off = 0
+    for window in range(1100, 6000, 70):
+        shown = []
+        for keeps in (False, True):
+            prefix_boundary.clear()
+            fitted, truncation = llama_cpp._fit_context(
+                chat,
+                thoughts_first = keeps,
+                can_reset = can_reset,
+                archive_health = {"degraded": False},
+                context_length = window,
+                max_tokens = max_tokens,
+                count_tokens = lambda rows: len(_render_switch(rows, keeps)),
+            )
+            shown.append([m["content"] for m in fitted])
+        off = bool(truncation and truncation.get("thoughts_off"))
+        switched_off += off
+        assert shown[0] == shown[1]
+        assert len(_render_switch(fitted, not off)) < window
+        assert not off or _thoughts(fitted) == []
+    assert switched_off or can_reset
 
 
 @pytest.mark.parametrize("where", ["running turn", "text"])
@@ -355,8 +366,8 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
         thought, end, text = (message.get("content") or "").rpartition("</think>")
         return {**message, "content": text, "reasoning_content": thought} if end else message
 
-    def render(rows):
-        return _render_switch([split(message) for message in rows])
+    def render(rows, keeps = True):
+        return _render_switch([split(message) for message in rows], keeps)
 
     passed = []
     for window in range(1000, 5000, 125):
@@ -372,7 +383,8 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
             checkpoint_source = source,
             count_tokens = lambda rows: len(render(rows)),
         )
-        if truncation and truncation["fits"] and len(render(fitted)) >= window:
+        keeps = not (truncation and truncation.get("thoughts_off"))
+        if truncation and truncation["fits"] and len(render(fitted, keeps)) >= window:
             passed.append(window)
     assert not passed
 

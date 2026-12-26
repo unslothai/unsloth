@@ -898,7 +898,8 @@ def fit_old_thoughts_first(
     cut_ones_too: bool = False,
     **kwargs,
 ):
-    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out."""
+    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out.
+    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -960,7 +961,7 @@ def fit_old_thoughts_first(
             for message in fitted
         ]
 
-    best = None
+    best, thoughts_off = None, {}
     if kwargs.get("can_reset") and not (truncation and truncation.get("checkpoint_started", True)):
         kept = leaving_out(sticky_thoughts)
         if any(message is not given for message, given in zip(kept, fitted)):
@@ -1004,14 +1005,19 @@ def fit_old_thoughts_first(
                 return fit_old_thoughts_first(
                     fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
                 )
-            shown, truncation = fit(bare, **kwargs) or (bare, None)
-            best = shown, count_tokens(shown)
+            if held:
+                shown, truncation = fit(bare, **kwargs) or (bare, None)
+                best = shown, count_tokens(shown)
+            else:
+                # Empty tags or thoughts of the running turn: they go with the switch, not a message for them.
+                best, thoughts_off = (fitted, count_bare(fitted)), {"thoughts_off": True}
     shown, tokens = best
     if truncation:
-        return shown, {**truncation, "prompt_tokens_after": tokens}
-    if all(message is given for message, given in zip(shown, messages)):
+        return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
+    if not thoughts_off and all(message is given for message, given in zip(shown, messages)):
         return messages, None
     return shown, {
+        **thoughts_off,
         "dropped_messages": 0,
         "prompt_tokens_before": tokens if before is None else before,
         "prompt_tokens_after": tokens,
