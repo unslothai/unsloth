@@ -49,6 +49,7 @@ from ..kernels import dequant_cache as _dequant_cache
 from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 from .packed_weight_metadata import weight_metadata
+from .._module_walk import walk_modules
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -1291,7 +1292,7 @@ def _gguf_int8_fused_bases(model):
     except Exception:
         return None
     groups = []
-    for module in model.modules():
+    for module in walk_modules(model):
         if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
             groups.append((module, ("q_proj", "k_proj", "v_proj")))
         if getattr(module, "apply_o", None) is _llama.apply_lora_o:
@@ -1730,7 +1731,7 @@ def prepare_gguf_int8(model):
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
     fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
     unforced = []
-    for module in model.modules():
+    for module in walk_modules(model):
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue

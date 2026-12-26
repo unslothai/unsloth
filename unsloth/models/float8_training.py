@@ -19,6 +19,13 @@ from functools import lru_cache
 
 import torch
 
+try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
 
 def _is_rocm_torch(torch):
     # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
@@ -2572,7 +2579,7 @@ def _mamba_raw_weight_leaf(model, name) -> bool:
 
 def _block_swapped_modules(model) -> set:
     out = set()
-    for module in model.modules():
+    for module in walk_modules(model):
         swapper = module.__dict__.get("_unsloth_block_swap")
         if swapper is None or not isinstance(module, torch.nn.ModuleList):
             continue

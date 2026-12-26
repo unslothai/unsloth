@@ -31,6 +31,14 @@ from typing import Optional
 import torch
 
 try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -1486,7 +1494,7 @@ def unpark_fp8_lora_base(
 
 
 def drop_parked_fp8_lora(model):
-    for module in model.modules():
+    for module in walk_modules(model):
         module.__dict__.pop(_PARKED, None)
 
 

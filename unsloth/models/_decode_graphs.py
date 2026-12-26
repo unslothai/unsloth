@@ -24,6 +24,13 @@ import weakref
 
 import torch
 
+try:
+    from .._module_walk import walk_modules
+except ImportError:  # loaded by its path, without the package
+
+    def walk_modules(model):
+        return list(model.modules())
+
 
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
 ENABLED = None
@@ -678,7 +685,7 @@ def _shape_key(bsz, prompt, max_len):
 def _kept_buffers(model, key, rows):
     """(any buffers kept, bytes of a kept cache for `key` with >= rows); no buffer reference outlives release()."""
     kept, reused = False, 0
-    for m in model.modules():
+    for m in walk_modules(model):
         store = m.__dict__.get("_unsloth_graph_buffers")
         if not store:
             continue
@@ -890,7 +897,7 @@ def keep_only(model, bsz = None):
     if bsz is None:
         return False
     dropped = False
-    for module in model.modules():
+    for module in walk_modules(model):
         store = module.__dict__.get("_unsloth_graph_buffers")
         if store:
             for key in [k for k in store if k[0] != bsz]:
@@ -1256,7 +1263,7 @@ def _sleep_buffers(model):
         return True
     caches = [
         bufs[0]
-        for module in model.modules()
+        for module in walk_modules(model)
         for bufs in (module.__dict__.get("_unsloth_graph_buffers") or {}).values()
         if V.buffer_of(bufs[0]) is not None
     ]
@@ -1392,7 +1399,7 @@ def release_for_training(model, force = False):
             # The next training step runs without the decode memory: its peak is what auto mode weighs.
             state.released_at = steps
         release(model)
-    for module in model.modules():
+    for module in walk_modules(model):
         d = module.__dict__
         if "paged_attention" in d:
             # Buffers live in the store; the training forward sees the module as after a release (same compiled block).
@@ -1458,7 +1465,7 @@ def _held(model):
                 total += t.untyped_storage().nbytes()
                 device = t.device
 
-    for module in model.modules():
+    for module in walk_modules(model):
         d = module.__dict__
         for bufs in (d.get("_unsloth_graph_buffers") or {}).values():
             for t in bufs:
@@ -1488,7 +1495,7 @@ def keep_for_training(model):
             return True
         if not any(
             getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None)
-            for m in model.modules()
+            for m in walk_modules(model)
         ):
             # FastModel graphs: keeping the StaticCache through the step costs memory, re-capturing costs nothing measurable.
             KEEP_DECISIONS["released"] += 1
@@ -1518,24 +1525,34 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
-def _held_tensors(value, depth = 3):
+# Values of a quant state that hold no tensor (torch.Size: numbers).
+_NO_TENSORS = frozenset((type(None), bool, int, float, str, torch.dtype, torch.device, torch.Size))
+
+
+def _held_idents(value, depth, found):
     if isinstance(value, torch.Tensor):
-        yield value
-    elif isinstance(value, (list, tuple)):
-        for item in value if depth else ():
-            yield from _held_tensors(item, depth - 1)
-    elif depth and not isinstance(value, (type, torch.nn.Module)):
+        found.append(_ident(value))
+        return
+    if not depth:
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if type(item) not in _NO_TENSORS:
+                _held_idents(item, depth - 1, found)
+    elif not isinstance(value, (type, torch.nn.Module)):
         for name, item in getattr(value, "__dict__", {}).items():
             # Underscored: our own launch plans and keys, rebuilt without the weight moving.
-            if not name.startswith("_"):
-                yield from _held_tensors(item, depth - 1)
+            if type(item) not in _NO_TENSORS and not name.startswith("_"):
+                _held_idents(item, depth - 1, found)
 
 
 def _quant_ident(state):
     """The address of every tensor a weight's quant state holds: scales, codebooks, the second level of a double
     quantized weight, int8 / fp8 codes. A weight that is rebuilt between rollouts (a tensor parallel replica) can
     land on its old address while one of these does not. A state without tensors: its identity."""
-    return tuple(_ident(t) for t in _held_tensors(state)) or id(state)
+    found = []
+    _held_idents(state, 3, found)
+    return tuple(found) or id(state)
 
 
 def _host_embedding(model):
@@ -1660,7 +1677,7 @@ def _int8_decode_masters(model, K):
 
 def _adapter_state(model):
     items = []
-    for module in model.modules():
+    for module in walk_modules(model):
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):
             try:
                 active = (

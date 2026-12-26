@@ -12029,6 +12029,38 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def fix_accelerate_compiled_region_walks():
+    """accelerate's `unwrap_model` looks for a torch.compile wrapper in every module, 10 times per GRPO step. Same
+    answer from walk_modules(), which recurses only when the model changed."""
+    if importlib.util.find_spec("accelerate") is None:
+        return False
+    try:
+        import accelerate.utils.other as acc_other
+        import torch
+        from ._module_walk import walk_modules
+    except Exception:
+        return False
+    original = getattr(acc_other, "has_compiled_regions", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def has_compiled_regions(module):
+        if not getattr(module, "_modules", None):
+            return original(module)
+        compiled = torch._dynamo.eval_frame.OptimizedModule
+        return any(isinstance(m, compiled) for m in walk_modules(module))
+
+    has_compiled_regions.__unsloth_patched__ = True
+    acc_other.has_compiled_regions = has_compiled_regions
+    utils = sys.modules.get("accelerate.utils")
+    if getattr(utils, "has_compiled_regions", None) is original:
+        utils.has_compiled_regions = has_compiled_regions
+    return True
+
+
 def disable_broken_wandb():
     """Disable wandb if it's installed but cannot actually import.
 
