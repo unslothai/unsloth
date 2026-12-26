@@ -31,6 +31,8 @@ class ExtraSlot:
     generations: set = field(default_factory = set)
     refs: int = 0
     generation_refs: dict[threading.Event, int] = field(default_factory = dict)
+    # Await exact selected-runtime reconciliation before becoming routable.
+    runtime_pending: bool = False
 
 
 slots: list[ExtraSlot] = []
@@ -106,7 +108,8 @@ def visible_loading() -> Optional[tuple[ExtraSlot, str]]:
 
 def serving_slot(requested: str, candidates: list[ExtraSlot], satisfies) -> Optional[ExtraSlot]:
     """Slot serving ``requested`` (None: primary); one repo's quants: last used, primary ties."""
-    serving = [slot for slot in (None, *candidates) if in_slot(slot, lambda: satisfies(requested))]
+    serving = [slot for slot in (None, *candidates)
+               if (slot is None or not slot.runtime_pending) and in_slot(slot, lambda: satisfies(requested))]
     return max(serving, key = lambda s: s.last_used if s else primary_last_used, default = None)
 
 
@@ -149,7 +152,7 @@ async def route(
 def reserve(slot: ExtraSlot) -> bool:
     """Holds the slot until the task ends, not the request: a chat run outlives the POST that queued it."""
     with lock:
-        if slot not in slots:
+        if slot not in slots or slot.runtime_pending:
             return False
         slot.refs += 1
 

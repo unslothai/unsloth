@@ -22224,6 +22224,9 @@ async def load_model_gated(
             model_slots.mark_used(extra)
             new_slot = extra is not None and extra not in model_slots.slots
             if new_slot:
+                # Keep a potentially mixed-runtime candidate out of routing, but
+                # still count it in the same slot/GPU admission pool.
+                extra.runtime_pending = _has_named_runtime_in_slots(request)
                 model_slots.slots.append(extra)
                 pinned = await asyncio.to_thread(_pin_quant_beside_its_repo, request, extra)
                 if pinned is not None:
@@ -22495,6 +22498,21 @@ async def load_model_gated(
             if extra is None and isinstance(response, LoadResponse):
                 from core.inference.chat_media_swap import remember_transformers_load
                 remember_transformers_load(request, response, user_initiated)
+            if new_slot and extra is not None and extra.runtime_pending:
+                from utils.llama_runtime_resolution import runtime_matches
+                expected_runtime = getattr(request, "_resolved_llama_runtime", None)
+                actual_runtime = _successful_runtime(extra.llama)
+                if (not runtime_matches(actual_runtime, expected_runtime)
+                    or await asyncio.to_thread(_served_runtime_collision, extra)):
+                    # Late alias/quant convergence onto a different runtime is a
+                    # conflict, never a successful load routed to the incumbent.
+                    if model_slots.claim_victim(extra):
+                        model_slots.loading = None
+                        await asyncio.to_thread(model_slots.drop, extra)
+                        routed_slot.set(None)
+                        await asyncio.to_thread(release_chat_gpu_claim)
+                        extra = None
+                    raise HTTPException(status_code = 409, detail = "A different llama.cpp runtime is already serving this checkpoint; retry the model selection")
             twin, survivor = (
                 await asyncio.to_thread(_served_twice, extra)
                 if new_slot and extra is not None
@@ -22507,6 +22525,8 @@ async def load_model_gated(
                 # A low-disk fallback can land on a quant already served beside it: keep that one.
                 model_slots.loading = None
                 await asyncio.to_thread(model_slots.drop, extra)
+                if extra.runtime_pending:
+                    routed_slot.set(survivor)
                 await asyncio.to_thread(release_chat_gpu_claim)
                 routed_slot.set(survivor)
                 model_slots.mark_used(survivor)
@@ -22518,6 +22538,9 @@ async def load_model_gated(
                     extra.llama._record_matching_gpu_request(None)
                 extra.request = request
                 extra.last_used = time.monotonic()
+                if extra.runtime_pending:
+                    with model_slots.lock:
+                        extra.runtime_pending = False
                 # A fresh load is use: without it the idle loop drops the slot on its next tick.
                 _note_activity()
         # Record provenance once resident, here so the fast paths are covered; outside the gate. Preview keeps False: only an explicit UI load pins.
@@ -22614,6 +22637,48 @@ _TWIN_SETTINGS = (
 )
 
 
+def _successful_runtime(llama):
+    return getattr(getattr(llama, "last_load_intent", None), "runtime", None)
+
+
+def _is_named_runtime(runtime) -> bool:
+    return runtime is not None and not runtime.allows_stock_recovery
+
+
+def _has_named_runtime_in_slots(request) -> bool:
+    if _is_named_runtime(getattr(request, "_resolved_llama_runtime", None)):
+        return True
+    return any(_is_named_runtime(_successful_runtime(model_slots.in_slot(slot, get_llama_cpp_backend)))
+               for slot in (None, *model_slots.visible()))
+
+
+def _served_runtime_collision(slot) -> bool:
+    """Detect late convergence on the exact weights or same checkpoint/quant, irrespective of aliases."""
+    from utils.llama_runtime_resolution import runtime_matches
+    own = slot.llama
+    if not getattr(own, "is_loaded", False):
+        return False
+    own_runtime = _successful_runtime(own)
+    own_files = getattr(own, "_gguf_load_identity", None)
+    for other in (None, *model_slots.visible()):
+        if other is slot:
+            continue
+        llama = model_slots.in_slot(other, get_llama_cpp_backend)
+        if not getattr(llama, "is_loaded", False):
+            continue
+        other_runtime = _successful_runtime(llama)
+        if not (_is_named_runtime(own_runtime) or _is_named_runtime(other_runtime)):
+            continue
+        if runtime_matches(other_runtime, own_runtime) and runtime_matches(own_runtime, other_runtime):
+            continue
+        same_weights = own_files is not None and own_files == getattr(llama, "_gguf_load_identity", None)
+        same_checkpoint = (str(own.model_identifier) == str(llama.model_identifier)
+                           and (getattr(own, "hf_variant", None) or "").casefold() == (getattr(llama, "hf_variant", None) or "").casefold())
+        if same_weights or same_checkpoint:
+            return True
+    return False
+
+
 def _served_twice(slot) -> tuple[bool, Optional[_ExtraSlot]]:
     """Whether another slot serves this one's exact checkpoint and quant, and which."""
 
@@ -22628,10 +22693,15 @@ def _served_twice(slot) -> tuple[bool, Optional[_ExtraSlot]]:
         # Case kept: two local paths differing only in case are two files on most filesystems.
         return (str(llama.model_identifier), llama.hf_variant.casefold(), served, files)
 
+    from utils.llama_runtime_resolution import runtime_matches
     own = identity(slot.llama)
+    own_runtime = _successful_runtime(slot.llama)
     for other in (None, *model_slots.visible()):
         if other is not slot and own is not None:
-            if identity(model_slots.in_slot(other, get_llama_cpp_backend)) == own:
+            llama = model_slots.in_slot(other, get_llama_cpp_backend)
+            other_runtime = _successful_runtime(llama)
+            if (identity(llama) == own and runtime_matches(other_runtime, own_runtime)
+                and runtime_matches(own_runtime, other_runtime)):
                 return True, other
     return False, None
 

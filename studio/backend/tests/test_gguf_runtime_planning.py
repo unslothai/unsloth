@@ -686,3 +686,41 @@ def test_core_direct_named_load_fails_closed_until_launch_integration_ready(tmp_
     monkeypatch.setattr(backend,"_kill_process",lambda:pytest.fail("resident was killed before named readiness"))
     with pytest.raises(RuntimeError,match="named|Named"):
         backend.load_model(GgufLoadIntent(model_identifier="org/model",runtime=runtime))
+
+
+def test_late_twin_never_substitutes_other_named_runtime(tmp_path,registry_db,signed_owner,monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import model_slots
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend
+    from routes import inference as ri
+    a,_=_register(tmp_path,"A");b,_=_register(tmp_path,"B")
+    ra,rb=LlamaCppBackend.resolve_selected_runtime(a),LlamaCppBackend.resolve_selected_runtime(b)
+    def slot(runtime,name="org/model"):
+        llama=SimpleNamespace(is_loaded=True,model_identifier=name,hf_variant="Q4_K_M",_gguf_load_identity=("same-weights",),last_load_intent=GgufLoadIntent(model_identifier=name,runtime=runtime))
+        return model_slots.ExtraSlot(llama,None,"owner")
+    first=slot(ra);candidate=slot(rb)
+    monkeypatch.setattr(model_slots,"slots",[first,candidate])
+    monkeypatch.setattr(ri,"get_llama_cpp_backend",lambda:(model_slots.routed_slot.get().llama if model_slots.routed_slot.get() else SimpleNamespace(is_loaded=False)))
+    assert ri._served_twice(candidate)==(False,None)
+    assert ri._served_runtime_collision(candidate) is True
+    candidate.llama.model_identifier="other/alias"
+    assert ri._served_runtime_collision(candidate) is True  # identical verified weights under alias
+    candidate.llama.model_identifier="org/model"
+    candidate.llama.last_load_intent=GgufLoadIntent(model_identifier="org/model",runtime=ra)
+    assert ri._served_twice(candidate)==(True,first)
+    assert not ri._served_runtime_collision(candidate)
+
+
+def test_unpublished_named_slot_is_not_routable_or_reservable(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from core.inference import model_slots
+    slot=model_slots.ExtraSlot(SimpleNamespace(is_loaded=True),None,"owner")
+    slot.runtime_pending=True
+    monkeypatch.setattr(model_slots,"slots",[slot])
+    monkeypatch.setattr(model_slots,"visible",lambda:[slot])
+    def satisfies(_):return model_slots.routed_slot.get() is slot
+    assert asyncio.run(model_slots.route("model",satisfies)) is None
+    assert slot.refs==0 and not model_slots.reserve(slot)
+    slot.runtime_pending=False
+    assert asyncio.run(model_slots.route("model",satisfies)) is slot
