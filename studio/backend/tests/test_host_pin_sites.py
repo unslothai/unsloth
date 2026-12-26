@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Every page-lock of host memory asks host_pinning_allowed. Source only: CI has no diffusers, so import none."""
+
 from __future__ import annotations
 
 import ast
@@ -9,6 +11,7 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 
 
+# No gate of their own: each is reached only through one, or exempt for the reason given.
 _REACHED_THROUGH_A_GATE = {
     ("core/inference/diffusion_fast_load.py", "_ring_copy"): "fast_upload",
     (
@@ -247,8 +250,11 @@ def test_the_h3_block_pin_helper_is_reached_only_through_the_gated_deferral():
 def test_only_deviceless_sites_ask_the_predicate_without_a_device():
     # Every other site knows its onload target; asking the current device there misclassifies mixed hosts.
     allowed = {
+        # probes and keys the current device by contract
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
+        # asked while planning, before the load has picked its device object
         ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
+        # runs on the loading thread, which _device_target already pinned to the load's card
         ("core/inference/video.py", "_video_offload_vram_floor_mib"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
