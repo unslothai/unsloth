@@ -110,7 +110,7 @@ class _Files:
             )
 
     def replace(self, key, parts):
-        """Offer {name: (shape, index of the first dimension, rows)} in place of the stack `key`."""
+        """Offer {name: (shape, index of the first dimension, part of the matrix, stored turned)} in place of the stack `key`."""
         self.parts.update({name: (key, *part[1:]) for name, part in parts.items()})
         self.shapes = {
             new: shape
@@ -143,7 +143,7 @@ class _Files:
     def read(self, name):
         import torch
 
-        key, index, rows = self.parts.get(name, (name, None, None))
+        key, index, part, turned = self.parts.get(name, (name, None, None, False))
         start, size, dtype, shape = self.at[key]
         if index is not None:
             size, shape = size // shape[0], shape[1:]
@@ -151,7 +151,9 @@ class _Files:
         data = torch.empty(size, dtype = torch.uint8)
         self.read_into(name, start, memoryview(data.numpy()))
         tensor = data.view(getattr(torch, _DTYPES[dtype])).reshape(shape)
-        return tensor if rows is None else tensor[rows]
+        if part is not None:
+            tensor = tensor[part]
+        return tensor.t().contiguous() if turned else tensor
 
 
 class _Writer:
@@ -256,17 +258,68 @@ class _Writer:
                 os.remove(path)
 
 
-class _Names:
-    """Maps live module names to file names: older checkpoints keep other prefixes."""
+def transforms(model):
+    """How Transformers 5 renames and joins the tensors of the files. Kept on the model: llm-compressor changes the table."""
+    known = model.__dict__.get("_unsloth_transforms")
+    if known is None:
+        try:
+            from transformers.conversion_mapping import get_model_conversion_mapping
+            known = list(get_model_conversion_mapping(model))
+        except Exception:
+            known = []
+        model.__dict__["_unsloth_transforms"] = known
+    return known
 
-    def __init__(self, keys):
-        self.keys, self.prefixes, self.tails = set(keys), {}, {}
+
+def _loaded_names(model, keys):
+    """{name in the model: name in the files}; experts stay apart: `mlp.experts.0.w1` for `block_sparse_moe.experts.0.w1`."""
+    renames = [x for x in transforms(model) if not hasattr(x, "operations")]
+    if not renames:
+        return {}
+    try:
+        from transformers.core_model_loading import rename_source_key
+        own = model.state_dict()
+        return {
+            rename_source_key(key, renames, [], model.base_model_prefix, own)[0]: key
+            for key in sorted(keys)
+        }
+    except Exception:
+        return {}
+
+
+def _loads_single_experts(model, name, params):
+    """True if Transformers joins the stacks `params` from one matrix per expert on loading."""
+    for transform in transforms(model):
+        if not any(
+            type(x).__name__ == "MergeModulelist" for x in getattr(transform, "operations", ())
+        ):
+            continue
+        try:
+            back = transform.reverse_transform()
+            if any(back.rename_source_key(f"{name}.{x}")[1] is not None for x in params):
+                return True
+        except Exception:
+            return True
+    return False
+
+
+class _Names:
+    """Maps live module names to file names: older checkpoints keep other prefixes. `loaded`: what Transformers knows."""
+
+    def __init__(
+        self,
+        keys,
+        loaded = (),
+    ):
+        self.keys, self.prefixes, self.tails, self.loaded = set(keys), {}, {}, loaded
         for key in keys:
             parts = key.split(".")
             for i in range(1, len(parts) - 1):
                 self.tails.setdefault(".".join(parts[i:]), []).append(key)
 
     def find(self, name):
+        if name in self.loaded:
+            return self.loaded[name]
         if name in self.keys:
             return name
         for prefix, other in self.prefixes.items():
@@ -289,65 +342,105 @@ class _Names:
         return None
 
 
-# Classes checked against llm-compressor's output: the gate's half of `gate_up_proj` comes first.
-_STACKS = ("Gemma4TextExperts", "Qwen4MoeTextExperts", "Qwen4ExpTextExperts")
-# Transformers, Unsloth and vLLM load GPT-OSS experts only as stacks: they stay in 16 bits.
-_KEEP_STACKS = ("GptOssExperts",)
+# Classes checked against llm-compressor's output, and whether the files keep their matrices turned (hidden size first).
+# The gate's half of `gate_up_proj` comes first.
+_STACKS = {
+    "Gemma4TextExperts": (False,),
+    "Llama4TextExperts": (True,),
+    "Qwen3VLMoeTextExperts": (False, True),
+    "Qwen4ExpTextExperts": (False,),
+    "Qwen4MoeTextExperts": (False,),
+}
 
 
 def _unstack(files, names, name, module):
     """Offers expert stacks as one matrix per expert; returns the new prefix, or None without such stacks."""
     both, down = (names.find(f"{name}.{x}") for x in ("gate_up_proj", "down_proj"))
-    if both is None or down is None or type(module).__name__ not in _STACKS:
+    if both is None or down is None or f"{both}_bias" in files.shapes:
         return None
-    (count, a, b), (_, c, d) = files.shapes[both], files.shapes[down]
-    if (a, b) != (2 * d, c) or f"{both}_bias" in files.shapes:
+    (count, *gate_up), (_, *back) = files.shapes[both], files.shapes[down]
+    for turned in _STACKS.get(type(module).__name__, ()):
+        outer, inner = back[::-1] if turned else back
+        if gate_up == ([outer, 2 * inner] if turned else [2 * inner, outer]):
+            break
+    else:
         return None
-    prefix, inner, outer = both.removesuffix(".gate_up_proj"), d, c
+    prefix = both.removesuffix(".gate_up_proj")
     halves = {"gate_proj": slice(0, inner), "up_proj": slice(inner, 2 * inner)}
+    if turned:
+        halves = {x: (slice(None), half) for x, half in halves.items()}
     files.replace(
         both,
         {
-            f"{prefix}.{i}.{x}.weight": ((inner, outer), i, half)
+            f"{prefix}.{i}.{x}.weight": ((inner, outer), i, half, turned)
             for i in range(count)
             for x, half in halves.items()
         },
     )
     files.replace(
         down,
-        {f"{prefix}.{i}.down_proj.weight": ((outer, inner), i, slice(None)) for i in range(count)},
+        {
+            f"{prefix}.{i}.down_proj.weight": ((outer, inner), i, slice(None), turned)
+            for i in range(count)
+        },
     )
     return prefix
+
+
+def expert_stacks(model):
+    """[(name, module)] of the experts this model class keeps as 3-D stacks."""
+    return [
+        (name, module)
+        for name, module in model.named_modules()
+        # A convolution or a position table has three dimensions too.
+        if "expert" in f"{name.rpartition('.')[2]} {type(module).__name__}".lower()
+        and any(p.dim() == 3 for p in module.parameters(recurse = False))
+    ]
+
+
+def _stay_stacks(model, name, module):
+    """True if Transformers loads the experts `name` only as stacks: they stay in 16 bits."""
+    if type(module).__name__ == "GptOssExperts":
+        return True
+    if type(module).__name__ in _STACKS or not hasattr(model, "base_model_prefix"):
+        return False
+    try:
+        from transformers.conversion_mapping import get_model_conversion_mapping  # noqa: F401
+    except ImportError:
+        return False  # Transformers 4
+    params = {x for x, _ in module.named_parameters(recurse = False)} | {"gate_up_proj", "down_proj"}
+    return not _loads_single_experts(model, name, params)
+
+
+def experts_that_stay(model):
+    """The experts of a loaded model, with or without a LoRA, that an export leaves in 16 bits."""
+    model = model.get_base_model() if hasattr(model, "get_base_model") else model
+    names = {}
+    for name, module in model.named_modules():
+        if "Experts" in type(module).__name__ and not isinstance(module, (list, tuple)):
+            names.setdefault(name.replace(".base_layer", ""), module)
+    return [name for name, module in names.items() if _stay_stacks(model, name, module)]
 
 
 def _add_experts(model, files):
     """Gives the meta model one linear layer per expert, as llm-compressor does; returns the stacks that stay."""
     import torch
 
-    stored = {}
-    for key, shape in files.shapes.items():
-        found = re.fullmatch(r"(.+)\.(\d+)\.(\w+)\.weight", key)
+    stored, loaded = {}, _loaded_names(model, files.where)
+    for name, key in (loaded or dict.fromkeys(files.where)).items():
+        key = key or name
+        found, shape = re.fullmatch(r"(.+)\.(\d+)\.(\w+)\.weight", name), files.shapes[key]
         if found and len(shape) == 2:
-            stored.setdefault(found[1], []).append((int(found[2]), found[3], shape))
-    names, tensors = _Names([f"{prefix}.weight" for prefix in stored]), _Names(files.where)
+            bias = f"{key.removesuffix('.weight')}.bias" in files.shapes
+            stored.setdefault(found[1], []).append((int(found[2]), found[3], shape, bias))
+    names, tensors = _Names([f"{prefix}.weight" for prefix in stored]), _Names(files.where, loaded)
     kept = []
-    for name, module in list(model.named_modules()):
-        # A convolution or a position table has three dimensions too.
-        if "expert" not in f"{name.rpartition('.')[2]} {type(module).__name__}".lower() or not any(
-            p.dim() == 3 for p in module.parameters(recurse = False)
-        ):
-            continue
-        if type(module).__name__ in _KEEP_STACKS:
-            if not kept:
-                print(
-                    "Unsloth: the experts of GPT-OSS stay in 16 bits in this format. "
-                    "`save_pretrained_gguf` writes its own 4-bit format.",
-                    flush = True,
-                )
-            kept.append(name)
-            continue
+    for name, module in expert_stacks(model):
         key = names.find(f"{name}.weight")
         prefix = key and key.removesuffix(".weight")
+        if key is None and _stay_stacks(model, name, module):
+            kept.append(name)
+            continue
         if key is None:
             prefix = _unstack(files, tensors, name, module)
             if prefix is None:
@@ -355,17 +448,27 @@ def _add_experts(model, files):
                     f"the files keep the experts of {name} ({type(module).__name__}) as one tensor"
                 )
             stored[prefix] = [
-                (i, x, files.shapes[f"{prefix}.{i}.{x}.weight"])
+                (i, x, files.shapes[f"{prefix}.{i}.{x}.weight"], False)
                 for i in range(next(iter(module.parameters(recurse = False))).shape[0])
                 for x in ("gate_proj", "up_proj", "down_proj")
             ]
-        for index, layer, (rows, cols) in stored[prefix]:
+        for index, layer, (rows, cols), bias in stored[prefix]:
             if str(index) not in module._modules:
                 module.add_module(str(index), torch.nn.Module())
-            bias = f"{prefix}.{index}.{layer}.bias" in files.shapes
             module._modules[str(index)].add_module(
                 layer, torch.nn.Linear(cols, rows, bias = bias, device = "meta")
             )
+    if kept:
+        gpt_oss = type(model.get_submodule(kept[0])).__name__ == "GptOssExperts"
+        print(
+            "Unsloth: the experts of "
+            + (
+                "GPT-OSS stay in 16 bits in this format. `save_pretrained_gguf` writes its own 4-bit format."
+                if gpt_oss
+                else "this model stay in 16 bits in this format: Transformers only loads them as one tensor per layer."
+            ),
+            flush = True,
+        )
     return kept
 
 
@@ -412,7 +515,7 @@ def _fuse(modules):
 
 def plan(model, files):
     """({name in the files: module's name}, {module's name: (key, scheme)}, extra ignores)"""
-    names = _Names(files.where)
+    names = _Names(files.where, _loaded_names(model, files.where))
     todo, taken = {}, {}
     for name, module in model.named_modules():
         scheme = getattr(module, "quantization_scheme", None)
@@ -509,9 +612,120 @@ def _in_bf16(config):
     return config
 
 
+def own_linears(model):
+    """Subclasses of `Linear` with a forward of their own (routers, grouped layers): loaders only know quantized plain ones."""
+    import torch
+    return [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear)
+        and type(module).forward is not torch.nn.Linear.forward
+    ]
+
+
+def _both_names(names, live):
+    """File names for vLLM and model names for Transformers."""
+    out = []
+    for name in live:
+        out += [(names.find(f"{name}.weight") or name).removesuffix(".weight"), name]
+    return out
+
+
+def model_files(out):
+    """The weights of the export; a LoRA may lie beside them."""
+    return [
+        os.path.join(out, x)
+        for x in sorted(os.listdir(out))
+        if x.startswith("model") and x.endswith(".safetensors")
+    ]
+
+
+def names_of_the_source(model, folder, out):
+    """`oneshot` always writes gate_proj, up_proj and down_proj: gives experts in `out` the source's names (w1, w3, w2)."""
+    from safetensors.torch import load_file, save_file
+
+    leaves = {}
+    for transform in transforms(model):
+        if not any(
+            type(x).__name__ == "MergeModulelist" for x in getattr(transform, "operations", ())
+        ):
+            continue
+        stored = [x.split(".")[-2] for x in transform.source_patterns]
+        merged = transform.target_patterns[0].rpartition(".")[2]
+        ours = ["gate_proj", "up_proj"] if merged == "gate_up_proj" else [merged]
+        leaves.update(zip(ours, stored) if len(ours) == len(stored) else ())
+    if all(ours == stored for ours, stored in leaves.items()):
+        return
+    source = _loaded_names(model, _Files(folder).where)
+    new = {}
+    paths = model_files(out)
+    for path in paths:
+        for name, key in _loaded_names(model, [entry[0] for entry in _entries(path)]).items():
+            found = re.fullmatch(r"(.+\.\d+)\.(\w+)\.(\w+)", name)
+            there = found and source.get(f"{found[1]}.{leaves.get(found[2])}.weight")
+            if there:
+                new[key] = there.removesuffix("weight") + found[3]
+    for path in paths:
+        tensors = {new.get(key, key): x for key, x in load_file(path).items()}
+        save_file(tensors, f"{path}.new", metadata = {"format": "pt"})
+        del tensors
+        os.replace(f"{path}.new", path)
+    for path in (os.path.join(out, x) for x in os.listdir(out) if x.endswith(".index.json")):
+        with open(path, encoding = "utf-8") as file:
+            index = json.load(file)
+        index["weight_map"] = {new.get(k, k): v for k, v in index["weight_map"].items()}
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(index, file, indent = 2, sort_keys = True)
+
+
+def complete_ignore(model, folder, out):
+    """Adds the model's names, and layers compressed-tensors does not list, to what stays in 16 bits in `out`."""
+    path = os.path.join(out, "config.json")
+    with open(path, encoding = "utf-8") as file:
+        config = json.load(file)
+    ignore = config.get("quantization_config", {}).get("ignore")
+    if not isinstance(ignore, list):
+        return
+    keys = _Files(folder).where
+    names = [f"{x}.weight" for x in ignore if not x.startswith("re:")]
+    more = [name.removesuffix(".weight") for name in _loaded_names(model, names)]
+    more += _both_names(_Names(keys, _loaded_names(model, keys)), own_linears(model))
+    config["quantization_config"]["ignore"] = list(dict.fromkeys([*ignore, *more]))
+    with open(path, "w", encoding = "utf-8") as file:
+        json.dump(config, file, indent = 2)
+
+
+def lost_experts(model, out):
+    """The expert stacks of `model` that nothing in `out` fills: a loader would leave random numbers in them."""
+    keys = [entry[0] for path in model_files(out) for entry in _entries(path)]
+    filled = set(_loaded_names(model, keys) or keys)
+    joins = [x for x in transforms(model) if hasattr(x, "operations")]
+    for name in [x for x in filled if re.search(r"\.0\.\w+\.weight(_packed)?$", x)]:
+        for transform in joins:
+            new, hit = transform.rename_source_key(name.removesuffix("_packed"))
+            if hit is not None:
+                filled.add(new)
+                break
+    # Transformers splits the stacks of Llama 4 itself for these files.
+    lost = [
+        (kind, f"{name}.{param}")
+        for name, module in expert_stacks(model)
+        if (kind := type(module).__name__) != "Llama4TextExperts"
+        for param, _ in module.named_parameters(recurse = False)
+        if f"{name}.{param}" not in filled
+    ]
+    if any(kind in _STACKS for kind, _ in lost):
+        print(
+            "Unsloth: vLLM and Unsloth load the experts of this export. Transformers without Unsloth does not: it would fill "
+            "them with random numbers.",
+            flush = True,
+        )
+    return [name for kind, name in lost if kind not in _STACKS]
+
+
 def _write_config(model, files, folder, out, todo, more_ignore):
     from compressed_tensors.compressors import ModelCompressor
-    from compressed_tensors.quantization import QuantizationStatus, quant_config
+    from compressed_tensors.quantization import QuantizationStatus
 
     with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
         config = _in_bf16(json.load(file))
@@ -521,14 +735,12 @@ def _write_config(model, files, folder, out, todo, more_ignore):
         if name in todo:
             module.quantization_status = QuantizationStatus.COMPRESSED
     compressor = ModelCompressor.from_pretrained_model(model)
-    ignore = compressor.quantization_config.ignore
-    if hasattr(quant_config, "_map_to_checkpoint_names"):
-        # It writes the names of the files, which it only knows for a model that was loaded.
-        names = _Names(files.where)
-        ignore = [
-            (names.find(f"{x}.weight") or f"{x}.weight").removesuffix(".weight") for x in ignore
-        ]
-    compressor.quantization_config.ignore = [*ignore, *more_ignore]
+    names = _Names(files.where, _loaded_names(model, files.where))
+    # compressed-tensors leaves subclasses of `Linear` out of its list.
+    ignore = [*(compressor.quantization_config.ignore or ()), *own_linears(model)]
+    compressor.quantization_config.ignore = list(
+        dict.fromkeys([*_both_names(names, ignore), *more_ignore])
+    )
     compressor.update_config(out)
 
 
@@ -569,7 +781,11 @@ def export(
     _scheme_on(model, scheme, ignored(config, model, scheme))
     taken, todo, more_ignore = plan(model, files)
     # vLLM asks for one name per expert.
-    more_ignore += [f"re:{re.escape(name)}(\\..*)?$" for name in stacks]
+    names = _Names(files.where)
+    for name in stacks:
+        both = names.find(f"{name}.down_proj") or f"{name}.down_proj"
+        for x in dict.fromkeys((name, both.removesuffix(".down_proj"))):
+            more_ignore.append(f"re:{re.escape(x)}(\\..*)?$")
 
     partners = {}
     for group in _groups(todo, next(iter(todo.values()))[1]):

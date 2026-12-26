@@ -104,6 +104,34 @@ def test_stacked_experts_are_read_as_one_matrix_each(tmp_path, capsys):
             assert linear[f"{key}.{i}.{name}"].weight.shape == want.shape
 
 
+@pytest.mark.parametrize(
+    "kind, turned",
+    [
+        ("Llama4TextExperts", True),
+        ("Qwen3VLMoeTextExperts", True),
+        ("Qwen3VLMoeTextExperts", False),
+    ],
+)
+@pytest.mark.parametrize("outer, inner", [(8, 5), (8, 4), (6, 6)])
+def test_stacks_with_turned_matrices(tmp_path, kind, turned, outer, inner):
+    gate, up = torch.randn(2, 3, inner, outer)
+    down, key = torch.randn(3, outer, inner), "model.layers.0.mlp.experts"
+    stacks = {f"{key}.gate_up_proj": torch.cat([gate, up], 1), f"{key}.down_proj": down}
+    if turned:
+        stacks = {name: x.mT.contiguous() for name, x in stacks.items()}
+    files = _folder(tmp_path / "m", stacks)
+    assert shards._add_experts(_experts(kind, 3), files) == []
+    got = _read_all(files)
+    assert len(got) == 9
+    for i in range(3):
+        for name, want in (("gate_proj", gate[i]), ("up_proj", up[i]), ("down_proj", down[i])):
+            assert torch.equal(got[f"{key}.{i}.{name}.weight"], want)
+    if not turned:
+        turned_only = _folder(tmp_path / "n", stacks)
+        with pytest.raises(shards.CannotStream, match = "Llama4TextExperts"):
+            shards._add_experts(_experts("Llama4TextExperts", 3), turned_only)
+
+
 def test_only_the_files_of_the_checkpoint_are_read(tmp_path):
     folder = tmp_path / "m"
     old = {"b": torch.ones(1), "old": torch.ones(1)}
@@ -330,6 +358,57 @@ def test_a_layer_that_does_not_divide_into_groups_stays_in_16_bits(monkeypatch, 
     assert capsys.readouterr().out == ""
 
 
+_LATENT = dict(
+    num_key_value_heads = 2,
+    qk_nope_head_dim = 16,
+    qk_rope_head_dim = 16,
+    v_head_dim = 32,
+    kv_lora_rank = 32,
+    q_lora_rank = 32,
+    n_shared_experts = 1,
+    index_n_heads = 2,
+    index_head_dim = 32,
+    index_topk = 4,
+)
+_MOE = {
+    "gpt_oss": dict(num_local_experts = 3, num_experts_per_tok = 2),
+    "mixtral": dict(num_local_experts = 3, num_experts_per_tok = 2),
+    "granitemoe": dict(num_local_experts = 3, num_experts_per_tok = 2),
+    "llama4_text": dict(
+        num_local_experts = 3,
+        num_experts_per_tok = 2,
+        intermediate_size_mlp = 64,
+        interleave_moe_layer_step = 1,
+    ),
+    "deepseek_v4": dict(
+        _LATENT, moe_intermediate_size = 32, n_routed_experts = 3, num_experts_per_tok = 2
+    ),
+    "deepseek_v41": dict(
+        _LATENT,
+        moe_intermediate_size = 32,
+        n_routed_experts = 3,
+        num_experts_per_tok = 2,
+        first_k_dense_replace = 0,
+        o_lora_rank = 32,
+        o_groups = 2,
+        sliding_window = 16,
+        compress_ratios = [0, 0],
+        kv_source_layer_ids = [],
+        index_source_layer_ids = [],
+        candidate_source_layer_id = 0,
+        engram_layer_ids = (),
+        dspark_noise_token_id = None,
+        image_token_id = None,
+    ),
+    "muse_glimmer_text": dict(
+        num_key_value_heads = 2,
+        sliding_window = 16,
+        layer_types = ["sliding_attention", "full_attention"],
+    ),
+    "qwen3": {},
+}
+
+
 def _tiny(
     folder,
     kind,
@@ -349,14 +428,16 @@ def _tiny(
         pad_token_id = 0,
     )
     moe = dict(moe_intermediate_size = 32, num_experts = 3, num_experts_per_tok = 2)
-    if kind == "gpt_oss":
-        moe = dict(num_local_experts = 3, num_experts_per_tok = 2)
-    elif kind == "qwen3":
-        moe = {}
+    moe = _MOE.get(kind, moe)
     config = transformers.AutoConfig.for_model(kind, **(shared | moe | more))
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config).to(dtype)
+    with torch.no_grad():
+        for param in model.parameters():
+            if not param.isfinite().all() or param.abs().max() > 100:
+                param.normal_(std = 0.02)  # some classes leave a weight as it was allocated
     model.save_pretrained(folder)
+    return model
 
 
 def _run(
@@ -539,6 +620,118 @@ def test_a_gpt_oss_export_can_be_loaded(tmp_path, monkeypatch, capsys):
     if int(transformers.__version__.split(".")[0]) >= 5:
         with pytest.raises(RuntimeError, match = "merged_16bit"):
             _run(monkeypatch, tmp_path / "m", tmp_path / "p", "FP8_DYNAMIC", from_files = False)
+
+
+def _loads_right(model, folder):
+    """Every weight comes from the files, for the loader leaves random numbers where it finds none, and the model says the same."""
+    transformers = pytest.importorskip("transformers")
+    load = transformers.AutoModelForCausalLM.from_pretrained
+    got, info = load(folder, output_loading_info = True, dtype = torch.bfloat16)
+    assert not info["missing_keys"]
+    assert all("input_global_scale" in x for x in info["unexpected_keys"])
+    ids = torch.arange(1, 25)[None]
+    with torch.no_grad():
+        a, b = (x.eval()(input_ids = ids).logits.float().flatten() for x in (model, got))
+    assert torch.nn.functional.cosine_similarity(a, b, dim = 0) > 0.95
+
+
+def _transformers_5():
+    transformers = pytest.importorskip("transformers")
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("Transformers 4 loads one matrix per expert")
+    return transformers
+
+
+@pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16"])
+@pytest.mark.parametrize("kind", ["mixtral", "deepseek_v4", "llama4_text", "granitemoe"])
+def test_experts_with_other_names_or_as_stacks_load(tmp_path, monkeypatch, capsys, kind, scheme):
+    _llm_compressor(), _transformers_5()
+    try:
+        model = _tiny(tmp_path / "m", kind)
+    except (KeyError, ValueError):
+        pytest.skip(f"no {kind} in this Transformers")
+    tensors, config = _run(monkeypatch, tmp_path / "m", tmp_path / "o", scheme)
+    said = capsys.readouterr().out
+    assert "one at a time from the files" in said
+    _loads_right(model, tmp_path / "o")
+    # vLLM reads the names of the original checkpoint, and Llama 4 also with its stacks split.
+    source = {x.rpartition(".")[0] for x in load_file(tmp_path / "m" / "model.safetensors")}
+    new = {x.rpartition(".")[0] for x in tensors} - source
+    assert all(kind == "llama4_text" and ".experts." in x for x in new), new
+    routers = [n for n, m in model.named_modules() if n.endswith(("mlp.gate", "router"))]
+    assert not any(f"{x}.weight_scale" in tensors for x in routers)
+    if kind == "granitemoe":
+        assert "stay in 16 bits" in said and shards.experts_that_stay(model)
+    else:
+        assert sum(".experts." in x and x.endswith("weight_scale") for x in tensors) == 2 * 3 * 3
+        assert shards.experts_that_stay(model) == []
+        assert "lm_head" in config["quantization_config"]["ignore"]
+
+
+@pytest.mark.parametrize("kind", ["mixtral", "deepseek_v4"])
+def test_experts_with_other_names_load_after_an_export_of_the_whole_model(
+    tmp_path, monkeypatch, capsys, kind
+):
+    """As with calibration samples: llm-compressor gives its own names to the experts."""
+    _llm_compressor(), _transformers_5()
+    model = _tiny(tmp_path / "m", kind)
+    run = lambda name, files: _run(
+        monkeypatch, tmp_path / "m", tmp_path / name, "FP8_DYNAMIC", from_files = files
+    )
+    got, _ = run("o", False)
+    assert "one at a time" not in capsys.readouterr().out
+    want, _ = run("p", True)
+    assert got.keys() == want.keys()
+    _same(*({k: v for k, v in x.items() if ".experts." in k} for x in (got, want)))
+    _loads_right(model, tmp_path / "o")
+
+
+def test_experts_that_only_load_as_stacks_are_not_split(tmp_path, monkeypatch):
+    _llm_compressor(), _transformers_5()
+    model = _tiny(tmp_path / "m", "granitemoe")
+    with pytest.raises(RuntimeError, match = "granitemoe.*merged_16bit"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", from_files = False)
+    with pytest.raises(RuntimeError, match = "nvfp4a16"):
+        child.refuse_unloadable_experts(model)
+    child.refuse_unloadable_experts(_tiny(tmp_path / "n", "mixtral"))
+
+
+@pytest.mark.parametrize("kind", ["mixtral", "qwen3_moe"])
+def test_an_export_whose_experts_nobody_finds_is_deleted(tmp_path, monkeypatch, kind):
+    _llm_compressor(), _transformers_5()
+    _tiny(tmp_path / "m", kind)
+    changed = _load("_compressed_shards.py")
+    monkeypatch.setattr(child, "_shards", lambda: changed)
+    add = changed._Writer.add
+    other = lambda name: re.sub(r"(\.experts\.\d+)\.(\w+)\.", r"\1.x\2.", name)
+    monkeypatch.setattr(changed._Writer, "add", lambda self, name, x: add(self, other(name), x))
+    with pytest.raises(RuntimeError, match = "random numbers.*merged_16bit"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC")
+    assert not list((tmp_path / "o").glob("*.safetensors"))
+
+
+@pytest.mark.parametrize("kind", ["muse_glimmer_text", "deepseek_v41"])
+def test_model_classes_of_unsloth_are_exported_in_their_own_process(tmp_path, kind):
+    """The process does not import unsloth, so it did not know them."""
+    _llm_compressor(), _transformers_5()
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text(json.dumps({"model_type": kind}))
+    try:
+        assert child._register_own_model(str(tmp_path / "m"))
+        model = _tiny(tmp_path / "m", kind)
+    except (ImportError, KeyError):
+        pytest.skip(f"no {kind} with this Transformers")
+    run = subprocess.run(
+        [sys.executable, str(ROOT / "_compressed_quantize.py"), "--model", str(tmp_path / "m")]
+        + ["--scheme", "FP8_DYNAMIC", "--out", str(tmp_path / "o"), "--is-vlm"],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "one at a time from the files" in run.stdout
+    _loads_right(model, tmp_path / "o")
 
 
 @pytest.mark.parametrize("version, refused", [("4.57.6", False), ("5.27.1", True)])
