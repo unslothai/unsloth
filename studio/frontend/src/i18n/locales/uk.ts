@@ -8801,8 +8801,6 @@ export const uk = {
     loadingSelectedGguf: "Завантаження вибраної локальної моделі GGUF.",
     loadingDroppedGguf: "Завантаження перетягнутої локальної моделі GGUF.",
     replacingWithDroppedGguf: "Заміна на перетягнуту локальну модель GGUF.",
-    imageSnippet: "Зображення",
-    audioSnippet: "Аудіо",
     project: {
       newChatIn: "Новий чат у проєкті «{name}»",
       chats: "Чати",

@@ -215,6 +215,8 @@ def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
     assert files(True) == ordinary
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
     monkeypatch.setattr(fl.sys, "platform", "win32")
+    assert files(True) == [str(encoder), str(vae), saved]
+    monkeypatch.setattr(fl.sys, "platform", "darwin")
     assert files(True) == ordinary
     monkeypatch.setattr(fl.sys, "platform", "linux")
     monkeypatch.setenv(RESIDENT_ENV, "0")
@@ -222,6 +224,49 @@ def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
     monkeypatch.delenv(RESIDENT_ENV)
     C.note_rejected(saved)
     assert files(True) == ordinary
+
+
+def test_the_windows_page_list_and_card_room_hold_the_stored_build(base_dir, rdna, monkeypatch):
+    """Krea-2 on a Ryzen AI Max, second start: the open page read the 24.5 GB of 16-bit shards the load never opens."""
+    import json
+    from core.inference import card_room_ahead, page_read_ahead
+    from core.inference import diffusion_fast_load as fl
+
+    monkeypatch.setattr(fl, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.delenv(fl.PREFETCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH", raising = False)
+    monkeypatch.setattr(C, "_REJECTED", set())
+    root = Path(base_dir)
+    (root / "model_index.json").write_text(
+        json.dumps({"transformer": ["diffusers", "FluxTransformer2DModel"]})
+    )
+    dense = str(root / "transformer" / "diffusion_pytorch_model.safetensors")
+    saved = NC.save(
+        _build(base_dir, True),
+        _fam(),
+        NC.native_spec("int8", FAMILY, act_int8 = True),
+        base_repo = BASE,
+        source_base = base_dir,
+    )
+    rooms = []
+    monkeypatch.setattr(
+        card_room_ahead, "start", lambda paths, device, logger = None: rooms.append((paths, device))
+    )
+    load = page_read_ahead._Load("images", "me")
+    token = page_read_ahead._mine.set(load)
+    try:
+        fl.start_load_prefetch(
+            _fam(),
+            base_dir,
+            prequant_base_repo = BASE,
+            native_resident_act = True,
+            target = types.SimpleNamespace(device = "cuda", torch_device = "cuda:0"),
+            resident_with = ("te.safetensors",),
+        )
+    finally:
+        page_read_ahead._mine.reset(token)
+    assert load.files == [str(Path(saved).resolve())] and dense not in load.files
+    assert rooms == [([saved, "te.safetensors"], "cuda:0")]
 
 
 def test_weight_only_resident_build_keys_apart(base_dir, rdna, monkeypatch):

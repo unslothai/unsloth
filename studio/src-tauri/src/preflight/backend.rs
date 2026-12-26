@@ -312,6 +312,17 @@ pub(super) async fn backend_desktop_auth_status(
     }
 }
 
+pub(super) async fn probe_backend_port(port: u16, timeout: Duration) -> BackendProbe {
+    let Ok(client) = crate::loopback_http::client(timeout) else {
+        return BackendProbe::Missing;
+    };
+    let Some(health) = backend_health(&client, port).await else {
+        return BackendProbe::Missing;
+    };
+    let expected_studio_root_id = crate::desktop_backend_owner::read_expected_studio_root_id();
+    backend_desktop_auth_status(&client, port, &health, expected_studio_root_id.as_deref()).await
+}
+
 /// Callers pick from the result: launch may step over an unadoptable backend, a venv rewrite may not.
 pub(super) async fn probe_backend_ports(ignored_ports: &[u16]) -> Vec<BackendProbe> {
     let client = match crate::loopback_http::client(Duration::from_secs(2)) {

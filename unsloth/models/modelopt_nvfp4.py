@@ -9,6 +9,7 @@ global_scale): Linears expose ModelOpt names while loading, then global_scale = 
 MIXED_PRECISION exports (experts-only NVFP4 recipes such as Qwen4-35B-A3B-NVFP4) list each module in
 ``quantized_layers``: only the NVFP4 ones are packed, FP8 embedding tables load as FP8Embedding with their scale, and
 FP8 Linears (Nemotron-3-Super and Nemotron-3.5-Lightning: Mamba projections, shared experts) are decoded to 16 bit.
+So are MXFP8 Linears and an NVFP4 embedding table (Muse-Glimmer-1.5-30B: the image part, the token embeddings).
 """
 
 import fnmatch
@@ -37,6 +38,9 @@ _PLAN_ATTR = "_unsloth_modelopt_nvfp4_plan"
 _FP8_TABLES_ATTR = "_unsloth_modelopt_fp8_tables"
 _NVFP4_NAMES_ATTR = "_unsloth_modelopt_nvfp4_names"
 _FP8_LINEARS_ATTR = "_unsloth_modelopt_fp8_linears"
+_MXFP8_NAMES_ATTR = "_unsloth_modelopt_mxfp8_names"
+_BLOCKS_ATTR = "_unsloth_modelopt_blocks"
+_MXFP8_BLOCK = 32
 # Serialized with the config: a saved base checkpoint (compressed-tensors) has no other record of its FP8 tables.
 FP8_TABLES_SAVED_ATTR = "unsloth_fp8_embedding_tables"
 # text_only loads drop the VLM wrapper prefix from module names.
@@ -55,7 +59,8 @@ def _quant_block(quant):
 
 
 def _mixed_layers(quant) -> Optional[dict]:
-    """{module: "NVFP4" | "FP8"} of a MIXED_PRECISION export (NVFP4 group 16 + per-tensor FP8), else None."""
+    """{module: "NVFP4" | "FP8" | "MXFP8"} of a MIXED_PRECISION export (NVFP4 group 16, per-tensor FP8, MXFP8 group
+    32), else None."""
     layers = quant.get("quantized_layers")
     if layers is None:
         layers = _quant_block(quant).get("quantized_layers")
@@ -73,6 +78,8 @@ def _mixed_layers(quant) -> Optional[dict]:
         # W4A16_NVFP4 is the same weight format without activation scales, which are not used here.
         if algo in ("NVFP4", "W4A16_NVFP4") and group == 16:
             out[str(name)] = "NVFP4"
+        elif algo == "MXFP8" and int(spec.get("group_size") or _MXFP8_BLOCK) == _MXFP8_BLOCK:
+            out[str(name)] = "MXFP8"
         elif algo == "FP8" and not spec.get("group_size") and not spec.get("block_size"):
             # Per-tensor only: FP8Embedding applies one scalar weight_scale.
             out[str(name)] = "FP8"
@@ -250,7 +257,10 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
         ignore = quant.get("exclude_modules")
     if ignore is None:
         ignore = block.get("exclude_modules")
-    ignore = _ct_ignore(ignore or [], config)
+    # Muse-Spark: `exclude_modules` holds parts of names, `modules_to_not_convert` the modules they stand for.
+    ignore = _ct_ignore(
+        list(ignore or []) + list(quant.get("modules_to_not_convert") or []), config
+    )
     if mixed is not None:
         # Only the listed NVFP4 modules are packed: every other Linear keeps its 16-bit checkpoint weight.
         ignore.append(_only_these_linears([n for n, a in mixed.items() if a == "NVFP4"], config))
@@ -292,8 +302,10 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
         if fp8_tables:
             setattr(config, _FP8_TABLES_ATTR, fp8_tables)
         nvfp4 = _mixed_layers(_as_dict(plan_source) or {})
-        if nvfp4:
-            setattr(config, _NVFP4_NAMES_ATTR, sorted(n for n, a in nvfp4.items() if a == "NVFP4"))
+        for attr, algo in ((_NVFP4_NAMES_ATTR, "NVFP4"), (_MXFP8_NAMES_ATTR, "MXFP8")):
+            names = sorted(n for n, a in (nvfp4 or {}).items() if a == algo)
+            if names:
+                setattr(config, attr, names)
     except Exception:
         return None
     from .packed_expert_loader import install_packed_expert_loading
@@ -308,11 +320,11 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
     return plan
 
 
-def _header_keys(path):
+def _header_shapes(path):
     with open(path, "rb") as f:
         n = int.from_bytes(f.read(8), "little")
         header = json.loads(f.read(n))
-    return [k for k in header if k != "__metadata__"]
+    return {k: tuple(v["shape"]) for k, v in header.items() if k != "__metadata__"}
 
 
 def _files_from_name(config):
@@ -343,15 +355,15 @@ def _files_from_name(config):
 
 
 def _global_scale_index(files, suffix = ".weight_scale_2") -> dict:
-    """{checkpoint module prefix: (file, key)} for every ModelOpt ``weight_scale_2`` (or another scale)."""
+    """{checkpoint module prefix: (file, key, shape)} for every ModelOpt ``weight_scale_2`` (or another scale)."""
     out = {}
     for path in files:
         path = str(path)
         if not path.endswith(".safetensors"):
             return {}
-        for key in _header_keys(path):
+        for key, shape in _header_shapes(path).items():
             if key.endswith(suffix):
-                out[key[: -len(suffix)]] = (path, key)
+                out[key[: -len(suffix)]] = (path, key, shape)
     return out
 
 
@@ -470,17 +482,12 @@ def _expect_fp8_scales(model, files) -> None:
     linears = model.__dict__.get(_FP8_LINEARS_ATTR)
     if not linears:
         return
-    from safetensors import safe_open
-
     files = [str(f) for f in files or _files_from_name(model.config)]
     index = _global_scale_index(files, ".weight_scale")
     tails, plan = {}, []
     for name, module, hit in linears:
         where = index.get(hit) or _lookup(name, index, tails)
-        shape = None
-        if where is not None:
-            with safe_open(where[0], framework = "pt", device = "cpu") as f:
-                shape = tuple(f.get_slice(where[1]).get_shape())
+        shape = None if where is None else where[2]
         if shape not in ((), (1,)):
             raise RuntimeError(
                 f"Unsloth: the ModelOpt checkpoint stores `{hit}` in FP8, but not with one scale for the layer "
@@ -501,7 +508,7 @@ def _scale_fp8_linears(model) -> int:
 
     handles = {}
     with torch.no_grad():
-        for name, module, (path, key) in linears:
+        for name, module, (path, key, _) in linears:
             # The loaded copy was rounded to the model's dtype: read the exact one again.
             module._parameters.pop("weight_scale", None)
             weight = module.weight
@@ -521,22 +528,130 @@ def _scale_fp8_linears(model) -> int:
     return len(linears)
 
 
-def _refuse_nvfp4_tables(model, names) -> None:
-    """NVFP4 is decoded for Linears and expert stacks only: an NVFP4 embedding table would fail deep in the load."""
+def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
+    """Load the MXFP8 Linears and NVFP4 embedding tables in their stored form; `_decode_blocks` turns them into 16 bit."""
     renames = _rename_sets(model.config)
-    wanted = {v: name for name in names for v in _variants(name, renames)}
-    for mod_name, module in model.named_modules():
-        if not (
-            isinstance(module, torch.nn.Embedding)
-            or type(module).__name__ == "UnslothFrozenTableEmbedding"
-        ):
-            continue
-        hit = _name_hit(mod_name, wanted)
+    nvfp4, mxfp8 = (
+        {v: name for name in names for v in _variants(name, renames)}
+        for names in (nvfp4_names, mxfp8_names)
+    )
+    files = [str(f) for f in files or _files_from_name(model.config)]
+    scales = {}
+    tails = {}
+
+    def scale_of(name, hit, suffix):
+        if suffix not in scales:
+            scales[suffix] = _global_scale_index(files, suffix)
+        return scales[suffix].get(hit) or _lookup(
+            name, scales[suffix], tails.setdefault(suffix, {})
+        )
+
+    def expect(module, name, dtype, shape):
+        empty = torch.empty(shape, dtype = dtype, device = module.weight.device)
+        module.register_parameter(name, torch.nn.Parameter(empty, requires_grad = False))
+
+    plan, found = [], set()
+    for name, module in model.named_modules():
+        hit = _name_hit(name, mxfp8) if mxfp8 else None
         if hit is not None:
+            found.add(hit)
+            where = scale_of(name, hit, ".weight_scale_inv")
+            if type(module) is not torch.nn.Linear:
+                raise RuntimeError(
+                    f"Unsloth: the ModelOpt checkpoint stores `{hit}` ({type(module).__name__}) in MXFP8, which is "
+                    "supported for Linears only."
+                )
+            rows, cols = module.weight.shape
+            want = (rows, -(-cols // _MXFP8_BLOCK))
+            if where is None or where[2] != want:
+                raise RuntimeError(
+                    f"Unsloth: the ModelOpt checkpoint stores `{hit}` in MXFP8 with scales of shape "
+                    f"{where and where[2]} instead of {want}, so its weights cannot be read."
+                )
+            expect(module, "weight_scale_inv", torch.uint8, want)
+            plan.append((name, module, None))
+            continue
+        table = type(module).__name__ == "UnslothFrozenTableEmbedding"
+        if not table and not isinstance(module, torch.nn.Embedding):
+            continue
+        hit = _name_hit(name, nvfp4) if nvfp4 else None
+        if hit is None:
+            continue
+        where = scale_of(name, hit, ".weight_scale_2")
+        rows, cols = (0, 0) if table else module.weight.shape
+        if (
+            table
+            or where is None
+            or cols % 16
+            or getattr(model.config.get_text_config(), "tie_word_embeddings", False)
+        ):
             raise RuntimeError(
-                f"Unsloth: the ModelOpt checkpoint stores the embedding table `{hit}` in NVFP4, which is not "
-                "supported yet; only NVFP4 Linears / routed experts and FP8 embedding tables are."
+                f"Unsloth: the ModelOpt checkpoint stores the embedding table `{hit}` in NVFP4, which is supported "
+                "only for a table that is kept on the GPU and not shared with the output layer."
             )
+        dtype = module.weight.dtype
+        expect(module, "weight_scale_2", torch.float32, where[2])
+        expect(module, "weight_scale", torch.float32, (rows, cols // 16))
+        expect(module, "weight", torch.uint8, (rows, cols // 2))
+        plan.append((name, module, (where, dtype)))
+    missing = sorted(set(mxfp8_names) - found)
+    if missing:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Unsloth: MXFP8 layers %s of the ModelOpt checkpoint match no module of this model.",
+            missing[:8],
+        )
+    if plan:
+        model.__dict__[_BLOCKS_ATTR] = plan
+
+
+def _decode_blocks(model, rows = 8192) -> int:
+    plan = model.__dict__.pop(_BLOCKS_ATTR, None)
+    if not plan:
+        return 0
+    from safetensors import safe_open
+    from ..kernels.nvfp4 import nvfp4_dequantize
+
+    with torch.no_grad():
+        for name, module, table in plan:
+            params = module._parameters
+            weight = module.weight
+            if weight.device.type == "meta":
+                raise RuntimeError(
+                    f"Unsloth: `{name}` is stored in 8 or 4 bit and the device_map offloads it to disk before it is "
+                    "decoded. Keep the whole model on the GPU, or load a 16-bit version."
+                )
+            if table is None:
+                # E8M0: the code is the exponent of a power of two, 255 is NaN (no weight uses it).
+                scale = torch.exp2(params.pop("weight_scale_inv").float() - 127.0)
+                scale = scale.repeat_interleave(_MXFP8_BLOCK, 1)[:, : weight.shape[1]]
+                values = scale.mul_(weight.float())
+                if weight.dtype.is_floating_point and weight.element_size() > 1:
+                    weight.data.copy_(values)
+                else:
+                    module.weight = torch.nn.Parameter(
+                        values.to(torch.bfloat16), requires_grad = False
+                    )
+                continue
+            (path, key, _), dtype = table
+            scale = params.pop("weight_scale")
+            params.pop("weight_scale_2")
+            # The loaded copy may have been rounded to the model's dtype: read the exact one.
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                total = f.get_tensor(key).to(device = weight.device, dtype = torch.float32).reshape(1)
+            total = torch.reciprocal(total)
+            out = torch.empty(
+                (weight.shape[0], weight.shape[1] * 2), dtype = dtype, device = weight.device
+            )
+            for i in range(0, len(out), rows):
+                part = weight.data[i : i + rows], scale[i : i + rows].float()
+                out[i : i + rows] = nvfp4_dequantize(*part, total, dtype = dtype)
+            module.weight = torch.nn.Parameter(out, requires_grad = False)
+    tables = sum(table is not None for *_, table in plan)
+    print(
+        f"Unsloth: decoded {len(plan) - tables} ModelOpt MXFP8 Linears and {tables} NVFP4 embedding tables to 16 bit."
+    )
+    return len(plan)
 
 
 def arm_saved_fp8_tables(config) -> bool:
@@ -556,8 +671,9 @@ def _before_loading(model, checkpoint_files):
     if config is None:
         return
     nvfp4_names = config.__dict__.pop(_NVFP4_NAMES_ATTR, None)
-    if nvfp4_names:
-        _refuse_nvfp4_tables(model, nvfp4_names)
+    mxfp8_names = config.__dict__.pop(_MXFP8_NAMES_ATTR, None)
+    if nvfp4_names or mxfp8_names:
+        _expect_blocks(model, nvfp4_names or [], mxfp8_names or [], checkpoint_files)
     tables = config.__dict__.pop(_FP8_TABLES_ATTR, None)
     if not tables:
         # Loads that re-read config.json (no `config =`) only carry the serialized record.
@@ -572,7 +688,9 @@ def _before_loading(model, checkpoint_files):
     if checkpoint_files and not index:
         return
     renamed = []
+    tails = {}
     for name, module in _quantized_linears(model):
+        where = _lookup(name, index, tails) if index else None
         params = module._parameters
         packed = params.pop("weight_packed")
         glob_scale = params.pop("weight_global_scale")
@@ -580,7 +698,10 @@ def _before_loading(model, checkpoint_files):
         module.register_parameter(
             "weight_scale_2",
             torch.nn.Parameter(
-                torch.empty((), dtype = torch.float32, device = glob_scale.device),
+                # Mostly a scalar; some exports store one value in a list.
+                torch.empty(
+                    where[2] if where else (), dtype = torch.float32, device = glob_scale.device
+                ),
                 requires_grad = False,
             ),
         )
@@ -591,6 +712,7 @@ def _before_loading(model, checkpoint_files):
 
 def _after_loading(model):
     _scale_fp8_linears(model)
+    _decode_blocks(model)
     plan = model.__dict__.pop(_PLAN_ATTR, None)
     if not plan:
         return 0
@@ -609,7 +731,7 @@ def _after_loading(model):
             loaded = params.pop("weight_scale_2")
             where = _lookup(name, index, tails) if index else None
             if where is not None:
-                path, key = where
+                path, key, _ = where
                 if path not in handles:
                     handles[path] = safe_open(path, framework = "pt", device = "cpu")
                 ws2 = handles[path].get_tensor(key)

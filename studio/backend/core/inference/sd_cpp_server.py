@@ -35,6 +35,7 @@ from core.inference.sd_cpp_engine import (
     runtime_env,
 )
 from core.inference.sd_cpp_lora_copies import KeptLoraCopies
+from utils import gpu_stop
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
     adopt_pid,
@@ -625,6 +626,7 @@ class SdCppServer:
             logger.warning("error terminating sd-server: %s", exc)
         finally:
             forget_pid(pid)
+            gpu_stop.wake_card_if_it_worked(pid)
             self._process = None
             self.port = None
             if self._stdout_thread is not None:
@@ -722,6 +724,8 @@ class SdCppServer:
                 raise SdCppCancelled("sd-server generation was cancelled.")
             raise RuntimeError("sd-server is not running.")
 
+        pid = getattr(self._process, "pid", None)
+        gpu_stop.begin_work(pid)
         self._step_listener = on_step
         self.model_dropped = False
         job_mark = self._lines_seen
@@ -735,6 +739,8 @@ class SdCppServer:
                 )
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
                 raise RuntimeError(self._died_message(f"{kind} submit", exc)) from exc
+            if resp.status_code not in (200, 202):
+                gpu_stop.end_work(pid)
             if resp.status_code == 429:
                 raise RuntimeError("sd-server job queue is full (HTTP 429).")
             if resp.status_code not in (200, 202):
@@ -807,6 +813,8 @@ class SdCppServer:
                         f"sd-server job status returned an unexpected response type: {type(jd)}"
                     )
                 status = jd.get("status")
+                if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
+                    gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:
                     return decode(jd)
                 if status == _TERMINAL_FAIL:

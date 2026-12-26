@@ -23,7 +23,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
-from . import config
+from . import config, pdf_worker
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,39 @@ def mupdf_serialized(fn):
             return fn(*args, **kwargs)
 
     return locked
+
+
+def mupdf_isolated(failed = None, seconds: float | None = None):
+    def isolate(fn):
+        serialized = mupdf_serialized(fn)
+
+        @functools.wraps(fn)
+        def isolated(*args, **kwargs):
+            if pdf_worker.here():
+                return serialized(*args, **kwargs)
+            try:
+                return pdf_worker.call(isolated, args, kwargs, seconds)
+            except pdf_worker.PdfStopped as exc:
+                if failed is None:
+                    raise
+                logger.warning("%s: %s", fn.__name__, exc)
+                return failed(*args)
+
+        return isolated
+
+    return isolate
+
+
+def _without_stopped_pages(read, failed):
+    skip: frozenset[int] = frozenset()
+    while True:
+        try:
+            return read(skip)
+        except pdf_worker.PdfStopped as exc:
+            logger.warning("left out: %s", exc)
+            if exc.page is None or exc.page in skip or len(skip) == 3:
+                return failed
+            skip |= {exc.page}
 
 
 @dataclass(frozen = True)
@@ -855,8 +888,26 @@ def _text_on_drawings_kept():
         pymupdf_rag.is_significant = is_significant
 
 
+# Finding tables takes seconds per 10,000 drawings; maps and CAD plans have more and are read without tables.
+_MAX_PAGE_DRAWINGS = 100_000
+
+
+def _too_many_drawings(doc, number: int) -> bool:
+    try:
+        drawings = sum("path" in entry[0] for entry in doc[number].get_bboxlog())
+    except Exception:  # noqa: BLE001 - an unreadable page is reported by its reader
+        return False
+    if drawings > _MAX_PAGE_DRAWINGS:
+        logger.warning("Page %d has %d drawings: read without tables", number + 1, drawings)
+    return drawings > _MAX_PAGE_DRAWINGS
+
+
 @_text_on_drawings_kept()
-def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
+def _pdf_markdown(
+    doc,
+    pages: range | None = None,
+    plain: frozenset[int] = frozenset(),
+) -> list[str] | None:
     """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
     so the caller falls back to plain PyMuPDF text."""
     try:
@@ -865,7 +916,12 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
         return None
     try:
         kwargs = {"page_chunks": True, "show_progress": False, "ignore_images": True}
-        indices = list(range(doc.page_count) if pages is None else pages)
+        wanted = list(range(doc.page_count) if pages is None else pages)
+        indices = [i for i in wanted if i + 1 not in plain and not _too_many_drawings(doc, i)]
+        if len(indices) < len(wanted):
+            pages = indices
+        if not indices:
+            return [""] * len(wanted)
         scans = {i for i in indices if _image_covers_a_corner(doc, i)}
         if _table_guard_enabled(pymupdf4llm):
             calls = [(indices, True)]
@@ -899,10 +955,10 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
     except Exception:  # noqa: BLE001 - never let Markdown extraction break ingestion
         logger.warning("pymupdf4llm extraction failed; using plain text", exc_info = True)
         return None
-    expected_pages = doc.page_count if pages is None else len(pages)
-    if not isinstance(chunks, list) or len(chunks) != expected_pages:
+    if not isinstance(chunks, list) or len(chunks) != len(indices):
         return None
-    return [str(c.get("text") or "") for c in chunks]
+    texts = {i: str(c.get("text") or "") for i, c in zip(indices, chunks)}
+    return [texts.get(i, "") for i in wanted]
 
 
 def _pdf_form_field_lines(page) -> list[str]:
@@ -1060,13 +1116,31 @@ def _lines_beside_tables_kept():
         pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
 
 
-@mupdf_serialized
-@_lines_beside_tables_kept()
 def _pdf(
     source: str | bytes,
     want_images: bool,
     max_pages: int | None = None,
     first_page: int = 0,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    plain: frozenset[int] = frozenset()
+    while True:
+        try:
+            return _read_pdf(source, want_images, max_pages, first_page, plain)
+        except pdf_worker.PdfStopped as exc:
+            if plain is None or exc.page in plain:
+                raise
+            logger.warning("read again as plain text: %s", exc)
+            plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+@mupdf_isolated()
+@_lines_beside_tables_kept()
+def _read_pdf(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
 ) -> tuple[list[Page], list[ParsedImage], int]:
     import fitz
 
@@ -1084,8 +1158,10 @@ def _pdf(
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
         )
-        if not config.PDF_MARKDOWN:
+        if not config.PDF_MARKDOWN or plain is None:
             md = None
+        elif plain:
+            md = _pdf_markdown(doc, page_numbers, plain)
         elif max_pages is None and not first_page:
             md = _pdf_markdown(doc)
         else:
@@ -1159,7 +1235,7 @@ def parse_pdf_bytes(
     return pages, total_pages
 
 
-@mupdf_serialized
+@mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
     """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf
@@ -1226,7 +1302,6 @@ def _figure_boxes(
     return keep
 
 
-@mupdf_serialized
 def pages_with_figures(
     path: str,
     *,
@@ -1237,6 +1312,16 @@ def pages_with_figures(
 ) -> list[int]:
     """1-based pages with a figure region, for tiling; exclude_pages, already OCR'd whole, are skipped."""
     exclude = exclude_pages or set()
+    return _without_stopped_pages(
+        lambda skip: _find_figure_pages(path, max_pages, min_area_frac, min_side, exclude | skip),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _find_figure_pages(
+    path: str, max_pages: int, min_area_frac: float, min_side: float, exclude: set[int]
+) -> list[int]:
     try:
         import pymupdf
     except Exception:
@@ -1250,7 +1335,10 @@ def pages_with_figures(
         for i, page in enumerate(doc):
             if (i + 1) in exclude:
                 continue
-            if _figure_boxes(page, min_area_frac = min_area_frac, min_side = min_side):
+            # A map or a plan is one figure.
+            if _too_many_drawings(doc, i) or _figure_boxes(
+                page, min_area_frac = min_area_frac, min_side = min_side
+            ):
                 pages.append(i + 1)
                 if len(pages) >= max_pages:
                     break
@@ -1267,7 +1355,6 @@ def fitting_dpi(rect, dpi: int) -> int:
     return max(1, int(dpi * (config.IMAGE_MAX_PIXELS / pixels) ** 0.5))
 
 
-@mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
     page_numbers,
@@ -1284,6 +1371,32 @@ def render_pdf_figure_tiles(
     wanted = [int(n) for n in page_numbers]
     if not wanted:
         return []
+    return _without_stopped_pages(
+        lambda skip: _render_figure_tiles(
+            path,
+            [n for n in wanted if n not in skip],
+            dpi,
+            rows,
+            cols,
+            overlap,
+            fullpage,
+            max_tiles,
+        ),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _render_figure_tiles(
+    path: str,
+    wanted: list[int],
+    dpi: int,
+    rows: int,
+    cols: int,
+    overlap: float,
+    fullpage: bool,
+    max_tiles: int,
+) -> list[ParsedImage]:
     rows, cols = max(1, int(rows)), max(1, int(cols))
     try:
         import pymupdf
@@ -1337,7 +1450,9 @@ def render_pdf_figure_tiles(
         doc.close()
 
 
-@mupdf_serialized
+_RENDER_BATCH = 20
+
+
 def render_pdf_pages(
     path: str,
     page_numbers,
@@ -1345,9 +1460,17 @@ def render_pdf_pages(
     dpi: int = 150,
 ) -> dict[int, bytes]:
     """Renders whole 1-based pages to PNG for scanned-page OCR; failures skip the page, never raise."""
-    wanted = {int(n) for n in page_numbers}
-    if not wanted:
-        return {}
+    wanted = sorted({int(n) for n in page_numbers})
+    out: dict[int, bytes] = {}
+    # In parts: the pictures of a long scan together would reach the reader's memory limit.
+    for start in range(0, len(wanted), _RENDER_BATCH):
+        part = set(wanted[start : start + _RENDER_BATCH])
+        out |= _without_stopped_pages(lambda skip: _render_pages(path, part - skip, dpi), {})
+    return out
+
+
+@mupdf_isolated()
+def _render_pages(path: str, wanted: set[int], dpi: int) -> dict[int, bytes]:
     try:
         import pymupdf
     except Exception:
