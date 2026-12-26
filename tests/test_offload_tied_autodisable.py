@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tied embeddings turn offload_embedding off instead of raising: unslothai/unsloth#13388."""
+"""Tied embeddings turn offload_embedding off instead of raising; Windows and WSL offload too (unslothai/unsloth#13388)."""
 
 import ast, os, runpy, types
 from contextlib import contextmanager

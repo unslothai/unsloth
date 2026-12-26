@@ -69,5 +69,6 @@ def test_a_chain_of_4bit_layers_stays_on_the_short_launch(monkeypatch, hip):
     for _ in range(steps):
         for W, absmax in weights:
             rerun = nf4.dequantize_nf4_planned(W, absmax, None, None, None, code, 64, 1, out)
+            # On ROCm a plan would never run, only keep the weight's memory alive.
             assert (rerun is None) is hip
     assert (kernel.own, kernel.short) == (1, layers * steps - 1)
