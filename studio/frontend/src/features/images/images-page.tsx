@@ -172,6 +172,7 @@ import {
   ComposerPictures,
   CreateDock,
   CreateHeader,
+  CreateNews,
   CreatePanel,
   type CreateTool,
   type DropTarget,
@@ -7332,6 +7333,7 @@ export function ImagesPage({
       className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
       {active && <GuidedTour {...tour.tourProps} />}
+      <CreateNews kind="images" active={active} />
       {pageMode === "train" && (
         <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
       )}
@@ -7354,7 +7356,7 @@ export function ImagesPage({
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} train={tools.apart} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>

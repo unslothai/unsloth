@@ -3,6 +3,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { useImageCatalog } from "@/features/media-catalog/use-media-catalog";
+import { modelDisplayName } from "@/features/model-picker";
+import { curatedDisplayNameFor } from "@/features/model-picker/components/model-selector/model-catalog";
+import { withLoadedPrecision } from "@/features/model-picker/components/model-selector/loaded-precision-trigger";
+import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
+import { loadedTransformerPrecisionLabel } from "@/lib/resolved-precision";
+
 import {
   type ChatImageModel,
   type DiffusionConditioning,
@@ -30,26 +37,28 @@ const PICK_KEY = "unsloth_image_edit_model";
 const EDIT_TIER = 1024;
 const LEAST_TIER = 512;
 
-const shortName = (repo: string) => (repo.split(/[\\/]/).pop() ?? repo).replace(/-GGUF$/i, "");
-
 type EditWorkflow = "edit" | "reference";
 
 export function editWorkflow(workflows: readonly string[] | null | undefined): EditWorkflow | null {
   return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
 }
 
-function loadedModel(status: DiffusionStatus | null): EditModel | null {
+type NameOf = (repo: string) => string;
+
+function loadedModel(status: DiffusionStatus | null, nameOf: NameOf): EditModel | null {
   if (!status?.loaded || status.yours === false || !editWorkflow(status.workflows)) return null;
-  const name = status.display_repo_id ?? status.repo_id ?? "";
-  return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label: shortName(name), detail: status.gguf_variant ?? null, status };
+  const name = nameOf(status.display_repo_id ?? status.repo_id ?? "");
+  const { name: label } = withLoadedPrecision({ name }, loadedTransformerPrecisionLabel(status));
+  return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label, detail: status.gguf_variant ?? null, status };
 }
 
 export function editModels(
   status: DiffusionStatus | null,
   downloaded: readonly ChatImageModel[],
   connected: readonly ConnectedImageModel[],
+  nameOf: NameOf,
 ): EditModel[] {
-  const loaded = loadedModel(status);
+  const loaded = loadedModel(status, nameOf);
   return [
     ...(loaded ? [loaded] : []),
     ...downloaded
@@ -57,7 +66,7 @@ export function editModels(
       .map((source): EditModel => ({
         kind: "downloaded",
         id: `local:${source.model_path}:${source.gguf_filename ?? ""}`,
-        label: shortName(source.name),
+        label: nameOf(source.repo_id ?? source.name),
         detail: source.quant,
         source,
       })),
@@ -90,6 +99,15 @@ export function useEditModels(busy: boolean) {
   const [picked, setPicked] = useState(readPick);
   const { models: connected } = useImageConnections();
   const arriving = useEditDownload((state) => state.now);
+  const catalog = useImageCatalog();
+  const host = useHostClass();
+  const dense = useDenseQuantSchemes();
+  const slow = useSlowMediaRows();
+  // The names the Images prompt bar shows.
+  const nameOf = useCallback(
+    (repo: string) => curatedDisplayNameFor(repo, catalog, host, dense, slow) ?? modelDisplayName(repo),
+    [catalog, host, dense, slow],
+  );
   const refresh = useCallback(async () => {
     const [now, onDisk] = await Promise.allSettled([getDiffusionStatus(), listChatImageModels(true)]);
     if (now.status === "fulfilled") setStatus(now.value);
@@ -100,8 +118,8 @@ export function useEditModels(busy: boolean) {
     if (!busy && !arriving) void refresh();
   }, [busy, arriving, refresh]);
   const models = useMemo(
-    () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected)],
-    [arriving, status, downloaded, connected],
+    () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected, nameOf)],
+    [arriving, status, downloaded, connected, nameOf],
   );
   const model = models.find((option) => option.id === picked) ?? models[0] ?? null;
   const pick = (id: string) => {

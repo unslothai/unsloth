@@ -57,6 +57,7 @@ import {
   ComposerPictures,
   CreateDock,
   CreateHeader,
+  CreateNews,
   CreatePanel,
   type DropTarget,
   type DroppedPicture,
@@ -4571,6 +4572,7 @@ function VideoGenerator({
     >
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
+      <CreateNews kind="video" active={active} />
       <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
       <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
       <Dialog
@@ -4642,7 +4644,7 @@ function VideoGenerator({
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {pageMode === "create" && <WallControls kind="video" />}
+        {pageMode === "create" && <WallControls kind="video" train={tools.apart} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>

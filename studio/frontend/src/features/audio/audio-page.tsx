@@ -21,6 +21,7 @@ import {
   ComposerChipsSlot,
   CreateDock,
   CreateHeader,
+  CreateNews,
   CreatePanel,
   MediaWall,
   WallViewer,
@@ -1984,6 +1985,7 @@ export function AudioPage({
     >
       {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
+      <CreateNews kind="audio" active={active} />
       <SaveVoiceDialog
         open={active && savingVoice}
         onOpenChange={setSavingVoice}
@@ -2006,7 +2008,7 @@ export function AudioPage({
       />
       <CreateHeader kind="audio" tools={tools} onHome={stageShown ? showWall : undefined}
       >
-        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} train={tools.apart} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>

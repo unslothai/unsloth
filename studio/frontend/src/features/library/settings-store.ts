@@ -59,11 +59,18 @@ export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 
 export const CARD_COLUMNS: Record<
   LibrarySettings["cardSize"],
-  { minWidth: number; max: number; wideMinWidth: number }
+  { minWidth: number; max: number; wideMinWidth?: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
   medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
+};
+
+/** Pictures on their own: a column fewer than cards, however wide the page. */
+export const PICTURE_COLUMNS: typeof CARD_COLUMNS = {
+  small: { minWidth: 105, max: 5 },
+  medium: { minWidth: 130, max: 4 },
+  large: { minWidth: 175, max: 3 },
 };
 
 export type LibraryView = "grid" | "list";
