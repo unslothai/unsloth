@@ -176,8 +176,7 @@ def resolve_microbatches(
     batch_size,
     train = True,
 ):
-    """(n_microbatches, padded rows) for a batch of `batch_size` rows; padded rows are filler without loss. The
-    default may be fewer than 2 x pp (pp_pieces.py)."""
+    """(n_microbatches, padded rows) for `batch_size` rows; padded rows add no loss. The default may be below 2 x pp."""
     layout = getattr(stage, "env_layout", None)
     explicit = layout.microbatches if layout is not None else None
     want = int(explicit or stage.n_microbatches)
@@ -1459,8 +1458,7 @@ def _fold_plan(
     cap,
     launch = 0,
 ):
-    """Minimises the sum of (m + p - 1) x (padded length + launch) over steps of m micro-batches; `lengths` is
-    descending. launch: tokens whose work takes as long as one micro-batch's launches (pp_pieces.launch_tokens)."""
+    """Minimises sum of (m + p - 1) x (padded length + launch) over steps of m micro-batches; `lengths` descending."""
     rows = len(lengths)
     units = -(-rows // rows_per_mb)
     best = [(0.0, 0)] + [(float("inf"), 0)] * units
@@ -1752,8 +1750,7 @@ def _pack_plan(
     launch = 0,
     limit = None,
 ):
-    """(cost, m, width, bin of each length) or None; cost is (max(m, floor) + p - 1) x (width + launch) as in
-    _fold_plan. limit: the largest width (default: per_mb documents of the longest)."""
+    """(cost, m, width, bin of each length) or None. limit: largest width (default: per_mb x longest length)."""
     if not lengths:
         return None
     total, longest = sum(lengths), lengths[0]

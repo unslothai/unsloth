@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The default number of micro-batches of a pipeline step (models/pp_pieces.py): what it chooses, that both stages
-choose the same, and that training with it equals one process. CPU gloo, the free memory and the work are made up."""
-
 import types
 
 import pytest
@@ -12,7 +9,6 @@ from tests import pp_gloo_train
 from tests.pp_gloo_train import checkpoint, same_training, train
 
 GIB = 1 << 30
-# The ranks' free memory and the work of a layer, and a record of the micro-batches that really ran.
 PATCH = """
 from unsloth.models import pp_native, pp_pieces
 free = [float(x) for x in os.environ["TEST_FREE_GIB"].split(",")][int(os.environ.get("RANK", "0"))]
@@ -56,11 +52,11 @@ def _two(
 @pytest.mark.parametrize(
     "free, launch, env, want",
     [
-        ("64,64", 4e10, {}, 1),  # little work: one micro-batch
-        ("64,64", 1e3, {}, 4),  # much work: the stages overlap
+        ("64,64", 4e10, {}, 1),
+        ("64,64", 1e3, {}, 4),
         ("64,2.0001", 4e10, {}, 4),  # one stage without memory keeps the default on both
-        ("64,64", 4e10, {"UNSLOTH_PP_MICROBATCHES": "2"}, 2),  # a count somebody set stays
-        ("64,64", 4e10, {"UNSLOTH_PP_SCHEDULE": "1f1b"}, 4),  # so does a schedule
+        ("64,64", 4e10, {"UNSLOTH_PP_MICROBATCHES": "2"}, 2),
+        ("64,64", 4e10, {"UNSLOTH_PP_SCHEDULE": "1f1b"}, 4),
     ],
 )
 def test_a_padded_batch(free, launch, env, want, tmp_path, monkeypatch):
@@ -70,7 +66,7 @@ def test_a_padded_batch(free, launch, env, want, tmp_path, monkeypatch):
 
 def test_an_accumulation_window_runs_at_most_one_micro_batch_per_batch(tmp_path, monkeypatch):
     ran = _two(tmp_path, monkeypatch, gradient_accumulation_steps = 3)
-    assert len(ran) == 3 and max(ran) <= 3, ran  # by default up to 12 a step, one for each row
+    assert len(ran) == 3 and max(ran) <= 3, ran
 
 
 @pytest.mark.parametrize("mode", ["padding_free", "packing"])
@@ -84,12 +80,12 @@ def test_packed_rows(mode, tmp_path, monkeypatch):
 
 
 def test_the_count_follows_the_measured_step_times():
-    """Two RTX 3090, 4 rows, seconds per step with 1, 2 and 4 micro-batches; multiply-adds of a layer per token."""
+    """Two RTX 3090, 4 rows, seconds per step for 1, 2 and 4 micro-batches (Qwen4; Gemma 4 MoE)."""
     from unsloth.models.pp_pieces import LAUNCH_WORK_EXPERTS, pieces_worth
     for work, tokens, seconds in (
-        (81e6, 2600, {1: 0.272, 2: 0.296, 4: 0.419}),  # Qwen4
+        (81e6, 2600, {1: 0.272, 2: 0.296, 4: 0.419}),
         (81e6, 5120, {1: 0.484, 2: 0.456, 4: 0.521}),
-        (103e6, 5120, {1: 0.567, 2: 0.538, 4: 0.607}),  # Gemma 4 MoE
+        (103e6, 5120, {1: 0.567, 2: 0.538, 4: 0.607}),
     ):
         best = min(seconds, key = seconds.get)
         assert pieces_worth(work * tokens / LAUNCH_WORK_EXPERTS, seconds, 2) == best
@@ -141,11 +137,11 @@ def test_later_batches_keep_the_rows_of_a_micro_batch():
     "lengths, max_length, want",
     [
         ([100] * 40, 2048, 1),
-        ([100] * 39 + [300], 2048, 2),  # the longest row decides what fits, wherever it comes
+        ([100] * 39 + [300], 2048, 2),
         ([100] * 39 + [9000], 2048, 4),
-        ([100] * 39 + [9000], 200, 1),  # cut to max_length
+        ([100] * 39 + [9000], 200, 1),
         (None, 2048, 4),  # a stream: full rows
-        (None, None, 4),  # and nothing cuts them
+        (None, None, 4),
     ],
 )
 def test_the_longest_row_of_the_dataset_must_fit(lengths, max_length, want, monkeypatch):
@@ -199,7 +195,7 @@ def test_a_second_trainer_on_the_model_plans_for_its_own_rows(monkeypatch):
 def test_documents_stay_within_the_memory_that_was_checked(
     pieces, rows, packs, one_step, monkeypatch
 ):
-    """Two packed rows of 2048 tokens. Documents that cannot be packed are padded to the longest of them."""
+    """Rows of 2048 tokens; documents that cannot be packed are padded to the longest of them."""
     from unsloth.models import pp_env
 
     monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: packs)
@@ -216,7 +212,7 @@ def test_documents_stay_within_the_memory_that_was_checked(
     held = rows * 2048
     tokens, m = largest(_stage(_unsloth_pieces = (pieces, rows, 10**6, held)))
     if packs:
-        assert m == pieces and tokens <= held  # still as few as planned
+        assert m == pieces and tokens <= held
     else:
         assert tokens <= max(held, largest(_stage())[0])
 
@@ -228,11 +224,8 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
     assert (
         pp_env._pack_plan(lengths, 4, 2, 1, None)[1] > 2
     )  # overlap alone: more, smaller micro-batches
-    assert pp_env._pack_plan(lengths, 4, 2, 1, None, 10**6)[1:3] == (
-        2,
-        400,
-    )  # as large as they may be
-    for launch in (0, 50, 1000):  # the plan of a window and its cost count the same turns
+    assert pp_env._pack_plan(lengths, 4, 2, 1, None, 10**6)[1:3] == (2, 400)
+    for launch in (0, 50, 1000):
         plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
         assert plan == [(0, 8, 4)]
         assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)

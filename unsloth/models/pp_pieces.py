@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""How many micro-batches a pipeline parallel step runs as (UNSLOTH_PP_MICROBATCHES unset).
-
-More micro-batches let the stages overlap, but each one launches every layer again. Chosen once per trainer, before its
-first step (a later change compiles the layers again), from the usual row length of the dataset; a micro-batch of its
-longest rows must fit the free memory of every stage."""
+"""Micro-batches per pipeline step when UNSLOTH_PP_MICROBATCHES is unset, chosen once per trainer before its first step
+(a later change compiles the layers again)."""
 
 import torch
 
-# Multiply-adds in one layer that take as long as launching it once more; mixtures of experts launch more kernels.
+# Multiply-adds worth one more launch of a layer; mixtures of experts launch more kernels.
 LAUNCH_WORK = 4e10
 LAUNCH_WORK_EXPERTS = 1.6e11
 _PLAN = "_unsloth_pieces"
@@ -17,7 +14,6 @@ _RESERVE = 2 << 30
 
 
 def layer_work(layer, config):
-    """Work of one decoder layer per token, in launches of that layer; of the experts, those a token visits count."""
     work, experts = 0, False
     for name, module in layer.named_modules():
         path = set(name.split("."))
@@ -42,8 +38,6 @@ def pieces_worth(
     stages,
     batches = 1,
 ):
-    """Of `counts`, the micro-batches per batch that take the least time. `work`: layer_work times the batch's tokens;
-    `batches` run in one step (gradient accumulation). m micro-batches pass p stages in m + p - 1 turns."""
     return min(sorted(counts), key = lambda m: (m * batches + stages - 1) * (1 + work / m))
 
 
@@ -70,8 +64,8 @@ def _usable_bytes(stage):
 
 
 def _tokens_that_fit(stage, config):
-    """Tokens of one micro-batch the free memory takes for sure: 256 values of the hidden size per token in one layer
-    (measured: up to 200), the logits where the loss needs them whole, gradients and optimizer state."""
+    """Tokens of one micro-batch the free memory takes for sure: 512 bytes per hidden unit and token in one layer
+    (256 values of 2 bytes, measured up to 200), the logits if the loss needs them whole, gradients, optimizer state."""
     from .pp_native import _is_causal_lm_loss
 
     inner = stage.parts.inner
@@ -86,8 +80,7 @@ def _tokens_that_fit(stage, config):
 
 
 def _row_tokens(trainer, rows, length):
-    """(longest, usual) row of the training batches in tokens, or None when a longer row could come unannounced. A
-    dataset that does not tell (streaming) counts as full rows; its first batch, of `length` tokens, as usual."""
+    """(longest, usual) row in tokens, or None if a longer row may come unannounced; a stream counts as full rows."""
     from ._utils import _known_row_tokens, _trainer_batch
 
     args = trainer.args
@@ -103,8 +96,6 @@ def plan_pieces(
     length,
     batches = 1,
 ):
-    """Before a trainer's first step, alike on every stage: the micro-batches of each batch from now on. `batches` of
-    them make one step (gradient accumulation)."""
     stage.__dict__[_PLAN] = trainer.__dict__.get(_PLAN)
     if _PLAN in trainer.__dict__:
         return
@@ -139,8 +130,7 @@ def plan_pieces(
 
 
 def planned_pieces(stage, rows, default):
-    """Micro-batches for a batch of `rows` rows (None: packed documents, cut anywhere), at most `default`: never more
-    rows in one than planned."""
+    """Micro-batches for `rows` (None: packed documents), at most `default`; never more rows in one than planned."""
     plan = stage.__dict__.get(_PLAN)
     if not plan:
         return default
@@ -151,18 +141,15 @@ def planned_pieces(stage, rows, default):
 
 
 def launch_tokens(stage):
-    """Tokens whose work takes as long as launching one more micro-batch, for the plans of packed and accumulated
-    batches (0: the default count stays)."""
+    """Tokens whose work takes as long as launching one more micro-batch (0: the default count stays)."""
     plan = stage.__dict__.get(_PLAN)
     return plan[2] if plan else 0
 
 
 def planned_tokens(stage):
-    """Tokens one micro-batch was checked to hold (0: nothing was planned)."""
     plan = stage.__dict__.get(_PLAN)
     return plan[3] if plan else 0
 
 
 def forget_pieces(stage):
-    """A new trainer brings its own rows."""
     stage.__dict__.pop(_PLAN, None)
