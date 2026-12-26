@@ -882,9 +882,7 @@ def test_tauri_preflight_scrubs_studio_home_env():
         *(preflight_root / "preflight").glob("*.rs"),
     ]
     preflight = "\n".join(p.read_text(encoding = "utf-8") for p in preflight_paths if p.exists())
-    commands = (REPO_ROOT / "studio" / "src-tauri" / "src" / "commands.rs").read_text(
-        encoding = "utf-8"
-    )
+    desktop_auth = (preflight_root / "desktop_auth.rs").read_text(encoding = "utf-8")
     assert (
         preflight.count('cmd.env_remove("UNSLOTH_STUDIO_HOME")') >= 2
     ), "preflight must scrub UNSLOTH_STUDIO_HOME in both run_cli_probe and probe_cli_capability"
@@ -892,17 +890,17 @@ def test_tauri_preflight_scrubs_studio_home_env():
         preflight.count('cmd.env_remove("STUDIO_HOME")') >= 2
     ), "preflight must scrub STUDIO_HOME in both run_cli_probe and probe_cli_capability"
     assert (
-        'cmd.env_remove("UNSLOTH_STUDIO_HOME")' in commands
-    ), "commands.rs check_install_status must scrub UNSLOTH_STUDIO_HOME"
+        'cmd.env_remove("UNSLOTH_STUDIO_HOME")' in desktop_auth
+    ), "desktop_auth.rs provision_desktop_auth must scrub UNSLOTH_STUDIO_HOME"
     assert (
-        'cmd.env_remove("STUDIO_HOME")' in commands
-    ), "commands.rs check_install_status must scrub STUDIO_HOME"
+        'cmd.env_remove("STUDIO_HOME")' in desktop_auth
+    ), "desktop_auth.rs provision_desktop_auth must scrub STUDIO_HOME"
     assert (
         preflight.count("apply_managed_cli_context_tokio(&mut cmd)") >= 2
     ), "preflight probes must build the managed context, which is what applies the scrub list"
     assert (
-        "apply_managed_cli_context_tokio(&mut cmd)" in commands
-    ), "commands.rs check_install_status must build the managed context"
+        "apply_managed_cli_context_tokio(&mut cmd)" in desktop_auth
+    ), "desktop_auth.rs provision_desktop_auth must build the managed context"
 
 
 # Resolvers that CHOOSE a data root; every env var they read moves desktop data, so scrub all.

@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 import weakref
 from collections import UserDict
 from collections.abc import Mapping
@@ -755,6 +756,19 @@ def _install_cpp_wrapper_param_fix():
     run_triton_kernel_with_autotune._unsloth_saves_params = True
     lazy.run_triton_kernel_with_autotune = run_triton_kernel_with_autotune
     return True
+
+
+def _as_checkpoint_replay():
+    """In the first pass of unsloth_zoo's checkpoint: the state the checkpoint sets while it replays the layer. MoE and
+    packed GGUF layers read it and torch.compile guards on it, so a trial without it builds a graph the replay cannot
+    use, and the backward compiles the layer again. Any other call without gradients (a reference model, an evaluation)
+    keeps the state as it is: training may run that layer without a replay."""
+    zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    frame = getattr(getattr(zoo, "_GC_ROUTING_TLS", None), "frame", None)
+    marker = getattr(zoo, "_gradient_checkpoint_recompute_marker", None)
+    if frame is None or frame.replaying or marker is None:
+        return contextlib.nullcontext()
+    return marker()
 
 
 def _cpp_wrapper_probe_fn(x, w):
@@ -6636,6 +6650,48 @@ def _rocm_math_stays_eager(layer, hidden_states):
     return refused(hidden_states.device.index, batch * heads * length * length)
 
 
+def _without_deprecated_names(fn):
+    """(forward, {old keyword: new keyword}) with transformers' deprecate_kwarg decorators taken off. They all share one
+    code object: after a graph break in one layer Dynamo skips it for good, and the other layers' graphs behind it are
+    lost and built again."""
+    renamed = {}
+    while True:
+        code = getattr(fn, "__code__", None)
+        inner = getattr(fn, "__wrapped__", None)
+        if (
+            code is None
+            or code.co_name != "wrapped_func"
+            or not {"old_name", "new_name"} <= set(code.co_freevars)
+            or not callable(inner)
+        ):
+            return fn, renamed
+        cells = dict(zip(code.co_freevars, fn.__closure__ or ()))
+        try:
+            renamed.setdefault(cells["old_name"].cell_contents, cells["new_name"].cell_contents)
+        except (KeyError, ValueError):
+            return fn, renamed
+        fn = inner
+
+
+def _with_new_names(
+    kwargs,
+    renamed,
+    name = "forward",
+):
+    """What deprecate_kwarg does to a call that uses an old keyword: warn, and pass the value on under the new one."""
+    kwargs = dict(kwargs)
+    for old, new in renamed.items():
+        if old not in kwargs:
+            continue
+        if not torch.compiler.is_compiling():
+            hint = "" if new is None else f" Use `{new}` instead."
+            warnings.warn(f"`{old}` is deprecated for `{name}`.{hint}", FutureWarning, stacklevel = 3)
+        if new is not None:
+            value = kwargs.pop(old)
+            kwargs.setdefault(new, value)
+    return kwargs
+
+
 def _wrap(
     cls,
     compile_options,
@@ -6650,6 +6706,8 @@ def _wrap(
     if _is_hf_checkpoint_wrapper(original):
         contract = _checkpoint_contract(original)
         original, checkpoint_outside = original.__wrapped__, True
+    decorated = original
+    original, renamed = _without_deprecated_names(original)
     # Host-read packed lengths / PrefixGrouper segments stay stock.
     unsloth_forward = getattr(original, "__module__", "").startswith("unsloth.models.")
     try:
@@ -7104,8 +7162,10 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
 
-    @functools.wraps(original)
+    @functools.wraps(decorated)
     def forward(self, hidden_states, *args, **kwargs):
+        if renamed and any([old in kwargs for old in renamed]):
+            kwargs = _with_new_names(kwargs, renamed, f"{cls.__name__}.forward")
         if _QUIET_STOCK[0]:
             return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
@@ -7270,6 +7330,7 @@ def _wrap(
                 torch.enable_grad(),
                 hooks,
                 _no_output_capture(self),
+                _as_checkpoint_replay() if bit == 1 else contextlib.nullcontext(),
             ):
                 _IN_TRIAL[0] = "nonreentrant" if nonreentrant else True
                 try:
@@ -7351,7 +7412,7 @@ def _wrap(
                     )
                 return original(self, hidden_states, *args, **kwargs)
 
-    forward._unsloth_block_original = original
+    forward._unsloth_block_original = decorated
     forward._unsloth_block_state = state
     forward._unsloth_block_checkpoint_outside = checkpoint_outside
     forward._unsloth_block_checkpoint_contract = contract
