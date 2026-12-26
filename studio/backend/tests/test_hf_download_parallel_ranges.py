@@ -443,7 +443,6 @@ def _quick_recovery(monkeypatch, clear_for = 0.2):
 
 
 def _phases(server):
-    """Runs of GETs in order: "s" for the stock writer's open-ended ones, "p" for parallel chunks."""
     kinds = "".join(
         "s" if h is None or h.endswith("-") else "p" for m, _, h, _ in server.requests if m == "GET"
     )
@@ -507,7 +506,6 @@ def test_parallel_ranges_come_back_when_the_link_recovers(patched, monkeypatch):
     monkeypatch.setattr(parallel_http, "SLOW_LINK_WINDOW", 0.3)
     monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 1536 * 1024)
     payload = os.urandom(24 << 20)
-    # The first connections are slow; everything after them is at full speed.
     first = {k * 256 * 1024: 160 * 1024 for k in range(8)}
     server = _Server(payload, connection_bps = 6 << 20, first_bps = first)
     handle = io.BytesIO()
@@ -528,7 +526,6 @@ def test_pressure_that_keeps_returning_ends_on_the_stock_writer(patched, monkeyp
     seen = [0]
 
     def check(self, now = None):
-        # Busy each time the parallel connections have started another eight chunks.
         chunks = sum(1 for m, _, h, _ in server.requests if m == "GET" and h and h[-1] != "-")
         if chunks < seen[0] + 8:
             return None
@@ -567,7 +564,6 @@ def test_parallel_ranges_that_gain_nothing_finish_their_chunks_and_stop(monkeypa
         assert handle.getvalue() == payload[:position]
         return position, reason, thrown
 
-    # A line that slows down while the last chunks arrive does not throw them away either.
     monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 100 << 20)
     position, reason, thrown = run(100 << 20)
     assert 0 < position < len(payload) and reason is None and thrown == 0
@@ -616,7 +612,6 @@ def test_the_wait_grows_with_every_drop_and_needs_an_unbroken_clean_run(monkeypa
     assert [returned_after(d, bps = small) for d in (1, 2, 3, 4, 6)] == [11, 21, 41, 81, 81]
     assert returned_after(1, bps = small, spike_at = 9) == 21
     assert returned_after(1, bps = small, thrown = 50 * small) == 51
-    # Between the two limits: never busy enough to drop, not idle enough to come back.
     assert returned_after(1, bps = small, cpu = 92.0) is None
     assert returned_after(1, slow = True, bps = 4 * small) == 21
     assert returned_after(1, slow = True, bps = small) == 301
@@ -706,7 +701,6 @@ def test_a_link_that_stopped_working_does_not_end_the_stream_that_works(
     def refuse(path, header):
         if header and header.endswith("-"):
             singles.append(header)
-        # The single stream still gets in; every request after it is turned down.
         return status if singles and header != singles[0] else None
 
     server = _Server(payload, connection_bps = 1 << 20, refuse = refuse)
@@ -774,7 +768,6 @@ def test_a_server_that_stays_busy_fails_the_download_instead_of_cutting_the_file
     slept = []
     clock = types.SimpleNamespace(monotonic = time.monotonic, sleep = slept.append)
     monkeypatch.setattr(parallel_http, "time", clock)
-    # The link answers 503 while it is waited for, then can no longer be resolved either.
     server = _Server(refuse = lambda path, header: 404 if len(server.requests) > 6 else 503)
     try:
         with pytest.raises(huggingface_hub.errors.HfHubHTTPError):
