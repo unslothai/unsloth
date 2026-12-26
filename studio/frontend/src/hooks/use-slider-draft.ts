@@ -46,6 +46,9 @@ export function useSliderDraft(
     if (preview) paced.end();
     else commit(drag);
   };
+  const hold = ({ pointerId }: { pointerId: number }) => {
+    pointers.current.add(pointerId);
+  };
   const release = ({ pointerId }: { pointerId: number }) => {
     if (!pointers.current.delete(pointerId)) return;
     if (pointers.current.size === 0) end();
@@ -68,9 +71,9 @@ export function useSliderDraft(
     draft,
     sliderProps: {
       value: [draft ?? value],
-      onPointerDown: ({ pointerId }: { pointerId: number }) => {
-        pointers.current.add(pointerId);
-      },
+      onPointerDown: hold,
+      // After a release it missed, Firefox ends the old capture behind the new press.
+      onGotPointerCapture: hold,
       onValueChange: ([next]: number[]) => {
         if (pointers.current.size === 0) return;
         const drag = { value: next, base: owner.current };

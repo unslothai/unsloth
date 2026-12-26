@@ -13,6 +13,7 @@ type Draft = {
   sliderProps: {
     value: number[];
     onPointerDown: (event: { pointerId: number }) => void;
+    onGotPointerCapture: (event: { pointerId: number }) => void;
     onValueChange: (value: number[]) => void;
     onValueCommit: (value: number[]) => void;
     onLostPointerCapture: (event: { pointerId: number }) => void;
@@ -214,6 +215,19 @@ test("a second finger on the slider keeps the drag going after the first one lif
   render().sliderProps.onLostPointerCapture({ pointerId: 2 });
   assert.deepEqual(commits, [0.8]);
   assert.equal(render().draft, null);
+});
+
+test("a press whose old capture ends behind it still drags", () => {
+  const { render, commits, setOwned } = mountDraft(0.5);
+  render().sliderProps.onPointerDown(FINGER);
+  render().sliderProps.onValueChange([0.2]);
+  render().sliderProps.onLostPointerCapture(FINGER);
+  setOwned(0.2);
+  render().sliderProps.onGotPointerCapture(FINGER);
+  render().sliderProps.onValueChange([0.7]);
+  assert.equal(render().draft, 0.7, "the thumb stood still after a release outside the window");
+  render().sliderProps.onLostPointerCapture(FINGER);
+  assert.deepEqual(commits, [0.2, 0.7]);
 });
 
 test("an owner can follow the drag and hears when it ends", () => {
