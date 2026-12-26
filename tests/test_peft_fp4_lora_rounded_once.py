@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NVFP4 and MXFP4 bases under PEFT's LoRA forward (FastModel) and compiled grad-enabled matmul_lora:
-base + LoRA is rounded once, without saving a 16-bit dequantized weight for backward."""
+"""Base + LoRA is rounded once, with no 16-bit dequant saved."""
 
 import pytest
 import torch

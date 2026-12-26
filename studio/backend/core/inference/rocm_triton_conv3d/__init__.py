@@ -29,4 +29,4 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Triton conv3d for AMD RDNA (vendored from ROCm/aiter, MIT); import .conv3d lazily, as it needs Triton."""
+"""Triton conv3d for AMD RDNA (vendored from ROCm/aiter, MIT); needs Triton, so import .conv3d lazily."""

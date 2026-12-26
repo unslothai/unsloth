@@ -120,7 +120,7 @@ def _read_pcm(path: Path) -> tuple[np.ndarray, int, float]:
 def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
     """K-weighting stages from the BS.1770 analog prototypes."""
     stages = []
-    # Stage 1: high shelf, +4 dB above about 1.7 kHz.
+    # High shelf, +4 dB above about 1.7 kHz.
     f0, gain_db, q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
     k = math.tan(math.pi * min(f0 / rate, _CORNER_MAX))
     vh = 10.0 ** (gain_db / 20.0)
@@ -131,7 +131,7 @@ def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
     )
     a = np.array([1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0])
     stages.append((b, a))
-    # Stage 2: second-order high-pass at about 38 Hz.
+    # High-pass at about 38 Hz.
     f0, q = 38.13547087602444, 0.5003270373238773
     k = math.tan(math.pi * min(f0 / rate, _CORNER_MAX))
     a0 = 1.0 + k / q + k * k
@@ -204,7 +204,7 @@ def integrated_loudness(data: np.ndarray, rate: int) -> Optional[float]:
             hi = np.searchsorted(edges, done + piece.size, side = "right")
             sums[lo:hi] = running[edges[lo:hi] - done - 1]
             total, done = float(running[-1]), done + piece.size
-        # Channel weights are 1.0 for mono, L, R and C; surround weights are not applied.
+        # All channel weights are 1.0; surround weights are not applied.
         powers += (sums[last] - sums[first]) / block
     with np.errstate(divide = "ignore"):
         loudness = -0.691 + 10.0 * np.log10(powers)
@@ -233,11 +233,10 @@ _PEAK_SPANS_MAX = 128
 def _phase_peak(
     window: np.ndarray, taps: np.ndarray, peak: float, screen: Optional[np.ndarray], err: float
 ) -> float:
-    """screen approximates |output| within err; only spans that could raise the peak are convolved."""
     if screen is None:
         return max(peak, float(np.max(np.abs(np.convolve(window, taps, mode = "valid")))))
     top = float(screen.max())
-    # |output j - screen[j]| <= err: below top - 2 err cannot be the max, below peak - err cannot raise it.
+    # |output j - screen[j]| <= err: below top - 2 err can't be the max, below peak - err can't raise it.
     floor = max(top - 2.0 * err, peak - err)
     if floor > top:
         return peak
@@ -278,7 +277,7 @@ def true_peak(data: np.ndarray) -> float:
                 err = reach * scale * 2.0**-19
                 samples = window.astype(np.float32, copy = False)
                 cols = len(window) - length + 1
-                # Plain ufuncs, not BLAS: independent of the caller's BLAS thread setting.
+                # Ufuncs do not depend on the caller's BLAS thread setting.
                 screens = flipped[:, :1] * samples[:cols]
                 term = np.empty_like(screens)
                 for k in range(1, length):
@@ -308,9 +307,9 @@ def clipped_samples(data: np.ndarray, step: float = 0.0) -> int:
     total = 0
     for channel in range(data.shape[1]):
         x = data[:, channel]
-        open_start, open_length = 0, 0  # the run still open at the end of the last chunk
+        open_start, open_length = 0, 0
         for start in range(0, len(x), _CHUNK):
-            # One sample of overlap, so a run that crosses chunks stays one run.
+            # One sample of overlap keeps a run that crosses chunks whole.
             lead = 1 if start else 0
             seg = x[start - lead : start + _CHUNK]
             rail = np.abs(seg) >= _CLIP_LEVEL
@@ -345,7 +344,7 @@ def sound_span(data: np.ndarray, rate: int) -> Optional[tuple[float, float]]:
     count = -(-total // frame)
     if count == 0:
         return None
-    # Energy over every channel, so channels in opposite phase do not cancel out.
+    # Energy over all channels, so opposite phases do not cancel.
     rms = np.empty(count)
     full = total // frame
     step = max(_CHUNK // frame, 1)
@@ -396,7 +395,7 @@ def measure_file(path: Path) -> dict[str, Any]:
     return measure(data, rate, step)
 
 
-# Scripts written without spaces: each character counts as a word.
+# Scripts without spaces: each character is a word.
 _UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
@@ -428,6 +427,6 @@ def match_score(expected: str, heard: str) -> Optional[float]:
         current = np.empty_like(previous)
         current[0] = i
         current[1:] = np.minimum(previous[1:] + 1, previous[:-1] + (hyp_ids != word))
-        # An insertion carries a cell to the right: current[j] = min over k <= j of current[k] + j - k.
+        # Insertions: current[j] = min over k <= j of current[k] + j - k.
         previous = np.minimum.accumulate(current - steps) + steps
     return round(max(0.0, 1.0 - int(previous[-1]) / len(ref)), 4)

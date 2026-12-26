@@ -2417,7 +2417,7 @@ def test_the_h3_load_scopes_its_record_lookup_to_the_card_it_selected(fake_setti
     source = inspect.getsource(video_mod)
     load = source[source.index("allow_install = _install_allowed()") :]
     assert "selected_card = selected_card_identity(gpu_ordinal)" in load
-    assert "torch_accelerator = _install_accelerator_for(target.backend)" in load
+    assert "torch_accelerator = h3_gguf_engine(" in load
     assert (
         "requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)" in load
     )

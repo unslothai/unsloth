@@ -75,7 +75,7 @@ def _app_returning(
     clock: "FakeClock | None" = None,
 ):
     async def app(scope, receive, send):
-        # Advance BEFORE responding: the middleware stamps its window on the end time.
+        # Advance before responding: the window is stamped on the end time.
         if duration_ms and clock is not None:
             clock.advance(duration_ms / 1000.0)
         await send({"type": "http.response.start", "status": status, "headers": []})
@@ -111,7 +111,6 @@ def replay(
     clock: Optional[FakeClock] = None,
     durations: Optional[dict] = None,
 ) -> ReplayResult:
-    """Dedup state lives on the middleware; a fresh instance suppresses nothing."""
     from loggers.handlers import LoggingMiddleware
 
     clock = install(handlers, monkeypatch, clock)
