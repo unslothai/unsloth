@@ -79,6 +79,7 @@ import {
   ContextWindowUsageRow,
 } from "../components/composer-settings";
 import { SettingsSection } from "../components/settings-section";
+import { WebSearchSection } from "../components/web-search-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
@@ -925,13 +926,16 @@ export function ChatTab() {
             onCheckedChange={setFollowUpQuestions}
           />
         </SettingsRow>
+      </SettingsSection>
+
+      <WebSearchSection editable={isOwner}>
         <SettingsRow
           label={t("settings.chat.webSearch.images")}
           description={t("settings.chat.webSearch.imagesDescription")}
         >
           <Switch checked={searchImages} onCheckedChange={setSearchImages} />
         </SettingsRow>
-      </SettingsSection>
+      </WebSearchSection>
 
       <SettingsSection title={t("settings.chat.groups.display.title")}>
         <SettingsRow

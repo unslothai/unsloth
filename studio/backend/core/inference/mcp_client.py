@@ -2617,9 +2617,18 @@ def close_mcp_sessions(
 
 
 def close_mcp_scopes(matches) -> None:
+    """Close every session whose scope ``matches``; one still mid-call closes on its release."""
+    _close_sessions_where(lambda key: key[2] and matches(key[2]))
+
+
+def close_remote_mcp_sessions() -> None:
+    _close_sessions_where(lambda key: not is_stdio(key[0]))
+
+
+def _close_sessions_where(matches) -> None:
     idle = []
     with _mcp_sessions_lock:
-        for key in [k for k in _mcp_sessions if k[2] and matches(k[2])]:
+        for key in [k for k in _mcp_sessions if matches(k)]:
             session = _mcp_sessions.pop(key)
             _discard_key_lock(key)
             session.defunct = True

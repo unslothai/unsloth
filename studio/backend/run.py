@@ -2719,6 +2719,10 @@ def run_server(
 
     import_started = time.perf_counter()
 
+    from utils.network_settings import apply_network_settings
+
+    # Before the lookup below, which would otherwise miss a saved proxy.
+    apply_network_settings()
     display_host_result = _start_display_host_resolution(host)
 
     # Seed the cache env first: UNSLOTH_COMPILE_LOCATION is in the coordination key.

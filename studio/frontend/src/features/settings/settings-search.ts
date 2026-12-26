@@ -17,6 +17,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   general: [
     "settings.general.account",
     "settings.general.password",
+    "settings.general.devices.label",
     "settings.general.huggingFaceToken",
     "settings.appearance.language.title",
     "settings.appearance.language.label",
@@ -54,6 +55,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.downloads.auto",
     "settings.general.uploads.sectionTitle",
     "settings.general.uploads.maxUploadSize",
+    "settings.general.network.sectionTitle",
+    "settings.general.network.proxy",
     "settings.general.resetPreferences.sectionTitle",
     "settings.general.resetPreferences.label",
   ],
@@ -194,6 +197,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "settings.chat.webSearch.sectionTitle",
+    "settings.chat.webSearch.results",
+    "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
     "settings.chat.inlineEditResponse",
@@ -275,6 +281,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedChats",
     "settings.data.archiveAllChats",
     "settings.data.confirmBeforeDeleting",
+    "settings.data.confirmDeletingMessages",
     "settings.data.sandboxFiles",
     "settings.data.deletionSection",
     "settings.data.archives",
@@ -546,6 +553,10 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.modelAutoSwitch.keepKv",
   "settings.chat.toolResultLimit",
   "settings.chat.firstTokenLabel",
+  "settings.general.network.sectionTitle",
+  "settings.general.network.proxy",
+  "settings.chat.webSearch.results",
+  "settings.chat.webSearch.blocked",
 ]);
 
 export function renderedSearchEntries(
@@ -589,6 +600,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.general.modelAutoSwitch.keepKv":
     "settings.general.modelAutoSwitch.keepKvKeywords",
   "settings.general.power.keepAwake": "settings.general.power.keepAwakeKeywords",
+  "settings.general.devices.label": "settings.general.devices.keywords",
+  "settings.general.network.proxy": "settings.general.network.keywords",
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",

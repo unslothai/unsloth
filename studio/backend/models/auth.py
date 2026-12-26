@@ -31,6 +31,24 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(..., description = "Refresh token from a previous login or refresh")
 
 
+class SessionResponse(BaseModel):
+    id: str
+    desktop: bool = Field(..., description = "The desktop app on the computer running Unsloth")
+    browser: Optional[str] = None
+    system: Optional[str] = None
+    signed_in_at: Optional[str] = None
+    last_used_at: Optional[str] = None
+    current: bool
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionResponse]
+
+
+class SignOutOthersResponse(BaseModel):
+    signed_out: int
+
+
 class AuthStatusResponse(BaseModel):
     """Indicate whether the seeded admin auth flow is ready."""
 
