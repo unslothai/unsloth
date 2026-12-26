@@ -4,6 +4,7 @@
 """A LoRA trained on a GGUF resumes: its repo has no safetensors, the GGUF pins it (#27113)."""
 
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,23 @@ def _gguf_snapshot(
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_bytes(b"GGUF")
     return snapshot
+
+
+def _symlink_to_blobs(snapshot: Path) -> None:
+    """The Hub cache's layout on Linux and macOS: each file links to an extensionless blob."""
+    blobs = snapshot.parent.parent / "blobs"
+    blobs.mkdir()
+    for index, path in enumerate(sorted(p for p in snapshot.rglob("*") if p.is_file())):
+        blob = blobs / f"{index:064x}"
+        path.replace(blob)
+        _symlink(path, os.path.relpath(blob, path.parent))
+
+
+def _symlink(link: Path, target) -> None:
+    try:
+        link.symlink_to(target, target_is_directory = Path(target).is_dir())
+    except OSError as error:
+        pytest.skip(f"cannot create a symlink here: {error}")
 
 
 def _dataset_snapshot(root: Path) -> Path:
@@ -133,6 +151,49 @@ def test_a_split_gguf_attests_only_with_every_shard(tmp_path):
     assert exact_gguf_snapshot_path(config["gguf_file"], REPO) is None
     with pytest.raises(ExactResumeResourcesUnavailable, match = "exact GGUF"):
         validate_exact_model_pin(persisted)
+
+
+@pytest.mark.parametrize("cache_is_a_link", [False, True])
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Qwen4-35B-A3B-Q4_K_M.gguf",),
+        (
+            "Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf",
+            "Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf",
+        ),
+    ],
+)
+def test_a_gguf_linked_to_its_blob_attests(tmp_path, monkeypatch, names, cache_is_a_link):
+    disk = tmp_path / "disk"
+    config, model = _gguf_run(disk, names[0], *names)
+    _symlink_to_blobs(model)
+    cache = disk
+    if cache_is_a_link:
+        cache = tmp_path / "cache"
+        _symlink(cache, disk)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **kw: [cache])
+    for key in ("gguf_file", "dataset_snapshot_path"):
+        config[key] = str(cache / Path(config[key]).relative_to(disk))
+
+    persisted = _attest(config)
+
+    assert persisted[RESOURCE_PROVENANCE_KEY]["status"] == "complete"
+    assert resource_provenance_resume_blocker(persisted) is None
+    assert validate_exact_model_pin(persisted) == str(model.resolve())
+
+
+def test_a_gguf_linked_outside_its_repo_is_not_attested(tmp_path):
+    config, _model = _gguf_run(tmp_path)
+    gguf = Path(config["gguf_file"])
+    outside = tmp_path / "outside.gguf"
+    gguf.replace(outside)
+    _symlink(gguf, outside)
+
+    marker = _attest(config)[RESOURCE_PROVENANCE_KEY]
+
+    assert marker["model_status"] == "incomplete"
+    assert "model_gguf_unattested" in marker["reasons"]
 
 
 def test_a_gguf_outside_the_repo_cache_is_not_attested(tmp_path):
