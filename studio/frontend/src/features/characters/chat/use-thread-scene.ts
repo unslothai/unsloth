@@ -14,11 +14,12 @@ export interface ThreadScene {
   cast: Character[];
   persona: ResolvedPersona;
   isGroup: boolean;
+  soloAssistant: Character | null;
 }
 
 const RETRIES = 3;
 
-/** The character chat on screen, or null for an ordinary chat (or one whose characters were all deleted). */
+/** Null for an ordinary chat or one whose characters were all deleted. */
 export function useThreadScene(threadId: string | null | undefined): ThreadScene | null {
   const scene = useCharactersStore((s) => (threadId ? s.scenes[threadId] : undefined));
   const indexed = useCharactersStore((s) => Boolean(threadId && threadId in s.chatIndex));
@@ -28,7 +29,6 @@ export function useThreadScene(threadId: string | null | undefined): ThreadScene
   const personas = useCharactersStore((s) => s.personas);
   const status = useCharactersStore((s) => s.status);
   const personasStatus = useCharactersStore((s) => s.personasStatus);
-  // The persona falls back to the account's name, so follow it too.
   const accountName = useAccountName();
   const [attempt, setAttempt] = useState(0);
 
@@ -38,7 +38,7 @@ export function useThreadScene(threadId: string | null | undefined): ThreadScene
   useEffect(() => {
     if (!threadId || !maybeCharacterChat) return;
     const store = useCharactersStore.getState();
-    // A chat that turned out ordinary is asked again only if the index later lists it.
+    // An ordinary chat is reloaded only if the index later lists it.
     const known = threadId in store.scenes;
     if (known && !(indexed && store.scenes[threadId] === null)) return;
     let live = true;
@@ -63,11 +63,8 @@ export function useThreadScene(threadId: string | null | undefined): ThreadScene
     if (!scene || !threadId) return null;
     const cast = castOf(scene, characters);
     if (cast.length === 0) return null;
-    return { threadId, scene, cast, persona: resolvePersona(scene, personas, accountName), isGroup: cast.length > 1 };
+    const isGroup = cast.length > 1;
+    const soloAssistant = !isGroup && cast[0].assistant ? cast[0] : null;
+    return { threadId, scene, cast, persona: resolvePersona(scene, personas, accountName), isGroup, soloAssistant };
   }, [threadId, scene, characters, personas, accountName]);
-}
-
-/** Whether this thread is a character chat, for UI outside CharacterStage. */
-export function useIsCharacterChat(threadId: string | null | undefined): boolean {
-  return useThreadScene(threadId) !== null;
 }

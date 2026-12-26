@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Vulkan pin mixing a discrete card with a shared-memory iGPU: the card fills first.
-Reported on an RX 7700 XT + Ryzen iGPU (27B: 8.3 GB on the iGPU, 1.05 t/s)."""
-
 from __future__ import annotations
 
 import inspect
@@ -40,7 +37,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024 * 1024
 
-# The reporter's probe: VK0 the RX 7700 XT, VK1 the iGPU after its host reserve.
+# VK0 is an RX 7700 XT, VK1 an iGPU after its host reserve.
 DGPU, IGPU = 0, 1
 GPUS = [(DGPU, 11313), (IGPU, 14352)]
 SHARED = {IGPU}
@@ -54,7 +51,6 @@ def test_a_model_either_device_holds_lands_on_the_discrete_card():
 
 
 def test_without_shared_ids_the_larger_shared_pool_still_wins():
-    # CUDA / ROCm callers pass no shared set and keep the old ranking.
     picked, _ = LlamaCppBackend._select_gpus(6000 * MIB, GPUS, usable_fraction = 0.9)
     assert picked == [IGPU]
 
@@ -96,7 +92,6 @@ def test_every_auto_placement_sort_ranks_discrete_first():
 
 
 def test_a_busy_card_too_small_alone_does_not_pull_in_the_igpu():
-    # Another model runs on the card; the iGPU holds this one alone, so it goes there.
     picked, use_fit = LlamaCppBackend._select_gpus(
         12000 * MIB,
         GPUS,
@@ -146,7 +141,7 @@ def test_the_split_is_positional_over_the_pin_order():
 
 
 def test_device_zero_carries_the_one_time_reserve():
-    # iGPU first: the flat buffer lands there, so the card keeps its whole budget.
+    # With the iGPU first, the flat buffer lands there.
     shares = split(
         [IGPU, DGPU], {DGPU: 10000.0, IGPU: 12000.0}, SHARED, [1000.0] * 12, main_reserve_mib = 1500.0
     )
@@ -174,7 +169,6 @@ def test_only_a_mixed_pin_gets_a_split():
     assert split([0, 1], usable, set(), [1000.0] * 15) is None
     assert split([0, 1], usable, {0, 1}, [1000.0] * 15) is None
     assert split([0, 1], usable, {1}, []) is None
-    # A card that cannot hold even one layer: llama.cpp's split, as before.
     assert split([0, 1], {0: 500.0, 1: 12000.0}, {1}, [1000.0] * 15) is None
 
 
@@ -214,7 +208,7 @@ def test_the_launch_records_what_it_emitted():
 
 
 def test_an_igpu_run_that_overflows_its_room_leaves_the_split_off():
-    # The pooled fit passes (10 of 10), but the 9 MiB layer would land on the 1 MiB iGPU.
+    # The pooled fit passes, but the 9 MiB layer would land on the 1 MiB iGPU.
     assert split([DGPU, IGPU], {DGPU: 9.0, IGPU: 1.0}, SHARED, [1.0, 9.0]) is None
 
 
@@ -226,7 +220,7 @@ def test_few_rows_over_many_igpus_never_go_negative():
         [1.0] * 5,
     )
     assert shares is not None and min(shares) >= 0 and sum(shares) == 5
-    assert shares[0] == 2.5  # three rows on the card
+    assert shares[0] == 2.5
 
 
 def test_trailing_mtp_rows_keep_their_place_in_the_split():
@@ -268,7 +262,7 @@ def test_a_row_or_tensor_split_mode_leaves_the_split_to_llama_cpp():
     ):
         assert call(args, {}) is None, args
     assert call([], {"LLAMA_ARG_RPC": "10.0.0.2:50052"}) is None
-    # The launch pops an inherited non-layer mode, so the child runs layer split.
+    # The launch pops an inherited non-layer split mode.
     with pytest.raises(Priced):
         call([], {"LLAMA_ARG_SPLIT_MODE": "row"})
 
@@ -284,7 +278,7 @@ def test_an_unpriced_uneven_kv_cache_leaves_the_split_to_llama_cpp():
         other_resident_bytes = 0,
     )
     backend._tensor_spill_layout = lambda _path: layout
-    # No compute_buffer_flat: a load that passes the KV gate stops on the KeyError.
+    # No compute_buffer_flat: a load passing the KV gate stops on KeyError.
     inputs = {
         "separate_draft_on_gpu": False,
         "model_path": "m.gguf",
@@ -308,11 +302,9 @@ def test_an_unpriced_uneven_kv_cache_leaves_the_split_to_llama_cpp():
         backend._kv_lora_rank, backend._ssm_inner_size = mla, ssm
         backend._sliding_window_pattern = pattern
         assert call() is None, (mla, ssm, pattern)
-    # A declared window whose pattern did not resolve is still uneven.
     backend._kv_lora_rank = backend._ssm_inner_size = backend._sliding_window_pattern = None
     backend._sliding_window, backend._context_length = 4096, 1048576
     assert call() is None
-    # A plain cache is uniform, so it is priced.
     backend._sliding_window = None
     with pytest.raises(KeyError):
         call()
@@ -372,7 +364,7 @@ def test_a_larger_pass_through_parallel_leaves_the_split_to_llama_cpp():
     inputs = {"separate_draft_on_gpu": False, "model_path": "m.gguf", "n_parallel": 1}
     assert _mixed(backend, inputs, ["--parallel", "4"]) is None
     assert _mixed(backend, inputs, ["-np=2"]) is None
-    # Fewer slots than priced leaves the plan over-reserved, the safe direction.
+    # Fewer slots than priced only over-reserves, which is safe.
     with pytest.raises(_Priced):
         _mixed(backend, {**inputs, "n_parallel": 4}, ["--parallel", "2"])
 
@@ -412,7 +404,6 @@ def test_trailing_mtp_rows_carry_a_layer_of_cache():
             "gpu_usable_mib": {DGPU: 100.0, IGPU: 100.0},
         },
     )
-    # 4 blocks + 1 nextn row + output: the nextn row holds one block's 2 MiB of cache.
     assert seen["rows"] == [2.0, 2.0, 2.0, 2.0, 2.0, 0.0]
 
 

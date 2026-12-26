@@ -404,3 +404,321 @@ def test_unbudgeted_decode_never_bands(monkeypatch):
     with torch.no_grad():
         out = vt._decode_tiles(vae, z, None, False, 16, 16, False)
     assert out.dtype == torch.bfloat16
+
+
+def test_banded_pricing_picks_fewer_wider_tiles_and_lowers_admission(monkeypatch):
+    import core.inference.diffusion_memory as dm
+    import core.inference.host_pinning as hp
+
+    vae = _ltx_vae()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    vae._unsloth_vae_fused_installed = 1
+    monkeypatch.setattr(vt, "_itemsize", lambda _vae: 2)
+    monkeypatch.setattr(vt, "frame_chunked", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "_final_stage_chunks", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "chunk_workspace_mib", lambda *a, **k: 403.2)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
+    monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    monkeypatch.delenv(U.UNTILED_ENV, raising = False)
+
+    cuda_dev = torch.device("cuda", 0)
+
+    class _Z:
+        def __init__(self, shape, device):
+            self.shape = shape
+            self.device = device
+
+    z_704 = _Z((1, 128, 31, 22, 40), cuda_dev)
+    tile_banded = vt.plan_tiles(vae, z_704, free = int(7.5 * GIB))
+    assert tile_banded == (22, 24)
+    assert len(vt.tile_starts(22, tile_banded[0])) * len(vt.tile_starts(40, tile_banded[1])) == 2
+
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    tile_full = vt.plan_tiles(vae, z_704, free = int(7.5 * GIB))
+    assert tile_full == (22, 19)
+    assert len(vt.tile_starts(22, tile_full[0])) * len(vt.tile_starts(40, tile_full[1])) == 3
+
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    z_1088 = _Z((1, 128, 31, 34, 60), cuda_dev)
+    t_b, ok_b = vt._plan(vae, z_1088, free = 9 * GIB)
+    tiles_b = len(vt.tile_starts(34, t_b[0])) * len(vt.tile_starts(60, t_b[1]))
+    assert ok_b and tiles_b <= 8
+    price_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 9 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    t_f, ok_f = vt._plan(vae, z_1088, free = 9 * GIB)
+    tiles_f = len(vt.tile_starts(34, t_f[0])) * len(vt.tile_starts(60, t_f[1]))
+    assert ok_f and tiles_f >= 18 and tiles_b * 2 <= tiles_f
+    price_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 9 * 1024, device = cuda_dev
+    )
+    assert price_banded is not None and price_full is not None
+    # 6 GiB on 1920x1088x241: bands reach only the floor tile, so admission prices it as main.
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    price_6g_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    price_6g_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 6 * 1024, device = cuda_dev
+    )
+    assert price_6g_banded is not None and price_6g_full is not None
+    assert price_6g_banded == price_6g_full
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    price_20g_banded = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 20 * 1024, device = cuda_dev
+    )
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    price_20g_full = vt.admission_decode_mib(
+        vae, width = 1920, height = 1088, frames = 241, free_mib = 20 * 1024, device = cuda_dev
+    )
+    assert price_20g_banded is not None and price_20g_full is not None
+    assert price_20g_full > price_20g_banded + 2500
+
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    assert vt.plan_tiles(
+        vae, _Z((1, 128, 31, 22, 40), torch.device("cpu")), free = int(7.5 * GIB)
+    ) == (22, 19)
+    monkeypatch.setenv(vt.BANDED_OUTPUT_ENV, "0")
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+    monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: True)
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: False)
+    assert vt.plan_tiles(vae, z_704, free = int(7.5 * GIB)) == (22, 19)
+
+
+def test_band_pricing_counts_last_band_beside_full_clip_output():
+    band, peak = vt._band_accum_and_handoff(1, 241, 34, 60, 34, 19, 32, 2)
+    full = 2 * 3 * 241 * 34 * 32 * 60 * 32
+    assert band == 4 * 3 * 241 * 34 * 32 * 19 * 32
+    assert peak >= band + full
+
+
+def test_banded_pricing_keeps_a_reserved_memory_margin(monkeypatch):
+    import core.inference.diffusion_memory as dm
+    import core.inference.host_pinning as hp
+
+    vae = _ltx_vae()
+    vae.enable_tiling()
+    assert vt.install(vae)
+    vae._unsloth_vae_fused_installed = 1
+    monkeypatch.setattr(vt, "_itemsize", lambda _vae: 2)
+    monkeypatch.setattr(vt, "frame_chunked", lambda *a, **k: True)
+    monkeypatch.setattr(vt, "_final_stage_chunks", lambda *a, **k: True)
+    monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(vt, "_expandable_segments_live", lambda: True)
+    for env in (vt.BANDED_OUTPUT_ENV, vt.BANDED_PRICE_ENV, U.UNTILED_ENV):
+        monkeypatch.delenv(env, raising = False)
+
+    class _Z:
+        shape = (1, 128, 31, 22, 40)
+        device = torch.device("cuda", 0)
+
+    assert vt._BANDED_RESERVE_MARGIN_BYTES >= 256 * 2**20
+    tile = vt.plan_tiles(vae, _Z(), free = 6 * GIB)
+    th, tw = tile
+    band, handoff = vt._band_accum_and_handoff(1, 241, 22, 40, th, tw, 32, 2)
+    need = vt.tile_bytes(241, th, tw, 1, 2, True, True) * vt._MARGIN + vt._MARGIN_BYTES
+    assert max(need + band, handoff) + vt._BANDED_RESERVE_MARGIN_BYTES <= 6 * GIB
+    assert tile == (22, 16)
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 0)
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (22, 19)
+    monkeypatch.setattr(vt, "_BANDED_RESERVE_MARGIN_BYTES", 256 * 2**20)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert vt.plan_tiles(vae, _Z(), free = 6 * GIB) == (16, 19)
+    monkeypatch.delenv(vt.BANDED_PRICE_ENV, raising = False)
+    z_1088 = _Z()
+    z_1088.shape = (1, 128, 31, 34, 60)
+    banded_plan = vt._plan(vae, z_1088, free = 6 * GIB)
+    monkeypatch.setenv(vt.BANDED_PRICE_ENV, "0")
+    assert banded_plan == vt._plan(vae, z_1088, free = 6 * GIB) == ((16, 16), False)
+
+
+class _Mac:
+    """Fake Metal: ``free`` GiB left of a 96 GiB working set, ``ram`` GiB of RAM available, ``shared`` for a chat worker."""
+
+    def __init__(
+        self,
+        monkeypatch,
+        free = 60,
+        ram = 90,
+        shared = None,
+        torch_version = "2.14.1",
+    ):
+        import types
+
+        import core.inference.gpu_residency as gr
+        import psutil
+
+        self.free, self.ram, self.shared, self.budget = free, ram, shared, 96
+        self.cached = self.flushes = 0
+        for name in (U.MPS_FREE_PROBE_ENV, "PYTORCH_MPS_HIGH_WATERMARK_RATIO", U.UNTILED_ENV):
+            monkeypatch.delenv(name, raising = False)
+        mps = types.SimpleNamespace(
+            recommended_max_memory = lambda: self.budget * GIB,
+            driver_allocated_memory = lambda: int((96 - self.free + self.cached) * GIB),
+            empty_cache = self._flush,
+        )
+        monkeypatch.setattr(torch, "mps", mps)
+        monkeypatch.setattr(torch.backends, "mps", types.SimpleNamespace(is_available = lambda: True))
+        monkeypatch.setattr(torch, "__version__", torch_version)
+        monkeypatch.setattr(
+            psutil,
+            "virtual_memory",
+            lambda: types.SimpleNamespace(available = self.ram * GIB, total = 128 * GIB),
+        )
+        monkeypatch.setattr(
+            gr,
+            "shared_metal_headroom_bytes",
+            lambda: None if self.shared is None else self.shared * GIB,
+        )
+
+    def _flush(self):
+        self.cached, self.flushes = 0, self.flushes + 1
+
+
+class _MpsLatent:
+    device = torch.device("mps")
+    is_cuda = False
+
+    def __init__(self, *shape):
+        self.shape = shape
+
+
+def test_mps_free_memory_is_the_smallest_reading(monkeypatch):
+    mac = _Mac(monkeypatch, free = 60, ram = 52)
+    assert U._free_bytes(torch.device("mps")) == U._free_bytes("mps:0") == 52 * GIB
+    mac.ram, mac.shared = 90, 30
+    assert U._free_bytes("mps") == 30 * GIB
+    mac.shared, mac.free = None, -4
+    assert U._free_bytes("mps") == 0
+    mac.free, mac.budget = 60, 0  # no Metal limit to read: RAM alone is no answer
+    assert U._free_bytes("mps") is None
+    mac.budget = 96
+    monkeypatch.setenv(U.MPS_FREE_PROBE_ENV, "0")
+    assert U._free_bytes("mps") is None
+
+
+def test_ltx2_tiles_grow_with_a_macs_free_memory(monkeypatch):
+    vae = _ltx_vae().to(torch.bfloat16)
+    mac = _Mac(monkeypatch)
+    clip = _MpsLatent(1, 128, 16, 22, 40)  # 1280x704x121
+
+    def plan(free):
+        mac.free = free
+        return vt._plan(vae, clip)
+
+    assert plan(60) == ((22, 40), True)  # one pass instead of eight 16 x 16 tiles
+    assert plan(26) == ((22, 24), True)
+    assert plan(6) == ((16, 16), False)
+    mac.free, mac.ram = 60, 6
+    assert vt._plan(vae, clip) == ((16, 16), False)
+    mac.ram = 90
+    monkeypatch.setattr(torch, "__version__", "2.15.0")  # Metal convolutions hold less there
+    assert plan(20) == ((22, 40), True)
+    monkeypatch.setenv(U.MPS_FREE_PROBE_ENV, "0")
+    assert plan(60) == ((16, 16), False)
+
+
+def test_ltx2_repeat_clip_keeps_its_tiles_when_torch_holds_cached_metal_memory(monkeypatch):
+    vae = _ltx_vae().to(torch.bfloat16)
+    mac = _Mac(monkeypatch, free = 60)
+    clip = _MpsLatent(1, 128, 16, 22, 40)
+    assert vt._plan(vae, clip) == ((22, 40), True)
+    assert mac.flushes == 0  # one pass fits as it is: the cache stays for the decode
+    mac.cached = 50
+    assert vt._plan(vae, clip) == ((22, 40), True)
+    assert mac.flushes == 1
+    monkeypatch.setenv(U.MPS_FREE_PROBE_ENV, "0")
+    assert vt._plan(vae, clip) == ((16, 16), False)
+    assert mac.flushes == 1
+
+
+def test_ltx2_tile_that_ran_out_of_metal_memory_is_not_tried_again(monkeypatch):
+    vae = _ltx_vae().to(torch.bfloat16)
+    vae.enable_tiling()
+    assert vt.install(vae)
+    _Mac(monkeypatch)
+    calls = []
+
+    def decode(
+        vae_,
+        z_,
+        temb,
+        causal,
+        th,
+        tw,
+        fp32_accum = True,
+    ):
+        calls.append((th, tw))
+        if th * tw > 256:
+            raise RuntimeError("MPS backend out of memory")
+        return torch.zeros(1, 3, 9, 64, 64)
+
+    monkeypatch.setattr(vt, "_decode_tiles", decode)
+    monkeypatch.setattr(vt, "clear_partial_decode", lambda *a: None)
+    clip = _MpsLatent(1, 128, 16, 22, 40)
+    vt.tiled_decode(vae, clip, return_dict = False)
+    assert calls == [(22, 40), (16, 16)]
+    assert vt._plan(vae, clip)[0] != (22, 40)
+    assert vt._plan(vae, _MpsLatent(1, 128, 4, 22, 40)) == (
+        (22, 40),
+        True,
+    )  # a shorter clip still fits
+    vt.uninstall(vae)
+    assert vt._plan(vae, clip) == ((22, 40), True)
+
+
+def test_hunyuanvideo15_floor_tile_is_priced_on_a_mac(monkeypatch):
+    import types
+
+    from core.inference import video_vae_seamfree_tiles as W
+
+    monkeypatch.delenv(W.PRICE_ENV, raising = False)
+    mac = _Mac(monkeypatch, free = 12)
+    vae = type("AutoencoderKLHunyuanVideo15", (), {})()
+    vae.spatial_compression_ratio = 16
+    vae.tile_latent_min_height = vae.tile_latent_min_width = 16
+    vae.config = types.SimpleNamespace(temporal_compression_ratio = 4, scale_factor_spatial = 16)
+    conv = torch.nn.Conv3d(128, 3, 1).to(torch.bfloat16)
+    vae.decoder = types.SimpleNamespace(
+        conv_out = types.SimpleNamespace(conv = conv),
+        parameters = conv.parameters,
+        modules = conv.modules,
+    )
+    clip = _MpsLatent(1, 32, 31, 44, 80)
+    assert W.floor_tile_cannot_fit(vae, clip)
+    mac.free = 40
+    assert not W.floor_tile_cannot_fit(vae, clip)
+    mac.cached = 28
+    assert not W.floor_tile_cannot_fit(vae, clip)
+    assert mac.cached == 0
+
+
+def test_ltx25_te_worker_hands_back_its_metal_cache(monkeypatch):
+    import types
+
+    import core.inference.diffusion_device as dd
+    from core.inference import video_ltx25_te_worker as worker
+
+    events = []
+    monkeypatch.setattr(dd, "mps_synchronize", lambda: events.append("sync"))
+    monkeypatch.setattr(
+        torch, "mps", types.SimpleNamespace(empty_cache = lambda: events.append("empty"))
+    )
+    monkeypatch.delenv(worker.MPS_EMPTY_CACHE_ENV, raising = False)
+    worker._empty_accelerator_cache("mps")
+    assert events == ["sync", "empty"]
+    monkeypatch.setenv(worker.MPS_EMPTY_CACHE_ENV, "0")
+    worker._empty_accelerator_cache("mps")
+    worker._empty_accelerator_cache("cpu")
+    assert events == ["sync", "empty"]

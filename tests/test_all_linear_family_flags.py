@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""target_modules = "all-linear" on models without a multimodal remap hook: T5 / BART turn it into their own leaf names
-and DeepSeek-V4.1 style remap hooks keep the caller's attention / MLP choice."""
 
 import pytest
 import torch
@@ -58,8 +56,7 @@ def _wrapped(model):
 
 @pytest.mark.parametrize("kind", ["t5", "bart"])
 def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
-    # all-linear used to set finetune_audio_layers before the seq2seq branch turned it into leaf names, so the leaves
-    # went through get_peft_regex: T5 (q / k / v / o / wi / wo) raised "No layers to finetune", BART lost fc1 / fc2.
+    # all-linear must not set finetune_audio_layers before the seq2seq branch picks leaf names.
     model, leaves = _seq2seq(kind)
     model.max_seq_length = 64
     expected = {
@@ -83,7 +80,7 @@ def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
     ],
 )
 def test_all_linear_keeps_family_flags_for_a_remap_without_vision(vision, flags, families):
-    # A remap hook with no `vision` parameter (native DeepSeek-V4.1) is handed the caller's families, as before.
+    # A remap hook with no `vision` parameter gets the caller's families.
     import transformers
 
     torch.manual_seed(0)

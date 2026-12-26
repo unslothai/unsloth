@@ -12,8 +12,9 @@ When every such adapter is plain LoRA (one active adapter, no dropout, no DoRA /
 bias, dense ``nn.Linear`` base) the fused kernel is kept and receives ``W + delta`` instead of ``W``,
 with ``delta`` from PEFT's own ``get_delta_weight`` built inside autograd, so lora_A / lora_B get
 exact gradients at fused-kernel memory and speed. Otherwise the call routes to the mixer's own
-non-fused path when that path calls more of the adapted modules. An adapter neither path applies
-warns once. Mixers without raw-weight adapters are unchanged.
+non-fused path when that path calls more of the adapted modules. A mixer with a packed projection
+(NVFP4, FP8, bitsandbytes) always trains on the non-fused path. An adapter neither path applies
+warns once. Dense mixers without raw-weight adapters are unchanged.
 
 The torch path (transformers 5 always, 4.x ``cuda_kernels_forward`` outside fused training) also
 reads ``self.dt_proj.weight @ time_step`` raw, in eval and cached decode too. Adapted leaves therefore
@@ -107,6 +108,46 @@ def mamba_raw_weight_adapters(mixer):
     return [name for name in leaves if _has_active_adapter(modules[name])] if leaves else leaves
 
 
+_DENSE_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
+def _is_torchao(weight):
+    """torchao tensors report the 16-bit dtype they stand for, but most operations on them do not exist."""
+    data = getattr(weight, "data", weight)
+    return type(data).__module__.partition(".")[0] == "torchao"
+
+
+def _has_packed_leaf(mixer):
+    """Whether a fused kernel would read packed codes (NVFP4, FP8, bitsandbytes) as a projection matrix."""
+    for leaf in _RAW_WEIGHT_LEAVES:
+        module = mixer._modules.get(leaf)
+        if module is None:
+            continue
+        weight = getattr(getattr(module, "base_layer", module), "weight", None)
+        if weight is None or weight.dtype not in _DENSE_DTYPES or _is_torchao(weight):
+            return True
+    return False
+
+
+def decode_raw_read_leaves(model):
+    """Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which torchao FP8 tensors cannot: these small
+    layers go back to 16 bit. Returns how many."""
+    decoded = 0
+    for mixer in model.modules():
+        if not _is_mamba_mixer(mixer):
+            continue
+        multiplied = _leaves_multiplied(type(mixer))
+        for leaf in _RAW_WEIGHT_LEAVES:
+            module = mixer._modules.get(leaf)
+            weight = getattr(module, "weight", None)
+            if leaf not in multiplied or weight is None or not _is_torchao(weight):
+                continue
+            dense = getattr(weight, "data", weight).dequantize()
+            module.weight = torch.nn.Parameter(dense, requires_grad = weight.requires_grad)
+            decoded += 1
+    return decoded
+
+
 def _merged_weight(
     module,
     allow_multiple = False,
@@ -147,7 +188,7 @@ def _merged_weight(
     if type(base) is not torch.nn.Linear:
         return None
     weight = base.weight
-    if not weight.is_floating_point() or weight.is_meta:
+    if not weight.is_floating_point() or weight.is_meta or _is_torchao(weight):
         return None
     # Same order as PEFT's merge (base += delta per adapter), so merged and unmerged match bitwise.
     for name in active:
@@ -344,6 +385,13 @@ def _swap(value, merged, used):
 def _gate(fn):
     if getattr(fn, _MARK, False):
         return fn
+    # transformers 5.27 + kernels 0.19: the global is a kernels `Func` module whose per-mixer copies
+    # unpickle as `type(<module global>)()`, so gate its forward in place instead of replacing it.
+    module = fn if isinstance(fn, torch.nn.Module) else None
+    if module is not None:
+        if getattr(module.__dict__.get("forward"), _MARK, False):
+            return module
+        fn = module.forward
 
     @functools.wraps(fn)
     def gated(*args, **kwargs):
@@ -361,6 +409,9 @@ def _gate(fn):
         return out
 
     setattr(gated, _MARK, True)
+    if module is not None:
+        module.forward = gated
+        return module
     return gated
 
 
@@ -376,6 +427,15 @@ def _calls_fused(fn):
     return code is not None and any(name in code.co_names for name in _FUSED_FNS)
 
 
+def _reads_raw_weight(fn):
+    """Whether ``fn`` reads an adapted leaf's ``.weight`` directly (``self.dt_proj.weight @ x``)."""
+    try:
+        source = inspect.getsource(inspect.unwrap(fn))
+    except (OSError, TypeError):
+        return False
+    return any(f"self.{leaf}.weight" in source for leaf in _RAW_WEIGHT_LEAVES)
+
+
 def _leaves_called(fn):
     """Raw-weight leaves the non-fused path calls as modules, so an adapter on them runs there.
 
@@ -387,6 +447,22 @@ def _leaves_called(fn):
     except (OSError, TypeError):
         return frozenset(_RAW_WEIGHT_LEAVES)
     return frozenset(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}(" in source)
+
+
+def _leaves_multiplied(cls):
+    """Leaves whose matrix one of the mixer's forwards multiplies itself (transformers 4: with mamba_ssm, to answer).
+    Unknown source: dt_proj, as in every release so far."""
+    found = set()
+    for name in ("forward", "slow_forward", "torch_forward", "cuda_kernels_forward"):
+        fn = getattr(cls, name, None)
+        if fn is None:
+            continue
+        try:
+            source = inspect.getsource(inspect.unwrap(fn))
+        except (OSError, TypeError):
+            return {"dt_proj"}
+        found.update(leaf for leaf in _RAW_WEIGHT_LEAVES if f"self.{leaf}.weight @" in source)
+    return found
 
 
 def _mark_applied(applied, leaf, module, args):
@@ -449,6 +525,7 @@ def _patch_class(cls):
 
     # transformers 4.x: forward picks cuda_kernels_forward or a same-signature torch path.
     slow_takes = None
+    fused = True
     slow = getattr(cls, "slow_forward", None) or getattr(cls, "torch_forward", None)
     cuda_forward = getattr(cls, "cuda_kernels_forward", None)
     if callable(cuda_forward) and callable(slow):
@@ -461,10 +538,12 @@ def _patch_class(cls):
         legacy = True
     else:
         # transformers 5: one forward whose fused branch short-circuits unless the kernel returns None.
-        if not _calls_fused(forward):
+        # FalconMambaMixer (5.25+) and JambaMambaMixer call no fused kernel but read dt_proj.weight raw.
+        fused = _calls_fused(forward)
+        if not fused and not _reads_raw_weight(forward):
             return False
         legacy = False
-    if not _gate_module_fns(cls) and not legacy:
+    if not legacy and fused and not _gate_module_fns(cls):
         return False
     called = _leaves_called(slow if legacy else forward)
 
@@ -482,8 +561,9 @@ def _patch_class(cls):
     @functools.wraps(forward)
     def forward_keep_adapters(self, hidden_states, *args, **kwargs):
         leaves = mamba_raw_weight_adapters(self)
+        packed = fused and self.training and _has_packed_leaf(self)
         if not leaves:
-            return forward(self, hidden_states, *args, **kwargs)
+            return (non_fused if packed else forward)(self, hidden_states, *args, **kwargs)
         if "cache" in kwargs:
             cache_params = kwargs["cache"]
         elif "cache_params" in kwargs:
@@ -503,11 +583,13 @@ def _patch_class(cls):
             finally:
                 while len(raw) > depth:
                     raw.pop()
-        names = _gate_module_fns(cls)
+        names = _gate_module_fns(cls) if fused else []
         modules = {leaf: self._modules[leaf] for leaf in leaves}
-        weights = {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if names else {}
+        weights = (
+            {leaf: _merged_weight(modules[leaf]) for leaf in leaves} if (names or not fused) else {}
+        )
         fused_cover = [leaf for leaf in leaves if weights.get(leaf) is not None]
-        use_slow = sum(leaf in called for leaf in leaves) > len(fused_cover)
+        use_slow = packed or sum(leaf in called for leaf in leaves) > len(fused_cover)
         merged = []
         frame = _Frame(merged)
         for leaf in fused_cover:

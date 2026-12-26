@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pacing of a full mount and the anchor arithmetic shared by every window commit. Which rows are
-// mounted is tested in thread-window.test.ts; the .tsx glue in progressive-mount-glue.test.ts.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -79,20 +76,20 @@ test("a stream's own autoscroll does not hold a full mount off, only the reader'
   let time = 1000;
   const activity = watchProgressiveScroll(viewport, () => time);
   const send = (type: string) => viewport.dispatchEvent(new Event(type));
-  // Inside the opening pause, scrolls with no input behind them (the autoscroll) do not renew it.
+  // Scrolls with no input behind them (autoscroll) do not renew the opening pause.
   for (let at = 0; at < 10; at += 1) {
     time += 100;
     send("scroll");
   }
   assert.equal(activity.blocked(false), false);
-  // A fling: momentum scrolls keep the pause going for as long as they run, input or not.
+  // Momentum scrolls keep the pause going, input or not.
   send("touchmove");
   for (let at = 0; at < 20; at += 1) {
     time += 100;
     send("scroll");
     assert.equal(activity.blocked(false), true);
   }
-  // Past the momentum allowance, scrolling alone lets the full mount go on.
+  // Past the momentum allowance, scrolling alone does not block.
   time += 1100;
   send("scroll");
   time += 301;
@@ -110,7 +107,6 @@ test("the correction is the height inserted above, in document space", () => {
 });
 
 test("the reader's own scroll is subtracted, not skipped", () => {
-  // Document space nets reader scroll against insertion above.
   assert.equal(anchorCorrection(sample(-500, 20000), sample(8500, 23000)), 12000);
   assert.equal(anchorCorrection(sample(-500, 20000), sample(-3500, 23000)), null);
 });
@@ -144,13 +140,11 @@ test("a shrink the browser already clamped is not corrected twice", () => {
 test("WebKitGTK steps stay small near the reader and ramp to FAR_MOUNT_CHUNK past the window reach", () => {
   const near = 2;
   const reach = 2000;
-  // Unknown geometry or a frontier within reach (or below the viewport top) keeps the small step.
   assert.equal(nextMountChunk(near, null, near, reach), near);
   assert.equal(nextMountChunk(CHUNK_MESSAGES, 0, near, reach), near);
   assert.equal(nextMountChunk(CHUNK_MESSAGES, -500, near, reach), near);
   assert.equal(nextMountChunk(CHUNK_MESSAGES, reach, near, reach), near);
   assert.equal(nextMountChunk(CHUNK_MESSAGES, Number.NaN, near, reach), near);
-  // Past the reach, steps start small so the tail paints first, then grow to the cap.
   const steps: number[] = [];
   let chunk = 0;
   for (let i = 0; i < 6; i += 1) {
@@ -159,14 +153,10 @@ test("WebKitGTK steps stay small near the reader and ramp to FAR_MOUNT_CHUNK pas
   }
   assert.deepEqual(steps, [near, 8, FAR_MOUNT_CHUNK, FAR_MOUNT_CHUNK, FAR_MOUNT_CHUNK, FAR_MOUNT_CHUNK]);
   assert.ok(FAR_MOUNT_CHUNK <= 16, "larger far steps made ~1.4 s frames on CPU-painted WebKit");
-  // A step after near ones ramps from the near size.
   assert.equal(nextMountChunk(near, reach + 1, near, reach), 8);
-  // Coming back within reach (the reader scrolled up to the frontier) drops straight to the small step.
   assert.equal(nextMountChunk(CHUNK_MESSAGES, 100, near, reach), near);
-  // The near step already being the cap (other engines) never changes it.
   assert.equal(nextMountChunk(CHUNK_MESSAGES, 10_000, CHUNK_MESSAGES, reach), CHUNK_MESSAGES);
   assert.equal(nextMountChunk(CHUNK_MESSAGES, null, CHUNK_MESSAGES, reach), CHUNK_MESSAGES);
-  // A 300-message thread past the reach is fully mounted in about 20 commits instead of about 142.
   let current: RowWindow | null = { start: 298, end: 300 };
   let commits = 0;
   chunk = 0;

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA on a block-fp8 or ModelOpt checkpoint keeps the weights as stored, so the training estimate sizes them
-from the safetensors bytes (minus the frozen n-gram table kept off the GPU), not as 16-bit weights."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +29,7 @@ QWEN4_TEXT = dict(
     ple_layer_ids = [2],
     hc_count = 4,
 )
-# Hub safetensors bytes of the two Qwen4-35B-A3B checkpoints and the bf16 parameter count of the repo.
+# Hub safetensors bytes of the Qwen4-35B-A3B fp8 and NVFP4 builds; bf16 parameter count.
 FP8_BYTES = 60_200_000_000
 NVFP4_BYTES = 46_900_000_000
 BF16_PARAMS = 56_823_261_843
@@ -45,7 +42,7 @@ FP8_QUANT = {
 }
 MODELOPT_QUANT = {"quant_method": "modelopt", "quant_algo": "NVFP4", "group_size": 16}
 MODELOPT_FP8_QUANT = {"quant_method": "modelopt", "quant_algo": "FP8"}
-# Core rewrites only a ModelOpt NVFP4 or FP8 build; a MIXED_PRECISION one is not kept packed.
+# Core keeps only ModelOpt NVFP4 or FP8 builds packed, not MIXED_PRECISION.
 MODELOPT_MIXED_QUANT = {
     "quant_method": "modelopt",
     "quant_algo": "MIXED_PRECISION",
@@ -126,7 +123,7 @@ def test_fp8_lora_sizes_the_stored_fp8_weights(estimate):
 
 
 def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
-    # Core drops load_in_4bit for a ModelOpt checkpoint: it trains LoRA on the packed NVFP4 weights either way.
+    # Core drops load_in_4bit for ModelOpt and trains LoRA on packed NVFP4.
     config = _config(MODELOPT_QUANT)
     table = frozen_table_params(config)  # width unverified: subtract the fp8 size
     totals = set()
@@ -134,15 +131,15 @@ def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
         required, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = load_in_4bit)
         assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
         totals.add(round(required, 6))
-    assert len(totals) == 1  # same load, same gradient reserve whatever the toggle
-    # NVFP4 stays packed on every card (dequantized per use), so no fp8 gate applies.
+    assert len(totals) == 1
+    # NVFP4 stays packed on every card, so no fp8 gate applies.
     estimate.state["fp8_cards"] = False
     _, weights_gb, _ = estimate(config, NVFP4_BYTES, load_in_4bit = False)
     assert weights_gb == pytest.approx((NVFP4_BYTES - table) / GB, abs = 0.01)
 
 
 def test_modelopt_fp8_keeps_fp8_with_4bit_and_dequantizes_below_sm89(estimate):
-    # Core loads it as per-tensor fp8, which the NF4 conversion does not take: 4-bit is dropped.
+    # Core loads it as per-tensor fp8, which NF4 conversion does not take.
     config = _config(MODELOPT_FP8_QUANT)
     table = frozen_table_params(config)
     for load_in_4bit in (False, True):
@@ -150,7 +147,7 @@ def test_modelopt_fp8_keeps_fp8_with_4bit_and_dequantizes_below_sm89(estimate):
         assert weights_gb == pytest.approx((FP8_BYTES - table) / GB, abs = 0.01)
     estimate.state["fp8_cards"] = False
     _, plain, _ = estimate(_config(), None, load_in_4bit = False)
-    for load_in_4bit in (False, True):  # dequantized to 16 bit, not NF4
+    for load_in_4bit in (False, True):
         _, quantized, meta = estimate(config, FP8_BYTES, load_in_4bit = load_in_4bit)
         assert quantized == plain and "prequantized_weight_gb" not in meta
 
@@ -172,7 +169,7 @@ def test_dequantize_flag_and_nvfp4_kernels_off_stay_16bit(estimate, monkeypatch)
         _config({**FP8_QUANT, "dequantize": True}), FP8_BYTES, load_in_4bit = False
     )
     assert quantized == plain and "prequantized_weight_gb" not in meta
-    # Per-tensor fp8 with dequantize: 4-bit is dropped, so it is 16 bit with the toggle on too.
+    # Per-tensor fp8 with dequantize drops 4-bit, so it is 16-bit.
     _, quantized, _ = estimate(
         _config({"quant_method": "fp8", "dequantize": True}), FP8_BYTES, load_in_4bit = True
     )
@@ -185,7 +182,6 @@ def test_dequantize_flag_and_nvfp4_kernels_off_stay_16bit(estimate, monkeypatch)
 
 
 def test_fp8_with_4bit_keeps_the_nf4_estimate(estimate):
-    # load_in_4bit on a block-fp8 checkpoint converts it to NF4 while loading: the qlora sizing applies.
     _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = True)
     _, plain, _ = estimate(_config(), None, load_in_4bit = True)
     assert quantized == plain and "prequantized_weight_gb" not in meta
@@ -206,7 +202,6 @@ def test_fp8_repo_core_maps_to_16bit_stays_16bit(estimate):
 
 
 def test_fp8_below_sm89_stays_16bit(estimate):
-    # Core dequantizes an fp8 checkpoint to 16 bit on cards without fp8 support.
     estimate.state["fp8_cards"] = False
     _, quantized, meta = estimate(_config(FP8_QUANT), FP8_BYTES, load_in_4bit = False)
     _, plain, _ = estimate(_config(), None, load_in_4bit = False)
@@ -243,7 +238,7 @@ def test_table_left_on_the_gpu_is_charged(estimate, monkeypatch):
 def test_table_storage_width():
     assert hardware._frozen_table_stored_bytes_per_param(_config(FP8_QUANT)) == 1
     assert hardware._frozen_table_stored_bytes_per_param(_config(MODELOPT_QUANT)) == 1
-    # fp8 checkpoint whose config omits modules_to_convert: the table is still fp8.
+    # Without modules_to_convert the table is still fp8.
     assert hardware._frozen_table_stored_bytes_per_param(_config({"quant_method": "fp8"})) == 1
     ignored = {
         **MODELOPT_QUANT,
@@ -266,7 +261,7 @@ def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
     monkeypatch.setattr(unsloth_mirror, "_mapper_tables", lambda: tables)
     assert hardware._core_loads_other_repo("unsloth/X-FP8", False)
     assert hardware._core_loads_other_repo("unsloth/X-FP8", True)
-    assert not hardware._core_loads_other_repo("Qwen/Y-FP8", False)  # fp8 mirror: still fp8
+    assert not hardware._core_loads_other_repo("Qwen/Y-FP8", False)
     assert not hardware._core_loads_other_repo("unsloth/Z-FP8", False)
 
     files = {
@@ -289,7 +284,7 @@ def test_mapper_lookup_and_hub_bytes_skip_unloaded_archives(monkeypatch):
         return hardware._get_hf_safetensors_file_bytes("org/repo")
 
     assert hub(files) == 7
-    assert hub({**files, "model-00002-of-00002.safetensors": None}) is None  # partial metadata
+    assert hub({**files, "model-00002-of-00002.safetensors": None}) is None
 
 
 def test_quant_config_variants():
@@ -312,6 +307,9 @@ def test_quant_config_variants():
     assert hardware._stored_weight_quant_method(text_only) == "nvfp4"
     packed = {**FP8_QUANT, "expert_dtype": "mxfp4"}  # Core refuses NF4 for already-packed experts
     assert hardware._stored_weight_quant_method(_config(packed)) == "fp8"
+    root = _config(FP8_QUANT)
+    root.expert_dtype = "fp4"
+    assert hardware._stored_weight_quant_method(root) == "fp8"
 
 
 def test_partial_local_download_is_not_the_stored_size(tmp_path, monkeypatch):

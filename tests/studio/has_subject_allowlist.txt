@@ -55,6 +55,3 @@
 [data-sonner-toast][data-styled="true"]:has([data-button]):has([data-icon]) [data-content]
 [data-sonner-toast][data-styled="true"]:not(:has([data-title])) [data-icon]
 [data-sonner-toast][data-styled="true"][data-multiline]:not(:has([data-title])) [data-icon]
-html[data-glass-clear] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade
-html[data-glass="macos"] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade

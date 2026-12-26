@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_BLOCK_CUDAGRAPHS=1 under native FSDP2 (gloo, world 2): gathered weights keep one address across
-steps so block CUDA graphs replay, and losses still match the run without graphs bitwise."""
-
 import multiprocessing
 import os
 
@@ -48,7 +45,7 @@ def _is_block(module):
 
 
 def _mark_blocks(model):
-    """Stand in for _block_compile, which wraps each decoder block class forward (CUDA only)."""
+    """Stands in for _block_compile's CUDA-only wrapper of decoder block forward."""
     restore = {}
     for module in model.modules():
         cls = type(module)
@@ -164,7 +161,6 @@ def test_gathered_weights_keep_one_address_under_block_cudagraphs(ranks, layout)
 
 
 def test_weights_outside_blocks_are_still_freed(ranks):
-    # Embeddings, head and final norm never enter a block graph: keeping them would only cost memory.
     for res in ranks:
         outside = [g for g in res["full", True]["gathered"][-1] if not g[0]]
         assert outside and all(size == 0 for _, size, _ in outside), outside
@@ -192,8 +188,7 @@ def test_without_graphs_the_gathered_weights_are_freed(ranks, layout):
 
 
 def test_over_the_keep_budget_nothing_is_kept_and_those_blocks_skip_graphs(ranks):
-    """A sharded full finetune kept every block weight gathered in fp32 (T4 Qwen3-0.6B: 1.64 GiB
-    per rank) for graphs that measured no faster: over the budget keep nothing, run no graphs."""
+    """Over the keep budget, keep nothing and run no graphs."""
     for res in ranks:
         run = res["full", "over_budget"]
         blocks = [g for g in run["gathered"][-1] if g[0]]

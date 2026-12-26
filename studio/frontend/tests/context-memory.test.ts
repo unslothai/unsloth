@@ -60,9 +60,29 @@ test("reads selected facts and chat attribution independently of prompt wording"
   assert.equal(urls[0].searchParams.get("context_length"), "3000");
 });
 
+test("a connection chat lets the backend size memory like the chat request", async () => {
+  const snapshot = { status: "enabled", omitted: 0, facts: [], saved_here: [] };
+  const { api, urls } = memoryApi(snapshot);
+  await api.loadChatContextMemory("chat", null, "load error", {
+    providerType: "openrouter",
+    providerId: "conn-1",
+    model: "vendor/new-model",
+    compactionPercent: 75,
+    contextWindow: 131072,
+  });
+  const params = urls[0].searchParams;
+  assert.equal(params.get("context_length"), null);
+  assert.equal(params.get("provider_type"), "openrouter");
+  assert.equal(params.get("provider_id"), "conn-1");
+  assert.equal(params.get("model"), "vendor/new-model");
+  assert.equal(params.get("compaction_percent"), "75");
+  assert.equal(params.get("context_window"), "131072");
+});
+
 test("distinguishes why a chat has no memory", async () => {
   for (const status of [
     "settings_disabled",
+    "project_disabled",
     "thread_disabled",
     "missing_thread",
   ]) {
@@ -89,12 +109,32 @@ test("settings can read the original memory response", async () => {
   );
 });
 
+test("memory settings carry the project's memory mode when the server sends it", async () => {
+  const base = {
+    enabled: true,
+    thread_enabled: true,
+    revision: 0,
+    used_bytes: 0,
+    max_bytes: 2048,
+    entries: {},
+  };
+  for (const mode of ["default", "project_only", "off"]) {
+    const { api } = memoryApi({ ...base, project_mode: mode });
+    assert.equal((await api.requestLearnedMemory("thread_id=t")).project_mode, mode);
+  }
+  for (const body of [base, { ...base, project_mode: "personal" }]) {
+    const { api } = memoryApi(body);
+    assert.equal((await api.requestLearnedMemory("")).project_mode, undefined);
+  }
+});
+
 test("a standalone consumer renders its own categories and memory without a chat runtime", () => {
   const ui = { react: React, "react/jsx-runtime": jsxRuntime };
   const ContextSummaryModule = loadWithStubs<
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
+    "react-dom": {},
     "@/i18n": {
       useT: () => (key: string, values?: { tokens?: string }) =>
         [key, values?.tokens].filter(Boolean).join(" "),
@@ -112,8 +152,10 @@ test("a standalone consumer renders its own categories and memory without a chat
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
     "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
-    "@/components/ui/switch": {},
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
+    "@hugeicons/core-free-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   });
   const panel = React.createElement(
     ContextSummary,
@@ -135,9 +177,7 @@ test("a standalone consumer renders its own categories and memory without a chat
     },
     React.createElement(ContextMemorySection, {
       title: "Workspace memory",
-      load: async () => {
-        throw new Error("A collapsed section must not request memory.");
-      },
+      load: async () => ({ status: "enabled" as const, facts: [], saved_here: [], omitted: 0 }),
     }),
   );
   const html = renderToStaticMarkup(panel);

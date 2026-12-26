@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A padded prefill on a sliding-window model must window like transformers does.
-
-transformers keeps k > q - sliding_window (the current key plus window - 1 before it). The converter
-behind _prepare_4d_causal_attention_mask_for_sdpa counts only the keys before the current one, so
-LlamaModel_fast_forward built a mask one key wider than the window.
-"""
+"""transformers keeps k > q - sliding_window: the current key plus window - 1 before it."""
 
 import pytest
 import torch

@@ -396,6 +396,7 @@ _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
 if _NORM_CACHE:
     try:
         from torch.optim.optimizer import register_optimizer_step_post_hook
+        _count_optimizer_step._unsloth_step_observer = True
         register_optimizer_step_post_hook(_count_optimizer_step)
     except Exception:
         _NORM_CACHE = False
@@ -473,21 +474,24 @@ def _norm_cache_key(
         or _uncacheable(device)
     ):
         return None
-    return (
-        _OPTIMIZER_STEPS,
-        _NORM_EPOCH,
-        _version_key(lora_A_weight),
-        _version_key(lora_B_weight),
-        _version_key(base_weight),
-        tuple(_version_key(t) for t in scales),
-        tuple(shape),
-        wdtype,
-        device,
-        float(scaling),
-        dtype,
-        # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
-        getattr(getattr(base_weight, "quant_state", None), "dtype", None),
-    )
+    try:
+        return (
+            _OPTIMIZER_STEPS,
+            _NORM_EPOCH,
+            _version_key(lora_A_weight),
+            _version_key(lora_B_weight),
+            _version_key(base_weight),
+            tuple(_version_key(t) for t in scales),
+            tuple(shape),
+            wdtype,
+            device,
+            float(scaling),
+            dtype,
+            # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
+            getattr(getattr(base_weight, "quant_state", None), "dtype", None),
+        )
+    except RuntimeError:  # storage-less wrappers (DTensor, torchao's Float8Tensor)
+        return None
 
 
 _WDTYPE_SLOT = 7
@@ -590,12 +594,52 @@ def _cached_base_norm(weight, base_weight, scales):
     return base_norm
 
 
-def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
+def _nf4_parts(quant_state):
+    """(tensors, [blocksize, blocksize2]) of an NF4 quant state: what a custom op can take."""
+    _, _, _, blocksize, code, code2, absmax2, offset, blocksize2 = _NF4[1]._unpack_quant_state(
+        quant_state
+    )
+    tensors = [quant_state.absmax, code]
+    if code2 is not None:
+        tensors += [offset, absmax2, code2]
+    return tensors, [int(blocksize), int(blocksize2)]
+
+
+@torch.no_grad()
+def _unpack_nf4(base_weight, shape, tensors, sizes, dtype):
+    O, U = _NF4 or _nf4_helpers()
+    QuantState = U.bnb_functional.QuantState
+    absmax, code, *nested = tensors
+    offset, state2 = None, None
+    if nested:
+        offset = nested[0]
+        state2 = QuantState(nested[1], code = nested[2], blocksize = sizes[1], dtype = torch.float32)
+    state = QuantState(
+        absmax, torch.Size(shape), code, sizes[0], "nf4", dtype, offset = offset, state2 = state2
+    )
+    return U.fast_dequantize(O._float_packed_as_uint8(base_weight), state)
+
+
+def _cached_norm(
+    weight,
+    lora_A_weight,
+    lora_B_weight,
+    base_weight,
+    scales,
+    scaling,
+    dtype,
+    packed = None,
+):
+    # packed = (quantization tensors, sizes, dtype) of an NF4 base: weight is None and unpacked here on a miss only.
     # Entries are replaced, never written in place, so a saved graph stays valid.
+    if packed is None:
+        shape, wdtype = weight.shape, weight.dtype
+    else:
+        shape, wdtype = (lora_B_weight.shape[0], lora_A_weight.shape[1]), packed[2]
     key = _norm_cache_key(
-        weight.shape,
-        weight.dtype,
-        weight.device,
+        shape,
+        wdtype,
+        base_weight.device if weight is None else weight.device,
         lora_A_weight,
         lora_B_weight,
         base_weight,
@@ -605,6 +649,8 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
     )
     if key is None:
         STATS["norm"] += 1
+        if weight is None:
+            weight = _unpack_nf4(base_weight, shape, *packed)
         return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
     a_id = id(lora_A_weight)
     entry = _NORM_ENTRIES.get(a_id)
@@ -613,6 +659,8 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         STATS["norm_cached"] += 1
         return hit[5]
     STATS["norm"] += 1
+    if weight is None:
+        weight = _unpack_nf4(base_weight, shape, *packed)
     base_norm = _cached_base_norm(weight, base_weight, scales)
     norm = factored_dora_weight_norm(
         weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
@@ -654,22 +702,37 @@ if (
             tags = (torch.Tag.cudagraph_unsafe,),
         )
         def _dora_norm_op(
-            weight: torch.Tensor,
+            weight: typing.Optional[torch.Tensor],
             lora_A_weight: torch.Tensor,
             lora_B_weight: torch.Tensor,
             base_weight: torch.Tensor,
             scales: typing.List[torch.Tensor],
             scaling: float,
             dtype: torch.dtype,
+            nf4: typing.List[torch.Tensor],
+            nf4_sizes: typing.List[int],
+            nf4_dtype: torch.dtype,
         ) -> torch.Tensor:
-            norm = torch.ops.unsloth.__dict__["_dora_norm_impl"](
-                weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
-            )
+            args = (weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype)
+            if weight is None:
+                args += ((nf4, nf4_sizes, nf4_dtype),)
+            norm = torch.ops.unsloth.__dict__["_dora_norm_impl"](*args)
             return norm.clone()  # op outputs must be fresh tensors
 
         @_dora_norm_op.register_fake
-        def _(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
-            return weight.new_empty((weight.shape[0],), dtype = dtype)
+        def _(
+            weight,
+            lora_A_weight,
+            lora_B_weight,
+            base_weight,
+            scales,
+            scaling,
+            dtype,
+            nf4,
+            nf4_sizes,
+            nf4_dtype,
+        ):
+            return lora_B_weight.new_empty((lora_B_weight.shape[0],), dtype = dtype)
 
         _OPS["_dora_norm_ready"] = True
         _HAS_NORM_OP = True
@@ -694,7 +757,8 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
             scaling,
             dtype,
         )
-    if _NORM_CACHE and _HAS_NORM_OP:
+    # torchao's FP8 weight refuses ops it does not know: its norm is computed in the graph.
+    if _NORM_CACHE and _HAS_NORM_OP and not hasattr(type(base_weight), "__tensor_flatten__"):
         with torch.no_grad():
             return torch.ops.unsloth.dora_cached_weight_norm(
                 weight,
@@ -704,8 +768,49 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
                 _scale_tensors(base_layer),
                 float(scaling),
                 dtype,
+                [],
+                [],
+                dtype,
             )
     return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+
+
+def _traced_nf4_norm(base_layer, x, lora_A_weight, lora_B_weight, scaling, dtype):
+    """Norm over an NF4 base in a traced forward, None where it does not apply.
+
+    The op gets the packed weight and unpacks it itself when the cached norm is stale (once per optimizer step). A
+    weight unpacked in the graph would be unpacked at every forward, and it cuts a CUDA graph into pieces around the
+    op. In passes without gradients Inductor then let the results of a piece overwrite each other: a NaN loss.
+    """
+    if not (_NORM_CACHE and _HAS_NORM_OP):
+        return None
+    nf4 = _traced_nf4(base_layer, x)
+    if nf4 is None or nf4[0].shape[0] == 1:
+        return None
+    quant_state = nf4[1]
+    shape = quant_state.shape
+    if (
+        quant_state.dtype not in _HALF
+        or shape[0] != lora_B_weight.shape[0]
+        or shape[1] != lora_A_weight.shape[1]
+        # The norm reads a weight cast to x's 16-bit dtype: only equal dtypes need no cast.
+        or (dtype in _HALF and dtype is not quant_state.dtype)
+    ):
+        return None
+    tensors, sizes = _nf4_parts(quant_state)
+    with torch.no_grad():
+        return torch.ops.unsloth.dora_cached_weight_norm(
+            None,
+            lora_A_weight,
+            lora_B_weight,
+            base_layer.weight,
+            [],
+            float(scaling),
+            dtype,
+            tensors,
+            sizes,
+            quant_state.dtype,
+        )
 
 
 def _dora_combine(
@@ -722,6 +827,8 @@ def _dora_combine(
             base_result = base_result - bias
     else:
         base_result = F.linear(x, weight.to(x.dtype))
+    base_result = _pad_mm_copy(base_result)
+    lora_result = _pad_mm_copy(lora_result)
 
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
@@ -743,22 +850,120 @@ def _traced_base_weight(base_layer, x):
     if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
         return None
     weight = getattr(base_layer, "weight", None)
-    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
-        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+    if (
+        type(weight) in (torch.Tensor, torch.nn.Parameter)
+        and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not hasattr(base_layer, "W_q")
+    ):
+        # Exact types (HQQ's W_q, torchao/bnb subclasses are out); float only (packed int4/fp8 are plain Parameters).
         return weight
+    nf4 = _traced_nf4(base_layer, x)
+    return None if nf4 is None else _NF4[1].fast_dequantize(*nf4)
+
+
+def _traced_nf4(base_layer, x):
+    """(packed bytes, quant state) of an NF4 base whose kernels a traced forward can run, else None."""
+    if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
+        return None
+    weight = getattr(base_layer, "weight", None)
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is None or type(quant_state) is list:
         return None
     if _NF4 is None:
         return None
-    O, U = _NF4
+    O = _NF4[0]
     if not O._TRACE or (quant_state.dtype is torch.bfloat16 and not O._TRACE_BF16):
         return None
     if weight.dtype is not torch.uint8:
         weight = O._float_packed_as_uint8(weight)
     if not O._eligible(base_layer, x, weight, quant_state):
         return None
-    return U.fast_dequantize(weight, quant_state)
+    return weight, quant_state
+
+
+def _pad_mm_slices(base_result):
+    """True when Inductor's pad_mm would pad this output's columns (16-bit: multiples of 8, float32: of 4)."""
+    if not isinstance(base_result, torch.Tensor) or base_result.dim() == 0:
+        return False
+    align = 4 if base_result.dtype == torch.float32 else 8
+    return int(base_result.shape[-1]) % align != 0
+
+
+# Dynamic-shape compiled backward asserts the stride of saved pad_mm-padded slices; copy them via an opaque op.
+_HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
+if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
+    try:
+
+        @torch.library.custom_op("unsloth::dora_contiguous_base", mutates_args = ())
+        def _dora_base_copy_op(base_result: torch.Tensor) -> torch.Tensor:
+            return base_result.clone(memory_format = torch.contiguous_format)
+
+        @_dora_base_copy_op.register_fake
+        def _(base_result):
+            return torch.empty_like(base_result, memory_format = torch.contiguous_format)
+
+        def _dora_base_copy_backward(ctx, grad):
+            return grad
+
+        _dora_base_copy_op.register_autograd(_dora_base_copy_backward)
+        _OPS["_dora_base_copy_ready"] = True
+        _HAS_BASE_COPY_OP = True
+    except Exception:
+        _HAS_BASE_COPY_OP = False
+
+
+_COPY_ON_CPU = False
+
+
+def _torch_minor():
+    try:
+        return tuple(int(v) for v in torch.__version__.split("+")[0].split(".")[:2])
+    except Exception:
+        return (0, 0)
+
+
+# torch 2.15+ compiles saved slices with symbolic strides (CUDA tests pass there with pad_mm forced), so no copies.
+_PAD_MM_SLICE_BUG = _torch_minor() < (2, 15)
+
+
+def _pad_mm_device(t):
+    if not _PAD_MM_SLICE_BUG:
+        return False
+    device = t.device.type
+    # pad_mm pads CUDA (ROCm included) and XPU matmuls only.
+    return device == "cuda" or device == "xpu" or _COPY_ON_CPU
+
+
+def _graph_break_is_fatal_now():
+    # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
+    try:
+        from torch._dynamo.symbolic_convert import InstructionTranslator
+        tx = InstructionTranslator.current_tx()
+    except Exception:
+        return True
+    if tx is None:
+        return True
+    return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
+
+
+# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
+_graph_break_is_fatal = (
+    torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
+    if hasattr(torch.compiler, "assume_constant_result")
+    else _graph_break_is_fatal_now
+)
+
+
+def _pad_mm_copy(t):
+    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
+    if (
+        _HAS_BASE_COPY_OP
+        and torch.compiler.is_compiling()
+        and _pad_mm_slices(t)
+        and _pad_mm_device(t)
+    ):
+        return torch.ops.unsloth.dora_contiguous_base(t)
+    return t
 
 
 def patch_peft_dora_factored_norm():
@@ -790,9 +995,28 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        # Misaligned layers go eager without the copy op or in PEFT's fallback; fullgraph=True keeps them traced.
+        misaligned = (
+            base_result is not None
+            and torch.compiler.is_compiling()
+            and _pad_mm_slices(base_result)
+            and _pad_mm_device(base_result)
+            and not _graph_break_is_fatal()
+        )
+        if misaligned and not _HAS_BASE_COPY_OP:
+            return _eager_dora_forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         lora_A_weight = getattr(lora_A, "weight", None)
         lora_B_weight = getattr(lora_B, "weight", None)
-        weight = None
+        weight = nf4_norm = None
         if (
             type(self) is cls
             and not (getattr(peft_dora, "ENABLE_DORA_CACHING", False) and not self.training)
@@ -826,6 +1050,22 @@ def patch_peft_dora_factored_norm():
                         base_result,
                         None,
                     )
+            if not self.fan_in_fan_out:
+                nf4_norm = _traced_nf4_norm(
+                    base_layer, x, lora_A_weight, lora_B_weight, scaling, x.dtype
+                )
+                if nf4_norm is not None and base_result is not None:
+                    return _dora_combine(
+                        self.weight,
+                        nf4_norm,
+                        x,
+                        lora_A,
+                        lora_B,
+                        scaling,
+                        base_layer,
+                        base_result,
+                        None,
+                    )
             weight = _traced_base_weight(base_layer, x)
             if weight is None:
                 weight = peft_dora.dequantize_module_weight(base_layer)
@@ -842,6 +1082,17 @@ def patch_peft_dora_factored_norm():
             else:
                 weight = None
         if weight is None:
+            if misaligned:
+                return _eager_dora_forward(
+                    self,
+                    x,
+                    lora_A = lora_A,
+                    lora_B = lora_B,
+                    scaling = scaling,
+                    base_layer = base_layer,
+                    base_result = base_result,
+                    **kwargs,
+                )
             _count("fallback")
             return forward(
                 self,
@@ -855,17 +1106,21 @@ def patch_peft_dora_factored_norm():
             )
         _count("factored")
         magnitude = self.weight
-        weight_norm = _dora_weight_norm(
-            weight,
-            lora_A_weight,
-            lora_B_weight,
-            base_layer,
-            scaling,
-            x.dtype,
-        )
+        weight_norm = nf4_norm
+        if weight_norm is None:
+            weight_norm = _dora_weight_norm(
+                weight,
+                lora_A_weight,
+                lora_B_weight,
+                base_layer,
+                scaling,
+                x.dtype,
+            )
         return _dora_combine(
             magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
         )
+
+    _eager_dora_forward = torch.compiler.disable(dora_forward)
 
     dora_forward._unsloth_factored_norm = True
     dora_forward._unsloth_original = forward

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
   type PanelResizeOptions,
@@ -75,6 +76,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { Cancel01Icon, DragDropVerticalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 
 function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -108,6 +110,7 @@ function MonitorSection({
 // A busy GPU is the normal case: only heat warns.
 function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   return (
     <>
       {row.loadPct !== null && (
@@ -123,7 +126,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
         <MeterRow
           label={t("settings.resources.liveMonitor.temperature")}
           hint={t("settings.resources.liveMonitor.temperatureHint")}
-          readout={formatTemperature(row.temperatureC)}
+          readout={formatTemperature(row.temperatureC, temperatureUnit)}
           percent={row.temperatureC}
           level={temperatureLevel(row.temperatureC)}
           compact={true}
@@ -153,6 +156,7 @@ const TELEMETRY_LINE_TEXT = {
 
 function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const parts = [
     row.loadPct !== null && {
       key: "load",
@@ -162,7 +166,7 @@ function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
     row.temperatureC !== null && {
       key: "temperature",
       title: t("settings.resources.liveMonitor.temperature"),
-      text: formatTemperature(row.temperatureC),
+      text: formatTemperature(row.temperatureC, temperatureUnit),
       className: TELEMETRY_LINE_TEXT[temperatureLevel(row.temperatureC)],
     },
     row.powerDrawW !== null && {
@@ -201,7 +205,6 @@ const RESIZE_HANDLES: { edge: string; edges: ResizeEdges; className: string }[] 
 const MONITOR_RESIZE = {
   minWidth: 232,
   maxWidth: 520,
-  // w-64, in the root font size Studio's text scale sets.
   defaultWidth: () =>
     16 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
   storageKey: FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth,
@@ -379,7 +382,7 @@ function FloatingMonitorPanel({
     finishResize(event);
     if (scaled) {
       storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
-      // A stored width is clamped on restore without the Interface scale; the scaled w-64 matches it.
+      // Restore clamps a stored width without Interface scale, so reset to the scaled w-64.
       resetWidth();
     }
   }
@@ -417,7 +420,7 @@ function FloatingMonitorPanel({
   const ramAvailable = systemInfo.memory?.available_gb ?? 0;
   const ramUsed = Math.max(0, ramTotal - ramAvailable);
   const ramPercent = clampPercent(systemInfo.memory?.percent_used ?? 0);
-  // The placeholder's zeros are not a reading: loading or a failed first request shows "--".
+  // The placeholder's zeros are not a reading.
   const ramKnown = systemInfo.status === "ready";
   const stale = systemInfo.stale === true;
   const swap = ramKnown
@@ -441,10 +444,8 @@ function FloatingMonitorPanel({
   const devices = memoryDisplay.usageDevices;
   const memoryTotals = gpuMemoryTotalsGb(devices);
   const hasSharedPool = memoryTotals.shared > 0;
-  // No dedicated pool (Apple unified memory): the shared total alone is the capacity.
   const unifiedPool = hasSharedPool && memoryTotals.dedicated === 0;
-  // null usage = unknown (e.g. Windows ROCm perf counter); 0 would fabricate a
-  // readout. The host figure can still be known when no device's is (#7452).
+  // null usage is unknown, not 0; host usage may be known when no device's is (#7452).
   const resolvedVramUsed = resolveGpuVramUsedGb(memoryDisplay.usageGpu);
   const vramUsageKnown = resolvedVramUsed !== null;
   const vramUsed = resolvedVramUsed ?? 0;
@@ -466,7 +467,7 @@ function FloatingMonitorPanel({
   const hasGpu =
     (displayedGpu?.available ?? false) &&
     (displayedGpu?.devices.length ?? 0) > 0;
-  // Apple unified memory: RAM and "VRAM" are one pool, so two bars contradict each other.
+  // Apple unified memory is one pool, so two bars would contradict each other.
   const unifiedRow =
     hasGpu &&
     devices.length > 0 &&
@@ -479,7 +480,7 @@ function FloatingMonitorPanel({
   const cardsPercent = clampPercent(
     cardsUsedKnown && vram.totalGb > 0 ? (cardsUsed / vram.totalGb) * 100 : 0,
   );
-  // An APU's carve-out shows as VRAM, but its models count in RAM, as in Settings.
+  // An APU's carve-out shows as VRAM, but its models count in RAM.
   const modelsInVram = discreteVram && holdsModelsInVram(vram.cards);
   const cardLabel =
     vram.cards.length === 1 ? (vram.cards[0]?.name ?? undefined) : undefined;
@@ -588,16 +589,11 @@ function FloatingMonitorPanel({
         };
       });
 
-  // The container sits on the floating panel layer, above the bottom-right overlay stack. The stack
-  // is anchored to that same corner and does not move for this monitor; at its default corner the
-  // monitor rests above the Loaded models card instead (useCornerCardFrameStore), and anywhere it
-  // overlaps it wins, since this is a window being dragged, resized and closed. Still below the
-  // startup screen and tooltips. See lib/z-layers. The API monitor panel shares this layer rather
-  // than sitting under it, and whichever of the two the user touched last is the one in front.
+  // Shares the API monitor's z-layer, above the overlay stack and below tooltips and startup.
   return (
     <div
       ref={setConstraintsElement}
-      // Stays mounted while suppressed so the user's position and resize dimensions survive.
+      // Stays mounted while suppressed so position and size survive.
       aria-hidden={suppressed || undefined}
       className={cn(
         "pointer-events-none fixed inset-y-4 left-4",
@@ -618,7 +614,6 @@ function FloatingMonitorPanel({
         {...{ [FIND_PORTAL_ATTRIBUTE]: "" }}
         ref={monitorRef}
         onPointerDownCapture={() => raisePanel("resource-monitor")}
-        // The whole card is a grip; controls, resize edges and the grip itself keep their own pointer.
         onPointerDown={(event) => {
           if (
             event.target instanceof Element &&
@@ -641,8 +636,7 @@ function FloatingMonitorPanel({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className={cn(
-          // transition-none: reduce motion's 0.01ms duration otherwise turns the drop's transform to
-          // left/top handoff into a transition, and the compositor paints a frame at the start spot.
+          // transition-none: else reduce motion's 0.01ms transition paints a frame at the drag's start.
           "settings-surface glass-card bg-background pointer-events-auto modal-pe-live absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4 font-heading [box-shadow:var(--composer-shadow)] ring-0",
           layout ? "top-0 left-0" : "right-0 bottom-0",
         )}
@@ -674,9 +668,11 @@ function FloatingMonitorPanel({
         }
       >
         {(wantsModels || npuActive(npuStatus)) && !suppressed && (
-          <Suspense fallback={null}>
-            <MonitorLoadedModels onEntries={setLoadedModels} />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <MonitorLoadedModels onEntries={setLoadedModels} />
+            </Suspense>
+          </LazyImportBoundary>
         )}
         {RESIZE_HANDLES.map(({ edge, edges, className }) => (
           <div
@@ -928,14 +924,14 @@ export function FloatingMonitor() {
   const { width: committedSidebarWidth } = useSidebarWidth();
   const isChatRoute = pathname === "/chat";
 
-  // Dragging paints `--chat-settings-width` and commits only on pointer up; follow the painted width.
+  // Dragging commits only on pointer up, so follow the painted width.
   const [paintedSettingsWidth, setPaintedSettingsWidth] = useState(0);
   useEffect(() => {
     if (!(isOpen && isChatRoute && settingsPanelOpen)) {
       setPaintedSettingsWidth(0);
       return;
     }
-    // The docked aside, or the narrow window's fixed-width sheet, whose portal can mount a frame later.
+    // The narrow window's sheet portal can mount a frame later.
     let observer: ResizeObserver | null = null;
     const attach = () => {
       const panel = document.querySelector('[data-slot="chat-settings-panel"]');
@@ -963,9 +959,7 @@ export function FloatingMonitor() {
     };
   }, [isOpen, isChatRoute, settingsPanelOpen, isMobile]);
 
-  // The sidebar paints per frame and commits on release, so track painted width for docking.
   const [paintedSidebarWidth, setPaintedSidebarWidth] = useState(0);
-  // The web shell's collapsed icon rail still holds a column when unpinned.
   const [sidebarHoldsRail, setSidebarHoldsRail] = useState(false);
   useEffect(() => {
     const sidebar = isOpen ? document.querySelector('[data-slot="sidebar"]') : null;
@@ -988,7 +982,7 @@ export function FloatingMonitor() {
     return () => observer.disconnect();
   }, [isOpen, isMobile]);
 
-  // useIsMobile and the width stores do not notify on every resize, so subscribe directly.
+  // useIsMobile and the width stores do not notify on every resize.
   const viewportWidth = useSyncExternalStore(
     (onChange) => {
       window.addEventListener("resize", onChange);
@@ -1004,7 +998,6 @@ export function FloatingMonitor() {
     paintedSidebarWidth > 0 ? paintedSidebarWidth : committedSidebarWidth;
   const unpinnedSidebarWidth = sidebarHoldsRail ? paintedSidebarWidth : 0;
   const sidebarWidth = pinned ? pinnedSidebarWidth : unpinnedSidebarWidth;
-  // The panel is resizable, so dock using its measured width; the constant is the floor.
   const [monitorWidth, setMonitorWidth] = useState(FLOATING_MONITOR_WIDTH);
   const { visible, suppressed, dockedBesideRunSettings } =
     getFloatingMonitorLayout({
@@ -1042,7 +1035,6 @@ export function FloatingMonitor() {
       {(visible || suppressed) && (
         <FloatingMonitorPanel
           key={panelKey}
-          // The mobile sheet covers, not closes, the panel, so position and size survive.
           suppressed={suppressed}
           dockedBesideRunSettings={dockedBesideRunSettings}
           settingsWidth={settingsWidth}

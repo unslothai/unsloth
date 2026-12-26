@@ -43,7 +43,7 @@ def _mrope_packing_enabled() -> bool:
     return os.environ.get(_MROPE_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-SUPPORTED_PACKED_MULTIMODAL_MODEL_TYPES = frozenset({"gemma4"}) | (
+SUPPORTED_PACKED_MULTIMODAL_MODEL_TYPES = frozenset({"gemma4", "gemma4_unified"}) | (
     MROPE_PACKED_MULTIMODAL_MODEL_TYPES if _mrope_packing_enabled() else frozenset()
 )
 

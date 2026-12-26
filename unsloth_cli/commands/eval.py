@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError, version
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path, PureWindowsPath
 from typing import Dict, List, Optional, Tuple
 
@@ -111,9 +111,20 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
         )
 
 
+def _keep_onednn_off_broken_amx() -> None:
+    """Load by path: importing unsloth here would change the hf-backend evaluation."""
+    path = Path(__file__).resolve().parents[2] / "unsloth" / "_onednn_amx_env.py"
+    if sys.platform != "win32" or not path.is_file():
+        return
+    spec = spec_from_file_location("_unsloth_onednn_amx_env", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
+
+
 def _guard_peft_bin_on_old_torch() -> None:
     """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
-    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    with torch.load(weights_only=True), which runs code on torch < 2.6. Idempotent."""
     try:
         import torch
         from packaging.version import Version
@@ -131,7 +142,7 @@ def _guard_peft_bin_on_old_torch() -> None:
     def _guarded(f, *args, **kwargs):
         raise RuntimeError(
             f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
-            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "code hidden in .bin files even with weights_only=True. Upgrade to "
             "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
         )
 
@@ -180,6 +191,21 @@ def _trained_in_4bit(model: str) -> bool:
     if isinstance(recorded, bool):
         return recorded
     return config.get("unsloth_training_method") != "lora"
+
+
+def _trained_base_kwargs(model: str) -> dict:
+    """from_pretrained kwargs of the low-bit base a Studio LoRA was trained on, else {}; on Mac/CPU Core reads "nvfp4" as plain 4-bit."""
+    if not (Path(model) / "adapter_config.json").is_file():
+        return {}
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from types import SimpleNamespace
+    from core.training.low_precision import base_precision_for_chat, base_precision_load_kwargs
+
+    adapter = SimpleNamespace(is_lora = True, path = Path(model).absolute())
+    precision = base_precision_for_chat(adapter, load_in_4bit = True)
+    return (base_precision_load_kwargs(precision) if precision else None) or {}
 
 
 def _has_tokenizer_files(model: str) -> bool:
@@ -994,6 +1020,8 @@ def evaluate(
             f"--backend {backend}. Use --backend hf for multi-GPU evaluation."
         )
 
+    _keep_onednn_off_broken_amx()
+
     import inspect
 
     import lm_eval
@@ -1015,9 +1043,17 @@ def evaluate(
         if load_in_4bit:
             typer.echo("Note: --backend vllm loads 16-bit weights; --load-in-4bit has no effect.")
         load_in_4bit = False
+    base_kwargs = {}
     if load_in_4bit is None:
         load_in_4bit = _trained_in_4bit(model)
-        if not load_in_4bit:
+        if not load_in_4bit and backend == "unsloth":
+            base_kwargs = _trained_base_kwargs(model)
+        if base_kwargs:
+            typer.echo(
+                "Note: loading the base in the low-bit format this LoRA was trained on "
+                "(pass --no-load-in-4bit for 16-bit)."
+            )
+        elif not load_in_4bit:
             typer.echo(
                 "Note: loading in 16-bit, the precision this checkpoint was trained in "
                 "(pass --load-in-4bit to override)."
@@ -1155,6 +1191,7 @@ def evaluate(
             load_kwargs = dict(
                 max_seq_length = max_seq_length, load_in_4bit = load_in_4bit, token = hf_token or None
             )
+            load_kwargs.update(base_kwargs)
             adapter_vocab = None
             if effective_base and _has_tokenizer_files(model):
                 from transformers import AutoTokenizer

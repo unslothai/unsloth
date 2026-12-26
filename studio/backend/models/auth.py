@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Authentication API."""
-
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -93,6 +91,9 @@ class ChangePasswordRequest(BaseModel):
     )
 
 
+ApiKeyAccess = Literal["full", "inference", "inference_switch"]
+
+
 class CreateApiKeyRequest(BaseModel):
     """Request body to create a new API key."""
 
@@ -103,15 +104,16 @@ class CreateApiKeyRequest(BaseModel):
         le = 36500,
         description = "Number of days until the key expires (None = never)",
     )
-    access: Literal["full", "inference"] = Field(
+    access: ApiKeyAccess = Field(
         "full",
         description = "inference: only the chat, completions, embeddings and model list endpoints; "
-        "no model loads, downloads or settings",
+        "no model loads, downloads or settings. inference_switch: inference, and a request may load "
+        "another downloaded model by name while Switch model by request is on",
     )
 
 
 class UpdateApiKeyRequest(BaseModel):
-    access: Optional[Literal["full", "inference"]] = None
+    access: Optional[ApiKeyAccess] = None
     name: Optional[str] = Field(None, min_length = 1, max_length = 128)
 
     @field_validator("name", mode = "before")
@@ -138,9 +140,9 @@ class ApiKeyResponse(BaseModel):
     last_used_at: Optional[str] = None
     expires_at: Optional[str] = None
     is_active: bool
-    # Read-only: set by the server at mint ("unsloth_start" for the desktop `unsloth start` key).
+    # Read-only: set by the server at mint.
     purpose: Optional[str] = None
-    access: Literal["full", "inference"] = "full"
+    access: ApiKeyAccess = "full"
 
 
 class CreateApiKeyResponse(BaseModel):
@@ -188,6 +190,7 @@ class AccountResponse(BaseModel):
     is_active: bool
     created_at: str
     setup_code_pending: bool
+    setup_status: Optional[Literal["pending", "expired", "password_not_set"]] = None
     model_allowlist: Optional[list[str]] = None
     login_alias: Optional[str] = None
     display_name: Optional[str] = None

@@ -41,7 +41,7 @@ _IMAGE_MAGIC = (
     b"MM\x00*",
     b"\x00\x00\x01\x00",
 )
-# A blob this long that decodes cleanly is binary the model cannot use; it may be a copy in a format not listed above.
+# A clean blob this long is unusable binary that may be an image in an unlisted format.
 _OPAQUE_B64_CHARS = 1024
 
 
@@ -133,7 +133,6 @@ class McpImage:
 
 
 def parse_mcp_image(data_url: str) -> McpImage:
-    """Decode and verify the data URL a Studio client sends as ``mcp_image``."""
     header, sep, payload = data_url.partition(",")
     mime = header[5:].split(";", 1)[0].lower() if header.startswith("data:") else ""
     if not sep or mime not in _FORMATS or ";base64" not in header.lower():
@@ -174,7 +173,6 @@ def _input_schema(tool: dict) -> dict:
 
 
 def image_mapping(server: dict, tool: Optional[dict]) -> Optional[dict]:
-    """return the server mapping only while its field remains a top-level string."""
     if not tool:
         return None
     for mapping in image_input_mappings(server):
@@ -204,7 +202,7 @@ def settle_image_call(
     field: str,
     required = (),
 ) -> bool:
-    """normalize small-model image arguments in place so approval shows the exact outgoing call."""
+    """Normalizes image arguments in place so approval shows the exact outgoing call."""
     value = arguments.get(field)
     if not (
         value is None or value == "" or isinstance(value, str) and _loose(value) == ATTACHED_IMAGE
@@ -229,7 +227,6 @@ def _is_attached_image_note(text: str) -> bool:
 
 
 def strip_attached_image_note(text: str) -> str:
-    """remove the synthetic image note before exposing user-authored text."""
     if _is_attached_image_note(text):
         return ""
     head, separator, tail = text.rpartition(f"\n\n{IMAGE_NOTE_PREFIX}")
@@ -238,7 +235,6 @@ def strip_attached_image_note(text: str) -> str:
 
 
 def note_attached_image(messages: list, targets: list[tuple[str, str]]) -> list:
-    """tell the model which fields accept the attached image without exposing its bytes."""
     if not targets:
         return messages
     calls = " or ".join(
@@ -259,7 +255,6 @@ def note_attached_image(messages: list, targets: list[tuple[str, str]]) -> list:
 
 
 def public_tool(server: dict, tool: dict) -> dict:
-    """expose a mapped field to the model as a placeholder-only string."""
     mapping = image_mapping(server, tool)
     if mapping is None:
         return tool

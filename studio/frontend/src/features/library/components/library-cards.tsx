@@ -4,11 +4,12 @@
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useLocale, useT } from "@/i18n";
+import { useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, type RefObject, useContext, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useMemo, useRef, useState } from "react";
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
 import { toggleLibraryAudio, useLibraryAudioPlaying } from "../audio-playback";
@@ -19,13 +20,13 @@ import {
   hasThumbnail,
 } from "../file-kind";
 import { streamsPreview } from "../file-name";
-import { formatCardTime, formatItemCount } from "../format";
+import { currentDay, formatCardTime, formatItemCount } from "../format";
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
-import { useLibraryActions } from "../actions-context";
+import { type LibraryTarget, useLibraryActions } from "../actions-context";
 import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
-import { CardSelectionContext } from "./card-selection";
+import { useCardSelection } from "./card-selection";
 import { LibraryActionsMenu } from "./library-actions";
 import { PlayIcon } from "@/lib/play-icon";
 
@@ -46,12 +47,12 @@ export function KindIcon({ item, className }: { item: LibraryItem; className?: s
   );
 }
 
-export const CARD_ICON_CLASS = "size-7";
-const LARGE_CARD_ICON_CLASS = "size-8.5";
+export const CARD_ICON_CLASS = "size-6.5";
+const LARGE_CARD_ICON_CLASS = "size-7.5";
 
 function cardIconClass(item: LibraryItem): string {
   const kind = fileKind(item);
-  return kind === "audio" || kind === "code" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
+  return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
 const MIN_THUMB_RATIO = 2 / 3;
@@ -137,9 +138,8 @@ function CardFrame({
   control?: ReactNode;
 }) {
   const t = useT();
-  const select = useContext(CardSelectionContext);
-  const selected = select?.selection.has(selectKey) ?? false;
-  const selecting = (select?.selection.size ?? 0) > 0;
+  const select = useCardSelection(selectKey);
+  const { selected = false, selecting = false } = select ?? {};
   return (
     <div className="group/library-card has-[:focus-visible]:[--card-time-opacity:1] relative">
       <button
@@ -147,7 +147,7 @@ function CardFrame({
         aria-label={label}
         aria-pressed={select && selecting ? selected : undefined}
         onClick={
-          select && selecting ? (event) => select.toggle(selectKey, event.shiftKey) : onOpen
+          select && selecting ? (event) => select.toggle(event.shiftKey) : onOpen
         }
         className={cn(
           "block w-full overflow-hidden rounded-2xl text-left outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
@@ -164,7 +164,7 @@ function CardFrame({
           // onClick to read shift.
           onClick={(event) => {
             event.preventDefault();
-            select.toggle(selectKey, event.shiftKey);
+            select.toggle(event.shiftKey);
           }}
           aria-label={t("library.selectItem", { name: label })}
           className={cn(
@@ -210,16 +210,34 @@ function PlayButton({ item }: { item: LibraryItem }) {
   );
 }
 
-export function ItemCard({ item }: { item: LibraryItem }) {
+interface ItemCardProps {
+  item: LibraryItem;
+  menu?: boolean;
+  square?: boolean;
+}
+
+export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={currentDay()} />;
+  return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
+}
+
+const BuiltItemCard = memo(function BuiltItemCard({
+  item,
+  menu = true,
+  square: squareOverride,
+}: ItemCardProps & { /** A card drawn yesterday is dated again. */ day: string }) {
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();
   const showTime = useLibrarySettingsStore((s) => s.showCardDates);
-  const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const squareSetting = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const square = squareOverride ?? squareSetting;
   const thumb = hasThumbnail(item);
   const playable = fileKind(item) === "audio" && streamsPreview(item.id, "audio");
   const summary = audioSummary(item).join(" · ");
   const caption = [summary, showTime ? formatCardTime(item.updatedAt, locale) : ""].filter(Boolean);
+  const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
   return (
     <CardFrame
       selectKey={`item:${item.id}`}
@@ -227,11 +245,13 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       onOpen={() => actions.openItem(item)}
       control={playable ? <PlayButton item={item} /> : undefined}
       menu={
-        <LibraryActionsMenu
-          target={{ kind: "item", item }}
-          variant="overlay"
-          className={thumb ? GLASS_CONTROL : undefined}
-        />
+        menu ? (
+          <LibraryActionsMenu
+            target={target}
+            variant="overlay"
+            className={thumb ? GLASS_CONTROL : undefined}
+          />
+        ) : null
       }
       glass={thumb}
       className={thumb ? cn("relative bg-muted", CARD_SHADOW) : CARD_SURFACE}
@@ -279,9 +299,9 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       )}
     </CardFrame>
   );
-}
+});
 
-function FolderCard({
+const FolderCard = memo(function FolderCard({
   folder,
   itemCount,
 }: {
@@ -290,10 +310,8 @@ function FolderCard({
 }) {
   const t = useT();
   const actions = useLibraryActions();
-  const select = useContext(CardSelectionContext);
   const selectKey = `folder:${folder.id}`;
-  // While selecting, the caption selects like the card above it rather than opening the folder.
-  const selecting = select && select.selection.size > 0;
+  const select = useCardSelection(selectKey);
   return (
     <div>
       <CardFrame
@@ -307,14 +325,15 @@ function FolderCard({
           className="flex aspect-square items-center justify-center"
           style={{ minHeight: CARD_MIN_HEIGHT }}
         >
-          {/* 4.4's folder draws smaller: 30px matches 4.1's at 28px. */}
-          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7.5" />
+          {/* 4.4's folder draws smaller: 28px matches 4.1's at 26px. */}
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7" />
         </div>
       </CardFrame>
       <button
         type="button"
+        // While selecting, the caption selects like the card above it rather than opening the folder.
         onClick={(event) =>
-          selecting ? select.toggle(selectKey, event.shiftKey) : actions.openFolder(folder.id)
+          select?.selecting ? select.toggle(event.shiftKey) : actions.openFolder(folder.id)
         }
         className="mt-2 block w-full px-1 text-left"
       >
@@ -323,7 +342,7 @@ function FolderCard({
       </button>
     </div>
   );
-}
+});
 
 const CARD_ROW_GAP = "gap-y-6";
 // gap-5 (Masonry) and gap-x-5 (CardGrid) at 100%.
@@ -341,18 +360,18 @@ export function Masonry<T>({
 }: {
   items: T[];
   getKey: (item: T) => string;
-  render: (item: T) => ReactNode;
+  render: (item: T, index: number) => ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const columns = useCardColumns(container);
-  const buckets: T[][] = Array.from({ length: columns }, () => []);
-  items.forEach((item, index) => buckets[index % columns]!.push(item));
+  const buckets: [T, number][][] = Array.from({ length: columns }, () => []);
+  items.forEach((item, index) => buckets[index % columns]!.push([item, index]));
   return (
     <div ref={container} className="flex items-start gap-5">
       {buckets.map((bucket, column) => (
         <div key={column} className={cn("flex min-w-0 flex-1 flex-col", CARD_ROW_GAP)}>
-          {bucket.map((item) => (
-            <div key={getKey(item)}>{render(item)}</div>
+          {bucket.map(([item, index]) => (
+            <div key={getKey(item)}>{render(item, index)}</div>
           ))}
         </div>
       ))}

@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-point host weights that are views of a private file mapping at a read-only shared mapping of the same bytes.
-
-Safetensors (``UntypedStorage.from_file(shared = False)``) and Studio's GGUF reader (numpy mode "c") map checkpoints
-MAP_PRIVATE. On ROCm, a host to device copy from such pages breaks copy-on-write: every page copied becomes dirty
-anonymous memory (a 2 GiB probe on an R9700: +2048 MiB Anonymous; the same copy on CUDA: +0). Under an enforcing
-cgroup that is a SIGKILL, since anonymous memory cannot be dropped the way clean file pages can: LTX-2.5 at
-1280x704x121 grew the encoder worker to 11.7 GB and the server to 15.8 GB anonymous on a 16 GiB pod. A read-only
-MAP_SHARED view of the same file copies at the same speed and stays clean page cache.
-
-Only clean views move: a page already turned anonymous (written, or copied before this ran) may differ from the file,
-so its tensor keeps the private view. ``UNSLOTH_ROCM_SHARED_MAPPING=0`` turns this off, ``=1`` forces it on any Linux
-host (tests). The new views are read-only: an in-place write into one faults, so this runs only on inference weights.
-"""
+"""ROCm copies from MAP_PRIVATE file pages turn them into anonymous memory, so use shared read-only views."""
 
 from __future__ import annotations
 
@@ -46,7 +34,7 @@ def shared_mapping_wanted(torch: Any = None) -> bool:
 
 
 def _private_file_maps(maps_path: str = "/proc/self/maps") -> list:
-    """``(start, end, file_offset, path)`` of every private mapping of a regular file, sorted by start."""
+    """(start, end, file_offset, path), sorted by start"""
     out = []
     try:
         with open(maps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
@@ -84,7 +72,7 @@ def _find(maps: list, start: int, end: int) -> Optional[tuple]:
 
 
 def _pages_clean(fd: int, start: int, end: int) -> bool:
-    """True when no page of ``[start, end)`` is anonymous memory (a broken copy-on-write), resident or swapped out."""
+    """True when no page in [start, end) is anonymous (broken copy-on-write), whether resident or swapped out."""
     import numpy as np
 
     page = os.sysconf("SC_PAGE_SIZE")
@@ -130,7 +118,7 @@ def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
 
 
 def _overlaps(ranges: list, start: int, end: int) -> bool:
-    """Overlap, not start match: smaps may split or merge mappings maps showed. ``ranges`` is sorted and disjoint."""
+    """Overlap, not start match, as smaps may split or merge mappings; ranges must be sorted and disjoint."""
     import bisect
 
     i = bisect.bisect_left(ranges, (end,))
@@ -147,8 +135,7 @@ def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
         return None
     if st.st_ino != inode or st.st_size == 0:
         return None  # replaced on disk since it was mapped: the private view is the only true copy
-    # One mapping per file per call; the views keep it alive and it goes with the last of them (no global cache
-    # holding a deleted checkpoint's mapping open).
+    # One mapping per file per call; a global cache would hold a deleted checkpoint open.
     if path not in cache:
         import warnings
         with warnings.catch_warnings():
@@ -174,7 +161,6 @@ def _shared_view(
     cache: dict,
     dirty: Optional[list] = None,
 ) -> Optional[Any]:
-    """A read-only shared-mapping tensor equal to ``t`` (same dtype, shape, strides), or None."""
     if t.device.type != "cpu" or t.is_pinned() or t.is_sparse:
         return None
     span = _span_bytes(t)
@@ -212,8 +198,7 @@ def share_mapped_weights(
     label: str = "",
     skip: Iterable[Any] = (),
 ) -> tuple[int, int]:
-    """Re-point clean private-file-mapped parameters / buffers of ``modules`` (submodules in ``skip`` excepted) at
-    shared read-only views. Returns ``(tensors, bytes)`` moved; never raises."""
+    """The new views are read-only: an in-place write into one faults."""
     if not shared_mapping_wanted():
         return 0, 0
     moved = moved_bytes = 0
@@ -279,15 +264,72 @@ def share_mapped_weights(
     return moved, moved_bytes
 
 
+class SharedCopySources:
+    """/proc/self/maps is reread per view: a cached map resolves reused addresses to stale offsets."""
+
+    def __init__(self) -> None:
+        self._ready: Optional[bool] = None
+        self._pagemap = False
+        self._dirty: Optional[list] = None
+        self._cache: dict = {}
+        self.views = 0
+        self.bytes = 0
+
+    def _open(self) -> bool:
+        if self._ready is None:
+            self._ready = False
+            try:
+                if shared_mapping_wanted():
+                    try:
+                        os.close(os.open("/proc/self/pagemap", os.O_RDONLY))
+                        self._pagemap = True
+                    except OSError:
+                        self._dirty = _dirty_ranges()
+                    self._ready = self._pagemap or self._dirty is not None
+            except Exception:  # noqa: BLE001
+                self._ready = False
+        return bool(self._ready)
+
+    def view(self, tensor: Any) -> Optional[Any]:
+        if not self._open():
+            return None
+        fd: Optional[int] = None
+        try:
+            maps = _private_file_maps()
+            if not maps:
+                return None
+            if self._pagemap:
+                fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+            got = _shared_view(_plain(tensor), maps, fd, self._cache, self._dirty)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if got is not None:
+            self.views += 1
+            self.bytes += got.numel() * got.element_size()
+        return got
+
+    def close(self) -> None:
+        self._cache.clear()
+        self._ready = None
+        self._pagemap = False
+        self._dirty = None
+
+
 def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, int]:
     components = getattr(pipe, "components", None)
     if not isinstance(components, dict) or not shared_mapping_wanted():
         return 0, 0
-    # LoRA-merged quantized layers are rewritten in place on a weight change, which a read-only view would fault on
-    # (a layer only a zero-weight adapter touches is still clean at this point).
+    # LoRA-merged quantized layers are rewritten in place, which a read-only view would fault on.
     from .diffusion_lora_quant_merge import _MERGED_ATTR
 
     state = getattr(pipe, _MERGED_ATTR, None)
     layers = state.get("layers") if isinstance(state, dict) else None
     skip = [getattr(e, "module", None) for e in layers or ()]
-    return share_mapped_weights(components.values(), logger, skip = skip)
+    modules = list(components.values())
+    upsampler = getattr(pipe, "_unsloth_ltx25_upsampler", None)
+    if upsampler is not None and all(upsampler is not m for m in modules):
+        modules.append(upsampler)
+    return share_mapped_weights(modules, logger, skip = skip)

@@ -6,6 +6,12 @@
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Literal
 
+from hub.schemas.inventory import (
+    AddScanFolderRequest as HubAddScanFolderRequest,
+    GgufVariantDetail as HubGgufVariantDetail,
+    GgufVariantsResponse as HubGgufVariantsResponse,
+)
+
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 
 
@@ -60,6 +66,11 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
         "and quant; None otherwise.",
+    )
+    qat_scheme: Optional[str] = Field(
+        None,
+        description = "QAT scheme a Studio LoRA run trained with (e.g. 'int4'); its checkpoints can be "
+        "exported quantized in it. None otherwise.",
     )
 
 
@@ -142,6 +153,12 @@ class ModelDetails(BaseModel):
     bnb_4bit: bool = Field(
         False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
     )
+    load_repo_4bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 4-bit (None: this one)"
+    )
+    load_repo_16bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 16-bit (None: this one)"
+    )
     training_gguf_file: Optional[str] = Field(
         None,
         description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
@@ -208,129 +225,24 @@ class ModelListResponse(BaseModel):
     default_models: List[str] = Field(default_factory = list, description = "List of default model IDs")
 
 
-class EngramTableDetail(BaseModel):
-    """Mirrors hub.schemas.inventory.EngramTableDetail."""
-
-    precision: str = Field(..., description = "Precision label from the file name, e.g. 'Q8_0'")
-    filename: str = Field(..., description = "Repo path of the table file")
-    size_bytes: int = Field(0, description = "File size in bytes")
-    downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
-
-
-class GgufVariantDetail(BaseModel):
+# Subclassed so a new hub listing field reaches the model picker, which reads /api/models/gguf-variants.
+class GgufVariantDetail(HubGgufVariantDetail):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
-    is_strata_ple: bool = False
-    filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
-    quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
-    cache_path: Optional[str] = Field(
-        None, description = "Owning cache repository for this complete variant"
-    )
-    # FastAPI serializes through THIS model; undeclared fields are dropped.
-    cache_ref: Optional[str] = Field(
-        None, description = "Opaque stand-in for cache_path, stable for the server's life"
-    )
     context_length: Optional[int] = Field(
         None, description = "Native context limit from this variant's cached source"
     )
-    # Mirrors hub GgufVariantDetail; fields only on the hub twin get dropped.
-    display_label: Optional[str] = Field(
-        None, description = "Optional user-facing label when quant is an internal key"
-    )
-    size_bytes: int = Field(0, description = "File size in bytes")
-    download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
-    estimated_resident_gb: Optional[float] = Field(
-        None,
-        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
-    )
-    lookup_table_bytes: int = Field(
-        0,
-        description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
-        "llama.cpp streams from disk by default. Part of size_bytes; 0 when none or unknown.",
-    )
-    # Mirrors hub.schemas.inventory.GgufVariantDetail; see display_label above.
-    pending_drafter_filename: Optional[str] = Field(
-        None, description = "Missing separate drafter when the main GGUF is already cached"
-    )
-    pending_drafter_size_bytes: int = Field(
-        0, description = "Remote size of pending_drafter_filename"
-    )
-    downloaded: bool = Field(
-        False, description = "Whether this variant is already in the local HF cache"
-    )
-    update_available: bool = Field(
-        False, description = "Whether a newer version of this variant is available on HF"
-    )
-    partial: bool = Field(
-        False,
-        description = "Whether this variant is an interrupted download. The hub service "
-        "already computes it; carry it through so callers can hide a quant whose shards "
-        "are incomplete instead of offering one that cannot load.",
-    )
-    cleanable: bool = Field(
-        False,
-        description = "Row exists only to offer deleting an empty leftover <quant>/ folder; "
-        "the listing has no such weights, so it never proves a load would find any.",
-    )
-    # Mirrors hub.schemas.inventory.GgufVariantDetail; see display_label above.
-    engram_precision: Optional[str] = Field(
-        None, description = "Precision of the Engram table this quant ships with, if swappable"
-    )
-    engram_ready: List[str] = Field(
-        default_factory = list,
-        description = "Engram table precisions this quant loads with without downloading",
-    )
 
 
-class GgufVariantsResponse(BaseModel):
+class GgufVariantsResponse(HubGgufVariantsResponse):
     """Response for listing GGUF quantization variants in a HuggingFace repo."""
 
-    repo_id: str = Field(..., description = "HuggingFace repo ID")
     variants: List[GgufVariantDetail] = Field(
         default_factory = list, description = "Available GGUF variants"
-    )
-    has_vision: bool = Field(
-        False, description = "Whether the model has vision support (mmproj files)"
-    )
-    default_variant: Optional[str] = Field(
-        None, description = "Recommended default quantization variant"
     )
     context_length: Optional[int] = Field(
         None,
         description = "Native max context from GGUF metadata; set once a variant is downloaded",
-    )
-    resolved_locally: bool = Field(
-        False,
-        description = "Whether this answer came from resolving repo_id as a local path",
-    )
-    dependencies_resolved: bool = Field(
-        False,
-        description = "Whether Hub metadata was available to resolve the variant's required companion files",
-    )
-    loadable_variants: Optional[List[str]] = Field(
-        None,
-        description = (
-            "Quants the load resolver resolves for this identifier; None when unanswered "
-            "(remote answers, or a server that predates the field)"
-        ),
-    )
-    loadable: Optional[bool] = Field(
-        None,
-        description = "Whether a variantless load resolves GGUF weights; None when unanswered",
-    )
-    variant_format: Optional[str] = Field(
-        None,
-        description = (
-            "'mlx' when the variants are precision folders of an MLX repo rather than GGUF "
-            "quants; None for GGUF"
-        ),
-    )
-    engram_tables: List[EngramTableDetail] = Field(
-        default_factory = list,
-        description = "Standalone Engram tables a load can use in place of a quant's own",
-    )
-    engram_supported: Optional[bool] = Field(
-        None, description = "Whether this server's llama.cpp loads a standalone Engram table"
     )
 
 
@@ -405,27 +317,11 @@ class LocalModelListResponse(BaseModel):
     )
 
 
-class AddScanFolderRequest(BaseModel):
+class AddScanFolderRequest(HubAddScanFolderRequest):
     """Request body for adding a custom scan folder."""
 
+    # /api/hub/scan-folders reduces a weight file to its folder; /api/models/scan-folders rejects it.
     path: str = Field(..., description = "Absolute or relative directory path to scan for models")
-    recursive: Optional[bool] = Field(
-        None,
-        description = "Also scan sub-folders. Omitted keeps the stored setting of an already registered folder.",
-    )
-
-
-class ScanFolderInfo(BaseModel):
-    """A registered custom model scan folder."""
-
-    id: int = Field(..., description = "Database row ID")
-    path: str = Field(..., description = "Normalized absolute path")
-    created_at: str = Field(..., description = "ISO 8601 creation timestamp")
-    recursive: bool = Field(False, description = "Sub-folders are scanned too")
-    status: str = Field(
-        default = "ok",
-        description = "Last scan result: ok, permission_denied, missing, or unreadable",
-    )
 
 
 class BrowseEntry(BaseModel):

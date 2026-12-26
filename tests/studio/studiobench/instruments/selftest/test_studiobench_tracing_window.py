@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed metrics probe must cost only the cross-check, never leave a Tracing session running."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,7 @@ TRACE_TEXT = json.dumps(
 
 
 class _Cdp:
-    """tracing_active is browser-global: a session left running blocks every later window from starting."""
+    """Tracing is browser-global: a session left running blocks every later window."""
 
     def __init__(self, *, metrics_fail: bool = False) -> None:
         self.metrics_fail = metrics_fail
@@ -116,7 +114,7 @@ def test_the_first_window_is_still_traced_and_only_loses_the_cross_check():
 
 
 def test_no_tracing_session_is_left_running_in_the_browser():
-    """An unheld capture cannot be stopped and keeps recording under later measurements."""
+    """An unheld capture cannot be stopped and records under later measurements."""
 
     cdp = _Cdp(metrics_fail = True)
     inst = _instrument(cdp)
@@ -129,8 +127,6 @@ def test_no_tracing_session_is_left_running_in_the_browser():
 
 
 def test_a_healthy_window_still_cross_checks_against_the_metrics():
-    """The control that matters: the probe is still taken when it can be."""
-
     cdp = _Cdp()
     inst = _instrument(cdp)
 
@@ -143,11 +139,8 @@ def test_a_healthy_window_still_cross_checks_against_the_metrics():
 
 
 def test_a_capture_that_never_started_is_dropped_and_says_so():
-    """The other control: when `Tracing.start` itself fails there is nothing to end, and the
-    window must report that it was not traced rather than pretend it holds a capture."""
-
     cdp = _Cdp()
-    cdp.tracing_active = True  # something else owns the browser's one tracing session
+    cdp.tracing_active = True
     inst = _instrument(cdp)
 
     inst.open(_window("w1"))

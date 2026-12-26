@@ -471,7 +471,7 @@ def _decode_grid(hex_bytes, grid_map, width):
     for byte in bytes.fromhex(hex_bytes.decode("ascii")):
         for shift in range(0, 8, step):
             values.append(float(grid_map[(byte >> shift) & mask]))
-    return torch.tensor(values, dtype = torch.float32).reshape(-1, width)
+    return torch.tensor(values, dtype = torch.float32, device = "cpu").reshape(-1, width)
 
 
 def _e4m3_values():
@@ -502,12 +502,15 @@ def _ksigns_values():
     return [i | ((bin(i).count("1") & 1) << 7) for i in range(128)]
 
 
+# Built on the CPU: they are cached under the cpu key, whatever torch.set_default_device says.
 _TABLE_BUILDERS = {
-    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32),
-    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32),
-    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32),
-    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32),
-    "ksigns": lambda: torch.tensor(_ksigns_values(), dtype = torch.uint8),
+    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32, device = "cpu"),
+    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32, device = "cpu"),
+    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32, device = "cpu"),
+    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32, device = "cpu"),
+    "ksigns": lambda: _sign_from_bits(
+        _bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8, device = "cpu"))
+    ),
 }
 for _name, _spec in _GRID_SPECS.items():
     _TABLE_BUILDERS[_name] = lambda _spec = _spec: _decode_grid(*_spec)
@@ -790,8 +793,8 @@ def _deq_f8_e4m3(b):
 
 
 def _iq_signs(idx7, device):
-    # 7-bit index -> 8 signs (+1 / -1) through ksigns_iq2xs.
-    return _sign_from_bits(_bits8(_table("ksigns", device)[idx7]))
+    # 7-bit index -> 8 signs (+1 / -1): a row of the pre-expanded ksigns_iq2xs table.
+    return _table("ksigns", device)[idx7]
 
 
 def _deq_iq2_xxs(b):
@@ -804,7 +807,7 @@ def _deq_iq2_xxs(b):
     sidx = _shifts(aux, (0, 7, 14, 21), 0x7F, -1)
     signs = _iq_signs(sidx, b.device)
     grid = _table("iq2xxs", b.device)[qs[..., :4].long()]
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _iq2_scales(scales, d):
@@ -820,7 +823,7 @@ def _deq_iq2_xs(b):
     db = _iq2_scales(b[:, 66:74], d)
     signs = _iq_signs((qs >> 9).long(), b.device).reshape(n, 16, 2, 8)
     grid = _table("iq2xs", b.device)[(qs & 511).long()].reshape(n, 16, 2, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq2_s(b):
@@ -843,7 +846,7 @@ def _deq_iq3_xxs(b):
     db = (d * (0.5 + (aux >> 28).to(torch.float32)) * 0.5).reshape(n, 8, 1, 1)
     signs = _iq_signs(_shifts(aux, (0, 7, 14, 21), 0x7F, -1), b.device)
     grid = _table("iq3xxs", b.device)[qs.long()].reshape(n, 8, 4, 8)
-    return (db * grid * signs).reshape(n, QK_K)
+    return grid.mul_(db).mul_(signs).reshape(n, QK_K)
 
 
 def _deq_iq3_s(b):
@@ -998,14 +1001,18 @@ def dequantize_gguf(
 # eager decoders run ~10 elementwise ops over fp32 intermediates, which costs more than the matmul they feed
 # (Q4_K 3072 x 1024: 9.3 ms eager vs 0.8 ms compiled vs 3.0 ms for its 1024-token bf16 matmul, 4 threads).
 # Inductor's C++ backend fuses each decoder, its cast and the store into the output slice into one loop with bitwise
-# equal output. A type is compiled only once its eager decodes have cost more than a cold compile (seconds), so
-# short runs and one-off decodes stay eager.
-# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling.
+# equal output. A type is compiled only once its eager decodes have cost more than a cold compile, then the faster of
+# the two decoders stays. Not on Windows: PyTorch's headers leave out the vectorized number conversions for MSVC, so
+# the compiled decoder loses there.
+# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling (on
+# Windows too) and skips the comparison.
 # The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
 # padded): two graphs per type. A dynamic-shape graph ran about 2x slower (Q8_0 at one thread slower than eager).
 _CPU_DECODERS = {}  # ggml type -> [eager seconds, {_compile_key: decoder} | None | False (eager for good)]
 _CPU_DECODER_LOCK = threading.Lock()
 _CPU_COMPILE_ELEMS = 1 << 20
+_CPU_RACES = {}  # (ggml type, _compile_key) -> [decodes timed, decodes the eager decoder won]
+_CPU_RACE_DECODES = 4
 
 
 def _cpu_compile_after():
@@ -1015,7 +1022,7 @@ def _cpu_compile_after():
     try:
         return max(0.0, float(value))
     except ValueError:
-        return 2.0
+        return None if sys.platform == "win32" else 10.0  # about one cold compile
 
 
 def _cpu_compile_possible():
@@ -1045,6 +1052,30 @@ def _msvc_available():
 # IQ4_NL / IQ4_XS decode 1.26-1.28x slower fused with the store (Inductor halves the vector width of their table
 # gather when storing into the output), so their graphs return the float32 tile and the store runs eagerly.
 _DECODE_THEN_STORE = frozenset((GGML_TYPE_IDS["IQ4_NL"], GGML_TYPE_IDS["IQ4_XS"]))
+
+
+def _race(fn, ggml_type, key, blocks, dtype, seconds):
+    """Drop a compiled decoder that loses most of its first decodes (one loss may be its second slice's compile)."""
+    race = _CPU_RACES.setdefault((ggml_type, key), [0, 0])
+    start = time.perf_counter()
+    try:
+        _eager(fn, blocks, dtype, None)
+        race[1] += time.perf_counter() - start < seconds
+    except Exception:
+        pass  # out of memory: the compiled output is complete and stays
+    race[0] += 1
+    if race[0] == _CPU_RACE_DECODES and race[1] > _CPU_RACE_DECODES // 2:
+        _CPU_DECODERS[ggml_type][1][key] = False
+
+
+def _races(ggml_type, key):
+    if _CPU_RACES.get((ggml_type, key), (0,))[0] >= _CPU_RACE_DECODES:
+        return False
+    try:
+        float(os.environ.get("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", ""))
+        return False
+    except ValueError:
+        return True
 
 
 def _writer(
@@ -1163,6 +1194,9 @@ def _call(
     if compiled is False:
         return _eager(fn, blocks, dtype, out)
     full = n - n % big
+    # Weights under one full slice are padded and nearly tie: they must not decide for the large ones.
+    race = full > 0 and compiled is not None and _races(ggml_type, key)
+    start_time = time.perf_counter() if race else 0.0
     try:
         if compiled is None:
             with _CPU_DECODER_LOCK:
@@ -1190,6 +1224,8 @@ def _call(
                     tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
                     _store(compiled, ggml_type, piece, tail)
                     out[start:n] = tail[: n - start]
+            if race:
+                _race(fn, ggml_type, key, blocks, dtype, time.perf_counter() - start_time)
     except Exception as error:
         if _is_out_of_memory(error):
             # OOM is transient: this call runs eager; the next one retries the compiled decoder.

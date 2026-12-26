@@ -94,7 +94,9 @@ def _dataset_modalities(
         from utils.models import detect_audio_type_checked, is_vision_model_checked
         from utils.models.unsloth_mirror import unsloth_public_mirror
         from utils.paths import resolve_dataset_path
+        from utils.security.fsspec_reference import install as guard_fsspec_references
 
+    guard_fsspec_references()
     model_name = unsloth_public_mirror(cfg.model, load_in_4bit) or cfg.model
     audio_type, audio_type_known = detect_audio_type_checked(model_name, hf_token)
     if audio_type is None and audio_type_known:
@@ -209,7 +211,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])),
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 

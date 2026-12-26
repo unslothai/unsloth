@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { isDenseQuantKind, isNativeEngineStatus } from "../src/lib/resolved-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -26,7 +26,6 @@ const DIFFUSERS_GGUF = {
   dtype: "bfloat16",
   engine: "diffusers",
 };
-// SdCppDiffusionBackend.status(): engine "sd_cpp" says the torchao path is unavailable.
 const SD_CPP_NATIVE = {
   loaded: true,
   model_kind: "gguf",
@@ -46,7 +45,7 @@ test("the Precision control is offered for a diffusers GGUF and withheld from na
     true,
     "a pipeline pick is quantised in place, so Precision applies to it",
   );
-  // sd.cpp reports transformer_quant null and no `resolved` map, so an offered control snaps back.
+  // sd.cpp reports no transformer_quant or `resolved` map, so an offered control snaps back.
   assert.equal(
     precisionControlShown(SD_CPP_NATIVE),
     false,
@@ -55,7 +54,6 @@ test("the Precision control is offered for a diffusers GGUF and withheld from na
 });
 
 test("the Images page gates Precision on the engine, not on model_kind alone", () => {
-  // The component's own source, so the helper above cannot drift away from it.
   const source = readSrc("features/images/images-page.tsx");
   const tree = ts.createSourceFile(
     "images-page.tsx",
@@ -65,7 +63,6 @@ test("the Images page gates Precision on the engine, not on model_kind alone", (
     ts.ScriptKind.TSX,
   );
   void tree;
-  // Pinned on the native-engine exclusion, not the kind test beside it.
   const gate = source.includes("&& !isNativeEngineStatus(status)");
   assert.ok(
     gate,

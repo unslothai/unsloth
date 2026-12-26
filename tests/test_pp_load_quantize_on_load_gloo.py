@@ -1,19 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes 4-bit quantize-on-load read per pipeline stage, on a gloo CPU world of 2 ranks: under
-pipeline_sharded_loading and under UNSLOTH_PP_SIZE's auto loading (UNSLOTH_PP_SHARDED_LOAD=1), each rank keeps only
-its stages' quantized layers (the embedding / head where their stage lives); what it keeps is bitwise the full
-quantize-on-load's (packed bytes and QuantState), and LoRA training through the pipeline matches the full load split
-by apply_pipeline_parallel."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -59,7 +54,7 @@ def _load4(ckpt):
 
 
 def _per_stage_quantize_supported():
-    # transformers 5.x only (4.x: pipeline_sharded_loading refuses per-stage quantize-on-load; auto loads in full).
+    # transformers 4.x refuses explicit per-stage quantize-on-load, and auto loading loads in full.
     try:
         from transformers import core_model_loading as loading
     except Exception:
@@ -88,7 +83,7 @@ def _case(
     full4 = sum(p.numel() for p in _four_bit(full))
     full = _peft_all(full)
     ids, labels = batch(full)
-    # The tiny vocabulary-sized head outweighs the layers: an even layer split, so each rank holds half the layers.
+    # The tiny model's head outweighs its layers, so force an even layer split.
     config = ppn.PPConfig(layers_per_stage = [4, 4])
     pp_full = ppn.apply_pipeline_parallel(
         full, mesh, n_microbatches = 2, schedule = schedule, config = config
@@ -166,9 +161,7 @@ def _worker(rank, world, port, tmp, kwargs):
     try:
         try:
             res = _case(rank, world, tmp, **kwargs)
-        except (
-            Exception
-        ) as exc:  # reported, so a refusal on an old tree reads as a failure, not a hang
+        except Exception as exc:
             import traceback
             res = {
                 "error": f"{type(exc).__name__}: {exc}"[:800],
@@ -187,7 +180,6 @@ def checkpoint():
 
 @pytest.fixture(scope = "module")
 def tied_checkpoint():
-    # tie_word_embeddings: the checkpoint stores only the embedding; the head is tied to it after the load.
     with tempfile.TemporaryDirectory() as tmp:
         yield _save_checkpoint("llama", os.path.join(tmp, "ckpt"), tie = True)
 
@@ -242,19 +234,17 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
         assert res["models_loaded"] == 1
         assert res["stats"].get("quantized_on_load") is True, res["stats"]
         assert res["placeholders"] > 0 and res["zero_stride"]
-        # Each rank keeps only its stages' 4-bit weights, about half of the full quantize-on-load.
         assert 0 < res["kept4"] < 0.75 * res["full4"], (res["kept4"], res["full4"])
-        # (tied: the vocabulary-sized shared embedding stays on both ends, most of this tiny model's bytes)
+        # Tied: the shared embedding stays on both ends and is most of this tiny model's bytes.
         assert tie or res["loaded_bytes"] < 0.8 * res["full_bytes"], (
             res["loaded_bytes"],
             res["full_bytes"],
         )
-        # Owned packed bytes, QuantStates, norms, embedding / head: bitwise the full load's.
         assert res["diffs"] == [], res["diffs"][:10]
         assert res["owned_4bit"] > 0
         assert res["sharded"] == pytest.approx(res["full"], rel = 1e-5), (res["sharded"], res["full"])
         kept += res["kept4"]
-    assert kept == results[0]["full4"]  # the two ranks hold every 4-bit weight exactly once
+    assert kept == results[0]["full4"]
     for res in results:
         if tie:
             assert res["tied"]["config"], res["tied"]
@@ -269,7 +259,7 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
         ({"lm_head.weight": "model.embed_tokens.weight"}, True, True),  # transformers 5.x
         (["lm_head.weight"], True, True),  # transformers 4.57
         ({}, True, False),  # a class that never ties (Inkling 2), whatever the config says
-        ({"lm_head.weight": "model.embed_tokens.weight"}, False, False),  # untied config
+        ({"lm_head.weight": "model.embed_tokens.weight"}, False, False),
     ],
 )
 def test_tied_embedding_detection_reads_config_and_class_keys(keys, flag, want):

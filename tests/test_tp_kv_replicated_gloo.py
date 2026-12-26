@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallelism with num_key_value_heads < tp (Gemma3 270M / 1B: one KV head) on a gloo CPU world vs one
-process: the key / value projections are replicated, each rank computes the head its query heads read."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -38,7 +36,6 @@ KV1 = {"num_attention_heads": 4, "num_key_value_heads": 1}
 
 
 def _case_layout(rank, world, tmp, arch, overrides):
-    """The derived plan and the per-rank attention attributes (local heads, GQA groups, the KV head)."""
     from test_tp_native_oracle import ARCHS
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -174,8 +171,7 @@ def _spawn(
 
 
 def test_kv_heads_below_tp_are_replicated_per_rank():
-    # tp 4 over 2 KV heads: ranks 0, 1 compute head 0 and ranks 2, 3 head 1.
-    # head_dim is pinned: the tiny Qwen3 repo's own default moved (128 -> 16 in its Nov 2026 re-upload).
+    # head_dim is pinned: the tiny Qwen3 repo's own default moved from 128 to 16 in a re-upload.
     overrides = {
         "num_attention_heads": 8,
         "num_key_value_heads": 2,
@@ -187,7 +183,7 @@ def test_kv_heads_below_tp_are_replicated_per_rank():
         assert res["kv_replicated"]
         assert res["styles"]["k_proj"] == res["styles"]["v_proj"] == tpn.KV_REPLICATED
         assert res["styles"]["q_proj"] == tpn.COLWISE and res["styles"]["o_proj"] == tpn.ROWWISE
-        assert res["heads"] == (2, 1, 2), res["heads"]  # 8 / 4 query heads over 1 local KV head
+        assert res["heads"] == (2, 1, 2), res["heads"]
         head_dim = overrides["head_dim"]
         assert res["rows"] == ((rank // 2) * head_dim, head_dim), res["rows"]
         assert res["k_placements"] == [True]
@@ -201,10 +197,10 @@ def test_kv_heads_below_tp_are_replicated_per_rank():
             "gemma3",
             2,
             KV1,
-        ),  # one KV head, trainable q_norm / k_norm (k_norm on the replicated head)
+        ),
         ("llama", 2, KV1),
-        ("llama_bias", 2, KV1),  # k / v biases narrowed to the head
-        ("llama", 4, KV1),  # 4 ranks reading one KV head
+        ("llama_bias", 2, KV1),
+        ("llama", 4, KV1),
         ("qwen3", 4, {"num_attention_heads": 8, "num_key_value_heads": 2, "intermediate_size": 64}),
     ],
 )
@@ -270,7 +266,7 @@ def test_kv_heads_not_dividing_tp_spread_one_head_per_query_head():
         attention = [r for r in tpn.derive_tp_plan(model, 4).regions if r.kind == "attention"]
         assert attention and all(r.kv_spread and r.kv_replicated for r in attention)
         region = attention[0]
-        # Query heads 3r .. 3r + 2 of rank r read key / value heads (3r + q) // (heads // kv_heads).
+        # Query heads 3r .. 3r + 2 of rank r read KV heads (3r + q) // (heads // kv_heads).
         for rank in range(4):
             rows = tpn._spread_kv_rows(region, rank, 4).view(3, region.head_dim)
             group = heads // kv_heads

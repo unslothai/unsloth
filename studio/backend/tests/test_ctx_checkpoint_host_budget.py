@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host-memory budgeting and pricing for llama-server context checkpoints."""
-
 from __future__ import annotations
+
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,12 @@ from core.inference.llama_server_args import (
     ctx_checkpoints_within_host_budget,
     effective_ctx_checkpoints,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import _fit_calls  # noqa: E402
 
 GIB = 1024**3
 MIB = 1024**2
@@ -64,7 +71,6 @@ def _plain_attention_backend():
 
 
 def test_one_snapshot_is_the_whole_recurrent_state():
-    """Cross-check the helper against the model metadata."""
     b = _backend()
     d_inner, d_state, n_group, d_conv = 6144, 128, 16, 4
     n_embd_r = (d_conv - 1) * (d_inner + 2 * n_group * d_state)
@@ -225,8 +231,6 @@ def test_a_build_without_the_flag_allocates_none():
 
 
 class TestAnInconclusiveProbeIsNotProofOfAbsence:
-    """An unanswered help probe is not proof that checkpoints are absent."""
-
     _PARSED = {"--flash-attn": "...", "--cache-ram": "..."}
 
     def test_a_help_that_ran_and_named_neither_alias_is_zero(self):
@@ -253,7 +257,6 @@ class TestAnInconclusiveProbeIsNotProofOfAbsence:
         )
 
     def test_a_real_empty_help_probe_prices_the_default(self, tmp_path):
-        """End to end: a binary that exits 0 and says nothing must not read as absence."""
         fake = tmp_path / "llama-server"
         fake.write_text("#!/bin/sh\nexit 0\n")
         fake.chmod(0o755)
@@ -337,7 +340,6 @@ class TestAnInconclusiveProbeIsNotProofOfAbsence:
         ],
     )
     def test_what_is_priced_is_what_the_launch_will_run(self, caps, monkeypatch):
-        """The priced count must match the count Studio can place in the command."""
         monkeypatch.setattr(
             LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 94 * 1024)
         )
@@ -405,8 +407,6 @@ class TestAnInconclusiveProbeIsNotProofOfAbsence:
 
 
 class TestCheckpointsNeverReachAVramFigure:
-    """Checkpoint storage must not be charged to VRAM."""
-
     def test_the_planner_and_the_launcher_agree_on_one_count(self):
         import inspect
 
@@ -447,14 +447,26 @@ class TestCheckpointsNeverReachAVramFigure:
 
         source = inspect.getsource(LlamaCppBackend.load_model)
         assert "0 if self._rollback_state_bytes(1) > 0 else _requested_ctx_checkpoints" in source
-        # Host-memory budgets only: Metal unified memory and the CPU-only host RAM fit.
-        assert source.count("ctx_checkpoints = _fit_ctx_checkpoints,") == 2
-        # +1: the drafter probe's one-slot fit (#8872)
-        # Per subset (incl. the drafter's slot search): a discrete-tier subset pays none.
-        # The context ceiling (best_cap) prices per subset too.
+        # Host-memory fits charge the host count; the other fits price their own subset.
+        calls = _fit_calls.load_model_calls()
+        assert _fit_calls.HOST_FITS < {fit.owner for fit in calls.fits}
+        assert _fit_calls.mispriced_checkpoints(calls) == []
         assert source.count("ctx_checkpoints = _placement_ctx_checkpoints,") == 2
-        assert source.count("ctx_checkpoints = _subset_ckpts(") == 4
         assert source.count("_kv_bytes(effective_ctx, _effective_ctx_checkpoints)") == 1
+
+    @pytest.mark.parametrize(
+        "count, caller, bad",
+        [
+            ("ctx_checkpoints = _subset_ckpts(s)", "", False),
+            ("ctx_checkpoints = ckpts", "probe(_subset_ckpts(s))", False),
+            ("ctx_checkpoints = ckpts", "probe(_fit_ctx_checkpoints)", True),
+            ("ctx_checkpoints = _fit_ctx_checkpoints", "", True),
+            ("n_parallel = 1", "", True),
+        ],
+    )
+    def test_the_fit_check_sees_a_wrong_count(self, count, caller, bad):
+        source = f"def probe(ckpts):\n    self._fit_context_to_vram(1, {count})\n{caller}\n"
+        assert bool(_fit_calls.mispriced_checkpoints(_fit_calls.scan(source))) is bad
 
     def test_the_fit_is_unmoved_by_the_new_term(self):
         b = _backend()
@@ -538,7 +550,6 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         assert LlamaCppBackend._host_memory_capacity_mib() is None
 
     def test_the_cap_fits_the_container_not_the_host(self, monkeypatch):
-        """A 256 GiB host with an 8 GiB cgroup must not be given the host's 5%."""
         backend = _backend()
         per_slot_round = backend._rollback_state_bytes(1) * 4
         self._container(monkeypatch, 256, None)
@@ -550,7 +561,6 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         assert bounded * per_slot_round < 8 * GIB
 
     def test_the_priced_count_is_still_the_emitted_one(self, monkeypatch):
-        """The container must not split the planner's figure from the launched argv."""
         self._container(monkeypatch, 256, 8)
         backend = _backend()
         capacity = LlamaCppBackend._host_memory_capacity_mib()
@@ -564,7 +574,9 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         ) == backend._bounded_ctx_checkpoints(4, _caps())
 
     def test_every_budget_site_reads_the_capacity(self):
+        import ast
         import inspect
+        import textwrap
 
         from routes import inference as inference_routes
         from routes import models as models_routes
@@ -576,7 +588,15 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
             inspect.getsource(LlamaCppBackend._bounded_ctx_checkpoints),
         ):
             assert "_host_memory_capacity_mib" in source
-            assert "_total_system_memory_mib" not in source
+            tree = ast.parse(textwrap.dedent(source))
+            # Not budgets: the Mac message's RAM and the integrated-GPU rule.
+            for call in ast.walk(tree):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) in (
+                    "self._metal_too_large_message",
+                    "_igpu_own_memory_mib",
+                ):
+                    call.args = []
+            assert "_total_system_memory_mib" not in ast.unparse(tree)
 
 
 class TestTheCapSurvivesAWindowsDeviceRetry:
@@ -618,7 +638,7 @@ class TestTheCapSurvivesAWindowsDeviceRetry:
 
 
 class TestTheCapNeverRaisesTheBuildsOwnDefault:
-    """The flag shipped at 3 as --swa-checkpoints (ggml-org/llama.cpp#15293) and is 32 now."""
+    """Upstream's default was 3 under --swa-checkpoints (ggml-org/llama.cpp#15293)."""
 
     def _caps_with_default(
         self,
@@ -668,7 +688,6 @@ class TestTheCapNeverRaisesTheBuildsOwnDefault:
         assert ctx_checkpoints_default_for_caps(self._caps_with_default(0)) == 0
 
     def test_a_build_that_keeps_three_is_never_pushed_to_eight(self, monkeypatch):
-        """94 GiB affords 8, but this build would only have kept 3 unflagged."""
         monkeypatch.setattr(
             LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 94 * 1024)
         )
@@ -697,7 +716,6 @@ class TestTheCapNeverRaisesTheBuildsOwnDefault:
         )
 
     def test_a_small_default_still_gets_capped_on_a_tiny_host(self, monkeypatch):
-        """Capping below the build's own default is still allowed, and still floored at 2."""
         monkeypatch.setattr(
             LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 4 * 1024)
         )
@@ -777,7 +795,6 @@ class TestAnInheritedEnvCountIsTheOperatorsSetting:
         assert effective_ctx_checkpoints_for_caps(_caps(), None, None, **budget) == 8
 
     def test_argv_still_outranks_the_environment(self, monkeypatch):
-        """Studio appends its flag after llama.cpp has read the variable, so argv wins."""
         monkeypatch.setenv("LLAMA_ARG_CTX_CHECKPOINTS", "256")
         budget = dict(
             per_checkpoint_bytes = int(149.625 * MIB), n_parallel = 4, total_host_bytes = 94 * GIB
@@ -827,7 +844,7 @@ class TestTheCapFollowsTheSlotCountTheChildGets:
         assert backend._bounded_ctx_checkpoints(1, _caps()) is None
 
     def test_both_counts_are_decided_after_the_fit_rebinds_the_slots(self):
-        """Structural, because the reduction sits ~2000 lines inside one function."""
+        """Structural: the reduction sits deep inside one large function."""
         import ast
         import inspect
         import textwrap
@@ -877,7 +894,6 @@ class TestTheGuardOnlyDropsHostBytesFromADiscretePool:
         assert self._shares(is_vulkan_backend = True, vulkan_gpu_memory = [(0, 8192, 24576)]) is False
 
     def test_a_confirmed_ordinal_pin_narrows_the_rows(self):
-        """A mixed host pinned to the discrete adapter is checked against that adapter."""
         mixed = [(0, 8192, 0), (1, 8192, 24576)]
         assert (
             self._shares(
@@ -959,7 +975,7 @@ class TestTheGuardOnlyDropsHostBytesFromADiscretePool:
         assert self._shares(is_vulkan_backend = False, requested_gpu_ids = [0]) is True
 
     def test_an_uncached_cuda_classification_is_never_probed_for(self, monkeypatch):
-        """The probe pins ~700 MiB per card for the process, and training holds them."""
+        """The probe pins VRAM per card for the process; training holds that memory."""
         self._cuda(monkeypatch, probe_free = False, integrated = set())
         assert self._shares(is_vulkan_backend = False, requested_gpu_ids = [0]) is True
 
@@ -989,7 +1005,6 @@ class TestTheGuardOnlyDropsHostBytesFromADiscretePool:
         assert self._shares(is_vulkan_backend = False, requested_gpu_ids = [0]) is True
 
     def test_the_figure_follows_the_verdict(self, tmp_path, monkeypatch):
-        """The same runtime, priced against one pool and against two."""
         from routes import inference as inference_routes
 
         class _Runtime:
@@ -1078,7 +1093,6 @@ def test_the_launcher_bounds_an_swa_load(gemma4_gguf):
 
 @pytest.mark.parametrize("flash_attn", [None, False], ids = ["managed", "fa-off"])
 def test_both_estimates_price_the_count_the_launcher_emits(gemma4_gguf, monkeypatch, flash_attn):
-    """The reported load: Auto context, f16, four slots. Uncapped this was 100 GiB of host RAM."""
     import asyncio
 
     from routes import inference as inference_routes

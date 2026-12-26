@@ -24,7 +24,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import {
-  fetchSttStatus,
+  fetchSttStatusLight,
   sttEngineStatusFor,
 } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { shouldRestorePreviousModel } from "@/features/chat/lib/restore-previous-model";
@@ -56,6 +56,7 @@ import {
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
   isGgufTtsTarget,
@@ -99,7 +100,10 @@ import type { SttSidecar } from "./use-stt-sidecar";
 
 const STT_STATUS_POLL_MS = 30_000;
 
-/** Offered after a speech load replaced the chat model under Off. */
+function hasBundledSpeechDecoder(meta: ModelSelectorChangeMeta): boolean {
+  return meta.isDownloaded === true && meta.audioType === "audio_vlm";
+}
+
 async function keepBothLoaded(): Promise<void> {
   try {
     const mode = await updateMultiModelMode(
@@ -120,13 +124,13 @@ async function keepBothLoaded(): Promise<void> {
   }
 }
 
-/** What the page lends a failed load's toast action: it owns the selector, device and runtime update. */
 export type AudioLoadFailureHandlers = Pick<
   AudioFailureContext,
   "canUpdateRuntime" | "onUpdateRuntime" | "onChooseModel"
 > & { selectCpuDevice: () => void };
 
 export function useAudioModelSlot({
+  selectedSpeaker,
   active,
   activeRef,
   busy,
@@ -159,7 +163,7 @@ export function useAudioModelSlot({
   selectedSttRepo,
   sttReady,
   sttStatusRefreshGeneration,
-}: Pick<
+}: { selectedSpeaker: React.RefObject<string | null> } & Pick<
   AudioHostState,
   | "active"
   | "activeRef"
@@ -252,7 +256,7 @@ export function useAudioModelSlot({
     async (
       repoId: string,
       ggufFilename?: string | null,
-      // Rows in a non-active HF cache load only by snapshot path (meta.loadId), as in chat-page.tsx.
+      // Rows in a non-active HF cache load only by snapshot path (loadId).
       loadId?: string | null,
       audioType?: string | null,
       remoteCodeApproval?: RemoteCodeApproval,
@@ -260,7 +264,7 @@ export function useAudioModelSlot({
       // "Load into CPU RAM" from a failed load: the device choice has not re-rendered yet.
       deviceOverride?: "cpu",
     ) => {
-      // ?model= is already cleared, so a pick arriving mid-teardown is replayed from the finally below.
+      // ?model= is already cleared, so a mid-teardown pick is replayed from the finally.
       if (ttsLoadInFlight.current || busyRef.current === "generating") {
         pendingRoutedTtsPick.current = {
           repoId,
@@ -273,7 +277,7 @@ export function useAudioModelSlot({
         };
         return;
       }
-      // A load stops every chat on the shared llama-server: ask as Chat does, gate claimed before the await so picks queue.
+      // A load stops llama-server chats: claim the gate before awaiting confirmation so picks queue.
       ttsLoadInFlight.current = true;
       const lifecycleLease = useChatRuntimeStore.getState().beginModelLoading();
       if (lifecycleLease === null) {
@@ -284,7 +288,6 @@ export function useAudioModelSlot({
       }
       const releaseLifecycle = () =>
         useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
-      // A load kept beside the chat model leaves its chats running, as Chat's own keep-others load does.
       const keepsChat = useChatRuntimeStore.getState().keepModelsLoaded;
       const stopDecision = keepsChat
         ? {
@@ -301,7 +304,7 @@ export function useAudioModelSlot({
         pendingRoutedTtsPick.current = null;
         return;
       }
-      // Hidden while the dialog is open: nothing to abort yet, so queue for the activation replay.
+      // Nothing to abort yet if hidden during the dialog, so queue for activation replay.
       if (!activeRef.current) {
         releaseLifecycle();
         ttsLoadInFlight.current = false;
@@ -331,7 +334,7 @@ export function useAudioModelSlot({
       const pending = {
         generation,
         repoId,
-        // Cancel must name what was sent: for a pinned dir the display id makes _cancel_scoped_load_attempt refuse.
+        // Cancel must name what was sent, or a pinned dir's cancel is refused.
         loadTarget: loadId || repoId,
         loadRequestId,
         controller,
@@ -379,13 +382,11 @@ export function useAudioModelSlot({
         }
         const wantsCpu = deviceOverride === "cpu" || audioDevice === "cpu";
         const isGgufLoad = isGgufTtsTarget({ repoId, ggufFilename, loadId, isGguf });
-        // Unloaded just before /load goes out: as a third model, Always refuses a load that only
-        // fits in its place, and a load cancelled before then (token prompt, abort) keeps it.
+        // Unload only just before /load, so an earlier cancel keeps the old model.
         const previous = keepsChat
           ? audioModelToReplace(statusRef.current, loadId || repoId)
           : null;
-        // A refused unload (e.g. 409 while it reads aloud) stops the switch: loaded beside it, the
-        // old model would keep answering Read aloud and the Audio page.
+        // A refused unload stops the switch, else the old model keeps answering.
         const replacePrevious = previous
           ? () =>
               unloadModel({
@@ -417,10 +418,9 @@ export function useAudioModelSlot({
           gguf_variant: ggufFilename ?? null,
           trust_remote_code: trustRemoteCode,
           approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-          // The server ignores this under Off.
           alongside: true,
           audio_device: wantsCpu ? "cpu" : "auto",
-          // GGUF ignores audio_device; an absent speculative_type means auto, which may attach a GPU drafter.
+          // GGUF ignores audio_device; absent speculative_type means auto, maybe a GPU drafter.
           ...(wantsCpu && isGgufLoad
             ? // biome-ignore lint/style/useNamingConvention: API schema
               {
@@ -436,7 +436,7 @@ export function useAudioModelSlot({
           beforeRequest: replacePrevious,
           onRequestStart: () => {
             pending.requestStarted = true;
-            // Cancel queued prompts only once /load is really sent: loadModel can return without sending.
+            // Cancel queued prompts only once /load is sent: loadModel can return without sending.
             if (!keepsChat) {
               cancelPreStreamRunReservations(stopDecision.preStreamRunTokens);
               requestLocalPromptQueueStop(stopDecision.promptQueueThreadIds);
@@ -444,7 +444,7 @@ export function useAudioModelSlot({
           },
         });
         if (!isCurrent()) return;
-        if (res.is_audio && isTtsAudioType(res.audio_type)) {
+        if ((res.is_audio && isTtsAudioType(res.audio_type)) || chatModelReadsAloud(res)) {
           dismissLoadFailureToasts();
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
@@ -457,7 +457,6 @@ export function useAudioModelSlot({
                 offloadNotice?.description ??
                 evictedToastOptions(evicted).description,
               duration: offloadNotice || replacesChat ? 8000 : undefined,
-              // The mode is an installation setting: a managed account's save is refused.
               action:
                 replacesChat && isAccountOwner()
                   ? { label: "Keep both loaded", onClick: () => void keepBothLoaded() }
@@ -466,6 +465,7 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
+          selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
           lastTtsLoad.current = retryLoad;
           lastTtsLoadRequest.current = request;
           useSpeechModelLoadsStore.getState().record(request);
@@ -533,7 +533,7 @@ export function useAudioModelSlot({
           shouldRestorePreviousModel(error)
         ) {
           const restoreToastId = toast.loading(`Reloading ${restore.label}…`);
-          // Registered as the pending attempt, so hiding the page cancels the rollback too.
+          // Registered as pending so hiding the page cancels the rollback too.
           const rollback = {
             ...pending,
             loadTarget: restore.request.model_path,
@@ -572,22 +572,20 @@ export function useAudioModelSlot({
         releaseLifecycle();
         busyRef.current = null;
         setBusy(null);
-        // Only while visible: a hidden replay escapes the deactivation cancel and can replace Chat's model.
+        // A hidden replay escapes the deactivation cancel and can replace Chat's model.
         if (activeRef.current) replayQueuedTtsPick();
       }
     },
-    [refreshStatus, audioDevice],
+    [refreshStatus, audioDevice, selectedSpeaker],
   );
 
   const loadTtsModelRef = useRef(loadTtsModel);
   loadTtsModelRef.current = loadTtsModel;
-  /** Repeat the last load into CPU RAM; false when there is none to repeat. */
   const reloadOnCpu = useCallback(() => {
     void lastTtsLoad.current?.("cpu");
     return lastTtsLoad.current !== null;
   }, []);
-  /** Start a pick that lost the race with a load still settling. Visible pages only: a load started
-   *  while hidden outlives the deactivation effect that would cancel it. */
+  /** Start a pick that lost the race with a load still settling. Visible pages only: a hidden load outlives the effect that would cancel it. */
   const replayQueuedTtsPick = useCallback(() => {
     const queued = pendingRoutedTtsPick.current;
     if (!queued) return;
@@ -631,7 +629,7 @@ export function useAudioModelSlot({
       if (busyRef.current === "generating") handleStopGeneration();
       setMode(nextMode);
       if (mode === "transcribe") {
-        // Resolves to whether the sidecar is gone: a swallowed failed unload let the speech load OOM.
+        // Resolves to whether the sidecar is gone; a swallowed failed unload lets the speech load OOM.
         const release = releaseTranscribeSelection().then(
           () => true,
           (error) => {
@@ -647,7 +645,7 @@ export function useAudioModelSlot({
         void release.then((released) => {
           if (pendingTranscribeRelease.current !== release) return;
           pendingTranscribeRelease.current = null;
-          // Sidecar still resident: back to Transcribe so Eject can retry, unless something moved on.
+          // Sidecar still resident: return to Transcribe so Eject can retry, unless something moved on.
           if (!released && modeRef.current === "speak") setMode("transcribe");
         });
       }
@@ -663,7 +661,7 @@ export function useAudioModelSlot({
   const transitionWorkflow = useCallback(
     (next: AudioWorkflowId) => {
       const store = useAudioWorkspaceStore.getState();
-      // Speak and Music share the slot, so transitionMode would wave a switch between them through.
+      // Speak and Music share the slot, so transitionMode would wave a switch through.
       if (
         next !== store.workflow &&
         mode === "speak" &&
@@ -710,7 +708,7 @@ export function useAudioModelSlot({
         stagedTtsLoadDeferred.current = false;
         return;
       }
-      // Stays mounted: a hidden load would evict the visible page's model; also wait out generation.
+      // A hidden load would evict the visible page's model; also wait out generation.
       if (!active || busyRef.current !== null) {
         stagedTtsLoadDeferred.current = true;
         return;
@@ -801,8 +799,8 @@ export function useAudioModelSlot({
         }
       }
 
-      // Native models can need a second codec repo, so the backend plan owns every missing file.
-      if (meta.source === "hub" && !ggufFilename) {
+      // Native models can need a second codec repo, so the backend plan owns missing files.
+      if (meta.source === "hub" && !ggufFilename && !hasBundledSpeechDecoder(meta)) {
         let plan;
         try {
           plan = await getAudioDownloadPlan(
@@ -899,8 +897,7 @@ export function useAudioModelSlot({
     [stageTtsDownload],
   );
 
-  // A hidden page may let the shared download continue, but it must not load the sidecar. Returning
-  // to the same still-selected repo resumes preparation once; a different selection clears it.
+  // A hidden page may let the shared download continue, but must not load the sidecar; returning resumes the same selection once.
   useEffect(() => {
     if (!active) {
       ttsPickGeneration.current += 1;
@@ -948,8 +945,7 @@ export function useAudioModelSlot({
     if (deferred && selectedSttRepoRef.current === deferred.repoId) {
       void (async () => {
         try {
-          const status = await fetchSttStatus(
-            undefined,
+          const status = await fetchSttStatusLight(
             deferred.engine === "transformers"
               ? deferred.sidecarKey
               : undefined,
@@ -959,7 +955,7 @@ export function useAudioModelSlot({
             deferred.sidecarKey,
             deferred.engine,
           )?.download;
-          // `model` is null once the download stopped, so a cancel made while hidden matched nothing.
+          // `model` is null once the download stops, so also match cancelled_model.
           if (
             download?.cancelled &&
             (download.model ?? download.cancelled_model) === deferred.sidecarKey
@@ -982,7 +978,7 @@ export function useAudioModelSlot({
   const handleModelSelect = useCallback(
     async (id: string, meta: ModelSelectorChangeMeta) => {
       if (busyRef.current !== null) return;
-      // Uncurated picks fall back to the pipeline tag, else community ASR repos load into the TTS slot.
+      // Without the pipeline tag fallback, community ASR repos load into the TTS slot.
       const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
       const runtimeProblem =
         task === "stt" ? null : audioCppRuntimeProblem(id, audioCppRuntime.current);
@@ -1024,7 +1020,6 @@ export function useAudioModelSlot({
       }
       if (!transitionMode("speak")) return;
       const releaseInFlight = pendingTranscribeRelease.current;
-      // A failed release leaves the sidecar resident; claimed before the await since the button only disables on `busy`.
       if (releaseInFlight && !(await releaseInFlight)) {
         setMode("transcribe");
         return;
@@ -1044,6 +1039,7 @@ export function useAudioModelSlot({
         isGguf,
         ggufSibling,
         nativeRuntime,
+        mlxSpeech: hasBundledSpeechDecoder(meta),
       });
       if (macAction === "reject") {
         toast.error(
@@ -1056,7 +1052,7 @@ export function useAudioModelSlot({
       }
       if (macAction === "use-gguf-sibling" && ggufSibling) {
         toast.info(
-          `Loading the GGUF build of ${id}. MLX has no text-to-speech decoder, so the safetensors build cannot generate on this Mac.`,
+          `Loading the GGUF build of ${id}. The safetensors build of this model cannot generate speech on this Mac.`,
           { duration: 7000 },
         );
         ttsInspectionGeneration.current = selectionGeneration;
@@ -1118,8 +1114,7 @@ export function useAudioModelSlot({
     ],
   );
 
-  // The sidecar unloads itself after its idle keep-alive and emits nothing, so re-read status
-  // while a model shows as loaded here.
+  // The sidecar unloads itself silently after idle keep-alive, so poll status.
   useEffect(() => {
     if (!active || mode !== "transcribe" || busy !== null || !sttLoadedModel)
       return;
@@ -1194,7 +1189,6 @@ export function useAudioModelSlot({
     setBusy("unloading");
     void (async () => {
       try {
-        // A speech model beside the chat model unloads alone, so the chats keep running.
         const slotModel = audioSlotRoutingId(activeModel);
         const slotEject =
           slotModel !== null || (statusRef.current?.serving?.length ?? 0) > 1;
@@ -1225,6 +1219,7 @@ export function useAudioModelSlot({
             force_cancel_active: stopDecision.forceCancelActive,
           });
           if (!slotEject) requestLocalPromptQueueStop();
+          selectedSpeaker.current = null;
           await refreshStatus();
           toast.success("Model unloaded", { id: toastId, duration: 1200 });
         } catch (error) {
@@ -1247,12 +1242,13 @@ export function useAudioModelSlot({
     releaseTranscribeSelection,
     selectedSttRepo,
     invalidatePendingStagedTts,
+    selectedSpeaker,
     stageTtsDownload,
     status?.active_model,
     sttReady,
   ]);
 
-  // Scan rows carry no modality until the backend tags them; without this trained checkpoints are unreachable.
+  // Scan rows carry no modality yet; without this trained checkpoints are unreachable.
   const [trainedTtsModels, setTrainedTtsModels] = useState<ModelOption[]>([]);
   useEffect(() => {
     if (!active) return;
@@ -1296,7 +1292,6 @@ export function useAudioModelSlot({
     };
   }, [active, isMac]);
 
-  /** Pick one quant of a repo (a failed load's smaller variant), or the auto choice without one. */
   const pickModelVariant = useCallback(
     async (id: string, quant?: string) => {
       if (busyRef.current !== null) return;

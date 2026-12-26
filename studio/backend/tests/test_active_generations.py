@@ -610,8 +610,7 @@ def test_unload_finds_a_gguf_loaded_from_a_pinned_snapshot(monkeypatch):
 
 
 def test_stop_loading_cancels_an_in_flight_pinned_load(monkeypatch):
-    """Cancel sends the id the picker shows. A pinned row loads under a snapshot path, so a raw
-    compare let Stop loading report success while the multi minute load kept running."""
+    """Pinned loads use a snapshot path; a raw id compare misses them."""
     _route_gate()
     import asyncio
     from types import SimpleNamespace
@@ -644,8 +643,7 @@ def test_stop_loading_cancels_an_in_flight_pinned_load(monkeypatch):
 
 
 def test_unload_evicts_a_pinned_standard_model_under_its_registered_name(monkeypatch):
-    """The standard backend refuses a name it never loaded, so a pinned load has to be evicted
-    under the path it was registered with rather than the id the picker shows."""
+    """The standard backend refuses names it never loaded."""
     _route_gate()
     import asyncio
     from types import SimpleNamespace

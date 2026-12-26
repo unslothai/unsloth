@@ -10,6 +10,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..fake_tensors import cpp_is_fake
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
@@ -807,7 +808,7 @@ def _raw_launch_declined(*tensors):
             _shim_weight_declined,
         )
         _DECLINED = (
-            _dispatch_stack or (lambda: 0),
+            _dispatch_stack,
             _forward_ad_active,
             _function_modes_active,
             _functorch_active,
@@ -821,6 +822,9 @@ def _raw_launch_declined(*tensors):
         if type(t) not in _PLAIN_TYPES:
             plain = False
             break
+    # The first operand answers for all (torch refuses a mix): this runs per linear per token.
+    if plain and cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]):
+        return True
     if plain and not functorch_active():
         return False
     return any(weight_declined(t) for t in tensors)
@@ -836,7 +840,7 @@ def _fake_or_dispatched(*tensors):
     for t in tensors:
         if type(t) not in _PLAIN_TYPES:
             return True
-    return False
+    return bool(cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]))
 
 
 def _gemv_ok(X, packed, scale, global_scale):
@@ -1168,6 +1172,20 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     return Y.view(*X.shape[:-1], packed.shape[0])
 
 
+def _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale):
+    if _FLASHINFER is not False:
+        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y
+    if _gemv_ok(X, packed, scale, global_scale):
+        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
+        if Y is not None:
+            return Y
+    if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
+        return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
+    return None
+
+
 # Opaque to torch.compile, else AOTAutograd saves every layer's dequantized weight for backward.
 @_opaque_under_compile(
     "nvfp4_matmul_fwd",
@@ -1181,17 +1199,39 @@ def _nvfp4_matmul_fwd(
         return torch.matmul(
             X, _nvfp4_dequantize(packed, scale, global_scale, X.dtype, raw = False).t()
         )
-    if _FLASHINFER is not False:
-        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
-        if Y is not None:
-            return Y
-    if _gemv_ok(X, packed, scale, global_scale):
-        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
-        if Y is not None:
-            return Y
-    if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
-        return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
+    Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
+    if Y is not None:
+        return Y
     return torch.matmul(X, nvfp4_dequantize(packed, scale, global_scale, X.dtype).t())
+
+
+# Short prompts take the packed kernels (two roundings), as Mxfp4PackedState does; longer inputs are rounded once.
+_LORA_PACKED_MAX_ROWS = 64
+
+
+@_opaque_under_compile(
+    "nvfp4_lora_first",
+    lambda X, packed, scale, global_scale, XA, Bt, alpha: X.new_empty(
+        (X.shape[0], packed.shape[0])
+    ),
+)
+def nvfp4_lora_first(
+    X: torch.Tensor,
+    packed: torch.Tensor,
+    scale: torch.Tensor,
+    global_scale: torch.Tensor,
+    XA: torch.Tensor,
+    Bt: torch.Tensor,
+    alpha: float,
+) -> torch.Tensor:
+    raw = not _fake_or_dispatched(X, packed, scale, global_scale)
+    if raw and X.shape[0] <= _LORA_PACKED_MAX_ROWS:
+        Y = _nvfp4_matmul_fwd_packed(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y.addmm_(XA, Bt, alpha = alpha)
+    decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
+    out = X.new_empty((X.shape[0], packed.shape[0])).addmm_(XA, Bt, beta = 0, alpha = alpha)
+    return out.addmm_(X, decode(packed, scale, global_scale, X.dtype).t())
 
 
 @_opaque_under_compile(

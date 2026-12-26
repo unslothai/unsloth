@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows (packing = True, now the SFT default) through the compiled decoder blocks: the number of
-documents in a packed row changes every batch, and packed_seq_lengths ([documents]) reached every block
-unmarked, so each block and the attention frame after its graph break recompiled once on the second packed
-batch (FastModel Qwen3, Kaggle T4: 2 recompiles after step 1, guard
-"tensor 'kwargs['packed_seq_lengths']' size mismatch at index 0"). CPU: no accelerator needed."""
-
 import importlib.util
 import os
 import sys
@@ -106,9 +100,9 @@ def test_packed_document_count_change_does_not_recompile(monkeypatch):
     cls = _layer_class()
     M._wrap(cls, {})
     layer = cls().train()
-    _step(layer, [5, 4, 3])  # step 0: the only compile
+    _step(layer, [5, 4, 3])
     before = counter.frame_count
-    _step(layer, [6, 6, 2, 2])  # another document count (and total)
+    _step(layer, [6, 6, 2, 2])
     _step(layer, [3, 3, 3, 3, 4])
     _step(layer, [7, 9])
     extra = counter.frame_count - before
@@ -132,3 +126,65 @@ def test_mark_packed_dynamic_marks_document_dims_only(monkeypatch):
         }
     )
     assert sorted(marked) == [((2,), 0), ((3,), 0)]
+
+
+def _counts_layer_class():
+    class CountsDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+            **kwargs,
+        ):
+            seq = hidden_states.shape[1]
+            counts = attention_mask[..., -(seq + 1) :]
+            scale = counts.diff(dim = -1).clamp_min(0).sum().to(hidden_states.dtype)
+            return hidden_states + self.proj(hidden_states) * scale / seq
+
+    return CountsDecoderLayer
+
+
+def _counts_step(
+    layer,
+    lengths,
+    group = 4,
+):
+    total = sum(lengths)
+    slots = sum(n // group + 1 for n in lengths) * group
+    counts = torch.arange(slots - total, slots + 1, dtype = torch.long)
+    x = torch.randn(1, total, 8, requires_grad = True)
+    layer(x, attention_mask = counts).sum().backward()
+
+
+def test_counts_mask_length_change_does_not_recompile(monkeypatch):
+    M = _load()
+    counter = _counted_compile(monkeypatch)
+    torch._dynamo.reset()
+    cls = _counts_layer_class()
+    M._wrap(cls, {})
+    layer = cls().train()
+    _counts_step(layer, [5, 4, 3])
+    before = counter.frame_count
+    _counts_step(layer, [6, 6, 2, 2])
+    _counts_step(layer, [9, 13])
+    extra = counter.frame_count - before
+    torch._dynamo.reset()
+    assert extra == 0, f"{extra} recompiled frame(s) after the first counts-mask batch"
+
+
+def test_mark_packed_dynamic_marks_integer_counts_mask_only(monkeypatch):
+    M = _load()
+    marked = []
+    monkeypatch.setattr(
+        torch._dynamo, "maybe_mark_dynamic", lambda t, d: marked.append((tuple(t.shape), d))
+    )
+    M._mark_packed_dynamic({"attention_mask": torch.arange(13)}, 7)
+    M._mark_packed_dynamic({"attention_mask": torch.ones(1, 7, dtype = torch.long)}, 7)
+    M._mark_packed_dynamic({"attention_mask": torch.ones(1, 13, dtype = torch.bool)}, 7)
+    M._mark_packed_dynamic({"attention_mask": torch.zeros(1, 1, 7, 13)}, 7)
+    M._mark_packed_dynamic({"attention_mask": torch.arange(13)})
+    assert marked == [((13,), 0)]

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 on Diffusers follows the reference implementation's media handling, noise, schedule and sampler.
-
-Every ``_ref_*`` helper below is the reference implementation's code, written out literally (with its own float32
-arithmetic), and Studio's result is compared with it bit for bit. The Diffusers half runs the real modular blocks
-without weights.
-"""
-
 from __future__ import annotations
 
 import math
@@ -27,15 +20,12 @@ from core.inference import video_minimax_h3_sampling as VS  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _restore_condition_encode(monkeypatch):
-    # install_h3_reference_recipe shims Diffusers' module-level condition encode; keep it to this file's tests
+    # The recipe shims a module-level Diffusers function, so restore it after each test.
     try:
         from diffusers.modular_pipelines.minimax_h3 import encoders
     except Exception:  # noqa: BLE001 - no H3-capable diffusers: nothing to restore
         return
     monkeypatch.setattr(encoders, "encode_vae_condition", encoders.encode_vae_condition)
-
-
-# ---- the reference implementation, literally -------------------------------------------------------------------
 
 
 def _ref_adapt_canvas(width, height):
@@ -81,7 +71,6 @@ def _ref_resample(
 
 
 def _ref_audio_vae_input(waveform_cl, sample_rate):
-    """(channels, samples) -> what the audio VAE encodes: resampled, centre-cropped to 800, two channels."""
     waveform = (
         _ref_resample(waveform_cl[None], sample_rate, 32000)
         if sample_rate != 32000
@@ -112,7 +101,6 @@ def _ref_time_shift_sigma(sigma, from_shift, to_shift):
 
 
 def _ref_res_multistep(model, x, sigmas):
-    """k-diffusion res_multistep, eta 0 (no noise), as the reference samples."""
     sigma_fn = lambda t: t.neg().exp()  # noqa: E731
     t_fn = lambda sigma: sigma.log().neg()  # noqa: E731
     phi1_fn = lambda t: torch.expm1(t) / t  # noqa: E731
@@ -173,9 +161,6 @@ def _ref_video_block(frames):
     return patches.reshape(gh * gw, 3 * 2 * 16 * 16), (gh, gw)
 
 
-# ---- media ---------------------------------------------------------------------------------------------------------
-
-
 def _write_video(
     path,
     w,
@@ -192,7 +177,8 @@ def _write_video(
     with av.open(str(path), "w") as out:
         stream = out.add_stream("libx264", rate = 24)
         stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
-        if rotation:
+        remux = rotation and not hasattr(stream, "set_display_rotation")
+        if rotation and not remux:
             stream.set_display_rotation(rotation)
         audio = (
             out.add_stream("aac", rate = audio_rate, layout = audio_layout) if audio_layout else None
@@ -223,11 +209,35 @@ def _write_video(
                     out.mux(packet)
             for packet in audio.encode():
                 out.mux(packet)
+    if remux:
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            pytest.skip("Tagging the display rotation on this PyAV needs ffmpeg")
+        rotated = path.with_name("tagged-" + path.name)
+        subprocess.run(
+            [
+                ffmpeg,
+                "-loglevel",
+                "error",
+                "-y",
+                "-display_rotation",
+                str(rotation),
+                "-i",
+                str(path),
+                "-c",
+                "copy",
+                str(rotated),
+            ],
+            check = True,
+        )
+        return rotated.read_bytes()
     return path.read_bytes()
 
 
 def _float_decode(blob):
-    """Every frame as float RGB, the reference decode for yuv420p, plus each frame's display rotation."""
     import io
     with av.open(io.BytesIO(blob)) as container:
         return [(f.to_ndarray(format = "gbrpf32le"), f.rotation) for f in container.decode(video = 0)]
@@ -238,11 +248,32 @@ def test_rotated_video_is_decoded_upright(tmp_path):
     frames, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
     raw = _float_decode(blob)
     assert raw[0][1] == 90
-    # portrait: 352 wide, 640 tall, and a quarter turn counter-clockwise of the stored pixels
+    # Portrait 352x640, a quarter turn counter-clockwise of the stored pixels.
     assert frames[0].size == (352, 640)
     for k in (0, 23, 47):
         expect = np.rot90(VM.h3_float_rgb_to_uint8(raw[k][0]), k = 1, axes = (0, 1))
         assert np.array_equal(np.asarray(frames[k]), expect)
+
+
+def test_h3_reference_reuses_one_alignment_graph_per_decode(tmp_path, monkeypatch):
+    blob = _write_video(tmp_path / "unaligned.mp4", 158, 90, 48)
+    make_graph = av.filter.Graph
+    calls = 0
+
+    def counted():
+        nonlocal calls
+        calls += 1
+        return make_graph()
+
+    monkeypatch.setattr(av.filter, "Graph", counted)
+    monkeypatch.setenv("UNSLOTH_H3_REUSE_PAD_GRAPH", "0")
+    original, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
+    assert calls == 48
+    monkeypatch.delenv("UNSLOTH_H3_REUSE_PAD_GRAPH")
+    for expected in (49, 50):
+        frames, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
+        assert calls == expected
+        assert [f.tobytes() for f in frames] == [f.tobytes() for f in original]
 
 
 @pytest.mark.parametrize("rotation, turns", [(0, 0), (90, 1), (180, 2), (270, 3), (-90, 3)])
@@ -251,6 +282,160 @@ def test_rotation_quarter_turns(rotation, turns):
     pixels = np.arange(2 * 3 * 3, dtype = np.uint8).reshape(2, 3, 3)
     out = VM.rotate_h3_video_frame(Image.fromarray(pixels), rotation)
     assert np.array_equal(np.asarray(out), np.rot90(pixels, k = turns, axes = (0, 1)))
+
+
+@pytest.mark.parametrize(
+    "width,full_range,expected", [(158, False, (214, 104, 20)), (160, True, (202, 105, 31))]
+)
+def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
+    import io
+
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("libx264", rate = 24, options = {"crf": "0"})
+        stream.width, stream.height, stream.pix_fmt = width, 96, "yuv420p"
+        stream.codec_context.colorspace = 1
+        stream.codec_context.color_range = 2 if full_range else 1
+        frame = av.VideoFrame(width, 96, "yuv420p")
+        frame.colorspace = 1
+        frame.color_range = stream.codec_context.color_range
+        # Expected RGB is the BT.709 inverse of these codes, not a snapshot of Studio's output.
+        for plane, code in zip(frame.planes, (120, 80, 180)):
+            plane.update(bytes([code]) * plane.buffer_size)
+        for index in range(48):
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    frames, _, _ = VM.decode_h3_reference_video(buf.getvalue(), decode_audio = False)
+    assert len(frames) == 48
+    for image in frames:
+        np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
+
+
+def _flat_yuv_clip(path, codec, options, fmt, matrix, color_range, codes, width):
+    scale = 4 if "10" in fmt else 1
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream(codec, rate = 24, options = options)
+        stream.width, stream.height, stream.pix_fmt = width, 96, fmt
+        stream.codec_context.colorspace = matrix
+        stream.codec_context.color_range = color_range
+        frame = av.VideoFrame(width, 96, fmt)
+        frame.colorspace, frame.color_range = matrix, color_range
+        for index in range(48):
+            for plane, code in zip(frame.planes, codes[index // 24]):
+                kind = np.uint8 if scale == 1 else np.dtype("<u2")
+                count = plane.buffer_size // np.dtype(kind).itemsize
+                plane.update(np.full(count, code * scale, dtype = kind).tobytes())
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+
+_VP9 = ("webm", "libvpx-vp9", {"lossless": "1", "threads": "1"}, "yuv420p")
+_H264_10BIT = ("mp4", "libx264", {"qp": "0"}, "yuv420p10le")
+
+
+@pytest.mark.parametrize(
+    "clip,matrix,luma_weights,width",
+    [
+        (_VP9, 6, (0.299, 0.114), 158),
+        (_VP9, 2, (0.299, 0.114), 160),
+        (_H264_10BIT, 5, (0.299, 0.114), 160),
+        (_VP9, 9, (0.2627, 0.0593), 160),
+        (_H264_10BIT, 9, (0.2627, 0.0593), 158),
+    ],
+)
+def test_h3_reference_video_full_range(tmp_path, monkeypatch, clip, matrix, luma_weights, width):
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
+    suffix, codec, options, fmt = clip
+    path = tmp_path / f"full.{suffix}"
+    codes = ((12, 128, 128), (90, 110, 170))
+    _flat_yuv_clip(path, codec, options, fmt, matrix, 2, codes, width)
+    kr, kb = luma_weights
+    y, cb, cr = 90.0, 110.0 - 128, 170.0 - 128
+    red, blue = y + 2 * (1 - kr) * cr, y + 2 * (1 - kb) * cb
+    colour = (red, (y - kr * red - kb * blue) / (1 - kr - kb), blue)
+
+    frames, _, _ = VM.decode_h3_reference_video(path.read_bytes())
+    assert len(frames) == 48
+    for index, image in enumerate(frames):
+        expected = (12, 12, 12) if index < 24 else colour
+        np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
+
+
+_HEVC_10BIT = ("mp4", "libx265", {"x265-params": "lossless=1:log-level=error"}, "yuv420p10le")
+
+
+@pytest.mark.parametrize("clip,width", [(_VP9, 160), (_H264_10BIT, 158), (_HEVC_10BIT, 160)])
+def test_h3_reference_video_limited_bt2020(tmp_path, monkeypatch, clip, width):
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
+    suffix, codec, options, fmt = clip
+    path = tmp_path / f"limited.{suffix}"
+    codes = ((156, 70, 47), (70, 208, 112))
+    _flat_yuv_clip(path, codec, options, fmt, 9, 1, codes, width)
+    frames, _, _ = VM.decode_h3_reference_video(path.read_bytes())
+    assert len(frames) == 48
+    for index, image in enumerate(frames):
+        y, cb, cr = codes[index // 24]
+        luma = (y - 16) * 255 / 219
+        red = luma + 2 * (1 - 0.2627) * (cr - 128) * 255 / 224
+        blue = luma + 2 * (1 - 0.0593) * (cb - 128) * 255 / 224
+        green = (luma - 0.2627 * red - 0.0593 * blue) / 0.6780
+        np.testing.assert_allclose(image.getpixel((64, 48)), (red, green, blue), atol = 2)
+
+
+# 4 is FCC: PyAV 15.1 reads it as BT.601, within a level of right
+@pytest.mark.parametrize("matrix,color_range", [(6, 1), (6, 0), (5, 1), (2, 1), (2, 0), (4, 1)])
+def test_h3_reference_video_limited_bt601_keeps_its_pixels(monkeypatch, matrix, color_range):
+    frame = av.VideoFrame(160, 96, "yuv420p")
+    frame.colorspace, frame.color_range = matrix, color_range
+    for plane, code in zip(frame.planes, (90, 110, 170)):
+        plane.update(bytes([code]) * plane.buffer_size)
+    monkeypatch.delenv("UNSLOTH_VIDEO_DECODE_BT709", raising = False)
+    on = np.asarray(VM.h3_video_frame_rgb(frame))
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_BT709", "0")
+    np.testing.assert_array_equal(on, np.asarray(VM.h3_video_frame_rgb(frame)))
+
+
+@pytest.mark.parametrize("fmt", ["gray", "gray16le"])
+def test_h3_reference_video_monochrome(tmp_path, monkeypatch, fmt):
+    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_GRAY", raising = False)
+    path = tmp_path / "gray.mkv"
+    levels = np.array([0, 32, 64, 96, 128, 160, 200, 255], dtype = np.uint8)
+    row = np.repeat(levels, 16)
+    plane = np.tile(row, (96, 1))
+    if fmt == "gray16le":
+        plane = plane.astype("<u2") * 257
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("ffv1", rate = 24)
+        stream.width, stream.height, stream.pix_fmt = 128, 96, fmt
+        for index in range(48):
+            frame = av.VideoFrame.from_ndarray(plane, format = fmt)
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    blob = path.read_bytes()
+    frames, _, _ = VM.decode_h3_reference_video(blob)
+    assert len(frames) == 48
+    expected = np.broadcast_to(row[None, :, None], (96, 128, 3))
+    for image in frames:
+        np.testing.assert_allclose(np.asarray(image), expected, atol = 2)
+
+    monkeypatch.setenv("UNSLOTH_H3_REF_VIDEO_GRAY", "0")
+    old, _, _ = VM.decode_h3_reference_video(blob)
+    raw = VM.h3_float_rgb_to_uint8(_float_decode(blob)[0][0])
+    assert np.array_equal(np.asarray(old[0]), raw)
+    if np.ptp(raw, axis = 2).max() == 0:
+        assert np.array_equal(np.asarray(frames[0]), raw)
 
 
 @pytest.mark.parametrize(
@@ -265,7 +450,7 @@ def test_yuv_frames_go_through_float_rgb(tmp_path, size):
     if size[0] % 32 == 0 and size[1] % 32 == 0:
         assert np.array_equal(got, expect)
     else:
-        # fitted to the 32 px grid, so compare before the resize through the frame converter itself
+        # Off-grid frames are resized, so compare before the resize.
         with av.open(__import__("io").BytesIO(blob)) as container:
             frame = list(container.decode(video = 0))[5]
             converted = np.asarray(VM.h3_video_frame_rgb(frame))
@@ -299,13 +484,35 @@ def test_reference_video_canvas_rounds_each_axis(source):
 
 
 def test_reference_video_canvas_example_and_no_upscale():
-    # 1.9:1: each axis to its nearest 32 (1408x736), where a cap-first rule gave 1376x736.
+    # A cap-first rule would give 1376x736.
     assert VM.h3_reference_frame_size(1900, 1000) == (1408, 736)
-    # smaller than the canvas: kept, snapped to the grid, never upscaled
     assert VM.h3_reference_frame_size(640, 360) == (640, 352)
 
 
-# ---- audio ---------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("embedded", [True, False])
+def test_h3_surround_reference_preserves_dialogue(tmp_path, monkeypatch, embedded):
+    # The fixture puts a 380 Hz tone on the front centre channel.
+    blob = _write_video(tmp_path / "ref.mp4", 96, 64, 48, audio_layout = "5.1")
+
+    def decode():
+        if embedded:
+            _, samples, rate = VM.decode_h3_reference_video(blob)
+        else:
+            samples, rate = VM.decode_h3_reference_audio(blob)
+        return VM.conform_h3_reference_audio(samples, rate)
+
+    monkeypatch.delenv("UNSLOTH_H3_SURROUND_DOWNMIX", raising = False)
+    stereo, rate = decode()
+    assert stereo.shape == (2 * rate, 2)
+    amplitudes = 2 * np.abs(np.fft.rfft(stereo[:rate], axis = 0)) / rate
+    assert np.all(amplitudes[380] > 0.06)
+    assert amplitudes[200, 0] > 0.09 and amplitudes[290, 1] > 0.09
+    assert amplitudes[560, 0] > 0.06 and amplitudes[650, 1] > 0.06
+    assert amplitudes[560, 1] < 0.01 and amplitudes[650, 0] < 0.01
+
+    monkeypatch.setenv("UNSLOTH_H3_SURROUND_DOWNMIX", "0")
+    fronts, _ = decode()
+    assert np.all(2 * np.abs(np.fft.rfft(fronts[:rate], axis = 0)[380]) / rate < 0.01)
 
 
 @pytest.mark.parametrize(
@@ -323,6 +530,40 @@ def test_reference_audio_is_conformed(rate, channels, seconds):
         assert np.array_equal(out[:, 0], out[:, 1])
 
 
+@pytest.mark.parametrize("rate, bad", [(32000, np.nan), (44100, np.inf), (48000, -np.inf)])
+def test_h3_nonfinite_float_wav_is_refused_before_encoding(monkeypatch, rate, bad):
+    import io
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "wav") as container:
+        stream = container.add_stream("pcm_f32le", rate = rate)
+        stream.layout = "mono"
+        samples = np.zeros((1, rate // 10), dtype = np.float32)
+        samples[0, rate // 20] = bad
+        frame = av.AudioFrame.from_ndarray(samples, format = "flt", layout = "mono")
+        frame.sample_rate = rate
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    decoded = VM.decode_h3_reference_audio(buf.getvalue())
+    monkeypatch.delenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", raising = False)
+    with pytest.raises(ValueError, match = "non-finite"):
+        VM.conform_h3_reference_audio(*decoded)
+    monkeypatch.setenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "0")
+    assert not np.isfinite(VM.conform_h3_reference_audio(*decoded)[0]).all()
+
+
+def test_h3_reference_audio_ignores_discarded_nonfinite_samples(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", raising = False)
+    samples = np.zeros((802, 3), dtype = np.float32)
+    samples[:, 2] = np.nan
+    samples[[0, -1], 0] = np.inf
+    stereo, rate = VM.conform_h3_reference_audio(samples, 32000)
+    assert rate == 32000 and np.array_equal(stereo, np.zeros((800, 2)))
+
+
 def test_resampler_is_torchaudios_default_kernel():
     x = torch.randn(3, 4410)
     assert torch.equal(VM.resample_h3_audio(x, 44100, 32000), _ref_resample(x, 44100, 32000))
@@ -333,7 +574,6 @@ def test_resampler_is_torchaudios_default_kernel():
 
 @pytest.mark.parametrize("rate", [44100, 22050, 12700, 48000, 96000])
 def test_windowed_resampler_matches_the_dense_kernel(monkeypatch, rate):
-    # force the windowed path on rates whose dense kernel is small enough to compare against
     x = torch.randn(3, 4410, dtype = torch.float64)
     monkeypatch.setattr(VM, "_H3_RESAMPLE_DENSE_MAX_ELEMENTS", 0)
     windowed = VM.resample_h3_audio(x, rate, 32000)
@@ -350,8 +590,7 @@ def test_windowed_resampler_matches_the_dense_kernel(monkeypatch, rate):
 
 @pytest.mark.parametrize("rate", [44099, 44101, 8001, 32001])
 def test_resampler_memory_does_not_scale_with_the_rate_ratio(rate):
-    # 44,099 Hz shares no factor with 32 kHz: the dense kernel is [32000, 1, 44117] (5.3 GiB per intermediate)
-    # for any clip length. Run on meta tensors and record the largest tensor any op produces.
+    # 44,099 Hz shares no factor with 32 kHz, so a dense kernel is huge.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class _Largest(TorchDispatchMode):
@@ -382,9 +621,7 @@ def test_output_audio_is_limited_and_trimmed():
     out = VM.h3_output_audio(quiet, 32000, 24, 124)
     assert torch.equal(out, quiet[:, :165334])
     loud = 0.9 * torch.randn(2, 170000)
-    std = (
-        torch.std(loud, dim = [0, 1], keepdim = True) * 5.0
-    )  # the reference's divisor, over the whole decode
+    std = torch.std(loud, dim = [0, 1], keepdim = True) * 5.0
     assert torch.equal(VM.h3_output_audio(loud, 32000, 24, 124), (loud / std)[:, :165334])
 
 
@@ -392,8 +629,6 @@ def test_output_audio_ends_with_the_last_frame():
     assert VM.h3_output_audio_samples(32000, 24, 124) == math.ceil(32000 / 24 * 124) == 165334
     assert VM.h3_output_audio_samples(32000, 24, 120) == 160000
 
-
-# ---- Diffusers setup step: small videos stay small, soundtracks stay whole --------------------------------------
 
 blocks_mod = pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
@@ -453,12 +688,10 @@ def test_small_reference_video_is_not_upscaled_and_soundtrack_is_whole():
     (video,) = _setup(pipe, refs)
     assert video.frames.shape == (60, 352, 640, 3)
     assert np.array_equal(video.frames[7], np.asarray(frames[7]))
-    # 15 s of sound for a 124-frame (5.2 s) render: encoded whole
     assert tuple(video.audio.shape) == (2, 32000 * 15)
 
 
 def test_stock_setup_step_upscales_and_cuts():
-    """What the switch prevents."""
     pipe = blocks_mod.MiniMaxH3Blocks().init_pipeline()
     frames = _frames(640, 352, 60)
     soundtrack = np.zeros((32000 * 15, 2), np.float32)
@@ -466,9 +699,6 @@ def test_stock_setup_step_upscales_and_cuts():
     (video,) = _setup(pipe, refs)
     assert video.frames.shape[1:3] != (352, 640)
     assert video.audio.shape[-1] < 32000 * 15
-
-
-# ---- vision input ----------------------------------------------------------------------------------------------
 
 
 def _gather(pipe, references):
@@ -488,7 +718,7 @@ def test_vision_frames_are_picked_after_the_snap_and_blocks_sized_per_frame():
         pipe, VM.h3_diffusers_references(VM.MiniMaxH3References(videos = ((frames, None, None),)))
     )
     vision, _, tokens, timestamps = _gather(pipe, [video])
-    # 100 frames snap to 90; 2 fps reads 0, 12, ..., 84 (8 frames) -> 4 blocks, not the 5 the unsnapped clip gives
+    # 100 frames snap to 90, and 2 fps reads 0, 12, ..., 84, giving 4 blocks, not 5.
     assert vision["video_grid_thw"].tolist() == [[4, 22, 40]]
     assert tokens == [22 * 40 // 4]
     assert timestamps == [[0.25, 1.25, 2.25, 3.25]]
@@ -506,7 +736,7 @@ def test_long_reference_keeps_full_size_blocks(monkeypatch):
     frames = np.broadcast_to(one, (345, 768, 1344, 3))  # 345 frames without 1 GB of copies
     video = blocks_mod.MiniMaxH3VideoReference(frames = frames, fps = 24.0)
     vision, _, tokens, timestamps = _gather(pipe, [video])
-    # 345 frames, 2 fps: 29 frames, 15 blocks of 1344x768, each 1008 tokens (a whole-clip budget shrinks them)
+    # A whole-clip budget would shrink the 1008 tokens per block.
     assert vision["video_grid_thw"].tolist() == [[15, 48, 84]]
     assert tokens == [1008]
     monkeypatch.setenv(VS.H3_VISION_BUDGET_ENV, "clip")
@@ -517,12 +747,9 @@ def test_image_references_use_the_reference_pixel_limits():
     pipe = _pipeline()
     small = Image.fromarray(np.random.default_rng(6).integers(0, 256, (64, 96, 3), dtype = np.uint8))
     vision, image_tokens, _, _ = _gather(pipe, [blocks_mod.MiniMaxH3ImageReference(image = small)])
-    # 96x64 is above the 3136-pixel floor: kept, where the stock 65,536 floor upscaled it
+    # 96x64 is above the 3136-pixel floor; the stock 65,536 floor upscaled it.
     assert vision["image_grid_thw"].tolist() == [[1, 4, 6]]
     assert image_tokens == [6]
-
-
-# ---- noise ---------------------------------------------------------------------------------------------------------
 
 
 def test_noise_is_video_then_audio_from_one_seeded_cpu_generator():
@@ -569,9 +796,6 @@ def test_condition_noise_restarts_per_condition_in_row_shape():
         state,
     )
     assert torch.equal(state.get("condition_rows"), expect)
-
-
-# ---- schedule and sampler -------------------------------------------------------------------------------------------
 
 
 def _schedulers(
@@ -693,9 +917,6 @@ def test_install_is_idempotent_and_scoped():
     )
 
 
-# ---- keyframes -------------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("source", [(1200, 900), (1000, 1500), (1920, 1080), (1344, 768)])
 @pytest.mark.parametrize("target", [(1344, 768), (960, 544), (768, 1344)])
 def test_last_keyframe_centre_crop(source, target):
@@ -715,7 +936,7 @@ def test_last_keyframe_centre_crop(source, target):
 
 
 def test_condition_encode_holds_cudnn_benchmark_off(monkeypatch):
-    """A timed cuDNN search picks the conv algorithm per process; the condition encode must not depend on it."""
+    """A timed cuDNN search picks the conv algorithm per process."""
     from diffusers.modular_pipelines import PipelineState
     from diffusers.modular_pipelines.minimax_h3 import encoders
 

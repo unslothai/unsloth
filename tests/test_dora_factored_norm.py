@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA factored row norm (unsloth/kernels/dora.py) against PEFT's dense forward and an fp64 oracle (CPU)."""
-
 import ast
 import copy
 import importlib.util
@@ -108,17 +106,17 @@ def test_matches_fp64_oracle(dora_mod, bias, conv1d):
     model = _make(bias = bias, conv1d = conv1d)
     model.train()
     x = torch.randn(4, 7, 160, dtype = torch.float64)
-    ref_out, ref_grads = _run(model, x, original, torch.float64)  # PEFT dense in fp64 = oracle
+    ref_out, ref_grads = _run(model, x, original, torch.float64)
     for dtype in (torch.float64, torch.float32, torch.bfloat16):
         before = mod.STATS["factored"]
         out, grads = _run(model, x, patched, dtype)
         peft_out, peft_grads = _run(model, x, original, dtype)
         if dtype != torch.bfloat16:
-            # float32 / float64 activations keep PEFT's path (its dense sum is already exact there).
+            # float32 / float64 activations keep PEFT's path, which is already exact there.
             assert mod.STATS["factored"] == before
             torch.testing.assert_close(out, peft_out, rtol = 0, atol = 0)
             continue
-        assert mod.STATS["factored"] - before == 2  # both DoRA modules took the factored path
+        assert mod.STATS["factored"] - before == 2
         err, peft_err = _rel(out, ref_out), _rel(peft_out, ref_out)
         assert err <= peft_err * 1.05 + 1e-3, (dtype, err, peft_err)
         for name, g in ref_grads.items():
@@ -127,8 +125,8 @@ def test_matches_fp64_oracle(dora_mod, bias, conv1d):
 
 
 @pytest.mark.parametrize("base_dtype", [torch.bfloat16, torch.float16])
-def test_16bit_base_with_float32_adapters(dora_mod, base_dtype):
-    # Unsloth's layout: 16-bit base weights, float32 LoRA weights, so PEFT casts x to float32 before DoRA.
+def test_16bit_base_with_float32_adapters(dora_mod, base_dtype, monkeypatch):
+    # Unsloth's layout: float32 LoRA, so PEFT casts x to float32 before DoRA.
     mod, original = dora_mod
     patched = peft_dora.DoraLinearLayer.forward
     model = _make(bias = True).float()
@@ -137,18 +135,20 @@ def test_16bit_base_with_float32_adapters(dora_mod, base_dtype):
         if hasattr(m, "base_layer"):
             m.base_layer.to(base_dtype)
     x = torch.randn(4, 7, 160).to(base_dtype)
-    old = peft_dora.DoraLinearLayer.forward
-    outs = {}
-    for name, impl in (("fact", patched), ("peft", original)):
-        before = mod.STATS["factored"]
-        peft_dora.DoraLinearLayer.forward = impl
-        try:
-            outs[name] = model(x).double()
-        finally:
-            peft_dora.DoraLinearLayer.forward = old
-        assert mod.STATS["factored"] - before == (2 if name == "fact" else 0)
-    # PEFT's dense norm is float32 here; the factored one agrees to float32 rounding.
-    assert _rel(outs["fact"], outs["peft"]) < 1e-5
+    pairs = []
+
+    def both(self, *args, **kwargs):
+        pairs.append((patched(self, *args, **kwargs), original(self, *args, **kwargs)))
+        return pairs[-1][0]
+
+    before = mod.STATS["factored"]
+    monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", both)
+    model(x)
+    assert mod.STATS["factored"] - before == 2 == len(pairs)
+    # Compare before rounding to 16 bit: a last-bit difference can move a value a whole step.
+    for fact, dense in pairs:
+        assert fact.dtype == dense.dtype == torch.float32
+        assert _rel(fact.double(), dense.double()) < 1e-6
 
 
 def _devices():
@@ -173,8 +173,7 @@ def test_norm_identity(dora_mod, device, a_dtype):
 
 @pytest.mark.parametrize("device", _devices())
 def test_cancellation_counterexample(dora_mod, device):
-    # W + s B A = [-0.0078125, -0.015625]: a bfloat16 cross term (2.03125) made the squared norm negative, so the
-    # norm clamped to 0 and magnitude / norm became inf, where PEFT's dense path stays finite.
+    # A bfloat16 cross term here made the squared norm negative, so magnitude / norm became inf.
     mod, _ = dora_mod
     W = torch.tensor([[1.0, 1.0]], dtype = torch.bfloat16, device = device)
     A = torch.tensor([[1.0078125, 1.015625]], dtype = torch.bfloat16, device = device)
@@ -190,8 +189,6 @@ def test_cancellation_counterexample(dora_mod, device):
 @pytest.mark.parametrize("a_dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("w_dtype", [torch.bfloat16, torch.float16])
 def test_near_cancellation(dora_mod, device, a_dtype, w_dtype):
-    # s B A nearly cancels W, so every row norm is a few % of ||W_i||: the squared norm is a difference of terms ~1000x
-    # larger than itself. The factored norm must stay finite and close to fp64.
     mod, _ = dora_mod
     torch.manual_seed(2)
     d_out, d_in, r, s = 96, 256, 8, 2.0
@@ -202,14 +199,14 @@ def test_near_cancellation(dora_mod, device, a_dtype, w_dtype):
     oracle = _oracle_norm(W, A, B, s)
     assert (oracle / torch.linalg.norm(W.double(), dim = 1)).max() < 0.1
     fact = mod.factored_dora_weight_norm(W, A, B, s, torch.float32).double()
-    lw = B.to(w_dtype) @ A.to(w_dtype)  # PEFT: B @ A and W + s * B @ A in the weight dtype
+    lw = B.to(w_dtype) @ A.to(w_dtype)
     peft = torch.linalg.norm(W + s * lw, dim = 1).double()
     assert torch.isfinite(fact).all() and (fact > 0).all()
     err = ((fact - oracle).abs() / oracle).max().item()
     peft_err = ((peft - oracle).abs() / oracle).max().item()
     assert err < 5e-3, (err, peft_err)
     if w_dtype == torch.bfloat16:
-        assert err <= peft_err, (err, peft_err)  # bf16 rounds W + s B A to 8 bits; fp16 keeps 11
+        assert err <= peft_err, (err, peft_err)
 
 
 @pytest.mark.parametrize("device", _devices())
@@ -221,7 +218,7 @@ def test_cross_term_transposed_weight_and_partial_tiles(dora_mod, device):
     W = torch.randn(1025, 97, device = device, dtype = torch.float16).t()
     expected = A.double() @ W.double().t()
     assert _rel(mod._cross_term_fp32(W, A).double(), expected) < 2e-6
-    # Inductor elides a float16 -> float32 cast pair, which dropped the low half of a cast-based split.
+    # Inductor elides a float16 -> float32 cast pair, which breaks a cast-based split.
     torch._dynamo.reset()
     compiled = torch.compile(mod._cross_term_fp32, fullgraph = True)
     assert _rel(compiled(W, A).double(), expected) < 2e-6
@@ -229,7 +226,7 @@ def test_cross_term_transposed_weight_and_partial_tiles(dora_mod, device):
 
 
 def _variants(kernel):
-    # Same fallback as tests/test_triton_variant_budget.py: Triton 3.2 exposes `cache`, not `device_caches`.
+    # Triton 3.2 exposes `cache`, not `device_caches`.
     import triton
 
     while not isinstance(kernel, triton.runtime.jit.JITFunction):
@@ -253,11 +250,9 @@ def test_one_kernel_variant_across_projection_shapes(dora_mod, device):
         pytest.skip("Triton cross term needs CUDA with compute capability 8+")
     torch.manual_seed(6)
     A = torch.randn(16, 2048, device = device)
-    for d_out in (512, 2048, 8192, 1000):  # k / v, q / o, gate / up, and an odd width
+    for d_out in (512, 2048, 8192, 1000):
         W = torch.randn(d_out, 2048, device = device, dtype = torch.bfloat16)
-        # A bfloat16 hi + lo split keeps about 16 bits of the float32 adapter.
         assert _rel(mod._cross_term_fp32(W, A).double(), A.double() @ W.double().t()) < 1e-5
-    # 16-aligned widths share one, the odd width adds one
     assert _variants(mod._dora_cross_kernel) <= 2
 
 
@@ -278,7 +273,6 @@ def test_autocast_does_not_lower_precision(dora_mod):
 
 
 def test_dropout_path_matches_peft(dora_mod):
-    # lora_dropout > 0 in training: PEFT recomputes the base output from the dropped x (base_result is None).
     mod, original = dora_mod
     patched = peft_dora.DoraLinearLayer.forward
     model = _make(dropout = 0.1)
@@ -313,7 +307,6 @@ def test_eval_cache_and_off_switch_fall_back(dora_mod, monkeypatch):
         model(x)
     assert mod.STATS["factored"] == before["factored"] + 2
 
-    # Off switch: nothing is installed.
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", original)
     monkeypatch.setenv("UNSLOTH_DORA_FACTORED_NORM", "0")
     assert not mod.patch_peft_dora_factored_norm()
@@ -341,15 +334,14 @@ def test_installed_at_import():
 
 
 def test_compiled_forward_does_not_recompile_per_call(dora_mod):
-    # Unsloth compiles each decoder block; anything in the traced forward that changes per call (a Python
-    # counter) recompiles every step until the block falls back to eager.
+    # Per-call changes in the traced forward (a Python counter) would recompile every step.
     mod, _ = dora_mod
     model = _make().bfloat16()
     model.train()
     x = torch.randn(2, 3, 160, dtype = torch.bfloat16)
     before = mod.STATS["factored"]
     model(x)
-    assert mod.STATS["factored"] - before == 2  # the factored path is what gets compiled below
+    assert mod.STATS["factored"] - before == 2
     torch._dynamo.reset()
     from torch._dynamo.utils import counters
 

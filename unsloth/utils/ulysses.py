@@ -30,10 +30,13 @@ def _all_to_all(x, scatter_dim, gather_dim, group):
             f"Unsloth: Ulysses cannot split dim {scatter_dim} of size {x.shape[scatter_dim]} "
             f"across {world} ranks."
         )
-    send = torch.stack(x.chunk(world, dim = scatter_dim), dim = 0)
+    # [..., N * c, ...] -> [N, ..., c, ...]: a view, not a copy, when the input is already rank major (one row).
+    send = x.unflatten(scatter_dim, (world, -1)).movedim(scatter_dim, 0).contiguous()
     recv = torch.empty_like(send)
     dist.all_to_all_single(recv, send, group = group)
-    return torch.cat(recv.unbind(0), dim = gather_dim)
+    del send
+    # [N, ..., c, ...] -> [..., N * c, ...]; again a view when ranks and chunks are adjacent in memory.
+    return recv.movedim(0, gather_dim).flatten(gather_dim, gather_dim + 1).contiguous()
 
 
 class _AllToAll(torch.autograd.Function):
@@ -280,10 +283,26 @@ def _uneven_ulysses_attention(run_attention_fn, config, context, Q, K, V, group,
     return _uneven_head_to_seq(A, q_counts, rank, group)
 
 
+_FEW_DOCUMENTS = 16
+
+
 def _document_positions(packed_seq_lengths, total, device):
-    lengths = [int(x) for x in torch.as_tensor(packed_seq_lengths).reshape(-1).tolist()]
-    pieces = [torch.arange(length, device = device) for length in lengths]
-    used = sum(lengths)
+    """[1, total] positions restarting at each document (and at a padded tail). Past a few documents: one range
+    minus each token's document start, so the launches do not grow with the number of documents."""
+    lengths = torch.as_tensor(packed_seq_lengths).reshape(-1)
+    host = [int(x) for x in lengths.tolist()]
+    used = sum(host)
+    if any(length < 0 for length in host) or used > total:
+        raise ValueError(
+            f"Unsloth: packed_seq_lengths (sum {used}, smallest {min(host)}) do not fit a packed row of "
+            f"{total} tokens."
+        )
     if used < total:
-        pieces.append(torch.arange(total - used, device = device))
-    return torch.cat(pieces)[None]
+        host.append(total - used)
+    if len(host) <= _FEW_DOCUMENTS:
+        # A handful of ranges is cheaper than the fixed cumsum / repeat_interleave launches below.
+        return torch.cat([torch.arange(n, device = device) for n in host])[None]
+    positions = torch.arange(total, device = device)
+    lengths = torch.tensor(host, dtype = torch.int64).to(device, non_blocking = True)
+    starts = lengths.cumsum(0) - lengths
+    return positions.sub_(torch.repeat_interleave(starts, lengths, output_size = total))[None]

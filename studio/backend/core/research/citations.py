@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rewrites Deep Research citations to gathered sources; invented or unresolved ones are stripped."""
-
 from __future__ import annotations
 
 import re
@@ -16,9 +14,10 @@ from markdown_it.rules_inline.link import link
 from core.research.redaction import _escape_link_destination
 
 
-# unrolling avoids catastrophic backtracking on unclosed [Document: that would block the event loop.
+# Unrolled to avoid catastrophic backtracking, which would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
-_MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)\]\((https?://)", re.IGNORECASE)
+# Optional tail so a run of "[" is scanned once; only matches with group 2 are links.
+_MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)(?:\]\((https?://))?", re.IGNORECASE)
 _SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
 _SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)
 _HEADING = re.compile(
@@ -33,17 +32,15 @@ _SOURCE_LINK = re.compile(
 )
 _NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
-# \x00 stops a URL glued to masked code from swallowing its placeholder.
-# Any case: a browser reads `HTTPS://` as https too.
+# \x00 keeps masked-code placeholders out of URLs; any case, as browsers accept HTTPS://.
 _RAW_URL = re.compile(r"https?://[^\s<>\x00]+", re.IGNORECASE)
 _HTTP_SCHEME = re.compile(r"^https?://", re.IGNORECASE)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 _LIST_MARKER_END = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]+$")
 _REFERENCE_DEFINITION_MARKER = "\x00research-reference-definition\x00"
-# A kind missing from the restore pattern leaks a raw sentinel; [0-9] avoids other digits.
+# A kind missing here leaks a raw sentinel; [0-9] avoids other digits.
 _PLACEHOLDER_KINDS = ("research-code", "research-citation")
 _PLACEHOLDER = re.compile(rf"\x00(?:{'|'.join(_PLACEHOLDER_KINDS)})-[0-9]+\x00")
-# For a pass that deletes prose but must carry the code through.
 _CODE_PLACEHOLDER = re.compile(r"\x00research-code-[0-9]+\x00")
 # Footnote lines render as prose in remark-gfm but as code in CommonMark: validate them, do not mask.
 _FOOTNOTE_DEFINITION = re.compile(r" {0,3}\[\^[^\]\s]+\]:")
@@ -52,13 +49,13 @@ _MERMAID_FENCE = re.compile(r"mermaid\b", re.IGNORECASE)
 
 
 def _citation_title(source: dict, fallback: str) -> str:
-    """Strips brackets from titles, since a [PDF] prefix would make the citation unmatchable."""
+    """A [PDF] prefix in a title would make the citation unmatchable."""
     title = str(source.get("title") or fallback).replace("[", "").replace("]", "").strip()
     return title or fallback
 
 
 def _trim_url_tail(raw: str) -> str:
-    """Trims trailing prose punctuation and unmatched ')' like GFM autolinks, in one interleaved pass."""
+    """Matches GFM autolink trimming."""
     end = len(raw)
     opening, closing = raw.count("("), raw.count(")")
     while end:
@@ -74,7 +71,7 @@ def _trim_url_tail(raw: str) -> str:
 
 
 def _placeholder(kind: str, index: int) -> str:
-    """NUL-delimited: _mask_code strips any NULs the model wrote, so a copy cannot pass as a token."""
+    """_mask_code replaces NULs the model wrote, so a copy cannot pass as a token."""
     return f"\x00{kind}-{index}\x00"
 
 
@@ -128,7 +125,7 @@ _CODE_MARKDOWN.inline.ruler.at("link", _record_reference_link)
 
 
 def _footnote_content_lines(lines: list[str]) -> set[int]:
-    """Footnote content lines per the renderer; loose on purpose, as over-collecting only masks a block."""
+    """Loose on purpose: over-collecting only masks a block."""
     covered = set()
     inside = False
     for number, line in enumerate(lines):
@@ -151,7 +148,7 @@ def _mask_code(
     *,
     cite_reference: Callable[[str], str | None] | None = None,
 ) -> str:
-    # Do this first: CommonMark maps NUL to U+FFFD, so a report cannot spell a token; offsets unchanged.
+    # Must run first: no NUL survives, so a report cannot spell a token; offsets are unchanged.
     text = text.replace("\x00", "\ufffd")
     offsets = [0, *(match.end() for match in _LINE_BREAK.finditer(text))]
     if offsets[-1] != len(text):
@@ -236,7 +233,7 @@ def _mask_code(
                     spans.append((start + label_end, start + last, ""))
 
     def record_row(start: int, end: int) -> None:
-        """Cuts at unescaped pipes, as the renderer splits rows, so a code span stays inside one cell."""
+        """Cuts at unescaped pipes like the renderer, keeping a code span inside one cell."""
         cell = start
         escaped = False
         for index in range(start, end):
@@ -257,7 +254,7 @@ def _mask_code(
             in_table = False
         if token.map is None:
             continue
-        # Mask only real code: a footnote's indented block is prose; a mermaid fence is an executed diagram.
+        # Mask only real code: a footnote's indented block is prose and a mermaid fence is an executed diagram.
         if token.type == "code_block" and token.map[0] in footnote_content:
             continue
         if token.type == "fence" and _MERMAID_FENCE.match((token.info or "").strip()):
@@ -287,7 +284,6 @@ def _mask_code(
 
 
 def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
-    """Restores every token in one re.sub pass; a replace per token rescans the report once per span."""
     if not placeholders:
         return text
 
@@ -296,7 +292,6 @@ def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
         value = placeholders.get(token)
         if value is not None:
             return value
-        # Unreachable while _mask_code normalizes NULs; if skipped, drop delimiters rather than emit a NUL.
         return token.replace("\x00", "\ufffd")
 
     return _PLACEHOLDER.sub(restore, text)
@@ -354,7 +349,6 @@ def _validate_web_sources(report: str, sources: list[dict], placeholders: dict[s
     source_urls = list(source_by_url)
 
     def catalog_url(url: str) -> str | None:
-        # The scheme is case-insensitive; the catalog spells it in lower case.
         lowered = _HTTP_SCHEME.sub(lambda m: m.group(0).lower(), url)
         return url if url in source_by_url else lowered if lowered in source_by_url else None
 
@@ -383,7 +377,9 @@ def _validate_web_sources(report: str, sources: list[dict], placeholders: dict[s
     def replace_markdown_links(text: str) -> str:
         pieces = []
         cursor = 0
-        while match := _MARKDOWN_LINK_START.search(text, cursor):
+        while match := next(
+            (m for m in _MARKDOWN_LINK_START.finditer(text, cursor) if m.group(2)), None
+        ):
             destination_start = match.start(2)
             index = match.end(2)
             depth = 0
@@ -454,7 +450,6 @@ def _validate_web_sources(report: str, sources: list[dict], placeholders: dict[s
         return citation(match.group(1)) or match.group(1)
 
     def replace_raw_url(match: re.Match) -> str:
-        # Cite whole source URLs; drop other raw URLs. Whole-match avoids prefix collisions.
         raw = match.group(0)
         core = _trim_url_tail(raw)
         if catalog_url(core):
@@ -472,7 +467,6 @@ def _validate_web_sources(report: str, sources: list[dict], placeholders: dict[s
 
 
 def _validate_report_sources(report: str, sources: list[dict]) -> str:
-    """canonicalize citations and remove model-authored source lists."""
     placeholders: dict[str, str] = {}
     validated = _validate_web_sources(report, sources, placeholders)
     return _restore_placeholders(validated, placeholders)
@@ -508,11 +502,11 @@ def _validate_masked_document_sources(
     allowed = _allowed_document_citations(sources)
 
     def keep_if_allowed(match: re.Match) -> str:
-        # Judge it as written: the pattern spans ']' in filenames, and backticks were already masked.
+        # Judge it as written: the pattern spans ']' in filenames, and backticks were masked.
         citation = _restore_placeholders(match.group(0), placeholders)
         if citation in allowed:
             return match.group(0)
-        # An unsupported citation may span code; dropping it must keep the code it covers.
+        # Dropping an unsupported citation must keep the code it covers.
         return "".join(_CODE_PLACEHOLDER.findall(match.group(0)))
 
     return _DOCUMENT_CITATION.sub(keep_if_allowed, report)
@@ -527,7 +521,7 @@ def _validate_report_document_sources(report: str, sources: list[dict]) -> str:
 
 
 def _validate_report(report: str, sources: list[dict], document_sources: list[dict]) -> str:
-    # Mask once: removing a URL-only line may split a paragraph and turn an indented citation into code.
+    # Mask once: removing a URL-only line can turn an indented citation into code.
     placeholders: dict[str, str] = {}
     validated = _validate_web_sources(report, sources, placeholders)
     validated = _validate_masked_document_sources(validated, document_sources, placeholders)

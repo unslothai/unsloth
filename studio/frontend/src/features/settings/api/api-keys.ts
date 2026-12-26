@@ -12,13 +12,13 @@ export interface ApiKey {
   last_used_at: string | null;
   expires_at: string | null;
   is_active: boolean;
-  /** Older servers omit it; their keys are all full access. */
+  /** Older servers omit it: full access. */
   access?: ApiKeyAccess;
 }
 
-export type ApiKeyAccess = "full" | "inference";
+/** inference_switch may also load another downloaded model by name. */
+export type ApiKeyAccess = "full" | "inference" | "inference_switch";
 
-/** A refused key action, carrying the server's own reason when it gave one. */
 export class ApiKeyActionError extends Error {}
 
 async function actionError(res: Response): Promise<ApiKeyActionError> {
@@ -47,7 +47,7 @@ export async function createApiKey(
     body: JSON.stringify({
       name,
       expires_in_days: expiresInDays,
-      ...(access === "inference" ? { access } : {}),
+      ...(access === "full" ? {} : { access }),
     }),
   });
   if (!res.ok) throw await actionError(res);

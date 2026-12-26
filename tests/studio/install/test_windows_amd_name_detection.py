@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows driver-only AMD hosts: a WMI GPU name picks the per-arch device pack for that exact chip."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -38,7 +36,7 @@ stack = _load_stack_module()
         ("AMD Radeon RX 6800M", "gfx1031"),
         ("AMD Radeon RX 6800 XT", "gfx1030"),
         ("AMD Radeon RX 6750 GRE 10GB", "gfx1032"),
-        # TheRock: gfx1153 is "AMD Radeon 820M iGPU"; AMD ships a Windows device pack for it.
+        # TheRock: gfx1153 is the Radeon 820M iGPU; AMD ships a Windows device pack for it.
         ("AMD Radeon 820M Graphics", "gfx1153"),
         ("AMD Ryzen AI 5 330 w/ Radeon 820M", "gfx1153"),
     ],

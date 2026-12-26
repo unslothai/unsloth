@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Source contracts for generalized compare cancellation."""
-
 from pathlib import Path
 
 
@@ -57,7 +55,7 @@ def test_cancelled_load_waits_for_unload_then_reconciles_checkpoint():
     assert catch.index("await run.cleanup") < catch.index(
         "await resyncInferenceStatusAfterServerModelChange()"
     )
-    assert 'toast.info("Compare stopped"' in catch
+    assert 'toast.info(translate("chatCompare.stopped")' in catch
     assert catch.index("await waitForBackendLoadToSettle(") < catch.index(
         "await resyncInferenceStatusAfterServerModelChange()"
     )
@@ -76,7 +74,7 @@ def test_generalized_compare_does_not_relist_threads_mid_send():
     assert "onComparingChange={setComparing}" in page
     body = _between(page, "const GeneralCompareContent = memo(", "\n});")
     composer = _between(body, "<SharedComposer", "/>")
-    assert 'threadsSettled ? undefined : "Loading comparison history."' in composer
+    assert 'threadsSettled ? undefined : t("chatCompare.loadingHistory")' in composer
 
 
 def test_auth_layer_carries_no_compare_lifecycle():

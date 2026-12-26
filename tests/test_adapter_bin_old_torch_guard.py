@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch < 2.6 runs code from a .bin even with weights_only=True (CVE-2025-32434): adapter /
-checkpoint .bin reads must be refused there, before torch.load, and stay unchanged on >= 2.6."""
+"""torch < 2.6 runs code from a .bin even with weights_only=True."""
 
 import ast
 import importlib.util
@@ -18,7 +17,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _load_import_fixes():
-    # By path: importing the unsloth package needs an accelerator.
+    # By path: importing unsloth needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "unsloth_import_fixes_under_test", _REPO_ROOT / "unsloth" / "import_fixes.py"
     )
@@ -31,7 +30,6 @@ import_fixes = _load_import_fixes()
 
 
 def _function(relpath, name, package):
-    """Exec one top-level function out of a module that cannot be imported without a GPU."""
     source = (_REPO_ROOT / relpath).read_text(encoding = "utf-8")
     node = next(
         n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == name
@@ -88,7 +86,7 @@ def test_unsloth_bin_reads_refused_on_old_torch(
 ):
     fn = _function(relpath, name, package)
     monkeypatch.setattr(torch, "__version__", "2.5.1+cu124")
-    with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+    with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         call(fn, bin_file)
     assert load_spy == [], "torch.load ran on torch < 2.6"
 
@@ -103,7 +101,7 @@ def test_unsloth_bin_reads_unchanged_on_new_torch(
 
 
 def test_adapter_fits_text_model_source_guards_bin():
-    # _adapter_fits_text_model swallows errors, so check its .bin branch is guarded at the source.
+    # _adapter_fits_text_model swallows errors, so check the guard at the source.
     source = (_REPO_ROOT / "unsloth/models/_utils.py").read_text(encoding = "utf-8")
     start = source.index("def _adapter_fits_text_model(")
     body = source[start : source.index("\ndef ", start + 1)]
@@ -136,7 +134,7 @@ def test_peft_adapter_bin_refused_on_old_torch(
     monkeypatch.setattr(torch, "__version__", "2.5.1")
     patch = getattr(import_fixes, "patch_peft_bin_load_old_torch", lambda: None)
     patch()
-    patch()  # idempotent
+    patch()
     from peft.utils import load_peft_weights
 
     with pytest.raises(RuntimeError, match = "adapter_model.safetensors"):
@@ -158,8 +156,7 @@ def test_peft_untouched_on_new_torch(monkeypatch, tmp_path, restore_peft_torch_l
 
 
 def test_peft_guard_installed_after_peft_import_shims():
-    # The guard returns silently when peft.utils.save_and_load cannot import, so it must run after the shims that
-    # make PEFT importable on older transformers.
+    # PEFT shims must run first: the guard silently returns if save_and_load can't import.
     import pathlib
 
     calls = [

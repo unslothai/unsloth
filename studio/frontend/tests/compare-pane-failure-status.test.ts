@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const { readIncompleteInfo } = await import(
@@ -23,6 +24,10 @@ function body(source: string): string {
   const wrapped = stripTypeScriptTypes(`async function f() {\n${source}\n}`);
   return wrapped.slice(wrapped.indexOf("{") + 1, wrapped.lastIndexOf("}"));
 }
+
+const PANE_FAILURE_KEYS = new Function(
+  `return ${composer.match(/const COMPARE_PANE_FAILURE_KEYS = (\{[^}]+\}) as const;/)?.[1]};`,
+)();
 
 const registerHandle = new Function(
   "handlesRef",
@@ -44,6 +49,8 @@ const runCompare = new AsyncFunction(
   "model2",
   "toast",
   "compareStepSucceededRef",
+  "translate",
+  "COMPARE_PANE_FAILURE_KEYS",
   `const compareModelDisplayName = (id) => id;
    const setComparing = () => {};
    const onComparingChange = () => {};
@@ -67,6 +74,7 @@ const queueAfterCompare = new Function(
   "resetPromptQueue",
   "advanceQueue",
   "toast",
+  "translate",
   body(
     slice(
       "const wasComparing = prevComparingRef.current;",
@@ -152,7 +160,7 @@ async function compareWith(pane1: Reply, pane2: Reply, succeededBefore = true) {
   const { toast, events } = recordingToast();
   // Start opposite to the expected outcome so the step must write the flag.
   const succeeded = { current: succeededBefore };
-  await runCompare(handlesRef, model1, model2, toast, succeeded);
+  await runCompare(handlesRef, model1, model2, toast, succeeded, enText, PANE_FAILURE_KEYS);
   return { events, succeeded };
 }
 
@@ -212,6 +220,7 @@ function queueStepAfter(succeeded: { current: boolean }) {
     () => calls.reset++,
     () => calls.advanced++,
     recordingToast().toast,
+    enText,
   );
   return calls;
 }

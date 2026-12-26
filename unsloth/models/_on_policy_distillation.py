@@ -650,11 +650,12 @@ def score_completion_logps(
     empty = B == 0 or C == 0
     if empty and not sync_chunks:
         return out
-    # A teacher on another device than the rollout: run it where its embeddings live.
+    # A teacher on another device than the rollout: run it on its own GPU.
     device = input_ids.device
     get_embed = getattr(model, "get_input_embeddings", None)
     try:
-        device = get_embed().weight.device if callable(get_embed) else device
+        from ._compute_device import compute_device
+        device = compute_device(get_embed(), model) if callable(get_embed) else device
     except Exception:
         pass
     if empty:
@@ -760,14 +761,19 @@ def score_completion_logps(
                     SCORING_ROUTES["hidden_states"] += 1
                     del hidden, token
                     continue
-                token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
                     is_terminal = torch.isin(targets, ids_t) & keep_mask
-                    merged = torch.zeros_like(token)
+                    # TP-replicated inputs keep every rank on the same branch below, so the collectives match.
+                    token = (
+                        torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                        if terminal_gap
+                        else _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                    )
                     if bool(is_terminal.any()):
                         # Only the stop positions need the set's log-probs: one small kernel call per terminal id.
                         h_t = hidden[is_terminal]
+                        ones = torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device)
                         per_id = [
                             _hidden_state_logps(
                                 route,
@@ -778,18 +784,20 @@ def score_completion_logps(
                                     dtype = targets.dtype,
                                     device = targets.device,
                                 ),
-                                torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device),
+                                ones,
                                 temperature,
                             )
                             for t in ids_t.tolist()
                         ]
-                        merged[is_terminal] = torch.logsumexp(
-                            torch.stack(per_id, dim = -1), dim = -1
-                        ).to(merged.device)
-                    if terminal_gap:
-                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
-                    else:
-                        token = torch.where(is_terminal, merged, token)
+                        merged = torch.logsumexp(torch.stack(per_id, dim = -1), dim = -1)
+                        if terminal_gap:
+                            own = _hidden_state_logps(
+                                route, h_t, targets[is_terminal], ones, temperature
+                            )
+                            merged = merged - own
+                        token[is_terminal] = merged.to(token.device, token.dtype)
+                else:
+                    token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 out[rows] = token.to(out.device)
                 SCORING_ROUTES["hidden_states"] += 1
                 del hidden, token

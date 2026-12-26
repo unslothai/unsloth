@@ -8,7 +8,12 @@ Under torchrun (WORLD_SIZE > 1) balancing across ranks is the default; UNSLOTH_T
 
 UNSLOTH_TOKEN_BALANCE=labels also regroups rows across UNSLOTH_TOKEN_BALANCE_WINDOW (default 8)
 consecutive optimizer steps so every step carries a similar number of supervised tokens (shifted
-labels != -100). That changes which rows share a step, so it changes the data order: opt-in only."""
+labels != -100). That changes which rows share a step, so it changes the data order: opt-in only.
+
+Packed rows (a `seq_lengths` column) all hold about the same number of tokens, but document-masked
+attention costs the sum of squared document lengths, so ranks are balanced on tokens plus that
+attention term (weighted from the model config). UNSLOTH_TOKEN_BALANCE_ATTN=0 balances tokens only;
+a positive number scales the attention weight."""
 
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ import contextlib
 import heapq
 import inspect
 import itertools
+import math
 import os
 from collections.abc import Mapping
 
@@ -27,6 +33,8 @@ __all__ = [
     "equal_size_partition",
     "balance_step_indices",
     "balance_label_steps",
+    "attention_cost_weight",
+    "attention_costs",
     "TokenBalancedSampler",
     "split_batch_by_token_budget",
     "install_token_budget",
@@ -35,6 +43,7 @@ __all__ = [
 _TOKEN_BALANCE_ENV = "UNSLOTH_TOKEN_BALANCE"
 _TOKEN_BUDGET_ENV = "UNSLOTH_TOKEN_BUDGET"
 _TOKEN_BALANCE_WINDOW_ENV = "UNSLOTH_TOKEN_BALANCE_WINDOW"
+_TOKEN_BALANCE_ATTN_ENV = "UNSLOTH_TOKEN_BALANCE_ATTN"
 _DEFAULT_LABEL_WINDOW = 8
 
 
@@ -609,6 +618,50 @@ def _arrow_lengths(dataset):
     return lengths
 
 
+def _stored_lengths(dataset):
+    """`_arrow_lengths` of a plain `datasets.Dataset` whose rows show the stored `input_ids`, else None."""
+    from datasets import Dataset
+
+    # Rows of a table format are not dicts, which Transformers refuses.
+    if type(dataset) is not Dataset or dataset._format_type in ("arrow", "pandas", "polars"):
+        return None
+    shown = getattr(dataset, "_format_columns", None)
+    if shown is not None and "input_ids" not in shown:
+        return None
+    return _arrow_lengths(dataset)
+
+
+def patch_length_grouped_samplers():
+    """`group_by_length` read every full row of the dataset for its length, at train() and at each evaluate()."""
+    import functools
+    from transformers import trainer_pt_utils
+
+    def patched(init):
+        signature = inspect.signature(init)
+
+        @functools.wraps(init)
+        def __init__(self, *args, **kwargs):
+            try:
+                call = signature.bind(self, *args, **kwargs).arguments
+                known = call.get("lengths") is not None
+                if not known and call.get("model_input_name") in (None, "input_ids"):
+                    lengths = _stored_lengths(call.get("dataset"))
+                    if lengths:
+                        call["lengths"] = lengths
+                        args, kwargs = (), {k: v for k, v in call.items() if k != "self"}
+            except Exception:
+                pass  # Transformers reads the rows, or raises its own error.
+            init(self, *args, **kwargs)
+
+        __init__._unsloth_stored_lengths = True
+        return __init__
+
+    for name in ("LengthGroupedSampler", "DistributedLengthGroupedSampler"):
+        sampler = getattr(trainer_pt_utils, name, None)
+        if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
+            sampler.__init__ = patched(sampler.__init__)
+
+
 def _dataset_lengths(dataset):
     column_names = getattr(dataset, "column_names", None)
     if column_names is None or "input_ids" not in column_names:
@@ -895,6 +948,146 @@ def _dataset_label_counts(dataset, completion_only_loss = True):
     return counts_of({column: dataset[column] for column in read})
 
 
+def _attention_scale():
+    """UNSLOTH_TOKEN_BALANCE_ATTN: unset / auto / on = 1.0, 0 / off = 0.0 (tokens only), else a factor."""
+    value = os.environ.get(_TOKEN_BALANCE_ATTN_ENV, "").strip().lower()
+    if value in ("", "auto", "on", "true", "yes"):
+        return 1.0
+    if value in ("off", "false", "no"):
+        return 0.0
+    try:
+        scale = float(value)
+    except ValueError:
+        scale = -1.0
+    if not math.isfinite(scale) or scale < 0:
+        raise ValueError(
+            f"Unsloth: {_TOKEN_BALANCE_ATTN_ENV} must be 0, auto or a non-negative number, got {value!r}."
+        )
+    return scale
+
+
+def attention_cost_weight(config):
+    """Attention multiply-adds per squared causal segment length, over linear multiply-adds per token.
+
+    A causal segment of `s` tokens costs about `heads * head_dim * s**2` multiply-adds per full
+    attention layer (QK^T and PV over s**2 / 2 pairs each); every token costs the projections, the MLP
+    (the routed experts for MoE) and the LM head. Sliding-window layers are left out (their cost is
+    about linear in tokens). None when the config lacks a field this needs."""
+    if config is None:
+        return None
+    if hasattr(config, "get_text_config"):
+        try:
+            config = config.get_text_config()
+        except Exception:
+            pass
+
+    def usable(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    def read(name):
+        # One value, or a list with one per layer: Gemma 4 raises on a global read of a size that differs by layer.
+        try:
+            return getattr(config, name, None)
+        except Exception:
+            return [getattr(c, name, None) for c in getattr(config, "per_layer_config", None) or ()]
+
+    def positive(*names):
+        return next((value for value in map(read, names) if usable(value)), None)
+
+    def each_layer(name, default):
+        values = read(name)
+        if not isinstance(values, list) or len(values) != layers:
+            values = [values] * layers
+        return [value if usable(value) else default for value in values]
+
+    hidden = positive("hidden_size")
+    layers = positive("num_hidden_layers")
+    heads = positive("num_attention_heads")
+    vocab = positive("vocab_size")
+    if None in (hidden, layers, heads, vocab):
+        return None
+    head_dims = each_layer("head_dim", hidden // heads)
+    kv_heads = each_layer("num_key_value_heads", heads)
+    inter = positive("intermediate_size")
+    routed = positive("num_experts_per_tok")
+    expert = positive("moe_intermediate_size")
+    if routed is not None and expert is not None:
+        inter = routed * expert + (positive("shared_expert_intermediate_size") or 0)
+    elif (
+        routed is not None
+        and inter is not None
+        and (positive("num_local_experts", "num_experts") or 1) > 1
+    ):
+        # Mixtral / gpt-oss style: intermediate_size is one expert's width.
+        inter = routed * inter
+    if inter is None or min(head_dims) <= 0:
+        return None
+    layer_types = getattr(config, "layer_types", None)
+    if isinstance(layer_types, (list, tuple)) and len(layer_types) > 0:
+        full = [dim for kind, dim in zip(layer_types, head_dims) if kind == "full_attention"]
+    elif getattr(config, "use_sliding_window", False) and getattr(config, "sliding_window", None):
+        full = []
+    else:
+        full = head_dims
+    if not full:
+        return None
+    linear = (
+        sum(2 * hidden * (heads + kv) * dim for kv, dim in zip(kv_heads, head_dims))
+        + layers * 3 * hidden * inter
+        + vocab * hidden
+    )
+    return heads * sum(full) / linear
+
+
+def _packed_square_sums(dataset, lengths):
+    """Per row sum of squared `seq_lengths` (the packed documents), or None when a row lacks them or
+    they do not add up to the row length (stale after a truncation)."""
+    if "seq_lengths" not in (getattr(dataset, "column_names", None) or ()):
+        return None
+    try:
+        squares = []
+        if hasattr(dataset, "select_columns") and hasattr(dataset, "iter"):
+            batches = (
+                rows["seq_lengths"]
+                for rows in dataset.select_columns(["seq_lengths"]).iter(batch_size = 4096)
+            )
+        else:
+            batches = [dataset["seq_lengths"]]
+        for batch in batches:
+            for segments in batch:
+                segments = [int(n) for n in segments]
+                if lengths is not None and len(squares) < len(lengths):
+                    if sum(segments) != lengths[len(squares)]:
+                        return None
+                squares.append(sum(n * n for n in segments))
+    except Exception:
+        return None
+    if lengths is None or len(squares) != len(lengths):
+        return None
+    return squares
+
+
+def attention_costs(lengths, square_sums, weight):
+    """Integer per-row cost: tokens plus `weight` times the summed squared document lengths."""
+    return [int(n) + int(round(weight * q)) for n, q in zip(lengths, square_sums)]
+
+
+def _packed_attention_costs(trainer, dataset, lengths):
+    """Tokens + attention cost per packed row, or None (not packed, kill switch, unknown model)."""
+    scale = _attention_scale()
+    if scale <= 0 or lengths is None:
+        return None
+    model = getattr(trainer, "model", None)
+    model = getattr(model, "module", model)
+    weight = attention_cost_weight(getattr(model, "config", None))
+    if weight is None:
+        return None
+    square_sums = _packed_square_sums(dataset, lengths)
+    if square_sums is None:
+        return None
+    return attention_costs(lengths, square_sums, scale * weight)
+
+
 def _data_parallel_world():
     try:
         return int(os.environ.get("WORLD_SIZE", "1"))
@@ -1093,6 +1286,13 @@ def _balance_dataloader(
         )
         if label_counts is None or len(label_counts) != len(lengths):
             lengths = None
+    # Packed rows: balance tokens plus document-masked attention cost; other rows keep token counts.
+    costs = None
+    if lengths is not None and not padded and vision is None:
+        costs = _packed_attention_costs(trainer, dataset, lengths)
+        if costs is not None:
+            lengths = costs
+    trainer._unsloth_token_balance_attention = costs is not None
     # A length probe failing on one rank only would make the shards overlap (rows repeated and dropped).
     if world_size > 1 and not _ranks_agree(lengths, label_counts):
         return False
@@ -1376,8 +1576,13 @@ def install_token_budget(trainer):
             elif trainer._unsloth_token_balance_active and balance == "auto":
                 _note_once(
                     trainer,
-                    "Unsloth: data-parallel ranks get equal token counts per optimizer step "
-                    "(same rows per step; UNSLOTH_TOKEN_BALANCE=0 turns it off).",
+                    "Unsloth: data-parallel ranks get equal "
+                    + (
+                        "token + attention cost (packed documents) "
+                        if getattr(trainer, "_unsloth_token_balance_attention", False)
+                        else "token counts "
+                    )
+                    + "per optimizer step (same rows per step; UNSLOTH_TOKEN_BALANCE=0 turns it off).",
                 )
             elif balance == "auto":
                 pass

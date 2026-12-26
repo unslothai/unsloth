@@ -18,7 +18,7 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[1]
 MODELS = REPO / "unsloth" / "models"
 
-codec = None  # absent before the codec existed: the store tests below still run the old functions
+codec = None  # None when the codec file is absent; the store tests still run the old functions.
 if (MODELS / "_store_codec.py").is_file():
     _spec = importlib.util.spec_from_file_location("_store_codec", MODELS / "_store_codec.py")
     codec = importlib.util.module_from_spec(_spec)
@@ -41,7 +41,6 @@ def test_plain_results_round_trip(value):
 
 
 def test_a_path_arrives_as_its_string():
-    # The path's own string (os.fspath), so a Windows path arrives with its backslashes.
     path = pathlib.Path("/tmp/x")
     assert codec.decode(codec.encode(("ok", path))) == ("ok", os.fspath(path))
 
@@ -67,8 +66,6 @@ def test_planted_pickle_bytes_are_refused_without_running():
 
 
 class _Store:
-    """The c10d store calls the save paths make: set / get / wait."""
-
     def __init__(self):
         self.data = {}
 
@@ -87,7 +84,6 @@ class _Store:
 
 
 def _store_functions(module, monkeypatch, store):
-    """The real store functions of `module`, run against `store` without importing unsloth."""
     names = {"_publish", "_wait", "_share_from_writer"}
     tree = ast.parse((MODELS / module).read_text(encoding = "utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
@@ -143,7 +139,6 @@ def test_fsdp2_rank_waiting_on_planted_pickle_bytes_does_not_run_them(monkeypatc
     ids = ["none", "tokenizer_files", "gguf_dict", "error", "not_plain_data"],
 )
 def test_waiting_ranks_get_what_rank0_returned(monkeypatch, payload, expected):
-    """What every caller passes today arrives unchanged; a value that is not plain data arrives as None, as before."""
     store = _Store()
     tp, _ = _store_functions("tp_replica.py", monkeypatch, store)
     tp["_publish"]("unsloth_tp_save_1", payload)

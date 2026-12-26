@@ -37,6 +37,7 @@ from unsloth._decision_common import (
     QUESTION_TYPES,
     TRAIN_MAX_LEN,
     _ADAPTER_CONFIG,
+    _MemoTokenizer,
     _calibrate_clef,
     _checkpoint_folder,
     _clef_question,
@@ -182,7 +183,7 @@ def _decision_dataset(
         items = clef(rows, tokenizer, max_len, validate, report, skip)
         rows = ()
     else:
-        common = _laya().common
+        common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
         state = _parsed(row.get("state"))
@@ -924,7 +925,7 @@ class FastDecisionModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        random_state = 3407,  # unsloth_zoo's MLX LoRA needs an int seed
         max_seq_length = None,
         use_rslora = False,
         use_dora = False,
@@ -1053,7 +1054,7 @@ class FastDecisionModel:
             if images or audio:
                 raise DecisionDataError("Laya reads text only; images and audio need a Clef model.")
             common, max_len = _laya().common, int(config.get("max_len", 512))
-            tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+            tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
             state, items, keys = _parsed(state), [], []
             for name, question in questions.items():
                 internal = _internal(question, name)

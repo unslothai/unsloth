@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Authenticated durable inline Deep Research API."""
-
 from __future__ import annotations
 
 from utils.account_context import current_account, current_account_id, run_as
@@ -23,6 +21,7 @@ from core.inference.message_content import message_text_with_pastes
 from core.inference.web_access_policy import normalize_website_policy
 from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
+from core.inference.remote_unsloth import tools_only_there_refusal
 from models.providers import MAX_JSON_SAFE_INTEGER
 from state import run_subscribers, unattended_runs
 from state.tool_policy import get_tool_policy, tools_off_message
@@ -63,7 +62,8 @@ _DELTA_ONLY_EVENTS = {
     "phase.started",
     "phase.ended",
 }
-# blocking event waits use a dedicated executor so open streams cannot exhaust the default.
+_TERMINAL_EVENTS = {"run.completed", "run.failed", "run.cancelled"}
+# Dedicated executor so open event streams cannot exhaust the default one.
 _EVENT_WAIT_EXECUTOR = ThreadPoolExecutor(max_workers = 32, thread_name_prefix = "research-events")
 
 
@@ -86,16 +86,17 @@ class CreateResearchRun(BaseModel):
     mcpSources: list[ResearchMcpSource] = Field(default_factory = list, max_length = 20)
     budgets: dict[str, int] | None = None
     websitePolicy: dict[str, list[str]] | None = None
-    instructions: str | None = Field(default = None, max_length = 32_000)
+    # An assistant's prompt joins several fields of up to 200,000 characters each.
+    instructions: str | None = Field(default = None, max_length = 1_000_000)
     question: str | None = Field(default = None, max_length = 2000)
-    # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
-    # while (state/unattended_runs.py). Stored in the config, so a retry and a restart keep it.
+    recoveredGenerationId: str | None = None
+    # Cancel the run once no tab has followed it for a while; stored in config to survive retry and restart.
     stopWhenUnattended: bool = False
 
     @field_validator("budgets", mode = "before")
     @classmethod
     def _reject_boolean_budgets(cls, value: Any) -> Any:
-        # reject bool before int coercion turns False into 0 and silently disables the deadline.
+        # Reject bools: coercing False to 0 would silently disable the deadline.
         if isinstance(value, dict):
             for key, item in value.items():
                 if isinstance(item, bool):
@@ -128,9 +129,10 @@ class ApprovePlan(BaseModel):
 
 
 class RetryResearchRun(BaseModel):
-    # Extra fields are ignored, not refused: a newer client must never lose Retry on an older server.
+    # Extra fields are ignored so a newer client never loses Retry on an older server.
     budgets: dict[str, int] | None = None
     websitePolicy: dict[str, list[str]] | None = None
+    inferenceRequest: dict[str, Any] | None = None
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -148,8 +150,7 @@ def _require_run(run_id: str) -> dict:
 
 
 def _require_tools_enabled() -> None:
-    """A run searches the web and the knowledge base from the supervisor's task, outside this
-    request, so the caller's server-side tool policy is applied before a run is set going."""
+    """The run uses tools outside this request, so check the server tool policy before starting."""
     if get_tool_policy() is False:
         raise HTTPException(status_code = 403, detail = tools_off_message())
 
@@ -210,7 +211,7 @@ def _sync_assistant(run: dict, text: str | None = None) -> None:
 
 
 def _attendance_id(run_id: str) -> str:
-    # Prefixed: chat run ids are the client's, so a bare research id could collide with one.
+    # Prefixed: chat run ids are the client's, so a bare research id could collide.
     return f"research:{run_id}"
 
 
@@ -220,7 +221,6 @@ def _watch_if_unattended_stop(
     *,
     replace: bool = False,
 ) -> None:
-    """Cancel run like the cancel route once unattended; replace drops the watch a previous attempt left."""
     run_id = run["id"]
     if not (run.get("config") or {}).get("stopWhenUnattended"):
         if replace:
@@ -229,7 +229,7 @@ def _watch_if_unattended_stop(
     if run["status"] in db.TERMINAL_STATUSES or run["status"] == "cancelling":
         return
     account = current_account()
-    # The watch belongs to this attempt only: a retry or rebind reuses the id and bumps retryCount.
+    # The watch is for this attempt only: retry or rebind reuses the id and bumps retryCount.
     attempt = int(run.get("retryCount") or 0)
 
     def settled() -> bool:
@@ -249,7 +249,7 @@ def _watch_if_unattended_stop(
         except KeyError:
             return
         if status is None:
-            # A newer attempt took the id between this pass's settled() read and now.
+            # A newer attempt took the id after settled() was read.
             return
         supervisor = getattr(app.state, "research_supervisor", None)
         if supervisor is not None and status == "cancelling":
@@ -268,7 +268,7 @@ def _watch_if_unattended_stop(
 
 
 def rearm_unattended_research_runs(app: Any) -> None:
-    """Re-watch unsettled stop-when-unattended runs; waiting for a tab to reattach would let them finish."""
+    """Re-watch these runs now: waiting for a tab to reattach would let unattended ones finish."""
     from core.training.account_jobs import job_accounts
     for account in job_accounts():
         for run in run_as(account, db.list_all_active):
@@ -276,13 +276,11 @@ def rearm_unattended_research_runs(app: Any) -> None:
 
 
 def _is_sensitive_key(key: object) -> bool:
-    # Match after stripping separators/case so openaiApiKey, access_token, clientSecret all hit.
     normalized = re.sub(r"[^a-z0-9]", "", str(key).casefold())
     return normalized in _SENSITIVE_KEY_EXACT or normalized.endswith(_SENSITIVE_KEY_SUFFIXES)
 
 
 def _contains_sensitive_key(value: object) -> bool:
-    """Recursively checks nested keys for sensitive names, so credentials cannot be stored in a run."""
     if isinstance(value, dict):
         return any(
             _is_sensitive_key(key) or _contains_sensitive_key(item) for key, item in value.items()
@@ -292,12 +290,48 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_config(
-    payload: CreateResearchRun,
+def _refuse_claude_agent_via_api_key(http_request: Request | None, provider_type: Any) -> None:
+    if provider_type != "claude_agent" or http_request is None:
+        return
+    from routes.inference import _request_has_api_key
+    if _request_has_api_key(http_request):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
+        )
+
+
+def _run_inference(run: dict) -> dict:
+    return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _run_provider_type(run: dict) -> Any:
+    return _run_inference(run).get("providerType")
+
+
+def _refuse_tools_only_on_peer(provider: dict | None) -> None:
+    if providers_db.runs_tools_only_on_peer(provider):
+        raise HTTPException(
+            status_code = 400,
+            detail = tools_only_there_refusal(
+                provider["display_name"],
+                "Deep research runs on this computer. Pick another model for it.",
+            ),
+        )
+
+
+def _refuse_run_tools_only_on_peer(run: dict) -> None:
+    provider_id = _run_inference(run).get("providerId")
+    if provider_id:
+        _refuse_tools_only_on_peer(providers_db.get_provider(provider_id))
+
+
+def _sanitize_inference_request(
+    raw: dict[str, Any],
     thread: dict,
     http_request: Request = None,
 ) -> dict:
-    request = dict(payload.inferenceRequest)
+    request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
     if any(key in request for key in ("baseUrl", "endpoint", "provider", "tools", "enabledTools")):
@@ -350,9 +384,8 @@ def _sanitize_config(
         if provider is None:
             raise HTTPException(status_code = 404, detail = "Provider config not found")
         account_access.require_connection_model_allowed(provider, external_model)
-        # The saved row is the source of truth for routing, so validate against it rather than the type the client
-        # sent: a self-hosted connection is stored under the backend "openai" type but surfaced as "custom" / "vllm" /
-        # "ollama" / "llama_cpp", so comparing the two for equality 400s exactly the connections this path serves.
+        _refuse_tools_only_on_peer(provider)
+        # Validate the saved row's type: self-hosted ones are stored as "openai" but sent as "custom" etc.
         saved_provider_type = provider["provider_type"]
         if (
             not provider_runs_local_tools(saved_provider_type)
@@ -363,6 +396,7 @@ def _sanitize_config(
                 status_code = 400,
                 detail = "Durable research requires an enabled connection whose provider supports Unsloth tools",
             )
+        _refuse_claude_agent_via_api_key(http_request, saved_provider_type)
         request["providerType"] = saved_provider_type
 
     # "model" is stringified, so a nested dict would evade the sensitive-key scan.
@@ -421,6 +455,16 @@ def _sanitize_config(
                 raise ValueError
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = "Invalid inferenceRequest value") from exc
+    return request
+
+
+def _sanitize_config(
+    payload: CreateResearchRun,
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
+    request = _sanitize_inference_request(payload.inferenceRequest, thread, http_request)
+    model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
         allowed_rag = {
@@ -434,7 +478,7 @@ def _sanitize_config(
             "whole_doc",
         }
         unknown_rag = set(rag_scope) - allowed_rag
-        # retrieval requires scalar ragScope fields; containers can evade the sensitive-key scan.
+        # Containers in ragScope can evade the sensitive-key scan.
         non_scalar = any(isinstance(value, (dict, list, tuple)) for value in rag_scope.values())
         if unknown_rag or non_scalar or _contains_sensitive_key(rag_scope):
             raise HTTPException(status_code = 400, detail = "Unsupported or sensitive ragScope field")
@@ -463,11 +507,11 @@ def _sanitize_config(
             _MAX_FINITE_MODEL_TIMEOUT_SECONDS,
         ),
         "toolTimeoutSeconds": (5, 600),
-        # Same range as its parent: slow CPU and offloaded models need minutes to first token.
+        # Slow CPU and offloaded models need minutes to first token.
         "firstOutputTimeoutSeconds": (10, 3600),
     }
     for key, (minimum, maximum) in limits.items():
-        # The sentinel is not a short timeout, so it skips the floor rather than lowering it.
+        # The 0 sentinel means unlimited, so it skips the floor.
         if key == "modelTimeoutSeconds" and budgets[key] == 0:
             continue
         if not minimum <= budgets[key] <= maximum:
@@ -475,7 +519,7 @@ def _sanitize_config(
             if key == "modelTimeoutSeconds":
                 allowed = f"0 (unlimited) or {allowed}"
             raise HTTPException(status_code = 400, detail = f"{key} must be {allowed}")
-    # server-only UNSLOTH_RESEARCH_AUTO_SCRAPE=1 adds maxAutoScrape; defaults match legacy.
+    # UNSLOTH_RESEARCH_AUTO_SCRAPE is server-only.
     from core.research_runs import _auto_scrape_default
 
     _auto_scrape = _auto_scrape_default()
@@ -493,7 +537,7 @@ def _sanitize_config(
         "budgets": budgets,
         "websitePolicy": website_policy,
         "instructions": (payload.instructions or "").strip(),
-        # stamped once so a run spanning midnight or a settings change keeps its starting date.
+        # Stamped once so a run keeps its starting date past midnight or a settings change.
         "currentDate": current_date_prompt_line(request = http_request),
         "question": (payload.question or "").strip(),
         **({"stopWhenUnattended": True} if payload.stopWhenUnattended else {}),
@@ -515,7 +559,7 @@ def create_research_run(
         raise HTTPException(
             status_code = 400, detail = "userMessageId must identify a user message in the thread"
         )
-    # A handed-off question counts as the text (multimodal turns may have empty text).
+    # A handed-off question counts as text, since multimodal turns may have none.
     if not message_text_with_pastes(user_message).strip() and not (payload.question or "").strip():
         raise HTTPException(
             status_code = 400,
@@ -524,8 +568,9 @@ def create_research_run(
     config = _sanitize_config(payload, thread, request)
     try:
         if db.has_thread_claim(payload.threadId):
-            # A stopped run is re-pointed at this question instead of refusing every later message in the chat.
+            # Re-point a stopped run so it does not refuse every later message in the chat.
             run = db.rebind_cancelled(
+                recovered_generation_id = payload.recoveredGenerationId,
                 thread_id = payload.threadId,
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
@@ -538,6 +583,7 @@ def create_research_run(
                 )
         else:
             run = db.create_run(
+                recovered_generation_id = payload.recoveredGenerationId,
                 run_id = uuid.uuid4().hex,
                 owner_subject = current_subject,
                 thread_id = payload.threadId,
@@ -548,7 +594,7 @@ def create_research_run(
     except db.ResearchConflictError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     except sqlite3.IntegrityError as exc:
-        # Thread may be deleted after the check, so the FK insert fails; report 404, not a server fault.
+        # The thread may be deleted after the check, so report the FK failure as 404.
         raise HTTPException(status_code = 404, detail = "Thread not found") from exc
     if run is None:
         raise HTTPException(status_code = 404, detail = "Thread not found")
@@ -556,7 +602,7 @@ def create_research_run(
     if supervisor is not None:
         supervisor.note_request_address(request)
         supervisor.wake()
-    # A rebind reuses a stopped run's id, so this attempt replaces whatever watch that one left.
+    # A rebind reuses the run id, so replace the previous attempt's watch.
     _watch_if_unattended_stop(request.app, run, replace = True)
     return run
 
@@ -600,7 +646,9 @@ def approve_research_plan(
     current_subject: str = Depends(get_current_subject),
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
+    _refuse_run_tools_only_on_peer(run)
     try:
         db.approve(run_id, payload.planRevision, payload.planHash)
     except (db.ResearchConflictError, KeyError) as exc:
@@ -614,14 +662,44 @@ def approve_research_plan(
     return run
 
 
+def cancel_bound_research(request: Request, generation: dict) -> None:
+    for run in db.list_active(generation["threadId"]):
+        if (
+            run["assistantMessageId"] != generation["assistantMessageId"]
+            or run["userMessageId"] != generation["userMessageId"]
+        ):
+            continue
+        # A rebind reuses the run ID. Never stop its next attempt.
+        try:
+            status = db.request_cancel(
+                run["id"], expected_attempt = run["retryCount"], original_attempt_only = True
+            )
+        except KeyError:
+            return
+        if status is None:
+            return
+        supervisor = getattr(request.app.state, "research_supervisor", None)
+        if supervisor is not None and status == "cancelling":
+            supervisor.cancel(run["id"])
+        current = db.get_run(run["id"])
+        if current is not None:
+            _sync_assistant(current)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_research_run(
     run_id: str,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expected_attempt: int | None = None,
+    original_attempt_only: bool = False,
 ):
     _require_run(run_id)
-    status = db.request_cancel(run_id)
+    status = db.request_cancel(
+        run_id, expected_attempt = expected_attempt, original_attempt_only = original_attempt_only
+    )
+    if status is None:
+        raise HTTPException(status_code = 409, detail = "Research attempt changed")
     supervisor = getattr(request.app.state, "research_supervisor", None)
     if supervisor is not None and status == "cancelling":
         supervisor.cancel(run_id)
@@ -638,9 +716,11 @@ def retry_research_run(
     payload: RetryResearchRun | None = None,
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    run = _require_run(run_id)
+    _refuse_claude_agent_via_api_key(request, _run_provider_type(run))
     model_timeout = None
     website_policy = None
+    inference_request = None
     if payload is not None:
         if payload.budgets and "modelTimeoutSeconds" in payload.budgets:
             model_timeout = int(payload.budgets["modelTimeoutSeconds"])
@@ -659,8 +739,19 @@ def retry_research_run(
                 website_policy = normalize_website_policy(payload.websitePolicy)
             except ValueError as exc:
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        if payload.inferenceRequest is not None:
+            inference_request = _sanitize_inference_request(
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}, request
+            )
+    if inference_request is None:
+        _refuse_run_tools_only_on_peer(run)
     try:
-        db.retry(run_id, model_timeout_seconds = model_timeout, website_policy = website_policy)
+        db.retry(
+            run_id,
+            model_timeout_seconds = model_timeout,
+            website_policy = website_policy,
+            inference_request = inference_request,
+        )
     except (db.ResearchConflictError, KeyError) as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     supervisor = getattr(request.app.state, "research_supervisor", None)
@@ -669,14 +760,13 @@ def retry_research_run(
         supervisor.wake()
     run = _require_run(run_id)
     _sync_assistant(run)
-    # A new attempt under the same id, with a grace of its own.
     _watch_if_unattended_stop(request.app, run, replace = True)
     return run
 
 
-# POST too: proxies that stream /v1/chat/completions still buffer a streamed GET until it closes.
+# POST too: proxies may buffer a streamed GET until it closes.
 @router.post("/{run_id}/events")
-# Separate registration, out of the schema: one api_route would give both verbs one operationId.
+# Separate registration: one api_route would give both verbs one operationId.
 @router.get("/{run_id}/events", include_in_schema = False)
 async def research_events(
     run_id: str,
@@ -688,10 +778,9 @@ async def research_events(
     opening = _require_run(run_id)
     header_after = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
     cursor = max(after or 0, header_after)
-    # Re-armed by its follower too: idempotent, and a watch can only have been lost with the process.
     if (opening.get("config") or {}).get("stopWhenUnattended"):
         _watch_if_unattended_stop(request.app, opening)
-    # One token per stream, so a closing tab clears only its own stamp (state/run_subscribers.py).
+    # One token per stream, so a closing tab clears only its own stamp.
     attendance_id = _attendance_id(run_id)
     follower = run_subscribers.new_follower_token()
     follower_account = current_account_id() or ""
@@ -700,9 +789,8 @@ async def research_events(
         nonlocal cursor
         loop = asyncio.get_running_loop()
         while True:
-            # What state/unattended_runs.py reads to tell a watched run from one whose tab is gone.
             run_subscribers.mark_subscriber_seen(attendance_id, follower, follower_account)
-            # off the default executor: parked followers there starved the run's own db writes.
+            # Off the default executor: parked followers there starved the run's db writes.
             events = await loop.run_in_executor(
                 _EVENT_WAIT_EXECUTOR,
                 run_as,
@@ -716,12 +804,17 @@ async def research_events(
             snapshot = await asyncio.to_thread(db.get_run, run_id)
             if snapshot is None:
                 return
+            # Send the run once per batch, plus on terminal events.
+            run_sent = False
             for event in events:
                 cursor = int(event["seq"])
                 event_data = dict(event["data"])
                 event_data["createdAt"] = event["createdAt"]
-                if event["type"] not in _DELTA_ONLY_EVENTS:
+                if event["type"] not in _DELTA_ONLY_EVENTS and (
+                    not run_sent or event["type"] in _TERMINAL_EVENTS
+                ):
                     event_data["run"] = snapshot
+                    run_sent = True
                 data = json.dumps(event_data, separators = (",", ":"), ensure_ascii = False)
                 yield f"id: {cursor}\nevent: {event['type']}\ndata: {data}\n\n"
             if snapshot["status"] in db.TERMINAL_STATUSES and cursor >= int(

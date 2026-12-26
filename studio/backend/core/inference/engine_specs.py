@@ -53,10 +53,11 @@ class ServerEngine:
     stop_timeout = 5.0
     exact_token_count = False
     fingerprint: tuple = ()
-    # Request fields a strict server rejects.
     body_omit: tuple = ()
+    prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
+    picks_context = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -89,8 +90,11 @@ class ServerEngine:
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
 
+    def served_context(self, health: Any, get: Callable[[str], Any]) -> int:
+        return 0
+
     def owns_listener(self, workdir: Path, port: int) -> bool:
-        """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
+        """True when this load's launcher recorded the process listening on port."""
         return False
 
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:

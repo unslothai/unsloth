@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where llama.cpp put a model's weights, and load progress that sees weights headed for VRAM."""
-
 from __future__ import annotations
 
 import io
@@ -26,7 +24,6 @@ from core.inference.llama_cpp import (  # noqa: E402
     parse_weight_placement,
 )
 
-# Gemma 4 26B A4B Q8_0 on a 24 GB RTX 3090 under --fit on (trimmed from a real llama-server log).
 _MOE_SPILL_LOG = """\
 0.00.997.437 I common_params_fit_impl: filling dense-only layers back-to-front:
 0.01.282.617 I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 3090): 31 layers,   5550 MiB used,  18347 MiB free
@@ -45,6 +42,7 @@ def test_moe_spill_is_read_from_fit_not_from_the_layer_count():
     assert parse_weight_placement(_MOE_SPILL_LOG) == {
         "gpu_mib": 20709.2,
         "host_mib": 5639.4,
+        "disk_table_mib": 0.0,
         "overflow_layers": 7,
         "all_experts_in_ram": False,
         "expert_cache_mib": None,
@@ -60,6 +58,7 @@ def test_dense_model_fully_on_gpu():
     assert parse_weight_placement(lines) == {
         "gpu_mib": 8161.8,
         "host_mib": 417.3,
+        "disk_table_mib": 0.0,
         "overflow_layers": None,
         "all_experts_in_ram": False,
         "expert_cache_mib": None,
@@ -75,11 +74,10 @@ def test_dry_run_and_drafter_blocks_do_not_count():
         "I load_tensors: offloaded 31/31 layers to GPU",
         "I load_tensors:   CPU_Mapped model buffer size = 13986.81 MiB",
         "I load_tensors:        CUDA0 model buffer size = 13258.54 MiB",
-        # A drafter logs its own, smaller block after the main model.
         "I load_tensors: offloaded 3/3 layers to GPU",
         "I load_tensors:        CUDA0 model buffer size =   600.00 MiB",
     ]
-    # A drafter can also be DEEPER than its target (Gemma 4 E2B, 35 layers, for 26B A4B, 30): still the main model.
+    # A drafter can be deeper than its target and is still not the main model.
     deeper = lines + [
         "I load_tensors: offloaded 36/36 layers to GPU",
         "I load_tensors:        CUDA0 model buffer size =  2000.00 MiB",
@@ -88,6 +86,7 @@ def test_dry_run_and_drafter_blocks_do_not_count():
     assert parse_weight_placement(lines) == {
         "gpu_mib": 13258.5,
         "host_mib": 13986.8,
+        "disk_table_mib": 0.0,
         "overflow_layers": None,
         "all_experts_in_ram": False,
         "expert_cache_mib": None,
@@ -98,7 +97,6 @@ def test_multi_gpu_extra_layer_overflows_to_the_next_gpu_not_ram():
     lines = [
         "I common_params_fit_impl: filling dense-only layers back-to-front:",
         "I common_params_fit_impl: converting dense-only layers to full layers and filling them front-to-back with overflow to next device/system memory:",
-        # Device 0 took one extra partial layer; it overflows into CUDA1, not into RAM.
         "I common_params_fit_impl: set ngl_per_device[0].(n_layer, n_part, overflow_type)=(20, 1, GATE), id_dense_start=1",
         "I common_params_fit_impl:   - CUDA0 (A): 20 layers ( 1 overflowing),  23000 MiB used,   900 MiB free",
         "I common_params_fit_impl:   - CUDA1 (B): 11 layers ( 4 overflowing),  15000 MiB used,   800 MiB free",
@@ -108,12 +106,11 @@ def test_multi_gpu_extra_layer_overflows_to_the_next_gpu_not_ram():
         "I load_tensors:          CPU model buffer size =  4000.00 MiB",
     ]
     out = parse_weight_placement(lines)
-    # CUDA1's 4 partial slots end at the output layer, which spills nothing.
+    # CUDA1's last partial slot is the output layer, which spills nothing.
     assert (out["gpu_mib"], out["host_mib"], out["overflow_layers"]) == (32000.0, 4000.0, 3)
 
 
 def test_moe_fit_that_stops_after_the_dense_only_fill_has_every_gpu_layer_spilled():
-    """The dense-only lines carry no count, but every GPU layer there holds dense weights only."""
     lines = [
         "I common_params_fit_impl: filling dense-only layers back-to-front:",
         "I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 5060 Ti): 60 layers,  15000 MiB used,    900 MiB free",
@@ -121,8 +118,7 @@ def test_moe_fit_that_stops_after_the_dense_only_fill_has_every_gpu_layer_spille
         "I load_tensors:        CUDA0 model buffer size = 14000.00 MiB",
         "I load_tensors:    CUDA_Host model buffer size = 120000.00 MiB",
     ]
-    # One device, so it is also the last: its output layer carries no experts.
-    # 60 slots, 59 partial; the last partial slot is the output layer and the first layer stays full.
+    # 60 slots, 59 partial: the last is the output layer, and the first layer stays full.
     assert parse_weight_placement(lines)["overflow_layers"] == 58
     dense = [line.replace("dense-only layers", "dense layers") for line in lines]
     assert parse_weight_placement(dense)["overflow_layers"] == 0, "a dense model's layers are full"
@@ -160,12 +156,10 @@ def test_no_buffer_lines_means_nothing_to_report():
 
 
 def test_a_cpu_only_build_reports_its_ram_placement():
-    # llama.cpp prints "offloaded N/M layers" only when the build supports GPU offload.
     lines = [
         "load_tensors:   CPU_Mapped model buffer size = 21000.0 MiB",
         "load_tensors:          CPU model buffer size =     0.6 MiB",
         "llama_context: n_ctx = 4096",
-        # A drafter's buffers after other lines are its own block, not the main model's.
         "load_tensors:   CPU_Mapped model buffer size =   500.0 MiB",
     ]
     placement = parse_weight_placement(lines)
@@ -198,13 +192,10 @@ def test_projector_and_drafter_on_the_command_line_count_toward_the_load(tmp_pat
 
 
 def test_a_split_drafter_counts_every_shard(tmp_path):
-    # llama-server opens a split drafter's siblings from the named first shard.
     for index in (1, 2, 3):
         (tmp_path / f"Model-Q4_K_M-MTP-{index:05d}-of-00003.gguf").write_bytes(b"x" * 100)
-    # The main model's set in the same folder, whose prefix the drafter's starts with, is not the drafter's.
     for index in (1, 2):
         (tmp_path / f"Model-Q4_K_M-{index:05d}-of-00002.gguf").write_bytes(b"x" * 7)
-    # Nor is a stale set under the same prefix with another shard count.
     for index in (1, 2, 3, 4):
         (tmp_path / f"Model-Q4_K_M-MTP-{index:05d}-of-00004.gguf").write_bytes(b"x" * 1000)
     argv = ["llama-server", "-md", str(tmp_path / "Model-Q4_K_M-MTP-00001-of-00003.gguf")]
@@ -222,7 +213,7 @@ def test_companions_picked_by_the_launch_env_count_too(tmp_path):
     assert _extra_weight_file_bytes(argv, env) == 1300
     # Pre-b8955 drafter spelling.
     assert _extra_weight_file_bytes(argv, {"LLAMA_ARG_MODEL_DRAFT": str(drafter)}) == 300
-    # argv overrides the env, as in arg.cpp; a Hugging Face repo is not a local file.
+    # argv overrides the env, as in arg.cpp.
     other = tmp_path / "mmproj-BF16.gguf"
     other.write_bytes(b"x" * 50)
     assert _extra_weight_file_bytes(argv + ["--mmproj", str(other)], env) == 350
@@ -233,7 +224,7 @@ def test_adapters_on_the_command_line_count_toward_the_load(tmp_path, monkeypatc
     lora = tmp_path / "lora.gguf"
     lora.write_bytes(b"x" * 400)
     (tmp_path / "vector.gguf").write_bytes(b"x" * 20)
-    # Relative: upstream splits FNAME:SCALE on every ':', so a drive-lettered path is its own error.
+    # Relative path: upstream splits FNAME:SCALE on every ':', which breaks drive letters.
     monkeypatch.chdir(tmp_path)
     argv = ["llama-server", "-m", "model.gguf", "--lora", str(lora)]
     assert _extra_weight_file_bytes(argv + ["--control-vector-scaled", "vector.gguf:0.5"]) == 420
@@ -247,15 +238,12 @@ def test_load_progress_sizes_companions_from_the_env_its_process_got(tmp_path, m
     monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: 500))
     inst._process_env = (inst._process, {"LLAMA_ARG_MMPROJ": str(projector)})
     assert inst.load_progress()["bytes_total"] == 2000
-    # An env recorded for an earlier process does not describe this one.
     inst._process_env = (object(), {"LLAMA_ARG_MMPROJ": str(projector)})
     assert inst.load_progress()["bytes_total"] == 1000
 
 
 @pytest.mark.skipif(not Path("/proc").exists(), reason = "live /proc test is Linux-only")
 def test_load_progress_follows_bytes_read_when_rss_stays_flat(tmp_path):
-    """A server that streams its weights to VRAM reads every byte but keeps little resident:
-    progress must follow the reads (it froze at the RSS share before)."""
     weights = tmp_path / "model.gguf"
     weights.write_bytes(os.urandom(64 * 1024 * 1024))
     script = tmp_path / "reader.py"
@@ -296,8 +284,7 @@ def _fake_load(tmp_path, size):
 
 
 def test_windows_load_progress_follows_bytes_read_alone(tmp_path, monkeypatch):
-    """A Windows working set takes in the buffers llama.cpp allocates before reading a byte (DevLab:
-    9.1 of 9.0 GB a second into the load, reads still at 0.01 GB), so only the read counter counts."""
+    """A Windows working set includes buffers allocated before any read, so only reads count."""
     inst = _fake_load(tmp_path, 1000)
     monkeypatch.setattr(LlamaCppBackend, "_read_rss_bytes", staticmethod(lambda pid: None))
     monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: 250))
@@ -309,7 +296,7 @@ def test_linux_rss_term_leaves_out_the_pinned_weight_buffer():
     status = "VmRSS:\t6390000 kB\nRssAnon:\t250000 kB\nRssFile:\t150000 kB\nRssShmem:\t5990000 kB\n"
     with patch("builtins.open", side_effect = lambda *a, **kw: io.StringIO(status)):
         assert LlamaCppBackend._read_rss_bytes(4242) == 150000 * 1024
-    # A kernel without the split (before 4.5) still gives VmRSS.
+    # Kernels before 4.5 give only VmRSS.
     with patch("builtins.open", side_effect = lambda *a, **kw: io.StringIO("VmRSS:\t2048 kB\n")):
         assert LlamaCppBackend._read_rss_bytes(4242) == 2048 * 1024
 
@@ -322,7 +309,6 @@ def test_no_load_signal_reports_no_figure(tmp_path, monkeypatch):
 
 
 def test_fit_probe_reads_are_not_weight_progress(tmp_path, monkeypatch):
-    """Header re-reads by --fit probes and shared libraries in RssFile are not weights loaded."""
     inst = _fake_load(tmp_path, 1000)
     counters = {"read": 30, "rss": 200}
     monkeypatch.setattr(
@@ -369,15 +355,13 @@ def test_load_without_fit_counts_from_the_first_weight_read(tmp_path, monkeypatc
         inst._process.pid,
         "I load_tensors: loading model tensors, this can take a while... (load_mode = none)",
     )
-    # The raw 200 seen before the marker is libraries, not weights: it must not hold the bar up.
     assert inst.load_progress()["bytes_loaded"] == 0
-    counters["read"] = 20 + 700  # --load-mode none reads the weights with read()
+    counters["read"] = 20 + 700
     out = inst.load_progress()
     assert (out["phase"], out["bytes_loaded"]) == ("mmap", 700)
 
 
 def test_a_stage_from_an_earlier_process_is_ignored(tmp_path, monkeypatch):
-    """Each retry is a new llama-server: a finished one's fit stage or baseline must not apply."""
     inst = _fake_load(tmp_path, 1000)
     monkeypatch.setattr(LlamaCppBackend, "_read_rss_bytes", staticmethod(lambda pid: 300))
     monkeypatch.setattr(LlamaCppBackend, "_read_load_bytes", staticmethod(lambda pid: 0))
@@ -409,7 +393,6 @@ def _drain(inst, argv, lines, monkeypatch, counters):
 
 
 def test_a_probe_weight_line_inside_the_search_is_not_the_load(tmp_path, monkeypatch):
-    """At verbosity 5 each probe prints its own weight-load line; only the one after the search counts."""
     inst = _fake_load(tmp_path, 1000)
     counters = {"read": 30, "rss": 200}
     log = [
@@ -432,7 +415,7 @@ def test_a_probe_weight_line_inside_the_search_is_not_the_load(tmp_path, monkeyp
 
 
 def test_below_trace_verbosity_the_raw_counters_stay(tmp_path, monkeypatch):
-    """At verbosity 2 the search's end never prints, so progress stays raw rather than stuck on "fit"."""
+    """At verbosity 2 the search's end never prints, so progress must stay raw."""
     inst = _fake_load(tmp_path, 1000)
     counters = {"read": 450, "rss": 200}
     log = [
@@ -445,7 +428,7 @@ def test_below_trace_verbosity_the_raw_counters_stay(tmp_path, monkeypatch):
 
 
 def test_an_older_build_ends_the_search_with_llama_params_fit(tmp_path, monkeypatch):
-    """b8864 and earlier run the fitter in libllama: its lines and its end carry llama_params_fit."""
+    """b8864 and earlier log the fitter as llama_params_fit."""
     inst = _fake_load(tmp_path, 1000)
     counters = {"read": 450, "rss": 200}
     log = [
@@ -491,7 +474,6 @@ def test_a_second_search_for_the_drafter_ignores_its_probes_too(tmp_path, monkey
         (["llama-server", "-lv", "3"], {}, False),
         (["llama-server"], {}, False),
         (["llama-server"], {"LLAMA_ARG_LOG_VERBOSITY": "4"}, True),
-        # The command line wins over the environment.
         (["llama-server", "-lv", "2"], {"LLAMA_ARG_LOG_VERBOSITY": "4"}, False),
         (["llama-server", "--verbosity", "4", "--log-disable"], {}, False),
         (None, {}, False),
@@ -502,8 +484,7 @@ def test_stages_are_tracked_only_when_the_log_shows_them(argv, env, shows):
 
 
 def test_each_os_reads_its_own_load_counter(monkeypatch):
-    """Windows: psutil read bytes. macOS: the larger of disk bytes read (a cold memory-mapped Metal
-    load) and physical footprint (a copy into Metal or CPU buffers); RSS stays at ~20% of a Metal load."""
+    """macOS takes the larger of disk bytes read (mmap Metal loads) and footprint (buffer copies)."""
     import core.inference.llama_cpp as llama_cpp
 
     calls = []
@@ -530,7 +511,6 @@ def test_each_os_reads_its_own_load_counter(monkeypatch):
 
 
 def test_load_progress_follows_a_real_process_on_this_os(tmp_path):
-    """No mocks: a child reads a weight file; rchar, read_bytes, or macOS footprint must count it."""
     if not (os.path.isdir("/proc") or sys.platform in ("darwin", "win32")):
         pytest.skip("no load counter on this platform")
     size = 64 * 1024 * 1024
@@ -566,8 +546,7 @@ def test_load_progress_follows_a_real_process_on_this_os(tmp_path):
 
 
 def test_an_mmap_span_over_gpu_tensors_is_capped_at_the_file_minus_the_gpu_side():
-    """With experts spilled under mmap, CPU_Mapped logs the span from the first to the last host tensor,
-    which covers the GPU tensors in between: 25 GiB "in RAM" for a 25.3 GiB file with 21 GiB on the GPU."""
+    """Under mmap, CPU_Mapped logs a span that also covers GPU tensors between host ones."""
     lines = [
         "load_tensors: offloaded 49/49 layers to GPU",
         "load_tensors:        CUDA0 model buffer size = 21504.00 MiB",
@@ -577,7 +556,27 @@ def test_an_mmap_span_over_gpu_tensors_is_capped_at_the_file_minus_the_gpu_side(
     out = parse_weight_placement(lines, model_bytes)
     assert out["gpu_mib"] == 21504.0
     assert out["host_mib"] == 26419 - 21504.0
-    # Without the file size, and for a buffer that is not a mapping, the logged size stands.
     assert parse_weight_placement(lines)["host_mib"] == 25600.0
     host = [line.replace("CPU_Mapped", "CUDA_Host") for line in lines]
     assert parse_weight_placement(host, model_bytes)["host_mib"] == 25600.0
+
+
+def test_a_lazily_read_table_is_told_apart_from_the_weights_on_the_cpu():
+    lines = [
+        "I load_tensors: offloaded 41/41 layers to GPU",
+        "I load_tensors:        CUDA0 model buffer size =     0.00 MiB",
+        "I add: tensor per_layer_token_embd.weight (size = 105471 MiB) lazy read enabled",
+        "I load_tensors: offloaded 41/41 layers to GPU",
+        "I load_tensors:        CUDA0 model buffer size = 14500.00 MiB",
+        "I load_tensors:   CPU_Mapped model buffer size = 102200.00 MiB",
+        "I load_tensors:   CPU_Mapped model buffer size = 105471.88 MiB",
+        "I add: tensor per_layer_token_embd.weight (size = 5000 MiB) lazy read enabled",
+        "I load_tensors: offloaded 4/4 layers to GPU",
+        "I load_tensors:   CPU_Mapped model buffer size =  5000.00 MiB",
+    ]
+    out = parse_weight_placement(lines)
+    assert (out["host_mib"], out["disk_table_mib"]) == (207671.9, 105471.0)
+    capped = parse_weight_placement(lines, 64500 * 1024 * 1024)
+    assert (capped["host_mib"], capped["disk_table_mib"]) == (50000.0, 50000.0)
+    resident = [line for line in lines if "lazy read" not in line]
+    assert parse_weight_placement(resident)["disk_table_mib"] == 0.0

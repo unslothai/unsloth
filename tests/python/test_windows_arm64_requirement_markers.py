@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Platform-split marker rows must be exact complements, since an overlap or gap fails silently."""
+"""Marker split rows must be exact complements, since an overlap or gap fails silently."""
 
 from __future__ import annotations
 
@@ -61,7 +61,6 @@ ENVS = [(plat, py, _env(plat, py)) for plat, py in itertools.product(PLATFORMS, 
 
 
 def _live(rows, env):
-    """The rows pip would install in `env`."""
     return [r for r in rows if r.marker is None or r.marker.evaluate(env)]
 
 
@@ -85,7 +84,6 @@ def _by_name(reqs: list[Requirement]) -> dict[str, list[Requirement]]:
 
 
 def _multi_row_groups(reqs):
-    """Multi-row groups per package, skipping groups whose rows differ in extras (not splits)."""
     for name, group in _by_name(reqs).items():
         if len(group) < 2 or len({tuple(sorted(r.extras)) for r in group}) > 1:
             continue
@@ -96,14 +94,17 @@ def _markers(group) -> list[str]:
     return [str(r.marker).replace("'", '"') for r in group if r.marker is not None]
 
 
-def _pyproject_extras() -> dict[str, list[Requirement]]:
+def _pyproject() -> dict:
     try:
         import tomllib
     except ModuleNotFoundError:  # pragma: no cover - 3.10 runs use tomli
         import tomli as tomllib
-    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))
+    return tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"]
+
+
+def _pyproject_extras() -> dict[str, list[Requirement]]:
     out = {}
-    for extra, lines in data["project"]["optional-dependencies"].items():
+    for extra, lines in _pyproject()["optional-dependencies"].items():
         out[extra] = [Requirement(l) for l in lines]
     return out
 
@@ -116,7 +117,6 @@ per_source = pytest.mark.parametrize("label,reqs", ALL_SOURCES, ids = [s[0] for 
 
 @per_source
 def test_split_rows_never_overlap(label, reqs):
-    """Two rows for one package must never both be live: pip would intersect them."""
     for name, group in _multi_row_groups(reqs):
         for plat, py, env in ENVS:
             live = _live(group, env)
@@ -128,7 +128,6 @@ def test_split_rows_never_overlap(label, reqs):
 
 @per_source
 def test_no_package_is_dropped_on_a_non_woa_platform(label, reqs):
-    """A split may remove a package on Windows ARM64 only."""
     if "constraints" in label:
         return
     for name, group in _multi_row_groups(reqs):
@@ -147,7 +146,6 @@ def test_no_package_is_dropped_on_a_non_woa_platform(label, reqs):
 
 
 def test_arm64_marker_is_case_sensitive_and_windows_only():
-    """``ARM64`` must not match macOS ``arm64`` or Linux ``aarch64``."""
     woa = Requirement('x==1; sys_platform == "win32" and platform_machine == "ARM64"')
     other = Requirement('x==1; sys_platform != "win32" or platform_machine != "ARM64"')
     for plat, py, env in ENVS:
@@ -160,7 +158,6 @@ def test_arm64_marker_is_case_sensitive_and_windows_only():
 
 @per_source
 def test_no_row_is_dead_on_arrival(label, reqs):
-    """Every row must be live in at least one real environment."""
     for req in reqs:
         if req.marker is None:
             continue
@@ -171,28 +168,24 @@ def test_no_row_is_dead_on_arrival(label, reqs):
         )
 
 
-# Per source and by shape: "split" = ARM64 row with a different version, "dropped" = absent.
-# studio.txt and pyproject[studio] mirror each other, so a global check would hide a lost row.
+# Checked per source: studio.txt and pyproject[studio] mirror, so a global check hides a lost row.
 WOA_ROWS_BY_SOURCE = {
-    "extras.txt": {"av": "split", "scikit-learn": "split"},
-    "no-torch-runtime.txt": {"pymupdf": "split", "hf-transfer": "dropped", "sqlite-vec": "dropped"},
+    "extras.txt": {"av": "split", "soxr": "dropped"},
+    "no-torch-runtime.txt": {"pymupdf": "split", "sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",
-        "cryptography": "split",
         "pandas": "split",
         "pyarrow": "split",
     },
-    "studio.txt": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
-    "pyproject[studio]": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
+    "studio.txt": {"pandas": "split", "pymupdf": "split"},
+    "pyproject[studio]": {"pandas": "split", "pymupdf": "split"},
     "pyproject[triton]": {"triton-windows": "split"},
-    "pyproject[huggingfacenotorch]": {"hf-transfer": "dropped"},
     "pyproject[windows]": {"xformers": "dropped"},
 }
 
 
 @pytest.mark.parametrize("label,expected", sorted(WOA_ROWS_BY_SOURCE.items()))
 def test_the_woa_split_is_used_where_we_claim_it_is(label, expected):
-    """Guard against a Windows-on-ARM row silently disappearing in a future edit."""
     groups = _by_name(dict(ALL_SOURCES)[label])
     for name, shape in sorted(expected.items()):
         markers = _markers(groups.get(name, []))
@@ -218,14 +211,12 @@ def _minor(py: str) -> tuple:
 
 
 def _lowest_allowed(req) -> str:
-    """The smallest concrete version the row's specifier admits, for floor comparison."""
     lowers = [s.version for s in req.specifier if s.operator in (">=", "==", "~=", ">")]
     return lowers[0] if lowers else "0"
 
 
 @per_source
 def test_a_selected_row_is_installable_on_the_python_it_was_selected_for(label, reqs):
-    """A row live on a Python no release supports gives pip a no-match error, not a marker bug."""
     for plat, py, env in ENVS:
         for req in _live(reqs, env):
             for spec, floor in PACKAGE_PYTHON_FLOORS.get(req.name.lower(), ()):
@@ -240,9 +231,6 @@ def test_a_selected_row_is_installable_on_the_python_it_was_selected_for(label, 
 
 
 def test_the_woa_pandas_split_covers_every_supported_python():
-    """The complement of the test above: having added a python_version bound, no ARM64
-    interpreter may be left with no pandas row at all.
-    """
     for label, reqs in ALL_SOURCES:
         rows = [r for r in reqs if r.name.lower() == "pandas"]
         if not rows:
@@ -274,12 +262,7 @@ per_extra = pytest.mark.parametrize("extra", WOA_INSTALLABLE_EXTRAS, ids = WOA_I
 
 @per_extra
 def test_a_skipped_package_is_not_left_live_in_an_extra(extra):
-    """The runtime skip list cannot reach package METADATA, so the extra has to agree.
-
-    `pip install "unsloth[studio]"` never runs the installer's filtering: it resolves
-    pyproject's rows directly, so a row left live on win_arm64 for a package with no wheel
-    and no buildable sdist there fails the install outright. sqlite-vec was exactly this.
-    """
+    """`pip install unsloth[studio]` skips the installer's filtering, so pyproject's rows must agree."""
     live = [
         str(req)
         for req in _live(_pyproject_extras()[extra], _env(WOA, "3.13"))
@@ -294,7 +277,6 @@ def test_a_skipped_package_is_not_left_live_in_an_extra(extra):
 
 @per_extra
 def test_dropping_a_package_on_woa_drops_it_nowhere_else(extra):
-    """Negative ARM64 markers drop only on ARM64; checked per platform so x86 drops are caught."""
     for req in _pyproject_extras()[extra]:
         if IPS._canonical_dist_name(req.name) not in WOA_SKIPPED or req.marker is None:
             continue
@@ -305,3 +287,64 @@ def test_dropping_a_package_on_woa_drops_it_nowhere_else(extra):
                 f"pyproject[{extra}] {req.name} is dropped on {plat[0]}/{plat[2]}/"
                 f"py{py} too, which is not what the ARM64 marker is for"
             )
+
+
+@pytest.mark.parametrize(
+    "arm64_pc, native, pinned",
+    [
+        (True, False, True),
+        (True, True, False),  # native: only the wheels install.ps1 brings
+        (False, False, False),
+    ],
+)
+def test_x64_python_on_an_arm64_pc_gets_the_x64_pandas_and_pyarrow(
+    monkeypatch, arm64_pc, native, pinned
+):
+    """Its markers say ARM64, whose open rows take releases Smart App Control may not know yet."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "studio"))
+    import install_python_stack as stack
+
+    monkeypatch.setattr(stack, "_is_windows_arm64", lambda: arm64_pc)
+    monkeypatch.setattr(stack, "_is_win_arm64_interpreter", lambda: native)
+    # Python's processor query to Windows can get no answer, even after uv's succeeded.
+    monkeypatch.setattr(stack.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(stack, "_torchvision_lacks_videoreader", lambda version = None: pinned)
+    path, temps = stack._effective_constraints()
+    try:
+        rows = _rows(path)
+        live = [_live(rows, _env(WOA, py)) for py in PYTHONS]
+    finally:
+        for temp in temps:
+            temp.unlink()
+    x64 = _live(_rows(REQ_FILES[2]), _env(("win32", "Windows", "AMD64", "nt"), "3.13"))
+    studio = [
+        _live(_rows(REPO_ROOT / "studio/backend/requirements/studio.txt"), _env(WOA, py))
+        for py in PYTHONS
+    ]
+    for name, opened in (("pandas", "<4,>=3.0"), ("pyarrow", ">=21.0.0")):
+        pin = next(str(r.specifier) for r in x64 if r.name == name)
+        assert pin.startswith("==")
+        for py, selected in zip(PYTHONS, live):
+            found = [str(r.specifier) for r in selected if r.name == name]
+            old = name == "pandas" and tuple(map(int, py.split("."))) < (3, 11)
+            assert found == [pin if pinned or old else opened]
+        for selected in studio:
+            assert all(
+                r.specifier.contains(pin[2:]) for r in selected if r.name == name
+            ), "no version fits both"
+    names = lambda some: sorted(r.name for r in some if r.name not in ("pandas", "pyarrow"))
+    assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+
+
+def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():
+    rows = [Requirement(line) for line in _pyproject()["dependencies"]]
+    rows = [row for row in rows if row.name == "pyarrow"]
+    for plat, py, env in ENVS:
+        live = _live(rows, env)
+        if plat[0] != "win32" or plat == WOA:
+            assert not live, f"{plat[0]}/{plat[2]} must stay as it was"
+            continue
+        pins = [r for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
+        (cap,), ((studio,),) = live, [[s.version for s in r.specifier] for r in pins]
+        allowed = [v for v in (studio, "24.0.0", "25.0.0", "27.0.0") if cap.specifier.contains(v)]
+        assert allowed == [studio, "24.0.0"]

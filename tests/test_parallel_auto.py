@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto: DDP when the model and its training state fit on every rank, else native FSDP2.
-
-* parsing: `auto` is its own value, an explicit layout parses and translates exactly as before, and what
-  already fixes the layout (UNSLOTH_FSDP2, tp / pp / cp, an accelerate FSDP config) is refused;
-* sizing: the safetensors headers of a tiny checkpoint, 16-bit vs 4-bit on load;
-* on a gloo CPU world of 2: fits -> ddp, does not fit -> fsdp2, ranks disagree -> fsdp2 on every rank;
-* end to end: a Trainer under auto trains exactly like the explicit layout it picked (UNSLOTH_FSDP2=0 / 1)."""
+"""UNSLOTH_PARALLEL=auto picks DDP if every rank fits, else (model does not fit) native FSDP2."""
 
 import multiprocessing
 import os
@@ -15,10 +9,17 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+
+    hide_accelerators()
+    # Windows ROCm ignores CUDA_VISIBLE_DEVICES="" once torchao imports; offline so ranks don't race.
+    os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+    os.environ["HF_HUB_OFFLINE"] = "1"
 
 import importlib  # noqa: E402
+import queue  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 import types  # noqa: E402
 
 import pytest  # noqa: E402
@@ -47,7 +48,6 @@ _ENV = (
 
 
 def _modules():
-    """unsloth.parallel_env / unsloth.parallel_auto from this tree without importing the GPU package."""
     for name, path in (("unsloth", ("unsloth",)), ("unsloth.models", ("unsloth", "models"))):
         if name not in sys.modules:
             pkg = types.ModuleType(name)
@@ -60,7 +60,6 @@ def _modules():
 
 
 def _architecture_skip_modules():
-    """_architecture_skip_modules, taken verbatim from its source file (no package import)."""
     import ast
 
     path = os.path.join(REPO, "unsloth", "models", "_quantization_skip.py")
@@ -76,7 +75,6 @@ def _architecture_skip_modules():
 
 
 def _real_quant_skip_modules(model_types):
-    """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and _quantization_skip.py's (from source)."""
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
     return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
 
@@ -88,7 +86,6 @@ def _stub_loader_facts(
     supports_bf16 = True,
     force_float32 = (),
 ):
-    """What the loaders know about the GPU and the architecture, without importing them (GPU package)."""
     setattr(auto, "_loader_precision", lambda: (supports_bf16, list(force_float32)), raising = False)
     setattr(auto, "_model_types", lambda name, call, revision: list(model_types), raising = False)
     setattr(auto, "_hidden_size", lambda name, call, revision: None, raising = False)
@@ -102,7 +99,6 @@ def _stub_device_type(allow_bitsandbytes = True):
 
 
 def _stub_name_mapping(mapping = None, calls = None):
-    """unsloth.models.loader_utils stand-in: the real one needs the GPU package. Identity unless mapped."""
     module = types.ModuleType("unsloth.models.loader_utils")
 
     def get_model_name(
@@ -120,8 +116,7 @@ def _stub_name_mapping(mapping = None, calls = None):
 
 @pytest.fixture
 def clean(monkeypatch):
-    # setenv first: delenv on an unset name records nothing, so a value auto writes during the test
-    # (os.environ["UNSLOTH_EP_SIZE"] = "2") would leak to the rest of the xdist worker.
+    # setenv first, or values auto writes to unset names leak to the rest of the xdist worker.
     for key in _ENV:
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
@@ -129,7 +124,7 @@ def clean(monkeypatch):
     auto._STATE.update(choice = None, reason = None)
     monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", _stub_name_mapping())
     monkeypatch.setitem(sys.modules, "unsloth.device_type", _stub_device_type())
-    # Hub names in these tests are fake: no PeftConfig probe over the network (the PEFT test restores it).
+    # Hub names here are fake, so skip the PeftConfig network probe.
     monkeypatch.setattr(auto, "_peft_base_real", getattr(auto, "_peft_base", None), raising = False)
     monkeypatch.setattr(auto, "_peft_base", lambda name, call, revision: None, raising = False)
     _stub_loader_facts(auto, monkeypatch.setattr)
@@ -137,7 +132,7 @@ def clean(monkeypatch):
         auto, "_discrete_cuda_why_real", getattr(auto, "_discrete_cuda_why", None), raising = False
     )
     monkeypatch.setattr(auto, "_gpu_link_real", getattr(auto, "_gpu_link", None), raising = False)
-    # Host independent: no streamed DDP layout unless a test asks for one (a PCIe CUDA host would offer it).
+    # Host independent: a PCIe CUDA host would otherwise offer the streamed DDP layout.
     monkeypatch.setattr(
         auto,
         "_discrete_cuda_why",
@@ -152,7 +147,7 @@ def _snapshot():
     from huggingface_hub import snapshot_download
     try:
         return snapshot_download(TINY, allow_patterns = ["*.json", "*.safetensors"])
-    except Exception as exc:  # offline host without the cached tiny repo
+    except Exception as exc:
         pytest.skip(f"{TINY} unavailable: {exc}")
 
 
@@ -168,7 +163,6 @@ def test_auto_parses_and_explicit_layouts_are_unchanged(clean):
     }
     with pytest.raises(ValueError, match = "is not key=value"):
         env.parse_parallel_spec("auto,tp=2")
-    # auto at import writes nothing: the decision waits for the model.
     environ = {"UNSLOTH_PARALLEL": "auto", "WORLD_SIZE": "2"}
     assert env.apply_parallel_env(environ) == {"auto": True}
     assert environ == {"UNSLOTH_PARALLEL": "auto", "WORLD_SIZE": "2"}
@@ -203,7 +197,7 @@ def test_child_process_inherits_the_decision(clean):
     env.apply_parallel_env(environ)
     assert auto.resolved_choice() == "ddp"
     auto._STATE.update(choice = None)
-    with pytest.raises(ValueError):  # a marker that disagrees with UNSLOTH_FSDP2 is not inherited
+    with pytest.raises(ValueError):
         env.apply_parallel_env({**environ, "UNSLOTH_PARALLEL_AUTO_RESOLVED": "fsdp2"})
 
 
@@ -241,18 +235,15 @@ def test_inherited_fsdp2_keeps_the_accelerate_env_its_parent_exported(clean):
 def test_decision_and_state_arithmetic(clean):
     _, _, auto = clean
     gib = 1024**3
-    # 5 GiB weights + 1 GiB state + 20% of 14 GiB = 8.8 GiB: fits 14 GiB, not 8 GiB.
     assert auto.decide(5 * gib, 1 * gib, 14 * gib)[0] is True
     assert auto.decide(5 * gib, 1 * gib, 8 * gib, total = 14 * gib)[0] is False
-    assert auto.decide(0, 0, 0)[0] is False  # nothing sized: never DDP
+    assert auto.decide(0, 0, 0)[0] is False
     assert auto.training_state_bytes(10, 4, "adamw_torch") == 10 * (8 + 8)
     assert auto.training_state_bytes(10, 2, "adamw_8bit") == 10 * (4 + 2)
     assert auto.training_state_bytes(10, 2, "adamw_8bit", bucket_copy = False) == 10 * (2 + 2)
 
 
 def test_full_finetune_bucket_copy_follows_lazy_buckets(clean):
-    """Full finetuning drops the DDP bucket copy exactly when _ddp_defaults turns lazy buckets on (torch >= 2.15)
-    with gradient_as_bucket_view; either kill switch keeps it."""
     mp, _, auto = clean
     import inspect
 
@@ -279,7 +270,6 @@ def test_full_finetune_bucket_copy_follows_lazy_buckets(clean):
 
     mp.setattr(torch.nn.parallel.DistributedDataParallel, "__init__", init)
     assert auto._full_finetune_bucket_copy() is False
-    # A full-finetuning model sized by the Trainer: gradient once (bf16) + 8-bit moments.
     _auto_env(mp, auto, budget_mib = 1 << 20)
     model = torch.nn.Linear(1000, 1000, bias = False).to(torch.bfloat16)
     assert auto.resolve_for_trainer(model, types.SimpleNamespace(optim = "adamw_8bit")) == "ddp"
@@ -294,7 +284,6 @@ def test_checkpoint_headers_size_the_load(clean):
         __import__("math").prod(shape) * min(auto._DTYPE_BYTES[dt], 2) for _, dt, shape in tensors
     )
     w16, lora16 = auto.checkpoint_estimate(tensors)
-    # Quantizing on load takes the loader's skip modules (none for this generic check).
     takes_skip = (
         "skip_modules" in __import__("inspect").signature(auto.checkpoint_estimate).parameters
     )
@@ -304,7 +293,7 @@ def test_checkpoint_headers_size_the_load(clean):
     wfull, train_full = auto.checkpoint_estimate(tensors, full_finetuning = True, load_in_4bit = True)
     assert w16 == raw16
     assert w4 < w16 and lora4 == lora16 > 0
-    assert wfull == w16  # full finetuning does not quantize
+    assert wfull == w16
     assert train_full == sum(__import__("math").prod(s) for _, _, s in tensors)
 
 
@@ -315,7 +304,7 @@ def test_load_sizing_reads_the_repo_the_loader_maps_to(clean):
     mapping = {("unsloth/mistral-7b-bnb-4bit", False): "unsloth/mistral-7b"}
     mp.setitem(sys.modules, "unsloth.models.loader_utils", _stub_name_mapping(mapping, calls))
     headers = {
-        # 4096 x 4096 linear: 8 MiB packed 4-bit codes vs 32 MiB in 16-bit
+        # 8 MiB packed 4-bit codes vs 32 MiB in 16-bit
         "unsloth/mistral-7b-bnb-4bit": [("model.layers.0.mlp.up_proj.weight", "U8", (8388608, 1))],
         "unsloth/mistral-7b": [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))],
     }
@@ -339,11 +328,10 @@ def test_load_sizing_reads_the_repo_the_loader_maps_to(clean):
         from_pretrained, ("unsloth/mistral-7b-bnb-4bit",), {"load_in_4bit": False}
     )
     assert calls == [("unsloth/mistral-7b-bnb-4bit", False)] and fetched == ["unsloth/mistral-7b"]
-    assert got == "fsdp2", auto._STATE["reason"]  # 32 MiB of 16-bit weights do not fit 25 MiB
+    assert got == "fsdp2", auto._STATE["reason"]
 
 
 def test_peft_adapter_dir_sizes_its_base(clean, tmp_path):
-    """A local adapter dir loads peft_config.base_model_name_or_path too: size the base plus the adapter."""
     pytest.importorskip("peft")
     from peft import LoraConfig
     from safetensors.torch import save_file
@@ -363,7 +351,7 @@ def test_peft_adapter_dir_sizes_its_base(clean, tmp_path):
     def tensors(name, **kwargs):
         fetched.append(name)
         if name == "org/base":
-            return [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]  # 32 MiB in 16-bit
+            return [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
         return real(name, **kwargs)
 
     _auto_env(mp, auto, budget_mib = 25)
@@ -383,7 +371,6 @@ def test_peft_adapter_dir_sizes_its_base(clean, tmp_path):
 
 
 def test_no_bitsandbytes_turns_4bit_off_before_mapping(clean):
-    """ALLOW_BITSANDBYTES false: the loaders clear load_in_4bit first, so a -bnb-4bit name loads its float repo."""
     mp, _, auto = clean
     calls, fetched = [], []
     mapping = {("unsloth/mistral-7b-bnb-4bit", False): "unsloth/mistral-7b"}
@@ -410,7 +397,6 @@ def test_no_bitsandbytes_turns_4bit_off_before_mapping(clean):
 
 
 def test_gather_uses_gloo_on_cuda_without_nccl(clean, monkeypatch):
-    """A Windows CUDA build has no NCCL: the decision's process group falls back to gloo."""
     import torch.distributed as dist
 
     for name in ("unsloth.fsdp2_launch", "unsloth.models.fsdp2_native"):
@@ -436,15 +422,12 @@ def test_gather_uses_gloo_on_cuda_without_nccl(clean, monkeypatch):
 
 
 def test_full_finetuning_counts_float32_master_weights(clean):
-    """Full finetuning on a float16 GPU keeps float32 master weights, grads and DDP buckets: 20 bytes per parameter."""
     mp, _, auto = clean
     _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)  # a T4
-    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]  # 16 Mi parameters
-    # 16-bit sizing: 32 MiB + 192 MiB state fits 350 MiB (280 after the margin); float32 master: 64 + 256 does not.
+    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
+    # Fits 350 MiB sized as 16-bit, but not with float32 master weights.
     _auto_env(mp, auto, budget_mib = 350)
-    mp.setenv(
-        "UNSLOTH_DDP_LAZY_BUCKETS", "0"
-    )  # keeps the bucket copy on every torch (see the test below)
+    mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
 
     def from_pretrained(
@@ -463,7 +446,6 @@ def test_full_finetuning_counts_float32_master_weights(clean):
 
 
 def test_full_finetuning_a_prequantized_checkpoint_declines(clean):
-    """Full finetuning dequantizes a packed bitsandbytes checkpoint before training: not sized from its packed bytes."""
     mp, _, auto = clean
     _stub_loader_facts(auto, mp.setattr)
     tensors = [("model.layers.0.mlp.up_proj.weight", "U8", (2048, 1))]
@@ -484,12 +466,9 @@ def test_full_finetuning_a_prequantized_checkpoint_declines(clean):
 
 
 def test_fresh_lora_counts_its_adapter_parameters(clean):
-    """A fresh r = 16 adapter's float32 parameters are resident memory, not only their gradients and moments."""
     mp, _, auto = clean
     _stub_loader_facts(auto, mp.setattr)
-    tensors = [
-        ("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))
-    ]  # 32 MiB, LoRA 131072 params
+    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
     _auto_env(mp, auto, budget_mib = 4096)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
 
@@ -505,7 +484,6 @@ def test_fresh_lora_counts_its_adapter_parameters(clean):
 
 
 def test_packed_lora_uses_the_hidden_size_side():
-    """A packed rectangular layer (18944 x 3584) sizes its r = 16 adapter from hidden_size, not a square guess."""
     from unsloth import parallel_auto as auto
 
     tensors = [("model.layers.0.mlp.up_proj.weight", "U8", (18944 * 3584 // 2, 1))]
@@ -516,7 +494,6 @@ def test_packed_lora_uses_the_hidden_size_side():
 
 
 def test_trainer_sizing_keeps_each_trainable_dtype(clean):
-    """Mixed trainable dtypes: a float32 parameter keeps 4-byte grads and buckets even when a float16 one follows."""
     mp, _, auto = clean
     mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
     model = torch.nn.Module()
@@ -539,7 +516,6 @@ def test_trainer_sizing_keeps_each_trainable_dtype(clean):
 
 
 def test_quantize_on_load_keeps_the_loaders_dense_modules(clean):
-    """WavLM's attention projections stay dense under load_in_4bit (vision._architecture_skip_modules)."""
     mp, _, auto = clean
     _stub_loader_facts(auto, mp.setattr, model_types = ("wavlm",))
     tensors = [
@@ -561,7 +537,6 @@ def test_quantize_on_load_keeps_the_loaders_dense_modules(clean):
 
 
 def test_unmodelled_loads_decline_with_a_reason(clean):
-    """Conservative by construction: what the estimate does not model picks FSDP2 and says why."""
     mp, _, auto = clean
     _auto_env(mp, auto, budget_mib = 1024)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: [("a.weight", "BF16", (64, 64))])
@@ -601,19 +576,15 @@ def test_float_weights_count_at_the_loaded_dtype(clean):
     n = 4096 * 4096
     bf16 = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
     fp32 = [("model.layers.0.mlp.up_proj.weight", "F32", (4096, 4096))]
-    assert (
-        auto.checkpoint_estimate(bf16, dtype_bytes = 4)[0] == 4 * n
-    )  # bf16 checkpoint, float32 load
+    assert auto.checkpoint_estimate(bf16, dtype_bytes = 4)[0] == 4 * n
     assert auto.checkpoint_estimate(bf16, dtype_bytes = 2)[0] == 2 * n
-    assert auto.checkpoint_estimate(fp32, dtype_bytes = 2)[0] == 2 * n  # fp32 checkpoint, 16-bit load
-    # bitsandbytes quant state beside packed codes keeps its stored float32
+    assert auto.checkpoint_estimate(fp32, dtype_bytes = 2)[0] == 2 * n
     packed = [("a.weight", "U8", (1024, 1)), ("a.weight.absmax", "F32", (256,))]
     assert auto.checkpoint_estimate(packed, dtype_bytes = 2)[0] == 1024 + 4 * 256
 
 
 def _loader_unc_guard_module():
-    """unsloth.models.loader with only the real network-share guard: importing the whole loader would need the
-    _utils module _auto_env stubs out, so the guard is taken from the loader's source instead."""
+    """The guard comes from source: the whole loader needs the _utils module that _auto_env stubs."""
     import ast
 
     source = open(os.path.join(REPO, "unsloth", "models", "loader.py"), encoding = "utf-8").read()
@@ -644,7 +615,6 @@ def _auto_env(mp, auto, budget_mib):
 
 
 def test_budget_measures_the_local_rank_gpu(clean, monkeypatch):
-    """Rank 1 sizes cuda:1, not the current device (cuda:0), and leaves the current device alone."""
     _, _, auto = clean
     gib, calls = 1024**3, []
     free = {0: 2 * gib, 1: 9 * gib}
@@ -663,7 +633,6 @@ def test_budget_measures_the_local_rank_gpu(clean, monkeypatch):
 
 
 def test_budget_excludes_live_unrelated_allocations(clean, monkeypatch):
-    """Reserved memory holding other live tensors is not available; free cache + the model's own bytes are."""
     _, _, auto = clean
     gib = 1024**3
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -678,7 +647,6 @@ def test_budget_excludes_live_unrelated_allocations(clean, monkeypatch):
 
 
 def test_import_installs_the_trainer_wrapper_while_auto_is_unresolved(clean, monkeypatch):
-    """`import unsloth` then a plain transformers model: the wrapper that resolves auto must be installed."""
     from transformers import Trainer
 
     from test_fsdp2_native_trainer_init_any_loader_gloo import _load_launch
@@ -707,18 +675,18 @@ def test_import_installs_the_trainer_wrapper_while_auto_is_unresolved(clean, mon
 @pytest.mark.parametrize(
     "name, extra, expected",
     [
-        ("org/model", {}, "ddp"),  # 4-bit on load fits the budget
+        ("org/model", {}, "ddp"),
         ("org/model-bf16", {}, "fsdp2"),  # the loader loads a -bf16 repo in 16bit: does not fit
         (
             "org/model",
             {"quantization_config": object()},
             "fsdp2",
-        ),  # precision not known here: not sized
+        ),
     ],
 )
 def test_load_sizing_follows_the_loaders_precision(clean, name, extra, expected):
     mp, _, auto = clean
-    # One 4096 x 4096 linear: ~8.5 MiB in 4-bit, 32 MiB in 16-bit; 25 MiB per rank (80% after the margin).
+    # 25 MiB per rank is 80% of it after the margin.
     tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
     mp.setattr(auto, "_world", lambda environ: 2)
@@ -767,10 +735,8 @@ def _init(rank, world, port):
 
 
 def _decision_worker(rank, world, port, out, snapshot):
-    """resolve_for_load on a from_pretrained-shaped loader, one case after another in one process group."""
     _init(rank, world, port)
     import torch.distributed as dist
-
     try:
         _load_native()
         # FSDP2 installs the Trainer wrapper through models._utils, which needs the GPU package.
@@ -800,7 +766,6 @@ def _decision_worker(rank, world, port, out, snapshot):
             os.environ.pop("UNSLOTH_FSDP2", None)
             os.environ.update(UNSLOTH_PARALLEL = "auto", UNSLOTH_PARALLEL_AUTO_GB = budgets[rank])
             if case == "fits":
-                # Through the decorator every Unsloth from_pretrained carries (DDP: a plain load follows).
                 load = importlib.import_module("unsloth.models.fsdp2_load")
                 res["loaded"] = load.sharded_load_env(from_pretrained)(snapshot, load_in_4bit = False)
                 choice = auto.resolved_choice()
@@ -824,6 +789,9 @@ def _decision_worker(rank, world, port, out, snapshot):
         dist.destroy_process_group()
 
 
+_SPAWN_TIMEOUT_S = 300
+
+
 def _spawn(fn, *args):
     import torch.multiprocessing as mp
 
@@ -831,10 +799,27 @@ def _spawn(fn, *args):
 
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
-    mp.start_processes(
-        fn, args = (2, _free_port(), out, *args), nprocs = 2, join = True, start_method = "spawn"
+    procs = mp.start_processes(
+        fn, args = (2, _free_port(), out, *args), nprocs = 2, join = False, start_method = "spawn"
     )
+    # Drain while ranks run: a full result pipe blocks rank exit, so joining first hangs on Windows.
     results = {}
+    deadline = time.monotonic() + _SPAWN_TIMEOUT_S
+    while True:
+        try:
+            rank, r = out.get(timeout = 1)
+            results[rank] = r
+        except queue.Empty:
+            pass
+        if procs.join(timeout = 1 if len(results) == 2 else 0):
+            break
+        if time.monotonic() > deadline:
+            for p in procs.processes:
+                if p.is_alive():
+                    p.kill()
+            pytest.fail(
+                f"gloo ranks still running after {_SPAWN_TIMEOUT_S} s: {sorted(results)} reported"
+            )
     while not out.empty():
         rank, r = out.get(timeout = 5)
         results[rank] = r
@@ -849,7 +834,7 @@ def test_ranks_agree_fits_ddp_tight_fsdp2_split_fsdp2():
     results = _spawn(_decision_worker, snapshot)
     for rank, r in results.items():
         print("AUTO_DECISION", rank, r)
-        assert r["loaded"] == snapshot, r  # the decorated load ran after the decision
+        assert r["loaded"] == snapshot, r
         assert r["fits"]["choice"] == r["fits"]["again"] == "ddp", r
         assert r["fits"]["fsdp2_env"] == "0" and r["fits"]["marker"] == "ddp", r
         assert r["tight"]["choice"] == "fsdp2" and r["tight"]["fsdp2_env"] == "1", r
@@ -911,8 +896,7 @@ def _e2e_worker(rank, world, port, out, tmp, budget_gb, expected):
                 os.environ.update(UNSLOTH_PARALLEL = "auto", UNSLOTH_PARALLEL_AUTO_GB = budget_gb)
             else:
                 os.environ["UNSLOTH_FSDP2"] = "1" if expected == "fsdp2" else "0"
-            # What `import unsloth` runs: the Trainer wrapper (the real _unsloth_trainer_init source) installs
-            # under native FSDP2, and under auto while it is unresolved (a plain transformers model, no Unsloth load).
+            # `import unsloth` installs the Trainer wrapper under native FSDP2, and under unresolved auto.
             installed = []
             _load_launch(installed).install_native_fsdp2_trainer_init()
             args = TrainingArguments(
@@ -987,8 +971,7 @@ def test_auto_trains_like_the_explicit_layout_it_picked(tmp_path, budget_gb, exp
 
 @pytest.mark.parametrize("base", [r"\\evil.example\share\model", "//evil.example/share/model"])
 def test_hub_adapter_network_share_base_is_refused_before_any_probe(clean, base):
-    """A Hub adapter's UNC base_model_name_or_path must not reach get_model_name / a filesystem probe while
-    sizing (Windows: SMB + NTLM to a host the repo chose); the loaders refuse it the same way."""
+    """A UNC adapter base must not reach a filesystem probe (Windows leaks NTLM to the repo's chosen host)."""
     mp, _, auto = clean
     windows_share = lambda p: p.replace("\\", "/").startswith(
         "//"
@@ -1031,8 +1014,6 @@ _MOE_TINY = (
 
 
 def _meta_checkpoint(repo):
-    """(name, "BF16", shape) for every tensor of `repo`'s config built on the meta device: the layout a
-    checkpoint saved by this transformers has (3-D expert stacks on 5.x, and gpt-oss on 4.x too)."""
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from tests._tiny_fixture_revisions import revision
@@ -1045,9 +1026,7 @@ def _meta_checkpoint(repo):
 
 @pytest.mark.parametrize("repo", _MOE_TINY, ids = lambda r: r.split("tiny-")[-1])
 def test_fused_expert_stacks_size_like_per_expert_linears(clean, repo):
-    """A 3-D expert stack [E, a, b] is E linears: it quantizes on a 4-bit load and its expert LoRA is
-    r * E * (a + b), exactly what the same checkpoint saved as E 2-D weights is sized at. It was priced at
-    2 bytes per element in 4-bit (about 3.6x a Qwen3-30B-A3B-like checkpoint) with no LoRA."""
+    """A 3-D expert stack [E, a, b] must be sized as E linears, quantized and with LoRA."""
     _, _, auto = clean
     fused = _meta_checkpoint(repo)
     stacks = {k for k, _, s in fused if len(s) == 3 and "expert" in k.lower()}
@@ -1063,7 +1042,7 @@ def test_fused_expert_stacks_size_like_per_expert_linears(clean, repo):
     for kwargs in (
         {},
         {"load_in_4bit": True, "skip_modules": []},
-        # bnb 8-bit replaces nn.Linear only: a fused stack stays dense, like split experts it skips.
+        # bnb 8-bit replaces only nn.Linear, so a fused stack stays dense.
         {"load_in_8bit": True, "skip_modules": []},
     ):
         w_fused, lora_fused = auto.checkpoint_estimate(fused, **kwargs)
@@ -1078,8 +1057,6 @@ def test_fused_expert_stacks_size_like_per_expert_linears(clean, repo):
 
 
 def test_fp8_and_int8_checkpoints_count_their_stored_bytes(clean):
-    """F8_* weights load as FP8 (1 byte) and keep their own quantization on a 4-bit request; an explicit
-    16-bit or full finetuning load dequantizes them. I8 (bitsandbytes 8-bit) holds one code per byte."""
     _, _, auto = clean
     n = 4096 * 4096
     fp8 = [
@@ -1087,23 +1064,21 @@ def test_fp8_and_int8_checkpoints_count_their_stored_bytes(clean):
         ("model.layers.0.mlp.down_proj.weight_scale_inv", "F32", (32, 32)),
         ("model.layers.0.self_attn.q_proj.weight", "BF16", (4096, 4096)),
     ]
-    scale = 4 * 32 * 32  # the block scales stay float32
+    scale = 4 * 32 * 32
     w16, lora = auto.checkpoint_estimate(fp8)
     assert w16 == n + scale + 2 * n
     assert lora == 2 * 16 * (4096 + 4096)
     # bitsandbytes is off for an FP8 checkpoint: the BF16 linear is not quantized either.
     assert auto.checkpoint_estimate(fp8, load_in_4bit = True, skip_modules = [])[0] == w16
     assert auto.checkpoint_estimate(fp8, fp8 = "dequantized")[0] == 2 * n + 2 * 32 * 32 + 2 * n
-    # A dequantizing device keeps bitsandbytes off too: nothing is NF4.
     assert (
         auto.checkpoint_estimate(fp8, fp8 = "dequantized", load_in_4bit = True, skip_modules = [])[0]
         == 2 * n + 2 * 32 * 32 + 2 * n
     )
-    # fp8 -> NF4: the FP8 linear quantizes, the checkpoint's BF16 linear stays dense unless "nf4_all".
+    # With fp8 -> NF4, the checkpoint's BF16 linear stays dense unless "nf4_all".
     nf4 = dict(load_in_4bit = True, skip_modules = [])
     assert auto.checkpoint_estimate(fp8, fp8 = "nf4", **nf4)[0] == int(n * 0.53) + 2 * 32 * 32 + 2 * n
     assert auto.checkpoint_estimate(fp8, fp8 = "nf4_all", **nf4)[0] == 2 * int(n * 0.53) + 2 * 32 * 32
-    # A 3-D FP8 expert stack: its block scales are float32 tensors, not linears with LoRA.
     stack = [
         ("model.layers.0.mlp.experts.down_proj", "F8_E4M3", (8, 256, 128)),
         ("model.layers.0.mlp.experts.down_proj_scale_inv", "F32", (8, 2, 1)),
@@ -1124,9 +1099,9 @@ def test_fp8_and_int8_checkpoints_count_their_stored_bytes(clean):
 @pytest.mark.parametrize(
     "kept, extra, want",
     [
-        (True, {}, "ddp"),  # FP8 compute: 16 MiB of FP8 weights fit 25 MiB
-        (False, {}, "fsdp2"),  # below sm89 / CPU: transformers dequantizes to 32 MiB of 16-bit
-        (True, {"load_in_16bit": True}, "fsdp2"),  # an explicit 16-bit load dequantizes
+        (True, {}, "ddp"),
+        (False, {}, "fsdp2"),
+        (True, {"load_in_16bit": True}, "fsdp2"),
     ],
     ids = ["fp8_device", "dequantizing_device", "load_in_16bit"],
 )
@@ -1157,21 +1132,21 @@ def test_fp8_load_sizing_follows_the_device(clean, kept, extra, want):
 @pytest.mark.parametrize(
     "kwargs, env, want",
     [
-        ({"load_in_4bit": True}, None, "ddp"),  # explicit 4bit: fp8 -> NF4, 17 MiB fits 30 MiB
-        ({}, None, "fsdp2"),  # the default 4bit flag keeps the 32 MiB of FP8 weights
-        ({}, "1", "ddp"),  # UNSLOTH_FP8_TO_NF4=1 arms it without an explicit flag
-        ({"load_in_4bit": True}, "0", "fsdp2"),  # turned off: FP8 kept
-        ({"load_in_4bit": True, "_kept": False}, None, "ddp"),  # NF4 needs no FP8 compute (A100)
+        ({"load_in_4bit": True}, None, "ddp"),
+        ({}, None, "fsdp2"),
+        ({}, "1", "ddp"),
+        ({"load_in_4bit": True}, "0", "fsdp2"),
+        ({"load_in_4bit": True, "_kept": False}, None, "ddp"),
         (
             {"load_in_4bit": True, "_quant": None},
             None,
             "fsdp2",
-        ),  # not block FP8: the loader keeps FP8
+        ),
         (
             {"load_in_4bit": True, "_quant": {"expert_dtype": "mxfp4"}},
             None,
             "fsdp2",
-        ),  # packed experts
+        ),
     ],
     ids = [
         "explicit_4bit",
@@ -1203,6 +1178,9 @@ def test_fp8_to_nf4_load_is_sized_in_4bit(clean, kwargs, env, want):
     stub.fp8_to_nf4_unavailable_reason = lambda: None
     stub.fp8_block_quantization_config = lambda config: quant
     stub._PACKED_EXPERT_DTYPES = ("fp4", "mxfp4", "nvfp4", "int4")
+    stub._checkpoint_expert_dtype = lambda config, quant: str(
+        quant.get("expert_dtype") or ""
+    ).lower()
     mp.setitem(sys.modules, "unsloth.models.fp8_to_nf4", stub)
     mistral = types.ModuleType("unsloth.models.mistral_format")
     mistral.mistral_format_conversions_active = lambda: False
@@ -1221,9 +1199,9 @@ def test_fp8_to_nf4_load_is_sized_in_4bit(clean, kwargs, env, want):
     assert got == want, auto._STATE["reason"]
 
 
-# DDP + offload_layers = "auto" instead of sharded FSDP2 for a LoRA load that does not fit one GPU.
+# DDP + offload_layers = "auto" for a LoRA load that does not fit one GPU.
 _GiB = 1024**3
-# One 8 GiB 16-bit linear (plus its fresh r = 16 adapter): with the 20% margin it fits a 10.1 GiB budget.
+# With the 20% margin this fits a 10.1 GiB budget.
 _BIG = [("model.layers.0.mlp.up_proj.weight", "BF16", (32768, 131072))]
 
 
@@ -1241,7 +1219,7 @@ def _offload_env(
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: _BIG)
     mp.setattr(auto, "_discrete_cuda_why", lambda: cuda, raising = False)
     mp.setattr(auto, "_nvlink_active", lambda: nvlink, raising = False)
-    # Host-independent: answer as a CUDA host; on a ROCm test host the real probe reads KFD.
+    # Answer as a CUDA host: on a ROCm test host the real probe reads KFD.
     mp.setattr(auto, "_gpu_link", lambda: (nvlink, "NVLink", "NVML"), raising = False)
     mp.setattr(auto, "_host_share", lambda: int(host_gib * _GiB), raising = False)
     mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
@@ -1267,8 +1245,6 @@ def _from_pretrained(
 
 
 def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
-    """About 2 GiB over a 7.5 GiB budget, no NVLink, host RAM to spare: DDP with offload_layers = "auto"
-    (Kaggle 2x T4, Qwen3-8B 16-bit LoRA: 12.3 s/step vs 18.8 s/step for sharded FSDP2)."""
     mp, _, auto = clean
     _offload_env(mp, auto)
     kwargs = {"load_in_4bit": False}
@@ -1280,7 +1256,6 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         os.environ["UNSLOTH_FSDP2"] == "0" and os.environ["UNSLOTH_PARALLEL_AUTO_RESOLVED"] == "ddp"
     )
     assert "offload_layers = 'auto'" in auto._STATE["reason"] and "PCIe" in auto._STATE["reason"]
-    # A caller's own "auto" is kept, and nothing is added to a load that fits.
     auto._STATE.update(choice = None, reason = None)
     kwargs = {"load_in_4bit": False, "offload_layers": "auto"}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp"
@@ -1303,10 +1278,10 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({"cuda": "block swap here needs an NVIDIA CUDA GPU"}, {}, "NVIDIA CUDA GPU"),
         ({}, {"offload_layers": 0}, "offload_layers = 0 was passed"),
         ({}, {"device_map": "balanced"}, "device_map = 'balanced'"),
-        ({"budget_gib": 3.5}, {"load_in_8bit": True}, "load_in_8bit"),  # 4.1 GiB in 8-bit
+        ({"budget_gib": 3.5}, {"load_in_8bit": True}, "load_in_8bit"),
         ({}, {"state_dict": {}}, "state_dict"),
         ({"env": True}, {}, "UNSLOTH_PARALLEL_AUTO_OFFLOAD=0"),
-        # What the loaders refuse or do not plan, so offload_layers = "auto" would load every layer on the GPU.
+        # The loaders refuse or do not plan these, so "auto" would put every layer on the GPU.
         ({}, {"num_labels": 3}, "num_labels"),
         ({}, {"config": object()}, "caller-supplied config"),
         ({}, {"auto_model": object()}, "auto_model"),
@@ -1328,19 +1303,19 @@ def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, k
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2", auto._STATE[
         "reason"
     ]
-    assert kwargs == before, kwargs  # nothing injected
+    assert kwargs == before, kwargs
     assert os.environ["UNSLOTH_FSDP2"] == "1"
     assert why in auto._STATE["reason"], auto._STATE["reason"]
 
 
-def test_explicit_offload_count_takes_ddp_since_fsdp2_refuses_block_swap(clean):
+def test_explicit_offload_count_takes_ddp(clean):
     mp, _, auto = clean
     _offload_env(mp, auto, budget_gib = 4, nvlink = True)
     kwargs = {"load_in_4bit": False, "offload_layers": 6}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp", auto._STATE[
         "reason"
     ]
-    assert kwargs["offload_layers"] == 6 and "native FSDP2 refuses" in auto._STATE["reason"]
+    assert kwargs["offload_layers"] == 6 and "block swap" in auto._STATE["reason"]
 
 
 def test_offload_plan_arithmetic(clean, monkeypatch):
@@ -1350,9 +1325,9 @@ def test_offload_plan_arithmetic(clean, monkeypatch):
     monkeypatch.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"), raising = False)
     monkeypatch.setattr(auto, "_local_world", lambda: 1)
     monkeypatch.setattr(auto, "_world", lambda environ: 1)
-    # 4 GiB over of 10 GiB of weights: 1.5 x 4 + 4 = 10 GiB of host RAM, 16 available.
+    # 1.5 x 4 GiB overflow + 4 = 10 GiB of host RAM, 16 available.
     assert auto._offload_plan(10 * _GiB, 20 * _GiB, 16 * _GiB, None)[0] is True
-    assert auto._offload_plan(10 * _GiB, 22 * _GiB, 16 * _GiB, None)[0] is False  # 6 GiB > half
+    assert auto._offload_plan(10 * _GiB, 22 * _GiB, 16 * _GiB, None)[0] is False
     monkeypatch.setattr(auto, "_host_share", lambda: 9 * _GiB)
     assert auto._offload_plan(10 * _GiB, 20 * _GiB, 16 * _GiB, None)[0] is False
     assert auto._offload_plan(10 * _GiB, 20 * _GiB, 16 * _GiB, "why") == (False, "why")
@@ -1365,10 +1340,8 @@ def test_nvlink_probe_answers_without_raising():
 
 
 def _offload_worker(rank, world, port, out, nvlink_by_rank):
-    """Through the decorator every Unsloth from_pretrained carries: what the loader receives under auto."""
     _init(rank, world, port)
     import torch.distributed as dist
-
     try:
         _load_native()
         utils = types.ModuleType("unsloth.models._utils")
@@ -1442,7 +1415,6 @@ def test_fp8_and_int32_packed_checkpoints_are_not_streamed(clean):
 
 
 def test_child_inherits_the_streamed_ddp_layout(clean):
-    """A parent that streamed its load exports the marker; the child's first load streams too, once."""
     mp, env, auto = clean
     _offload_env(mp, auto)
     kwargs = {"load_in_4bit": False}
@@ -1462,8 +1434,7 @@ def test_child_inherits_the_streamed_ddp_layout(clean):
     assert child["offload_layers"] == "auto"
     second = {"load_in_4bit": False}
     auto.resolve_for_load(_from_pretrained, ("org/model",), second)
-    assert "offload_layers" not in second  # only the first load
-    # Without the marker an inherited DDP adds nothing.
+    assert "offload_layers" not in second
     auto._STATE.update(choice = None, reason = None, offload = False)
     env.apply_parallel_env({**environ, "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED": ""})
     plain = {"load_in_4bit": False}
@@ -1472,7 +1443,6 @@ def test_child_inherits_the_streamed_ddp_layout(clean):
 
 
 def test_streamed_ddp_refuses_loads_without_checkpointing(clean):
-    """Block swap needs gradient checkpointing: a load that turns it off keeps FSDP2."""
     _, _, auto = clean
     for off in (False, 0):
         why = auto._block_swap_refusal({"use_gradient_checkpointing": off})
@@ -1483,7 +1453,6 @@ def test_streamed_ddp_refuses_loads_without_checkpointing(clean):
 
 
 def test_streamed_ddp_needs_the_zoo_streaming_functions(clean, tmp_path, monkeypatch):
-    """A zoo that ships block_swap.py without load_layers_to_host / plan_block_swap would load every layer."""
     _, _, auto = clean
     pkg = tmp_path / "unsloth_zoo"
     pkg.mkdir()
@@ -1502,7 +1471,6 @@ def test_streamed_ddp_needs_the_zoo_streaming_functions(clean, tmp_path, monkeyp
 
 
 def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
-    """device_map = None is not replaced with the rank's GPU, so block swap would plan zero layers."""
     _, _, auto = clean
     why = auto._block_swap_refusal({"device_map": None})
     assert why is not None and "device_map" in why, why
@@ -1658,10 +1626,68 @@ def test_moe_that_fits_stays_ddp(clean):
 @pytest.mark.parametrize("budget_gib", [15, 24])
 def test_moe_without_an_ep_parity_run_keeps_todays_choice(clean, budget_gib):
     mp, _, auto = clean
-    _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib)
+    _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib, model_type = "jetmoe")
     got, reason = _ep_load(auto, "mistralai/Mixtral-8x7B-v0.1")
     assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
-    assert "no expert parallel parity run covers mixtral" in reason
+    assert "no expert parallel parity run covers jetmoe" in reason
+
+
+def test_every_auto_family_has_a_parity_run():
+    import ast
+
+    from unsloth import parallel_auto, parallel_capabilities
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_ep_moe_families_gloo.py")
+    with open(path, encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    ran = set()
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == "FAMILIES":
+            ran |= {k.value for k in node.value.keys}
+        elif isinstance(target, ast.Subscript) and target.value.id == "FAMILIES":
+            ran.add(target.slice.value)
+    auto = set(parallel_auto._EP_AUTO_FAMILIES)
+    assert auto <= ran, auto - ran
+    assert not auto & set(parallel_capabilities._EP_BLOCKED_FAMILIES)
+
+
+@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
+def test_ep_picked_for_families_whose_parity_run_came_later(clean, model_type):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24, model_type = model_type)
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert got == "ep" and os.environ["UNSLOTH_EP_SIZE"] == "2", reason
+
+
+def test_ep_estimate_has_no_ddp_bucket_for_the_expert_lora(clean):
+    mp, _, auto = clean
+    header = _moe_header(_MOE_CONFIGS["Qwen/Qwen3-30B-A3B"])
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    sizing = dict(load_in_4bit = True, load_in_8bit = False, full_finetuning = False, dtype_bytes = 2,
+                  skip_modules = [], hidden_size = 2048, fp8 = "kept")  # fmt: skip
+    weights, trainable = auto.checkpoint_estimate(header, **sizing)
+    probe = {}
+    auto._ep_probe(
+        probe,
+        {},
+        "Qwen/Qwen3-30B-A3B",
+        None,
+        header,
+        ["qwen3_moe"],
+        None,
+        sizing,
+        weights,
+        trainable,
+    )
+    _, lora = auto.checkpoint_estimate(
+        [t for t in header if auto._is_routed_expert(t[0])], **sizing
+    )
+    rest, local = trainable - lora, lora // 2
+    moments = auto.optimizer_state_bytes()
+    assert probe["ep"]["state"] == rest * (8 + moments) + local * (4 + moments)
 
 
 def test_dense_model_is_unchanged(clean):
