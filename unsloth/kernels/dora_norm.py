@@ -20,7 +20,7 @@ from .triton_launch import launch
 __all__ = ["dora_row_norm", "MAX_RANK"]
 
 # The float32 B A costs rows x columns x rank FMAs; larger ranks keep the factored form.
-MAX_RANK = 64
+MAX_RANK = 32
 
 
 @triton.jit(do_not_specialize = ["N", "K", "R", "k_per_split"])
@@ -46,7 +46,8 @@ def _dora_row_norm_kernel(
     WTYPE: tl.constexpr,  # the 16-bit dtype the weight decodes to
     USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
     SPLIT: tl.constexpr,  # K splits; > 1 writes float32 partial sums
-    BLOCK_R: tl.constexpr,  # rank rounded up to a power of 2
+    BLOCK_R: tl.constexpr,  # rank columns per dot product: a whole large rank would spill registers
+    R_TILES: tl.constexpr,  # dot products that cover the rank
     BLOCK_N: tl.constexpr,  # weight rows per program
     BLOCK_K: tl.constexpr,  # columns per step, a multiple of BLOCKSIZE when packed
 ):
@@ -57,7 +58,6 @@ def _dora_row_norm_kernel(
     rn = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
     rr = tl.arange(0, BLOCK_R)
     n_mask = rn < N
-    r_mask = rr < R
     rn64 = rn.to(tl.int64)
     HALF_K: tl.constexpr = BLOCK_K // 2
     NB: tl.constexpr = BLOCK_K // BLOCKSIZE
@@ -66,9 +66,6 @@ def _dora_row_norm_kernel(
     ks = tl.arange(0, BLOCK_K)
     if NESTED:
         offset = tl.load(OFFSET)
-    b = tl.load(
-        B + rn64[:, None] * R + rr[None, :], mask = n_mask[:, None] & r_mask[None, :], other = 0.0
-    ).to(tl.float32)
     acc = tl.zeros((BLOCK_N,), dtype = tl.float32)
     for k0 in range(pid_k * k_per_split, tl.minimum((pid_k + 1) * k_per_split, K), BLOCK_K):
         rk = k0 + ks
@@ -105,10 +102,20 @@ def _dora_row_norm_kernel(
                 mask = n_mask[:, None] & (rk < K)[None, :],
                 other = 0.0,
             ).to(tl.float32)
-        a = tl.load(
-            A + rr[:, None] * K + rk[None, :], mask = r_mask[:, None] & (rk < K)[None, :], other = 0.0
-        ).to(tl.float32)
-        v = w + SCALING * tl.dot(b, a, input_precision = "ieee")
+        v = w
+        for t in tl.static_range(R_TILES):
+            rt = t * BLOCK_R + rr
+            b = tl.load(
+                B + rn64[:, None] * R + rt[None, :],
+                mask = n_mask[:, None] & (rt < R)[None, :],
+                other = 0.0,
+            ).to(tl.float32)
+            a = tl.load(
+                A + rt[:, None] * K + rk[None, :],
+                mask = (rt < R)[:, None] & (rk < K)[None, :],
+                other = 0.0,
+            ).to(tl.float32)
+            v += SCALING * tl.dot(b, a, input_precision = "ieee")
         acc += tl.sum(v * v, axis = 1)
     if SPLIT == 1:
         tl.store(OUT + rn, tl.sqrt(acc).to(OUT.dtype.element_ty), mask = n_mask)
@@ -132,19 +139,19 @@ def _sqrt_of_sum_kernel(
     tl.store(OUT + rn, tl.sqrt(acc).to(OUT.dtype.element_ty), mask = mask)
 
 
-# (BLOCK_N, BLOCK_K, SPLIT, num_warps) for sweeps and tests; None picks per shape below.
+# (BLOCK_N, BLOCK_K, SPLIT, num_warps, BLOCK_R) for sweeps and tests; None picks per shape below.
 _FORCED = None
 
 
 @functools.lru_cache(maxsize = None)
 def _config(N, K, blocksize):
-    """(BLOCK_N, BLOCK_K, SPLIT, num_warps)."""
-    block_n, block_k = 64, max(blocksize, 64)
+    """(BLOCK_N, BLOCK_K, SPLIT, num_warps, BLOCK_R)."""
+    block_n, block_k = 64, max(blocksize, 128)
     programs, steps = -(-N // block_n), -(-K // block_k)
     split = 1
     while split < 8 and programs * split < 128 and steps >= split * 4:
         split *= 2
-    return block_n, block_k, split, 4
+    return block_n, block_k, split, 4, 16
 
 
 _TYPES = {torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
@@ -197,12 +204,12 @@ def dora_row_norm(
         if not nested:
             code2 = absmax2 = offset = absmax
             blocksize2 = 1
-    block_n, block_k, split, num_warps = _FORCED or _config(N, K, blocksize)
+    block_n, block_k, split, num_warps, block_r = _FORCED or _config(N, K, blocksize)
     block_k = max(block_k, blocksize)
     device = weight.device
     out = torch.empty((N,), dtype = dtype, device = device)
     partial = torch.empty((split, N), dtype = torch.float32, device = device) if split > 1 else out
-    block_r = max(4, 1 << (R - 1).bit_length())
+    block_r = min(block_r, max(4, 1 << (R - 1).bit_length()))
     steps = -(-K // (block_k * split))
     args = (weight, lora_A_weight, lora_B_weight, absmax, code2, absmax2, offset, code, partial)
     constexprs = dict(
@@ -214,6 +221,7 @@ def dora_row_norm(
         USE_MUL_RN = _HAS_MUL_RN,
         SPLIT = split,
         BLOCK_R = block_r,
+        R_TILES = -(-R // block_r),
         BLOCK_N = block_n,
         BLOCK_K = block_k,
     )

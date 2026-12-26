@@ -44,7 +44,7 @@ SCRIPT = textwrap.dedent(
 
     torch.manual_seed(0)
     code, scaling, cases = torch.linspace(-1, 1, 16), 1.7, 0
-    shapes = ((48, 128, 1, None), (70, 192, 5, (32, 64, 2, 4)), (48, 192, 16, (64, 128, 2, 4)))
+    shapes = ((48, 128, 1, None), (70, 192, 5, (32, 64, 2, 4, 16)), (48, 192, 21, (64, 128, 2, 4, 8)))
     for (N, K, rank, forced), nested, wtype in itertools.product(
         shapes, (True, False), (torch.bfloat16, torch.float16)
     ):
