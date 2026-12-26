@@ -1393,7 +1393,7 @@ def _finalize(model, fmt):
         module.__dict__.pop("_unsloth_onthefly_name", None)
         module.__dict__.pop("_unsloth_fp4_cache", None)
         module.__class__ = _UnslothNVFP4Linear
-        module.forward = _forward.__get__(module)
+        module.__dict__.pop("forward", None)
         # No compressed-tensors scheme here: PEFT merges / SVD inits decode with Unsloth's own kernels.
         module.dequantize_ = _dequantize_onthefly_.__get__(module)
         module._unsloth_onthefly_fp4 = True

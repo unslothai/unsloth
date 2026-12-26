@@ -4486,6 +4486,8 @@ export const tr = {
         size: "{used} / {max} KB",
         save: "Kaydet",
         saved: "Bellek kaydedildi",
+        changedElsewhere: "Bu metin başka bir yerde değiştirildi, bu yüzden sizinki kaydedilmedi. Kayıtlı metin aşağıda. Sizinkiyle değiştirmek için yeniden kaydedin, korumak için iptal edin.",
+        savedText: "Kayıtlı metin",
         loadError: "Bellek yüklenemedi.",
         saveError: "Bellek kaydedilemedi.",
         keywords:
@@ -6572,7 +6574,7 @@ export const tr = {
       presencePenalty: "Varlık cezası",
       modelDefaultHint: "Kapalıyken sohbetin kendi ayarı kullanılır.",
       webFetch: "Web sayfalarını oku",
-      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir.",
+      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir. Model gerektiriyorsa Ara'yı açar.",
       deepResearch: "Derin araştırma",
       deepResearchHint: "Yeni sohbetlerde Derin araştırma'yı açar.",
       settings: "Ayarlar",

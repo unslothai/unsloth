@@ -4490,6 +4490,8 @@ export const id = {
         size: "{used} / {max} KB",
         save: "Simpan",
         saved: "Memori disimpan",
+        changedElsewhere: "Teks ini telah diubah di tempat lain, jadi teks Anda tidak disimpan. Teks yang tersimpan ada di bawah. Simpan lagi untuk menggantinya dengan teks Anda, atau batalkan untuk mempertahankannya.",
+        savedText: "Teks tersimpan",
         loadError: "Gagal memuat memori.",
         saveError: "Gagal menyimpan memori.",
         keywords:
@@ -6576,7 +6578,7 @@ export const id = {
       presencePenalty: "Penalti kehadiran",
       modelDefaultHint: "Jika nonaktif, pengaturan chat itu sendiri yang dipakai.",
       webFetch: "Baca halaman web",
-      webFetchHint: "Izinkan chat baru membuka dan membaca tautan.",
+      webFetchHint: "Izinkan chat baru membuka dan membaca tautan. Mengaktifkan Cari jika model memerlukannya.",
       deepResearch: "Riset mendalam",
       deepResearchHint: "Mengaktifkan Riset mendalam di chat baru.",
       settings: "Pengaturan",

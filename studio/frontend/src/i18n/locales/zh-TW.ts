@@ -4307,6 +4307,8 @@ export const zhTW = {
         size: "{used} / {max} KB",
         save: "儲存",
         saved: "已儲存記憶",
+        changedElsewhere: "此文字已在其他地方變更，因此你的內容未儲存。已儲存的文字顯示在下方。再次儲存可用你的內容取代它，取消則會保留它。",
+        savedText: "已儲存的文字",
         loadError: "無法載入記憶。",
         saveError: "無法儲存記憶。",
         keywords:
@@ -6277,7 +6279,7 @@ export const zhTW = {
       presencePenalty: "存在懲罰",
       modelDefaultHint: "關閉時使用聊天本身的設定。",
       webFetch: "讀取網頁",
-      webFetchHint: "允許新聊天開啟並讀取連結。",
+      webFetchHint: "允許新聊天開啟並讀取連結。如果模型需要，會開啟「搜尋」。",
       deepResearch: "深度研究",
       deepResearchHint: "在新聊天中開啟深度研究。",
       settings: "設定",

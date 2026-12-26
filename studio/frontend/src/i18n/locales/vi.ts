@@ -4484,6 +4484,8 @@ export const vi = {
         size: "{used} / {max} KB",
         save: "Lưu",
         saved: "Đã lưu bộ nhớ",
+        changedElsewhere: "Văn bản này đã được thay đổi ở nơi khác nên văn bản của bạn chưa được lưu. Văn bản đã lưu nằm bên dưới. Lưu lại để thay bằng văn bản của bạn, hoặc hủy để giữ nguyên.",
+        savedText: "Văn bản đã lưu",
         loadError: "Không thể tải bộ nhớ.",
         saveError: "Không thể lưu bộ nhớ.",
         keywords:
@@ -6569,7 +6571,7 @@ export const vi = {
       presencePenalty: "Phạt hiện diện",
       modelDefaultHint: "Khi tắt, dùng cài đặt riêng của cuộc trò chuyện.",
       webFetch: "Đọc trang web",
-      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết.",
+      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết. Bật Tìm kiếm nếu mô hình cần.",
       deepResearch: "Nghiên cứu chuyên sâu",
       deepResearchHint: "Bật Nghiên cứu chuyên sâu trong cuộc trò chuyện mới.",
       settings: "Cài đặt",

@@ -65,6 +65,7 @@ type MarkdownPreviewProps = {
   defer?: boolean;
   inlineMath?: boolean;
   pictures?: Record<string, string>;
+  remarkPlugins?: ComponentProps<typeof Streamdown>["remarkPlugins"];
 };
 
 function MarkdownPreviewImpl({
@@ -75,6 +76,7 @@ function MarkdownPreviewImpl({
   defer = false,
   inlineMath = false,
   pictures,
+  remarkPlugins,
 }: MarkdownPreviewProps): ReactElement {
   const dollars = inlineMath && written.includes("$");
   const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
@@ -122,6 +124,7 @@ function MarkdownPreviewImpl({
         <Streamdown
           mode="static"
           plugins={plugins}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           icons={MARKDOWN_TABLE_ICONS}

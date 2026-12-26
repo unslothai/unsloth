@@ -175,6 +175,8 @@ from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
+from utils.windows_power import full_speed_without_window
+from utils.windows_power_children import follow_children
 
 from . import os_sandbox
 from .science_packages import add_what_a_run_lacked, add_what_code_imports
@@ -17500,6 +17502,7 @@ def _build_rag_autoinject(
                     top_k = 1,
                     min_dense_score = floor,
                     mode = "dense",
+                    column_names = False,
                 )
             )
         except Exception:  # noqa: BLE001 - an unavailable dense leg keeps the plain top-k
@@ -26551,6 +26554,8 @@ def _python_exec(
         # Capture the group before any watcher can reap the leader.
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
+        full_speed_without_window(proc)
+        follow_children(proc)
         _adopt_tool_pid(proc.pid)
 
         if cancel_event is not None:
@@ -26895,6 +26900,8 @@ def _bash_exec(
 
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
+        full_speed_without_window(proc)
+        follow_children(proc)
         _adopt_tool_pid(proc.pid)
 
         if cancel_event is not None:

@@ -4504,6 +4504,8 @@ export const cs = {
         size: "{used} / {max} KB",
         save: "Uložit",
         saved: "Paměť byla uložena",
+        changedElsewhere: "Tento text byl mezitím změněn jinde, proto se váš neuložil. Uložený text je níže. Dalším uložením ho nahradíte svým, zrušením ho ponecháte.",
+        savedText: "Uložený text",
         loadError: "Paměť se nepodařilo načíst.",
         saveError: "Paměť se nepodařilo uložit.",
         keywords:
@@ -6597,7 +6599,7 @@ export const cs = {
       presencePenalty: "Penalizace přítomnosti",
       modelDefaultHint: "Při vypnutí platí nastavení chatu.",
       webFetch: "Číst webové stránky",
-      webFetchHint: "Umožní novým chatům otevírat a číst odkazy.",
+      webFetchHint: "Umožní novým chatům otevírat a číst odkazy. Pokud to model potřebuje, zapne „Hledání“.",
       deepResearch: "Hloubkový výzkum",
       deepResearchHint: "Zapne v nových chatech Hloubkový výzkum.",
       settings: "Nastavení",
