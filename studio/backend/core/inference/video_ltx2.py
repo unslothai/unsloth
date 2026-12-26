@@ -805,8 +805,7 @@ def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) 
 
 
 def ltx2_dev_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
-    """Dev LTX-2.x keeps the pipeline's guidance recipe, whose own audio CFG (7) would still run the negative row at
-    Guidance <= 1. CFG off means off for the sound too, as the memory plan counts it."""
+    """At Guidance <= 1 turn audio CFG off too, or dev LTX-2.x's own (7) still runs the negative row."""
     if guidance is not None and float(guidance) <= 1.0 and "audio_guidance_scale" in call_params:
         return {"audio_guidance_scale": 1.0}
     return {}

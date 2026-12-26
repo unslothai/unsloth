@@ -25,6 +25,7 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 from utils import gpu_stop
+from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
 
@@ -1519,6 +1520,7 @@ class PromptUpsamplerSidecar:
             )
             with self._lock:
                 self._starting_process = process
+            full_speed_without_window(process)
             adopt_pid(process.pid)
             if is_process_shutting_down():
                 _reap(process)
