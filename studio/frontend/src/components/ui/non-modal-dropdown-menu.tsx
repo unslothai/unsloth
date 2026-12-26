@@ -62,6 +62,7 @@ export function NonModalDropdownMenu({
             triggerRef.current?.focus({ preventScroll: true });
           }}
         >
+          {/* The guard's arming survives this unmount, as `arm` registers on `document`. */}
           {open ? <MenuDismissGuard triggerRef={triggerRef} /> : null}
           {typeof children === "function" ? children() : children}
         </DropdownMenuContent>

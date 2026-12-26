@@ -457,6 +457,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const column = names.find(({ right }) => right === nearest);
     return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
   };
+  // Rules over and under an amount that enclose a neighbour but not the name are those of a table the name is not in.
   const isApart = (l: PdfLine, name: PdfLine, row: PdfLine[]) => {
     const across = flat.filter((rule) => rule.from <= l.left && rule.to >= l.right);
     const nearest = [across.filter((rule) => rule.at <= l.y).at(-1), across.find((rule) => rule.at > l.y)];
@@ -469,6 +470,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const place = (l: PdfLine) => {
     const row = rowOf(l, 0.4);
     const name = namesBefore(l, row)[0];
+    // A price between a dish and the smaller line under it could stand behind either.
     const isBetween = rowOf(l, 0.8).some(
       (other) =>
         name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&

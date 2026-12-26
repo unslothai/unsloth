@@ -14,6 +14,7 @@ export interface SoleQuantEntry<T> {
   quant: T | null;
 }
 
+/** Count quants on disk; the Hub lists every published one. */
 export function verifiedSoleHubVariant<
   T extends {
     downloaded?: boolean;

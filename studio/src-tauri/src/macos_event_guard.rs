@@ -65,6 +65,7 @@ unsafe fn dispatch(send_event: SendEvent, this: *mut AnyObject, cmd: Sel, event:
     let result =
         objc2::exception::catch(AssertUnwindSafe(|| unsafe { send_event(this, cmd, event) }));
     if let Err(exception) = result {
+        // Null only in tests, which must not touch NSApp off-main.
         unsafe { report(!this.is_null(), exception) };
     }
 }

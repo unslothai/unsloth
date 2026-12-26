@@ -1146,6 +1146,7 @@ function lastBlankLineEnd(text: string, limit: number): number {
   return 0;
 }
 
+// Never retain text remend synthesized.
 function findCommitBoundary(
   tail: string,
   blocks: string[],

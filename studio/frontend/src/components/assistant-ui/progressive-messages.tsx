@@ -715,6 +715,7 @@ function useThreadWindow(
     }
     if (next != null) next = keepPinned(viewport, lookup, next, tail);
     if (sameWindow(next, current)) {
+      // Only a render sizes the trailing spacer and gaps.
       if (relaid) {
         commit({ ...current }, true);
         return;

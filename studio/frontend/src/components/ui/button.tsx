@@ -17,6 +17,7 @@ export const buttonVariants = cva(
         default: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
         dark: "bg-action text-background hover:bg-action/85",
         primary: "bg-primary text-primary-foreground hover:bg-primary/80",
+        // A border is reserved for fields and `picker`.
         outline:
           "btn-fill hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
         picker:

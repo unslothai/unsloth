@@ -1627,6 +1627,7 @@ function scheduleGenerationRecovery(
     try {
       let lastPublishedStatus = "";
       let identityValidated = false;
+      // Catch the follower's no-progress throw, or the message stays running forever.
       let followStalled = false;
       try {
         for await (const update of withTrailingPublish(
@@ -3437,6 +3438,7 @@ type AttachmentDraft = { openedBy: number; threadId: string; initialized: boolea
 type NewThreadSwitchState = {
   activeNonce: string | null;
   hasSwitched: boolean;
+  // Two switches for the same nonce can be in flight.
   attempt: number;
   draftAttempt: number;
   attachmentDraft?: AttachmentDraft;
@@ -3631,6 +3633,7 @@ function ThreadNewChatSwitch({
         ? switchState.nonceThread.threadId
         : null;
     const runtimeThreads = aui.threads().__internal_getAssistantRuntime?.();
+    // getItemById() throws for a dropped id.
     let recordedRemoteId: string | undefined;
     if (recorded) {
       try {

@@ -1160,6 +1160,7 @@ export function pinnedGroupsFor(catalog: readonly CatalogGroup[], host: HostClas
   return catalog.filter((g) => g.pinToTop);
 }
 
+/** Video only: its dense rows keep vendor ids and would sort under the unsloth/* GGUFs. */
 export function videoRecommendedTierFor(
   catalog: CatalogGroup[] | undefined,
   host: HostClass,

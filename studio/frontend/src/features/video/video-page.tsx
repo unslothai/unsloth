@@ -3727,6 +3727,7 @@ function VideoGenerator({
     // Claim the page so an earlier staged download cannot land on top.
     const token = pickGuard.claim();
     void navigateSelf({ to: "/video", search: {}, replace: true });
+    // A label means a GGUF repo and is not loadable as a filename.
     if (routedLabel) {
       void Promise.resolve().then(() =>
         loadGgufRepoPick(wanted, routedLabel, "hub", null, "auto"),

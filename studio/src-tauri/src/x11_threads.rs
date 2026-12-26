@@ -13,6 +13,7 @@ mod imp {
 
     const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
+    /// dlsym: libX11 may be absent.
     pub fn init() -> bool {
         let symbol = unsafe { dlsym(RTLD_DEFAULT, c"XInitThreads".as_ptr()) };
         if symbol.is_null() {

@@ -5061,6 +5061,7 @@ export function ChatPage({
       const activeLoadId = runtime.activeLoadId;
       const nativeToken = runtime.activeNativePathToken;
       const nativeExpiry = runtime.activeNativePathExpiresAtMs;
+      // Expired native path tokens fail opaquely, so ask to re-select.
       if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
         toast.error(translate("chatPage.toast.modelAccessExpired"), {
           description: translate("chatPage.toast.modelAccessExpiredDescription"),

@@ -545,6 +545,7 @@ export function curatedBudget(
     : undefined;
 }
 
+/** Over-budget text; rounds so the shown size always reads above the shown budget. */
 export function curatedBudgetText(
   est: number,
   gpuGb: number,

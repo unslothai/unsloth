@@ -397,6 +397,7 @@ const MAX_PREVIEW_TEXT_LENGTH = 200_000;
 // A 5-bytes-per-char slice of any UTF-8 exceeds the char cap, so truncation is detected.
 const MAX_PREVIEW_TEXT_BYTES = MAX_PREVIEW_TEXT_LENGTH * 5;
 
+/** Own-property only: "constructor" must not resolve. */
 function lookUp(
   table: Record<string, string>,
   key: string,

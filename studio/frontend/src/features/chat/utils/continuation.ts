@@ -292,6 +292,7 @@ export function isContinuableContent(
 
 export type CarriedTurn = { content: unknown[]; metadata?: unknown };
 
+/** Calls cut off without a result are dropped, so the model makes them again. */
 export function splitInterruptedToolTurn(
   content: readonly unknown[] | undefined,
 ): { finished: unknown[]; tail: unknown[] } | null {

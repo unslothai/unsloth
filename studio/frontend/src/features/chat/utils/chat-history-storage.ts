@@ -829,6 +829,7 @@ export async function readStoredChatMessages(
       throw error;
     }),
   ]);
+  // No list means a failed read, not an empty thread.
   if (backendThread && backendMessages) {
     void publishForkBoundary(backendThread, backendMessages);
   }

@@ -223,6 +223,7 @@ export function ProjectSourceDropzone({
           { description: t("projectDialog.sources.supportedHint") },
         );
       }
+      // Name, size and mtime may collide, so never drop silently.
       if (duplicates.length > 0) {
         toast.info(
           duplicates.length === 1

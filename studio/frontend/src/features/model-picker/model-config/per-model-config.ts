@@ -894,6 +894,7 @@ function deleteOldestEvictableEntry(
   evicted?: string[],
 ): { key: string; value: StoredMap[string] } | null {
   for (const key of Object.keys(map)) {
+    // Never evict a future-schema entry.
     if (
       protectedKeys?.has(key) ||
       storedConfigVersion(map[key]) > STORAGE_SCHEMA_VERSION

@@ -403,6 +403,7 @@ async function loadLocalModelSelection(
 async function loadLocalModelForRecipe(
   selection: LocalModelSelection,
 ): Promise<string | null> {
+  // The load would replace the model that the running job generates with.
   if (await isRecipeJobRunning().catch(() => false)) {
     return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
   }

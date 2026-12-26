@@ -530,6 +530,7 @@ function noteRemoteProjectWork(
   delta: number,
 ): void {
   const current = remoteSenderCount(projectId, from);
+  // A zero delta is a heartbeat: it only renews this sender's deadline.
   if (delta === 0 && current === 0) return;
   setRemoteProjectWork(projectId, from, Math.max(0, current + delta));
 }

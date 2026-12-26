@@ -3,6 +3,7 @@
 
 import { isTauri } from "@/lib/api-base";
 
+// Two writers would clobber the flag.
 type DownloadSource = "hub" | "npu";
 
 const activeSources = new Set<DownloadSource>();

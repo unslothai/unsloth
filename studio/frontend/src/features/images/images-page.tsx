@@ -5535,6 +5535,7 @@ export function ImagesPage({
       setQuant(null);
       restoredRecipe.current = null;
       applyImageModelDefaults(args.baseRepo, "auto", true);
+      // int8 / fp8 builds take adapters only at load time.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
       const prevLoras = loras;
       setLoras(deployLoras);
@@ -7724,6 +7725,7 @@ export function ImagesPage({
                         <Input
                           value={sel.id}
                           autoFocus={i === focusLoraRow}
+                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
                           onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
                           list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                           placeholder="owner/name or owner/name:file.safetensors"

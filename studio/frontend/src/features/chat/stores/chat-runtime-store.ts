@@ -3638,6 +3638,7 @@ type ChatRuntimeStore = {
   activeThreadEpoch: number;
   queuedSettingsEpoch: number;
   activeProjectId: string | null;
+  /** Memory only, never studio.db, so a refresh always exits incognito. */
   incognito: boolean;
   /** Unsent chats with memory off: "" is the new chat, else a comparison's pair id. */
   draftMemoryOff: readonly string[];
@@ -8735,6 +8736,7 @@ export function isOnNewChatModel(
   );
 }
 
+/** A finished load never reaches setCheckpoint as a change: setParams moved the checkpoint first. */
 export function noteLoadedModelForNewChat(model: NewChatModel, pickedInChat: boolean): void {
   const current = useChatRuntimeStore.getState().newChatModel;
   const same = current.modelId === model.modelId && current.ggufVariant === model.ggufVariant;

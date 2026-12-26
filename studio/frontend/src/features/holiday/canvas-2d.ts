@@ -25,6 +25,7 @@ export function blinkOffscreen(
   return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
+// A canvas transfers only once, so a later engine must reuse its surface.
 const surfaces = new WeakMap<HTMLCanvasElement, Surface2D>();
 
 export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {

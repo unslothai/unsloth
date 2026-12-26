@@ -1434,6 +1434,7 @@ export function installPageAgent(): PageAgent {
         html.over = el;
       }
       html.accepted = !dragEvent(el, "dragover", at, html.data);
+      // Drop zone handlers can rewire the target, so check again before the drop.
       if (expect && stillAt(at, expect, sig) !== el) {
         dragEvent(html.source, "dragend", at, html.data);
         throw new AgentError("the page changed under that point; take a screenshot to see it again.");

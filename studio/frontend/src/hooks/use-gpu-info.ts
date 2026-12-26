@@ -94,6 +94,7 @@ function finitePositive(value: number | null | undefined): number | null {
     : null;
 }
 
+// A real 0 GiB free reading must not read as unknown.
 function finiteNonNegative(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value

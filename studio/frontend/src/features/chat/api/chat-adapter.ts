@@ -1953,6 +1953,7 @@ function assistantTurnCarriesPayload(message: RunMessage): boolean {
   return "attachments" in message && (message.attachments?.length ?? 0) > 0;
 }
 
+/** The backend drops whitespace-only assistant turns. */
 function hasReplayContent(content: OpenAIMessageContent | null): boolean {
   if (typeof content === "string") return content.trim().length > 0;
   return Boolean(content);
@@ -3780,6 +3781,7 @@ async function ensureDefaultModelDownloaded(
         );
       }),
     );
+    // Stopping the send stops the wait, not the transfer.
     if (abortSignal) {
       const onAbort = () => finish("cancelled");
       abortSignal.addEventListener("abort", onAbort, { once: true });
@@ -5966,6 +5968,7 @@ export function createOpenAIStreamAdapter(
             } as unknown as RunMessage,
           ]
         : rawMessages;
+      // Bound before building the envelope so dropped content is never stringified.
       const messages = boundMcpImageResults(historyMessages, {
         readsImages: targetReadsImages,
         localMarkers: mcpImagesLocalMarkers,
@@ -8442,6 +8445,7 @@ export function createOpenAIStreamAdapter(
                     providerCompactionModelId = externalSelection?.modelId;
                     providerCompactionOriginConnectionKey =
                       providerCompactionTargetConnectionKey;
+                    // Count prior tool calls so replay keeps the marker after the rounds it summarizes.
                     providerCompactionAfterToolCalls = [
                       ...carriedToolParts,
                       ...toolCallParts,
