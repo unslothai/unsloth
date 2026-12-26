@@ -24903,6 +24903,7 @@ _TOOL_CACHE_DIRS = (
     ".local/state/pnpm",
     ".matplotlib",
     ".npm",
+    ".rustup",
     ".yarn/berry",
     "Library/Caches/Yarn",
     "Library/Caches/pip",

@@ -1163,6 +1163,7 @@ _TOOL_LEFTOVERS = (
     ".cache/pip/http-v2/x",
     ".cache/matplotlib/x",
     ".npm/_cacache/x",
+    ".rustup/settings.toml",
     ".matplotlib/fontlist.json",
     ".unsloth-packages/lib/x.py",
     "Library/Caches/pip/x",
@@ -1197,6 +1198,7 @@ def test_a_cache_folder_of_the_users_own_keeps_its_place_in_the_commit(env, kind
     [
         ".unsloth-packages",
         ".npm",
+        ".rustup",
         ".yarn/berry",
         ".bun/install",
         ".cache/huggingface",
