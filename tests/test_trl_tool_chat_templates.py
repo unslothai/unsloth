@@ -98,6 +98,25 @@ def test_training_template_follows_the_matching_family(patched):
     assert tokenizer.chat_template == UNSLOTH_QWEN3
 
 
+def test_repaired_template_keeps_the_training_family_of_its_original(patched):
+    from unsloth._chat_template_repairs import repaired_chat_template
+    _, originals = patched
+    known = {
+        value
+        for name, value in vars(trl_utils).items()
+        if name.endswith("_chat_template")
+        and not name.endswith("_training_chat_template")
+        and isinstance(value, str)
+        and repaired_chat_template(value) != value
+    }
+    if not known:
+        pytest.skip("this TRL knows no template that Unsloth repairs")
+    for template in known:
+        want = originals["get_training_chat_template"](_tokenizer(template))
+        got = trl_utils.get_training_chat_template(_tokenizer(repaired_chat_template(template)))
+        assert got == want
+
+
 def test_known_templates_and_unrelated_failures_are_untouched(patched):
     _, originals = patched
     known = _tokenizer(trl_utils.qwen3_chat_template)
@@ -205,6 +224,43 @@ def test_named_template_sets_are_left_to_trl(patched):
     tokenizer.chat_template = {"tool_use": UNSLOTH_QWEN3}
     trl_utils.add_response_schema(tokenizer)
     assert any(value is not None for value in _parser(tokenizer))
+
+
+REASONS = {"role": "assistant", "reasoning_content": "Three groups.", "content": "12."}
+
+
+@pytest.mark.parametrize("name", ["gemma4", "gemma4_v5", "nemotron_3_nano"])
+def test_reasoning_of_an_ordinary_reply_breaks_a_tie(patched, name):
+    if not hasattr(trl_utils, f"{name}_training_chat_template"):
+        pytest.skip("this TRL has no such training template")
+    pytest.importorskip("unsloth", exc_type = ImportError)
+    chat = [{"role": "user", "content": "What is 3 times 4?"}, REASONS]
+    edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, f"{name}_chat_template")
+    tokenizer = _tokenizer(edited)
+    training = trl_utils.get_training_chat_template(tokenizer)
+    text = tokenizer.apply_chat_template(chat, tokenize = False)
+    assert ("Three groups." in text) == (name != "gemma4")
+    assert tokenizer.apply_chat_template(chat, chat_template = training, tokenize = False) == text
+
+
+def test_a_family_with_other_reasoning_is_kept_when_it_is_the_only_one(patched):
+    module, _ = patched
+    tokenizer = _tokenizer(PLAIN)
+    same = "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}{{ '\\n' }}{% endfor %}"
+    writes = PLAIN.replace("{{ m['content'] }}", "{{ m['reasoning_content'] }}{{ m['content'] }}")
+    drops = PLAIN.replace("messages %}", "messages %}{#- again #}")
+
+    def found(**templates):
+        class Trl:
+            pass
+
+        for name, template in templates.items():
+            setattr(Trl, f"{name}_chat_template", template)
+        module._matches.clear()
+        return [name for name, _ in module._matching_families(Trl, tokenizer, writes, "conversation")]
+
+    assert found(a = same, b = drops) == ["a_chat_template", "b_chat_template"]
+    assert found(a = same, b = "{#- again #}" + writes) == ["b_chat_template"]
 
 
 def test_typed_tool_arguments_pick_the_right_training_family(patched):

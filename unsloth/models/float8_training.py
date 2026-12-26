@@ -892,7 +892,9 @@ def int8_lora_auto_reason(
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
+    stage = False,
 ):
+    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included."""
     import os
 
     if model is None:
@@ -909,22 +911,22 @@ def int8_lora_auto_reason(
         return "QAT fake-quantizes the base weight"
     if fast_inference:
         return "fast_inference shares the weights with vLLM"
-    if getattr(model, "peft_config", None):
+    if not stage and getattr(model, "peft_config", None):
         return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
     from .int8_lora_ddp import local_ranks, plain_ddp_launch
 
     try:
-        ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+        ddp = stage or int(os.environ.get("WORLD_SIZE", "1")) > 1
     except ValueError:
         return "multi-GPU run"
-    if _parallel_layout_requested() or (ddp and not plain_ddp_launch()):
+    if not stage and (_parallel_layout_requested() or (ddp and not plain_ddp_launch())):
         return "multi-GPU run"
     # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
     from_fp8 = from_nf4 = False
     if _loaded_base_kind(model) is not None:
         from_fp8 = _fp8_base_convertible(model)
         if from_fp8 and ddp:
-            return "an FP8 checkpoint keeps its loaded precision under DDP"
+            return "an FP8 checkpoint keeps its loaded precision on several GPUs"
         if not from_fp8:
             from_nf4 = _nf4_base_convertible(model)
             if not from_nf4:
@@ -1096,6 +1098,29 @@ def _card_min_tokens(device):
     return _INT8_LORA_AUTO_CARD_MIN_TOKENS.get(entry[0], 0) if entry else 0
 
 
+def _whole_batch(inputs):
+    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
+    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    from collections.abc import Mapping
+
+    if not isinstance(inputs, Mapping):
+        return inputs
+    if any(isinstance(inputs.get(k), torch.Tensor) for k in ("input_ids", "inputs_embeds")):
+        return inputs
+    rows = [inputs.get(k) for k in ("chosen_input_ids", "rejected_input_ids")]
+    pair = all(isinstance(x, torch.Tensor) and x.dim() == 2 for x in rows)
+    if not pair:
+        rows = [inputs.get("completion_input_ids")]
+        if not (isinstance(rows[0], torch.Tensor) and rows[0].dim() == 2):
+            return inputs
+    length = max(x.shape[1] for x in rows)
+    prompt = inputs.get("prompt_input_ids")
+    # DPO before TRL 1.0 keeps the prompt out of both answers and has no labels.
+    if pair and "chosen_labels" not in inputs and isinstance(prompt, torch.Tensor):
+        length += prompt.shape[-1]
+    return {"input_ids": torch.empty(sum(x.shape[0] for x in rows), length, device = "meta")}
+
+
 def _micro_batch_tokens(inputs):
     """Rows every frozen-base GEMM sees in this micro-batch (padding included), else None."""
     from collections.abc import Mapping
@@ -1196,6 +1221,7 @@ def settle_int8_lora_auto(model, inputs):
     """At the first training step, put an automatic int8 base back to 16-bit if the micro-batch is too small to win."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
         return None
+    inputs = _whole_batch(inputs)
     from . import int8_lora_ddp
 
     if int8_lora_ddp.mode(model) == int8_lora_ddp.INT8_LORA_DDP_PENDING:
@@ -1712,7 +1738,13 @@ def _plan_int8_lora_nf4(model, bases, inputs):
     return part or (), reserve, why
 
 
-def _settle_int8_lora_nf4(model, inputs):
+def _settle_int8_lora_nf4(
+    model,
+    inputs,
+    floor = None,
+    most = None,
+):
+    """`most`: how many layers the resumed run had in int8 when they did not all fit."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
@@ -1735,7 +1767,8 @@ def _settle_int8_lora_nf4(model, inputs):
         return _stay("layers are offloaded to host RAM")
     device = bases[0].weight.device
     hidden = _model_hidden_size(model)
-    floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
+    if floor is None:
+        floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
     if tokens < floor:
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
@@ -1746,8 +1779,12 @@ def _settle_int8_lora_nf4(model, inputs):
     part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
     if not part:
         return _stay(why)
+    if most is not None and len(part) > most:
+        layers = _nf4_int8_layers(model, bases).values()
+        part = [base for layer in layers for base in layer][:most]
+        reserve = max(reserve, _longest_int8_reserve(model, inputs) or 0)
     if part is not bases:
-        if _nf4_int8_part_too_short(owner, len(part), len(bases)):
+        if most is None and _nf4_int8_part_too_short(owner, len(part), len(bases)):
             steps = owner.__dict__.get("_unsloth_int8_lora_steps")
             return _stay(
                 f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
@@ -2127,6 +2164,10 @@ def int8_lora_from_env(
     if model is None:
         return None
     if not int8_lora_requested():
+        from . import int8_lora_stage
+
+        if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
+            return None
         try:
             why = int8_lora_auto_reason(
                 model,
@@ -3306,9 +3347,7 @@ def _tensor_parallel_pending() -> bool:
 
 
 def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
-    """fp8 / int8 LoRA bases on a tensor parallel model: each rank quantizes its own shard of every projection and
-    runs the one-GPU kernels on it. Column shards keep whole rows and see whole input tokens; row shards see their
-    part of each token, so its scale is that part's own (never coarser than the whole token's)."""
+    """Row shards see their part of each token, so its scale is that part's own."""
     from .tp_native import lora_base_stand_in
 
     int8 = is_int8_lora_recipe(recipe)

@@ -432,3 +432,27 @@ def test_a_users_fit_target_gets_no_floor(tmp_path):
         p: (H.flag(r["argv"], "--fit-target"), r["env_added"].get(FLOOR)) for p, r in rows.items()
     }
     assert got == want
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_path):
+    pool, graphs = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
+    switch = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    profiles = {
+        **H.PROFILES,
+        "off": {"env": {switch: "0"}},
+        "user512": {"env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|"
+    ids = [cell + p for p in ("auto", "off", "user512")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    on, off, user = (plans[c][0] for c in ids)
+    assert H.flag(off["argv"], "--fit-target") == "512"
+    flags = ["", *off["argv"]]
+    want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
+    assert H.normalize(on["argv"], None) == H.normalize(want, None)
+    today = {k: v for k, v in off["env_added"].items() if k != switch}
+    assert on["env_added"] == {**today, pool: "288", graphs: "224"}
+    assert H.flag(user["argv"], "--fit-target") != "608"
+    assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
