@@ -53,7 +53,7 @@ from hub.utils.hf_tokens import (
     hf_token_arg,
 )
 
-from routes.memory import router as memory_router
+from routes.memory import open_memory, router as memory_router
 from routes.provider_credentials import current_credential_write, require_ui_session
 
 from storage import credential_secrets
@@ -6877,6 +6877,7 @@ def get_learned_memory(
     from core import chat_memory
     from storage import studio_db
 
+    open_memory().close()
     thread = studio_db.get_chat_thread(thread_id) if thread_id else None
     # Use the named chat's project; Settings may be showing another one.
     project_mode = chat_memory.project_mode(

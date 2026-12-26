@@ -1149,7 +1149,8 @@ def test_newer_memory_tables_leave_chats_and_settings_usable(tmp_path, monkeypat
     # A downgrade turns memory off. It must not lock the user out of their chats.
     from core import chat_memory
     from fastapi import HTTPException
-    from routes.memory import get_memory_records
+    from routes.memory import get_memory_maintenance, get_memory_records, get_memory_settings
+    from routes.settings import get_learned_memory
     from storage import studio_db
 
     monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
@@ -1167,9 +1168,15 @@ def test_newer_memory_tables_leave_chats_and_settings_usable(tmp_path, monkeypat
     assert [m["id"] for m in studio_db.list_chat_messages("t")] == ["m1"]
     block = chat_memory.context("t")
     assert (block["status"], block["text"]) == ("unsupported_schema", "")
-    with pytest.raises(HTTPException) as refused:
-        get_memory_records(current_subject = "alice")
-    assert refused.value.status_code == 409 and "newer" in refused.value.detail
+    for read in (
+        get_memory_records,
+        get_memory_maintenance,
+        get_memory_settings,
+        get_learned_memory,
+    ):
+        with pytest.raises(HTTPException) as refused:
+            read(current_subject = "alice")
+        assert refused.value.status_code == 409 and "newer" in refused.value.detail
     studio_db.close_settings_readers()
 
 

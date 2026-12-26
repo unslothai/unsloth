@@ -180,9 +180,11 @@ def _memory_record_or_404(
     return store._row_to_record(row)
 
 
-def _open():
+def open_memory():
+    """The memory tables, or 409 with the reason when a newer Studio wrote them."""
     from core import chat_memory
     from core.memory import store
+
     try:
         return chat_memory._connection()
     except store.UnsupportedSchemaVersion as exc:
@@ -192,7 +194,7 @@ def _open():
 @contextmanager
 def _memory_writer():
     """One connection: schema set up and committed, then a writer transaction."""
-    conn = _open()
+    conn = open_memory()
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -225,7 +227,7 @@ def get_memory_records(
     from core.memory import dreaming, store
 
     project_id = _memory_project_id(project_id)
-    conn = _open()
+    conn = open_memory()
     try:
         # One read snapshot, so the records match the profile reported back.
         conn.execute("BEGIN")
@@ -477,7 +479,7 @@ def get_memory_summary(
     from core.memory import store
 
     project_id = _memory_project_id(project_id)
-    conn = _open()
+    conn = open_memory()
     try:
         active_profile, _, _ = _memory_target(conn, thread_id = thread_id, requested = profile)
         return store.summary(
@@ -534,6 +536,7 @@ def get_memory_maintenance(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming
+    open_memory().close()
     return dreaming.maintenance_status()
 
 
@@ -551,7 +554,7 @@ def run_memory_maintenance(
     from core.memory import dreaming
 
     project_id = _memory_project_id(project_id)
-    conn = _open()
+    conn = open_memory()
     try:
         active_profile, _, _ = _memory_target(
             conn,
@@ -574,6 +577,7 @@ def get_memory_settings(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming, store
+    open_memory().close()
     return dict(settings = store.settings(), status = dreaming.maintenance_status())
 
 
@@ -597,7 +601,7 @@ def get_memory_profiles(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
-    conn = _open()
+    conn = open_memory()
     try:
         return dict(profiles = store.list_profiles(conn))
     finally:
