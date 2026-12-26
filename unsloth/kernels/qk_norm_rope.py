@@ -61,6 +61,7 @@ def _norm_rope_fwd_block(
     HAS_ROPE_INDICES: tl.constexpr,  # explicit rope position ids
 ):
     HALF = HEAD_DIM // 2
+    RESCALE: tl.constexpr = 2.0**-70
     hmask = heads < n_heads
     mask = hmask[:, None]
     x_ptr = X + row * X_row_stride + heads[:, None].to(tl.int64) * X_head_stride + cols[None, :]
@@ -68,6 +69,13 @@ def _norm_rope_fwd_block(
     x1 = tl.load(x_ptr + HALF, mask = mask, other = 0).to(tl.float32)
     var = (tl.sum(x0 * x0, axis = 1) + tl.sum(x1 * x1, axis = 1)) / HEAD_DIM
     inv = tl.math.rsqrt(var + tl.full((), eps, tl.float32))
+    # Large finite rows overflow fp32 once squared: redo the sum scaled by 2**-70 (eps vanishes).
+    # Branched so that normal rows keep their exact rounding.
+    if tl.max(var, axis = 0) == float("inf"):
+        s0 = x0 * RESCALE
+        s1 = x1 * RESCALE
+        var_s = (tl.sum(s0 * s0, axis = 1) + tl.sum(s1 * s1, axis = 1)) / HEAD_DIM
+        inv = tl.where(var == float("inf"), tl.math.rsqrt(var_s) * RESCALE, inv)
     tl.store(r + row * n_heads + heads, inv, mask = hmask)
     w0 = tl.load(W + cols)
     w1 = tl.load(W + HALF + cols)
