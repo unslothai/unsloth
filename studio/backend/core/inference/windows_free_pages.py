@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Free pages for a model on a Windows PC whose Radeon shares the PC's memory (Strix Halo).
-
-Windows keeps file pages in RAM after a download until something else needs them. A load that starts then gets its card
-memory out of that cache, and the card runs slower on it for as long as the model is loaded: Krea-2 took 57 to 62 s per
-picture instead of 31 to 35 s with less than 0.1 GB free, and the usual time with 50 GB free. A card test shows the same
-without Studio (int8-size matmul 20 to 50 ms instead of 10). Memory another program gave back is fast again.
-
-So a load first makes sure that enough pages are really free: it drops model files the load does not read from the file
-cache (Windows does that when a file is opened unbuffered: 0.07 s per GB, no rights needed, nothing on disk changes), and
-takes and gives back the rest (0.3 s per GB, cached pages only)."""
-
 from __future__ import annotations
 
 import os
@@ -25,11 +14,11 @@ FREE_PAGES_ENV = "UNSLOTH_DIFFUSION_WINDOWS_FREE_PAGES"
 _COUNTER = r"\Memory\Free & Zero Page List Bytes"
 _MIB = 1024 * 1024
 _MIN_FILE_BYTES = 64 * _MIB
-# Left for everything else on the PC: pages are only taken from the file cache, never from other programs.
+# Left for everything else on the PC.
 _RESERVE_MIB = 8 * 1024
-# A load also reads its files and compiles: Krea-2 used 32 GB of free pages for 18 GB on the card.
+# A load also reads its files and compiles, beyond its card memory.
 _LOAD_FACTOR = 1.25
-# Free pages never add up exactly, and taking memory always takes all of it: 3 s for a shortfall of 0.5%.
+# Free pages never add up exactly, and taking memory always takes all of it.
 _CLOSE_ENOUGH = 0.95
 _BLOCK_BYTES = 256 * _MIB
 _THREADS = 8
@@ -43,7 +32,7 @@ def enabled() -> bool:
 
 
 def free_pages_mib() -> Optional[int]:
-    """MiB on Windows' free and zeroed page lists (the "available" number also counts the file cache), None if unread."""
+    """Free and zeroed page lists only: the "available" number also counts the file cache."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -71,7 +60,6 @@ def free_pages_mib() -> Optional[int]:
 
 
 def _memory_status_mib() -> tuple[int, int]:
-    """(available RAM, available commit) in MiB."""
     import ctypes
     from ctypes import wintypes
 
@@ -97,8 +85,7 @@ def _memory_status_mib() -> tuple[int, int]:
 
 
 def drop_from_file_cache(path: str) -> bool:
-    """Opens ``path`` unbuffered and closes it: Windows then takes its pages out of the file cache. A file some program
-    has mapped keeps them."""
+    """An unbuffered open makes Windows drop the file's cached pages, unless a program has it mapped."""
     import ctypes
     from ctypes import wintypes
 
@@ -123,12 +110,9 @@ def drop_from_file_cache(path: str) -> bool:
 
 
 def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -> int:
-    """Touches one byte per page of ``mib`` MiB and frees it; MiB taken. Free pages go first, then the file cache.
-    ``stopped`` is asked four times a second and ends it after the blocks being touched, as does another program that
-    needs the reserve meanwhile."""
     import numpy as np
 
-    # An array this large is its own allocation: Windows gets the pages back as soon as it is dropped.
+    # An array this large is its own allocation: Windows gets the pages back once it is dropped.
     blocks: list[Any] = []
     touched: list[int] = []
     running: list[threading.Thread] = []
@@ -167,16 +151,12 @@ def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -
 
 
 def _repo_folder(repo: Any) -> str:
-    """The Hub cache folder of a repo id, or of a path inside that cache."""
     name = str(repo).replace("\\", "/").lower()
     inside = [part for part in name.split("/") if part.startswith("models--")]
     return inside[0] if inside else "models--" + name.replace("/", "--")
 
 
 def models_in_use() -> list[str]:
-    """Repo ids and files of the models Studio holds or loads now: each llama-server, the Transformers chat model, the
-    native image engine and the image and video pipelines (a load names its mirror and hosted files here). Reads loaded
-    modules only, starts nothing."""
     found: list[Any] = []
 
     def ask(module: str, read: Callable[[Any], Iterable[Any]]) -> None:
@@ -211,7 +191,6 @@ def models_in_use() -> list[str]:
 
 
 def cached_model_files(keep_repos: Iterable[Any]) -> list[str]:
-    """Large files of the models in the Hub cache, without the repos this load reads, largest first."""
     from utils.hf_cache_settings import active_hf_hub_cache
 
     keep = {_repo_folder(repo) for repo in keep_repos if repo}
@@ -225,7 +204,7 @@ def cached_model_files(keep_repos: Iterable[Any]) -> list[str]:
         # a companion repo (Krea-2-Turbo-FP8 beside Krea-2-Turbo) belongs to the same load
         if not name.startswith("models--") or any(name.startswith(repo) for repo in keep):
             continue
-        # Without the right to make symlinks (the Windows default) the files are in snapshots, not in blobs.
+        # Without the right to make symlinks (the Windows default) the files are in snapshots, not blobs.
         for part in ("blobs", "snapshots"):
             for root, _dirs, names in os.walk(os.path.join(folder.path, part)):
                 for file in names:
@@ -249,8 +228,6 @@ def make_room(
     logger: Any = None,
     stopped: Callable[[], bool] = lambda: False,
 ) -> Optional[dict]:
-    """Frees pages until ``need_mib`` (times ``_LOAD_FACTOR``) are really free or ``stopped()``; what was done, or None
-    for nothing. Files of a model in use stay cached. Never raises."""
     if sys.platform != "win32" or not enabled() or not need_mib or int(need_mib) <= 0:
         return None
     while not _ROOM_LOCK.acquire(timeout = 0.25):
@@ -276,7 +253,6 @@ def make_room(
             if free >= want:
                 break
         if free < want and not stopped():
-            # Read again: other programs may have grown while the files were dropped.
             want = min(want, min(_memory_status_mib()) - _RESERVE_MIB)
             if free < want * _CLOSE_ENOUGH:
                 taken = _take_and_give_back(want, stopped)
@@ -317,9 +293,7 @@ def make_room_for_load(
     logger: Any = None,
     check: Optional[Callable[[], None]] = None,
 ) -> Optional[dict]:
-    """``make_room`` on a Radeon that shares the PC's memory. ``need_mib``: MiB on the card, or the memory plan;
-    ``target``: a device or a load's device target. ``check`` raises once the load is stopped: the step then ends early
-    and the error goes to the caller."""
+    """For a Radeon sharing PC memory. need_mib: MiB on card, or memory plan. check raises once load is stopped."""
     if sys.platform != "win32" or not enabled():
         return None
 
@@ -333,8 +307,12 @@ def make_room_for_load(
 
     done = None
     try:
+        from utils.hardware import rocm_windows_apu_own_memory
+
         from .host_pinning import rocm_is_integrated
-        if rocm_is_integrated(getattr(target, "torch_device", target)):
+
+        device = getattr(target, "torch_device", target)
+        if rocm_is_integrated(device) and rocm_windows_apu_own_memory(device) is None:
             if not isinstance(need_mib, (int, float)):
                 need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")
             done = make_room(need_mib, tuple(keep_repos), logger, stopped)

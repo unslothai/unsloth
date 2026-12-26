@@ -163,8 +163,7 @@ class TestSharedBasePhase:
 
     @pytest.mark.parametrize("skip_base", [False, True])
     def test_an_already_satisfied_file_still_spends_the_slot(self, tmp_path, skip_base):
-        """A skipped step must cost nothing but its progress slot: the denominator
-        cannot depend on how much of the install was already there."""
+        """A skipped step still takes a progress slot."""
         req = tmp_path / "base.txt"
         req.write_text(_EXTRA_PIN + "\n", encoding = "utf-8")
         installs, progress = self._run(req, skip_base = skip_base, satisfied = True)

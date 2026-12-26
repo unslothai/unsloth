@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows + NVIDIA: a server force-ended mid-compute can leave the card busy; open the card after such an end."""
+"""Windows + NVIDIA: a server force-ended mid-compute can leave the card busy until reopened."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-# The desktop app force-ends Studio 5 s after it asked it to close.
+# The desktop app force-ends Studio 5 s after asking it to close.
 IDLE_BUDGET_S = 2.0
-# llama.cpp's keep-alive kernel runs for 0.2 s after the last graph.
+# llama.cpp's keep-alive kernel runs 0.2 s after the last graph.
 _TAIL_S = 0.3
 _POLL_S = 0.025
 _WAKE_TIMEOUT_S = 3.0
@@ -29,7 +29,7 @@ _closing_until: Optional[float] = None
 _working: "Counter[object]" = Counter()
 _working_lock = threading.Lock()
 
-# cuInit alone does not end the busy state; a primary context does. All cards: the stopped server's mask is gone.
+# cuInit alone does not end the busy state; a primary context does. Wake all cards.
 _WAKE_CODE = """
 import ctypes
 cuda = ctypes.WinDLL("nvcuda.dll")

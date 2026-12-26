@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: every `torch.cuda.empty_cache()` is preceded by a device synchronize.
-
-Under expandable segments each stream owns its own segment, and releasing a page waits only on that
-segment's stream. FSDP2 allocates gathered weights and reduced gradients on side streams that the
-default stream reads, so an empty_cache that follows `zero_grad()` / `reshard()` with no host sync
-(`logging_steps > 1`) could unmap memory a queued optimizer / decode kernel still reads. The race
-itself needs a GPU; this checks the call order at both sites on CPU with the CUDA calls recorded."""
+"""With expandable segments, empty_cache without a device sync can unmap memory still being read."""
 
 import ast
 import inspect
@@ -80,7 +74,7 @@ def test_generate_gather_probe_synchronizes_before_empty_cache(cuda_log, monkeyp
     )
     monkeypatch.setattr(dist, "is_available", lambda: True)
     monkeypatch.setattr(dist, "is_initialized", lambda: True)
-    assert F._generate_streams_blocks(net) is False  # everything fits: whole gather
+    assert F._generate_streams_blocks(net) is False
     _assert_synced(cuda_log)
     assert cuda_log.index("mem_get_info") > cuda_log.index("empty_cache")
 
@@ -107,7 +101,6 @@ def test_unsharded_exit_synchronizes_before_empty_cache(cuda_log, monkeypatch):
 
 
 def test_no_bare_empty_cache_in_fsdp2_native():
-    """Any new empty_cache in this module must go through the synchronized helper."""
     tree = ast.parse(inspect.getsource(F))
     bare = []
     for fn in ast.walk(tree):

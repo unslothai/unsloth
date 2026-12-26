@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO / GRPO context parallelism shards Unsloth's Llama-style decoders only: MiniMax-M2 runs on main's
-generic Hugging Face Ulysses route and the MiniMax-M1 Lightning hybrid on its mixer route, so both must
-be refused there, while SFT accepts them and Llama-style RL stays accepted."""
-
 import types
 
 import pytest
@@ -24,7 +20,7 @@ def _trainer():
 
 
 def _rl(model, size = 2):
-    # What the DPO / GRPO patched __init__ runs: allow_fsdp2 (and so allow_hybrids) off.
+    # DPO / GRPO init leaves allow_fsdp2, and so allow_hybrids, off.
     return cp._check_cp_trainer(_trainer(), size, "ulysses", [model, None])
 
 
@@ -94,7 +90,6 @@ def _minimax_m2():
 def test_rl_and_sft_accept_real_minimax_m2():
     model = _minimax_m2()
     assert not cp._stateful_mixers(model)
-    # main's generic route: every attention layer goes through ALL_ATTENTION_FUNCTIONS.
     assert cp._generic_hf_attention(model)
     _sft(model)
     _rl(model)
@@ -136,13 +131,13 @@ def test_rl_hooks_sit_on_the_module_that_takes_the_input_ids():
     around = _named(vision_tower = torch.nn.Linear(4, 4), language_model = decoder())
     assert cp._decoders(_named(model = around, lm_head = torch.nn.Linear(4, 4))) == [around]
 
-    # The head beside the decoder: the module around it is the CausalLM itself.
+    # A head beside the decoder makes the module around it the CausalLM.
     text = decoder()
     assert cp._decoders(_named(language_model = text, lm_head = torch.nn.Linear(4, 4))) == [text]
 
 
 def test_dpo_router_loss_reaches_trls_own_head_behind_a_wrapped_forward(monkeypatch):
-    """models/rl.py wraps the forward TRL put on the model: the import in its body cannot be found by looking."""
+    """models/rl.py wraps TRL's forward, hiding the import in its body."""
     mixtral = pytest.importorskip("transformers.models.mixtral.modeling_mixtral")
     monkeypatch.setattr(mixtral, "load_balancing_loss_func", mixtral.load_balancing_loss_func)
 

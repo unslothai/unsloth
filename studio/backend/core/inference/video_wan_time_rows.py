@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 5B: one timestep row per latent frame instead of one per video token.
-
-diffusers gives this model a timestep per token so that a start frame can stay clean, and each becomes a row of 6 x 3072
-numbers that stays on the card for the whole step: 959 MiB per guidance branch at 1280x704x121, 1.1 GiB with the time
-embedding. All tokens of a latent frame share their timestep, start frame or not."""
-
 from __future__ import annotations
 
 import os
@@ -14,7 +8,7 @@ import types
 import weakref
 from typing import Any, Optional
 
-WAN_TIME_ROWS_ENV = "UNSLOTH_VIDEO_WAN_TIME_ROWS"  # "0": one row per token again
+WAN_TIME_ROWS_ENV = "UNSLOTH_VIDEO_WAN_TIME_ROWS"
 _PIPE = "_unsloth_wan_pipe"
 _FRAMES = "_unsloth_wan_frames"  # a scalar on the denoiser, as diffusion_multigpu mirrors onto a second card's copy
 _COUNTS = {"frame": 0, "token": 0}
@@ -34,8 +28,6 @@ def counts() -> dict:
 
 
 class FrameRows:
-    """[clips, frames, ...] values that diffusers' model and blocks use as if they were [clips, tokens, ...]."""
-
     __slots__ = ("rows",)
 
     def __init__(self, rows: Any) -> None:
@@ -48,9 +40,7 @@ class FrameRows:
         return tuple(FrameRows(part) for part in self.rows.chunk(chunks, dim = dim))
 
     def _onto(self, other: Any, op: str) -> Any:
-        if (
-            isinstance(other, (int, float)) or other.shape[1] == 1
-        ):  # ``1 + scale``, or the block's own table
+        if isinstance(other, (int, float)) or other.shape[1] == 1:
             return FrameRows(getattr(self.rows, op)(other))
         grid = other.unflatten(1, (self.rows.shape[1], -1))
         return getattr(grid, op)(self.rows.unsqueeze(2)).flatten(1, 2)
@@ -71,8 +61,7 @@ for _name in ("to", "float", "squeeze", "unsqueeze", "unflatten"):
 
 
 def _note_frames(dit: Any, _args: tuple, kwargs: dict) -> None:
-    """Forward pre-hook: the number of latent frames when all tokens of each share their timestep, else 0. Read here
-    because a CUDA graph may hold the embedder, and a graph cannot wait for the card."""
+    """Note the latent frame count if each frame's tokens share a timestep, else 0; a CUDA graph can't wait here."""
     latents, timestep = kwargs.get("hidden_states"), kwargs.get("timestep")
     frames = 0
     if enabled() and getattr(latents, "ndim", 0) == 5 and getattr(timestep, "ndim", 0) == 2:
@@ -86,12 +75,11 @@ def _note_frames(dit: Any, _args: tuple, kwargs: dict) -> None:
 
 
 def _blocks_take(pipe: Any) -> str:
-    """How this load's blocks take one row per frame: "tensor", "object" (FrameRows), or "" for one row per token."""
     from .video_wan_fused import is_installed
 
     if is_installed():
         return "tensor"
-    # diffusers' own block takes a FrameRows, but a compiled block, a CUDA graph or a second card take tensors only.
+    # A compiled block, a CUDA graph or a second card take tensors only.
     from .diffusion_cfg_batch import compiled_denoiser
     from .diffusion_layer_split import is_layer_split
 
@@ -105,13 +93,11 @@ def _blocks_take(pipe: Any) -> str:
 
 
 def holds_frame_rows(pipe: Any) -> bool:
-    """For the memory price of a request."""
     embedder = getattr(getattr(pipe, "transformer", None), "condition_embedder", None)
     return enabled() and _PIPE in getattr(embedder, "__dict__", {}) and bool(_blocks_take(pipe))
 
 
 def _frames(embedder: Any) -> tuple:
-    """(latent frames to hold one row each for, or 0 for one row per token, how the blocks take them)."""
     from .diffusion_compiling import is_compiling
 
     pipe = embedder.__dict__[_PIPE]()
@@ -131,9 +117,7 @@ def _embed(
     encoder_hidden_states_image: Any = None,
     timestep_seq_len: Optional[int] = None,
 ) -> tuple:
-    """``WanTimeTextImageEmbedding.forward``, its timestep outputs cut to one row per latent frame. The layers still run
-    per token: on a card, a product over few rows rounds differently than one over all of them. That moment, before the
-    first block, stays below the blocks' own peak."""
+    """Cut timestep outputs to one row per frame; layers run per token, as fewer rows round differently on a card."""
     temb, projected, *text = type(self).forward(
         self,
         timestep,
@@ -155,7 +139,7 @@ def _embed(
 
 
 def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
-    """Per load, before offload hooks attach (they capture the embedder's forward)."""
+    """Call before offload hooks attach: they capture the embedder's forward."""
     dit = getattr(pipe, "transformer", None)
     embedder = getattr(dit, "condition_embedder", None)
     if (

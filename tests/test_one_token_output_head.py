@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The output head for one answer: a one-row matrix product on the Radeon where the matrix-vector product was measured
-slow, the matrix-vector product elsewhere, and the same logits."""
+"""gemm head is used where the Radeon's matrix-vector product was measured slow."""
 
 import time
 import types

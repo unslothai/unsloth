@@ -1,4 +1,4 @@
-"""Regression tests for the offline `scripts/lockfile_supply_chain_audit.py`."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ def _run_auditor(
 
 
 def test_malicious_lockfile_exits_1(tmp_path):
-    """Non-registry URL + IOC substring + missing integrity hash -> auditor exits 1."""
     fixture = FIXTURES / "malicious_lockfile.json"
     assert fixture.is_file()
     proc = _run_auditor(root = tmp_path, npm_lockfiles = [fixture])
@@ -54,7 +53,7 @@ def test_malicious_lockfile_exits_1(tmp_path):
     assert "non-registry-resolved-url" in combined
     assert "missing-integrity-hash" in combined
     assert "known-ioc-string" in combined
-    # IOC built at runtime so CodeQL's url-substring-sanitization rule does not false-positive.
+    # The IOC is built at runtime to avoid a CodeQL url-substring-sanitization false positive.
     _ioc_host = "filev2." + "getsession.org"
     assert _ioc_host in combined
 
@@ -70,7 +69,6 @@ def test_clean_lockfile_exits_0(tmp_path):
 
 
 def test_audit_npm_lockfile_direct_call_findings():
-    """In-process audit_npm_lockfile() returns the same findings as the subprocess."""
     findings = lsa.audit_npm_lockfile(FIXTURES / "malicious_lockfile.json")
     kinds = {f.kind for f in findings}
     assert "non-registry-resolved-url" in kinds
@@ -87,7 +85,6 @@ _MAY12_IOCS = (
 
 
 def test_npm_ioc_strings_contains_may11_baseline():
-    """May-11 wave IOCs must remain in NPM_IOC_STRINGS (baseline)."""
     iocs = set(lsa.NPM_IOC_STRINGS)
     for needle in (
         "router_init.js",
@@ -113,7 +110,6 @@ def test_npm_ioc_strings_contains_may12_additions():
     reason = "Fork 1 (BLOCKED_NPM_VERSIONS in auditor) not merged yet",
 )
 def test_lockfile_auditor_blocked_versions_match_scanner():
-    """Auditor's BLOCKED_NPM_VERSIONS must mirror the scanner's table verbatim."""
     from scripts import scan_npm_packages as snp
     assert (
         lsa.BLOCKED_NPM_VERSIONS == snp.BLOCKED_NPM_VERSIONS
@@ -137,7 +133,6 @@ checksum = "0000000000000000000000000000000000000000000000000000000000000000"
 
 
 def test_malicious_cargo_lockfile_refused(tmp_path):
-    """git+https:// Cargo source trips non-registry-cargo-source; --strict makes it blocking."""
     lockfile = tmp_path / "Cargo.lock"
     lockfile.write_text(_MALICIOUS_CARGO_LOCK)
     proc = _run_auditor(
@@ -153,7 +148,6 @@ def test_malicious_cargo_lockfile_refused(tmp_path):
 
 
 def test_malicious_cargo_lockfile_default_mode_blocks(tmp_path):
-    """Default mode refuses a non-registry cargo source; provenance blocks without --strict."""
     lockfile = tmp_path / "Cargo.lock"
     lockfile.write_text(_MALICIOUS_CARGO_LOCK)
     proc = _run_auditor(
@@ -171,7 +165,6 @@ def test_malicious_cargo_lockfile_default_mode_blocks(tmp_path):
 
 
 def test_provenance_kinds_block_by_default():
-    """The four provenance/integrity kinds must stay in BLOCKING_KINDS."""
     for kind in (
         "non-registry-resolved-url",
         "missing-integrity-hash",
@@ -182,8 +175,7 @@ def test_provenance_kinds_block_by_default():
 
 
 def test_non_registry_npm_tarball_blocks_by_default(tmp_path):
-    """A file: tarball with a valid-looking integrity must not pass the default audit,
-    or `npm ci` runs its lifecycle scripts on the runner."""
+    """A file: tarball with valid-looking integrity would let `npm ci` run its lifecycle scripts."""
     lockfile = tmp_path / "package-lock.json"
     lockfile.write_text(
         json.dumps(
@@ -219,11 +211,10 @@ def test_audit_cargo_lockfile_direct_call(tmp_path):
 
 
 def test_gha_escape_collapses_finding_to_one_line():
-    """_gha_escape() encodes \\n/\\r/% so GHA annotations aren't truncated; % must escape first."""
     assert lsa._gha_escape("a\nb\nc") == "a%0Ab%0Ac"
     assert lsa._gha_escape("a\rb") == "a%0Db"
     assert lsa._gha_escape("100%") == "100%25"
-    # Order regression: `%` must escape before `\n`, else escapes double-encode.
+    # `%` must be escaped before ` `, else escapes double-encode.
     assert lsa._gha_escape("a%b\nc") == "a%25b%0Ac"
 
     f = lsa.Finding(
@@ -241,7 +232,6 @@ def test_gha_escape_collapses_finding_to_one_line():
 
 
 def test_blocking_finding_emitted_as_single_line_annotation(tmp_path):
-    """The ::error:: annotation must be one physical line (%0A-escaped)."""
     lockfile = tmp_path / "Cargo.lock"
     lockfile.write_text(_MALICIOUS_CARGO_LOCK)
     proc = _run_auditor(
@@ -252,7 +242,6 @@ def test_blocking_finding_emitted_as_single_line_annotation(tmp_path):
     error_lines = [line for line in proc.stderr.splitlines() if line.startswith("::error::")]
     assert error_lines, f"expected at least one ::error:: annotation; stderr was:\n{proc.stderr}"
     for line in error_lines:
-        # One physical line: kind/package/detail joined via %0A, not split.
         assert "%0A" in line, (
             f"::error:: line has no %0A escape; multi-line text "
             f"would be truncated by GH Actions:\n{line}"
@@ -263,8 +252,7 @@ def test_blocking_finding_emitted_as_single_line_annotation(tmp_path):
 
 
 def test_advisory_finding_emitted_as_single_line_annotation(tmp_path):
-    """The advisory ::warning:: path stays %0A-escaped too. `missing-resolved-url` is
-    incompleteness, not a fetchable source, so it stays advisory."""
+    """`missing-resolved-url` is incompleteness, not a fetchable source, so it stays advisory."""
     lockfile = tmp_path / "package-lock.json"
     lockfile.write_text(
         json.dumps(
@@ -292,7 +280,6 @@ def test_advisory_finding_emitted_as_single_line_annotation(tmp_path):
 
 
 def test_skip_env_var_with_short_value_rejected(tmp_path):
-    """SF4: a short/boolean UNSLOTH_LOCKFILE_AUDIT_SKIP is rejected; a real justification is honored."""
     fixture = FIXTURES / "clean_lockfile.json"
 
     env_bad = {**os.environ, "UNSLOTH_LOCKFILE_AUDIT_SKIP": "1"}
@@ -367,12 +354,7 @@ def test_skip_env_var_with_short_value_rejected(tmp_path):
         )
 
 
-# Followups for #5604: unsupported lockfile versions block, the skip warning is escaped,
-# and the audit runs before npm install.
-
-
 def test_unsupported_lockfile_version_blocks_default(tmp_path):
-    """Unsupported lockfile versions must block by default, so a downgraded v1 lockfile cannot exit 0."""
     p = tmp_path / "package-lock.json"
     p.write_text(
         "{\n"
@@ -393,17 +375,14 @@ def test_unsupported_lockfile_version_blocks_default(tmp_path):
 
 
 def test_blocking_kinds_contains_unsupported_lockfile_version():
-    """unsupported-lockfile-version must stay in BLOCKING_KINDS, or the downgrade bypass returns."""
     assert "unsupported-lockfile-version" in lsa.BLOCKING_KINDS
 
 
 def test_skip_env_warning_escapes_workflow_command_injection(tmp_path):
-    """UNSLOTH_LOCKFILE_AUDIT_SKIP is attacker-controlled; both branches must pass it to _gha_escape."""
     fixture = FIXTURES / "clean_lockfile.json"
 
     def _physical_lines_starting_with_double_colon(stderr: str) -> list[str]:
-        # GitHub Actions parses workflow commands per physical line; only lines starting with ::
-        # after leading whitespace count as annotations, so any extra one is injected.
+        # GitHub Actions parses commands per line, so any extra line starting with :: is injected.
         return [ln for ln in stderr.splitlines() if ln.lstrip().startswith("::")]
 
     injected_bad = "%inject\n::error::bad"
@@ -422,7 +401,6 @@ def test_skip_env_warning_escapes_workflow_command_injection(tmp_path):
         timeout = 30,
         env = env_a,
     )
-    # The stripped value is not a booleanish token, so the skip is accepted; rc 0.
     assert proc_a.returncode == 0
     assert "%0A" in proc_a.stderr and "%25" in proc_a.stderr, (
         "skip value containing \\n and %% must be %0A / %25 escaped; "
@@ -434,7 +412,7 @@ def test_skip_env_warning_escapes_workflow_command_injection(tmp_path):
         f"::warning::); injection split the message into: {cmd_lines_a}"
     )
 
-    # The plain '1' case carries no control character, so it cannot tell escaped from unescaped.
+    # A plain '1' has no control character, so it cannot tell escaped from unescaped.
     injected_short = "1\n%"
     env_b = {**os.environ, "UNSLOTH_LOCKFILE_AUDIT_SKIP": injected_short}
     proc_b = subprocess.run(
@@ -475,13 +453,11 @@ def test_skip_env_warning_escapes_workflow_command_injection(tmp_path):
 
 
 def test_audit_runs_before_npm_install_in_consumer_workflows():
-    """Each job running npm install or npm ci on an audited lockfile must audit it before that install"""
     import re
 
     import yaml
 
-    # The Linux jobs call `python3`; the Windows and macOS jobs pin an interpreter with setup-python and call `python`.
-    # Same audit.
+    # Linux jobs call `python3`; Windows and macOS jobs call `python` from setup-python.
     audit_re = re.compile(r"\bpython3?\s+scripts/lockfile_supply_chain_audit\.py\b")
     install_re = re.compile(r"\bnpm\s+(?:install|ci)\b")
 
@@ -494,7 +470,7 @@ def test_audit_runs_before_npm_install_in_consumer_workflows():
         for job_id, job in (doc.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
-            # (step index, offset within step) so an audit and install in one step are still ordered.
+            # (step index, offset in step) orders an audit and an install within one step.
             audited_at = None
             for index, step in enumerate(job.get("steps") or []):
                 run = step.get("run") if isinstance(step, dict) else None

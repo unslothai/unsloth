@@ -37,7 +37,6 @@ export interface NpuCatalog {
   phases: Record<string, NpuDownloadPhase>;
   enable: () => Promise<void>;
   download: (model: NpuModel) => Promise<boolean>;
-  /** Toasts the memory warning for a model that may not fit; never blocks. */
   warnMemory: (model: NpuModel) => void;
   cancel: (model: NpuModel) => Promise<void>;
   remove: (model: NpuModel) => Promise<void>;
@@ -63,7 +62,7 @@ export function useNpuCatalog(
 
   useEffect(() => {
     if (!ready) return;
-    // This listing can run a pending upgrade: re-read status for its versions, or for Try again.
+    // This listing can run a pending upgrade, so re-read status afterwards for its versions, or for Try again.
     void refreshNpuModels().then(() =>
       getNpuStatus().then(
         (next) => statusChange.current?.(next),

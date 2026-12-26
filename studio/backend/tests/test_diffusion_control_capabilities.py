@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the Images page is told about the loaded model's Guidance, Negative prompt and Live preview controls: each
-status field must agree with what the engine actually does with the value."""
-
 from __future__ import annotations
 
 import pytest
@@ -26,7 +23,6 @@ def test_diffusers_negative_threshold_is_where_the_negative_prompt_engages(fam):
 
 @pytest.mark.parametrize("fam", _FAMILIES, ids = lambda f: f.name)
 def test_native_negative_threshold_is_where_sd_cpp_runs_cfg(fam):
-    # sd.cpp drops the negative prompt unless _map_guidance gives a cfg above 1.
     threshold = sd_cpp_backend._negative_prompt_guidance_threshold(fam)
     if threshold is None:
         assert fam.name in sd_cpp_backend._EMBEDDED_GUIDANCE_FAMILIES
@@ -43,8 +39,7 @@ def test_flux3_thresholds_are_one():
 
 
 def test_only_the_guidance_distilled_graphs_ignore_guidance_as_a_family():
-    # Flux3DistilledModularPipeline has no guider, so diffusion_flux3._set_guidance drops the value; MiniMax-H3-Image
-    # is guidance-distilled to 6 PDD steps and only takes guidance 1.
+    # Flux3 distilled drops guidance; MiniMax takes only 1.
     assert [f.name for f in _FAMILIES if not f.uses_guidance] == [
         "flux.3-klein",
         "minimax-h3-image",
@@ -56,10 +51,10 @@ def test_only_the_guidance_distilled_graphs_ignore_guidance_as_a_family():
     [
         ("flux.3-klein", False, False),
         ("flux.3-klein-base", False, True),
-        # Flux2KleinPipeline.do_classifier_free_guidance is False whenever config.is_distilled.
+        # Flux2Klein CFG is off if config.is_distilled.
         ("flux.2-klein", True, False),
         ("flux.2-klein", False, True),
-        # Krea 2 Turbo's is_distilled only moves the scheduler shift; it still runs CFG.
+        # Krea 2 Turbo's is_distilled only moves the shift.
         ("krea-2", True, True),
     ],
 )

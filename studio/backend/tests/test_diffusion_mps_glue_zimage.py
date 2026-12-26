@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image on the MPS glue: the attention processor's q / k RMSNorm + complex RoPE run as one fused launch.
-
-CPU only: the Metal kernel is replaced by an emulation that reads its buffers as the shader does."""
+"""CPU only: an emulation reads the buffers as the Metal shader does."""
 
 from __future__ import annotations
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP for Gemma 4 text models on CPU gloo ranks: fp64 parity and the per-layer head split."""
-
 import copy
 import os
 import tempfile
@@ -303,7 +301,7 @@ def _model_case(
             grad, expected, rtol = 1e-5, atol = 1e-6, msg = lambda m: f"{name}: {m}"
         )
         assert _grad_status(grad) == _grad_status(expected), name
-    # Large eps: Gemma 4's RMSNorm runs in float32 even under float64, so gradients carry float32 rounding.
+    # Large eps: Gemma 4's RMSNorm runs in float32, so gradients carry float32 rounding.
     for net in (reference, model):
         trainable = [p for p in net.parameters() if p.requires_grad]
         torch.optim.AdamW(trainable, lr = 1e-3, eps = 1e-3, weight_decay = 0.1).step()
@@ -409,8 +407,7 @@ def test_gemma4_global_layer_heads_that_cannot_split_refuse_before_any_collectiv
 
 
 def test_gemma4_unused_global_kv_count_does_not_refuse():
-    """A global KV count no layer uses (transformers forces Gemma 4's last layer global, so only hand-built
-    or remote configs get here) must not refuse layers that split."""
+    """A global KV count that no layer uses must not refuse layers that split."""
     sliding = types.SimpleNamespace(num_attention_heads = 6, num_key_value_heads = 6)
     per_layer = types.SimpleNamespace(
         num_attention_heads = 6,
@@ -464,7 +461,7 @@ def test_gemma4_generic_route_gates(monkeypatch):
     assert "sliding" in _check(model, allow_hybrids = False)
     monkeypatch.undo()
     multimodal = _model("mm_e2b", dtype = torch.float32)
-    # CP batches are text only: vision and audio towers get no CP hooks; text attention does.
+    # CP batches are text only: vision and audio towers get no CP hooks.
     _manager(2, None, local = 0).attach_attention_hooks(multimodal)
     hooked = {
         name
@@ -494,8 +491,6 @@ def test_gemma4_generic_route_gates(monkeypatch):
     text.layer_types = ["chunked_attention"] * 4
     assert cp._unsupported_attention(text, "ulysses", generic = True) == "chunked_attention layers"
 
-
-# A head_dim flash-attn cannot run fails under CP as in one process (no silent switch to SDPA).
 
 _FLASH_MAX_HEAD_DIM = 256  # flash-attn 2's forward / backward limit
 

@@ -236,8 +236,7 @@ def test_opt_out(monkeypatch):
 
 
 def _scope_entries(fn) -> list:
-    """`_NonFlexGenerate(...)` calls in `fn` whose first argument is `self`, by AST so extra keyword
-    arguments (flex_decode = ...) or a reflow do not hide the scope."""
+    """Matched by AST so extra keywords or a reflow don't hide the scope."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     return [
         node

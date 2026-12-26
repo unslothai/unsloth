@@ -143,7 +143,6 @@ test("a lone gguf is a model drop", () => {
     kind: "model",
     path: "C:/models/qwen.gguf",
   });
-  // Extension casing comes from the filesystem, not from us.
   assert.equal(classifyDropPaths(["/models/Qwen.GGUF"]).kind, "model");
 });
 
@@ -222,11 +221,9 @@ test("native chat drops every Office, Outlook and saved-page type into the compo
     );
   for (const extension of office) {
     const path = `/docs/Report${extension.toUpperCase()}`;
-    // Browser readers take .xlsx/.xlsm/.pptx; the server-document adapter reads the rest.
     assert.equal(classifyDropPaths([path]).kind, "docs", path);
     assert.equal(isComposerAttachmentName(path), true, path);
   }
-  // Types with a composer adapter keep going to the composer.
   for (const ext of [".odt", ".rtf", ".epub", ".eml", ".docm"]) {
     assert.ok(isComposerAttachmentName(`/docs/a${ext}`), ext);
   }
@@ -872,7 +869,6 @@ test("valid UTF-8 keeps its own decoding", async () => {
 });
 
 test("a preview cut mid-character stays UTF-8", () => {
-  // A bounded preview can cut a character, which is truncation, not a legacy encoding.
   const full = new TextEncoder().encode("caf\u00e9");
   const cut = full.subarray(0, full.length - 1);
   assert.equal(decodeTextAttachmentBytes(cut, "notes.txt", true), "caf");
@@ -935,7 +931,6 @@ test("a folded Content-Type header still yields its charset", async () => {
 });
 
 test("a UTF-8 email is not remapped by a stale declaration", async () => {
-  // The charset is only a fallback for bytes UTF-8 rejects.
   const eml = new TextEncoder().encode(
     "Content-Type: text/plain; charset=ISO-8859-1\r\n\r\nCaf\u00e9 \u2014 na\u00efve",
   );
@@ -971,7 +966,6 @@ test("the browser text cap matches the native one", () => {
 });
 
 test("a text attachment is read once, not once per stage", async () => {
-  // Sending reuses the attach-time decode instead of rereading the file.
   const file = new File(["hello"], "notes.txt");
   let reads = 0;
   const real = file.arrayBuffer.bind(file);
@@ -1002,8 +996,7 @@ test("both attachment stages go through the decode-once path", () => {
 });
 
 test("every basename the picker claims is one the drop paths accept", () => {
-  // assistant-ui derives the extension as `.${name.split(".").pop()}`, so "README" matches
-  // ".readme" and ".gitignore" matches ".gitignore". A drop of the same file has to agree.
+  // assistant-ui reads "README" as extension ".readme", and a dropped file must agree.
   const accept = TEXT_ATTACHMENT_ACCEPT.split(",");
   for (const name of [
     "Dockerfile",
@@ -1032,7 +1025,7 @@ test("every basename the picker claims is one the drop paths accept", () => {
     assert.equal(isTextAttachmentName(name), true, `${name} is droppable`);
     assert.equal(classifyDropPaths([`/repo/${name}`]).kind, "docs", name);
   }
-  // Unlisted names stay out of both, rather than being widened; .env usually holds secrets.
+  // Unlisted names are not widened into drops; .env usually holds secrets.
   for (const name of ["notes", ".env", ".DS_Store", "notes(1)", ".env (1)", "copy", "(1)", "notes.txt(1)"]) {
     assert.equal(isTextAttachmentName(name), false, name);
     assert.equal(classifyDropPaths([`/repo/${name}`]).kind, "unsupported", name);
@@ -1077,7 +1070,6 @@ test("a multipart message whose parts agree is decoded with that charset", async
 });
 
 test("a vCard property charset is honoured like an email's", async () => {
-  // vCard 2.1 puts the encoding on the property rather than in a header.
   const vcf = new Uint8Array([
     ...new TextEncoder().encode(
       "BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=windows-1252:Caf",
@@ -1107,7 +1099,6 @@ test("compare mode takes the same audio files the chat composer does", () => {
 });
 
 test("a declaration past the first pages is not missed", async () => {
-  // Any prefix cutoff can miss a later message's charset, so scan the already-capped file.
   const enc = new TextEncoder();
   const mbox = new Uint8Array([
     ...enc.encode(
@@ -1137,7 +1128,6 @@ test("a declaration past the first pages is not missed", async () => {
 });
 
 test("a header-shaped line in the body is not a declaration", async () => {
-  // Body lines in quoted mail can start with "Content-Type:" and must not count.
   const eml = new Uint8Array([
     ...new TextEncoder().encode(
       "Content-Type: text/plain; charset=ISO-8859-1\r\n\r\n" +
@@ -1212,7 +1202,6 @@ test("a vCard charset in a value is not a property parameter", async () => {
 });
 
 test("each vCard property is read under its own declared charset", async () => {
-  // CHARSET is a per-property parameter in vCard.
   const enc = new TextEncoder();
   const vcf = new Uint8Array([
     ...enc.encode("BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=windows-1252:Caf"),
@@ -1246,7 +1235,6 @@ test("a folded value keeps the charset of the property above it", async () => {
 });
 
 test("a vCard naming a charset it does not hold is still refused", async () => {
-  // The per-property read only wins when it can account for every value.
   const enc = new TextEncoder();
   const vcf = new Uint8Array([
     ...enc.encode("BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=utf-8:Caf"),
@@ -1303,7 +1291,6 @@ test("an XML prolog encoding is honoured for every XML dialect", async () => {
       `${name} decodes under its declared encoding`,
     );
   }
-  // A prolog only counts at the start of the document, where the spec puts it.
   const late = new Uint8Array([
     ...enc.encode('# notes\n<?xml version="1.0" encoding="windows-1252"?>\nCaf'),
     0xe9,
@@ -1315,7 +1302,7 @@ test("an XML prolog encoding is honoured for every XML dialect", async () => {
 });
 
 test("the tracker magic tables agree, and cover ProTracker's second marker", async () => {
-  // Hand-mirrored with Rust; !PM! at offset 1080 was missing from both lists.
+  // This magic table is hand-mirrored with Rust.
   const rust = readText("../../src-tauri/src/native_path_policy.rs");
   const table = rust.match(
     /const TRACKER_MOD_MAGICS: &\[&\[u8; 4\]\] = &\[([\s\S]*?)\];/,
@@ -1349,8 +1336,7 @@ test("the tracker magic tables agree, and cover ProTracker's second marker", asy
 });
 
 test("a charset with no decoder here is reported, not swallowed", async () => {
-  // The composer only toasts UndecodableTextError; ISO-2022-KR/CN and HZ map to "replacement",
-  // which TextDecoder refuses.
+  // The composer only toasts UndecodableTextError, so an undecodable charset must raise it.
   for (const charset of ["ISO-2022-KR", "HZ-GB-2312", "ISO-2022-CN", "cp437"]) {
     const card = new File(
       [`BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=${charset}:name\r\nEND:VCARD\r\n`],
@@ -1372,7 +1358,6 @@ test("a charset with no decoder here is reported, not swallowed", async () => {
 });
 
 test("a declared charset is decoded as strictly as an undeclared one", async () => {
-  // Declared-charset paths must decode strictly, not with replacement characters.
   const enc = new TextEncoder();
   const broken = [0xc3, 0x28]; // a lead byte followed by an invalid continuation
   for (const [name, head] of [
@@ -1549,8 +1534,7 @@ test("the composer adapter reads the shared text accept list", () => {
   );
 });
 
-// Mirrors `bmff_box` and `three_gp_with_tracks` in native_intents.rs.
-// Typed Uint8Array<ArrayBuffer> because BlobPart rejects SharedArrayBuffer views.
+// Mirrors native_intents.rs; BlobPart rejects SharedArrayBuffer views, hence Uint8Array<ArrayBuffer>.
 function bmffBox(kind: string, payload: Uint8Array): Uint8Array<ArrayBuffer> {
   const boxed = new Uint8Array(8 + payload.length);
   new DataView(boxed.buffer).setUint32(0, boxed.length);
@@ -1768,7 +1752,6 @@ function watchReads(file: File): Array<[number, number]> {
 }
 
 test("only the track table is read, not the samples beside it", async () => {
-  // Read only the handlers, not the whole clip, to bound memory.
   const file = threeGpFile("voice.3gp", ["soun"], 2 * 1024 * 1024);
   const reads = watchReads(file);
 
@@ -1950,7 +1933,6 @@ test("a card whose value breaks its declaration still reads as one unit", async 
 });
 
 test("a folded boundary parameter is still a boundary", async () => {
-  // Header continuation lines must be unfolded or part headers are never scanned.
   const enc = new TextEncoder();
   const eml = new Uint8Array([
     ...enc.encode(
@@ -1983,7 +1965,6 @@ test("a nested boundary stops being one after its multipart closes", async () =>
 });
 
 test("two spellings of one encoding are one declaration", async () => {
-  // windows-1252, CP1252 and latin1 are one decoder, not multiple charsets.
   const enc = new TextEncoder();
   for (const [first, second] of [
     ["windows-1252", "CP1252"],
@@ -2072,7 +2053,6 @@ test("the audio reference picker reads a 3GP recording's tracks", async () => {
 });
 
 test("only a real charset parameter is a charset declaration", async () => {
-  // A filename may contain "name="-like text, so match the real parameter.
   const enc = new TextEncoder();
   const named = new Uint8Array([
     ...enc.encode(
@@ -2115,7 +2095,6 @@ test("only a real charset parameter is a charset declaration", async () => {
 });
 
 test("a truncated vCard preview reads per property too", async () => {
-  // The preview decodes a prefix but must render the same as the sent attachment.
   const enc = new TextEncoder();
   const vcf = new Uint8Array([
     ...enc.encode("BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=windows-1252:Caf"),
@@ -2157,7 +2136,6 @@ test("a 3GP is inspected however large the surface taking it allows", async () =
 });
 
 test("a boundary counts only on the header that owns the parts", async () => {
-  // Only a multipart Content-Type boundary registers a delimiter, not any quoted filename.
   const enc = new TextEncoder();
   const eml = new Uint8Array([
     ...enc.encode(
@@ -2190,7 +2168,6 @@ test("a boundary counts only on the header that owns the parts", async () => {
 });
 
 test("a preview finds a declaration that sits past its own slice", async () => {
-  // Find the declaration in the whole file, not just the bounded preview prefix.
   const enc = new TextEncoder();
   const comment = new Uint8Array([
     ...enc.encode("# "),
@@ -2400,7 +2377,6 @@ test("a card every property of which reads still decodes per property", async ()
 });
 
 test("a processing instruction is not read as the document's declaration", async () => {
-  // `xml-stylesheet`/`xml-model` share the prefix with a declaration and must not count.
   const doc =
     '<?xml-stylesheet type="text/xsl" href="s.xsl" encoding="windows-1252"?>\n' +
     "<note>café naïve</note>\n";

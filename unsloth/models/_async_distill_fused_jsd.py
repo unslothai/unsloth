@@ -27,9 +27,7 @@ _TRL_DIGESTS = {
 }
 
 _logger = logging.getLogger(__name__)
-# torch 2.12-2.14 Dynamo fails tracing a checkpointed chunk loop of more than one chunk ("lift_tracked_freevar_to_input
-# should not be called on root SubgraphTracer"; fixed in 2.15). There a compiled call longer than one chunk stays a
-# graph break running eagerly; every other compiled call traces the chunk loop as one graph.
+# torch 2.12-2.14 Dynamo fails tracing a checkpointed loop of more than one chunk; fixed in 2.15.
 _TORCH_VERSION = tuple(
     int(v) for v in torch.__version__.split("+")[0].split(".")[:2] if v.isdigit()
 )
@@ -202,8 +200,7 @@ def _fused_jsd_loss(
     ids = torch.where(candidate_mask, target_ids, torch.full_like(target_ids, -1))
     exact_tail = add_tail_bucket and _takes_tail(kernel)
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
-        # The entropy metric rides the score pass's vocabulary tiles (one projection fewer) when zoo offers it. A row
-        # without a valid candidate skips that pass, so such a batch (TRL drops empty supports) keeps the metric pass.
+        # The entropy metric reuses the score pass, which rows with no valid candidate skip; then it needs its own pass.
         joined = (
             os.environ.get("UNSLOTH_ASYNC_DISTILL_JOIN_ENTROPY", "1") != "0"
             and _takes_kwarg(kernel, "return_score_entropy")
@@ -317,9 +314,7 @@ def _fused_jsd_loss(
 
 
 def _traced_chunk_loss(module, args, chunk_size):
-    # TRL's _chunked_jsd_loss (digest pinned) under compile: the same checkpointed chunks and sums, but iterating a
-    # ceil-div chunk count. TRL's range(0, n, chunk_size) makes Dynamo specialize n (a recompile per token count);
-    # the chunk count only guards n's chunk range.
+    # TRL's range(0, n, chunk_size) makes Dynamo recompile per token count.
     hidden_valid, lm_head_weight, lm_head_bias, logit_scale, final_logit_softcapping = args[:5]
     target_ids, teacher_target_logps, valid_candidate_mask, beta, temperature = args[5:10]
     add_tail_bucket, teacher_id_idx, num_teachers = args[10:13]

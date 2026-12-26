@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 4-bit out_proj inside nn.MultiheadAttention (granite-vision's SigLIP pooling head, #2672) must run."""
+"""A 4-bit out_proj inside nn.MultiheadAttention must run (#2672)."""
 
 import pytest
 import torch
@@ -58,7 +58,6 @@ def test_packed_out_proj_fails_then_runs_after_dequant():
     assert torch.equal(out_proj.weight, expected)
     assert out_proj.bias is packed.bias
     assert torch.isfinite(_attend(head.attention)).all()
-    # The sibling Linear is untouched and a second pass is a no-op.
     assert type(head.mlp) is torch.nn.Linear
     assert _dequantize_multihead_attention_out_proj(head) == 0
 

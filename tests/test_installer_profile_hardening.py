@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install.ps1 must not inherit user profile state: strict mode, defaults, native errors, aliases."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ STUDIO_COMMAND = REPO_ROOT / "unsloth_cli" / "commands" / "studio.py"
 
 
 def _framed(record: str, *, banner: str = "") -> str:
-    """What the probe child really prints: the framed record, plus whatever the profile said."""
     from unsloth_cli.commands import studio as studio_cmd
     return f"{banner}{studio_cmd._PROXY_PROBE_BEGIN}\n{record}\n{studio_cmd._PROXY_PROBE_END}\n"
 
@@ -37,7 +34,6 @@ def _install_ps1() -> str:
 
 
 def _locate(haystack: str, needle: str, what: str) -> int:
-    """str.index, but a removed anchor reads as a failed guard rather than a ValueError."""
     index = haystack.find(needle)
     if index < 0:
         pytest.fail(f"install.ps1 no longer contains {what}: {needle!r}")
@@ -45,7 +41,6 @@ def _locate(haystack: str, needle: str, what: str) -> int:
 
 
 def _extract_function(name: str) -> str:
-    """install.ps1's own function text, verbatim, so these tests cannot drift from it."""
     src = _install_ps1()
     start = _locate(src, f"    function {name} {{", f"the {name} helper")
     end = _locate(src[start:], "\n    }\n", f"the end of {name}") + start
@@ -53,14 +48,12 @@ def _extract_function(name: str) -> str:
 
 
 def _code_only() -> str:
-    """Blanks comment lines so ordering checks judge only what executes, not mentions in comments."""
     return "\n".join(
         "" if line.lstrip().startswith("#") else line for line in _install_ps1().splitlines()
     )
 
 
 def _extract_prologue() -> str:
-    """The profile-hardening block, from its opening comment through the last $script: reset."""
     src = _install_ps1()
     start = _locate(src, "    # The user's PowerShell profile has already run", "the prologue")
     end = _locate(src[start:], "$script:UnslothVerbose = ($env:UNSLOTH_VERBOSE", "the prologue end")
@@ -68,8 +61,7 @@ def _extract_prologue() -> str:
 
 
 def _ps_literal(value: object) -> str:
-    """A single-quoted PowerShell literal. Doubling escapes an apostrophe, which a Windows
-    account named O'Brien puts in tmp_path; unsloth_cli/commands/studio.py does the same."""
+    """Doubling escapes an apostrophe, which a Windows user like O'Brien puts in tmp_path."""
     return "'" + str(value).replace("'", "''") + "'"
 
 
@@ -87,7 +79,6 @@ def test_prologue_neutralizes_profile_state():
 
 
 def test_proxy_defaults_are_carried_across_rather_than_dropped():
-    """Dropping proxy defaults strands hosts whose only python.org route is the profile proxy."""
     block = _extract_prologue()
     assert (
         ":Proxy(Credential|UseDefaultCredentials)?$" in block
@@ -95,7 +86,6 @@ def test_proxy_defaults_are_carried_across_rather_than_dropped():
 
 
 def test_profile_hardening_precedes_every_use_it_protects():
-    """Hardening must precede the first in-process use it protects; presence alone protects nothing."""
     code = _code_only()
     strict_idx = _locate(code, "Set-StrictMode -Off", "the strict-mode pin")
     defaults_idx = _locate(code, "$PSDefaultParameterValues = $_UnslothKeptDefaults", "the filter")
@@ -117,9 +107,8 @@ def test_profile_hardening_precedes_every_use_it_protects():
 
 
 def test_script_scoped_uv_state_is_reset_per_invocation():
-    """Same hazard as $script:IsIntelXpu: under irm | iex, $script: is the caller's session."""
     src = _install_ps1()
-    # Anchored on newline plus four spaces: deeper assignments would otherwise match by accident.
+    # Anchored on newline plus four spaces so deeper assignments do not match.
     for reset, first_read in (
         ("\n    $script:UvExe = 'uv'\n", "& $script:UvExe"),
         ("\n    $script:UvInstallDestDir = $null\n", "foreach ($d in @($script:UvInstallDestDir"),
@@ -134,7 +123,6 @@ def test_script_scoped_uv_state_is_reset_per_invocation():
 
 
 def test_no_bare_uv_token_survives_at_a_call_site():
-    """A profile alias or function named uv outranks PATH, so use the resolved executable."""
     src = _install_ps1()
     assert "{ uv " not in src, "install scriptblocks must invoke $script:UvExe, not the bare token"
     assert "& uv " not in src, "the version probe must invoke the resolved executable"
@@ -166,7 +154,6 @@ def test_uv_is_resolved_as_an_application():
 
 
 def test_setup_ps1_handoff_never_inherits_the_profile():
-    """The setup.ps1 handoff must always pass -NoProfile, not only when stdout is not a tty."""
     src = STUDIO_COMMAND.read_text(encoding = "utf-8")
     start = _locate(src, "powershell_args = [powershell]", "the setup.ps1 launch")
     branch = _locate(src[start:], "_should_hide_windows_subprocesses()", "the hidden-window branch")
@@ -185,11 +172,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 
 def _write_exe(directory: Path, stem: str, posix_body: str, cmd_body: str) -> Path:
-    """A tiny executable discoverable as an Application on either platform."""
     directory.mkdir(parents = True, exist_ok = True)
     if os.name == "nt":
         exe = directory / f"{stem}.cmd"
-        # newline = "" so write_text does not leave \r\r\n on disk.
+        # newline = "" keeps write_text from leaving \r\r on disk.
         exe.write_text(cmd_body, encoding = "ascii", newline = "")
     else:
         exe = directory / stem
@@ -199,7 +185,6 @@ def _write_exe(directory: Path, stem: str, posix_body: str, cmd_body: str) -> Pa
 
 
 def _fake_uv(directory: Path, version: str = "0.12.1") -> Path:
-    """A uv on PATH that reports a modern version."""
     return _write_exe(
         directory,
         "uv",
@@ -209,7 +194,6 @@ def _fake_uv(directory: Path, version: str = "0.12.1") -> Path:
 
 
 def _fake_failing_exe(directory: Path) -> Path:
-    """A native command that exits non-zero, without being an error in itself."""
     return _write_exe(directory, "failer", "#!/bin/sh\nexit 7\n", "@exit /b 7\r\n")
 
 
@@ -223,8 +207,7 @@ def _hostile_env(
     home.mkdir(parents = True, exist_ok = True)
     drive, tail = os.path.splitdrive(str(home))
     env.update({"HOME": str(home), "USERPROFILE": str(home), "HOMEDRIVE": drive, "HOMEPATH": tail})
-    # PowerShell reads $XDG_CONFIG_HOME before $HOME/.config for $PROFILE, and GitHub's ubuntu
-    # image sets it, so HOME alone does not isolate the profile.
+    # PowerShell reads $XDG_CONFIG_HOME before $HOME/.config, and GitHub's ubuntu image sets it.
     env["XDG_CONFIG_HOME"] = str(home / ".config")
     if path_override is not None:
         path_override.mkdir(parents = True, exist_ok = True)
@@ -243,7 +226,6 @@ _PROFILE_SCOPES = (
 
 
 def _profile_paths(env: dict[str, str]) -> dict[str, Path]:
-    """Asks pwsh for its profile paths: a hardcoded ~/.config path is wrong when XDG_CONFIG_HOME is set."""
     res = run_pwsh(
         [
             shutil.which("pwsh") or "pwsh",
@@ -273,12 +255,12 @@ def _run_with_profile(
     path_override: Path | None = None,
     profile: str | None = None,
 ) -> subprocess.CompletedProcess:
-    """Dot-sources the profile into this scope: $PROFILE cannot be redirected to a fixture on Windows."""
+    """Dot-sources the profile, since $PROFILE cannot be redirected to a fixture on Windows."""
     profile_path = tmp_path / "hostile_profile.ps1"
     profile_path.write_text(_HOSTILE_PROFILE if profile is None else profile, encoding = "utf-8")
     script = tmp_path / "body.ps1"
     script.write_text(f". {_ps_literal(profile_path)}\n{body}\n", encoding = "utf-8")
-    # Absolute path: PATH is replaced in some cases, so pwsh may not be found by name.
+    # Absolute path: PATH is replaced in some cases.
     return run_pwsh(
         [shutil.which("pwsh") or "pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],
         capture_output = True,
@@ -311,11 +293,10 @@ def _probe_lines(stdout: str) -> list[str]:
 )
 @requires_pwsh
 def test_a_real_profile_reproduces_the_same_state(tmp_path):
-    """A real profile must leave the same state as the simulation or tests measure what installers
-    never meet; only probe lines are compared, so a system-wide banner cannot flake it."""
+    """Only probe lines are compared, so a system-wide banner cannot flake it."""
     env = _hostile_env(tmp_path)
     paths = _profile_paths(env)
-    # Machine-wide profiles load only in the real leg and cannot be redirected, so skip if present.
+    # Machine-wide profiles load only in the real leg and cannot be redirected.
     for scope in ("AllUsersAllHosts", "AllUsersCurrentHost"):
         if paths[scope].is_file():
             pytest.skip(f"a machine-wide profile at {paths[scope]} loads into the real leg only")
@@ -328,7 +309,7 @@ def test_a_real_profile_reproduces_the_same_state(tmp_path):
     script = tmp_path / "real.ps1"
     script.write_text(_STATE_PROBE, encoding = "utf-8")
 
-    # -NoProfile deliberately omitted; this is the one place the profile is really loaded.
+    # -NoProfile is deliberately omitted so the profile is really loaded.
     real = run_pwsh(
         [shutil.which("pwsh") or "pwsh", "-NonInteractive", "-File", str(script)],
         capture_output = True,
@@ -348,7 +329,7 @@ def test_a_real_profile_reproduces_the_same_state(tmp_path):
 
 @requires_pwsh
 def test_the_hostile_profile_really_is_hostile(tmp_path):
-    """Control. Without it, every assertion below could pass on a profile that never applied."""
+    """Control: without it, the profile tests could pass on a profile that never applied."""
     res = _run_with_profile(tmp_path, _STATE_PROBE, path_prepend = _fake_uv(tmp_path / "bin").parent)
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
     assert _probe_lines(res.stdout) == [
@@ -361,8 +342,6 @@ def test_the_hostile_profile_really_is_hostile(tmp_path):
 
 @requires_pwsh
 def test_bare_uv_token_is_hijacked_by_the_profile(tmp_path):
-    """The bug itself: the pre-fix `& uv --version` runs the alias, so a working uv reads as
-    missing and the install stops at 'uv could not be installed'."""
     res = _run_with_profile(
         tmp_path,
         "$raw = (& uv --version 2>$null | Select-Object -First 1)\n"
@@ -379,7 +358,6 @@ def test_bare_uv_token_is_hijacked_by_the_profile(tmp_path):
 
 
 def _guarded(*body: str) -> str:
-    """The prologue, verbatim from install.ps1, wrapped in the function it lives in."""
     return "\n".join(
         ["function Install-UnslothStudio {", '    $ErrorActionPreference = "Stop"']
         + [_extract_prologue()]
@@ -431,9 +409,6 @@ def test_prologue_clears_profile_state_without_disturbing_the_session(tmp_path):
 
 @requires_pwsh
 def test_a_profile_cannot_make_a_failing_native_command_terminating(tmp_path):
-    """$PSNativeCommandUseErrorActionPreference plus this script's $ErrorActionPreference = Stop
-    turns a non-zero exit into a throw, which would leave the setup handoff bypassing
-    Exit-InstallFailure and its rollback."""
     failer = _fake_failing_exe(tmp_path / "bin")
     body = "\n".join(
         [
@@ -475,7 +450,7 @@ def _uv_probe_body(*extra: str) -> str:
 @requires_pwsh
 def test_uv_probe_finds_the_real_uv_behind_a_profile_alias(tmp_path):
     fake = _fake_uv(tmp_path / "bin")
-    # The stub replaces Invoke-InstallCommand; scriptblocks cross scopes, so define it first.
+    # Scriptblocks cross scopes, so the Invoke-InstallCommand stub is defined first.
     body = "\n".join(
         [
             "function Invoke-InstallCommandStub "
@@ -498,7 +473,7 @@ def test_uv_probe_finds_the_real_uv_behind_a_profile_alias(tmp_path):
 
 @requires_pwsh
 def test_uv_probe_rejects_a_too_old_uv_and_leaves_the_reset_value(tmp_path):
-    """Fail closed or a stale uv gets pinned; PATH is replaced so a real uv cannot mask it."""
+    """PATH is replaced so a real uv cannot mask the stale one."""
     fake = _fake_uv(tmp_path / "bin", version = "0.7.0")
     res = _run_with_profile(tmp_path, _uv_probe_body(), path_override = fake.parent)
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -508,8 +483,6 @@ def test_uv_probe_rejects_a_too_old_uv_and_leaves_the_reset_value(tmp_path):
 
 @requires_pwsh
 def test_uv_probe_reports_missing_when_only_the_alias_exists(tmp_path):
-    """With no uv on PATH the installer must still take its install-uv branch, not pin the alias."""
-    # PATH is replaced, not prepended to, so a real uv on this host cannot answer the probe.
     res = _run_with_profile(tmp_path, _uv_probe_body(), path_override = tmp_path / "emptybin")
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
     assert "OK:False" in res.stdout
@@ -518,13 +491,6 @@ def test_uv_probe_reports_missing_when_only_the_alias_exists(tmp_path):
 
 @requires_pwsh
 def test_a_convincing_uv_function_is_not_accepted_as_uv(tmp_path):
-    """The dangerous shape is a wrapper that ANSWERS the version probe.
-
-    An alias to a missing file fails loudly, so the earlier tests catch it. A profile
-    `function uv` that prints a modern version number does not: it clears the version gate,
-    gets pinned, and then receives every install command the script runs -- with the user's
-    torch, index URL and venv path as arguments. Nothing on PATH, so only the wrapper exists.
-    """
     profile = 'function uv { Write-Output "uv 99.0.0" }\n'
     body = _uv_probe_body('    "RESOLVED:$(Resolve-UvExecutable)"')
     res = _run_with_profile(tmp_path, body, path_override = tmp_path / "emptybin", profile = profile)
@@ -539,7 +505,6 @@ def test_a_convincing_uv_function_is_not_accepted_as_uv(tmp_path):
 
 @requires_pwsh
 def test_an_alias_to_a_real_uv_is_followed_to_the_executable(tmp_path):
-    """An alias to a real uv must resolve to its executable; refusing installs a second uv."""
     fake = _fake_uv(tmp_path / "aliased", version = "0.12.4")
     profile = f"Set-Alias uv {_ps_literal(fake)}\n"
     body = _uv_probe_body('    "RESOLVED:$(Resolve-UvExecutable)"')
@@ -554,8 +519,6 @@ def test_an_alias_to_a_real_uv_is_followed_to_the_executable(tmp_path):
 
 
 def test_no_bare_winget_token_survives_at_a_call_site():
-    """winget installs uv, so an alias on it owns the same ground; detection must skip aliases and
-    functions as uv does; Python no longer comes from winget (Studio is uv-managed)."""
     src = _install_ps1()
     assert (
         "Get-Command winget -CommandType Application -All" in src
@@ -568,9 +531,6 @@ def test_no_bare_winget_token_survives_at_a_call_site():
 
 
 def test_module_autoloading_is_restored():
-    """A profile setting 'None' removes Test-Path, Write-Host and Invoke-WebRequest on pwsh 7,
-    which loads no modules at startup. Windows PowerShell 5.1 preloads them and survives, which
-    is what makes this reproduce on one machine and not another."""
     src = _install_ps1()
     idx = _locate(src, "$PSModuleAutoLoadingPreference = 'All'", "the autoloading reset")
     assert idx < _locate(src, "Write-TauriLog", "the first cmdlet that needs a module")
@@ -579,7 +539,6 @@ def test_module_autoloading_is_restored():
 @requires_pwsh
 @pytest.mark.parametrize("script", [INSTALL_PS1, SETUP_PS1], ids = ["install.ps1", "setup.ps1"])
 def test_the_powershell_entrypoints_parse(script):
-    """Both scripts are parsed whole: a broken brace at file scope is a total install failure."""
     res = run_pwsh(
         [
             shutil.which("pwsh") or "pwsh",
@@ -601,7 +560,6 @@ def test_the_powershell_entrypoints_parse(script):
 
 
 def _proxy_prelude() -> str:
-    """The PowerShell the setup launch prepends to its -Command, read from the shipped source."""
     src = STUDIO_COMMAND.read_text(encoding = "utf-8")
     start = _locate(src, "_PS_PROXY_DEFAULTS_PRELUDE = (", "the proxy handoff prelude")
     namespace: dict = {}
@@ -610,7 +568,6 @@ def _proxy_prelude() -> str:
 
 
 def test_the_setup_launch_reapplies_the_proxy_it_told_the_child_to_forget():
-    """Proxy defaults travel to setup.ps1 as env vars, because -NoProfile drops the defaults table."""
     assert "_UNSLOTH_PS_PROXY_DEFAULTS" in _install_ps1(), "install.ps1 must publish the handoff"
     prelude = _proxy_prelude()
     assert "_UNSLOTH_PS_PROXY_DEFAULTS" in prelude, "the child must read it back"
@@ -626,8 +583,6 @@ def test_the_setup_launch_reapplies_the_proxy_it_told_the_child_to_forget():
 
 @requires_pwsh
 def test_only_serializable_proxy_keys_reach_the_child(tmp_path):
-    """A credential is deliberately left behind: PSCredential does not survive ConvertTo-Json,
-    and an environment variable is the wrong place for one. Everything non-proxy stays dropped."""
     block = tmp_path / "block.ps1"
     block.write_text(_extract_prologue(), encoding = "utf-8", newline = "")
     driver = tmp_path / "drive.ps1"
@@ -661,7 +616,6 @@ def test_only_serializable_proxy_keys_reach_the_child(tmp_path):
 
 @requires_pwsh
 def test_the_child_restores_the_proxy_and_nothing_else(tmp_path):
-    """Handoff restores the proxy if set; a bad value must not throw, which kills setup.ps1."""
     probe = (
         _proxy_prelude()
         + "Write-Output ('IWR=' + $PSDefaultParameterValues['Invoke-WebRequest:Proxy']); "
@@ -698,9 +652,6 @@ def test_the_child_restores_the_proxy_and_nothing_else(tmp_path):
 
 
 def test_module_autoloading_is_restored_before_the_handoff_needs_it():
-    """Ordering. The handoff calls ConvertTo-Json, which lives in Microsoft.PowerShell.Utility,
-    so under a profile's $PSModuleAutoLoadingPreference = 'None' a fresh PowerShell 7 session
-    would terminate there -- taking out the exact configuration the handoff exists to support."""
     source = _install_ps1()
     autoload = _locate(source, "$PSModuleAutoLoadingPreference = 'All'", "the autoloading reset")
     convert = _locate(source, "ConvertTo-Json -Compress", "the handoff serialization")
@@ -712,7 +663,6 @@ def test_module_autoloading_is_restored_before_the_handoff_needs_it():
 
 @requires_pwsh
 def test_the_filter_takes_lowercase_keys_and_uri_values(tmp_path):
-    """Lowercase keys and [uri] are plain PowerShell; dropping either strands corporate hosts."""
     block = tmp_path / "block.ps1"
     block.write_text(_extract_prologue(), encoding = "utf-8", newline = "")
     driver = tmp_path / "drive.ps1"
@@ -740,9 +690,6 @@ def test_the_filter_takes_lowercase_keys_and_uri_values(tmp_path):
 
 
 def test_the_handoff_is_published_only_around_the_setup_child():
-    """Under "irm ... | iex" the prologue runs in the CALLER's session, so an environment
-    variable set there outlives the install on every path, early returns included. A later
-    `unsloth studio update` from that console would then reapply stale proxy JSON."""
     source = _install_ps1()
     prologue = _extract_prologue()
     assert (
@@ -765,9 +712,6 @@ def test_the_handoff_is_published_only_around_the_setup_child():
 
 
 def test_a_standalone_update_reconstructs_the_proxy_for_itself():
-    """install.ps1 publishes the handoff; `unsloth studio update` typed into a console has no
-    installer above it, and the profile that holds the proxy ran in a shell whose variables
-    never reach this Python process. So it is asked for, before -NoProfile drops it."""
     src = STUDIO_COMMAND.read_text(encoding = "utf-8")
     assert "_probe_profile_proxy_defaults" in src
     start = _locate(src, "powershell_args = [powershell]", "the setup.ps1 launch")
@@ -779,7 +723,6 @@ def test_a_standalone_update_reconstructs_the_proxy_for_itself():
 
 @requires_pwsh
 def test_the_probe_reads_a_hostile_profile_without_carrying_anything_else(tmp_path):
-    """A hostile profile (strict mode, lowercase key, [uri]) must yield only proxy entries."""
     src = STUDIO_COMMAND.read_text(encoding = "utf-8")
     # From the markers: the frame must survive a profile that prints.
     start = _locate(src, "_PROXY_PROBE_BEGIN = ", "the probe framing")
@@ -824,7 +767,6 @@ def test_the_probe_reads_a_hostile_profile_without_carrying_anything_else(tmp_pa
 
 
 def test_a_profile_that_prints_a_banner_does_not_cost_the_proxy(monkeypatch):
-    """A profile banner can precede the proxy record, so the parser must tolerate surrounding output."""
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -853,14 +795,12 @@ def test_a_profile_that_prints_nothing_useful_is_still_no_answer(monkeypatch):
 
 
 def test_the_caller_edition_is_read_from_the_order_not_the_absence(monkeypatch):
-    """With both module trees on PSModulePath, the earliest tree names the caller, not mere presence."""
     from unsloth_cli.commands import studio as studio_cmd
 
     monkeypatch.setattr(studio_cmd.shutil, "which", lambda name: f"C:\\{name}")
     windows = "C:\\Users\\me\\Documents\\WindowsPowerShell\\Modules"
     seven = "C:\\Program Files\\PowerShell\\7\\Modules"
 
-    # 5.1 first: the caller is Windows PowerShell.
     monkeypatch.setenv("PSModulePath", f"{windows};{seven}")
     assert studio_cmd._profile_probe_hosts()[0] == "powershell.exe"
     monkeypatch.setenv("PSModulePath", f"{seven};{windows}")
@@ -874,8 +814,6 @@ def test_the_caller_edition_is_read_from_the_order_not_the_absence(monkeypatch):
 
 
 def test_the_probe_pins_its_own_output_encoding(monkeypatch):
-    """Windows PowerShell 5.1 writes redirected output in the console code page, not UTF-8; a
-    non-ASCII proxy came back with replacement characters, so the probe pins OutputEncoding."""
     from unsloth_cli.commands import studio as studio_cmd
 
     probe = studio_cmd._PS_PROXY_PROBE
@@ -885,7 +823,6 @@ def test_the_probe_pins_its_own_output_encoding(monkeypatch):
 
 
 def test_one_host_owns_a_cmdlet_outright(monkeypatch):
-    """Do not mix a Proxy from one PowerShell edition with ProxyUseDefaultCredentials from the other."""
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -910,8 +847,7 @@ def test_one_host_owns_a_cmdlet_outright(monkeypatch):
 
 
 def test_the_probe_signature_evaluates_on_the_oldest_supported_python():
-    """No `from __future__ import annotations` here, so an unquoted `str | list[str]` is
-    evaluated at def time -- a TypeError on 3.9 that takes the whole CLI import with it."""
+    """No `from __future__ import annotations`, so an unquoted `str | list[str]` annotation fails on 3.9."""
     import ast
 
     tree = ast.parse(STUDIO_COMMAND.read_text(encoding = "utf-8"))
@@ -931,7 +867,6 @@ def test_the_probe_signature_evaluates_on_the_oldest_supported_python():
 
 
 def test_the_probe_asks_both_powershell_editions(monkeypatch):
-    """pwsh and powershell.exe keep separate profiles; the probe must read both or it misses a PS7 proxy."""
     from unsloth_cli.commands import studio as studio_cmd
 
     asked: list[str] = []
@@ -976,7 +911,6 @@ def test_the_callers_edition_wins_where_the_two_profiles_disagree(monkeypatch):
 
 
 def test_two_spellings_of_one_key_are_one_key(monkeypatch):
-    """$PSDefaultParameterValues is case-insensitive, a Python dict is not; merge spellings to one key."""
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -994,7 +928,6 @@ def test_two_spellings_of_one_key_are_one_key(monkeypatch):
 
 
 def test_one_profile_that_prints_both_spellings_is_folded_too(monkeypatch):
-    # Same collision within one host's answer: the first spelling wins.
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -1016,7 +949,6 @@ def test_one_profile_that_prints_both_spellings_is_folded_too(monkeypatch):
 
 
 def test_a_wildcard_key_claims_the_whole_cmdlet_family(monkeypatch):
-    """Compare wildcard keys by cmdlets they match, not as literal text, or profiles merge."""
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -1033,7 +965,6 @@ def test_a_wildcard_key_claims_the_whole_cmdlet_family(monkeypatch):
     monkeypatch.setattr(studio_cmd.subprocess, "run", lambda argv, **kw: _Result(answers[argv[0]]))
     merged = json.loads(studio_cmd._probe_profile_proxy_defaults(["pwsh.exe", "powershell.exe"]))
 
-    # The first host's wildcard owns Invoke-Web*, so the second host's Invoke-WebRequest flag drops.
     assert merged == {
         "Invoke-Web*:Proxy": "http://seven.corp:8080",
         "Invoke-RestMethod:Proxy": "http://five.corp:8080",
@@ -1065,7 +996,6 @@ def test_two_wildcards_that_share_a_cmdlet_are_one_family(monkeypatch):
 
 
 def test_the_probe_re_pins_utf8_after_the_profiles_have_run():
-    """A profile can reset [Console]::OutputEncoding, so the probe re-pins UTF-8 after the profiles run."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE as probe
 
     pin = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false"
@@ -1075,7 +1005,7 @@ def test_the_probe_re_pins_utf8_after_the_profiles_have_run():
 
 
 def test_the_record_is_emitted_through_the_builtin_cmdlets():
-    """Call the Microsoft.PowerShell.Utility cmdlets by full name; a profile can shadow the bare names."""
+    """A profile can shadow bare cmdlet names, so the probe must use module-qualified ones."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE as probe
 
     assert probe.count("Microsoft.PowerShell.Utility\\Write-Output") == 2
@@ -1085,7 +1015,7 @@ def test_the_record_is_emitted_through_the_builtin_cmdlets():
 
 
 def test_a_vscode_terminal_still_reads_its_own_host_profile():
-    """TERM_PROGRAM=vscode is set in every VS Code terminal, so read the current-host profile as well."""
+    """TERM_PROGRAM=vscode is set in every VS Code terminal, so the current-host profile is read too."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE as probe
 
     assert "$__unslothProfiles += $PROFILE.CurrentUserCurrentHost; " in probe
@@ -1114,7 +1044,7 @@ def test_the_probe_host_order_follows_the_console_the_user_typed_into(monkeypatc
 
 
 def test_the_uv_alias_is_resolved_before_the_path_candidates():
-    """PowerShell resolves aliases before PATH, so a PATH-first check hides the alias branch."""
+    """PowerShell resolves aliases before PATH."""
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     start = _locate(src, "function Get-UvExecutableCandidates {", "the uv resolver")
     body = src[start : start + 2500]
@@ -1125,12 +1055,6 @@ def test_the_uv_alias_is_resolved_before_the_path_candidates():
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_a_stale_alias_does_not_block_a_current_uv_on_path(tmp_path):
-    """Executed: the version gate walks EVERY candidate.
-
-    An alias pointing at a real but stale uv used to be the only binary ever probed, so a
-    current uv already on PATH -- or one winget had just installed -- could not rescue the
-    run, and the install ended at "uv could not be installed" on a machine that had one.
-    """
     src = INSTALL_PS1.read_text(encoding = "utf-8")
     gate = src[
         _locate(src, "    function Test-UvVersionOk {", "the version gate") : _locate(
@@ -1167,8 +1091,7 @@ def test_a_stale_alias_does_not_block_a_current_uv_on_path(tmp_path):
 
 
 def test_the_parity_workflow_runs_when_the_studio_command_changes():
-    """The suite asserts unsloth_cli/commands/studio.py's behaviour directly, so a PR touching
-    only that module has to run it. No other workflow invokes this file."""
+    """This suite tests commands/studio.py directly, and no other workflow runs it."""
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github"
@@ -1181,7 +1104,6 @@ def test_the_parity_workflow_runs_when_the_studio_command_changes():
 
 
 def test_the_parity_job_installs_what_this_suite_imports():
-    """Install typer, pyyaml, pydantic and click in the parity job, else ModuleNotFoundError."""
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github"
@@ -1197,7 +1119,6 @@ def test_the_parity_job_installs_what_this_suite_imports():
 
 
 def test_the_probe_output_is_decoded_lossily():
-    """Decode probe output leniently: a UTF-8 banner on ANSI console raises UnicodeDecodeError."""
     import ast
 
     tree = ast.parse(STUDIO_COMMAND.read_text(encoding = "utf-8"))
@@ -1223,7 +1144,6 @@ def test_the_probe_output_is_decoded_lossily():
 
 
 def test_a_non_ascii_banner_does_not_cost_the_proxy(monkeypatch):
-    # Drive the extractor with lossy-decoded text: the ASCII record must survive what precedes it.
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -1239,7 +1159,7 @@ def test_a_non_ascii_banner_does_not_cost_the_proxy(monkeypatch):
 
 
 def test_the_setup_child_does_not_hand_the_proxy_secret_to_its_descendants():
-    """Proxy env var is inherited by all descendants, so it is removed as soon as it is read."""
+    """The proxy env var holds a secret that every descendant would inherit."""
     from unsloth_cli.commands.studio import _PS_PROXY_DEFAULTS_PRELUDE
 
     prelude = _PS_PROXY_DEFAULTS_PRELUDE
@@ -1247,12 +1167,10 @@ def test_the_setup_child_does_not_hand_the_proxy_secret_to_its_descendants():
     removed_at = prelude.find("Remove-Item Env:_UNSLOTH_PS_PROXY_DEFAULTS")
     assert read_at >= 0, "the prelude must still read the handoff"
     assert removed_at > read_at, "and must clear it straight after reading it"
-    # Before the defaults are applied, the last thing the prelude does before a child can start.
     assert removed_at < prelude.find("$PSDefaultParameterValues[$_.Name]")
 
 
 def test_the_probe_adds_the_callers_host_profile_beside_the_current_host_one(monkeypatch):
-    """Also read the caller's host profile beside the current-host one, never instead of it."""
     from unsloth_cli.commands import studio as studio_cmd
 
     probe = studio_cmd._PS_PROXY_PROBE
@@ -1261,9 +1179,8 @@ def test_the_probe_adds_the_callers_host_profile_beside_the_current_host_one(mon
     assert "$PROFILE.CurrentUserAllHosts" in probe
     assert "CurrentUserCurrentHost" in probe
     assert "Split-Path -Parent $PROFILE.CurrentUserCurrentHost" in probe
-    # Before the table is read, or it would snapshot the wrong defaults.
     assert probe.find("_UNSLOTH_PS_HOST_PROFILE") < probe.find("$out = @{}")
-    # Unconditional and last, so the probe host's own profile gets the final word on shared keys.
+    # The probe host's own profile runs last, so it wins on shared keys.
     for scope in ("AllUsersCurrentHost", "CurrentUserCurrentHost"):
         named = probe.find(f"Split-Path -Parent $PROFILE.{scope}")
         plain = probe.find(f"$__unslothProfiles += $PROFILE.{scope};")
@@ -1274,7 +1191,6 @@ def test_the_probe_adds_the_callers_host_profile_beside_the_current_host_one(mon
     assert studio_cmd._profile_probe_env()["_UNSLOTH_PS_HOST_PROFILE"] == (
         "Microsoft.VSCode_profile.ps1"
     )
-    # An unidentifiable host gets no extra profile rather than someone else's.
     monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
     assert "_UNSLOTH_PS_HOST_PROFILE" not in studio_cmd._profile_probe_env()
     monkeypatch.delenv("TERM_PROGRAM", raising = False)
@@ -1282,7 +1198,6 @@ def test_the_probe_adds_the_callers_host_profile_beside_the_current_host_one(mon
 
 
 def test_the_probe_loads_the_all_users_profiles_in_startup_order():
-    """Load all-users profiles first so the user's profile runs last and can override the machine's."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE as probe
 
     assert "$PROFILE.AllUsersAllHosts" in probe
@@ -1298,9 +1213,7 @@ def test_the_probe_loads_the_all_users_profiles_in_startup_order():
 
 
 def test_the_probe_clears_profile_defaults_before_it_serializes():
-    """Clear profile defaults before serializing; a ConvertTo-Json:AsArray default breaks the reader."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE as probe
-
     assert "$PSDefaultParameterValues = @{}" in probe
     assert (
         probe.find("$out = @{}")
@@ -1310,7 +1223,6 @@ def test_the_probe_clears_profile_defaults_before_it_serializes():
 
 
 def test_a_script_block_proxy_default_is_evaluated_not_dropped():
-    """Evaluate a scriptblock proxy default and pass the result; code must not cross into the child."""
     from unsloth_cli.commands.studio import _PS_PROXY_PROBE
 
     assert "[scriptblock]" in _PS_PROXY_PROBE
@@ -1324,12 +1236,11 @@ def test_a_script_block_proxy_default_is_evaluated_not_dropped():
 
 
 def test_an_installer_launch_with_no_proxy_still_skips_the_probe(monkeypatch):
-    """A missing handoff variable marks a standalone update; the installer must not clear it."""
     installer = INSTALL_PS1.read_text(encoding = "utf-8")
     handoff = installer[
         installer.index("$previousProxyHandoff = $env:_UNSLOTH_PS_PROXY_DEFAULTS") :
     ]
-    # The slice must stop before the finally, which legitimately removes the variable.
+    # The slice stops before the finally, which legitimately removes the variable.
     handoff = handoff[: handoff.index("        Invoke-ManagedUnslothCli -Python $VenvPython")]
     assert (
         "Remove-Item Env:_UNSLOTH_PS_PROXY_DEFAULTS" not in handoff
@@ -1342,7 +1253,6 @@ def test_an_installer_launch_with_no_proxy_still_skips_the_probe(monkeypatch):
 
 
 def test_the_profile_probe_shares_one_timeout_across_hosts(monkeypatch):
-    """One timeout for all hosts; per-host timeouts would stall setup for twice the budget."""
     from unsloth_cli.commands import studio as studio_cmd
 
     budget = 0.4
@@ -1364,7 +1274,6 @@ def test_the_profile_probe_shares_one_timeout_across_hosts(monkeypatch):
 
 
 def test_the_probe_child_runs_with_no_profile(monkeypatch):
-    """Probe with -NoProfile so an unrelated profile cannot print or exit; dot-source the wanted ones."""
     from unsloth_cli.commands import studio as studio_cmd
 
     seen: list[list[str]] = []
@@ -1382,7 +1291,6 @@ def test_the_probe_child_runs_with_no_profile(monkeypatch):
 
 
 def test_the_proxy_handoff_does_not_outlive_the_installer():
-    """Keep the proxy in a function-local, not $script:, so it dies on every exit path."""
     installer = INSTALL_PS1.read_text(encoding = "utf-8")
 
     assert "$script:UnslothProxyHandoffJson" not in installer
@@ -1394,9 +1302,6 @@ def test_the_proxy_handoff_does_not_outlive_the_installer():
 
 
 def test_the_installer_serializes_the_handoff_through_the_builtin():
-    """A profile alias or function named ConvertTo-Json would otherwise reshape this record or
-    throw out of the prologue, and setup then gets an empty proxy configuration on a host whose
-    only egress is that same profile proxy."""
     installer = INSTALL_PS1.read_text(encoding = "utf-8")
 
     assert "Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress" in installer
@@ -1405,9 +1310,6 @@ def test_the_installer_serializes_the_handoff_through_the_builtin():
 
 
 def test_disjoint_wildcard_families_from_two_hosts_both_survive(monkeypatch):
-    """Assuming every wildcard pair overlaps threw away entries that provably cannot: a
-    higher-priority Start-Bits* dropped the other host's Invoke-Web*, so setup was left without
-    the proxy Invoke-WebRequest needs on a locked-down box."""
     from unsloth_cli.commands import studio as studio_cmd
 
     class _Result:
@@ -1456,7 +1358,7 @@ def _windows_probe_env(monkeypatch, host, module_path):
     return studio_cmd._profile_probe_env(host)
 
 
-# os.environ upper-cases keys on Windows, so a probe env built there carries PSMODULEPATH.
+# os.environ upper-cases keys on Windows, so the probe env carries PSMODULEPATH.
 def _module_path(env):
     return env[next(k for k in env if k.upper() == "PSMODULEPATH")]
 
@@ -1470,9 +1372,7 @@ _WINDOWS_PS_MODULES = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
 
 
 def test_the_windows_powershell_probe_is_given_its_own_modules_first(monkeypatch):
-    """PowerShell 7 strips its module paths only when IT launches powershell.exe. Through this
-    Python process the child kept them in front and loaded PS7 copies of 5.1's own modules, so a
-    profile importing one threw while it was dot-sourced and its proxy never reached setup."""
+    """PowerShell 7 strips its module paths only when it launches powershell.exe itself."""
     env = _windows_probe_env(monkeypatch, "powershell.exe", _PS7_MODULE_PATH)
 
     entries = _module_path(env).split(";")
@@ -1489,14 +1389,13 @@ def test_a_module_path_already_led_by_windows_powershell_is_left_alone(monkeypat
 
 
 def test_the_pwsh_probe_keeps_the_inherited_module_path(monkeypatch):
-    # PowerShell 7 prefixes its own paths at startup, so reordering here would only demote them.
+    # PowerShell 7 prefixes its own paths at startup, so reordering would only demote them.
     env = _windows_probe_env(monkeypatch, "pwsh.exe", _PS7_MODULE_PATH)
 
     assert _module_path(env) == _PS7_MODULE_PATH
 
 
 def test_the_probe_reads_the_module_path_windows_actually_exports(monkeypatch):
-    """Windows exports PSMODULEPATH; a case-sensitive read of PSModulePath drops caller paths."""
     from unsloth_cli.commands import studio as studio_cmd
 
     monkeypatch.setattr(studio_cmd.platform, "system", lambda: "Windows")

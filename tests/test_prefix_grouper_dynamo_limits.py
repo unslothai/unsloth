@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""PrefixGrouper on torch < 2.7: kernel imports cleanly, stays off with one log, dynamo untouched."""
-
 import importlib.util
 import pathlib
 import sys
@@ -20,7 +18,7 @@ NEW_NAMES = ("recompile_limit", "accumulated_recompile_limit")
 
 
 class _OldDynamoConfig:
-    """torch 2.6 view of torch._dynamo.config: no recompile_limit names, unknown writes raise."""
+    """Mimics torch 2.6 dynamo config: no recompile_limit names, unknown writes raise."""
 
     def __init__(self, real):
         object.__setattr__(self, "_real", real)
@@ -82,7 +80,6 @@ def test_import_raises_the_new_names_when_present(monkeypatch):
 
 
 def _load_prefix_grouper():
-    """Load prefix_grouper.py + its kernel under a throwaway package (no full unsloth import)."""
     pkg = types.ModuleType(PKG)
     pkg.__path__ = [str(UTILS)]
     names = (PKG, f"{PKG}.prefix_grouper_kernel", f"{PKG}.prefix_grouper")

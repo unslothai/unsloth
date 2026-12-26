@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
+// Must run under node --test, which cannot resolve the "@/" alias.
 
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
@@ -208,7 +208,7 @@ export function throughputAt(
     ) {
       continue;
     }
-    // The final rate is the one the engine logs; a poll mid-decode saw only a running average.
+    // tok_per_sec is the engine's final rate; a mid-decode poll saw only a running average.
     decode += entry.tok_per_sec ?? 0;
     if (seen.get(entry.id) == null) {
       prefill += entry.prompt_tok_per_sec ?? 0;
@@ -344,7 +344,7 @@ export function contextFill(
     ...requests.filter((entry) => entry.status !== "running"),
   ];
   for (const entry of ordered) {
-    // The response's context is the primary model's; a kept model's request reports its own.
+    // The response's context_length is the primary model's only.
     const primary = !entry.model || entry.model === response?.active_model;
     const contextLength =
       entry.context_length ??
@@ -480,7 +480,7 @@ export interface RequestTotals {
   requests: number;
   finished: number;
   outputTokens: number;
-  /** Generated tokens over decode time, so a long reply weighs more than a short one. */
+  /** Tokens over decode time, so long replies weigh more. */
   outputRate: number | null;
   promptRate: number | null;
   reusedTokens: number;

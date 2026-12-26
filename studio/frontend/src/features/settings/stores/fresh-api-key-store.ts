@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Memory only: the raw key is shown once and must not outlive the page.
-
 import { create } from "zustand";
 
 interface FreshApiKeyState {
@@ -11,7 +9,7 @@ interface FreshApiKeyState {
   forgetIfRevoked: (keyPrefix: string) => void;
 }
 
-// auth/storage.py: key_prefix is the 8 characters after this marker.
+// key_prefix is the next 8 chars.
 const RAW_KEY_MARKER = "sk-unsloth-";
 
 export const useFreshApiKeyStore = create<FreshApiKeyState>((set, get) => ({

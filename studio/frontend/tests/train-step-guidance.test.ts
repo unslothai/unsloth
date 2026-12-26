@@ -13,7 +13,6 @@ test("the measured count scales with the set size at the same passes per item", 
   assert.equal(scaledRecommendedSteps(H3, 18), 150);
   assert.equal(scaledRecommendedSteps(H3, 36), 300);
   assert.equal(scaledRecommendedSteps(H3, 24), 200);
-  // a bigger effective batch needs fewer steps for the same passes
   assert.equal(scaledRecommendedSteps(H3, 36, 2), 150);
 });
 

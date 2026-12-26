@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 optimizer resume on a gloo CPU world of 2 when a trainable parameter never got a
-gradient before the save: it stays stateless and the next step is bitwise equal to the
-uninterrupted run; a checkpoint not listing a trainable parameter is still refused."""
-
 import datetime
 import multiprocessing
 import os
@@ -64,7 +60,7 @@ def _step(
     loss = model(**_batch(step, rank)).loss
     loss.backward()
     if skip is not None:
-        skip.grad = None  # never reached by the loss: no gradient, no optimizer state
+        skip.grad = None
     opt.step()
     opt.zero_grad(set_to_none = True)
     return loss.detach().clone()
@@ -144,7 +140,7 @@ def _case_resume(native, dist, rank, tmp):
         _step(model, opt, step, rank, skip = _skip(model))
     path = os.path.join(tmp, "optimizer.pt")
     native.native_save_optimizer(model, opt, path, should_save = rank == 0)
-    saved = torch.load(path, map_location = "cpu", weights_only = True)  # rank 0's full state
+    saved = torch.load(path, map_location = "cpu", weights_only = True)
     weights = _full_model(model)
     res = {
         "saved_has_state": _has_state(opt, _skip(model)),
@@ -177,7 +173,6 @@ def _case_resume(native, dist, rank, tmp):
 
 
 def _case_refuse(native, dist, rank, tmp):
-    """A checkpoint missing the parameter entirely, or from another model, still raises."""
     model, opt, _ = _new(native, 1)
     for step in (1, 2):
         _step(model, opt, step, rank, skip = _skip(model))
@@ -269,7 +264,6 @@ def _run(
 def test_resume_with_a_parameter_never_stepped(tmp_path):
     pytest.importorskip("transformers")
     for rank, r in _run("resume", str(tmp_path)).items():
-        # The setup: the saved optimizer lists the parameter but holds no state for it.
         assert r["saved_has_state"] is False and r["saved_in_file"] is False, r
         assert r["saved_in_groups"] is True, r
         for arm in ("file", "state"):

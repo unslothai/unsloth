@@ -224,7 +224,7 @@ def _snapshot_metadata_file(snapshot: Path, name: str) -> Optional[Path]:
     return path if 0 < size <= _MAX_METADATA_BYTES else None
 
 
-# DatasetCard.load raises on front matter datasets cannot parse, so nothing in the snapshot is loadable.
+# DatasetCard.load raises on this front matter, so nothing in the snapshot loads.
 _UNPARSABLE_METADATA = object()
 
 
@@ -241,25 +241,21 @@ def _read_card_metadata(path: Path) -> Any:
         except YAMLError:
             return _UNPARSABLE_METADATA
         if payload is None:
-            # Empty, comment-only or null front matter, which RepoCard reads as an empty card rather than refusing.
+            # RepoCard reads empty front matter as an empty card.
             return {}
     except StopIteration:
-        # Front matter that never closes is not front matter at all.
         return None
     except UnicodeError:
-        # DatasetCard.load reads the card as utf-8 and raises, so nothing here loads.
         return _UNPARSABLE_METADATA
     except (ImportError, OSError, ValueError):
         return None
     return payload if isinstance(payload, dict) else _UNPARSABLE_METADATA
 
 
-# Mirrors datasets' get_data_patterns without importing datasets (forbidden on cache paths).
-# Deliberately tighter: symlinks leaving the repo are refused, only trainable extensions offered.
+# Mirrors datasets' get_data_patterns, but stricter; importing datasets is forbidden on cache paths.
 
-# Past this the result depends on traversal order.
 _MAX_SNAPSHOT_DATA_FILES = 200_000
-# Ignored by basename before inference, so a metadata-only cache is empty, not a bogus train split.
+# Ignored so a metadata-only cache is empty, not a bogus train split.
 _IGNORED_DATA_FILENAMES = frozenset(
     {
         "README.md",
@@ -270,15 +266,14 @@ _IGNORED_DATA_FILENAMES = frozenset(
         "dummy_data.zip",
     }
 )
-# What fsspec can decompress in an Unsloth install, as suffixes that sit after the real one.
 _COMPRESSION_EXTENSIONS = frozenset({".gz", ".gzip", ".bz2", ".xz", ".zip"})
-# Codecs an Unsloth install lacks: datasets raises on them, leaving dead splits in the picker.
+# Codecs an Unsloth install lacks, so datasets raises on them.
 _UNREADABLE_COMPRESSION = frozenset({".zst", ".zstd", ".lz4", ".lzma"})
-# datasets picks one builder for all splits, so mixed formats are not offerable.
+# datasets picks one builder for all splits.
 _MODULE_EXTENSIONS = {
     "arrow": ".arrow",
     "csv": ".csv",
-    # datasets compares the whole builder result, and tsv carries sep="\t", so it is not csv.
+    # Not csv: datasets compares the whole builder result, and tsv carries a tab sep.
     "csv+tab": ".tsv",
     "json": ".json .jsonl .ndjson",
     "parquet": ".parquet .geoparquet .gpq",
@@ -287,7 +282,7 @@ _MODULE_EXTENSIONS = {
     "xml": ".xml",
     "hdf5": ".h5 .hdf5",
 }
-# datasets registers only the folder builders in both letter cases, so only their extensions match case-insensitively.
+# datasets registers only folder-builder extensions in both letter cases.
 _FOLDER_EXTENSIONS = frozenset(
     ".apng .blp .bmp .bufr .bw .cur .dcx .dds .dib .emf .eps .fit .fits .flc .fli .ftc .ftu "
     ".gbr .gif .grib .icb .icns .ico .iim .im .j2c .j2k .jfif .jp2 .jpc .jpe .jpeg .jpf "
@@ -301,21 +296,20 @@ _FOLDER_EXTENSIONS = frozenset(
 _EXTENSION_MODULES = {
     extension: module for module, names in _MODULE_EXTENSIONS.items() for extension in names.split()
 }
-# datasets infers a split's module from its first 200 files, in resolved (sorted) order.
+# datasets infers a split's module from its first 200 files in sorted order.
 _MAX_MODULE_INFERENCE_FILES = 200
-# Ties follow datasets' tie-break, then extension; any other builder means nothing trainable.
 _TRAINABLE_MODULES = frozenset({"csv", "json", "parquet"})
 _ROW_PROBE_BYTES = 8192
 _EXTENSION_PRIORITY = (".parquet", ".jsonl", ".json", ".csv")
-# Folder-builder metadata loses every tie-break, so it never decides a split's builder.
+# Folder-builder metadata loses every tie-break.
 _METADATA_FILENAMES = frozenset({"metadata.csv", "metadata.jsonl", "metadata.parquet"})
-# datasets' split keywords, in the order it resolves them.
+# datasets' split keywords, in its resolution order.
 _SPLIT_KEYWORDS = {
     "train": ("train", "training"),
     "validation": ("validation", "valid", "dev", "val"),
     "test": ("test", "testing", "eval", "evaluation"),
 }
-# Its keyword globs as regexes: "sep" is NON_WORDS_CHARS and * never crosses a directory.
+# datasets' keyword globs as regexes; * never crosses a directory.
 _SEP = "[-._ 0-9]"
 _FILENAME_KEYWORD_PATTERNS = (
     r"(?:.*/)?{keyword}%s[^/]*" % _SEP,
@@ -327,7 +321,6 @@ _DIR_NAME_KEYWORD_PATTERNS = (
     r"(?:.*/)?[^/]*%s{keyword}/.*" % _SEP,
     r"(?:.*/)?[^/]*%s{keyword}%s[^/]*/.*" % (_SEP, _SEP),
 )
-# data/{split}-NNNNN-of-NNNNN*.*, where a * matches nothing as happily as something.
 _SHARDED_DATA_RE = re.compile(r"^data/(?P<split>[^/]*)-[0-9]{5}-of-[0-9]{5}[^/]*\.[^/]*$")
 # A shard name outside datasets' split grammar makes the snapshot unloadable.
 _SHARD_SPLIT_RE = re.compile(r"^\w+(\.\w+)*$")
@@ -349,8 +342,6 @@ _FILENAME_SPLITS = _keyword_patterns(_FILENAME_KEYWORD_PATTERNS)
 
 
 def _data_suffix(name: str) -> Optional[str]:
-    """Whole suffix chain counts, so records.parquet.backup is parquet; compression suffixes are
-    stripped."""
     suffixes = PurePosixPath(name).suffixes
     if suffixes and suffixes[-1].lower() in _COMPRESSION_EXTENSIONS | _UNREADABLE_COMPRESSION:
         suffixes = suffixes[:-1]
@@ -361,7 +352,7 @@ def _data_suffix(name: str) -> Optional[str]:
 
 
 def _file_module(name: str) -> Optional[str]:
-    """Globs are case-sensitive, so TRAIN.JSONL never resolves; folder builders accept both cases."""
+    """Globs are case-sensitive; only folder builders accept both cases."""
     suffix = _data_suffix(name)
     if suffix is None:
         return None
@@ -371,13 +362,12 @@ def _file_module(name: str) -> Optional[str]:
 
 
 def _trainable_name(name: str) -> bool:
-    """Whether Unsloth can train on this file. Narrower than what datasets would read."""
     suffix = _data_suffix(name)
     return suffix is not None and suffix in TRAINING_DATA_EXTS
 
 
 def _snapshot_data_files(snapshot: Path) -> Optional[list[PurePosixPath]]:
-    """Files datasets would consider, relative to snapshot in fsspec order; None if too large."""
+    """Paths relative to snapshot in fsspec order; None if too large."""
     found: list[PurePosixPath] = []
     try:
         root = snapshot.resolve(strict = True)
@@ -390,17 +380,16 @@ def _snapshot_data_files(snapshot: Path) -> Optional[list[PurePosixPath]]:
         except ValueError:
             dirnames[:] = []
             continue
-        # datasets hides dot and __ directories from its own patterns.
+        # datasets hides dot and __ directories.
         dirnames[:] = [name for name in dirnames if not name.startswith((".", "__"))]
         for filename in filenames:
             if filename in _IGNORED_DATA_FILENAMES or filename.startswith("."):
                 continue
-            # resolve_pattern keeps a link only if its target is a file, so datasets never sees a dangling one.
             if not (base / filename).is_file():
                 continue
-            # Files with no builder are kept: a split of only those is one datasets refuses.
+            # Files with no builder are kept: datasets refuses a split made only of those.
             if len(found) >= _MAX_SNAPSHOT_DATA_FILES:
-                # Past _MAX_SNAPSHOT_DATA_FILES it is a traversal-order prefix, not comparable to the loader.
+                # A truncated traversal-order prefix is not comparable to the loader.
                 return None
             found.append(PurePosixPath((relative / filename).as_posix()))
     found.sort(key = lambda path: path.as_posix())
@@ -408,7 +397,6 @@ def _snapshot_data_files(snapshot: Path) -> Optional[list[PurePosixPath]]:
 
 
 def _sharded_splits(files: list[PurePosixPath]) -> Optional[dict[str, list[PurePosixPath]]]:
-    """The sharded stage, or None when a shard name is one datasets refuses outright."""
     grouped: dict[str, list[PurePosixPath]] = {}
     for path in files:
         matched = _SHARDED_DATA_RE.match(path.as_posix())
@@ -416,7 +404,7 @@ def _sharded_splits(files: list[PurePosixPath]) -> Optional[dict[str, list[PureP
             continue
         split = matched.group("split")
         if _SHARD_SPLIT_RE.fullmatch(split) is None:
-            # datasets raises on the name rather than moving on to the next stage.
+            # datasets raises on this name rather than trying the next stage.
             return None
         grouped.setdefault(split, []).append(path)
     return grouped
@@ -438,7 +426,6 @@ def _keyword_splits(
 
 
 def _grouped_splits(files: list[PurePosixPath]) -> Optional[dict[str, list[PurePosixPath]]]:
-    """The splits datasets would resolve, by the first stage that names any."""
     grouped = _sharded_splits(files)
     if grouped is None:
         return None
@@ -450,14 +437,12 @@ def _grouped_splits(files: list[PurePosixPath]) -> Optional[dict[str, list[PureP
 
 
 def _one_module(grouped: dict[str, list[PurePosixPath]]) -> Optional[str]:
-    """Every split must agree on one builder; a split with no clear extension winner is unbuildable."""
     modules = set()
     for entries in grouped.values():
         counts: dict[tuple[str, str], int] = {}
         for path in entries[:_MAX_MODULE_INFERENCE_FILES]:
             suffix = _data_suffix(path.name)
             module = _file_module(path.name)
-            # Folder metadata is counted last whatever it is, so it never wins on its own.
             if module is not None and path.name not in _METADATA_FILENAMES:
                 counts[(module, suffix or "")] = counts.get((module, suffix or ""), 0) + 1
         if not counts:
@@ -475,7 +460,6 @@ def _one_module(grouped: dict[str, list[PurePosixPath]]) -> Optional[str]:
 
 
 def _blocked_by_compression(name: str, module: str) -> bool:
-    """Builder keeps the file but cannot decompress it; train.jsonl.zst looks like json, so build fails."""
     stem, _, suffix = name.rpartition(".")
     if not stem or f".{suffix}".lower() not in _UNREADABLE_COMPRESSION:
         return False
@@ -483,14 +467,13 @@ def _blocked_by_compression(name: str, module: str) -> bool:
 
 
 def _offerable(entries: list[PurePosixPath], snapshot: Path, module: str) -> Optional[bool]:
-    """One bad file condemns the whole split config, since datasets reads every file in the split."""
+    """None condemns the whole config, since datasets reads every file in the split."""
     trainable = False
     empty = False
     for path in entries:
         resolved = resolved_dataset_snapshot_file(snapshot, path.as_posix())
         if resolved is None or _blocked_by_compression(path.name, module):
             return None
-        # Datasets reads only files its builder claims, so a stray file from another builder is skipped.
         if _file_module(path.name) != module or not _trainable_name(path.name):
             continue
         if _empty_payload(resolved):
@@ -506,12 +489,10 @@ def _offerable(entries: list[PurePosixPath], snapshot: Path, module: str) -> Opt
 
 
 def _rowless(path: Path, name: str, module: str) -> bool:
-    """Builder reads it but finds no row (csv with only a header): dropped; the rest still builds."""
     suffixes = PurePosixPath(name).suffixes
     if module not in {"csv", "json"} or (
         suffixes and suffixes[-1].lower() in _COMPRESSION_EXTENSIONS | _UNREADABLE_COMPRESSION
     ):
-        # Compressed bytes say nothing about the rows inside without decompressing them.
         return False
     try:
         with path.open("rb") as handle:
@@ -519,14 +500,11 @@ def _rowless(path: Path, name: str, module: str) -> bool:
     except OSError:
         return True
     if module == "json":
-        # A canonical empty container parses fine and yields no row.
         return head.strip() in (b"", b"[]", b"{}")
-    # A header with no row under it. Anything longer than the probe has one.
     return len(head) < _ROW_PROBE_BYTES and len([x for x in head.splitlines() if x.strip()]) < 2
 
 
 def _empty_payload(path: Path) -> bool:
-    """Whether the builder would read no bytes out of this file."""
     try:
         return path.stat().st_size == 0
     except OSError:
@@ -534,7 +512,6 @@ def _empty_payload(path: Path) -> bool:
 
 
 def _inferred_snapshot_options(snapshot: Path) -> set[tuple[str, str]]:
-    """What the picker can offer for a snapshot whose metadata named nothing."""
     files = _snapshot_data_files(snapshot)
     if not files:
         return set()
@@ -553,7 +530,6 @@ def _inferred_snapshot_options(snapshot: Path) -> set[tuple[str, str]]:
 
 
 def _metadata_present(snapshot: Path, name: str) -> bool:
-    """Whether the snapshot holds this metadata file at all, readable or not."""
     try:
         return (snapshot / name).is_file()
     except OSError:
@@ -561,7 +537,6 @@ def _metadata_present(snapshot: Path, name: str) -> bool:
 
 
 def _nonempty(snapshot: Path, name: str) -> bool:
-    """Whether the file holds any bytes. One that holds none declares nothing."""
     try:
         return (snapshot / name).stat().st_size > 0
     except OSError:
@@ -569,7 +544,7 @@ def _nonempty(snapshot: Path, name: str) -> bool:
 
 
 def _unreadable_metadata(snapshot: Path, name: str) -> bool:
-    """Refused (too big or outside cache) yet still read: it blocks, but empty ones do not."""
+    """Files we refuse (too big or outside cache) but datasets still reads block inference, unless empty."""
     return (
         _metadata_present(snapshot, name)
         and _snapshot_metadata_file(snapshot, name) is None
@@ -578,7 +553,7 @@ def _unreadable_metadata(snapshot: Path, name: str) -> bool:
 
 
 def _declares_configs(snapshot: Path, name: str) -> bool:
-    """Whether this yaml names configs; unreadable counts as declaring: content is unseen."""
+    """Unreadable yaml counts as declaring configs."""
     if not _metadata_present(snapshot, name):
         return False
     path = _snapshot_metadata_file(snapshot, name)
@@ -593,14 +568,14 @@ def _declares_configs(snapshot: Path, name: str) -> bool:
     except (ImportError, OSError, UnicodeError, ValueError):
         return True
     if not isinstance(payload, dict):
-        # DatasetCardData updates a dict from it, which raises on anything else.
+        # DatasetCardData raises on any truthy non-dict.
         return bool(payload)
     # Only configs count: datasets 4.3.0 builds no config from dataset_info.
     return bool(payload.get("configs"))
 
 
 def _declares_splits(payload: Any) -> bool:
-    """Whether dataset_info states splits, even if empty (datasets then skips file inference)."""
+    """Stated splits, even empty, make datasets skip file inference."""
     entries = payload if isinstance(payload, list) else [payload]
     return any(isinstance(item, dict) and "splits" in item for item in entries)
 
@@ -609,14 +584,13 @@ _DEFAULT_SPLIT_ORDER = {"train": 0, "validation": 1, "test": 2}
 
 
 def _malformed_info(payload: Any) -> bool:
-    """A dataset_info list holding anything but mappings, which datasets calls .get on."""
     return isinstance(payload, list) and any(not isinstance(item, dict) for item in payload)
 
 
 def _snapshot_options(snapshot: Path) -> KeysView[tuple[str, str]]:
     options: dict[tuple[str, str], None] = {}
 
-    # Unreadable README or standalone yaml still declares configs, so inference must not step in.
+    # Unreadable metadata may declare configs, so inference must not step in.
     declared = _unreadable_metadata(snapshot, "README.md") or _declares_configs(
         snapshot, ".huggingface.yaml"
     )
@@ -624,16 +598,15 @@ def _snapshot_options(snapshot: Path) -> KeysView[tuple[str, str]]:
     if readme is not None:
         card_data = _read_card_metadata(readme)
         if card_data is _UNPARSABLE_METADATA:
-            # datasets raises out of DatasetCard.load, so no option here would ever start.
             return options.keys()
         if isinstance(card_data, dict):
-            # datasets merges the standalone YAML into the card, so a README declaring nothing does not undo it.
+            # datasets merges the standalone YAML into the card, so an empty README does not undo it.
             declared = declared or bool(card_data.get("configs"))
             _add_config_options(options, card_data.get("configs"))
             named = len(options)
             info = card_data.get("dataset_info")
             _add_dataset_info_options(options, info)
-            # dataset_info with only a feature schema names no config, so inference still has to run.
+            # A dataset_info with only features names no config, so inference must still run.
             declared = (
                 declared or len(options) > named or _malformed_info(info) or _declares_splits(info)
             )
@@ -641,21 +614,19 @@ def _snapshot_options(snapshot: Path) -> KeysView[tuple[str, str]]:
     for filename in ("dataset_infos.json", "dataset_info.json"):
         metadata = _snapshot_metadata_file(snapshot, filename)
         if metadata is None:
-            # dataset_infos.json is always parsed, so a bad one raises before any split, inferred or not.
+            # datasets always parses dataset_infos.json, so a bad one raises before any split.
             declared = declared or (
                 filename == "dataset_infos.json" and _metadata_present(snapshot, filename)
             )
             continue
         payload = _safe_json_file(metadata, snapshot, allow_snapshot_symlink = True)
         if filename == "dataset_infos.json":
-            # datasets json.loads this file while resolving configs, so unparsable JSON raises before any split.
             declared = declared or payload is None
             _add_dataset_info_options(options, payload)
         else:
             _add_info_options(options, payload)
 
     if not options and not declared:
-        # Nothing declared: the loader still resolves files by pattern, so the picker infers the same splits, in its order.
         options.update(
             dict.fromkeys(
                 sorted(
@@ -718,7 +689,6 @@ def local_dataset_options(request: LocalDatasetOptionsRequest) -> LocalDatasetOp
 def hub_dataset_options(
     request: HubDatasetOptionsRequest, hf_token = None
 ) -> HubDatasetOptionsResponse:
-    """Configs and splits via HF_ENDPOINT when no datasets-server answers; reads no rows."""
     from datasets import DownloadConfig
     from datasets.load import dataset_module_factory
     from fastapi import HTTPException
@@ -737,7 +707,7 @@ def hub_dataset_options(
     refuse_unauthorized_dataset_preview(hf_token, repo_id)
     try:
         with recording_a_request_token_fetch(hf_token, repo_id, "dataset"):
-            # Pinned: on "main", datasets asks a datasets-server for exported infos (100 s timeout).
+            # Pinned sha: on "main", datasets asks a datasets-server for exported infos (slow).
             sha = (
                 HfApi().dataset_info(repo_id, token = hf_token, timeout = _HUB_INFO_TIMEOUT_SECONDS).sha
             )
@@ -753,7 +723,7 @@ def hub_dataset_options(
             status = 404 if isinstance(exc, FileNotFoundError) else 400
         raise HTTPException(status_code = status, detail = detail) from exc
 
-    # Builder configs only: card metadata can name configs with no files, which training rejects.
+    # Builder configs only: card configs may lack files.
     options: dict[tuple[str, str], None] = {}
     for config in module.builder_configs_parameters.builder_configs or []:
         _add_info_options(

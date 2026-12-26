@@ -9,7 +9,7 @@
 
 `lock` copies the engine's newest `.in` / `.excludes`, moves the engine, torch, torchvision,
 torchaudio and transformers pins to the release's own, writes `.overrides` when the release pins
-another torch patch than the one asked for (vLLM 0.35.0 pins 2.14.0, Studio and SGLang use 2.14.1),
+another torch patch than the one asked for or the copied lock overrides another package,
 runs `uv pip compile` and engine_compat.py, and prints the PROFILES row to add to
 core/inference/engine_install.py. Only stable releases are considered. Imports nothing of Studio's."""
 
@@ -156,6 +156,17 @@ def excluded(path: Path) -> tuple[str, ...]:
     return tuple(line for line in lines if line)
 
 
+def carried_overrides(template: Path) -> list[str]:
+    """The template's overrides of other packages than torch, which is overridden per release."""
+    path = template.with_suffix(".overrides")
+    lines = path.read_text(encoding = "utf-8").splitlines() if path.is_file() else []
+    return [
+        line
+        for line in lines
+        if line and not line.startswith("#") and Requirement(line).name != "torch"
+    ]
+
+
 def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool) -> None:
     candidates = {
         v: p
@@ -176,6 +187,16 @@ def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool)
         if pins["torch"] == torch
         else f"# {engine} {version} pins torch=={pins['torch']}; the lock shares Studio's torch {torch}.\ntorch=={torch}\n"
     )
+    carried = carried_overrides(template)
+    if carried:
+        overrides = "\n".join(
+            [
+                (overrides or "")
+                + f"# From {template.stem}: drop what {engine} {version} accepts.",
+                *carried,
+                "",
+            ]
+        )
     print(f"{stem}: {engine} {version} (pins torch=={pins['torch']}) from template {template.name}")
     if cuda != "cu130":
         print(
@@ -205,6 +226,8 @@ def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool)
         "--generate-hashes",
         "--excludes",
         f"{stem}.excludes",
+        "--constraints",
+        "security-floors.constraints",
     ]
     if overrides:
         (HERE / f"{stem}.overrides").write_text(overrides, encoding = "utf-8")
@@ -217,7 +240,11 @@ def lock(engine: str, torch: str, cuda: str, version: str | None, dry_run: bool)
     # The install check must skip exactly what the compile excluded, else it reports them missing.
     row["omit"] = excluded(HERE / f"{stem}.excludes")
     if overrides:
-        row["overrides"] = ("torch",)
+        row["overrides"] = tuple(
+            Requirement(line).name
+            for line in overrides.splitlines()
+            if line and not line.startswith("#")
+        )
     print(
         "Add to PROFILES[%r]['releases'] (newest first), then GPU-check install, launch and a generation:"
         % engine

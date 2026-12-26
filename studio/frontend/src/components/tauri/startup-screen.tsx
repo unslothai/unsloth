@@ -47,8 +47,6 @@ interface StartupScreenProps {
 
 const EASE_OUT_QUART: [number, number, number, number] = [0.165, 0.84, 0.44, 1];
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 function Logo() {
   return (
     <div className="flex items-center justify-center gap-3">
@@ -67,8 +65,6 @@ function Logo() {
     </div>
   );
 }
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function CheckingContent() {
   const t = useT();
@@ -506,8 +502,6 @@ function ErrorContent({
   );
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 export function StartupScreen({
   status,
   logs,
@@ -619,16 +613,12 @@ function StartupSurface({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * Shown from quit request until exit. An overlay, not a replacement, so a declined quit returns
- * the live tree; Z_LAYER.STARTUP_SCREEN clears the titlebar and floating panels.
- */
+/** An overlay, so a declined quit keeps the live tree. */
 export function ClosingScreen() {
   useDocumentFlag("data-blocking-screen-open", true);
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
   return (
-    // pointer-events-auto: Radix parks pointer-events:none on <body> while a modal is open, which
-    // would make this overlay click-through onto the hidden dialog.
+    // Radix sets body pointer-events:none under modals.
     <div
       ref={blockingScreenRef}
       data-blocking-screen=""

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measured-activation placement planner tests from real Qwen-Image-2.1 load logs; CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -14,11 +12,11 @@ import core.inference.diffusion_memory as dm
 
 @pytest.fixture(autouse = True)
 def _trusted_free_reading(monkeypatch):
-    """The wider encoder room reads free memory as a measurement; a Windows ROCm host (a ceiling) keeps the flat room."""
+    """Free memory counts as measured here; a Windows ROCm host would keep the flat encoder room."""
     monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False, raising = False)
 
 
-# Loaded storage of Qwen-Image-2.1 auto (int8 DiT, fp8 text encoder, bf16 VAE), MiB.
+# Loaded Qwen-Image-2.1 auto (int8 DiT, fp8 text encoder, bf16 VAE), MiB.
 Q21_LOADED = {
     "transformer": (6922, "dit"),
     "text_encoder": (8959, "text_encoder"),
@@ -28,7 +26,6 @@ Q21_FLAT = dict(model_dense_mib = 19630, companion_dense_mib = 12182, text_encod
 
 
 def _memory(budget_mib: int, total_mib: int) -> "dm.DeviceMemory":
-    """A discrete CUDA snapshot whose safe budget is exactly ``budget_mib``."""
     reserve = dm._reserve_mib("discrete_vram", total_mib)
     return dm.DeviceMemory("cuda", "cuda", "discrete_vram", budget_mib + reserve, total_mib)
 
@@ -78,7 +75,7 @@ def _refine(
 
 def test_measured_headroom_values(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION", raising = False)
-    # 1849 MiB measured worst phase x 1.15, rounded up to 256 MiB; linear in pixels.
+    # Measured MiB x 1.15, rounded up to 256 MiB; linear in pixels.
     assert dm.measured_image_runtime_mib("qwen-image-2.1", "default") == 2304
     assert dm.measured_image_runtime_mib("qwen-image-2.1", "max") == 2304
     assert (
@@ -105,7 +102,6 @@ def test_24gb_keeps_transformer_and_text_encoder_resident(q21_pipe):
     assert new.offload_policy == dm.OFFLOAD_GROUP
     assert new.stream_text_encoders and not new.stream_transformer
     assert new.resident_transformer_mib is None
-    # the room (21432 - 2304 - overhead - 644 - 6922) covers the whole encoder; the plan records the encoder's size
     assert 21432 - 2304 - dm.DEFAULT_BASE_OVERHEAD_MIB - 644 - 6922 >= 8959
     assert new.resident_text_encoder_mib == 8959
     assert new.estimates["measured_runtime_headroom_mib"] == 2304
@@ -122,13 +118,11 @@ def test_16gb_keeps_transformer_resident_streams_encoder(q21_pipe):
 
 
 def _wide_te_room(plan, total):
-    """Encoder MiB beside the whole int8 DiT: free less the resident slack, the measured peak and the components."""
     slack = max(1024, total // 10)
     return min(8959, plan.device_memory.free_mib - slack - 2304 - 644 - 6922)
 
 
 def test_l4_class_card_keeps_most_of_the_encoder_resident(q21_pipe, monkeypatch):
-    """An L4 (23034 MiB): the flat room is ~900 MiB short of the encoder; the wider room keeps most of it resident."""
     monkeypatch.delenv(dm.TE_RESIDENT_ROOM_ENV, raising = False)
     budget = 20000
     plan = _flat_plan(budget, 23034)
@@ -159,7 +153,6 @@ def test_16gb_encoder_room_and_kill_switch(q21_pipe, monkeypatch):
 
 
 def test_12gb_keeps_the_whole_transformer_resident_encoders_streamed(q21_pipe, monkeypatch):
-    """12 GB: the flat margins fit only part of the int8 DiT; with encoders streamed the whole DiT fits the slack."""
     monkeypatch.delenv(dm.RESIDENT_DIT_ENV, raising = False)
     plan = _flat_plan(9550, 12288)
     assert plan.offload_policy == dm.OFFLOAD_STREAMING
@@ -167,7 +160,6 @@ def test_12gb_keeps_the_whole_transformer_resident_encoders_streamed(q21_pipe, m
     new = _refine(q21_pipe, plan)
     assert new.offload_policy == dm.OFFLOAD_STREAMING and new.stream_transformer
     assert new.resident_transformer_mib == 6922
-    # the encoders keep what free memory leaves beside the whole DiT, the measured peak and the slack
     assert new.resident_text_encoder_mib == min(8959, free - 1228 - 644 - 2304 - 6922)
     assert new.estimates["flat_resident_text_encoder_mib"] == 0
     assert new.estimates["resident_dit_slack_mib"] == 1228
@@ -201,7 +193,7 @@ def test_whole_transformer_tier_kill_switch(q21_pipe, monkeypatch):
 
 
 def test_whole_transformer_tier_streams_resident_encoders(q21_pipe, monkeypatch):
-    """Resident encoders stream when that keeps more of the DiT resident (it runs every step, they once per prompt)."""
+    """The DiT runs every step, so resident encoders stream if that keeps more DiT resident."""
     monkeypatch.delenv(dm.RESIDENT_DIT_ENV, raising = False)
     plan = dm.replace(
         _flat_plan(9550, 12288), offload_policy = dm.OFFLOAD_GROUP, stream_text_encoders = False
@@ -267,8 +259,7 @@ def test_never_moves_away_from_residency(q21_pipe):
 
 @pytest.mark.parametrize("budget", list(range(3000, 30001, 250)))
 def test_a_held_text_encoder_never_streams_the_transformer(q21_pipe, budget):
-    """Encoder residency shrinks first: while any part of the 8.7 GiB encoder stays resident, the whole transformer
-    does too (it runs every step; the encoder once per prompt)."""
+    """The transformer runs every step, so encoder residency shrinks first."""
     total = max(8188, budget + 3000)
     new = _refine(q21_pipe, _flat_plan(budget, total))
     te_resident = (
@@ -280,8 +271,6 @@ def test_a_held_text_encoder_never_streams_the_transformer(q21_pipe, budget):
 
 @pytest.mark.parametrize("budget", list(range(3000, 30001, 250)))
 def test_every_tier_fits_measured_need(q21_pipe, budget):
-    """Whatever the refinement picks, the bytes it keeps on the device plus the measured peak x margin plus the base
-    overhead fit the safe budget (the reserve below it is untouched), and it is never slower than the flat pick."""
     total = max(8188, budget + 3000)
     plan = _flat_plan(budget, total)
     new = _refine(q21_pipe, plan)
@@ -301,7 +290,7 @@ def test_every_tier_fits_measured_need(q21_pipe, budget):
     )
     assert int(new.resident_transformer_mib or 0) <= 6922
     if "resident_dit_slack_mib" in new.estimates:
-        # whole DiT on the streaming tier: encoders only in what the whole-DiT fit leaves (resident_te_slack_mib)
+        # Whole DiT on the streaming tier: encoders get only what the whole-DiT fit leaves.
         assert new.resident_transformer_mib == 6922
         assert not new.resident_text_encoder_mib or "resident_te_slack_mib" in new.estimates
         slack = new.estimates["resident_dit_slack_mib"]
@@ -309,7 +298,7 @@ def test_every_tier_fits_measured_need(q21_pipe, budget):
         assert kept + 2304 + slack <= plan.device_memory.free_mib
         return
     if "resident_te_slack_mib" in new.estimates:
-        # the encoders past the flat room: the whole-DiT fit (free less the resident slack), DiT held whole
+        # Encoders past the flat room use the whole-DiT fit, with the DiT held whole.
         slack = new.estimates["resident_te_slack_mib"]
         assert slack >= max(1024, total // 10)
         assert int(new.resident_transformer_mib or 6922) == 6922
@@ -429,13 +418,12 @@ def _family_names():
     "budget,total", [(21432, 24576), (13638, 16376), (9550, 12288), (5450, 8188)]
 )
 def test_only_measured_family_moves(q21_pipe, speed, budget, total):
-    """Every unmeasured family keeps its flat plan byte for byte, on every speed tier and budget."""
     names = _family_names()
     assert "qwen-image-2.1" in names and len(names) > 5
     plan = _flat_plan(budget, total)
     for family in names:
         new = _refine(q21_pipe, plan, family = family, speed = speed)
-        # seeded: the peak table, or the per-phase calibration for a family the peak table lacks
+        # Seeded: in the peak table, or only in the per-phase activation table.
         seeded = set(dm._MEASURED_IMAGE_PEAK_MIB) | set(dm._MEASURED_IMAGE_ACTIVATION_MIB)
         if family in seeded and speed in ("default", "max"):
             continue
@@ -443,8 +431,7 @@ def test_only_measured_family_moves(q21_pipe, speed, budget, total):
 
 
 def test_resident_group_keeps_copy_stream_wait(monkeypatch):
-    """A resident successor must still wait for the copy stream, or the streamed group computes on
-    weights in flight; and its offload must free nothing"""
+    """A resident successor must still wait for the copy stream, and its offload must free nothing."""
     pytest.importorskip("torch")
     pytest.importorskip("diffusers.hooks")
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PARTIAL_RESIDENT", raising = False)
@@ -484,8 +471,6 @@ def test_resident_group_keeps_copy_stream_wait(monkeypatch):
 
 
 def test_oversized_request_streams_resident_groups_and_restores_them(monkeypatch):
-    """A request past the measured reserve streams the kept groups again (the flat plan's placement), stays
-    bit-identical, and the groups are resident again afterwards."""
     torch, net = _cuda_offload_model()
     from diffusers.hooks import apply_group_offloading
 
@@ -563,7 +548,6 @@ def _resident_hooked(torch, net):
 
 
 def _hookless_int8_transformer(monkeypatch):
-    """A resident int8 torchao transformer with no offload hooks (the 16 GB tier), its input and reference output."""
     torch, _ = _cuda_offload_model()
     pytest.importorskip("torchao")
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
@@ -591,8 +575,6 @@ def _hookless_int8_transformer(monkeypatch):
 
 
 def test_a_hookless_resident_transformer_takes_hooks_on_demand(monkeypatch):
-    """The 16 GB tier keeps the int8 transformer resident without offload hooks; an oversized request (an edit's
-    reference) gives it hooks, every group resident, so release_resident_groups can stream part of it."""
     torch, net, x, ref = _hookless_int8_transformer(monkeypatch)
     pipe = types.SimpleNamespace(transformer = net, components = {"transformer": net})
     assert dm.resident_group_mib(pipe) == 0
@@ -610,8 +592,7 @@ def test_a_hookless_resident_transformer_takes_hooks_on_demand(monkeypatch):
 
 
 def test_an_unpinnable_resident_transformer_keeps_no_hooks(monkeypatch):
-    """Without room to pin it the apply would copy the whole transformer to pageable host RAM and stream it without
-    a copy stream, which the load refuses for torchao too; the request is refused as before instead."""
+    """Unpinned, hooks would copy the transformer to pageable RAM with no copy stream, so refuse."""
     torch, net, x, ref = _hookless_int8_transformer(monkeypatch)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", raising = False)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 0)
@@ -626,8 +607,7 @@ def test_an_unpinnable_resident_transformer_keeps_no_hooks(monkeypatch):
 
 @pytest.mark.parametrize("failure", ["raises", "swallowed"])
 def test_a_failed_hook_install_leaves_the_transformer_resident(monkeypatch, failure):
-    """The apply moves the groups' weights to their host copies; a failure after it puts them back on the card,
-    whether the residency step raises or (as _keep_groups_resident does) reports it as 0 MiB kept."""
+    """_keep_groups_resident reports a failure as 0 MiB kept rather than raising."""
     torch, net, x, ref = _hookless_int8_transformer(monkeypatch)
     from core.inference.diffusion_offload_prefetch import module_prefetcher
 
@@ -662,7 +642,7 @@ def test_generate_hooks_the_resident_transformer_only_when_the_release_falls_sho
         encoding = "utf-8"
     )
     at = src.index("releasable_mib = resident_group_mib(state.pipe)")
-    # conditioned requests: priced condition pixels, or a reference the guard cannot price (FLUX.2 Klein's source image)
+    # guard_unpriced_refs covers references the guard cannot price, like FLUX.2 Klein's source image.
     assert "guard_condition_pixels > 0 or guard_unpriced_refs" in src[at : at + 200]
     assert ") and extra_mib > releasable_mib:" in src[at : at + 250]
     assert "hook_resident_denoiser(state.pipe," in src[at : at + 600]
@@ -710,7 +690,6 @@ def _pinned_pipe(
 
 
 def test_denoiser_residency_follows_the_final_placement(monkeypatch):
-    """Residency reads the placement (16 GB: all 35 groups pinned), not the plan's stream flag."""
     assert dm.denoisers_pinned_resident(_pinned_pipe(monkeypatch, [True] * 35))
     assert not dm.denoisers_pinned_resident(_pinned_pipe(monkeypatch, [True] * 23 + [False] * 12))
     assert not dm.denoisers_pinned_resident(_pinned_pipe(monkeypatch, [True] * 35, hf_hook = True))
@@ -718,7 +697,6 @@ def test_denoiser_residency_follows_the_final_placement(monkeypatch):
 
 
 def test_pinned_denoiser_reads_real_group_offload_hooks(monkeypatch):
-    """Real group offloading: pinned -> resident, released -> moving, restored -> resident."""
     torch, net = _cuda_offload_model()
     from diffusers.hooks import apply_group_offloading
 
@@ -796,7 +774,6 @@ def test_torchao_groups_stay_on_device_after_release_and_restore(monkeypatch):
 
 
 def _encode_release_pipe(monkeypatch):
-    """a whole-pinned group-offloaded denoiser whose encoder records block device placement."""
     torch, net = _cuda_offload_model()
     from diffusers.hooks import apply_group_offloading
 
@@ -846,8 +823,6 @@ def _whole_plan(whole_mib, encode_mib):
 
 
 def test_encode_streams_the_whole_resident_denoiser_back_to_the_flat_room(monkeypatch):
-    """During encode, denoiser groups past the flat room stream; whole again before step 0,
-    bit-identical."""
     torch, net, enc, pipe, x, ref, on_device = _encode_release_pipe(monkeypatch)
     block_mib = 4  # each 1024x1024 fp32 block is 4 MiB + bias
     whole = 1024
@@ -861,8 +836,6 @@ def test_encode_streams_the_whole_resident_denoiser_back_to_the_flat_room(monkey
 
 
 def test_encode_release_does_not_flush_the_allocator_per_prompt(monkeypatch):
-    """Freed blocks stay cached: an empty_cache per prompt would force device syncs and fresh
-    cudaMallocs."""
     torch, net, enc, pipe, x, ref, on_device = _encode_release_pipe(monkeypatch)
     block_mib = 4
     assert dm.install_encode_release(pipe, _whole_plan(1024, 1024 - 2 * block_mib), None) == 1
@@ -876,7 +849,7 @@ def test_encode_release_does_not_flush_the_allocator_per_prompt(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", counted)
     for _ in range(3):
         enc(torch.randn(2, 8, device = "cuda"))
-        assert enc.seen[-1] == ["cuda"] * 4 + ["cpu"] * 2  # the release still ran
+        assert enc.seen[-1] == ["cuda"] * 4 + ["cpu"] * 2
         assert on_device() == ["cuda"] * 6
         assert torch.equal(net(x.cuda()).cpu(), ref)
     assert flushes["n"] == 0
@@ -897,8 +870,6 @@ def test_encode_release_restores_after_a_failed_encode(monkeypatch):
 
 
 def test_encode_release_keeps_an_oversized_release_streamed(monkeypatch):
-    """Inside an oversized request (groups already streamed for a bigger canvas), the encode streams the same surplus
-    on top and pins back only its own groups, so the big denoise still runs with the oversized release in place."""
     torch, net, enc, pipe, x, ref, on_device = _encode_release_pipe(monkeypatch)
     dm.install_encode_release(pipe, _whole_plan(1024, 1024 - 4), None)
     outer = dm.release_resident_groups(pipe, 4)
@@ -913,7 +884,7 @@ def test_encode_release_keeps_an_oversized_release_streamed(monkeypatch):
 
 
 def _two_encoder_pipe(monkeypatch):
-    """FLUX.1-shaped: encode_prompt runs a small and a large encoder back to back (CLIP, then T5)."""
+    """FLUX.1-shaped: encode_prompt runs CLIP then T5 back to back."""
     torch, net, enc, pipe, x, ref, on_device = _encode_release_pipe(monkeypatch)
     enc2 = type(enc)()
     pipe.components["text_encoder_2"] = enc2
@@ -944,7 +915,6 @@ def _two_encoder_pipe(monkeypatch):
 
 
 def test_encode_release_streams_the_denoiser_once_per_prompt_with_two_encoders(monkeypatch):
-    """Two encoders in one encode_prompt: the denoiser moves out and back once, not once per encoder."""
     torch, net, enc, enc2, pipe, x, ref, on_device, calls = _two_encoder_pipe(monkeypatch)
     block_mib = 4
     assert dm.install_encode_release(pipe, _whole_plan(1024, 1024 - 2 * block_mib), None) == 2
@@ -955,7 +925,6 @@ def test_encode_release_streams_the_denoiser_once_per_prompt_with_two_encoders(m
         assert on_device() == ["cuda"] * 6
         assert torch.equal(net(x.cuda()).cpu(), ref)
     assert calls == {"release": 3, "restore": 3}
-    # outside encode_prompt: pins back on its own return
     enc2(torch.randn(2, 8, device = "cuda"))
     assert on_device() == ["cuda"] * 6
     assert calls == {"release": 4, "restore": 4}
@@ -979,7 +948,7 @@ def test_encode_release_once_kill_switch(monkeypatch):
     assert dm.install_encode_release(pipe, _whole_plan(1024, 1024 - 8), None) == 2
     pipe.encode_prompt("p")
     assert on_device() == ["cuda"] * 6
-    assert calls == {"release": 2, "restore": 2}  # once per encoder
+    assert calls == {"release": 2, "restore": 2}
 
 
 def _token_encoder_pipe(monkeypatch, available_mib):
@@ -1015,7 +984,6 @@ def _token_encoder_pipe(monkeypatch, available_mib):
 
 
 def test_encode_keeps_the_denoiser_whole_when_free_memory_holds_the_encoder(monkeypatch):
-    """Qwen-Image-2.1 at 12 GB: main streamed the whole surplus out and back on every new prompt."""
     torch, net, tok, pipe, x, ref, on_device, ids = _token_encoder_pipe(monkeypatch, 1 << 20)
     assert dm.install_encode_release(pipe, _whole_plan(1024, 1024 - 8), None) == 1
     for _ in range(3):
@@ -1259,7 +1227,7 @@ def test_compiled_blocks_under_group_offload_skip_hook_tracing():
     assert counters["stats"]["unique_graphs"] <= 1
 
 
-# Qwen-Image-Edit-2511 auto on a 16 / 12 GiB card: int8 DiT (20.4 GB), int8 ConvRot encoder, bf16 VAE; MiB as loaded.
+# Qwen-Image-Edit-2511 auto as loaded, MiB: int8 DiT, int8 ConvRot encoder, bf16 VAE.
 QEDIT_LOADED = {
     "transformer": (19932, "dit"),
     "text_encoder": (8560, "text_encoder"),
@@ -1304,7 +1272,6 @@ def test_qwen_edit_seed_value():
 
 @pytest.mark.parametrize("budget,total", [(13638, 16376), (9550, 12288)])
 def test_qwen_edit_fresh_home_keeps_part_of_the_int8_dit_resident(qedit_pipe, budget, total):
-    """A fresh home streamed every one of the 60 int8 DiT groups at 16 / 12 GiB (no seed, no learned peak)."""
     plan = _qedit_flat_plan(budget, total)
     assert (
         plan.offload_policy in (dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING) and plan.stream_transformer

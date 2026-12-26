@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A test run started with every GPU hidden never reaches one, whatever its tests later do to the mask."""
 
 import atexit
 import ctypes
@@ -23,12 +22,11 @@ _DRIVER_LIBRARY = re.compile(
 attempts = []
 _installed = False
 _host_smi = frozenset()
-# Holds empty files named like the driver libraries: the loader stops at them ("file too short").
+# Empty files named like the driver libraries: the loader stops at them ("file too short").
 stub_dir = None
 
 
 def c_mask():
-    """CUDA_VISIBLE_DEVICES as the driver reads it: the C environment, which os.environ writes reach."""
     if os.name == "nt":
         raw = os.environ.get(MASK)
         return None if raw is None else raw.strip()
@@ -50,7 +48,7 @@ def _audit(event, args):
 
 
 def _count_while_hidden(count):
-    """One real count with the cards hidden: torch's C++ code keeps the first answer for the process."""
+    """torch's C++ code keeps the first device count for the process, so count while hidden."""
     before = os.environ.get(MASK)
     os.environ[MASK] = ""
     try:
@@ -85,8 +83,6 @@ def guard_torch(torch):
 
 
 class _GuardTorchOnImport:
-    """Stays installed: a test that drops torch from sys.modules gets a fresh, unguarded torch._C."""
-
     def find_spec(
         self,
         name,
@@ -95,7 +91,7 @@ class _GuardTorchOnImport:
     ):
         if name != "torch":
             return None
-        # The finders behind this one, asked directly: importlib.util.find_spec returns a loaded module's old spec.
+        # importlib.util.find_spec returns a loaded module's old spec, so ask later finders.
         behind = sys.meta_path[sys.meta_path.index(self) + 1 :] if self in sys.meta_path else []
         spec = None
         for finder in behind:

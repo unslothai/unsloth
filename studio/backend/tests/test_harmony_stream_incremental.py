@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HarmonyTextStreamer decodes and parses incrementally yet emits exactly what re-decoding and
-re-parsing the whole reply on every token emits."""
-
 import importlib
 import importlib.machinery
 import queue
@@ -28,7 +25,7 @@ def _stub_if_missing(
     attrs = (),
     named_spec = False,
 ):
-    """Stub a missing dep so CI collection passes without unsloth and trl; real installs are kept."""
+    """Stubs a dep only if it cannot be imported, so CI collects without unsloth and trl."""
     if name in sys.modules:
         return
     try:
@@ -49,7 +46,7 @@ def _stub_if_missing(
         setattr(sys.modules[parent], child, module)
 
 
-# torchao installed but unusable against the local torch poisons transformers for every later module.
+# A torchao unusable with the local torch poisons transformers for later modules.
 for _torchao in (
     "torchao",
     "torchao.prototype",
@@ -70,7 +67,7 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.inference import inference as inf  # noqa: E402
 
-# Drop the stubs now the name is bound; one left behind outlives this module.
+# A stub left in sys.modules outlives this module.
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
@@ -83,7 +80,7 @@ _RE = re.compile(r"<\|channel\|>(\w+)<\|message\|>(.*?)(?=<\|end\|>|<\|channel\|
 
 
 class _Reference:
-    """The whole-reply algorithm: decode every generated id and re-match every channel per token."""
+    """Reference: decodes every id and re-matches every channel per token."""
 
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
@@ -123,7 +120,7 @@ class _Reference:
 
 
 def _byte_level_tokenizer():
-    """One token per byte, harmony markers as special tokens: splits every multibyte character."""
+    """One token per byte, so every multibyte character is split."""
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers
     from transformers.convert_slow_tokenizer import bytes_to_unicode
 

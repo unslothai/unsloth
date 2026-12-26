@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live latent previews: layout handling, the x0 estimate, the fitted maps, and (on CUDA) that a preview
-never synchronises the host, never touches the latent, and publishes a JPEG."""
-
 from __future__ import annotations
 
 import base64
@@ -61,7 +58,6 @@ def test_unpacked_layouts_take_their_own_shape():
 
 
 def test_project_places_each_patch_pixel():
-    # identity map: the pixel shuffle must land (dy, dx, rgb) where it belongs
     patch, out = 2, 12
     weight = torch.eye(out)
     grid = torch.arange(3 * 2 * out, dtype = torch.float32).reshape(3, 2, out)
@@ -274,8 +270,6 @@ def test_cuda_preview_leaves_the_latent_bit_identical(monkeypatch):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 def test_snapshots_are_planned_by_step_and_publishing_keeps_only_the_newest(monkeypatch):
-    """With CUDA graphs the host queues steps far ahead of the GPU, so snapshots are paced by step
-    and only the newest finished one is published."""
     monkeypatch.delenv(DP.PREVIEW_ENV, raising = False)
     got = []
     prev = DP.LatentPreviewer.create(
@@ -298,13 +292,11 @@ def test_snapshots_are_planned_by_step_and_publishing_keeps_only_the_newest(monk
     assert prev.emitted == 4
     torch.cuda.synchronize()
     prev.finish(timeout = 30.0)
-    # hour-long rate limit: first snapshot publishes, finish() flushes the newest
     assert got and got[-1] == 4
     assert len(got) <= 2
 
 
 def test_smoothing_removes_the_period_two_patch_grid():
-    # a 2x2 checker (the packed-patch artefact) on a flat picture comes back flat
     h = w = 16
     yy, xx = torch.meshgrid(torch.arange(h), torch.arange(w), indexing = "ij")
     checker = ((yy + xx) % 2).float() * 0.2 - 0.1
@@ -318,8 +310,7 @@ def test_smoothing_removes_the_period_two_patch_grid():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 def test_a_half_size_stage_unpacks_with_its_own_grid(monkeypatch):
-    # LTX-2.5's first stage denoises at half size: unpacked with the full-size grid its tokens tile 4 frames into one
-    # scrambled picture, so the render names each stage's size before it runs.
+    # LTX-2.5's first stage denoises at half size, so each stage's size must be named before it runs.
     monkeypatch.delenv(DP.PREVIEW_ENV, raising = False)
     prev = DP.LatentPreviewer.create(
         family = "ltx-2.5",
@@ -333,7 +324,7 @@ def test_a_half_size_stage_unpacks_with_its_own_grid(monkeypatch):
     assert prev is not None
     try:
         half = torch.randn(1, 16 * 11 * 20, 128, device = "cuda")
-        # Full-size grid: 880 tokens per frame divides the 3520 of 16 half-size frames, so it "fits" but is wrong.
+        # The full-size grid divides the half-size token count, so it "fits" but is wrong.
         assert tuple(DP.latent_grid(half, prev.spec, prev.height, prev.width).shape) == (
             22,
             40,
@@ -344,7 +335,6 @@ def test_a_half_size_stage_unpacks_with_its_own_grid(monkeypatch):
         assert (prev.height, prev.width) == (352, 640) and prev._prev is None
         grid = DP.latent_grid(half, prev.spec, prev.height, prev.width)
         assert torch.equal(grid.reshape(220, 128), half[0, :220])
-        # Never above the size the slots were sized for; back to full size for stage 2.
         prev.set_render_size(1408, 2560)
         assert (prev.height, prev.width) == (352, 640)
         prev.set_render_size(704, 1280)

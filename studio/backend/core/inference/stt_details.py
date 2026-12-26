@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp ``/details`` answers (sample offsets, markers) -> seconds, speakers, clean text."""
-
 from __future__ import annotations
 
 import difflib
@@ -36,7 +34,6 @@ def asks_for_speakers(options: dict) -> bool:
 
 
 def asks_for_spans(options: dict) -> bool:
-    """Whether a caller's own request options ask the runtime for words or speaker turns."""
     timed = str(options.get("return_timestamps")).strip().lower() in _TRUE
     return timed or asks_for_speakers(options)
 
@@ -149,8 +146,7 @@ def _pair_speakers(
 def _assign_speakers(
     segments: list[dict], turns: list[tuple[float, float, str, Optional[str]]]
 ) -> None:
-    """For arrays that do not pair up: a turn of the segment's span names its speaker, else overlap does.
-    Overlap alone ties for an interruption the other speaker's turns cover."""
+    """A turn with the segment's exact span names its speaker, as overlap alone can tie on an interruption."""
     for segment in segments:
         if "speaker" in segment:
             continue
@@ -177,13 +173,12 @@ def _letters(text: str) -> str:
 
 
 def _respell(token: str, word: str) -> str:
-    """Keeps ``word``'s case: a chunk can restart mid-sentence with a capital ("Work")."""
+    """A chunk can restart mid-sentence with a capital, so the case of word is kept."""
     letters = iter(ch for ch in word if ch.isalnum())
     return "".join(next(letters, ch) if ch.isalnum() else ch for ch in token)
 
 
 def _split_cjk(token: str) -> list[str]:
-    """``token`` with each CJK character on its own: CJK text has no spaces to split words on."""
     units, run = [], ""
     for ch in token:
         if ch.isalnum() and _is_cjk(ch):
@@ -197,7 +192,7 @@ def _split_cjk(token: str) -> list[str]:
 
 
 def punctuate_words(words: list[dict], text: str) -> list[dict]:
-    """Letters only (text repeats overlaps); a word takes text spelling if all pieces matched."""
+    """A word takes the text's spelling only if all its pieces matched."""
     tokens = [unit for token in text.split() for unit in _split_cjk(token)]
     if not words or not tokens:
         return words
@@ -281,8 +276,7 @@ def normalize(
     *,
     requested: bool = False,
 ) -> dict:
-    """``sent_rate`` (the WAV's rate) applies only when the answer names none; ``requested`` keeps
-    the spans of a family Studio does not time by itself, whose text then stays as answered."""
+    """sent_rate is the WAV's rate, used only when the answer names none."""
     payload = payload if isinstance(payload, dict) else {}
     timed = family in ALWAYS_TIMESTAMPED | ON_REQUEST_TIMESTAMPS
     if not timed and not requested:

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Playwright drivers load a model before they drive the model picker, and a loaded model opens
-the picker collapsed to its own row (no tabs, search or rows). Each driver must expand that row, by
-the labels the picker really renders, or its picker steps read "search input not found" / "picker
-shows no rows" on every run. The run settings context field is found by its rendered name too."""
-
 from __future__ import annotations
 
 import re
@@ -62,9 +57,7 @@ STORE = (FRONTEND / "features/chat/stores/chat-runtime-store.ts").read_text(enco
 
 
 def test_a_loaded_model_still_opens_the_picker_collapsed():
-    # Why the drivers need the expand click at all: a settled load sets expanded to false, either
-    # directly or through the "Show full model list" setting, whose default (a fresh browser, as in
-    # CI) is off.
+    # A settled load collapses the picker, directly or via a setting that defaults off.
     literal = re.search(r"setExpanded\(\s*\([^;]*\)\s*\?\?\s*false,?\s*\)", PICKER)
     setting = re.search(
         r"setExpanded\(\s*useChatRuntimeStore\.getState\(\)\.pickerExpandLoaded,?\s*\)", PICKER
@@ -76,7 +69,6 @@ def test_a_loaded_model_still_opens_the_picker_collapsed():
         assert re.search(
             r"pickerExpandLoaded: loadBool\(\s*PICKER_EXPAND_LOADED_KEY,\s*false,?\s*\)", STORE
         ), "the full-list setting no longer defaults to off, so a fresh browser opens the picker expanded"
-    # Collapsed unless expanded or nothing chosen; other reasons to expand (#18128) are safe.
     assert re.search(r"const isExpanded = expanded \|\| !chosenName(?: \|\| \w+)*;", PICKER)
 
 
@@ -90,13 +82,13 @@ def test_the_chat_search_step_expands_before_it_waits_for_the_search():
     start = src.index('step("model picker: open + drive search bar")')
     body = src[start : src.index("\n    step(", start + 1)]
     click = body.index("picker_btn.click()")
-    # Opened before the selector names the loaded model, the picker collapses under the typing.
+    # Opened before the selector names the model, the picker collapses under typing.
     settled = body.index('"select model" not in')
     assert settled < click
     expand = body.index("expand_collapsed_model_picker(page)", click)
     wait = body.index("search = wait_for_first(", expand)
     assert click < expand < wait
-    # An attached but hidden search field would pass the wait and time out in fill().
+    # A hidden search field would pass the wait and time out in fill().
     assert '.locator("visible=true")' in body[wait : body.index("timeout_ms", wait)]
 
 

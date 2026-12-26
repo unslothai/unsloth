@@ -24,7 +24,7 @@ interface AppsPageRequest {
   entryId: string | null;
   add: boolean;
   draft: McpPasteServer | null;
-  // The chat this page was opened from; null when it was opened from anywhere else.
+  // null when not opened from a chat.
   chatEpoch: number | null;
 }
 

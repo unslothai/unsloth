@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every tool loop and request default share one tool-call budget (no limit) instead of scattered literals."""
-
 import ast
 import os
 import sys
@@ -41,7 +39,7 @@ def test_request_default_is_no_limit():
 
 
 def _literal_budgets(path: Path) -> list[str]:
-    """Integer literals given as a tool budget: a parameter default, keyword argument or `else` fallback."""
+    """Integer literals used as a tool budget: defaults, keyword arguments, else fallbacks."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     found = []
     for node in ast.walk(tree):
@@ -95,7 +93,6 @@ def _run_with_the_default(
     calls,
     result = "Page {}",
 ):
-    """Every scripted call, then the answer; the requests sent and the text shown."""
     from core.inference import tools
 
     streams = [[_tool_call_sse(call), _done()] for call in calls]
@@ -127,7 +124,6 @@ def test_a_run_that_only_repeats_itself_still_ends(monkeypatch):
 @pytest.mark.parametrize("calls", [[7] * 120, [7, 8] * 60, [7, 7, 7, 8] * 30])
 def test_a_run_that_only_fails_the_same_way_still_ends(monkeypatch, calls):
     payloads, _ = _run_with_the_default(monkeypatch, calls, "Error: no connection for {}")
-    # The last request asks for the answer.
     assert len(payloads) < 25 and payloads[-1].get("tool_choice") in (None, "none")
 
 
@@ -156,7 +152,7 @@ def test_ten_refusals_in_a_row_without_a_question_end_a_run():
                 "function": {"name": "web_search", "arguments": {"query": f"{i}"}},
             }
             controller.record_result(controller.prepare_call(call), f"page {i}")
-    # Something new starts the count again (three since then); ten calls at once are one round.
+    # Something new restarts the count; ten calls at once are one round.
     _refused(controller, DECISION_UNATTENDED, calls = 10)
     assert not controller.force_final_answer
     for _ in range(6):
@@ -284,6 +280,6 @@ def test_two_equal_scripts_at_once_get_two_names(tmp_path, monkeypatch, folders)
         handle, path = tools._open_script("print(1)", str(tmp_path / folder), "studio_exec_", ".py")
         os.close(handle)
         names.append(Path(path).name)
-    # One call ending must not unlist the script of the other, also not in another chat's folder.
+    # One call ending must not unlist the other's script, even in another chat's folder.
     assert tools._active_scratch == set(names) and len(set(names)) == 2
     assert all(name.startswith("studio_exec_") for name in names)

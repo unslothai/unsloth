@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 int8 ConvRot kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` /
-``..._QKV`` / ``..._GATE`` one."""
-
 from __future__ import annotations
 
 import os
@@ -347,7 +344,7 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     if route is None or not route[1]:
         return None
     parts = [gemm._payload(r[0], r[3]) for r in recs]
-    merged = block.__dict__[REC_QKV] if "qkv" in active else ()
+    merged = block.__dict__.get(REC_QKV, ()) if "qkv" in active else ()
     if any(w.device != x.device for w in (*merged, *(p[0] for p in parts))):
         return None
     (wq, sq), (wk, sk), (wv, sv), (wi, si), (wo, so), _ = parts
@@ -374,9 +371,12 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         wo = tail.wide[0]
     cos, sin = rope
     if "qkv" in active:
+        if not merged:
+            merged = torch.cat((wq, wk, wv)), torch.cat((sq, sk, sv))
         y = _QKV_OP(
             codes, xs, merged[0], merged[1], attn.norm_q.weight, attn.norm_k.weight, cos, sin
         )
+        merged = ()  # free the 27 MB join before attention
         q, k, v = (t.unflatten(-1, (attn.heads, -1))[None] for t in y.chunk(3, dim = -1))
     else:
         dq = [
@@ -408,8 +408,12 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     return (None if ctx is None else ctx + cmod.chunk(3, dim = -1)[2] * y[:, :n]), image
 
 
-def install(transformer: Any, logger: Any = None) -> int:
-    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile."""
+def install(
+    transformer: Any,
+    logger: Any = None,
+    onload: tuple = (),
+) -> int:
+    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: a streamed denoiser's compute cards; its hooks move the weights, so Q/K/V join per call."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards
@@ -417,7 +421,8 @@ def install(transformer: Any, logger: Any = None) -> int:
     uninstall(transformer)
     if type(transformer).__name__ != "Flux3Transformer2DModel" or not _on(ENV):
         return 0
-    cards = resident_cuda_cards(transformer)
+    resident = resident_cuda_cards(transformer)
+    cards = resident or tuple(onload)
     active = tuple(v for v in LEVERS if cards and all(v in levers(i) for i in cards))
     active = tuple(v for v in active if all(_check(i, v, logger) for i in cards))
     if not active:
@@ -439,7 +444,7 @@ def install(transformer: Any, logger: Any = None) -> int:
         if any(s.dtype != torch.float32 for s in scales) or not _klein_shaped(block, weights):
             continue
         mine = active
-        if "qkv" in mine:
+        if "qkv" in mine and resident:
             held = attn.__dict__.get(_QKV_ATTR)
             bases = tuple(gemm.lora_base(m) for m in (attn.to_q, attn.to_k, attn.to_v))
             merged = held[3] if held else gemm.merge_payloads(bases, logger)
@@ -455,9 +460,13 @@ def install(transformer: Any, logger: Any = None) -> int:
     return count
 
 
-def try_install(transformer: Any, logger: Any = None) -> int:
+def try_install(
+    transformer: Any,
+    logger: Any = None,
+    onload: tuple = (),
+) -> int:
     try:
-        return install(transformer, logger)
+        return install(transformer, logger, onload)
     except Exception as exc:  # noqa: BLE001
         uninstall(transformer)
         if logger is not None:

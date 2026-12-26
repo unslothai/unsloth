@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in fp32 prompt encoding for FLUX.2 klein, on tiny random Qwen3 encoders (CPU)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,7 +35,6 @@ def _family(name):
 
 
 def _measured_family(name, sizes = (64,)):
-    """``name`` with the tiny encoder's size among the measured ones."""
     return dataclasses.replace(_family(name), te_fp16_weights = sizes)
 
 
@@ -63,7 +60,7 @@ def _tiny_qwen3(seed = 0):
 
 
 def _hidden(model, ids):
-    # the residual stream inside the encoder (each decoder layer's output); what leaves the model is stored dtype
+    # Layer outputs are hooked because what leaves the model is in the stored dtype.
     got = []
 
     def grab(module, args, out):
@@ -134,8 +131,7 @@ def test_installed_encoder_matches_fp32_reference():
 
 
 def test_outputs_leave_in_the_stored_dtype():
-    # Qwen-Image-2.1 takes its latent dtype from prompt_embeds.dtype: an fp32 hidden state reaching the bf16 DiT
-    # failed in img_in ("expected scalar type Float but found BFloat16"). Compute is fp32, outputs are not.
+    # Qwen-Image-2.1 takes its latent dtype from prompt_embeds, so outputs must not be fp32.
     ids = torch.randint(0, 256, (1, 12))
     model = _tiny_qwen3().to(torch.bfloat16)
     te32.install_te_fp32(model)
@@ -149,7 +145,7 @@ def test_outputs_leave_in_the_stored_dtype():
 
 
 def test_selective_hidden_states_leave_in_the_stored_dtype():
-    # Qwen-Image-2.1 / FLUX.3 encode through diffusion_te_select, which records layer outputs inside the encoder
+    # Qwen-Image-2.1 / FLUX.3 encode through diffusion_te_select, which records inside the encoder.
     from core.inference.diffusion_te_select import run_selected
 
     ids = torch.randint(0, 256, (1, 12))
@@ -395,7 +391,7 @@ def test_gated_delta_causal_conv_runs_in_fp32(direct):
     enc = _TinyGatedDeltaEncoder(direct).to(torch.bfloat16)
     convs = [layer.conv1d.weight for layer in enc.layers]
     assert te32.install_te_fp32(enc) == 6
-    # Group offloading (use_stream) looks each Parameter up in a dict of pinned copies: the objects must not change.
+    # Group offloading keys pinned copies by Parameter, so the objects must not change.
     params = {p: None for layer in enc.layers for p in layer.conv1d.parameters()}
     seen = []
     for layer in enc.layers:
@@ -451,8 +447,6 @@ def test_qwen3_5_gated_delta_encoder_matches_fp32_reference():
 
 
 def _plain_kernels():
-    """What the three Triton kernels compute, in PyTorch; test_the_kernels_match_pytorch checks the kernels."""
-
     def rms(x, weight, eps):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + eps) * weight.float()
 
@@ -472,7 +466,7 @@ def _plain_kernels():
 
 
 def test_the_kernels_match_pytorch():
-    """In Triton's interpreter, on the CPU, in its own process: it must be chosen before Triton is imported."""
+    """Triton's interpreter must be chosen before Triton is imported, hence a separate process."""
     pytest.importorskip("triton")
     code = """
 import torch
@@ -492,7 +486,6 @@ assert not fused.check(cfg, "cpu")
 
 @pytest.fixture
 def fp16_gemm(monkeypatch):
-    """The fp16 mode on the CPU: plain PyTorch for the Triton kernels, and the device check passes."""
     for name, plain in _plain_kernels().items():
         monkeypatch.setattr(te_fused, name, plain)
     monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
@@ -622,6 +615,40 @@ def test_the_kernel_check_runs_on_the_card_of_the_load(monkeypatch):
     assert seen == [(torch.device("cuda:1"), 1), (torch.device("cuda:2"), 2)]
 
 
+def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monkeypatch):
+    for name, plain in _plain_kernels().items():
+        monkeypatch.setattr(te_fused, name, plain)
+    cfg = types.SimpleNamespace(
+        hidden_size = 64,
+        head_dim = 128,
+        rms_norm_eps = 1e-6,
+        intermediate_size = 96,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+    )
+    calls, linear, real = [], torch.nn.functional.linear, te_fused._load_bf16_matmul
+
+    def record(x, w):
+        calls.append((x, w))
+        return linear(x, w)
+
+    def load(block):
+        with monkeypatch.context() as m:
+            m.setattr(torch.nn.functional, "linear", record)
+            real(block)
+        ((x, w),) = calls
+        assert x.dtype == w.dtype == torch.bfloat16 and w.shape == (3072, 256)
+        assert x.data_ptr() == w.data_ptr() == block.data_ptr()
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(te_fused, "_load_bf16_matmul", load)
+    assert te_fused.check(cfg, torch.device("cpu")) and not calls
+    # The check itself on the CPU, told that it runs on a card.
+    monkeypatch.setattr(torch, "device", lambda device: types.SimpleNamespace(type = "cuda"))
+    assert te_fused.check(cfg, "cpu")
+    assert len(calls) == 1
+
+
 def test_no_hidden_state_outlives_the_encode(fp16_gemm, monkeypatch):
     enc = _tiny_qwen3().to(torch.bfloat16)
     _installed(enc)
@@ -655,8 +682,19 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
     assert _rel(last(enc, position_ids = rows), want) < 0.01 and state.fused == 4
 
 
-def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm):
-    """The real pipeline call, under the wrapper that drops the K/V cache."""
+def _offload(enc, how):
+    if how == "whole module":
+        pytest.importorskip("accelerate").cpu_offload_with_hook(enc, "cpu")
+        return
+    pytest.importorskip("diffusers")
+    from core.inference.diffusion_memory import _offload_groups, _stream_companion_unpinned
+
+    assert _stream_companion_unpinned(enc, "cpu")
+    assert len(_offload_groups(enc)) > 7 * len(getattr(enc, "model", enc).layers)
+
+
+@pytest.mark.parametrize("how", [None, "whole module", "layer by layer"])
+def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm, how):
     pipeline = pytest.importorskip("diffusers").ZImagePipeline
     from core.inference.diffusion_te_lean import lean_text_encode
 
@@ -687,6 +725,8 @@ def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm
     ref = _tiny_qwen3().model
     stock, enc = copy.deepcopy(ref).to(torch.bfloat16), copy.deepcopy(ref).to(torch.bfloat16)
     assert _installed(enc, "z-image")[1]["applied"]
+    if how:
+        _offload(enc, how)
     want, got, plain = encode(ref), encode(enc), encode(stock)
     assert [len(x) for x in got] == [9, 24, 2, 8] and {x.dtype for x in got} == {torch.bfloat16}
     assert enc._unsloth_te_fp16_state.fused == 2 * len(enc.layers)
@@ -792,7 +832,6 @@ def test_each_compute_mode_has_its_own_persistent_cache_key(fp16_gemm, monkeypat
 def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     fp16_gemm, monkeypatch, held_before
 ):
-    # a group offload would bring bf16 weights to convert for every prompt: slower than main
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
     enc = copy.deepcopy(ref)
@@ -804,23 +843,95 @@ def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
     assert enc._unsloth_te_fp16_state.fused == n and te32.te_compute_tag(pipe) is None
     monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: True)
-    assert te32.te_compute_tag(pipe) == "fp16"  # back on the card
+    assert te32.te_compute_tag(pipe) == "fp16"
 
 
-def test_a_whole_module_offloaded_encoder_stays_as_it_was(fp16_gemm):
-    # what every 8 and 12 GB card gets: all weights are on the card during the encode, but leave after it
-    accelerate = pytest.importorskip("accelerate")
+@pytest.mark.parametrize("how", ["whole module", "layer by layer"])
+def test_an_offloaded_encoder_encodes_as_a_resident_one(fp16_gemm, how):
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
-    enc = copy.deepcopy(ref)
+    resident, enc = copy.deepcopy(ref), copy.deepcopy(ref)
+    _installed(resident)
     pipe, out = _installed(enc)
     assert out.get("applied")
-    accelerate.cpu_offload_with_hook(enc, "cpu")
+    _offload(enc, how)
+    stored = {n: (p.data_ptr(), p._version) for n, p in enc.named_parameters()}
+    want, plain = _hidden(resident, ids), _hidden(ref, ids)
+    for encodes in (1, 2):
+        assert te32.te_compute_tag(pipe) == "fp16"
+        assert torch.equal(_hidden(enc, ids), want) and not torch.equal(want, plain)
+        assert enc._unsloth_te_fp16_state.fused == encodes * len(enc.model.layers)
+        assert {p.dtype for p in enc.parameters()} == {torch.bfloat16}
+        assert {n: (p.data_ptr(), p._version) for n, p in enc.named_parameters()} == stored
+
+
+def test_the_layers_that_stay_on_the_card_are_converted_once(fp16_gemm):
+    from core.inference import diffusion_memory as dm
+
+    ids = torch.randint(0, 256, (1, 12))
+    ref = _tiny_qwen3().to(torch.bfloat16)
+    resident, enc = copy.deepcopy(ref), copy.deepcopy(ref)
+    _installed(resident)
+    pipe, _ = _installed(enc)
+    pipe.components = {"text_encoder": enc}
+    want = _hidden(resident, ids)
+    _offload(enc, "layer by layer")
+    linears = enc._unsloth_te_fp16_state.linears
+    # the tiny encoder is smaller than the MiB the planner counts in: keep one layer's groups
+    layer = {id(g) for g in dm._offload_groups(enc.model.layers[1])}
+    assert dm._keep_groups_resident(enc, 1, "cpu", only = layer) >= 0
+    kept = [m for m in enc.model.layers[1].modules() if m in linears]
+    assert len(kept) == 7 and all(m._diffusers_hook is not None for m in kept)
     for _ in range(2):
+        assert torch.equal(_hidden(enc, ids), want)
+        assert {m.weight.dtype for m in kept} == {torch.float16}
+        assert {m.weight.dtype for m in linears if m not in kept} == {torch.bfloat16}
+    assert te32.te_compute_tag(pipe) == "fp16"
+    assert dm.release_resident_groups(pipe, 1, device = None) is not None
+    assert torch.equal(_hidden(enc, ids), want)
+
+
+def test_an_encoder_that_cannot_compute_as_announced_says_so_once(fp16_gemm, monkeypatch):
+    said = []
+    enc = _tiny_qwen3().to(torch.bfloat16)
+    log = types.SimpleNamespace(info = lambda m, *a: said.append(m % a), warning = lambda *a: None)
+    assert te32.install_te_fp32(enc, te32.MODE_FP16, log, "cpu")
+    monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: False)
+    for _ in range(2):
+        _hidden(enc, torch.randint(0, 256, (1, 8)))
+    assert len(said) == 1 and "encodes in bfloat16" in said[0]
+
+
+@pytest.mark.parametrize("how", ["whole module", "layer by layer"])
+def test_an_offloaded_encoder_that_overflows_encodes_as_before(fp16_gemm, how):
+    ids = torch.randint(0, 256, (1, 12))
+    ref = _tiny_qwen3().to(torch.bfloat16)
+    with torch.no_grad():
+        ref.model.layers[1].mlp.down_proj.weight.mul_(1e6)
+    enc = copy.deepcopy(ref)
+    pipe, _ = _installed(enc)
+    _offload(enc, how)
+    for _ in range(2):
+        assert torch.equal(_hidden(enc, ids)[-4:], _hidden(ref, ids))
         assert te32.te_compute_tag(pipe) is None
-        assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
-    assert enc._unsloth_te_fp16_state.fused == 0
-    assert {p.dtype for p in enc.parameters()} == {torch.bfloat16}
+
+
+def test_the_card_of_the_hooks_decides_and_not_where_the_weights_are(fp16_gemm, monkeypatch):
+    enc = _tiny_qwen3().to(torch.bfloat16)
+    pipe, _ = _installed(enc)
+    monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: device.type == "cuda")
+    assert te32.te_compute_tag(pipe) is None
+    for card, want in (("cuda", "fp16"), ("cuda:1", "fp16"), ("cpu", None), (None, None)):
+        enc._hf_hook = types.SimpleNamespace(execution_device = card)
+        assert te32.te_compute_tag(pipe) == want
+    del enc._hf_hook
+    from core.inference import diffusion_memory
+
+    group = types.SimpleNamespace(onload_device = torch.device("cuda"))
+    monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
+    assert te32.te_compute_tag(pipe) == "fp16"
+    enc.to("meta")
+    assert te32.te_compute_tag(pipe) is None
 
 
 def test_the_same_hidden_state_is_cast_once_and_not_kept(fp16_gemm):
@@ -848,7 +959,6 @@ def test_the_same_hidden_state_is_cast_once_and_not_kept(fp16_gemm):
 
 
 def _held(ref):
-    """A copy of ``ref`` after one fp16 encode, its pipeline, and what that prompt gave."""
     enc = copy.deepcopy(ref)
     pipe, _ = _installed(enc)
     ids = torch.randint(0, 256, (1, 12))
@@ -986,7 +1096,7 @@ def test_a_lora_merged_into_a_held_weight_counts(fp16_gemm):
 
 
 def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm, monkeypatch):
-    """Studio turns fp16 accumulation on after the first image: later prompts must encode as the first did."""
+    """Studio enables fp16 accumulation after the first image; later encodes must not change."""
     matmul = torch.backends.cuda.matmul
     if not hasattr(matmul, "allow_fp16_accumulation"):
         pytest.skip("torch without fp16 accumulation")

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Cosmos3-Nano's guardrail package: spotting the load refusal that offers an install, and following the install. */
-
 export interface CosmosGuardrailStatus {
   state: "idle" | "running" | "done" | "failed";
   installed: boolean;
@@ -11,13 +9,12 @@ export interface CosmosGuardrailStatus {
   command?: string;
 }
 
-/** The load refusal for a missing cosmos-guardrail package (not the licence-access one, which no install fixes). */
+/** Excludes the licence-access refusal, which no install fixes. */
 export function isGuardrailInstallRefusal(text: string | null | undefined): boolean {
   const value = text ?? "";
   return value.includes("needs NVIDIA's gated Cosmos guardrail") && value.includes("Install guardrail");
 }
 
-/** Whether a polled install has finished, and how it ended. */
 export function guardrailInstallOutcome(
   status: CosmosGuardrailStatus,
 ): { finished: false } | { finished: true; ok: boolean; message: string } {
@@ -38,7 +35,6 @@ export function guardrailInstallOutcome(
   return { finished: true, ok: false, message: "The cosmos-guardrail install did not start." };
 }
 
-/** Start the install, then poll until it ends (or ``maxPolls`` runs out). */
 export async function runGuardrailInstall(
   start: () => Promise<CosmosGuardrailStatus>,
   poll: () => Promise<CosmosGuardrailStatus>,
@@ -55,7 +51,7 @@ export async function runGuardrailInstall(
       status = await poll();
       misses = 0;
     } catch (err) {
-      // One dropped poll is not a failed install; give up only after several in a row.
+      // A dropped poll is no failure.
       misses += 1;
       if (misses >= 5) throw err;
     }

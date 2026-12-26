@@ -1,31 +1,18 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A bare 'cuda' resolves to the current device, which moved a cuda:1 copy onto cuda:0."""
+"""A bare 'cuda' is the current device, which moved a cuda:1 copy onto cuda:0."""
 
 import types
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 
 
 def _load_helper():
-    """Exec the helper from source: importing llama.py would pull hardware probes."""
+    """Exec from source: importing llama.py would pull hardware probes."""
     import ast
     import pathlib
 
@@ -50,8 +37,6 @@ offload = _load_helper()
 
 
 class _Recorder:
-    """Stands in for a submodule, recording `.to()` instead of allocating."""
-
     def __init__(
         self,
         device,
@@ -96,7 +81,6 @@ def _moved_to(wrapper):
 
 
 def test_a_copy_on_the_second_card_stays_on_the_second_card():
-    """The regression. Reverting the fix sends this to cuda:0."""
     w = _Wrapper("cuda:1")
     offload(w, "cuda")
     assert _moved_to(w) == torch.device("cuda", 1)
@@ -115,7 +99,6 @@ def test_a_copy_on_the_first_card_is_unchanged():
 
 
 def test_a_copy_on_cpu_is_still_moved_onto_the_accelerator():
-    """The single-GPU path, which must keep behaving exactly as before."""
     w = _Wrapper("cpu")
     offload(w, "cuda")
     assert torch.device(_moved_to(w)).type == "cuda"
@@ -190,9 +173,7 @@ def test_on_real_hardware_a_module_on_the_current_card_is_unchanged():
     assert not w.original_module.weight.requires_grad
 
 
-# unsloth" disk offload makes the copy on CPU, so llama.py passes the recorded device.
 def test_a_copy_rebuilt_on_cpu_by_the_disk_offload_uses_the_recorded_device():
-    """The default-path regression: without this the copy lands on cuda:0."""
     w = _Wrapper("cpu")
     offload(w, "cuda", original_device = torch.device("cuda", 1))
     assert _moved_to(w) == torch.device("cuda", 1)
@@ -205,21 +186,18 @@ def test_the_recorded_device_is_used_for_the_first_card_too():
 
 
 def test_a_copy_that_still_has_an_index_beats_the_recorded_device():
-    """The copy is live truth; the record only covers a copy that lost its index."""
     w = _Wrapper("cuda:1")
     offload(w, "cuda", original_device = torch.device("cuda", 0))
     assert _moved_to(w) == torch.device("cuda", 1)
 
 
 def test_a_recorded_cpu_device_does_not_pin_the_copy_to_cpu():
-    """A model loaded on CPU records cpu; it must still reach the accelerator."""
     w = _Wrapper("cpu")
     offload(w, "cuda", original_device = torch.device("cpu"))
     assert torch.device(_moved_to(w)).type == "cuda"
 
 
 def test_no_recorded_device_behaves_exactly_as_before():
-    """The two call sites that have nothing to record must be unaffected."""
     w = _Wrapper("cpu")
     offload(w, "cuda", original_device = None)
     assert torch.device(_moved_to(w)).type == "cuda"
@@ -232,7 +210,6 @@ def test_a_meta_copy_also_uses_the_recorded_device():
 
 
 def test_the_continued_pretraining_call_sites_pass_the_recorded_device():
-    """A helper supporting it is worthless if the callers drop it, which was the bug."""
     import ast
     import pathlib
 
@@ -247,7 +224,7 @@ def test_the_continued_pretraining_call_sites_pass_the_recorded_device():
             continue
         kwargs = {kw.arg for kw in node.keywords}
         if "offload_device" not in kwargs:
-            continue  # the pre-wrapped PEFT branch, which records nothing
+            continue  # The pre-wrapped PEFT branch records nothing.
         assert "original_device" in kwargs, (
             "a continued-pretraining call dropped original_device, so a copy "
             "rebuilt on CPU by the disk offload lands on cuda:0"

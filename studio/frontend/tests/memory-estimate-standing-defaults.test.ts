@@ -16,7 +16,6 @@ const NORMALIZE_CONFIG = readSrc("features/model-picker/model-config/per-model-c
 const BUDGET_SETTINGS = readText("../../backend/utils/vram_budget_settings.py");
 
 test("only Manual is persisted per model, so an absent mode is not Auto", () => {
-  // Only manual is persisted per model.
   assert.match(NORMALIZE_CONFIG, /if \(partial\.gpuMemoryMode === "manual"\)/);
 });
 

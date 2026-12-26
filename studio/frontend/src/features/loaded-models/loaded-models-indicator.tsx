@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Joins the shared bottom-right stack so update banners and the download panel never overlap it.
-
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -55,7 +53,7 @@ import { useLoadedModels } from "./use-loaded-models";
 
 const COLLAPSED_KEY = LOADED_MODELS_PREFERENCE_KEYS.collapsed;
 
-// stt draws the filled MicIcon used everywhere else, which HugeiconsIcon would outline.
+// MicIcon for stt is filled; HugeiconsIcon would outline it.
 const KIND_ICONS: Record<
   Exclude<LoadedModelKind, "stt">,
   typeof SparkleIcon
@@ -72,8 +70,7 @@ const EMPTY_HINT_MS = 5000;
 const ROW_ICON_CLASS =
   "flex size-7 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] text-muted-foreground";
 
-// Nothing to report on auth screens. Desktop auto-authenticates, so only the
-// browser needs the token check: polling before one exists is all 401s.
+// Browser polling before a token exists is all 401s; desktop auto-authenticates.
 const HIDDEN_ROUTES = new Set(["/login", "/signup", "/change-password"]);
 
 function canShowIndicator(pathname: string): boolean {
@@ -144,7 +141,7 @@ function LoadedModelRow({
   const target = loadedModelTarget(entry.source, entry.workflows);
   return (
     <div className="flex items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]">
-      {/* Only the label half is the link: the eject button cannot nest inside it. */}
+      {/* The eject button cannot nest inside the link. */}
       <Tooltip>
         <TooltipTrigger asChild={true}>
           <button
@@ -211,7 +208,6 @@ function LoadedModelRow({
                   label={t("floatingPanels.loadedModels.ejecting")}
                 />
               ) : (
-                // Eject releases weights, unlike the header's X.
                 <HugeiconsIcon
                   icon={RemoveCircleIcon}
                   strokeWidth={1.75}
@@ -249,9 +245,7 @@ export function LoadedModelsIndicator({
   const dismissed = useLoadedModelsDismissed();
   const reachable = canShowIndicator(pathname);
   const enabled = showIndicator && !dismissed && reachable;
-  // Dismissal is not part of this (a closed card must still hear the load that brings it back), but
-  // reachability is: tracking on /login polls four protected endpoints every 5s before any session
-  // exists, and each 401 runs authFetch's refresh-then-redirect ladder.
+  // Reachability gates tracking: polling on /login gets 401s and redirects.
   const { entries, polledEntries, ejecting, heldByOther, statusUnavailable, eject, refresh } =
     useLoadedModels(enabled, showIndicator && reachable);
   const [collapsed, setCollapsed] = usePersistedToggle(COLLAPSED_KEY);
@@ -264,11 +258,10 @@ export function LoadedModelsIndicator({
         useAudioWorkspaceStore.getState().workflow,
       );
       if (target.open === "settings") {
-        // Read on click, not at render: the settings barrel imports back here (circular).
+        // Read on click: the settings barrel imports back here (circular).
         useSettingsDialogStore.getState().openDialog(target.tab);
         return;
       }
-      // Navigation only (Audio carries its workflow): no new thread, no reload.
       void navigate({ to: target.to, search: target.search });
     },
     [navigate],
@@ -284,7 +277,7 @@ export function LoadedModelsIndicator({
   } = useDragPosition(LOADED_MODELS_PREFERENCE_KEYS.position);
   usePublishedCornerFrame(position ? null : element);
 
-  // Subscribed above the early return so a dismissed card still hears the load that reopens it.
+  // Above the early return so a dismissed card still hears loads.
   useEffect(
     () =>
       subscribeModelLifecycle(({ loading }) => {
@@ -295,8 +288,7 @@ export function LoadedModelsIndicator({
     [],
   );
 
-  // API loads raise no frontend event, so a new polled row reopens a closed card. The first
-  // poll after closing is the baseline, or the card could never be closed.
+  // First poll after closing is the baseline, or the card could never close.
   const idsWhileClosedRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!dismissed) {
@@ -337,7 +329,7 @@ export function LoadedModelsIndicator({
     <div
       ref={panelRef}
       className={cn(
-        // See floating-monitor.tsx: a drop must not flash at the start spot under reduce motion.
+        // A drop must not flash at the start spot under reduce motion.
         "pointer-events-none transition-none",
         position && "fixed z-[9999] w-fit",
         !position &&
@@ -365,8 +357,7 @@ export function LoadedModelsIndicator({
               })}
               onPointerDown={startDrag}
               onKeyDown={(event) => void nudge(event)}
-              // The pill is its own drag handle, so a press that moved is a
-              // drag and must not also expand the card.
+              // A press that moved is a drag and must not expand the card.
               onClick={() => {
                 if (!justDragged()) setCollapsed(false);
               }}
@@ -409,7 +400,7 @@ export function LoadedModelsIndicator({
                   role="button"
                   tabIndex={0}
                   aria-label={t("floatingPanels.loadedModels.dragHandleLabel")}
-                  // Not a button element, so useDragPosition clears the drag sentinel itself.
+                  // Not a button, so useDragPosition clears the drag sentinel itself.
                   onPointerDown={startDrag}
                   onKeyDown={(event) => void nudge(event)}
                   className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-full text-muted-foreground/60 transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"

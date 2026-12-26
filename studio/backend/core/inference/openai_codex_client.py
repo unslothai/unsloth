@@ -671,8 +671,6 @@ async def ensure_subscription_models(provider_id: str) -> set[str]:
 
 
 def _retry_after_ms_seconds(response: httpx.Response) -> str | None:
-    """``retry-after-ms`` as whole seconds. The client's own backoff already reads this header,
-    so dropping it here left only it honoured and the caller's retry guessing."""
     raw = response.headers.get("retry-after-ms")
     if not raw:
         return None
@@ -718,8 +716,7 @@ async def _upstream_error_detail(response: httpx.Response) -> str | None:
 
 
 async def _upstream_error_code(response: httpx.Response) -> str | None:
-    """The structured error's code or type. _upstream_error_detail prefers the display message
-    and drops these, which hides a terminal code behind a generic "slow down" sentence."""
+    """The structured error's code or type, since _upstream_error_detail's display message can hide a terminal code."""
     try:
         # Reads the body before parsing; a failed read raises StreamError, not HTTPError.
         await response.aread()

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video family's declared ``<stem>.pt`` is preceded by its ``<stem>.safetensors`` twin, with the image rules:
-a new user fetches only the twin, a cached .pt is kept, an unreadable twin is skipped, offline is unchanged."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +23,7 @@ def _fam(name):
     return next(f for f in vf._FAMILIES if f.name == name)
 
 
-# (family, scheme, base, task) -> (chain before, chain now). Before = origin/main, read with the real tables.
+# (family, scheme, base, task) -> (chain before, chain now); before is origin/main.
 CHAINS = {
     ("minimax-h3", "fp8", None, "ref2va"): (
         ["MiniMax-H3-Ref2VA-FP8.pt"],
@@ -59,7 +56,7 @@ CHAINS = {
         ["Wan2.2-T2V-A14B-INT8-2.pt"],
         ["Wan2.2-T2V-A14B-INT8-2.safetensors", "Wan2.2-T2V-A14B-INT8-2.pt"],
     ),
-    # Already twin-first (derived chain or declared safetensors): unchanged.
+    # Already twin-first, so unchanged.
     ("minimax-h3", "fp8", None, None): (
         ["MiniMax-H3-FP8.safetensors", "MiniMax-H3-FP8.pt", "transformer_fp8.pt"],
         ["MiniMax-H3-FP8.safetensors", "MiniMax-H3-FP8.pt", "transformer_fp8.pt"],
@@ -162,7 +159,6 @@ def test_no_video_family_declares_an_nvfp4_pickle():
 
 
 def test_every_declared_video_pickle_gets_its_twin_first():
-    """Over the whole table, so a new family row cannot skip the rule."""
     seen = 0
     for fam in vf._FAMILIES:
         for entry in getattr(fam, "prequant_filenames", ()) or ():
@@ -231,7 +227,7 @@ class FakeHub:
         return [n for n, _ in self.downloads]
 
 
-# One cell per shape: agnostic declared .pt, task partition (H3 ref2va), secondary expert (transformer_2).
+# One cell per shape: agnostic declared .pt, H3 ref2va partition, secondary expert.
 CELLS = [
     ("minimax-h3", "int8", None, None, "MiniMax-H3-INT8-ConvRot"),
     ("minimax-h3", "fp8", None, "ref2va", "MiniMax-H3-Ref2VA-FP8"),
@@ -239,7 +235,7 @@ CELLS = [
     ("wan2.2-t2v-a14b", "int8", None, "transformer_2", "Wan2.2-T2V-A14B-INT8-2"),
     ("minimax-h3", "int8", None, "ref2va", "MiniMax-H3-Ref2VA-INT8-ConvRot"),
 ]
-# nvfp4 shapes: a secondary expert and an agnostic declared name. Their .pt is never asked for.
+# nvfp4 shapes: their .pt is never asked for.
 NVFP4_CELLS = [
     ("wan2.2-t2v-a14b", "nvfp4", None, "transformer_2", "Wan2.2-T2V-A14B-transformer_2-NVFP4"),
     ("hunyuanvideo-1.5", "nvfp4", None, None, "HunyuanVideo-1.5-Diffusers-480p_t2v-NVFP4"),
@@ -262,7 +258,7 @@ def _setup(
     hub = FakeHub(tmp_path, src.location, hosted)
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", hub.try_to_load_from_cache)
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.hf_hub_download)
-    # The Hub records the sha256 of the bytes the fake cache writes: a cached pickle is a verified copy.
+    # The Hub records the sha256 of the fake cache's bytes, so a cached pickle is verified.
     monkeypatch.setattr(
         cws,
         "hub_sha256s",
@@ -297,7 +293,6 @@ def test_cached_pickle_is_kept_and_the_twin_never_downloaded(cell, offline, tmp_
     got = _resolve(src, scheme, local_files_only = offline)
     assert got == hub.cached[(src.location, stem + ".pt")]
     assert hub.downloads == [(stem + ".pt", offline)]
-    # the cache probe agrees with what the resolver opened
     assert pq.cached_checkpoint_path(src, online = not offline) == got
 
 
@@ -376,7 +371,6 @@ def _video_sources(monkeypatch, fam_name, scheme):
 
 @pytest.mark.parametrize("cached_pt", [False, True], ids = ["new_user", "cached_pt"])
 def test_planner_prices_the_file_each_expert_will_open(cached_pt, tmp_path, monkeypatch):
-    """Wan A14B nvfp4: both experts. Planning and fetching count the .safetensors, even with a stale .pt cached."""
     from core.inference.video import VideoBackend
 
     stems = ["Wan2.2-T2V-A14B-NVFP4", "Wan2.2-T2V-A14B-transformer_2-NVFP4"]

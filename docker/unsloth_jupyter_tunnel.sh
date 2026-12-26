@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# Optional public Cloudflare quick-tunnel for JupyterLab, mirroring the tunnel
-# Studio creates for its own UI. Off by default. Two ways to use it:
-#
-#   * at run time:   docker run -e UNSLOTH_JUPYTER_CLOUDFLARE=1 ... unsloth/unsloth
-#                    -> the https://<name>.trycloudflare.com URL is printed in
-#                       `docker logs` once JupyterLab is up.
-#   * on demand:     docker exec <container> unsloth-jupyter-tunnel --force
-#
-# The URL works from anywhere with no account or open inbound port. JupyterLab still
-# requires its password, but treat the URL as sensitive all the same.
+# Optional public Cloudflare quick tunnel for JupyterLab; treat the URL as sensitive.
 set -u
 
 FORCE=0

@@ -41,7 +41,6 @@ type PlainPasteKeyEvent = {
   readonly altKey: boolean;
 };
 
-/** Follows the physical key, not the layout or Option-produced character. */
 const V_KEY_CODE = 86;
 
 let macPlatform: boolean | null = null;
@@ -55,7 +54,6 @@ function isMacPlatform(): boolean {
   return macPlatform;
 }
 
-/** Opt-Shift-Cmd-V on macOS (its Edit menu chord), Ctrl+Shift+V elsewhere. */
 export function isPlainPasteChord(
   event: PlainPasteKeyEvent,
   mac: boolean = isMacPlatform(),
@@ -70,11 +68,10 @@ export function isPlainPasteChord(
   if (!event.altKey && typed.length === 1 && typed >= "a" && typed <= "z") {
     return typed === "v";
   }
-  // No letter (Option rewrote it): either `code` or `keyCode` saying V is enough.
   return event.code === "KeyV" || event.keyCode === V_KEY_CODE;
 }
 
-/** Must expire: on macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
+/** Must expire: macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
 export const PLAIN_PASTE_GESTURE_MS = 1000;
 
 export function plainPasteStillCounts(chordAt: number, now: number): boolean {
@@ -400,7 +397,7 @@ function clipboardText(clipboardData: DataTransfer): string {
   }
 }
 
-/** Attaches an oversized text paste. True means the caller must not paste. */
+/** True means the caller must not paste. */
 export function pasteLongTextAsFile(
   event: ClipboardTextPasteEvent,
   addFile: (file: File) => void | Promise<void>,
@@ -428,7 +425,6 @@ export function pasteLongTextAsFile(
   try {
     void Promise.resolve(addFile(file)).catch(() => onError?.());
   } catch {
-    // addFile can throw synchronously before returning a promise.
     onError?.();
   }
   return true;

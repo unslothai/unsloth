@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: the MiniMax-H3 encoder reads a reference video through Conv2d, never through a Conv3d over several frames.
-CPU only; ROCm is mocked."""
-
 from __future__ import annotations
 
 import copy

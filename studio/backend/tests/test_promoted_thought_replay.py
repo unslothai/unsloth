@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reasoning-only reply is shown with its thought copied in as the answer. The next turn must
-replay what the model generated, not the thought twice."""
-
 from __future__ import annotations
 
 import contextlib
@@ -23,7 +20,7 @@ from core.inference.llama_cpp import (
     _finalize_reasoning_only_cumulative,
 )
 
-# The Qwen4 GGUF template's turn rendering, reduced to the parts this test reaches.
+# The Qwen4 GGUF template's turn rendering, reduced.
 _QWEN4_TEMPLATE = (
     "{%- set preserve_thinking = preserve_thinking | default(true) -%}"
     "{{- '<|im_start|>system\\nReasoning effort is set to high.<|im_end|>\\n' -}}"
@@ -66,7 +63,7 @@ def _render(
 
 
 def _replayed_stopped_turn():
-    # What the frontend stores and replays from `<think>R</think>R`: the thought and its copy.
+    # What the frontend stores and replays from `<think>R</think>R`.
     shown = _finalize_reasoning_only_cumulative("<think>" + _THOUGHT, _THOUGHT, "stop", True)
     reasoning, answer = shown[len("<think>") :].split("</think>", 1)
     return {"role": "assistant", "content": answer, "reasoning_content": reasoning}
@@ -114,7 +111,6 @@ def test_next_turn_extends_exactly_what_the_model_generated():
     prompt = _render(_sent_messages(_backend(), second), add_generation_prompt = True)
 
     assert prompt.startswith(generated)
-    # Only the template's closing markup and the new turn follow; the thought is not sent again.
     assert prompt[len(generated) :] == (
         "</think><|im_end|>\n<|im_start|>user\nfinish it<|im_end|>\n<|im_start|>assistant\n<think>"
     )
@@ -255,7 +251,7 @@ def test_the_route_cleans_the_history_admission_reserves_for():
 
 
 def test_the_route_resolves_preserve_thinking_only_when_there_is_a_copy_to_drop():
-    # Resolving can run the template probe over HTTP, and the route calls this on the event loop.
+    # Resolving can run the template probe over HTTP on the event loop.
     from routes.inference import _without_promoted_thought_echo
 
     backend = _backend()
@@ -279,7 +275,7 @@ def test_the_route_resolves_preserve_thinking_only_when_there_is_a_copy_to_drop(
 
 
 def test_a_resumed_thought_promotes_the_whole_thought_and_is_dropped():
-    # The frontend seeds `<think>` + resumed and appends the continuation into the same reasoning part.
+    # The frontend seeds `<think>` + resumed and appends to the same reasoning part.
     resumed, rest = _THOUGHT[:40], _THOUGHT[40:]
     shown = _finalize_reasoning_only_cumulative("<think>" + _THOUGHT, rest, "stop", True, resumed)
     reasoning, answer = shown[len("<think>") :].split("</think>", 1)

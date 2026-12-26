@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD desktop launches copy absent allowlisted ROCm vars from the login shell; others do not."""
-
 from __future__ import annotations
 
 import logging
@@ -18,14 +16,11 @@ logger = logging.getLogger(__name__)
 
 DISABLE_ENV_VAR = "UNSLOTH_DISABLE_SHELL_ENV_IMPORT"
 
-# Set by src-tauri on every CLI child it owns (process.rs, DESKTOP_MANAGED_ENV).
 DESKTOP_MANAGED_ENV = "UNSLOTH_DESKTOP_MANAGED"
 
-# The CLI's guard ran in a different environment, so its verdict is not reused here.
 ROCM_INSTALLED_ARCH_ENV = "UNSLOTH_ROCM_INSTALLED_ARCH"
 HSA_OVERRIDE_ENV = "HSA_OVERRIDE_GFX_VERSION"
 
-# AMD/ROCm only: a wider list would change a GUI launch on someone else's stack.
 ROCM_SHELL_ENV_ALLOWLIST: tuple[str, ...] = (
     "HSA_OVERRIDE_GFX_VERSION",
     "PYTORCH_ROCM_ARCH",
@@ -35,33 +30,27 @@ ROCM_SHELL_ENV_ALLOWLIST: tuple[str, ...] = (
     "ROCM_HOME",
     "HIP_PATH",
     "HIP_PLATFORM",
-    # CK was being attempted on an arch it was not built for (#9926).
     "USE_CK",
     "TORCH_BLAS_PREFER_HIPBLASLT",
     "MIOPEN_USER_DB_PATH",
     "MIOPEN_CUSTOM_CACHE_DIR",
     "MIOPEN_FIND_MODE",
-    # Preserve shell overrides, including an explicit opt-out (0).
     "MIOPEN_SEARCH_CUTOFF",
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
     "GPU_DEVICE_ORDINAL",
-    # DXG_DETECTION: main.py sets it for WSL, a host that set it by hand wins.
     "HSA_ENABLE_SDMA",
-    # Windows PAL: main.py defaults it to 1; a shell value (including 0) wins.
     "PAL_DISABLE_SDMA",
     "HSA_ENABLE_DXG_DETECTION",
     "HSA_XNACK",
     "HSA_FORCE_FINE_GRAIN_PCIE",
     "AMD_SERIALIZE_KERNEL",
-    # Windows ROCm: main.py defaults it to 3; a shell value (including 0) wins.
     "AMD_SERIALIZE_COPY",
-    # Linux, Ryzen AI: main.py defaults it; a shell value wins.
     "GPU_PINNED_MIN_XFER_SIZE",
     "UNSLOTH_ROCM_PIN_COPIES",
     "GPU_MAX_HW_QUEUES",
 )
-# Not HSA_TOOLS_LIB: HSA dlopens it, so it loads a library rather than tuning one.
+# Not HSA_TOOLS_LIB: HSA dlopens it.
 
 # Exception list, so a renamed bash/zsh still gets the unsloth#12678 probe.
 _NON_POSIX_SHELLS = frozenset(
@@ -70,7 +59,7 @@ _NON_POSIX_SHELLS = frozenset(
 
 
 def probe_command(shell: str, command: str) -> str:
-    """Unsets RCS to skip the exit-time history save; dash exits on a readonly unset, hence the subshell."""
+    """The subshell is there because dash exits on a readonly unset."""
     if os.path.basename(shell) in _NON_POSIX_SHELLS:
         return command
     return (
@@ -79,12 +68,11 @@ def probe_command(shell: str, command: str) -> str:
     )
 
 
-# NVIDIA's open kernel module registers KFD nodes too (4318), hence the check.
+# 4098 is AMD; NVIDIA's open module registers KFD nodes too.
 _AMD_VENDOR_ID = "4098"
 
 
 def host_has_amd_gpu() -> bool:
-    """Reads the KFD topology rather than torch, because this runs before torch is imported."""
     if not sys.platform.startswith("linux"):
         return False
     try:
@@ -106,7 +94,6 @@ def host_has_amd_gpu() -> bool:
 
 
 def _node_is_an_amd_gpu(properties: str) -> bool:
-    """Whether one KFD node's ``properties`` file describes an AMD GPU."""
     fields = {}
     for line in properties.splitlines():
         key, _, value = line.partition(" ")
@@ -120,14 +107,14 @@ def _node_is_an_amd_gpu(properties: str) -> bool:
 
 
 def read_login_shell_env(shell: "str | None" = None, timeout: float = 15.0) -> dict:
-    """Env goes to a file: newlines in values break line parsing; background rc jobs can hold pipes."""
+    """Env goes to a file: background rc jobs can hold pipes."""
     shell = shell or os.environ.get("SHELL") or "/bin/sh"
     with tempfile.TemporaryDirectory(prefix = "unsloth-shell-env-") as work:
         target = os.path.join(work, "env")
         command = f"env -0 > {shlex.quote(target)}"
         probe = probe_command(shell, command)
         returncode = _run_login_shell(shell, probe, timeout)
-        # A non-POSIX shell missing from the list rejects the probe; never after a timeout.
+        # Retry plain for an unlisted non-POSIX shell; never after a timeout.
         if returncode not in (0, None) and probe != command:
             returncode = _run_login_shell(shell, command, timeout)
         if returncode != 0:
@@ -141,7 +128,7 @@ def read_login_shell_env(shell: "str | None" = None, timeout: float = 15.0) -> d
             return {}
 
     out: dict = {}
-    # surrogateescape, as os.environ does: `replace` corrupts a path.
+    # Decoding with `replace` would corrupt a path.
     for record in raw.decode("utf-8", "surrogateescape").split("\0"):
         name, sep, value = record.partition("=")
         if sep and name:
@@ -150,7 +137,6 @@ def read_login_shell_env(shell: "str | None" = None, timeout: float = 15.0) -> d
 
 
 def _run_login_shell(shell: str, command: str, timeout: float) -> "int | None":
-    """``shell -ilc command``'s exit status; ``None`` if it could not start or timed out."""
     try:
         process = subprocess.Popen(
             [shell, "-ilc", command],
@@ -159,13 +145,12 @@ def _run_login_shell(shell: str, command: str, timeout: float) -> "int | None":
             stderr = subprocess.DEVNULL,
             # Oh My Zsh's auto-update prompt can block the shell forever.
             env = {**os.environ, "DISABLE_AUTO_UPDATE": "true"},
-            # Its own group, so the cleanup below takes the whole shell.
             start_new_session = True,
         )
     except Exception as error:
         logger.debug("login shell environment unavailable: %s", error)
         return None
-    # pgid == pid, read before the wait reaps it: getpgid then raises.
+    # pgid == pid, read before the wait reaps it.
     group = process.pid
     try:
         return process.wait(timeout = timeout)
@@ -178,7 +163,6 @@ def _run_login_shell(shell: str, command: str, timeout: float) -> "int | None":
 
 
 def _terminate_group(group: int, process) -> None:
-    """Kill the shell's session and anything left in it. Never raises."""
     try:
         os.killpg(group, signal.SIGKILL)
     except Exception:
@@ -194,7 +178,7 @@ def select_missing_vars(
     shell_env,
     allowlist = ROCM_SHELL_ENV_ALLOWLIST,
 ) -> dict:
-    """Test membership, not truthiness: an exported empty ROCR_VISIBLE_DEVICES= hides every agent."""
+    """An empty ROCR_VISIBLE_DEVICES= hides every agent, so test membership."""
     out: dict = {}
     for name in allowlist:
         if name in environ:
@@ -209,11 +193,9 @@ def import_rocm_env_from_login_shell(
     shell = None,
     timeout: float = 15.0,
 ) -> dict:
-    """Fill in the ROCm variables a desktop launch dropped. Returns what it set."""
     environ = os.environ if environ is None else environ
     if str(environ.get(DISABLE_ENV_VAR, "")).strip() == "1":
         return {}
-    # Not a desktop launch: nothing was lost, so nothing is read.
     if str(environ.get(DESKTOP_MANAGED_ENV, "")).strip() != "1":
         return {}
     if not sys.platform.startswith("linux"):
@@ -247,21 +229,19 @@ def import_rocm_env_from_login_shell(
 
 
 def override_gfx_arch(value):
-    """Kept in step with _hsa_override_gfx_arch in unsloth_cli and install.sh; a test checks parity."""
+    """Keep in step with _hsa_override_gfx_arch in unsloth_cli and install.sh."""
     if not isinstance(value, str) or not value:
         return None
-    # [0-9] rather than str.isdigit()/\d, both of which accept non-ASCII digits.
+    # str.isdigit() and \d accept non-ASCII digits.
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value.strip()):
         return None
     major, minor, step = (int(part) for part in value.strip().split("."))
-    # Steppings are a single hex nibble; anything wider is not a real target.
     if not (0 <= step <= 15) or major <= 0 or minor > 9:
         return None
     return f"gfx{major}{minor}{step:x}"
 
 
 def override_contradicts_install(value, installed_arch) -> bool:
-    """False for an unparsable value, matching the CLI guard that leaves such an override alone."""
     if not installed_arch:
         return False
     named = override_gfx_arch(value)

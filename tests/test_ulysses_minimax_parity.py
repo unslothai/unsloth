@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MiniMax Ulysses parity against the upstream full-sequence forward in float64, on CPU gloo ranks.
-
-Lightning attention is checked block by block (lengths below / at / above the block size, seams
-inside a block and exactly between blocks, a partial final block), then whole M1 hybrid and M2
-models with padding, a rank without labels, a label across the seam, global position offsets,
-GQA / MQA, LoRA, one AdamW step, CP = 2 / 4 and DP2 x CP2. Each mutant of the Lightning forward
-and each negative control must break parity."""
-
 import copy
 import inspect
 import os
@@ -33,14 +25,14 @@ transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "MiniMaxConfig"):
     pytest.skip("transformers without MiniMax", allow_module_level = True)
 HAS_M2 = hasattr(transformers, "MiniMaxM2Config")
-# transformers 5 fuses the experts into 3D weights; 4.x keeps per-expert modules (refused under CP).
+# transformers 5 fuses experts into 3D weights; CP refuses 4.x per-expert modules.
 FUSED_EXPERTS = hasattr(
     getattr(getattr(transformers.models, "minimax", None), "modeling_minimax", None),
     "MiniMaxExperts",
 )
 
 TOL = dict(rtol = 1e-8, atol = 1e-10)
-# A broken variant must fail on numbers (assert_close with these names), not crash on a shape.
+# A broken variant must fail on numbers, not crash on a shape.
 PARITY_FAILURE = r"AssertionError: (output|input grad|logits)"
 SEQ = 22
 
@@ -87,10 +79,7 @@ def _config(
 
 
 def _float64_router(router):
-    """The stock routers take their sigmoid / softmax in fp32 (router_logits.float()). Elementwise fp32 kernels
-    round the vectorised body and the scalar tail differently, so a shard (a different token count)
-    can move a routing weight by one fp32 ulp, about 1e-7 relative after backward: far above the
-    float64 tolerance and unrelated to CP. Keep this one cast in the router's own dtype."""
+    """fp32 router casts round differently per shard size, breaking float64 tolerance."""
     cls = type(router)
     src = textwrap.dedent(inspect.getsource(cls.forward))
     if "router_logits.float()" not in src:
@@ -113,7 +102,6 @@ def _model(
     config, cls = _config(kind, **config_kwargs)
     model = cls(config).train()
     if checkpoint is not None:
-        # The recompute repeats every all-to-all in backward, in the same order on each rank.
         model.gradient_checkpointing_enable({"use_reentrant": checkpoint == "reentrant"})
     model.config._attn_implementation = attn
     for module in model.modules():
@@ -127,7 +115,6 @@ def _model(
         targets = ["q_proj", "k_proj", "v_proj", "o_proj", "qkv_proj", "out_proj", "output_gate"]
         extra = {}
         if lora == "experts":
-            # LoRA on the routed experts too: the fused 3D expert weights.
             extra["target_parameters"] = ["experts.gate_up_proj", "experts.down_proj"]
         # init_lora_weights = False: B is random, so the adapters change the forward.
         model = get_peft_model(
@@ -135,7 +122,7 @@ def _model(
             LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, init_lora_weights = False, **extra),
         )
     if lora == "experts":
-        # Engaged: the fused expert weights carry adapters (PEFT matches no parameter silently).
+        # PEFT silently matches no parameter, so check the experts got adapters.
         assert any(
             "experts" in name and "lora_" in name and param.requires_grad
             for name, param in model.named_parameters()
@@ -144,7 +131,6 @@ def _model(
 
 
 def _mutate(old, new):
-    """Replace ulysses_lightning_forward in this (forked) worker by a source-edited copy."""
     src = textwrap.dedent(inspect.getsource(uh.ulysses_lightning_forward))
     assert old in src, old
     namespace = dict(vars(uh))
@@ -153,14 +139,11 @@ def _mutate(old, new):
 
 
 MUTANTS = {
-    # Every rank uses rank 0's per-head slopes / decays.
     "slope_rate_slice": ("module.slope_rate[head]", "module.slope_rate[:heads]"),
     "diagonal_decay_slice": ("module.diagonal_decay[:, head]", "module.diagonal_decay[:, :heads]"),
     "query_decay_slice": ("module.query_decay[head]", "module.query_decay[:heads]"),
     "partial_block_query_decay": ("query_decay[:, :n]", "query_decay[:, -n:]"),
-    # The carried state is not decayed between blocks.
     "undecayed_state": ("state * torch.exp(-slope * n)", "state"),
-    # q | k | v as three contiguous thirds instead of interleaved per head.
     "qkv_layout": (
         "qkv.reshape(bsz, local_len, module.num_attention_heads, 3 * dim)",
         "qkv.reshape(bsz, local_len, 3, module.num_attention_heads, dim).transpose(2, 3)"
@@ -172,7 +155,6 @@ MUTANTS = {
         "out = torch.sigmoid(module.output_gate(hidden_states)) * out.reshape(bsz, local_len, -1)\n"
         "    out = module.norm(out)",
     ),
-    # Blocks restart at the shard start instead of the global sequence start.
     "shard_aligned_blocks": (
         "block, total = module.block_size, q.shape[2]",
         "block, total = local_len, q.shape[2]",
@@ -216,21 +198,20 @@ def _lightning_worker(rank, world, seq_len, block_size, mutant):
         torch.testing.assert_close(param.grad, ref_grads[name], **TOL, msg = name)
 
 
-# (seq_len, block_size, world): what the seam and the final block look like.
+# (seq_len, block_size, world)
 LIGHTNING_CASES = {
-    "below_block": (4, 8, 2),  # one partial block, seam inside it
-    "at_block": (8, 8, 2),  # one full block, seam inside it
-    "above_block_partial": (12, 8, 2),  # seam inside block 0, partial final block
-    "seam_between_blocks": (16, 4, 2),  # seam exactly at a block boundary
-    "many_blocks_partial": (22, 4, 2),  # 5 full blocks + 2, seam inside block 2
-    "cp4_seams_inside": (20, 3, 4),  # seams at 5 / 10 / 15, final block of 2
-    "cp4_seams_between": (16, 4, 4),  # every seam on a block boundary
+    "below_block": (4, 8, 2),
+    "at_block": (8, 8, 2),
+    "above_block_partial": (12, 8, 2),
+    "seam_between_blocks": (16, 4, 2),
+    "many_blocks_partial": (22, 4, 2),
+    "cp4_seams_inside": (20, 3, 4),
+    "cp4_seams_between": (16, 4, 4),
 }
 
 
 def _spawn(fn, world, *args):
-    # Fork: a spawned child would re-import unsloth without the conftest CUDA spoof. A real GPU host
-    # needs no spoof, and once this process ran a backward there, forked children refuse autograd.
+    # Fork keeps conftest's CUDA spoof; after a real backward here, forked children refuse autograd.
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("needs the fork start method")
     start_method = "fork" if not has_real_accelerator() or fork_can_backward() else "spawn"
@@ -259,7 +240,7 @@ def test_lightning_matches_upstream_full_sequence(case):
     _spawn(_lightning_worker, world, seq_len, block_size, None)
 
 
-# Each mutant on a case where it changes the math (a full-size final block hides partial-block slips).
+# Each mutant needs a case it changes; a full-size final block hides partial-block slips.
 MUTANT_CASES = {
     "shard_local": "many_blocks_partial",
     "slope_rate_slice": "many_blocks_partial",
@@ -281,7 +262,7 @@ def test_lightning_mutants_break_parity(mutant):
 
 
 def _batch(dp_rank, vocab = 64):
-    """Labels end before 12: CP=2 rank 1 has none; position 10's target (token 11) crosses the CP=2 seam."""
+    """Labels end before 12: CP=2 rank 1 has none; token 11 is a target across the seam."""
     g = torch.Generator().manual_seed(10 + dp_rank)
     ids = torch.randint(1, vocab, (2, SEQ), generator = g)
     lengths = [(SEQ, 9), (17, SEQ)][dp_rank]
@@ -317,7 +298,7 @@ def _model_worker(rank, world, kind, cp_size, lora, control, model_kwargs):
     ref_logits = []
     ref_loss = 0
     for b, s in zip(batches, shift):
-        # No labels: a loss-computing forward may hand back placeholder logits.
+        # No labels: a loss-computing forward may return placeholder logits.
         inputs = {k: v for k, v in b.items() if k != "labels"}
         logits = reference(**inputs, use_cache = False).logits
         ref_logits.append(logits.detach())
@@ -343,7 +324,6 @@ def _model_worker(rank, world, kind, cp_size, lora, control, model_kwargs):
 
         manager._ulysses_shard = local_positions
     if control == "qk_norm_after_exchange":
-        # What normalising q / k on the received head group (after the exchange) would compute.
         for module in model.modules():
             for norm in (getattr(module, "q_norm", None), getattr(module, "k_norm", None)):
                 if norm is None:
@@ -393,7 +373,6 @@ def _model_worker(rank, world, kind, cp_size, lora, control, model_kwargs):
         local_loss.backward()
 
     if control is None:
-        # The Ulysses paths ran once per layer of their kind: no silent fallback.
         layer_types = getattr(model.config, "layer_types", None) or (
             ["full_attention"] * model.config.num_hidden_layers
         )
@@ -413,7 +392,6 @@ def _model_worker(rank, world, kind, cp_size, lora, control, model_kwargs):
     dist.all_reduce(loss)
     torch.testing.assert_close(loss, ref_loss.detach(), **TOL, msg = "loss")
 
-    # Gradients: None on every rank iff None in the reference; zero stays zero; else the value.
     ref_params = dict(reference.named_parameters())
     for name, param in model.named_parameters():
         ref_grad = ref_params[name].grad
@@ -451,9 +429,7 @@ MODEL_CASES = {
     "m2_cp4_gqa": ("m2", 4, 4, False, {}),
     "m2_cp2_mqa": ("m2", 2, 2, False, {"kv_heads": 1}),
     "m2_dp2_cp2": ("m2", 2, 4, False, {}),
-    # MiniMax with full attention layers only: no Lightning mixer, so main's generic Ulysses route alone.
     "m1_full_attention_only_cp2": ("m1", 2, 2, False, {"layer_types": ["full_attention"] * 2}),
-    # MoE x cp cells (aux loss off): eager attn, HF checkpointing, full FT, attn/expert LoRA.
     "m1_cp2_eager_checkpoint": (
         "m1",
         2,
@@ -538,7 +514,6 @@ def test_minimax_m1_head_counts_are_validated():
     config, cls = _config("m1", heads = 4, kv_heads = 4)
     model = cls(config)
     if any(isinstance(getattr(m, "experts", None), torch.nn.ModuleList) for m in model.modules()):
-        # transformers 4.x MiniMax keeps per-expert modules, which CP refuses after the head check.
         with pytest.raises(NotImplementedError, match = "per-expert modules"):
             cp._check_cp_model(model, 4, "ulysses")
     else:

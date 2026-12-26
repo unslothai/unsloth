@@ -38,7 +38,7 @@ def seed_project_git(account) -> dict[str, str]:
         )
         return done.stdout.strip()
 
-    # In the repository itself, so the route can commit whatever Git setup the machine has.
+    # The route must be able to commit without machine Git config.
     git("config", "user.name", "matrix")
     git("config", "user.email", "matrix@example.invalid")
     git("commit", "-q", "-a", "-m", SENTINEL)
@@ -51,7 +51,7 @@ def _read(query: dict | None = None, body: dict | None = None) -> Factory:
 
 
 def _owner_only(body: dict | None = None, own: int = 200) -> Factory:
-    """``own``: the owner's status on their own project; 409 means a stale commit or nothing to act on."""
+    """409 means a stale commit or nothing to act on."""
     return Factory(
         "project-git",
         body,
@@ -99,7 +99,7 @@ FACTORIES = {
         ("POST", "/discard", _owner_only({"paths": ["notes.txt"], "head": _STALE}, own = 409)),
         ("POST", "/restore", _owner_only({"saved": _STALE}, own = 409)),
         ("POST", "/switch", _owner_only({"name": "matrix", "create": True})),
-        # Studio's own sandbox cannot become a project folder, so the new worktree is taken back.
+        # The sandbox can't be a project folder, so the new worktree is removed.
         ("POST", "/worktrees", _owner_only({"branch": "matrix"}, own = 400)),
         ("DELETE", "/worktree", _owner_only(own = 409)),
     )

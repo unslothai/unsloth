@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Same-width manual cast (bf16 stored, fp16 compute): a device-resident copy converts to fp16 once at placement, so
-the forward skips its per-call cast. Host copies, wider casts, hooked components and LoRA behaviour are unchanged."""
-
 from __future__ import annotations
 
 import copy
@@ -98,13 +95,11 @@ def test_converts_once_bit_identical_no_per_call_cast(on_device, monkeypatch, bi
         for s in _weights(ref)
     )
     assert m.embed.weight.dtype == FP16
-    # class and manual-cast record stay: a later host copy still casts per call, fuse_qkv still skips
+    # Class and cast record stay, so later host copies still cast per call and fuse_qkv skips.
     assert all(s.weight.dtype == FP16 for s in linears)
     assert mc.manual_cast_info(m) is not None
     for a, b in zip(linears, [s for s in ref.modules() if type(s) is linear_cls]):
-        assert torch.equal(
-            a.weight, b.weight.to(FP16)
-        )  # inf where bf16 exceeds fp16, as the per-call cast
+        assert torch.equal(a.weight, b.weight.to(FP16))
     if big:
         assert torch.isinf(m.blocks[0].proj_out.weight).sum() == 2
     seen = []
@@ -122,7 +117,6 @@ def test_converts_once_bit_identical_no_per_call_cast(on_device, monkeypatch, bi
     monkeypatch.setattr(torch.Tensor, "to", real_to)
     assert not seen
     torch.testing.assert_close(got, want, rtol = 0, atol = 0, equal_nan = True)
-    # converted again: no-op
     assert mc.convert_resident_(m) == 0
 
 
@@ -147,7 +141,6 @@ def test_lora_still_sees_manual_cast_after_conversion(on_device):
     assert mc.lora_compute_dtype(lin) is FP16
     mc.convert_resident_(m)
     assert lin.weight.dtype == FP16
-    # PEFT places adapters at fp16 and lora fuse stays off, as before the conversion
     assert mc.lora_compute_dtype(lin) is FP16
 
 
@@ -210,7 +203,7 @@ def test_keep_groups_resident_converts_device_copy_keeps_host_dtype(monkeypatch,
     assert len(groups) >= 2
     for g in groups:
         g.cpu_param_dict = {t: t.detach().clone() for t in dm._resident_tensors(g)}
-    # a CUDA onload on the CPU runner: the "device copy" is a host clone, tagged so the test can tell it apart
+    # Fakes a CUDA onload on CPU: the device copy is a tagged host clone.
     from core.inference import diffusion_cuda_graph as cg
 
     copies = []
@@ -238,7 +231,6 @@ def test_keep_groups_resident_converts_device_copy_keeps_host_dtype(monkeypatch,
     assert all(getattr(g, "_unsloth_resident", False) for g in groups)
     w = m.blocks[0].proj_in.weight
     assert w.dtype == (BF16 if kill else FP16)
-    # every cast copy went through one staging buffer, sized for the largest same-width weight
     assert len({id(b) for b in bufs}) == (0 if kill else 1)
     if not kill:
         assert bufs[0].numel() == max(s.weight.numel() for s in _weights(m))
@@ -248,5 +240,4 @@ def test_keep_groups_resident_converts_device_copy_keeps_host_dtype(monkeypatch,
     hosts = [g.cpu_param_dict[w] for g in groups if w in (g.cpu_param_dict or {})]
     assert hosts and all(h.dtype == BF16 for h in hosts)
     assert all(w.data_ptr() != h.data_ptr() for h in hosts)
-    # a plain module (LayerNorm, converted at load) moves as it is
     assert m.norm0.weight.dtype == FP16

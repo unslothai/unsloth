@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The trial that decides whether offloaded training keeps layer outputs in RAM times whole steps: a layer-major window
-over N micro-batches is one timed step, not 2N, and windows are never compared with single micro-batches."""
 
 import collections
 import inspect
@@ -25,7 +23,7 @@ GA = 4
 
 @pytest.fixture(autouse = True)
 def _one_copy_of_each_module(monkeypatch):
-    """Another test file may have imported unsloth again: its copies must not answer for the ones patched here."""
+    """Other test files may reimport unsloth, so pin the copies patched here."""
     for module in (_utils, _decode_promote, _layer_major_ga, KO):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(_utils._dequant_cache, "_KEPT", KO)
@@ -136,7 +134,7 @@ def test_a_single_step_of_the_other_kind_is_left_out_and_the_trial_goes_on(monke
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": True, "others": []})
     KO.reset_kept_outputs()
     state = KO._STATE
-    for _ in range(GA):  # one control step of GA micro-batches
+    for _ in range(GA):
         state.last = (0.0, 8)
         _utils._kept_outputs_step_ran(_trainer(False, 5))
         assert state.last is None

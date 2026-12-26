@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 sidecar encoder binds its own card (ordinal + UUID); CPU only, torch.cuda faked."""
-
 from __future__ import annotations
 
 import pickle
@@ -33,7 +31,6 @@ def test_worker_binds_the_card_the_server_named(monkeypatch):
 
 
 def test_worker_resolves_the_card_by_uuid_when_its_order_differs(monkeypatch):
-    # child enumerates cards in another order: the UUID wins
     chosen = _fake_cards(monkeypatch, ["GPU-b", "GPU-a"])
     config = {"device": "cuda:1", "bind_device": True, "device_uuid": "GPU-b"}
     W._bind_device(config)

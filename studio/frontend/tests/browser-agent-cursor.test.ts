@@ -10,7 +10,7 @@ const { runBrowserAction } = await import("../src/features/browser/agent/executo
 const { useBrowserAgentStore } = await import("../src/features/browser/agent/agent-store.ts");
 
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
-// No page loads in node: a tab sent somewhere finishes loading on the next tick, as a quick page would.
+// No page loads in node, so a navigated tab finishes loading on the next tick.
 const realNavigate = useBrowserStore.getState().navigate;
 useBrowserStore.setState({
   navigate: (...args: Parameters<typeof realNavigate>) => {
@@ -44,7 +44,7 @@ test("the cursor is on by default and every page command carries the setting", a
   const flags = await cursorFlags("https://example.com/a");
   assert.ok(flags.length > 0);
   assert.ok(flags.every((flag) => flag === true), flags.join(", "));
-  // Reduce motion travels with the cursor; off here, where there is no document to read it from.
+  // Reduce motion is off here: there is no document to read it from.
   assert.ok(stills.every((still) => still === false), stills.join(", "));
 });
 
@@ -60,7 +60,6 @@ test("turning the cursor off in Settings reaches the page on the next command", 
 });
 
 
-/** From the page's answer to the click until the tab is told to navigate. */
 async function linkClickHold(showCursor: boolean, from: string): Promise<number> {
   useBrowserAgentStore.getState().setShowCursor(showCursor);
   globals.__authFetch = async () => new Response(null, { status: 200 });
@@ -77,7 +76,7 @@ async function linkClickHold(showCursor: boolean, from: string): Promise<number>
   };
   const run = { runKey: "r", userText: `open ${from} and click Docs` };
   await runBrowserAction({ id: `${from}open`, sessionId: "s", op: "navigate", url: from, direction: "down", policy }, run);
-  // Nothing loads here, so the click's wait for the new page is cut off once the tab is sent on.
+  // Nothing loads here, so abort the click's page wait once the tab is sent on.
   const stop = new AbortController();
   const original = useBrowserStore.getState().navigate;
   let navigatedAt = 0;

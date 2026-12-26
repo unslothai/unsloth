@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * @assistant-ui/tap's `tapResources` with a bail-out. Upstream re-renders every child whenever its
- * element list is rebuilt, and the thread rebuilds the list of message clients on every thread update,
- * so each streamed token re-rendered every message's client: O(messages) work per token, which is
- * what made a reply stream slower the longer the chat (tap reducer 98 -> 729 ms, GC 116 -> 589 ms from
- * 40 to 200 turns). Here a child re-renders only when it marked itself dirty, its element changed, or
- * a context value provided above it changed; otherwise its last committed output is reused, like
- * React.memo. Everything else follows upstream 0.5.10 (src/hooks/tap-resources.ts).
- *
- * Bookkeeping only moves at commit: a render that is thrown away leaves a child dirty and its cached
- * output untouched, so the next render re-renders it.
- */
+/* tapResources from @assistant-ui/tap 0.5.10, reusing clean children's output. */
 
 import {
   tapCallback,
@@ -35,15 +24,12 @@ type Fiber = ReturnType<typeof createResourceFiber>;
 type Rendered = ReturnType<typeof renderResourceFiber>;
 type Slot = {
   fiber: Fiber;
-  /** Rendered and not yet committed: a result, a replacement fiber, a removal, or nothing (reused). */
+  /** Rendered, not yet committed: a result, replacement fiber, removal, or null (reused). */
   next: Rendered | [Fiber, Rendered] | "delete" | null;
-  /** Set by the child's own updates; cleared when a render of it commits. */
   dirty: boolean;
-  /** The last committed render, re-committed if the child was unmounted under it (see the commit effect). */
   committed: Rendered | null;
 };
 
-/** Context values provided above the resource being rendered, outermost first. */
 const provided: unknown[] = [];
 
 export function withContextProvider<T, R>(context: Parameters<typeof upstreamWithContextProvider>[0], value: T, fn: () => R): R {
@@ -58,11 +44,10 @@ export function withContextProvider<T, R>(context: Parameters<typeof upstreamWit
 const isElement = (value: unknown): value is Element =>
   typeof value === "object" && value !== null && "type" in value && "props" in value;
 
-/** Props equal key by key; nested resource elements are equal when type, key and props are. */
 export function propsEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  // A wrapper resource's props are themselves an element (tapClientLookup's ClientResourceWithKey).
+  // A wrapper resource's props are themselves an element.
   if (isElement(a) || isElement(b)) {
     return isElement(a) && isElement(b) && a.type === b.type && a.key === b.key && propsEqual(a.props, b.props);
   }
@@ -81,7 +66,7 @@ export function propsEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** Equal by identity, or one level deep: the root provides `{ clientRef, emit }` as a new literal per render. */
+/** One level deep: the root provides a new literal per render. */
 export const sameContextValue = (a: unknown, b: unknown): boolean => {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
@@ -98,7 +83,6 @@ export const sameContextValue = (a: unknown, b: unknown): boolean => {
 const sameValues = (a: readonly unknown[], b: readonly unknown[]): boolean =>
   a.length === b.length && a.every((value, i) => sameContextValue(value, b[i]));
 
-/** The context each render saw, for its commit. */
 const renderedContext = new WeakMap<object, unknown[]>();
 
 export function tapResources(getElements: () => Element[], getElementsDeps?: readonly unknown[]): unknown[] {
@@ -108,7 +92,7 @@ export function tapResources(getElements: () => Element[], getElementsDeps?: rea
   const slots = tapConst(() => new Map<string | number, Slot>(), []);
   const committedContext = tapRef<unknown[] | null>(null);
   const getElementsMemo = getElementsDeps
-    ? // deps are the caller's, as upstream
+    ?
       tapCallback(getElements, getElementsDeps)
     : getElements;
 
@@ -180,7 +164,7 @@ export function tapResources(getElements: () => Element[], getElementsDeps?: rea
         continue;
       }
       if (next === null) {
-        // Dev strict mode reruns effects and unmounts children: remount from the last commit.
+        // Strict mode unmounts children: remount from the last commit.
         if (!slot.fiber.isMounted && slot.committed !== null) commitResourceFiber(slot.fiber, slot.committed);
         continue;
       }

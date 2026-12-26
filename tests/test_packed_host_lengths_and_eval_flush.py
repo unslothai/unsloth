@@ -3,6 +3,8 @@
 
 """Host lengths ride the packed batch device move (meta stand-in raises on any read); loss-only eval skips empty_cache."""
 
+import inspect
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -117,9 +119,8 @@ def _eval_flushes(
 
 
 def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
-    original = getattr(
-        transformers.Trainer.evaluation_loop, "__wrapped__", transformers.Trainer.evaluation_loop
-    )
+    # More than one wrapper of ours can be on it: the batch thread is another.
+    original = inspect.unwrap(transformers.Trainer.evaluation_loop)
     base = type("BaseTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     head = type("HeadTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     rl_module._patch_loss_only_eval_flush(head)

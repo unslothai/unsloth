@@ -7,7 +7,7 @@ export interface VisionSwitchSeedState {
   loadedVisionDisabledByUser: boolean | null;
 }
 
-/** Seed when unseeded, model changed, or idle value moved; pending edits use the OLD baseline. */
+/** Pending edits use the OLD baseline. */
 export function shouldSeedVisionSwitch(args: {
   incoming: boolean;
   previous: VisionSwitchSeedState;

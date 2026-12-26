@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""caio 1.0.0 has no wheel for native ARM64 Python on Windows or for Intel Macs, so setup compiled it there."""
-
 import re
 from pathlib import Path
 
@@ -32,7 +30,7 @@ def _caio_pin(file):
         ("win32", "AMD64", "3.13", True),
         ("win32", "AMD64", "3.11", True),
         ("darwin", "x86_64", "3.12", True),
-        # fastmcp's Python 3.10 line needs caio 0.9, and uv cannot resolve it once caio is named.
+        # uv cannot resolve fastmcp's Python 3.10 line (caio 0.9) once caio is named.
         ("win32", "AMD64", "3.10", False),
         ("darwin", "x86_64", "3.10", False),
         ("darwin", "arm64", "3.13", False),

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ablation arms turn a correlation into a cause; calibration decides which batches may be quoted."""
-
 from .batch import (  # noqa: F401
     BatchPlanError,
     BatchResult,

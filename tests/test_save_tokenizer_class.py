@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An Unsloth save must record a `tokenizer_class` transformers can resolve: it is
-written from the live class name, and Unsloth once leaked `_Unsloth_Patched_` into
-`processor_class` that way (unsloth#4085). An invariant, not a fix."""
+"""`_Unsloth_Patched_` once leaked into `processor_class` (unsloth#4085)."""
 
 import json
 import os
@@ -61,7 +59,6 @@ def _assert_resolvable(recorded):
 
 @pytest.fixture(scope = "module")
 def local_model():
-    """A directory or hub id `AutoTokenizer` can load: only an absolute path must exist."""
     if MODEL_DIR.is_absolute() and not (MODEL_DIR / "config.json").is_file():
         pytest.skip(f"no local model at {MODEL_DIR}")
     return MODEL_DIR
@@ -96,7 +93,6 @@ def test_an_unsloth_patched_tokenizer_save_records_a_resolvable_class(local_mode
 
 
 def test_a_processor_save_records_a_resolvable_tokenizer_class(tmp_path):
-    """Save gets a Processor, so `type(obj).__name__` is the wrong source for this key."""
     if not PROCESSOR_DIR:
         pytest.skip("set UNSLOTH_TEST_LOCAL_PROCESSOR to a multimodal checkpoint")
     transformers = pytest.importorskip("transformers")
@@ -118,7 +114,6 @@ def test_a_processor_save_records_a_resolvable_tokenizer_class(tmp_path):
 
 
 def test_the_filename_prefix_variant_is_covered_too(local_model, tmp_path):
-    """`filename_prefix` writes `<prefix>-tokenizer_config.json`, which a repair must find."""
     transformers = pytest.importorskip("transformers")
     try:
         tokenizer = transformers.AutoTokenizer.from_pretrained(str(local_model))

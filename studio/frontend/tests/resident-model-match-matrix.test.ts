@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * A wrong TRUE keeps the wrong weights; backend strings vary by host and backend version.
- * Each row states the answer the user needs.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -354,10 +349,7 @@ test("the matrix covers every host and backend shape it claims to", () => {
   assert.ok(ROWS.some((row) => !row.resident));
 });
 
-/**
- * Known limit: case is folded under /mnt/<letter> for WSL, which over-matches real Linux mounts.
- * The browser has no platform signal to fix it.
- */
+/** Known limit: /mnt/<letter> case folding is for WSL and over-matches Linux mounts. */
 test("case folding under /mnt/<letter> is WSL-shaped, and known to over-match on Linux", () => {
   assert.equal(
     residentModelMatchesPick(

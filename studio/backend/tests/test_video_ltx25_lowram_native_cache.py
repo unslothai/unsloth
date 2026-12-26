@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LTX-2.5 low-RAM route upcasts its native int8 build to float32 compute: the native prequant cache must hold
-the storage-dtype build, so a later bf16 load reads back exactly what it would have built."""
-
 from __future__ import annotations
 
 import sys
@@ -44,7 +41,7 @@ def _float32_tensors(module):
 
 
 def _load_as_route(base_dir, monkeypatch):
-    """The route's order in load_pipeline: write the cache unless deferred, then upcast; a deferred write runs after."""
+    """Mirrors load_pipeline's deferred cache write."""
     fam, spec = W._family(), W._spec()
     fresh = W._fresh_build(base_dir, "transformer")
     deferred = v._native_cache_write_deferred(lowram_engaged = True)
@@ -59,14 +56,12 @@ def _load_as_route(base_dir, monkeypatch):
 def test_route_cache_round_trips_into_a_bf16_load(base_dir, monkeypatch):
     monkeypatch.setattr(v, "_native_cache_background", lambda: True)
     fam, spec = _load_as_route(base_dir, monkeypatch)
-    # a later load on a bf16 card reads the cache: bit-identical to the build it would make itself
     cached = _cached(base_dir, fam, spec)
     W._assert_same_module(W._fresh_build(base_dir, "transformer"), cached)
     assert _float32_tensors(cached) == _float32_tensors(W._fresh_build(base_dir, "transformer"))
 
 
 def test_writing_after_the_upcast_would_poison_the_cache(base_dir):
-    # the hazard the ordering avoids: the upcast build's float32 tensors land in the entry
     fam, spec = W._family(), W._spec()
     fresh = W._fresh_build(base_dir, "transformer")
     lr.upcast_compute_(types.SimpleNamespace(transformer = fresh), torch.float32)
@@ -76,4 +71,4 @@ def test_writing_after_the_upcast_would_poison_the_cache(base_dir):
     poisoned = set(_float32_tensors(cached)) - set(
         _float32_tensors(W._fresh_build(base_dir, "transformer"))
     )
-    assert poisoned  # bf16 norms / scales stored as float32
+    assert poisoned

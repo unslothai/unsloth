@@ -17,7 +17,7 @@ export function exportRemoteCodeConsent({
   trustByDefault: boolean;
 } {
   if (sourceMode === "checkpoint") {
-    // Scan the checkpoint folder (as the export gate does); base-only scans miss copied code.
+    // Base-only scans miss copied code.
     return {
       scanTarget: checkpointPath ?? source,
       requiresTrustRemoteCode: false,
@@ -26,7 +26,6 @@ export function exportRemoteCodeConsent({
   }
   return {
     scanTarget: source,
-    // An HF source can need trust_remote_code via its YAML default with no auto_map to review.
     requiresTrustRemoteCode: modelSource === "hf",
     trustByDefault: modelSource !== "hf",
   };

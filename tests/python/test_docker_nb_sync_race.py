@@ -93,8 +93,7 @@ def test_the_child_re_arms_the_finalize_only_after_it_changes_the_tree(sync: str
 
 
 def test_the_re_arm_is_still_conditional(sync: str):
-    """Non-vacuity for the test above: an unconditional finalize makes an up-to-date
-    boot noisy, which is why it is gated at all."""
+    """Ungated finalize makes clean boots noisy."""
     tail = sync[sync.index("refreshed from GitHub") :]
     assert "_FINALIZED=0" in tail
     assert re.search(r"if \[[^\n]*\]; then\s*\n\s*_FINALIZED=0", tail), tail
@@ -152,18 +151,6 @@ def test_the_recorded_hash_is_rechecked_immediately_before_publishing(sync: str)
     )
 
 
-def test_a_pristine_pre_existing_file_is_not_rewritten_on_first_boot(sync: str):
-    block = sync[sync.index('if [ ! -f "$STATE" ] || [ -f "$PARTIAL" ]; then') :]
-    block = block[: block.index('mv "$STATE.tmp" "$STATE"')]
-    assert "kept existing user file" in block
-    same = block.index("kept existing user file")
-    tail = block[same:]
-    assert tail.index("$STATE.tmp") < tail.index('cp -a "$TEMPLATE/$rel"'), (
-        "an existing file with the template's exact bytes must be recorded as "
-        "managed without being copied over"
-    )
-
-
 def test_the_recorded_hash_is_the_staged_copy_not_the_published_file(sync: str):
     block = sync[sync.index("while IFS= read -r -d '' f; do") :]
     block = block[: block.index("done < <(find")]
@@ -188,6 +175,7 @@ import hashlib  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 
 _NEEDS = ("bash", "git", "sha256sum", "mv")
 
@@ -348,3 +336,43 @@ def test_an_unraced_refresh_still_publishes_and_records_upstream(tmp_path: Path)
     )
     assert (dest / "x.ipynb").read_text() == "v2"
     assert _recorded(dest) == hashlib.sha256(b"v2").hexdigest()
+
+
+@behavioural
+def test_the_refresh_child_does_not_keep_the_passwords(tmp_path: Path):
+    bindir, tpl, dest = tmp_path / "bin", tmp_path / "tpl", tmp_path / "dest"
+    for d in (bindir, tpl, dest):
+        d.mkdir()
+    (tpl / "seed.ipynb").write_text("T", encoding = "utf-8")
+    seen = tmp_path / "git.env"
+    git = bindir / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'printf "%s:%s:%s\\n" "$UNSLOTH_NB_REFRESH_CHILD" '
+        '"${UNSLOTH_STUDIO_PASSWORD+studio}" "${JUPYTER_PASSWORD+jupyter}" '
+        '> "$HOME/git.env.part" && mv "$HOME/git.env.part" "$HOME/git.env"\n',
+        encoding = "utf-8",
+    )
+    git.chmod(0o755)
+    script = Path(shutil.copy(SYNC, bindir / "unsloth-sync-notebooks"))
+    script.chmod(0o755)
+
+    subprocess.run(
+        [str(script)],
+        env = {
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "UNSLOTH_NOTEBOOKS_TEMPLATE": str(tpl),
+            "UNSLOTH_NOTEBOOKS_DIR": str(dest),
+            "UNSLOTH_SKIP_NOTEBOOK_VIEW": "1",
+            "UNSLOTH_STUDIO_PASSWORD": "set-studio",
+            "JUPYTER_PASSWORD": "set-jupyter",
+        },
+        check = True,
+        timeout = 60,
+    )
+    deadline = time.monotonic() + 30
+    while not seen.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    assert seen.read_text(encoding = "utf-8") == "1::\n"

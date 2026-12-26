@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two invariants: _AUTO_OFFLOAD_CTX stays >= _FIT_MIN_CTX, and the published ceiling tracks it."""
-
 from __future__ import annotations
 
 import inspect
@@ -41,12 +39,12 @@ from test_llama_cpp_max_context_threshold import (  # noqa: E402
 
 
 def test_auto_offload_context_is_not_below_the_fit_floor():
-    """Keep offload context at or above the fit floor, else the re-check awards GPU residency."""
+    """Below the fit floor, the re-check awards GPU residency."""
     assert _AUTO_OFFLOAD_CTX >= _FIT_MIN_CTX
 
 
 def test_the_fit_helpers_still_floor_where_the_invariant_assumes():
-    """The fit helpers' bare min_ctx defaults must match the floor, since auto call sites pass none."""
+    """Auto callers pass no min_ctx, so defaults must match the floor."""
     for func in (
         LlamaCppBackend._fit_context_to_vram,
         LlamaCppBackend._cap_ctx_to_per_device_reserve,
@@ -65,7 +63,6 @@ def test_the_fit_helpers_still_floor_where_the_invariant_assumes():
 
 
 def test_the_published_ui_ceiling_tracks_the_auto_offload_context():
-    """Source check: the value is computed in load_model; a failure means a stale literal."""
     source = inspect.getsource(LlamaCppBackend.load_model)
     anchor = re.search(
         r"max_available_ctx\s*=\s*min\(\s*([A-Za-z_0-9]+)\s*,\s*native_ctx_for_cap",
@@ -88,7 +85,6 @@ def test_the_published_ui_ceiling_tracks_the_auto_offload_context():
     ],
 )
 def test_auto_never_publishes_a_ceiling_below_the_context_it_runs(native, model_gib, gpus):
-    """Auto's published ceiling must match the context it runs, or Auto loads warn about themselves."""
     published = _compute_max_available_ctx(native_ctx = native, model_gib = model_gib, gpus = gpus)
     plan = _drive(n_ctx = 0, model_gib = model_gib, gpus = gpus, native_ctx = native)
     running = plan["c_arg"]

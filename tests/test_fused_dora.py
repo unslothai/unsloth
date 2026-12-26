@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA adapters run inside the fused LoRA kernels with PEFT's semantics.
-
-PEFT's DoRA output is (m / ||W + s B A||_row) * (X W^T + s X A^T B^T) with the norm detached. The fused QKV, O
-and MLP kernels compute the LoRA part as before and scale each output feature, so outputs and the gradients of X,
-lora_A, lora_B and the magnitude match PEFT's forward (and a float64 oracle as closely as PEFT does).
-"""
-
 from __future__ import annotations
 
 import collections
@@ -46,7 +39,6 @@ def _torch_glu(monkeypatch):
     # The SwiGLU kernels are Triton; their traced twins run the same math on CPU.
     monkeypatch.setattr(fast_lora, "swiglu_fg_kernel", _swiglu_fg_reference)
     monkeypatch.setattr(fast_lora, "swiglu_DWf_DW_dfg_kernel", _DWf_DW_dfg_traced)
-    # main has no fused DoRA route (nor its counter): the counter stays empty there and the tests fail.
     monkeypatch.setattr(fast_lora, "DORA_FUSED_STATS", collections.Counter(), raising = False)
     yield
 
@@ -145,7 +137,6 @@ def test_fused_dora_matches_peft_and_fp64(dtype, path):
     )
     for (f, o), (p, _) in zip(pairs, peft_pairs):
         err_f, err_p = _rel(f, o), _rel(p, o)
-        # As close to float64 as PEFT itself, within the dtype's rounding.
         assert err_f <= max(2 * err_p, tol), (err_f, err_p)
     for n in names:
         assert _rel(fused[2][n], peft[2][n]) <= 2 * tol, n
@@ -162,7 +153,7 @@ def _swiglu_backward_exact(DW, e, g):
 
 
 def test_magnitude_gradient_is_exact_in_float64(monkeypatch):
-    # Without rounding the fused route equals PEFT's: a float64 block takes the fused route here.
+    # Without rounding the fused route equals PEFT's, so a float64 block takes it here.
     monkeypatch.setattr(fast_lora, "_dora_scales", _float64_scales(fast_lora._dora_scales))
     monkeypatch.setattr(fast_lora, "swiglu_fg_kernel", _swiglu_fg_exact)
     monkeypatch.setattr(fast_lora, "swiglu_DWf_DW_dfg_kernel", _swiglu_backward_exact)
@@ -251,7 +242,7 @@ def test_dora_down_projection_is_not_skipped_in_replay():
 
 
 def test_replay_with_dora_matches_peft_under_checkpoint():
-    # A reentrant checkpoint of the fused MLP: the replay must keep the down output the magnitude needs.
+    # The checkpoint replay must keep the down output the magnitude needs.
     from torch.utils.checkpoint import checkpoint
 
     model, block = _dora_block(torch.bfloat16)
@@ -264,7 +255,6 @@ def test_replay_with_dora_matches_peft_under_checkpoint():
 
 
 def test_float32_glu_matches_autograd():
-    # The float32 DoRA GLU (PEFT's float32 gate / up outputs) against autograd, in float64.
     from unsloth.kernels.dora import dora_glu_backward, dora_glu_forward
 
     torch.manual_seed(0)
@@ -279,15 +269,13 @@ def test_float32_glu_matches_autograd():
     torch.testing.assert_close(h, h_ref.detach())
     torch.testing.assert_close(dez, ez_.grad)
     torch.testing.assert_close(dgz, gz_.grad)
-    # d(loss)/d(cg) = sum(de * ez): the magnitude gradient before dividing by the norm.
+    # sum_g is the magnitude gradient before dividing by the norm.
     torch.testing.assert_close(sum_g, cg_.grad)
     torch.testing.assert_close(sum_u, cu_.grad)
 
 
 @pytest.mark.parametrize("path", list(PATHS))
 def test_float32_outputs_where_peft_promotes(monkeypatch, path):
-    # PEFT's bitsandbytes DoRA layers return float32 under autocast (float32 magnitude); the fused route does too,
-    # and is then closer to float64 than with outputs in the compute dtype.
     model, block = _dora_block(torch.bfloat16)
     X0 = torch.randn(2, 8, H, dtype = torch.bfloat16)
     ref_model = copy.deepcopy(model).double()
@@ -308,7 +296,6 @@ def test_float32_outputs_where_peft_promotes(monkeypatch, path):
 
 
 def test_float32_input_under_autocast_takes_fused_route():
-    # PEFT's float32 DoRA outputs make the next block's input float32; under autocast the fused route casts it.
     model, block = _dora_block(torch.bfloat16)
     X0 = torch.randn(2, 8, H, dtype = torch.float32)
     X = X0.clone().requires_grad_()
@@ -320,7 +307,7 @@ def test_float32_input_under_autocast_takes_fused_route():
 
 
 def test_float32_input_keeps_peft_norm_dtype(monkeypatch):
-    # PEFT computes the weight norm in x.dtype: float32 for a float32 block input, even under a 16-bit autocast.
+    # PEFT computes the weight norm in x.dtype, even under a 16-bit autocast.
     seen = []
     real = fast_lora._dora_norm
 
@@ -345,7 +332,6 @@ def test_float32_input_keeps_peft_norm_dtype(monkeypatch):
 
 @pytest.mark.parametrize("promoted", [True, False])
 def test_down_norm_dtype_follows_gate_up_outputs(monkeypatch, promoted):
-    # PEFT's down projection computes its norm in the dtype of act(gate) * up: float32 after float32 DoRA outputs.
     seen = {}
     real = fast_lora._dora_norm
 
@@ -371,7 +357,6 @@ def test_down_norm_dtype_follows_gate_up_outputs(monkeypatch, promoted):
 
 @pytest.mark.parametrize("path", list(PATHS))
 def test_fp16_dora_takes_one_rounding_order(monkeypatch, path):
-    # fp16 DoRA asks the fused kernels for the LoRA-first order (one rounding of base + LoRA).
     from unsloth.kernels import utils
 
     calls = []
@@ -382,9 +367,11 @@ def test_fp16_dora_takes_one_rounding_order(monkeypatch, path):
         W_quant,
         dtype,
         allow_fp16 = False,
+        *rest,
+        **kwargs,
     ):
         calls.append(allow_fp16)
-        return real(W, W_quant, dtype, allow_fp16)
+        return real(W, W_quant, dtype, allow_fp16, *rest, **kwargs)
 
     monkeypatch.setattr(fast_lora, "_lora_fused_ok", spy)
     model, block = _dora_block(torch.float16)

@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Forbids playwright install --with-deps: its unbounded apt step bypasses CI's apt retry helper."""
 
 from __future__ import annotations
 
@@ -27,12 +12,11 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
-# Any spelling or launcher; not anchored on engines, since the defect is apt running at all.
+# Not anchored on engine names: the defect is apt running at all.
 _WITH_DEPS = re.compile(r"playwright\s+install\b[^\n]*--with-deps")
 
 
 def _run_steps(path: Path):
-    """(job name, step name, run body) for every step that runs a shell body."""
     doc = yaml.safe_load(path.read_text()) or {}
     for job_name, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
@@ -67,7 +51,6 @@ def test_no_workflow_installs_playwright_browsers_with_deps(path: Path) -> None:
 
 
 def test_the_guard_can_see_the_pattern_it_forbids() -> None:
-    """A regex typo would make every assertion above vacuously pass."""
     for body in (
         "python3 -m playwright install --with-deps chromium",
         "python -m playwright install --with-deps chromium firefox webkit",
@@ -78,7 +61,6 @@ def test_the_guard_can_see_the_pattern_it_forbids() -> None:
 
 
 def test_the_guard_does_not_fire_on_the_supported_shape() -> None:
-    """The split form, and the unrelated `--with-deps` on scan_packages.py."""
     for body in (
         "python3 -m playwright install chromium",
         "python -m playwright install-deps chromium",
@@ -88,7 +70,6 @@ def test_the_guard_does_not_fire_on_the_supported_shape() -> None:
 
 
 def test_at_least_one_workflow_installs_playwright_browsers() -> None:
-    """Pins that the parametrisation is actually looking at something."""
     installers = [
         f"{path.name}::{step}"
         for path in _workflow_files()

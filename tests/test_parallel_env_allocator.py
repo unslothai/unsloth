@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchrun ranks > 0 bind their CUDA device at `import unsloth`, which starts CUDA before unsloth_zoo exports
-its allocator default (expandable_segments). Those ranks then ran without it while rank 0 had it: on 2x T4,
-Qwen3.8-27B 4-bit FSDP2 left rank 1 with 511 allocator segments and 2.2 GiB more reserved than rank 0."""
+"""Ranks > 0 start CUDA at `import unsloth`, before zoo exports its allocator default."""
 
 import importlib.util
 import os
@@ -57,7 +55,7 @@ def _fake_torch(
             },
             "expandable_segments:True,roundup_power2_divisions:[>:32]",
         ),
-        # UNSLOTH_VLLM_STANDBY: zoo strips expandable_segments the user had set; turn it off here too.
+        # zoo strips a user's expandable_segments under UNSLOTH_VLLM_STANDBY.
         (
             "2.14.1",
             {"PYTORCH_ALLOC_CONF": "expandable_segments:True"},
@@ -69,7 +67,7 @@ def _fake_torch(
             {"PYTORCH_ALLOC_CONF": "x"},
             {"PYTORCH_ALLOC_CONF": "x"},
             None,
-        ),  # zoo changed nothing
+        ),
     ],
 )
 def test_late_allocator_env_is_applied_once_cuda_started(
@@ -94,8 +92,7 @@ def test_torch_reads_the_environment_itself_before_cuda_starts(monkeypatch):
 @pytest.mark.parametrize(
     "version, hip, before, after, expect",
     [
-        # torch 2.10+ reads PYTORCH_CUDA_ALLOC_CONF before PYTORCH_ALLOC_CONF (c10/core/AllocatorConfig.cpp): a
-        # rank > 0 started CUDA with the legacy expandable_segments:True, zoo then dropped the legacy name.
+        # torch 2.10+ reads PYTORCH_CUDA_ALLOC_CONF before PYTORCH_ALLOC_CONF.
         (
             "2.14.1",
             None,
@@ -106,7 +103,7 @@ def test_torch_reads_the_environment_itself_before_cuda_starts(monkeypatch):
             {"PYTORCH_ALLOC_CONF": "max_split_size_mb:512"},
             "max_split_size_mb:512,expandable_segments:False",
         ),
-        # ROCm before 2.10 reads PYTORCH_CUDA_ALLOC_CONF first, PYTORCH_HIP_ALLOC_CONF only when it is unset.
+        # ROCm before 2.10 reads PYTORCH_CUDA_ALLOC_CONF before PYTORCH_HIP_ALLOC_CONF.
         (
             "2.9.1",
             "6.4",
@@ -127,8 +124,7 @@ def test_late_allocator_env_reads_variables_in_torch_order(
 
 
 def test_deprecated_setter_neither_warns_nor_is_skipped(monkeypatch):
-    """torch 2.10+ marks torch.cuda.memory._set_allocator_settings deprecated (FutureWarning on every call): every
-    rank > 0 printed it at import, and with warnings as errors the settings were silently not applied."""
+    """torch 2.10+ deprecates _set_allocator_settings, raising FutureWarning on every call."""
     import warnings
 
     env = _parallel_env()
@@ -268,10 +264,7 @@ _SINGLE = textwrap.dedent(
     reason = "needs a CUDA device",
 )
 def test_single_process_import_leaves_the_allocator_alone():
-    """No torchrun, CUDA not started before `import unsloth`: zoo's own import starts CUDA after exporting its
-    settings, so torch already read them and nothing is applied late (single-GPU runs stay as on main)."""
-    # Unset like a fresh shell: zoo exports its settings into this process at import (another test may have
-    # imported it), and a child inheriting them would see nothing to change.
+    # zoo exports settings at import; a child inheriting them would see nothing to change.
     drop = ("LOCAL_RANK", "RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE", "UNSLOTH_VLLM_STANDBY") + (
         "PYTORCH_ALLOC_CONF",
         "PYTORCH_CUDA_ALLOC_CONF",

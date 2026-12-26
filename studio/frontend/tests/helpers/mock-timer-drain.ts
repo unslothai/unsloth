@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Drains on real observables (counted mocked timers plus a caller barrier), not a fixed
-// round count, which under-drained on Node 22 and surfaced as stale reads.
-// Do not drain on store-row quiescence: rows only change when the write lands, so it stops early.
+// Drain on timer counts plus a barrier; fixed rounds or row quiescence stop early.
 
 import { mock, type TestContext } from "node:test";
 
@@ -11,16 +9,12 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 type SetTimeoutFn = typeof globalThis.setTimeout;
 type ClearTimeoutFn = typeof globalThis.clearTimeout;
 
-/** Longer than any debounce here, short enough to fire one chained debounce per round. */
 const TICK_MS = 1000;
 const MICROTASK_TURNS = 6;
-/** Rounds, not turns: a round also waits out the loader, which varies by runtime. */
 const QUIET_ROUNDS = 3;
-/** Backstop only. Reaching it is a failure, not the normal exit. */
 const MAX_ROUNDS = 600;
 const BARRIER_AFTER_TURN = 2;
 
-/** Marks a counted wrapper so a second enable() in the same test is not double-wrapped. */
 const COUNTED = Symbol("unsloth.mockTimerDrain.counted");
 
 interface TimerCounter {
@@ -36,7 +30,6 @@ function countedSetTimeout(): (SetTimeoutFn & { [COUNTED]?: true }) | null {
   return current[COUNTED] === true ? current : null;
 }
 
-/** Copy own symbols (util.promisify.custom) onto the wrapper. */
 function inheritSymbols(from: object, to: object): void {
   for (const key of Object.getOwnPropertySymbols(from)) {
     const descriptor = Object.getOwnPropertyDescriptor(from, key);
@@ -44,7 +37,7 @@ function inheritSymbols(from: object, to: object): void {
   }
 }
 
-/** Use instead of `t.mock.timers.enable`: the counter must wrap the mocked setTimeout first. */
+/** Use, not t.mock.timers.enable: the counter must wrap the mocked setTimeout. */
 export function enableCountedTimers(t: TestContext): (ms: number) => void {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   if (countedSetTimeout() === null) {
@@ -62,7 +55,6 @@ export function enableCountedTimers(t: TestContext): (ms: number) => void {
       ms?: number,
       ...args: unknown[]
     ) => {
-      // The callback closes over the entry before mockedSetTimeout returns the handle.
       const entry: { done: boolean; handle?: TimerHandle } = { done: false };
       state.outstanding += 1;
       state.activity += 1;
@@ -106,7 +98,6 @@ export function enableCountedTimers(t: TestContext): (ms: number) => void {
   return (ms: number) => t.mock.timers.tick(ms);
 }
 
-/** Caller-supplied wait for pending work with no timer, such as hooks-thread imports. */
 export type Barrier = () => Promise<unknown>;
 
 export function pendingTimerCount(): number {
@@ -117,13 +108,11 @@ export function pendingTimerCount(): number {
 
 export interface DrainOptions {
   barrier?: Barrier;
-  /** Extra exit condition; quiescence is still required with it. */
   until?: () => boolean;
   label?: string;
   maxRounds?: number;
 }
 
-/** Advance the mocked clock until no timers remain; throws if the backstop runs out. */
 export async function drainMockedTimers(
   tick: (ms: number) => void,
   options: DrainOptions = {},
@@ -173,10 +162,9 @@ export async function drainMockedTimers(
 }
 
 const ELAPSE_STEP_MS = 50;
-/** Real time, not mocked: the mocked clock runs far ahead while an import is still loading. */
+/** Real time: the mocked clock runs far ahead during an import. */
 const MOCKED_CLOCK_REAL_LIMIT_MS = 60_000;
 
-/** Mocks setTimeout. `elapse(ms)` ticks in 50 ms steps so chained timers settle, awaiting `barrier` (no-timer work) each step. */
 export function mockElapsedTime(barrier?: Barrier): (ms: number) => Promise<void> {
   mock.timers.enable({ apis: ["setTimeout"] });
   return async (ms) => {
@@ -203,7 +191,7 @@ export async function onMockedClock<T>(
   finished.catch(() => undefined);
   const giveUpAt = performance.now() + MOCKED_CLOCK_REAL_LIMIT_MS;
   while (running) {
-    // The loop itself keeps the process alive, so work that never ends would hang the whole run.
+    // The loop keeps the process alive, so endless work would hang the run.
     if (performance.now() > giveUpAt) {
       throw new Error(`the work had not ended after ${Date.now() - started} ms on the mocked clock`);
     }

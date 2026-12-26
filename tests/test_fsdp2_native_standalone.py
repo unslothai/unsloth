@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/models/fsdp2_native.py runs without `unsloth` imported: the gloo FSDP2 suites load it by path on CPU.
-Importing unsloth.models._utils from it pulls unsloth_zoo in, whose accelerator check raises on a CPU runner
-("Unsloth cannot find any torch accelerator?"), so every rank of those suites died at shard_model."""
-
 import ast
 import os
 
@@ -32,7 +28,7 @@ def test_fsdp2_native_never_imports_utils():
 
 
 def test_its_expert_parallel_check_matches_the_one_in_utils():
-    """Two copies of one walk: a change to either must be made to both."""
+    """Both copies of this walk must change together."""
     ours = _function(_tree("fsdp2_native.py"), "_is_unsloth_expert_parallel")
     theirs = _function(_tree("_utils.py"), "_is_unsloth_expert_parallel")
     strip = lambda fn: [

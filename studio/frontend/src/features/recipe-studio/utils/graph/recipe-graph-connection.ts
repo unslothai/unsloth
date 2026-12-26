@@ -402,8 +402,7 @@ export function applyRecipeConnection(
     nextBaseEdges,
   );
   if (source.kind === "model_provider" && target.kind === "model_config") {
-    // Local providers need an explicit load id, never the legacy "local" placeholder; external
-    // relinks clear local-only GGUF metadata.
+    // Local providers need an explicit load id, never the legacy "local" placeholder.
     const isSourceLocal = source.is_local === true;
     const isLegacyLocalPlaceholder =
       target.model.trim().toLowerCase() === "local";

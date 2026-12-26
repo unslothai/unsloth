@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch.compile evidence for the parallel capability registry: graph breaks, recompiles and graphs compiled.
-
-    before = compile_counters.snapshot()
-    trainer.train()
-    used = compile_counters.since(before)   # {"graph_breaks": 0, "recompiles": 0, "unique_graphs": 8, ...}
-
-A composed layout (tp, cp, pp, FSDP2) is compile-clean when `used` has no more graph breaks and recompiles than
-the same script in one process (`not_above`)."""
+"""torch.compile counters: diff snapshot() with since(), then compare runs with not_above()."""
 
 from __future__ import annotations
 

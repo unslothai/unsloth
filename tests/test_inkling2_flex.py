@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 flex attention (unsloth/models/inkling2_flex.py) against transformers' eager attention.
-
-CPU only: flex has no CPU backward kernel, so the tests run its reference math (the HOP's dense path the CUDA kernels
-are checked against) with the device check lifted. The kernels themselves are covered by the GPU runs in the PR."""
+"""flex has no CPU backward, so tests run its reference math with the device check lifted."""
 
 import importlib.util
 import pathlib
@@ -33,8 +30,7 @@ def fx(monkeypatch):
         spec.loader.exec_module(mod)
         _MODULE.append(mod)
     mod = _MODULE[0]
-    # Registered while a test runs: code dynamo compiles from it (flex, the whole-model trace) re-imports the module
-    # by name for its guards.
+    # Code dynamo compiles from the module re-imports it by name for its guards.
     monkeypatch.setitem(sys.modules, mod.__name__, mod)
     if not mod.available():
         pytest.skip("flex_attention with captured-buffer gradients needs torch >= 2.7")
@@ -137,7 +133,7 @@ def _tiny(loop):
     else:
         config = Inkling2Config(text_config = text, vision_config = vision)
     torch.manual_seed(0)
-    # float64 and the reference expert loop (grouped_mm has no float64 kernel): both paths are exact up to rounding.
+    # float64 with the eager expert loop, since grouped_mm has no float64 kernel.
     model = AutoModelForImageTextToText.from_config(
         config, dtype = torch.float64, experts_implementation = "eager"
     )
@@ -169,26 +165,22 @@ def _inputs(mode, L):
 
 
 def _rel(a, b):
-    # In float64: some gradients are float32 (e.g. a loop gate that gets exactly zero on this input), where the
-    # 1e-300 floor rounds to 0 and 0 / 0 would put a NaN into the sorted error list.
+    # Use float64: in float32 the 1e-300 floor rounds to 0, and 0 / 0 gives NaN.
     a, b = a.double(), b.double()
     diff = float((a - b).norm())
     return 0.0 if diff == 0 else diff / max(float(b.norm()), 1e-300)
 
 
 def _assert_matches(flex_logits, eager_logits, flex_grads, eager_grads):
-    # The fp32-strict islands (router, convolutions, residual queries, message gates) round at 1e-7 even in a float64
-    # model, so this is the agreement bound, not exactness. A wrong bias / sink / mask term is off by O(1).
+    # The fp32 islands round at 1e-7 even in a float64 model; a wrong term is off by O(1).
     assert _rel(flex_logits, eager_logits) < 1e-5
-    # The random init can overflow the fp32 message residual of the loop: skip tensors eager itself gets non-finite.
+    # Random init can overflow the fp32 message residual; skip tensors non-finite in eager.
     finite = {n for n in eager_grads if torch.isfinite(eager_grads[n]).all()}
     assert all(torch.isfinite(flex_grads[n]).all() for n in finite)
     errors = sorted((_rel(flex_grads[n], eager_grads[n]), n) for n in finite)
     assert errors[-1][0] < 1e-4, errors[-3:]
     assert errors[len(errors) // 2][0] < 1e-5, errors[len(errors) // 2]
-    # The tensors the flex path feeds directly (the fp32 convolutions inside k_proj / v_proj round like the islands).
-    # o_proj.gate_proj (sigmoid gate on islands-rounded hidden states) keeps the 1e-4 bound. The rest reach 2.3e-5
-    # on some x86 CPUs; a relative bias off by 1e-4 gives 1.4e-4 or more, which the logits check can miss.
+    # Tighter bound on directly fed tensors: a bias off by 1e-4 can slip past the logits check.
     direct = re.compile(
         r"self_attn\.(q_proj\.linear|k_proj\.linear|v_proj\.linear|o_proj(?!\.gate_proj)|sink_proj"
         r"|relative_position_bias)"
@@ -258,7 +250,7 @@ def test_gradient_checkpointing_matches_eager(fx, reentrant):
 
 
 def test_accelerate_hooked_layers_take_flex(fx):
-    # A model split over GPUs runs each layer through accelerate's hook, which calls the forward bound at load.
+    # accelerate's hook calls the forward bound at load.
     hooks = pytest.importorskip("accelerate.hooks")
     model = _tiny(True)
     model.train()
@@ -289,7 +281,6 @@ def test_decode_keeps_eager_and_generation_matches(fx):
                 fx.stats(),
             )
     assert torch.equal(out["eager"][0], out[fx.ATTN_KEY][0])
-    # Prefill on flex, every one-token decode step on eager.
     assert out[fx.ATTN_KEY][1]["flex"] > 0 and out[fx.ATTN_KEY][1]["eager"] > 0
 
 
@@ -428,8 +419,8 @@ def test_hub_kernel_wrappers_still_pickle_and_dispatch(fx, loop):
 @pytest.mark.parametrize(
     "capability,mode,min_length,expected",
     [
-        ((7, 5), "auto", None, False),  # T4: flex measured 1.7x slower, eager stays
-        ((8, 9), "auto", None, True),  # L4: flex measured 15% faster
+        ((7, 5), "auto", None, False),  # T4
+        ((8, 9), "auto", None, True),  # L4
         ((9, 0), None, None, True),  # unset = auto
         ((7, 5), "1", None, True),
         ((8, 0), "0", None, False),
@@ -439,7 +430,7 @@ def test_hub_kernel_wrappers_still_pickle_and_dispatch(fx, loop):
 )
 def test_auto_policy(fx, monkeypatch, capability, mode, min_length, expected):
     monkeypatch.setattr(fx, "_capability", lambda device: capability)
-    # NVIDIA capabilities: on a ROCm build torch.version.hip is set and auto keeps eager (test_auto_policy_keeps_rocm_eager).
+    # These are NVIDIA capabilities, so hip is unset; on a ROCm build auto keeps eager.
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", _CUDA_VERSION)
     if mode is None:
@@ -451,7 +442,6 @@ def test_auto_policy(fx, monkeypatch, capability, mode, min_length, expected):
     else:
         monkeypatch.setenv(fx.MIN_LEN_ENV, min_length)
     assert fx._wants_flex(1024, 1024, 0, 0, "cuda") is expected
-    # Decode steps and cached continuations never take flex.
     assert fx._wants_flex(1, 1025, 1024, 0, "cuda") is False
 
 
@@ -484,8 +474,7 @@ def test_sdk_wheel_compiles_flex_static(fx, monkeypatch):
 
 @pytest.mark.parametrize("mode,expected", [("auto", False), (None, False), ("1", True)])
 def test_auto_policy_keeps_rocm_eager(fx, monkeypatch, mode, expected):
-    # ROCm reports gfx numbers as capability (gfx1151 = (11, 5)); the dynamic-shape compiled flex is unmeasured there and
-    # gave NaN LoRA gradients on gfx1151 after a recompile (unsloth-zoo#2663), so only an explicit "1" takes it.
+    # Dynamic-shape flex gave NaN LoRA gradients on gfx1151 (unsloth-zoo#2663); only "1" takes it.
     monkeypatch.setattr(fx, "_capability", lambda device: (11, 5))
     monkeypatch.setattr(torch.version, "hip", "6.4.0", raising = False)
     monkeypatch.delenv(fx.MIN_LEN_ENV, raising = False)
@@ -498,8 +487,6 @@ def test_auto_policy_keeps_rocm_eager(fx, monkeypatch, mode, expected):
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_output_attentions_keeps_eager_maps(fx, loop):
-    # flex never forms the attention probabilities: a forward that collects them keeps eager attention, so every
-    # language layer still returns its map (transformers drops a layer's None from `attentions`).
     model = _tiny(loop)
     model.eval()
     assert fx.enable_inkling2_flex(model, verbose = False)
@@ -518,7 +505,6 @@ def test_output_attentions_keeps_eager_maps(fx, loop):
     for a, b in zip(eager.attentions, flex.attentions):
         assert torch.equal(a, b)
     assert torch.equal(eager.logits, flex.logits)
-    # Without the request the same model takes flex.
     fx.reset_stats()
     with torch.no_grad():
         model(**inputs, use_cache = False)
@@ -526,13 +512,11 @@ def test_output_attentions_keeps_eager_maps(fx, loop):
 
 
 def test_whole_model_compile_traces_eager_attention(fx):
-    # torch.compile(model, fullgraph = True) over the whole model: stock eager Inkling 2 traces in one graph, so the
-    # flex wrappers (ContextVar state, the eager-only mask builder) step aside inside that trace.
     model = _tiny(False)
     model.eval()
     if not hasattr(model, "set_experts_implementation"):
         pytest.skip("no set_experts_implementation")
-    # The tiny model's eager expert loop (.nonzero) cannot be captured in one graph; the grouped one (no float64) can.
+    # The eager expert loop (.nonzero) cannot be captured in one graph; grouped_mm can.
     model.set_experts_implementation("grouped_mm")
     model.float()
     assert fx.enable_inkling2_flex(model, verbose = False)
@@ -548,12 +532,11 @@ def test_whole_model_compile_traces_eager_attention(fx):
         got = compiled(ids)
     torch._dynamo.reset()
     assert fx._TRACING_TEXT_FORWARD == [False]
-    # Inductor fusion rounding in float32; a wrong mask or bias term is off by O(1).
+    # float32 fusion rounding; a wrong mask or bias term is off by O(1).
     torch.testing.assert_close(got, want, rtol = 1e-4, atol = 1e-4)
 
 
 def test_auto_policy_mixed_cards_keep_eager(fx, monkeypatch):
-    # The mask takes flex from the embedding device: embeddings on an L4 and layers on a T4 would run flex on the T4.
     monkeypatch.setattr(fx, "_ALLOW_CPU", False)
     monkeypatch.delenv(fx.MIN_LEN_ENV, raising = False)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
@@ -565,7 +548,7 @@ def test_auto_policy_mixed_cards_keep_eager(fx, monkeypatch):
     monkeypatch.setattr(fx, "_cuda_devices", lambda m: devices)
     assert not fx.enable_inkling2_flex(model, verbose = False)
     assert model.config.text_config._attn_implementation != fx.ATTN_KEY
-    monkeypatch.setenv(fx.ENV, "1")  # forcing still takes it
+    monkeypatch.setenv(fx.ENV, "1")
     assert fx.enable_inkling2_flex(model, verbose = False)
     fx.disable_inkling2_flex(model)
     monkeypatch.delenv(fx.ENV)
@@ -575,8 +558,6 @@ def test_auto_policy_mixed_cards_keep_eager(fx, monkeypatch):
 
 
 def test_rocm_compiles_flex_with_static_shapes(fx, monkeypatch):
-    # A forced ROCm run: dynamic-shape compiled flex gave NaN LoRA gradients on gfx1151 after a recompile
-    # (unsloth-zoo#2663), dynamic = False was clean.
     calls = []
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: calls.append(kw) or fn)
     for hip, expected in (("6.4.0", False), (None, None)):
@@ -590,15 +571,13 @@ def test_rocm_compiles_flex_with_static_shapes(fx, monkeypatch):
 
 
 def test_mask_interface_is_marked_eager_for_compiled_builders(fx):
-    # unsloth_zoo's compiled create_*_mask call transformers' uncompiled builder for a marked interface, so the
-    # torch.compiler.disable'd BlockMask builder below it no longer splits their graphs.
     from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
     fx._register()
     assert ALL_MASK_ATTENTION_FUNCTIONS[fx.ATTN_KEY]._unsloth_eager_mask_builder is True
 
 
 def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
-    # Under ATTN_KEY the residual still runs eager attention, so the message checkpoint must engage, exact to stock.
+    # Under ATTN_KEY the residual still runs eager attention, so the checkpoint must engage.
     spec = importlib.util.spec_from_file_location(
         "_unsloth_inkling2", _ROOT / "unsloth" / "models" / "inkling2.py"
     )
@@ -628,7 +607,6 @@ def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
     calls = []
     math = m._message_input_math
     monkeypatch.setattr(m, "_message_input_math", lambda *a: calls.append(1) or math(*a))
-    # Short rows keep the stock residual under flex (the recompute only pays off on long rows).
     run()
     assert calls == []
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS", "60")

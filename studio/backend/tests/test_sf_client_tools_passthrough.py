@@ -18,8 +18,7 @@ from core.inference.api_monitor import ApiMonitor
 from core.inference.mcp_images import count_image_parts
 
 
-# #12382: with the date setting on and no system prompt, the chat's first message opens with
-# this note. It is the only rewrite of the user's text these assertions allow.
+# With no system prompt, the date setting prefixes the first message with this note (#12382).
 _DATE_NOTE = re.compile(r"\A\[Current date: \d{4}-\d{2}-\d{2}\]\n\n")
 
 
@@ -67,9 +66,7 @@ class _Request:
 
 
 class _ScriptedBackend:
-    """Non-GGUF backend: ``generate_chat_response`` replays scripted
-    CUMULATIVE snapshots. ``responder(messages, tools)`` returns the snapshot
-    list for one generation, so nudge tests can vary output across turns."""
+    """Replays CUMULATIVE snapshots; responder(messages, tools) returns one generation's list."""
 
     active_model_name = "sf-model"
 
@@ -953,8 +950,6 @@ def _monitor_entry(payload, monkeypatch, backend, **install_kwargs):
 
 
 def test_one_monitor_row_describes_the_whole_turn(monkeypatch):
-    """The last choice cannot speak for the turn: the row shows every reply, and a
-    choice that ended without publishing stats is not billed the previous one's."""
     turns = iter(["first", "second"])
     backend = _ScriptedBackend(
         lambda messages, tools: [next(turns)],
@@ -1371,8 +1366,7 @@ def test_a_nudge_retry_that_never_reported_is_not_billed_twice(monkeypatch):
 
 
 def test_cached_prompt_tokens_reach_the_usage_details(monkeypatch):
-    # MLX folds its reused prefix into prompt_tokens, so a caller reading the
-    # OpenAI field must see the same count rather than a flat zero.
+    # MLX folds its reused prefix into prompt_tokens.
     stats = {
         "usage": {
             "prompt_tokens": 1200,
@@ -1643,8 +1637,6 @@ def test_the_context_meter_counts_earlier_turns_once():
 
 
 def test_completion_details_are_summed_with_the_completion_they_describe():
-    """Carrying the last turn's details would report them against every turn's
-    tokens."""
     folded = _fold(
         _turn(100, 20, completion_tokens_details = {"reasoning_tokens": 7}),
         _turn(160, 30, completion_tokens_details = {"reasoning_tokens": 3}),

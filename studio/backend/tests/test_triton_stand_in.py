@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On Apple Silicon unsloth_zoo puts a stand-in for Triton into the process that runs the tests."""
-
 import importlib.machinery
 import sys
 import types
@@ -34,7 +32,7 @@ def test_a_real_triton_and_other_modules_are_returned(monkeypatch):
 
 
 def test_the_stand_in_still_has_the_name_the_check_asks_for():
-    """In a process of its own: the import puts the stand-in into sys.modules for good."""
+    """Runs in a child: the import leaves the stand-in in sys.modules."""
     import importlib.util
     import subprocess
 

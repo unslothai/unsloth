@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 on Diffusers follows the reference implementation's media handling, noise, schedule and sampler.
-
-Every ``_ref_*`` helper below is the reference implementation's code, written out literally (with its own float32
-arithmetic), and Studio's result is compared with it bit for bit. The Diffusers half runs the real modular blocks
-without weights.
-"""
-
 from __future__ import annotations
 
 import math
@@ -27,15 +20,12 @@ from core.inference import video_minimax_h3_sampling as VS  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _restore_condition_encode(monkeypatch):
-    # install_h3_reference_recipe shims Diffusers' module-level condition encode; keep it to this file's tests
+    # The recipe shims a module-level Diffusers function, so restore it after each test.
     try:
         from diffusers.modular_pipelines.minimax_h3 import encoders
     except Exception:  # noqa: BLE001 - no H3-capable diffusers: nothing to restore
         return
     monkeypatch.setattr(encoders, "encode_vae_condition", encoders.encode_vae_condition)
-
-
-# ---- the reference implementation, literally -------------------------------------------------------------------
 
 
 def _ref_adapt_canvas(width, height):
@@ -81,7 +71,6 @@ def _ref_resample(
 
 
 def _ref_audio_vae_input(waveform_cl, sample_rate):
-    """(channels, samples) -> what the audio VAE encodes: resampled, centre-cropped to 800, two channels."""
     waveform = (
         _ref_resample(waveform_cl[None], sample_rate, 32000)
         if sample_rate != 32000
@@ -112,7 +101,6 @@ def _ref_time_shift_sigma(sigma, from_shift, to_shift):
 
 
 def _ref_res_multistep(model, x, sigmas):
-    """k-diffusion res_multistep, eta 0 (no noise), as the reference samples."""
     sigma_fn = lambda t: t.neg().exp()  # noqa: E731
     t_fn = lambda sigma: sigma.log().neg()  # noqa: E731
     phi1_fn = lambda t: torch.expm1(t) / t  # noqa: E731
@@ -171,9 +159,6 @@ def _ref_video_block(frames):
         0, 3, 6, 4, 7, 2, 1, 5, 8
     )
     return patches.reshape(gh * gw, 3 * 2 * 16 * 16), (gh, gw)
-
-
-# ---- media ---------------------------------------------------------------------------------------------------------
 
 
 def _write_video(
@@ -253,7 +238,6 @@ def _write_video(
 
 
 def _float_decode(blob):
-    """Every frame as float RGB, the reference decode for yuv420p, plus each frame's display rotation."""
     import io
     with av.open(io.BytesIO(blob)) as container:
         return [(f.to_ndarray(format = "gbrpf32le"), f.rotation) for f in container.decode(video = 0)]
@@ -264,7 +248,7 @@ def test_rotated_video_is_decoded_upright(tmp_path):
     frames, _, _ = VM.decode_h3_reference_video(blob, decode_audio = False)
     raw = _float_decode(blob)
     assert raw[0][1] == 90
-    # portrait: 352 wide, 640 tall, and a quarter turn counter-clockwise of the stored pixels
+    # Portrait 352x640, a quarter turn counter-clockwise of the stored pixels.
     assert frames[0].size == (352, 640)
     for k in (0, 23, 47):
         expect = np.rot90(VM.h3_float_rgb_to_uint8(raw[k][0]), k = 1, axes = (0, 1))
@@ -316,7 +300,7 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
         frame = av.VideoFrame(width, 96, "yuv420p")
         frame.colorspace = 1
         frame.color_range = stream.codec_context.color_range
-        # Expected RGB is the BT.709 inverse of these fixed codes, not a snapshot of Studio's output.
+        # Expected RGB is the BT.709 inverse of these codes, not a snapshot of Studio's output.
         for plane, code in zip(frame.planes, (120, 80, 180)):
             plane.update(bytes([code]) * plane.buffer_size)
         for index in range(48):
@@ -466,7 +450,7 @@ def test_yuv_frames_go_through_float_rgb(tmp_path, size):
     if size[0] % 32 == 0 and size[1] % 32 == 0:
         assert np.array_equal(got, expect)
     else:
-        # fitted to the 32 px grid, so compare before the resize through the frame converter itself
+        # Off-grid frames are resized, so compare before the resize.
         with av.open(__import__("io").BytesIO(blob)) as container:
             frame = list(container.decode(video = 0))[5]
             converted = np.asarray(VM.h3_video_frame_rgb(frame))
@@ -500,18 +484,14 @@ def test_reference_video_canvas_rounds_each_axis(source):
 
 
 def test_reference_video_canvas_example_and_no_upscale():
-    # 1.9:1: each axis to its nearest 32 (1408x736), where a cap-first rule gave 1376x736.
+    # A cap-first rule would give 1376x736.
     assert VM.h3_reference_frame_size(1900, 1000) == (1408, 736)
-    # smaller than the canvas: kept, snapped to the grid, never upscaled
     assert VM.h3_reference_frame_size(640, 360) == (640, 352)
-
-
-# ---- audio ---------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("embedded", [True, False])
 def test_h3_surround_reference_preserves_dialogue(tmp_path, monkeypatch, embedded):
-    # The fixture places a different tone on every speaker, including 380 Hz on FC.
+    # The fixture puts a 380 Hz tone on the front centre channel.
     blob = _write_video(tmp_path / "ref.mp4", 96, 64, 48, audio_layout = "5.1")
 
     def decode():
@@ -594,7 +574,6 @@ def test_resampler_is_torchaudios_default_kernel():
 
 @pytest.mark.parametrize("rate", [44100, 22050, 12700, 48000, 96000])
 def test_windowed_resampler_matches_the_dense_kernel(monkeypatch, rate):
-    # force the windowed path on rates whose dense kernel is small enough to compare against
     x = torch.randn(3, 4410, dtype = torch.float64)
     monkeypatch.setattr(VM, "_H3_RESAMPLE_DENSE_MAX_ELEMENTS", 0)
     windowed = VM.resample_h3_audio(x, rate, 32000)
@@ -611,8 +590,7 @@ def test_windowed_resampler_matches_the_dense_kernel(monkeypatch, rate):
 
 @pytest.mark.parametrize("rate", [44099, 44101, 8001, 32001])
 def test_resampler_memory_does_not_scale_with_the_rate_ratio(rate):
-    # 44,099 Hz shares no factor with 32 kHz: the dense kernel is [32000, 1, 44117] (5.3 GiB per intermediate)
-    # for any clip length. Run on meta tensors and record the largest tensor any op produces.
+    # 44,099 Hz shares no factor with 32 kHz, so a dense kernel is huge.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class _Largest(TorchDispatchMode):
@@ -643,9 +621,7 @@ def test_output_audio_is_limited_and_trimmed():
     out = VM.h3_output_audio(quiet, 32000, 24, 124)
     assert torch.equal(out, quiet[:, :165334])
     loud = 0.9 * torch.randn(2, 170000)
-    std = (
-        torch.std(loud, dim = [0, 1], keepdim = True) * 5.0
-    )  # the reference's divisor, over the whole decode
+    std = torch.std(loud, dim = [0, 1], keepdim = True) * 5.0
     assert torch.equal(VM.h3_output_audio(loud, 32000, 24, 124), (loud / std)[:, :165334])
 
 
@@ -653,8 +629,6 @@ def test_output_audio_ends_with_the_last_frame():
     assert VM.h3_output_audio_samples(32000, 24, 124) == math.ceil(32000 / 24 * 124) == 165334
     assert VM.h3_output_audio_samples(32000, 24, 120) == 160000
 
-
-# ---- Diffusers setup step: small videos stay small, soundtracks stay whole --------------------------------------
 
 blocks_mod = pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
@@ -714,12 +688,10 @@ def test_small_reference_video_is_not_upscaled_and_soundtrack_is_whole():
     (video,) = _setup(pipe, refs)
     assert video.frames.shape == (60, 352, 640, 3)
     assert np.array_equal(video.frames[7], np.asarray(frames[7]))
-    # 15 s of sound for a 124-frame (5.2 s) render: encoded whole
     assert tuple(video.audio.shape) == (2, 32000 * 15)
 
 
 def test_stock_setup_step_upscales_and_cuts():
-    """What the switch prevents."""
     pipe = blocks_mod.MiniMaxH3Blocks().init_pipeline()
     frames = _frames(640, 352, 60)
     soundtrack = np.zeros((32000 * 15, 2), np.float32)
@@ -727,9 +699,6 @@ def test_stock_setup_step_upscales_and_cuts():
     (video,) = _setup(pipe, refs)
     assert video.frames.shape[1:3] != (352, 640)
     assert video.audio.shape[-1] < 32000 * 15
-
-
-# ---- vision input ----------------------------------------------------------------------------------------------
 
 
 def _gather(pipe, references):
@@ -749,7 +718,7 @@ def test_vision_frames_are_picked_after_the_snap_and_blocks_sized_per_frame():
         pipe, VM.h3_diffusers_references(VM.MiniMaxH3References(videos = ((frames, None, None),)))
     )
     vision, _, tokens, timestamps = _gather(pipe, [video])
-    # 100 frames snap to 90; 2 fps reads 0, 12, ..., 84 (8 frames) -> 4 blocks, not the 5 the unsnapped clip gives
+    # 100 frames snap to 90, and 2 fps reads 0, 12, ..., 84, giving 4 blocks, not 5.
     assert vision["video_grid_thw"].tolist() == [[4, 22, 40]]
     assert tokens == [22 * 40 // 4]
     assert timestamps == [[0.25, 1.25, 2.25, 3.25]]
@@ -767,7 +736,7 @@ def test_long_reference_keeps_full_size_blocks(monkeypatch):
     frames = np.broadcast_to(one, (345, 768, 1344, 3))  # 345 frames without 1 GB of copies
     video = blocks_mod.MiniMaxH3VideoReference(frames = frames, fps = 24.0)
     vision, _, tokens, timestamps = _gather(pipe, [video])
-    # 345 frames, 2 fps: 29 frames, 15 blocks of 1344x768, each 1008 tokens (a whole-clip budget shrinks them)
+    # A whole-clip budget would shrink the 1008 tokens per block.
     assert vision["video_grid_thw"].tolist() == [[15, 48, 84]]
     assert tokens == [1008]
     monkeypatch.setenv(VS.H3_VISION_BUDGET_ENV, "clip")
@@ -778,12 +747,9 @@ def test_image_references_use_the_reference_pixel_limits():
     pipe = _pipeline()
     small = Image.fromarray(np.random.default_rng(6).integers(0, 256, (64, 96, 3), dtype = np.uint8))
     vision, image_tokens, _, _ = _gather(pipe, [blocks_mod.MiniMaxH3ImageReference(image = small)])
-    # 96x64 is above the 3136-pixel floor: kept, where the stock 65,536 floor upscaled it
+    # 96x64 is above the 3136-pixel floor; the stock 65,536 floor upscaled it.
     assert vision["image_grid_thw"].tolist() == [[1, 4, 6]]
     assert image_tokens == [6]
-
-
-# ---- noise ---------------------------------------------------------------------------------------------------------
 
 
 def test_noise_is_video_then_audio_from_one_seeded_cpu_generator():
@@ -830,9 +796,6 @@ def test_condition_noise_restarts_per_condition_in_row_shape():
         state,
     )
     assert torch.equal(state.get("condition_rows"), expect)
-
-
-# ---- schedule and sampler -------------------------------------------------------------------------------------------
 
 
 def _schedulers(
@@ -954,9 +917,6 @@ def test_install_is_idempotent_and_scoped():
     )
 
 
-# ---- keyframes -------------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("source", [(1200, 900), (1000, 1500), (1920, 1080), (1344, 768)])
 @pytest.mark.parametrize("target", [(1344, 768), (960, 544), (768, 1344)])
 def test_last_keyframe_centre_crop(source, target):
@@ -976,7 +936,7 @@ def test_last_keyframe_centre_crop(source, target):
 
 
 def test_condition_encode_holds_cudnn_benchmark_off(monkeypatch):
-    """A timed cuDNN search picks the conv algorithm per process; the condition encode must not depend on it."""
+    """A timed cuDNN search picks the conv algorithm per process."""
     from diffusers.modular_pipelines import PipelineState
     from diffusers.modular_pipelines.minimax_h3 import encoders
 

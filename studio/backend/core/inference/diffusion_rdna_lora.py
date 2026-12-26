@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA sum inside the RDNA W8A8 GEMM (``diffusion_native_w8a8_rdna``) for native int8 layers whose adapters stay
-unfolded: ``base(x) + (x @ A^T * scale) @ B^T`` with no pass of its own over the [rows, out] output.
-
-Two kernels. ``down`` gives ``x @ A^T * scale`` for every adapter of every layer that reads ``x`` (Q / K / V, or a
-parallel block's feed forward too) in one read of ``x``; ``mm_lora`` is ``w8a8_mm`` whose epilogue adds ``h @ B^T`` in
-fp32 before its one rounding to the output dtype. Scales are read at run time, so a strength change compiles nothing.
-
-Only what ``diffusion_lora_addmm`` takes (plain adapters in the activation's dtype), bf16, and only on a card whose
-check (``prepare``) passed; everything else keeps the addmm. UNSLOTH_NATIVE_INT8_RDNA_LORA=0 disables."""
+"""LoRA sum inside the RDNA W8A8 GEMM: base(x) + (x @ A^T * scale) @ B^T, rounded once to the output dtype."""
 
 from __future__ import annotations
 
@@ -27,16 +19,14 @@ RDNA_LORA_ENV = "UNSLOTH_NATIVE_INT8_RDNA_LORA"
 _NS = "unsloth_studio"
 _DOWN_OP = "native_rdna_lora_down"
 _MM_OP = "native_rdna_w8a8_mm_lora"
-# down: (BLOCK_M, BLOCK_K, warps, stages); its BLOCK_R is the summed rank's next power of two in [16, 128].
+# down: (BLOCK_M, BLOCK_K, warps, stages); BLOCK_R is the summed rank's next power of two in [16, 128].
 _DOWN = (64, 128, 4, 2)
 _BLOCK_R = 32  # rank step of the epilogue's product
-# mm_lora from 1024 rows: the fastest or within 0.3 ms of it in a sweep of 12 tiles at 12 layer sizes of FLUX.3 / FLUX.2
-# klein, Z-Image, Qwen-Image-2.1 and Krea-2 (4176 rows, rank 32; Triton 3.6 Linux, 3.8 Windows), ranks 8 to 128 too.
+# mm_lora tile from 1024 rows, picked by a sweep over FLUX, Z-Image, Qwen-Image and Krea-2 layer sizes.
 _TILE = (64, 128, 128, 8, 4, 2)
 _TILE_ARCHS = frozenset({"gfx1151"})
 _LOCK = threading.Lock()
-# "on": card index -> whether its check passed; compiled graphs read it, eager code writes it. "calls": GEMMs that added
-# an adapter (every launch, compiled or not).
+# "on": card index -> whether its check passed; compiled graphs read it, eager code writes it.
 _STATE: dict = {"on": {}, "why": {}, "broken": None, "down": None, "mm": None, "calls": [0]}
 
 
@@ -176,7 +166,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
 
 def _rank_block(rank: int) -> int:
-    """Columns per ``down`` program: the summed rank's next power of two in [16, 128]."""
     return min(128, max(16, 1 << (max(int(rank), 1) - 1).bit_length()))
 
 
@@ -246,8 +235,7 @@ def _launch_mm(tile, xq, xs, wq, ws, bias, h, up, out) -> None:
 
 
 def _tile(rows: int, k: int, device: Any) -> tuple:
-    """Not the plain GEMM's tile everywhere: with the adapter in its epilogue its 128-row, 8-warp tile (K > 4096)
-    loses 1.0 to 4.2 ms per layer on Linux, more than main's own sum, and 0.2 to 1.0 ms on Windows."""
+    """With the adapter in its epilogue, the plain GEMM's 128-row, 8-warp tile (K > 4096) is slower than _TILE."""
     arch = rdna._card_arch(device)
     if arch in _TILE_ARCHS and rows >= 1024:
         return _TILE
@@ -259,9 +247,7 @@ def reference_down(x2: Any, a: Any, s: Any) -> Any:
 
 
 def reference_mm(xq, xs, wq, ws, bias, h, up, out_dtype) -> Any:
-    """``w8a8_mm`` plus ``h @ up^T`` as today's addmm gives it."""
     import torch
-
     out = rdna.reference_mm(xq, xs, wq, ws, bias, out_dtype)
     return torch.addmm(out, h.to(out_dtype), up.t())
 
@@ -423,15 +409,14 @@ def _build(device: Any) -> None:
 
 
 def _far(got: Any, want: Any) -> bool:
-    """Whether ``got`` is further from the fp32 ``want`` than bf16 roundings put it. Judged against the whole output: an
-    element near zero is a difference of large terms, so its own relative error says nothing."""
+    """Judged against the whole output: the relative error of a single element near zero says nothing."""
     d = got.float() - want
     norm, top = d.norm() / want.norm(), d.abs().max() / want.abs().max()
     return not (float(norm) < 5e-3 and float(top) < 1e-2)  # NaN is far
 
 
 def _check(device: Any) -> Optional[str]:
-    """None when the kernels give the exact sum on ``device`` within bf16's roundings, else why not."""
+    """None when the kernels match the exact sum within bf16's roundings, else why not."""
     import torch
 
     ops = _ops()
@@ -465,7 +450,7 @@ def _log() -> Any:
 
 
 def prepare(index: int) -> bool:
-    """Whether adapters are summed inside the GEMM on card ``index``: built and checked once per process."""
+    """Built and checked once per process for each card."""
     index = int(index)
     if index in _STATE["on"]:
         return _STATE["on"][index]
@@ -509,7 +494,7 @@ def prepare(index: int) -> bool:
 
 
 def prepare_cards() -> None:
-    """Every card that already runs the RDNA GEMM; an adapter load calls it, before anything compiles."""
+    """An adapter load calls it, before anything compiles."""
     for index, on in list(rdna._STATE["on"].items()):
         if on and index is not None:
             prepare(index)
@@ -538,8 +523,7 @@ def _on(x: Any) -> bool:
 
 
 def sums(x: Any, bases: tuple, wrappers: tuple, actives: list) -> Optional[list]:
-    """What each wrapper gives for ``x``: its int8 ``base``'s GEMM with its active adapters added in the epilogue, all
-    on one rotation + act quant and one ``down``. None: not these layers, or not on this card."""
+    """One result per wrapper from one act quant and one down; None: not these layers, or not on this card."""
     import torch
 
     from .diffusion_int8_gemm import _hooked

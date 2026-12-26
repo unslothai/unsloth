@@ -31,7 +31,7 @@ const hooks = loadWithStubs<typeof GpuHooks>(
   { relativePassthrough: true },
 );
 
-// One A100 split into three GPU instances on an R570+ driver: /api/system lists each CUDA device.
+// One A100 split into three GPU instances on R570+: /api/system lists each CUDA device.
 function migHost() {
   const devices = [
     { index: 0, index_kind: "cuda_device", name: "NVIDIA A100-SXM4-80GB", memory_total_gb: 39.25 },
@@ -88,7 +88,7 @@ test("a pick saved in another namespace is never read as a CUDA-device id", () =
     ids: [1],
     indexKind: "cuda_device",
   });
-  // And the reverse: a CUDA-device pick does not survive a move to physical ids.
+  // A CUDA-device pick does not survive a move to physical ids.
   assert.deepEqual(reconcileGpuSelection([1], "cuda_device", "physical", [0, 1]), {
     ids: null,
     indexKind: null,

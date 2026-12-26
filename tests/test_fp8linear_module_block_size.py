@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Patched FP8Linear forward must honour the module's block_size, not assume 128x128."""
 
 import pytest
 import torch
@@ -31,7 +30,7 @@ def _make_layer(out_features, in_features, block, scale_fmt):
     layer = layer.to(dev)
     torch.manual_seed(0)
     weight = (torch.randn(out_features, in_features, device = dev) * 0.5).to(torch.float8_e4m3fn)
-    # Power-of-two scales so float and ue8m0 formats hold the same values.
+    # Power-of-two scales are exact in ue8m0.
     grid = (-(-out_features // block[0]), -(-in_features // block[1]))
     scale = torch.exp2(torch.randint(-9, -4, grid, device = dev).float())
     layer.weight = torch.nn.Parameter(weight, requires_grad = False)
@@ -62,7 +61,6 @@ def test_fp8linear_uses_module_block_size(block, scale_fmt):
     out = layer(X)
     assert out.shape == (3, 64, out_features) and out.dtype == torch.bfloat16
     ref, W = _reference(X.detach(), weight, scale, block)
-    # Tolerates fp8 activation rounding; a wrong block size errors at order 1.
     rel = (out.float() - ref).norm() / ref.norm()
     assert rel < 0.05, rel.item()
 

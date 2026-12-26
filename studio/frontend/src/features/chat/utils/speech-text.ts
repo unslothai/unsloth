@@ -51,12 +51,12 @@ function removeTtsEmojis(text: string): string {
     : cleaned;
 }
 
-/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
+/** Voices speak raw markup, so only the shown words are read (#12547). */
 export function markdownToSpeechText(markdown: string): string {
   const reply = stripAudioPlayerTags(markdown);
   let root: Root;
   try {
-    // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".
+    // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.
     root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(reply)), {
       extensions: [
         gfm(),
@@ -92,7 +92,7 @@ function collectBlocks(
     case "paragraph":
       out.push(inList ? sentence(inline(node)) : inline(node).trim());
       return;
-    // Full stop = the pause the layout gives the eye; else lines run together when spoken.
+    // The full stop adds a pause, else lines run together when spoken.
     case "heading":
       out.push(sentence(inline(node)));
       return;

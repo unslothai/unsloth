@@ -5,7 +5,6 @@ import { useEffect, useMemo } from "react";
 
 import { useMonitorFrameStore } from "../stores/monitor-frame-store";
 
-/** Keep floating panels off element (docked composer); ResizeObserver catches silent moves. */
 export function usePublishedFrame(element: HTMLElement | null): void {
   const publisher = useMemo(() => ({}), []);
   const setFrame = useMonitorFrameStore((state) => state.setFrame);
@@ -18,7 +17,7 @@ export function usePublishedFrame(element: HTMLElement | null): void {
     }
     const measure = () => {
       const box = element.getBoundingClientRect();
-      // A hidden element measures 0x0 and must not push panels away.
+      // Hidden elements measure 0x0 and must not push panels away.
       if (box.width === 0 && box.height === 0) {
         clearFrame(publisher);
         return;

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repeated GGUF header reads demote their log lines, without changing what is detected."""
-
 from __future__ import annotations
 
 import logging
@@ -37,7 +35,6 @@ def test_only_the_first_read_of_a_file_speaks_up(tmp_path):
 
 
 def test_a_changed_file_is_described_again(tmp_path):
-    """Keyed on identity, not name: a rebuilt GGUF at the same path is worth stating."""
     path = _gguf(tmp_path)
     assert llama_cpp._note_gguf_metadata_read(path) is True
     import os
@@ -51,7 +48,6 @@ def test_a_changed_file_is_described_again(tmp_path):
 
 
 def test_an_unstattable_path_still_logs(tmp_path):
-    """Fails open: an unidentifiable read is better said out loud than swallowed."""
     assert llama_cpp._note_gguf_metadata_read(str(tmp_path / "gone.gguf")) is True
 
 
@@ -70,7 +66,7 @@ TEMPLATE = (
 
 
 def test_debug_level_moves_the_capability_lines_off_info(monkeypatch):
-    """Assert on the logger: structlog bypasses caplog, so a caplog test would miss the level."""
+    """structlog bypasses caplog, so assert on the logger."""
     seen: list[tuple[str, str]] = []
     for level in ("info", "debug"):
         monkeypatch.setattr(
@@ -96,7 +92,6 @@ def test_debug_level_moves_the_capability_lines_off_info(monkeypatch):
 
 
 def test_the_level_does_not_change_what_is_detected():
-    """Demoting the line must not drop a detected capability, which would hide a regression."""
     loud = llama_cpp.detect_reasoning_flags(TEMPLATE, "qwen3.8", log_source = "GGUF metadata")
     quiet = llama_cpp.detect_reasoning_flags(
         TEMPLATE, "qwen3.8", log_source = "GGUF metadata", log_level = "debug"

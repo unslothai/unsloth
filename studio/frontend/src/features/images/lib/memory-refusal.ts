@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Backend: diffusion_memory.IMAGE_REFUSAL_HEADER. */
+/** Matches the backend's diffusion_memory.IMAGE_REFUSAL_HEADER. */
 export const MEMORY_REFUSAL_HEADER = "X-Unsloth-Refusal";
 export const MEMORY_REFUSAL_KIND = "memory-estimate";
 
-/** The backend quotes this label in the refusal text; keep the two identical. */
+/** The backend quotes this label in its refusal text; keep the two identical. */
 export const ALLOW_OVERSIZED_LABEL = "Allow oversized generations";
 export const ALLOW_OVERSIZED_HINT =
   "Run a generation even when the memory check estimates it will not fit this GPU. Applies to the next generation, no reload needed. Sizes that fit with tiled VAE decoding already run without this. An oversized run can stop with an out-of-memory error, or on Windows spill into system RAM and slow the whole computer.";

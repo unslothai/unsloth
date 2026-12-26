@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CLI check must describe the venv it was asked about and name pip distributions, not imports."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -23,8 +21,7 @@ DEPS_PATH = REPO_ROOT / "unsloth_cli" / "_studio_deps.py"
 MANIFEST_PATH = REPO_ROOT / "studio" / "install_manifest.py"
 REQUIREMENTS = REPO_ROOT / "studio" / "backend" / "requirements"
 
-# _filter_requirements writes .*-filtered-*.txt beside its source (this dir); under xdist
-# copytree races another worker deleting it.
+# The installer writes and deletes .*-filtered-*.txt here; copying them races under xdist.
 _GENERATED_FILTERS = shutil.ignore_patterns(".*-filtered-*.txt")
 
 
@@ -69,7 +66,6 @@ def _studio_distribution_versions() -> dict:
 
 
 def _venv_executable(root: pathlib.Path) -> pathlib.Path:
-    """Windows venvs use Scripts/python.exe; a bin/python fixture is never probed on Windows."""
     return root / "Scripts" / "python.exe" if os.name == "nt" else root / "bin" / "python"
 
 
@@ -80,7 +76,6 @@ def _make_venv(
     distributions,
     extra_requirement = "",
 ):
-    """A venv tree: pyvenv.cfg, the shipped studio/ package and .dist-info dirs."""
     site_packages = root / "lib" / "python3.11" / "site-packages"
     (site_packages / "studio" / "backend").mkdir(parents = True)
     shutil.copy(MANIFEST_PATH, site_packages / "studio" / "install_manifest.py")
@@ -125,8 +120,6 @@ def _write_manifest(root: pathlib.Path, site_packages: pathlib.Path, version: st
 
 @pytest.fixture
 def cross_venv(tmp_path, monkeypatch):
-    """verify-install run from a CLI outside the managed venv; returns a builder for that venv."""
-
     def build(
         *,
         managed_version = "2026.6.1",
@@ -231,8 +224,7 @@ def cross_venv(tmp_path, monkeypatch):
 
 
 def test_a_healthy_managed_venv_is_not_reported_incomplete(cross_venv):
-    """The caller's own prefix has no manifest and none of studio.txt, so
-    describing it instead sends a working install through a needless repair."""
+    """The caller's prefix lacks the manifest, so describing it would force a needless repair."""
     state = cross_venv()
     assert state["ok"] is True, state
     assert state["reason"] is None
@@ -240,14 +232,11 @@ def test_a_healthy_managed_venv_is_not_reported_incomplete(cross_venv):
 
 
 def test_a_newer_caller_does_not_look_like_a_changed_managed_version(cross_venv):
-    """The version and requirement digests must come from the managed venv too:
-    reading them here compares two unrelated installs."""
     state = cross_venv(managed_version = "2026.1.1", caller_version = "2026.12.31")
     assert state["ok"] is True, state
 
 
 def test_a_managed_venv_missing_a_boot_dep_names_that_dep(cross_venv):
-    """The other direction: report what is actually absent over there."""
     state = cross_venv(
         managed_distributions = [d for d in _studio_distributions() if d != "fastmcp"],
     )
@@ -346,7 +335,7 @@ def _remediation(deps, trigger: str, studio_missing) -> str:
     [("jwt", "pyjwt"), ("docx", "python-docx"), ("fitz", "pymupdf")],
 )
 def test_a_missing_studio_package_is_named_by_its_distribution(deps, trigger, distribution):
-    """`pip install jwt` installs a different JWT library and repairs nothing."""
+    """`pip install jwt` installs a different JWT library."""
     output = _remediation(deps, trigger, [distribution])
     assert f"pip install {trigger}" not in output, output
     assert distribution in output
@@ -361,8 +350,7 @@ def test_a_normalised_name_still_counts_as_a_studio_dependency(deps):
 
 
 def test_a_missing_submodule_is_traced_to_its_installable_package(deps):
-    """exc.name is dotted when the top level survived a partial install, and
-    `pip install fastmcp.server` is not a package name at all."""
+    """exc.name may be dotted, and a dotted name is not a pip package."""
     output = _remediation(deps, "fastmcp.server", ["fastmcp"])
     assert "fastmcp.server" not in output.split("Install it:")[-1], output
     assert "Install it:" not in output, output
@@ -370,8 +358,6 @@ def test_a_missing_submodule_is_traced_to_its_installable_package(deps):
 
 
 def test_a_non_studio_dependency_keeps_its_own_install_line(deps):
-    """train reaches torch through the same wrapped import and the studio extra
-    does not carry it."""
     output = _remediation(deps, "torch", ["pyjwt"])
     assert "pip install torch" in output
     assert "also missing: pyjwt" in output
@@ -385,7 +371,6 @@ def test_studio_only_guard_preserves_non_studio_failures(deps):
 
 
 def test_the_import_map_only_names_studio_distributions():
-    """Drift guard: an entry pointing at a dropped requirement is dead advice."""
     known = {deps_name.lower() for deps_name in _studio_distributions()}
     module = _load(DEPS_PATH, "studio_deps_map_check")
     for import_name, distribution in module._IMPORT_TO_DISTRIBUTION.items():
@@ -396,9 +381,7 @@ def test_the_import_map_only_names_studio_distributions():
 
 
 def test_a_torn_tree_without_the_manifest_helper_is_incomplete(tmp_path, monkeypatch):
-    """studio/install_manifest.py ships in the same wheel as _studio_deps.py, so
-    only a torn install has one without the other. Answering yes here launches a
-    backend whose own files may be just as absent."""
+    """The manifest helper ships in the same wheel, so only a torn install lacks it."""
     caller = tmp_path / "caller_venv"
     site_packages = caller / "lib" / "python3.11" / "site-packages"
     (site_packages / "unsloth_cli").mkdir(parents = True)
@@ -414,7 +397,6 @@ def test_a_torn_tree_without_the_manifest_helper_is_incomplete(tmp_path, monkeyp
 
 
 def test_a_manifest_inside_a_venv_site_packages_is_owned_by_that_venv(tmp_path, deps):
-    """The wheel case: studio/ really is installed into that prefix."""
     venv = tmp_path / "venv"
     site_packages = venv / "lib" / "python3.11" / "site-packages"
     (site_packages / "studio").mkdir(parents = True)
@@ -428,7 +410,7 @@ def test_a_manifest_inside_a_venv_site_packages_is_owned_by_that_venv(tmp_path, 
 
 
 def test_an_editable_checkout_is_not_owned_by_a_surrounding_venv(tmp_path, deps):
-    """A checkout inside another venv must not claim that venv's pyvenv.cfg; verify-install would fail."""
+    """A checkout inside another venv must not claim that venv's pyvenv.cfg."""
     surrounding = tmp_path / "unrelated_venv"
     (surrounding / "lib" / "python3.11" / "site-packages").mkdir(parents = True)
     (surrounding / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding = "utf-8")
@@ -443,7 +425,7 @@ def test_an_editable_checkout_is_not_owned_by_a_surrounding_venv(tmp_path, deps)
 
 
 def test_scan_paths_dedupes_a_lib64_symlink(tmp_path, monkeypatch, deps):
-    """A lib64 symlink to lib would scan one site-packages twice and report every package as duplicated."""
+    """A lib64 symlink to lib would scan one site-packages twice and report duplicates."""
     real = tmp_path / "lib" / "python3.13" / "site-packages"
     real.mkdir(parents = True)
     (tmp_path / "lib64").symlink_to("lib")
@@ -477,7 +459,7 @@ def test_a_foreign_lib64_venv_reports_no_duplicates(tmp_path, deps):
 
 
 def test_a_foreign_venvs_sole_tilde_backup_is_a_conflict(tmp_path, deps):
-    """A sole ~ backup dist-info looks healthy but pip deems it invalid, so it must count as a conflict."""
+    """pip deems a ~ backup dist-info invalid, so even a sole one is a conflict."""
     venv = tmp_path / "managed"
     site = venv / "lib" / "python3.13" / "site-packages"
     site.mkdir(parents = True)
@@ -497,8 +479,6 @@ def test_a_foreign_venvs_sole_tilde_backup_is_a_conflict(tmp_path, deps):
 
 
 def test_a_nameless_local_record_is_reported_as_a_conflict(tmp_path, monkeypatch, deps):
-    """install_manifest.installed_versions() calls this state a conflict, so the
-    CLI's own check has to agree: pip cannot parse the record either."""
     site = tmp_path / "site-packages"
     site.mkdir()
     for name, metadata in (
@@ -547,7 +527,7 @@ def test_one_readable_record_is_not_a_conflict(tmp_path, monkeypatch, deps):
 
 
 def test_a_versionless_local_record_is_reported_as_a_conflict(tmp_path, monkeypatch, deps):
-    """Versionless records are conflicts, as in install_manifest.metadata_conflict(); the two must agree."""
+    """Must agree with install_manifest.metadata_conflict()."""
     site = tmp_path / "site-packages"
     site.mkdir()
     entry = site / "unsloth-2026.8.15.dist-info"
@@ -563,7 +543,6 @@ def test_a_versionless_local_record_is_reported_as_a_conflict(tmp_path, monkeypa
 
 
 def test_an_interrupted_upgrades_tilde_orphan_is_a_conflict(tmp_path, monkeypatch, deps):
-    """A ~ orphan from an interrupted pip upgrade still names unsloth: a second record, so a conflict."""
     site = tmp_path / "site-packages"
     site.mkdir()
     for name, version in (
@@ -585,7 +564,7 @@ def test_an_interrupted_upgrades_tilde_orphan_is_a_conflict(tmp_path, monkeypatc
 
 
 def test_an_editable_checkouts_egg_info_is_not_a_second_record(tmp_path, monkeypatch, deps):
-    """Editable installs' source egg-info is not a second record; only purelib and platlib are scanned."""
+    """Only purelib and platlib are scanned, so a source egg-info is not a second record."""
     site = tmp_path / "site-packages"
     site.mkdir()
     entry = site / "unsloth-2026.8.15.dist-info"
@@ -608,7 +587,6 @@ def test_an_editable_checkouts_egg_info_is_not_a_second_record(tmp_path, monkeyp
 
 
 def test_a_generated_filter_file_does_not_travel_into_the_fake_venv(tmp_path):
-    """Skip the .{stem}-filtered-XXXX.txt files the installer writes, or parallel copytree calls race."""
     source = tmp_path / "requirements"
     source.mkdir()
     (source / "studio.txt").write_text("torch\n", encoding = "utf-8")
@@ -624,7 +602,6 @@ def test_a_generated_filter_file_does_not_travel_into_the_fake_venv(tmp_path):
 
 
 def test_the_real_requirements_copy_survives_a_file_vanishing_mid_copy(tmp_path):
-    """A generated file vanishing mid-copytree raises shutil.Error; ignoring it by name avoids the race."""
     source = tmp_path / "requirements"
     source.mkdir()
     (source / "studio.txt").write_text("torch\n", encoding = "utf-8")

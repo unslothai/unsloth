@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Hub that cannot be ASKED is not a Hub that said no (#10264 put a live /auth-check in front
-of every disk-cache read). Only the list of cache ROOTS is redirected, so presence walks are real.
-"""
+"""Offline cache reads: a Hub that cannot be asked has not said no (#10264)."""
 
 from __future__ import annotations
 
@@ -29,7 +27,7 @@ from routes import inference as inference_routes
 from utils import transformers_version
 from utils.models import model_config as model_config_module
 
-# Captured before the autouse fixture replaces them, so tests of the readers reach the real ones.
+# Captured before the autouse fixtures replace them.
 _REAL_AMBIENT_HF_TOKEN = hf_tokens._ambient_hf_token
 _REAL_SAVED_STUDIO_HF_TOKEN = hf_tokens._saved_studio_hf_token
 _REAL_HOST_CREDENTIAL_IDENTITIES = hf_tokens._host_credential_identities
@@ -60,7 +58,6 @@ def _isolate_repo_access_cache():
 
 @pytest.fixture(autouse = True)
 def _no_credential_ledger(monkeypatch):
-    """An install whose ledger predates it, which is what most hosts are on upgrade."""
     monkeypatch.setattr(hf_tokens, "_host_credential_identities", lambda: {})
 
 
@@ -105,14 +102,12 @@ def _no_host_credential(monkeypatch):
 
 
 def _reads(caller, repo, **kw) -> bool:
-    """The same question through the two entry points a credentialed and an ANON caller use."""
     if caller is ANON:
         return public_cache_read_authorized(repo_id = repo, **kw)
     return cache_reads_authorized(caller, repo_id = repo, **kw)
 
 
 def _refused(caller, repo, **kw) -> bool:
-    """The mirror of `_reads` that the route guards actually call."""
     caller = False if caller is ANON else caller
     return cached_read_refused(caller, repo_id = repo, is_cached = lambda: True, **kw)
 
@@ -145,7 +140,6 @@ def _materialize_repo(root: Path, repo_id: str) -> Path:
 
 
 def _cached_repo_dir(monkeypatch, tmp_path: Path, repo: str, **blobs: int) -> Path:
-    """A real cache directory for `repo` holding `blobs` (name -> size); the reader walks it."""
     repo_dir = tmp_path / f"models--{repo.replace('/', '--')}"
     (repo_dir / "blobs").mkdir(parents = True)
     for name, size in blobs.items():
@@ -167,20 +161,18 @@ def _cache_root(monkeypatch, tmp_path: Path) -> Path:
 
 @pytest.fixture
 def cache_root(monkeypatch, tmp_path) -> Path:
-    """Only the ROOT LIST is redirected, so every presence walk under it runs for real."""
     return _cache_root(monkeypatch, tmp_path)
 
 
 @pytest.fixture
 def on_disk(cache_root) -> Path:
-    """`cache_root` with ON_DISK fully materialised."""
     _materialize_repo(cache_root, ON_DISK)
     return cache_root
 
 
 @pytest.fixture
 def recorded_fetches(monkeypatch) -> list[tuple[str, str]]:
-    """(repo, token) pairs: the token too, since the right repo against the wrong caller leaks."""
+    """The token is captured too: the right repo against the wrong caller leaks."""
     seen: list[tuple[str, str]] = []
     monkeypatch.setattr(
         inference_routes,
@@ -192,7 +184,6 @@ def recorded_fetches(monkeypatch) -> list[tuple[str, str]]:
 
 @pytest.fixture
 def writes(monkeypatch) -> list:
-    """Arguments captured whole: the right repo under the wrong key or arity is still bad."""
     seen: list = []
     _hf_state(
         monkeypatch,
@@ -203,8 +194,6 @@ def writes(monkeypatch) -> list:
 
 
 class _LiveProvenance:
-    """Read-only view of the provenance map as the writer actually left it."""
-
     def __getitem__(self, key):
         return (hf_tokens._recorded_request_token_repos() or {})[key]
 
@@ -224,13 +213,7 @@ class _LiveProvenance:
 
 @pytest.fixture
 def provenance(monkeypatch) -> _LiveProvenance:
-    """The REAL setting store, under this test's own studio home (conftest isolates it).
-
-    Not an in-memory stand-in any more: the first-writer rule and the collapse to an ambiguous
-    `by` now happen inside the write's own transaction, because two requests holding different
-    credentials for the same uncached repo otherwise both read "absent" and the second stores
-    its own identity over the first. A fake `as_owner` that just assigns would be the test
-    re-implementing the thing under test, and would pass however the race goes."""
+    """The real store: first-writer and collapse rules run inside its write transaction, so never fake it."""
     _hf_state(
         monkeypatch,
         credentials = (True, (HOST_CREDENTIAL,)),
@@ -324,7 +307,6 @@ def test_an_unaskable_hub_resolves_against_the_disk_and_only_for_its_own_caller(
 
 
 def test_an_interrupted_download_is_not_a_repo_on_disk(monkeypatch, tmp_path):
-    """BOUNDARY. A cancelled download leaves an empty revision, which answers nothing."""
     root = _cache_root(monkeypatch, tmp_path)
     (root / f"models--{ON_DISK.replace('/', '--')}" / "snapshots" / REVISION).mkdir(parents = True)
     _counting_probe(monkeypatch, True, offline = True)
@@ -465,12 +447,7 @@ def _source(target) -> str:
 
 
 def _fetch_sites():
-    """Where a fetch under a request token is recorded, and what has to be true of each site.
-
-    Asserted against the code rather than by driving every route, because the thing being
-    pinned is ORDER: the record has to exist before the bytes can move and after anything
-    cheap can still refuse, and no test that only drives the happy path can see that.
-    """
+    """Asserted on source: the record must exist before bytes move and after cheap refusals."""
     from hub.services import download_lifecycle
     from hub.services.datasets import formatting
     from hub.services.models import downloads
@@ -600,7 +577,6 @@ _ORDERED = [
         "the fetch was recorded only after making it",
         ["recording_a_request_token_fetch", "AutoConfig.from_pretrained("],
     ),
-    # A cache-only preview fetches nothing, so it must leave no record.
     (
         "dataset-preview",
         "a cache-only preview records a fetch it never made",
@@ -645,9 +621,6 @@ def test_the_record_sits_between_the_last_refusal_and_the_first_byte(site, why, 
 
 
 def test_a_text_load_records_in_its_finally_and_the_preview_records_at_both_tiers():
-    """The two contracts that are counts rather than order: the text load's record is in the
-    `finally`, so a load that failed part way still records the bytes it pulled, and the preview
-    has one per download tier, since tier 2 reaches the network whether or not tier 1 ran."""
     text_load = _SITES["text-load"]
     assert text_load.rindex("finally:") < text_load.index("_note_load_fetched_with_a_request_token")
     assert _SITES["dataset-preview"].count("recording_a_request_token_fetch") == 2
@@ -655,8 +628,6 @@ def test_a_text_load_records_in_its_finally_and_the_preview_records_at_both_tier
 
 @pytest.fixture
 def live_ledger(monkeypatch):
-    """The REAL ledger under this test's own studio home, since what is under test is whether
-    anything writes to it at all."""
     monkeypatch.setattr(hf_tokens, "_host_credential_identities", _REAL_HOST_CREDENTIAL_IDENTITIES)
     hf_tokens._noted_credential_identities.clear()
     yield lambda: _REAL_HOST_CREDENTIAL_IDENTITIES() or {}
@@ -664,9 +635,6 @@ def live_ledger(monkeypatch):
 
 
 def test_a_credential_is_entered_in_the_ledger_when_it_is_saved_and_when_it_goes(live_ledger):
-    """On an upgraded install the ledger starts empty and used to be written only where an
-    unaskable probe happened to read it, so an operator who replaced or cleared the saved token
-    first left no trace of the old one."""
     from storage import credential_secrets
 
     assert live_ledger() == {}
@@ -702,10 +670,6 @@ def test_a_credential_that_cannot_be_decrypted_is_still_a_credential_this_host_h
 def test_a_tokenless_caller_does_not_inherit_a_credential_that_has_since_been_removed(
     monkeypatch, tmp_path, live_ledger
 ):
-    """The whole point of the ledger, through the gate that consults it: the repo is on disk,
-    nothing recorded WHICH credential fetched it (a cache older than the record), and the host
-    holds nothing now. Whether that cache is the operator's own or a removed credential's is
-    exactly what the ledger answers."""
     from storage import credential_secrets
 
     _no_host_credential(monkeypatch)
@@ -870,10 +834,7 @@ def test_a_credential_reader_separates_an_absent_credential_from_an_unreadable_o
     ["HF_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACEHUB_API_TOKEN"],
 )
 def test_a_credential_held_only_under_a_legacy_alias_still_counts(monkeypatch, alias):
-    """`get_token` reads HF_TOKEN, HUGGING_FACE_HUB_TOKEN, the OIDC exchange and the token file,
-    and nothing else. The aliases this module elsewhere treats as credentials (it strips all of
-    them from a download subprocess) therefore came back as "this host holds nothing", which
-    authorizes a tokenless caller against a cache that credential may have filled."""
+    """get_token does not read the legacy token aliases in _HF_TOKEN_ENV_KEYS."""
     for key in hf_tokens._HF_TOKEN_ENV_KEYS:
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr("huggingface_hub.get_token", lambda: None)
@@ -891,13 +852,7 @@ def test_a_credential_held_only_under_a_legacy_alias_still_counts(monkeypatch, a
 
 
 def test_a_store_that_answered_absence_once_is_not_asked_again(monkeypatch):
-    """One read decides, so a failure that only a SECOND read would have met cannot refuse.
-
-    The reader this replaced asked the store again whenever the first answer was empty, and a
-    transient failure on that second ask turned a host with nothing saved into "cannot say",
-    which refuses the offline fallback this gate exists to allow. It also closed a window: two
-    reads could straddle a save and report absence and presence for one call.
-    """
+    """One store read decides: a second could fail transiently or straddle a save."""
     from storage import credential_secrets
 
     opened = []
@@ -915,8 +870,7 @@ def test_a_store_that_answered_absence_once_is_not_asked_again(monkeypatch):
 
 
 def test_an_unreadable_saved_credential_is_unknown_rather_than_absent(monkeypatch):
-    """`get_secret` answers None for an absent row AND an undecryptable one; the row EXISTING
-    separates them, readable without decrypting anything."""
+    """get_secret answers None for absent and undecryptable rows; row existence separates them."""
     from storage import credential_secrets
 
     read = _REAL_SAVED_STUDIO_HF_TOKEN
@@ -1024,7 +978,7 @@ def test_an_unreadable_cache_does_not_authorize_anything(monkeypatch, tmp_path):
 
 
 def test_one_unreadable_cache_root_does_not_make_every_repo_present(monkeypatch, tmp_path):
-    """``repo_cache_has_usable_snapshot`` answers True for an unenumerable root."""
+    """repo_cache_has_usable_snapshot answers True for an unenumerable root."""
 
     def _roots(scan_errors = None):
         if scan_errors is not None:
@@ -1101,8 +1055,6 @@ def _stub_autoconfig(monkeypatch) -> dict:
 
 
 def test_an_anonymous_cache_only_config_read_serves_a_repo_on_disk(monkeypatch, on_disk):
-    """The sentinel's branch refused EVERY cache-only read, on the one host where the cache is
-    the only answer there is."""
     _no_host_credential(monkeypatch)
     monkeypatch.setattr(model_config_module, "_config_json_already_cached", lambda *_a, **_k: True)
     probes = _counting_probe(monkeypatch, True, offline = True)
@@ -1123,9 +1075,6 @@ def test_an_anonymous_cache_only_config_read_serves_a_repo_on_disk(monkeypatch, 
 def test_a_credentialed_config_read_records_only_what_it_could_fetch(
     monkeypatch, already_cached, expected
 ):
-    """AutoConfig resolves an already-cached config without asking the Hub. Recording that marks a
-    repo the cache may have held anonymously, which then withholds it from the tokenless offline
-    caller this path exists for."""
     recorded: list = []
     # Patched on hf_tokens so the real recording_a_request_token_fetch context manager runs.
     monkeypatch.setattr(
@@ -1152,9 +1101,6 @@ def test_a_credentialed_config_read_records_only_what_it_could_fetch(
 def test_a_dataset_preview_records_only_where_it_could_fetch(
     monkeypatch, prefer_local_cache, expected
 ):
-    """`prefer_local_cache` reads the datasets cache or 404s, never the network. Recording it
-    relabels a dataset the cache may have held anonymously, and the tokenless offline caller
-    that path exists for is then refused."""
     import contextlib
 
     from hub.services.datasets import formatting
@@ -1234,9 +1180,7 @@ def test_the_route_entry_guard_leaves_online_behaviour_exactly_as_it_was(monkeyp
 
 
 def test_a_repo_already_recorded_keeps_the_record_the_first_writer_left(provenance):
-    """Asserted on the STORED value rather than on whether a write was attempted: the first-writer
-    rule lives inside the transaction now, so a second call reaching the store is expected and it
-    is what the store does with it that matters."""
+    """Asserts the stored value, since a second write reaching the store is expected."""
     _noted(ONE_OFF, "acme/private")
     first = provenance[_key("acme/private")]
     assert first["by"] == hf_tokens._credential_identity(ONE_OFF)
@@ -1274,8 +1218,6 @@ def test_a_map_below_the_cap_still_answers_no_for_a_repo_it_does_not_hold(monkey
 
 
 def test_a_credential_does_not_inherit_a_repo_another_credential_fetched(provenance):
-    """A one-off X-Unsloth-HF-Token reaches private repos the host credential cannot, and its
-    bytes land in the same cache, so holding the host credential now is not having filled it."""
     _noted(ONE_OFF, "acme/theirs")
     _noted(None, "acme/ours")
 
@@ -1307,11 +1249,7 @@ def test_a_repo_two_different_credentials_fetched_belongs_to_neither(provenance)
 def test_a_fetch_that_raised_keeps_its_record_only_if_it_wrote_something(
     monkeypatch, provenance, landed, kept
 ):
-    """The write has to happen BEFORE the call, since a download that dies half way has still
-    filled the cache and an unrecorded repo reads later as "nobody needed a credential". The
-    cost is a 404 or an outage leaving a record for a fetch that never happened, which the
-    first-writer rule then keeps, so the record is taken back exactly when the disk says the
-    call moved nothing."""
+    """Record before the call, as a dying download fills the cache; take back if nothing moved."""
     _hf_state(monkeypatch, present = landed)
 
     with pytest.raises(RuntimeError):
@@ -1323,8 +1261,6 @@ def test_a_fetch_that_raised_keeps_its_record_only_if_it_wrote_something(
 
 
 def test_a_take_back_leaves_another_writers_record_alone(monkeypatch, provenance):
-    """Only while it is still the record this call wrote: a second credential collapsing the
-    attribution replaces the entry, and taking that one back would drop somebody else's."""
     _hf_state(monkeypatch, present = False)
 
     record = hf_tokens.note_repo_fetched_with_a_request_token(ONE_OFF, "acme/shared", "model")
@@ -1336,9 +1272,6 @@ def test_a_take_back_leaves_another_writers_record_alone(monkeypatch, provenance
 
 
 def test_a_provenance_write_that_failed_is_not_read_as_nothing_to_record(monkeypatch):
-    """A failed write leaves the same absence a repo nobody ever fetched leaves, and only one of
-    the two authorizes."""
-
     def _raises(*_a, **_k):
         raise RuntimeError("database is locked")
 
@@ -1360,9 +1293,6 @@ def test_a_provenance_write_that_failed_is_not_read_as_nothing_to_record(monkeyp
 
 
 def test_a_denial_is_remembered_when_the_facts_that_could_overturn_it_cannot_be_read(monkeypatch):
-    """The rule below the memory answers a plain no for a fact it could not establish, because
-    its callees swallow their own failures; a denial dropped in that window let the next outage
-    authorize the caller the Hub had refused."""
     overturnable = hf_tokens._denial_can_be_overturned
     _hf_state(monkeypatch, present = True, unrecorded = set())
 
@@ -1377,7 +1307,6 @@ def test_a_denial_is_remembered_when_the_facts_that_could_overturn_it_cannot_be_
 
 
 def test_a_ledger_write_that_failed_is_retried_rather_than_remembered(monkeypatch):
-    """A shorter ledger reads as "this host never held anything else", which authorizes more."""
     identity = hf_tokens._credential_identity(HOST_CREDENTIAL)
     ledger: dict = {}
     attempts = {"n": 0}
@@ -1470,8 +1399,7 @@ def test_an_outage_serves_the_cache_only_to_a_credential_that_really_filled_it(
 
 
 def test_a_non_ascii_credential_is_compared_not_crashed_on(monkeypatch, on_disk):
-    """`hmac.compare_digest` refuses a str with any non-ASCII character, and both operands are
-    text somebody else chose, so one high byte turned authorization into a 500."""
+    """hmac.compare_digest refuses non-ASCII str, which must not turn authorization into a 500."""
     _counting_probe(monkeypatch, _ProbeUnreachable(), offline = False)
 
     # Starlette latin-1 decodes the caller's header byte 0xE9 to U+00E9.
@@ -1546,8 +1474,7 @@ def test_only_a_repo_this_load_actually_pulled_is_recorded(recorded_fetches):
 
 @pytest.mark.parametrize("route", ("image", "video"))
 def test_a_media_load_refused_by_validation_records_no_fetch(monkeypatch, recorded_fetches, route):
-    """The record is permanent, so recording a fetch that never happened would withhold the repo
-    from a later tokenless offline read of a copy downloaded anonymously."""
+    """The record is permanent, so a false one can withhold a copy downloaded anonymously."""
     import asyncio
 
     from fastapi import HTTPException
@@ -1668,8 +1595,6 @@ def test_a_denial_the_disk_could_never_overturn_does_not_occupy_a_slot(
 
 
 def test_a_flood_does_not_take_the_offline_fallback_away_from_everyone_else(monkeypatch, on_disk):
-    """The defect this closes: one evicted entry set `_denial_memory_is_complete` False for the
-    life of the process, after which every unaskable probe read as a refusal."""
     _counting_probe(monkeypatch, False)
 
     for i in range(hf_tokens._DENIAL_MEMORY_MAX + 16):
@@ -1699,7 +1624,6 @@ def _anonymous_config_read(monkeypatch, tmp_path, probe, env_offline):
         (True, _ProbeUnreachable(), False, False),
         # BOUNDARY. No host credential, so a DNS blip must not take a downloaded model away.
         (False, _ProbeUnreachable(), False, True),
-        # BOUNDARY. An answered no must stay refused.
         (True, False, False, False),
         (True, _ProbeUnreachable(), True, False),
         (False, _ProbeUnreachable(), True, True),

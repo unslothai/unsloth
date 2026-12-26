@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ArrowRows writes audio preprocessing rows to an Arrow file a batch at a time; the dataset it builds must
-equal Dataset.from_list of the same rows."""
-
 import gc
 import importlib
 import sys
@@ -106,8 +103,6 @@ def test_an_empty_arrow_rows_closes_without_a_dataset(tmp_path):
 
 
 class _Clips:
-    """A decoded audio dataset: cast_column is a no-op, rows carry the array as the Audio feature does."""
-
     column_names = ["audio", "text", "source"]
 
     def __init__(self, n):
@@ -170,9 +165,8 @@ def csm_trainer(monkeypatch):
     "n, kwargs, kept",
     [
         (11, {}, list(range(11))),
-        # A clip the processor rejects is skipped, as before.
         (11, {"bad": (3, 9)}, [0, 1, 2, 4, 5, 6, 7, 8, 10]),
-        # Stop pressed while the fifth clip is processed: four rows plus that one, as the list kept.
+        # A stop during the fifth clip still keeps that clip's row.
         (11, {"stop_after": 5}, [0, 1, 2, 3, 4]),
     ],
 )

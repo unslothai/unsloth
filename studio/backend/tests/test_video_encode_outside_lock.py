@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CPU MP4 encode of a finished clip runs after _generate_lock is released, and a queued clip hands the job slot
-on before it, so the next clip's GPU work overlaps the encode. At most one clip encodes past its slot; Stop, a failed
-encode and the per-id progress still reach the clip that is encoding."""
-
 from __future__ import annotations
 
 import sys
@@ -39,8 +35,6 @@ def _wait(
 
 
 class _GatedEncoder:
-    """A stub _encode_mp4 that records whether the generate lock was held, and blocks until released."""
-
     def __init__(
         self,
         backend,
@@ -94,7 +88,7 @@ def ltx(fake_runtime, tmp_path, monkeypatch):
     monkeypatch.delenv("UNSLOTH_VIDEO_ENCODE_OUTSIDE_LOCK", raising = False)
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
-    # The module-level readers (generation_in_flight, encode_account_in_flight) read the singleton.
+    # The module-level readers read the singleton.
     monkeypatch.setattr(video_mod, "_backend", backend)
     enc = _GatedEncoder(backend)
     monkeypatch.setattr(VideoBackend, "_encode_mp4", staticmethod(enc))
@@ -107,7 +101,6 @@ def test_the_encode_runs_after_the_generate_lock_is_released(ltx):
     result = backend.generate(prompt = "a fox", steps = 2)
     assert result["mp4_bytes"] == b"MP4-0"
     assert enc.calls[0]["locked"] is False
-    # The encode holds no pipeline: an unload during it still frees the weights.
     assert enc.calls[0]["pipe"] is not backend._state.pipe
     assert backend._active_generate_cancel is None
 
@@ -148,15 +141,13 @@ def test_a_queued_clip_hands_the_slot_on_before_its_encode(ltx):
     backend, enc = ltx
     backend.begin_generate(prompt = "first", steps = 2, video_id = "vid-a")
     assert enc.entered.acquire(timeout = 10)
-    # Clip A encodes on the CPU: the GPU lock and the job slot are both free, so the queue starts clip B now.
     assert enc.calls[0]["locked"] is False and enc.calls[0]["slot_busy"] is False
-    # Still in flight for shutdown and the watchdog while it encodes.
     assert video_mod.generation_in_flight() is True
     progress = _outcome(backend, "vid-a")
     assert progress["active"] is True and progress["phase"] == "export"
     assert backend.generate_progress()["active"] is False
     backend.begin_generate(prompt = "second", steps = 2, video_id = "vid-b")
-    # B finishes its GPU work while A still encodes: at most one pending encode, so B waits holding its slot.
+    # At most one encode is pending, so B waits while holding its slot.
     _wait(lambda: backend._gen.get("phase") == "export", what = "B to reach its export")
     time.sleep(0.05)
     assert len(enc.calls) == 1
@@ -173,7 +164,6 @@ def test_a_queued_clip_hands_the_slot_on_before_its_encode(ltx):
     assert _outcome(backend, "vid-b")["phase"] == "export"
     enc.open(1)
     _wait(lambda: (_outcome(backend, "vid-b") or {}).get("phase") == "completed", what = "B")
-    # Both clips saved, each its own bytes; the progress record ends on the last clip.
     for vid, data in (("vid-a", b"MP4-0"), ("vid-b", b"MP4-1")):
         record = _outcome(backend, vid)["video"]
         assert gallery_module.get_record(vid) is not None
@@ -195,7 +185,6 @@ def test_stop_by_id_reaches_a_clip_encoding_past_its_slot(ltx):
     _wait(lambda: (_outcome(backend, "vid-a") or {}).get("phase") == "failed", what = "A cancelled")
     assert _outcome(backend, "vid-a")["error"] == VIDEO_CANCELLED_MSG
     assert gallery_module.owned_video_path("vid-a") is None
-    # B was not touched by A's Stop.
     assert enc.entered.acquire(timeout = 10)
     enc.open(1)
     _wait(lambda: (_outcome(backend, "vid-b") or {}).get("phase") == "completed", what = "B")
@@ -224,7 +213,6 @@ def test_a_failed_encode_past_the_slot_fails_its_clip_and_frees_the_tail(ltx):
     _wait(lambda: (_outcome(backend, "vid-a") or {}).get("phase") == "failed", what = "A failed")
     assert "disk full" in _outcome(backend, "vid-a")["error"] or _outcome(backend, "vid-a")["error"]
     assert backend._encode_tail is None
-    # The next clip still runs and hands off normally.
     backend.begin_generate(prompt = "second", steps = 2, video_id = "vid-b")
     enc.open(1)
     _wait(lambda: (_outcome(backend, "vid-b") or {}).get("phase") == "completed", what = "B")
@@ -238,7 +226,6 @@ def test_an_older_tail_never_takes_a_running_successors_record(ltx):
     _wait(lambda: backend._gen.get("phase") == "export", what = "B export")
     enc.open(0)
     _wait(lambda: (_outcome(backend, "vid-a") or {}).get("phase") == "completed", what = "A")
-    # B owns the record (now encoding past its own slot, or still holding it); A's end never replaced it.
     assert backend.generate_progress().get("video_id") != "vid-a"
     enc.open(1)
     _wait(lambda: (_outcome(backend, "vid-b") or {}).get("phase") == "completed", what = "B")
@@ -260,7 +247,6 @@ def test_v1_jobs_keep_an_encoding_clip_and_its_running_successor_in_progress(ltx
     assert enc.entered.acquire(timeout = 10)
     backend.begin_generate(prompt = "second", steps = 2, video_id = "vid-b")
     _wait(lambda: backend._gen.get("phase") == "export", what = "B export")
-    # One sync sees A encoding past its slot and B holding it: neither is failed.
     video_routes._sync_jobs()
     jobs = video_routes._account_jobs()
     assert jobs["vid-a"].status == "in_progress" and jobs["vid-a"].progress == 99
@@ -300,7 +286,7 @@ def test_a_stop_after_the_last_cancel_check_is_not_answered_true(ltx, monkeypatc
     backend.begin_generate(prompt = "first", steps = 2, video_id = "vid-a")
     enc.open(0)
     assert saving.wait(10)
-    # The clip is past its last cancel check and will be saved: Stop must not claim it stopped it.
+    # Past its last cancel check the clip is saved, so Stop must not claim it.
     assert backend.cancel_generate(expected_video_id = "vid-a") is False
     release.set()
     _wait(lambda: (_outcome(backend, "vid-a") or {}).get("phase") == "completed", what = "A saved")
@@ -315,7 +301,7 @@ def _unload_frees_the_pipeline_during_the_encode(backend, enc):
     state_ref = weakref.ref(backend._state)
     backend.unload()
     gc.collect()
-    # The encode is still blocked: only host copies may be alive, never the pipeline or its load state.
+    # While the encode is blocked, only host copies may be alive.
     assert len(enc.gates) == 1 and not enc.gates[0].is_set()
     assert state_ref() is None, gc.get_referrers(state_ref()) if state_ref() else None
     assert pipe_ref() is None, gc.get_referrers(pipe_ref()) if pipe_ref() else None

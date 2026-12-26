@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torchrun-style training ranks: the Studio worker is rank 0 and spawns ranks 1..N-1 on the same config.
-
-The process group's store listens on loopback only (a plain env:// store would listen on every interface).
-Only rank 0 talks to the UI. Rank 0 broadcasts (stop, save) via `sync_stop` so every rank stops at the same step.
-"""
+"""Torchrun-style ranks: the Studio worker is rank 0 and spawns ranks 1..N-1 on the same config."""
 
 from __future__ import annotations
 
@@ -130,7 +126,7 @@ def _rank_env(base: dict, r: int, world: int) -> dict:
     return env
 
 
-_LAST_ERROR: dict = {}  # rank -> its last reported error line, quoted when that rank ends the run
+_LAST_ERROR: dict = {}
 
 
 def _pump(
@@ -175,8 +171,6 @@ def _terminate_children() -> None:
 
 
 def wait_for_ranks(timeout: float = 600.0) -> Optional[str]:
-    """Rank 0 waits for the other ranks to finish their rank-local saves before the run is reported done.
-    None when every rank exited cleanly, else the error to report instead of completion."""
     deadline = time.monotonic() + timeout
     for r, proc in enumerate(_PROCS, start = 1):
         try:
@@ -198,7 +192,7 @@ _NCCL_ENV_MODULE = "_studio_unsloth_nccl_env"
 
 
 def _core_nccl_env():
-    """unsloth/nccl_env.py loaded by file path (importing unsloth would patch torch); None without Core."""
+    """Loaded by file path: importing unsloth would patch torch."""
     module = sys.modules.get(_NCCL_ENV_MODULE)
     if module is not None:
         return module
@@ -226,8 +220,7 @@ def _core_nccl_env():
 
 
 def _init_group(backend: str, store, r: int, world: int) -> None:
-    """Join as Core's init_default_process_group does: NCCL defaults before the communicator exists, and on NCCL
-    the rank's own GPU current and bound, so mesh sub-groups split from the default communicator."""
+    """NCCL defaults must be set before the communicator exists."""
     import torch
     import torch.distributed as dist
 
@@ -267,8 +260,7 @@ def _jsonable(value):
 
 
 def _child_config(config: dict) -> dict:
-    """Config for ranks 1..N-1: they inherit rank 0's narrowed mask, so drop the ids (no double narrowing) and
-    re-index the physical-id VRAM budget by mask ordinal."""
+    """Ranks 1..N-1 inherit rank 0's narrowed mask: drop the ids and re-index the VRAM budget by mask ordinal."""
     child = dict(config)
     ids = config.get("resolved_gpu_ids")
     child["resolved_gpu_ids"] = None
@@ -279,7 +271,7 @@ def _child_config(config: dict) -> dict:
             try:
                 remapped.append(per_device[int(gpu)])
             except (IndexError, TypeError, ValueError):
-                remapped.append(None)  # no cap, as rank 0 reads it
+                remapped.append(None)
         child["offload_vram_gb_per_device"] = remapped
     return child
 
@@ -305,10 +297,9 @@ def launch_ranks(
     if plan.get("spec"):
         os.environ["UNSLOTH_PARALLEL"] = str(plan["spec"])
     for key, value in (plan.get("env") or {}).items():
-        # Only the layout knobs the planner sets; one the user exported for the server wins.
+        # A layout knob the user exported for the server wins.
         if key in _PLAN_ENV:
             os.environ.setdefault(key, str(value))
-    # All ranks are local: bootstrap on loopback unless the user set an interface.
     if sys.platform.startswith("linux"):
         os.environ.setdefault("NCCL_SOCKET_IFNAME", "lo")
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo")
@@ -384,7 +375,7 @@ def launch_ranks(
             for r, proc in enumerate(_PROCS, start = 1):
                 exit_code = proc.poll()
                 if exit_code not in (None, 0) and not _CLOSING.is_set():
-                    time.sleep(0.5)  # the pump may still be reading the rank's last lines
+                    time.sleep(0.5)
                     reason = _LAST_ERROR.get(r)
                     message = (
                         f"Multi-GPU training: rank {r} of {world} exited with code {exit_code}; stopping the run. "
@@ -504,12 +495,12 @@ def rank_main(target: Callable[..., Any]) -> None:
         code = code or 2
     sys.stdout.flush()
     sys.stderr.flush()
-    # No communicator teardown: NCCL's finalize waits on peers that may already be gone (rank 0 may still be saving).
+    # No communicator teardown: NCCL's finalize waits on peers that may already be gone.
     os._exit(code)
 
 
 def sync_stop(should_stop: bool, save_on_stop: bool) -> tuple:
-    """Broadcast rank 0's (stop, save). Every rank must call it at the same point (it is a collective)."""
+    """A collective: every rank must call it at the same point."""
     if not is_multi_process():
         return should_stop, save_on_stop
     import torch

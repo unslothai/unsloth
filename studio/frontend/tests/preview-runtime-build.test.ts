@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The React-preview runtime files, built for real from node_modules. These pin what the preview
- * loader relies on: the file and specifier names, sizes it can check a response against, versions
- * that match the lockfile, one React per page, and no string evaluation under the preview CSP.
- */
+/** Pins the loader's contract: names, sizes, lockfile versions, one React, no eval under CSP. */
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -39,7 +35,7 @@ test("exactly the five runtime files, hashed, under assets/preview-runtime", () 
     const hash = createHash("sha256").update(f.code).digest("hex").slice(0, 10);
     assert.equal(f.fileName, `assets/preview-runtime/${f.name}.${hash}.js`);
     assert.equal(manifest.files[f.name]?.url, f.fileName);
-    // The loader compares this against the response body, so it is UTF-8 bytes, not UTF-16 units.
+    // The loader compares UTF-8 bytes, not UTF-16 units.
     assert.equal(manifest.files[f.name]?.bytes, Buffer.byteLength(f.code));
   }
   assert.deepEqual(Object.keys(manifest.files).sort(), [
@@ -114,15 +110,14 @@ test("only the react file has React in it", () => {
     assert.ok(!code(name).includes(internals), `${name} bundles React`);
     assert.ok(!code(name).includes("unstable_scheduleCallback"), name);
   }
-  // Built for production: no development-only React warnings.
   assert.ok(!code("react").includes("Invalid hook call"));
 });
 
-test("no file evaluates strings, beyond recharts' two global fallbacks", () => {
+test("no file evaluates strings, beyond recharts' one global fallback", () => {
   for (const f of files) {
     assert.doesNotThrow(() => checkNoEval(f.name, f.code), f.name);
   }
-  assert.equal(code("recharts").match(/Function\(`return this`\)/g)?.length, 2);
+  assert.equal(code("recharts").match(/Function\(`return this`\)/g)?.length, 1);
   assert.throws(() => checkNoEval("react", "a();eval(x)"), /evaluates code/);
   assert.throws(
     () => checkNoEval("react", "new Function('a')"),
@@ -139,7 +134,7 @@ test("no file evaluates strings, beyond recharts' two global fallbacks", () => {
   assert.throws(
     () =>
       checkNoEval("recharts", `${code("recharts")};Function("return this")`),
-    /expected 2 .* found 3/,
+    /expected 1 .* found 2/,
   );
   // Property access and longer names are not the global Function.
   assert.doesNotThrow(() =>
@@ -147,7 +142,6 @@ test("no file evaluates strings, beyond recharts' two global fallbacks", () => {
   );
 });
 
-/** Runs runtime files in order in a fresh global, as script tags would. */
 function run(names: string[]): Record<string, Record<string, unknown>> {
   const context = vm.createContext({
     console,

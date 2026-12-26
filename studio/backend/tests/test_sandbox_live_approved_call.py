@@ -32,7 +32,7 @@ def base(tmp_path):
     if sys.platform != "darwin":
         yield tmp_path
         return
-    # macOS temp folders sit under /private/var, a denied system path; real user data lives under the home.
+    # macOS temp is under denied /private/var.
     base = Path(os.path.realpath(tempfile.mkdtemp(prefix = "unsloth-sbx-live-", dir = Path.home())))
     try:
         yield base
@@ -84,10 +84,10 @@ def test_live_an_approved_host_binary_runs(layout):
     _home, data, _workdir = layout
     tool = data / "mytool"
     if sys.platform == "darwin":
-        # A native Mach-O must be mapped executable; plain copy, since copystat cannot copy system flags.
+        # copystat fails on macOS system flags.
         shutil.copy("/bin/echo", tool)
     else:
-        # Ubuntu 26.04's echo is a multi-call coreutils that dispatches on its own name.
+        # Ubuntu 26.04 echo dispatches on its name.
         tool.write_text('#!/bin/sh\necho "$1"\n')
     tool.chmod(0o755)
     assert "TOOL-RAN" in _run(f"{tool} TOOL-RAN", True)

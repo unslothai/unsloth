@@ -49,7 +49,6 @@ export const rehypeSandboxImages: Plugin<[SandboxScope], Root> =
 								: undefined;
 					}
 				}
-				// File links too, which harden would block as relative paths; the link's menu opens them.
 				if (node.type === "element" && node.tagName === "a") {
 					const href = node.properties.href;
 					if (typeof href === "string") {

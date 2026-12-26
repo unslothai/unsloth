@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// `markdownRenderScope` uses a cheap line scan instead of a second markdown parse. It may err
-// toward one document (losing per-block controls) but must never split a reference from its
-// definition (losing content). The oracle is the rendered outcome from streamdown's
-// parseMarkdownIntoBlocks plus remark; no `marked` import, since a bare specifier resolves
-// to the copy hoisted for mermaid, not streamdown's.
+// The line scan may err toward one document but must never split a reference from its definition.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -99,10 +95,9 @@ const NEUTRAL_BLOCKS = [
   "<my-widget>\n```\n",
   "- <pre>\n  ```\n  </pre>",
   "> ```ts\n> [g]: number\n> ```",
-  // A backtick opener carrying a backtick in its info string is not a fence at all.
+  // A backtick in the info string means a backtick opener is not a fence.
   "```bad` still prose",
   "````bad` still prose",
-  // A tilde opener has no such rule, so this one really is a fence.
   "~~~bad` really a fence\n~~~",
 ];
 
@@ -132,7 +127,7 @@ test("a reply whose reference only resolves in one piece is never split into blo
 });
 
 test("a reference is never split into blocks because its label is long", () => {
-  // Every case above uses a one-character label; this varies length. Past 999 drops out of scope.
+  // Labels past 999 characters drop out of scope.
   const failures: string[] = [];
   let inScope = 0;
   for (const length of [1, 2, 199, 200, 201, 400, 998, 999, 1000, 1001, 2000]) {
@@ -188,13 +183,12 @@ test("a backtick opener carrying a backtick is prose, not a fence", () => {
 });
 
 test("a definition lookalike that no parser registers keeps block rendering", () => {
-  // Wrong answers here only cost the reply its Copy/Download controls, not content.
   for (const lookalike of [
     "\t[two]: /tab-indented-code-block",
     "    [two]: /indented-code-block",
     "-[two]: /no-space-is-not-a-list",
     "1.[two]: /no-space-is-not-a-list",
-    // Its first content character counts as content in CommonMark but as whitespace to JS `\S`.
+    // CommonMark counts U+00A0 as content, but JS `\S` treats it as whitespace.
     "     first\n    [two]: /still-code",
     "    \u00a0\n    [two]: /still-code",
   ]) {
@@ -352,8 +346,6 @@ test("table cells do not share code span delimiters", () => {
   assert.equal(markdownRenderScope(reply), "document");
 });
 
-// Only labels that cannot resolve. Code spans and inline links may still pick the document
-// path: that costs Copy and Download controls, never a link.
 test("a bracketed label that is not a shortcut reference keeps block rendering", () => {
   for (const reply of [
     "Not a link \\[1] here.\n\n[1]: https://x.test\n",

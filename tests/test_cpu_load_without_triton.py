@@ -37,7 +37,7 @@ model.save_pretrained(folder)
 vocab = {**{f"w{i}": i for i in range(62)}, "<unk>": 62, "</s>": 63}
 PreTrainedTokenizerFast(tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>")),
                         unk_token = "<unk>", eos_token = "</s>", pad_token = "</s>").save_pretrained(folder)
-if kind == "fp8":
+if kind != "plain":
     from _nvfp4_fixtures import _FP8_W, fp8_channel_tensors
     from safetensors.torch import load_file, save_file
     file = os.path.join(folder, "model.safetensors")
@@ -54,7 +54,12 @@ if kind == "fp8":
         "format": "float-quantized", "ignore": ["lm_head"], "quant_method": "compressed-tensors",
         "quantization_status": "compressed"}
     json.dump(saved, open(path, "w"))
-model, _ = unsloth.FastLanguageModel.from_pretrained(folder, load_in_4bit = False, max_seq_length = 32)
+if kind == "fp8 plain transformers":
+    model = LlamaForCausalLM.from_pretrained(folder)
+    model(torch.tensor([[1, 2, 3]]))
+    assert "unsloth.models" not in sys.modules
+else:
+    model, _ = unsloth.FastLanguageModel.from_pretrained(folder, load_in_4bit = False, max_seq_length = 32)
 got = model.model.layers[0].mlp.up_proj.weight.float()
 package = sys.modules.get("unsloth.models")
 print("RESULT " + json.dumps({"close": torch.allclose(got, want.float(), rtol = 2**-7, atol = 1e-6),
@@ -62,9 +67,9 @@ print("RESULT " + json.dumps({"close": torch.allclose(got, want.float(), rtol = 
 """
 
 
-@pytest.mark.parametrize("kind", ["plain", "fp8"])
+@pytest.mark.parametrize("kind", ["plain", "fp8", "fp8 plain transformers"])
 def test_a_cpu_load_needs_no_triton(tmp_path, kind):
-    if kind == "fp8":
+    if kind != "plain":
         pytest.importorskip("compressed_tensors")
     env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
     run = subprocess.run(

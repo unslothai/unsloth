@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Exit spawned test ranks via os._exit after atexit: a joinable gloo thread can abort Python's shutdown (SIGABRT).
-
-A test that starts ranks with subprocess gets their command from `rank_command`."""
+"""os._exit after atexit: a joinable gloo thread can abort Python's shutdown (SIGABRT)."""
 
 from __future__ import annotations
 
@@ -58,12 +56,10 @@ def install() -> bool:
 
 
 def rank_command(*args) -> list:
-    """`python *args`, a file or "-c" and code first, for a rank that must not abort after it finished."""
     return [sys.executable, os.path.abspath(__file__), *args]
 
 
 def _run_as_main(argv):
-    """What `python FILE ARGS` or `python -c CODE ARGS` runs, with its exit code returned."""
     main = types.ModuleType("__main__")
     if argv[0] == "-c":
         source, path, folder = argv.pop(1), "<string>", ""

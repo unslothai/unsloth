@@ -50,7 +50,7 @@ function resetDownloadManagerState(): void {
   resetDownloadApiAdapterState();
   resetHydrationState();
   setState(createDownloadManagerInitialState());
-  // A media page stays mounted across a cross-tab session change, so its queue would outlive the jobs.
+  // A media page stays mounted across session changes, so its queue would outlive jobs.
   resetStagedQueues();
   resetPendingStarts();
 }
@@ -64,7 +64,7 @@ function clearWebSessionDownloads(): void {
     return;
   }
   resetDownloadManagerState();
-  // Clearing after the state reset also cancels the throttled empty-state write.
+  // Clearing after state reset also cancels the throttled empty-state write.
   void useDownloadManagerStore.persist.clearStorage();
 }
 

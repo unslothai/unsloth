@@ -7,7 +7,7 @@ import unsloth  # noqa: F401  (must precede transformers)
 import torch
 
 import unsloth.models._decode_graphs as G
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 
 def test_bind_core_copies_a_fresh_output_into_the_persistent_buffer():
@@ -51,7 +51,6 @@ def test_long_then_short_prompt_replay_is_eager(monkeypatch):
     from unsloth import FastLanguageModel
     import unsloth.models.llama as L
 
-    # T4's crossover on every card: bsz * kv_len >= 256 takes the grouped route, else SDPA.
     monkeypatch.setattr(L, "_grouped_decode_rule", lambda device: (256, 256, 256))
     monkeypatch.setattr(L, "GROUPED_DECODE", "auto")
     model, _ = FastLanguageModel.from_pretrained(

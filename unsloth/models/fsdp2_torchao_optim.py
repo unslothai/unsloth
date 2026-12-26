@@ -93,6 +93,9 @@ def _key_dtensor_by_local_class():
             if isinstance(t, torch.Tensor)
         ]
         extra = f"{local_class.__module__}.{local_class.__qualname__}|{names}|{attributes}|{inner}"
+        own = getattr(local_class, "_stable_hash_for_caching", None)
+        if own is not None:  # torchao_8bit_floor: a step compiled before that patch must not run
+            extra += "|" + own(local)
         return hashlib.blake2b((key + extra).encode(), digest_size = 16).hexdigest()
 
     setattr(_stable_hash_for_caching, _MARK, True)

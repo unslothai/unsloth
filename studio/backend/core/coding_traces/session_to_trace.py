@@ -49,6 +49,7 @@ _STOP_LABELS = {
     "context_window": "Response filled the model's context window",
     "empty": "The model returned an empty response",
     "quote_cut": "This response may have ended early",
+    "repeating": "Stopped because the model kept repeating the same text",
 }
 
 # Mirrors fromThreadMessageLike; JS "." stops at line breaks, so a data URL with one is dropped.
@@ -448,12 +449,15 @@ def _abandoned(message: dict) -> bool:
 
 
 def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
-    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts). Dropped abandoned turns
-    keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
+    """Mirrors pruneOutboundHistory and fillStoppedAssistantReplay in chat-adapter.ts."""
     meta = [_as_dict(m.get("metadata")) for m in chain]
     assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
-    reasons = [_as_dict(d.get("incomplete")).get("reason") for d in meta]
+    reasons = [
+        _as_dict(d.get("incomplete")).get("reason")
+        or ("cancelled" if d.get("researchStatus") == "cancelled" else None)
+        for d in meta
+    ]
     stopped = [isinstance(r, str) and r in _STOP_LABELS for r in reasons]
     dropped = [
         r or (a and not s and _abandoned(m))
@@ -542,8 +546,7 @@ def _reject_constant(text: str) -> None:
 
 
 def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
-    """Fill custom systemVariables as resolveSystemPromptVariables does, and say if any placeholder
-    stays as written: unknown, unprintable, or $date, $time or $now (the send-time clock)."""
+    """Mirrors resolveSystemPromptVariables; the flag says a placeholder stayed as written ($date/$time/$now too)."""
     try:
         values = (
             json.loads(raw, parse_int = float, parse_constant = _reject_constant)
@@ -626,8 +629,7 @@ def session_to_trace(
     head_id: Optional[str] = None,
     global_prompt: Optional[dict] = None,
 ) -> ChatTrace:
-    """One branch of a saved thread as a coding trace. Unlike the UI, an unsaved head_id raises
-    ChatTraceError. Project instructions and global_prompt are current, not as each send used them."""
+    """An unsaved head_id raises ChatTraceError, unlike the UI. Project instructions and global_prompt are current."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []

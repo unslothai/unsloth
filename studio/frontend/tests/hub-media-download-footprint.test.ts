@@ -98,7 +98,6 @@ test("companions are the uncached plan entries beyond the checkpoint", async () 
   assert.equal(await resolve(), 7);
   planBody = plan([entry(GGUF_REPO, 7)]);
   assert.equal(await resolve(), 7);
-  // Without the flag (older backend) a scoped file list names the GGUF whether or not it is cached.
   planBody = plan([
     {
       ...entry(GGUF_REPO, GGUF_BYTES + 7),
@@ -146,7 +145,6 @@ test("one plan per companion set, and none outside the media pages", () => {
     unkeyed("F16"),
     unkeyed("BF16"),
   ];
-  // Unkeyed files (video) can need different companions, so only the selected one is planned.
   assert.deepEqual(
     companionPlanRequests("images", variants, unkeyed("BF16").filename).map(
       ([key, filename]) => [key, filename],
@@ -205,7 +203,6 @@ test("a cached GGUF reads as partial until Run has its companions", () => {
     awaitsCompanions(true, ggufVariantFootprint(done, cached)),
     false,
   );
-  // No plan yet (or a non-media page): keep the plain On device badge.
   assert.equal(awaitsCompanions(true, null), false);
   assert.equal(
     awaitsCompanions(false, ggufVariantFootprint(variant("Q5_K_M"), pending)),

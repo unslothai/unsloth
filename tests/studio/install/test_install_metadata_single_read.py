@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Install health checks read each dist-info METADATA once per call, headers only, same answers."""
-
 from __future__ import annotations
 
 import email
@@ -90,7 +88,6 @@ def site(tmp_path, monkeypatch):
 
 @pytest.fixture
 def metadata_reads(monkeypatch):
-    """Counts METADATA reads by directory, through the stdlib reader every path uses."""
     reads = []
     original = importlib.metadata.PathDistribution.read_text
 
@@ -139,7 +136,7 @@ def test_single_read_distribution_answers_like_the_stdlib(tmp_path, shape):
 
 
 def test_undecodable_body_still_reads_as_unreadable(tmp_path, monkeypatch):
-    """The whole file is decoded as before: a bad byte in the README is not skipped."""
+    """The whole file is decoded: a bad byte in the README is not skipped."""
     site = tmp_path / "site"
     _write(site, "latin-1.0.dist-info", b"Name: latin\nVersion: 1.0\n\nZo\xeb\n", raw = True)
     monkeypatch.setattr(im, "_metadata_scan_paths", lambda: [str(site)])
@@ -211,8 +208,6 @@ def test_studio_deps_mirror_matches_install_manifest(tmp_path):
 
 
 class _FakeDist:
-    """A finder result whose Version cannot be read although its Name can."""
-
     def __init__(self, path: pathlib.Path, name: str):
         self._path = path
         self.metadata = {"Name": name}
@@ -237,7 +232,7 @@ def test_an_unreadable_version_counts_only_under_its_matching_directory(tmp_path
 
 
 def test_a_lookup_reads_versions_only_for_the_name_it_asks_about(site, monkeypatch):
-    """A Version-less record elsewhere stays silent: 3.12 / 3.13 warn when its version is read."""
+    """3.12 / 3.13 warn when the version of a Version-less record is read."""
     _write(site, "versionless-1.0.dist-info", "Metadata-Version: 2.1\nName: versionless\n\nbody")
     asked = []
     original = importlib.metadata.Distribution.version

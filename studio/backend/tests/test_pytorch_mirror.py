@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for UNSLOTH_PYTORCH_MIRROR env var in install_python_stack.py."""
-
 from __future__ import annotations
 
 import importlib
@@ -18,7 +16,6 @@ OFFICIAL_URL = "https://download.pytorch.org/whl"
 
 
 def _reload_whl_base(monkeypatch, mirror_value = None):
-    """(Re-)import install_python_stack with a controlled env, return _PYTORCH_WHL_BASE."""
     sys.modules.pop("install_python_stack", None)
 
     if mirror_value is None:
@@ -35,8 +32,6 @@ def _reload_whl_base(monkeypatch, mirror_value = None):
 
 
 class TestPyTorchMirrorEnvVar:
-    """UNSLOTH_PYTORCH_MIRROR controls _PYTORCH_WHL_BASE in install_python_stack."""
-
     def test_unset_uses_official_url(self, monkeypatch):
         assert _reload_whl_base(monkeypatch) == OFFICIAL_URL
 

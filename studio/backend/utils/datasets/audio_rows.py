@@ -9,8 +9,7 @@ from typing import Any
 
 
 class ArrowRows:
-    """Append-only rows written to an Arrow file a writer batch at a time, so host RAM holds one batch, not the
-    whole list. ``dataset()`` equals ``Dataset.from_list(rows)`` (same features and values), memory-mapped."""
+    """Writes rows to Arrow in batches to save RAM; dataset() equals Dataset.from_list(rows)."""
 
     def __init__(
         self,
@@ -42,8 +41,6 @@ class ArrowRows:
 
 
 def resolve_audio_columns(dataset, custom_format_mapping: dict = None) -> dict:
-    """Resolve audio/text/speaker columns from user mapping or fallback. Returns dict with keys
-    audio_col, text_col, speaker_col (may be None)."""
     cols = dataset.column_names
 
     if custom_format_mapping:

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO packing self-verify: one narrow bf16 outlier on packing that already verified falls back for that batch
-only; a broad mismatch, a second consecutive one, or one before any verify still disables packing. Runs the real
-no-grad block via test_grpo_packed_raw_logits_nograd and the zoo grad rewrite on its installed source."""
-
 from __future__ import annotations
 
 import inspect
@@ -22,8 +18,7 @@ import test_grpo_packed_raw_logits_nograd as harness  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _exact_verified_shape():
-    # These tests re-verify slightly larger batches; trust only the exact verified shape (no 2x growth).
-    # Own MonkeyPatch, so a test's monkeypatch.undo() keeps it.
+    # Trust only the exact verified shape; own MonkeyPatch survives monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("UNSLOTH_GRPO_SEQ_PACKING_VERIFY_GROWTH", "1")
         yield
@@ -33,7 +28,7 @@ BIG_KEEP = 34
 
 
 def _big_batch(rows = 4, prompt = 3):
-    # rows x 34 completion tokens: one outlier stays under 1% of the scored tokens.
+    # 34 completion tokens keep one outlier under 1% of scored tokens.
     g = torch.Generator().manual_seed(rows)
     ids = torch.randint(1, harness.VOCAB, (rows, prompt + BIG_KEEP), generator = g)
     ids[0, 0] = harness.PAD_ID
@@ -54,8 +49,7 @@ def _big_batches():
 
 
 class _OutlierModel(harness._Model):
-    """The packed forward is exact unless armed: "narrow" drops one completion logit by 9 nats, "broad" every
-    position of the second segment (what contamination across packed rows looks like)."""
+    """ "narrow" drops one logit by 9 nats; "broad" drops the whole second segment."""
 
     def __init__(self):
         super().__init__(hidden_states = False)
@@ -104,10 +98,9 @@ def test_one_narrow_outlier_keeps_verified_packing(monkeypatch):
     model = _verified_model(monkeypatch)
     ns = _run(model, "narrow")
     assert ns["_pk_diff"] >= 1.5
-    assert ns["_pk_use"] is False  # this batch falls back
+    assert ns["_pk_use"] is False
     assert model._unsloth_seq_packing_nograd_ok is True
     assert getattr(model, "_unsloth_seq_packing_nograd_unsafe_T", None) is None
-    # The next clean batch packs again, re-verifies and widens the envelope.
     ns = _run(model, None)
     assert ns["_pk_use"] is True
     assert model._unsloth_seq_packing_nograd_verified_T == ns["_pk_T"]
@@ -132,7 +125,7 @@ def test_recheck_previously_verified_batch_after_outlier(monkeypatch, next_mode)
     if next_mode is None:
         assert ns["_pk_use"] is True and ns["_pk_diff"] < 0.7
         assert model._unsloth_seq_packing_nograd_strikes == 0
-        assert "_pk_diff" not in _run(model, None)  # trusted again
+        assert "_pk_diff" not in _run(model, None)
     else:
         assert ns["_pk_use"] is False
         assert ns["_pk_diff"] >= 1.5
@@ -174,7 +167,6 @@ def test_zoo_grad_verify_rewrite():
 
 
 def test_half_of_a_one_token_batch_is_not_narrow(monkeypatch):
-    """18120 shape: two one-token rollouts, one 9 nats off, is not narrow: keep the kill rule."""
     monkeypatch.setattr(harness, "KEEP", 1)
     model = _OutlierModel()
     for prompt, mode in ((2, None), (3, "narrow")):

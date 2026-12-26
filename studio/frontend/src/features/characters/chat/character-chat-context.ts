@@ -4,7 +4,6 @@
 import { createContext, useContext } from "react";
 import type { ThreadScene } from "./use-thread-scene";
 
-/** The character chat a thread renders, worked out once by CharacterStage; null for an ordinary chat. */
 export const CharacterChatContext = createContext<ThreadScene | null>(null);
 
 export function useCharacterChat(): ThreadScene | null {

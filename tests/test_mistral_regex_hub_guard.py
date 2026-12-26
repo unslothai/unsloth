@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Below transformers 5.6.0 a tokenizer loaded by repo id asks the Hub for its tags; a 429 there must
-not fail the load, and any other error must still surface."""
+"""Below transformers 5.6.0, a Hub 429 on the tokenizer tag lookup must not fail the load."""
 
 from __future__ import annotations
 

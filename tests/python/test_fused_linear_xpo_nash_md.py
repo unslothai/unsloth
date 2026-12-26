@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 0.22 - 1.10 XPO / Nash-MD ``_compute_logprobs`` scored from hidden states by unsloth_zoo's fused linear op:
-TRL's own method against the rewritten one on a float64 tiny Qwen3 (every returned log-prob tensor and the policy
-gradients), plus the kill switch."""
 
 from __future__ import annotations
 
@@ -115,7 +112,7 @@ def _data(seed):
     g = torch.Generator().manual_seed(seed)
     ids = torch.randint(5, 1000, (3, 14), generator = g)
     mask = torch.ones_like(ids)
-    mask[0, 11:] = 0  # completion padding
+    mask[0, 11:] = 0
     mask[2, 8:] = 0
     ids = ids.masked_fill(mask == 0, 0)
     return {"input_ids": ids, "attention_mask": mask, "raw": ["p"] * 3}

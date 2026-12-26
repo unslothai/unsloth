@@ -72,10 +72,7 @@ def _validate_conv_devices(
 
 
 def _prep_bias(bias):
-    """Return a unit-stride bias without launching a dtype-conversion kernel.
-
-    The Triton epilogues promote fp16/bf16 bias values to fp32 while loading.
-    """
+    """Triton epilogues promote fp16/bf16 bias to fp32."""
     if bias is None:
         return None
     return bias if bias.stride(0) == 1 else bias.contiguous()

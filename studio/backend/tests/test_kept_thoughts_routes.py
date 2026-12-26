@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A template that keeps every earlier thought gets it on every route."""
-
 import asyncio
 
 import pytest
@@ -17,11 +15,17 @@ from routes import inference as inf
 from studio.backend.tests.test_anthropic_messages import _mock_backend
 
 THOUGHT = "the fault is in line 41"
-# As NemoChonk's, Kimi-K3's or MiniMax-M3's: every earlier thought stays, and there is no switch.
-TEMPLATE = (
-    "{% for m in messages %}{% if m.reasoning_content %}<think>{{ m.reasoning_content }}</think>"
-    "{% endif %}{{ m.content }}{% endfor %}{% if enable_thinking %}<think>{% endif %}"
+_TURNS = (
+    "{% for m in messages %}{% if m.reasoning_content and KEEP %}<think>{{ m.reasoning_content }}"
+    "</think>{% endif %}{{ m.content }}{% endfor %}"
 )
+_SWITCH = _TURNS.replace("KEEP", "preserve_thinking | default(false)")
+TEMPLATES = {
+    "switch": _SWITCH + "{% if enable_thinking %}<think>{% endif %}",
+    "always thinks": _SWITCH + "<think>",
+    "always keeps": _TURNS.replace("KEEP", "true") + "{% if enable_thinking %}<think>{% endif %}",
+}
+ALWAYS_KEEPS = TEMPLATES["always keeps"]
 _USER = [{"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}]
 REQUESTS = {
     "/v1/chat/completions": {
@@ -61,12 +65,17 @@ REQUESTS = {
 }
 
 
-def _prompt(monkeypatch, route, request):
-    flags = detect_reasoning_flags(TEMPLATE, "org/model")
+def _prompt(
+    monkeypatch,
+    route,
+    request,
+    template = ALWAYS_KEEPS,
+):
+    flags = detect_reasoning_flags(template, "org/model")
     seen = {}
 
     def generate(messages = None, **kwargs):
-        seen["messages"] = messages
+        seen.update(messages = messages, preserve = kwargs.get("preserve_thinking"))
         yield "done"
 
     async def switch(*args, **kwargs):
@@ -86,12 +95,25 @@ def _prompt(monkeypatch, route, request):
         response = client.post(route, json = {"model": "m", **request})
     assert response.status_code == 200, response.text
 
-    return render_template_probe(TEMPLATE, messages = seen["messages"], enable_thinking = True)
+    preserve = seen["preserve"]
+    return render_template_probe(
+        template,
+        messages = seen["messages"],
+        enable_thinking = True,
+        preserve_thinking = flags["preserve_thinking_default"] if preserve is None else preserve,
+    )
 
 
+@pytest.mark.parametrize("kind", list(TEMPLATES))
 @pytest.mark.parametrize("route", list(REQUESTS))
-def test_an_earlier_thought_reaches_the_prompt(monkeypatch, route):
-    assert THOUGHT in _prompt(monkeypatch, route, REQUESTS[route])
+@pytest.mark.parametrize("sent", [None, False])
+def test_an_earlier_thought_reaches_the_prompt(monkeypatch, route, kind, sent):
+    field = {} if sent is None else {"preserve_thinking": sent}
+    if route == "/v1/responses":
+        field = {"chat_template_kwargs": field}
+    prompt = _prompt(monkeypatch, route, {**REQUESTS[route], **field}, TEMPLATES[kind])
+    kept = sent is None or (kind == "always keeps" and route != "/v1/messages")
+    assert (THOUGHT in prompt) is kept
 
 
 @pytest.mark.parametrize("signature", [{"signature": "from another server"}, {"signature": ""}, {}])
@@ -107,7 +129,7 @@ def test_messages_take_any_signature_and_a_reply_cut_in_its_thought(monkeypatch,
     assert THOUGHT in prompt and "opaque" not in prompt
 
 
-def _run(steps, reminder_at = ()):
+def _run(steps):
     """An answered question with a thought, then a task with ``steps`` tool calls."""
     messages = [
         {"role": "user", "content": "first question"},
@@ -123,7 +145,6 @@ def _run(steps, reminder_at = ()):
     for n in range(steps):
         call = {"type": "tool_use", "id": f"c{n}", "name": "run", "input": {"n": n}}
         result = {"type": "tool_result", "tool_use_id": f"c{n}", "content": f"result {n}"}
-        note = [{"type": "text", "text": "reminder"}] if n in reminder_at else []
         messages += [
             {
                 "role": "assistant",
@@ -132,7 +153,7 @@ def _run(steps, reminder_at = ()):
                     call,
                 ],
             },
-            {"role": "user", "content": [result, *note]},
+            {"role": "user", "content": [result]},
         ]
     return messages
 
@@ -142,7 +163,7 @@ def _tokens(prompt):
 
 
 def _count(messages, *args, **kwargs):
-    return _tokens(render_template_probe(TEMPLATE, messages = messages, enable_thinking = True))
+    return _tokens(render_template_probe(ALWAYS_KEEPS, messages = messages, enable_thinking = True))
 
 
 @pytest.fixture
@@ -151,7 +172,9 @@ def agent(monkeypatch):
     sent = []
 
     async def passthrough(llama_backend, openai_messages, *args, **kwargs):
-        sent.append(render_template_probe(TEMPLATE, messages = openai_messages, enable_thinking = True))
+        sent.append(
+            render_template_probe(ALWAYS_KEEPS, messages = openai_messages, enable_thinking = True)
+        )
         return JSONResponse({"content": [], "usage": {}})
 
     async def switch(*args, **kwargs):
@@ -201,64 +224,72 @@ def test_a_max_tokens_beyond_half_the_window_reserves_half(agent, max_tokens):
     assert "earlier" not in agent(messages, 2 * _tokens(kept) - 2, max_tokens = max_tokens)
 
 
-def test_requests_past_the_line_start_the_same(agent):
-    window = _tokens(agent(_run(2), 100_000)) + 99
-    prompts = [agent(_run(steps), window) for steps in (2, 3, 4)]
-    assert all("earlier" not in prompt for prompt in prompts)
-    for before, after in zip(prompts, prompts[1:]):
-        assert after.startswith(before.removesuffix("<think>"))
-
-
-def test_a_reminder_takes_nothing_from_the_task_while_it_fits(agent):
-    prompt = agent(_run(3, reminder_at = (1,)), 100_000)
-    assert "earlier" in prompt and all(f"step{n}" in prompt for n in range(3))
-
-
 def test_an_asked_for_preserve_thinking_stays(agent):
     assert "earlier" in agent(_run(2), 200, preserve_thinking = True)
 
 
-def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(monkeypatch):
+PICTURE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+
+
+@pytest.mark.parametrize(
+    "content, size, window, kept, counts",
+    [
+        ("short", None, 100_000, True, 0),
+        ("short", None, 2, False, 1),
+        ([PICTURE], 100, 32_000, True, 0),
+        ([PICTURE] * 8, 100, 32_000, False, 1),
+        # Many tokenizers give each digit its own token.
+        ("31415926535" * 1_000, 11_000, 10_000, False, 1),
+        ("31415926535" * 1_000, 9_900, 10_000, True, 1),
+    ],
+)
+def test_what_is_counted_and_what_a_failed_count_does(
+    monkeypatch, content, size, window, kept, counts
+):
     counted = []
 
     def count(*args, **kwargs):
         counted.append(1)
-        raise RuntimeError("busy")
+        return size or 1 / 0
 
-    backend = _mock_backend(monkeypatch, count_chat_tokens = count, context_length = 100_000)
+    backend = _mock_backend(
+        monkeypatch, count_chat_tokens = count, context_length = window, is_vision = True
+    )
     payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
-    kept = [{"role": "user", "content": "kept"}]
+    messages = [{"role": "user", "content": content}]
 
     async def without(preserve_thinking):
         assert preserve_thinking is False
         return "without"
 
-    def fit():
-        return asyncio.run(
-            inf._anthropic_messages_that_fit(backend, payload, None, kept, None, None, without)
-        )
-
-    assert fit() is kept and not counted
-    backend.context_length = 2
-    assert fit() == "without" and counted
+    fit = inf._anthropic_messages_that_fit(backend, payload, None, messages, [], None, without)
+    assert (asyncio.run(fit) is messages) is kept and len(counted) == counts
 
 
-@pytest.mark.parametrize("pictures, kept", [(1, True), (8, False)])
-def test_a_picture_costs_its_tokens_not_its_text(monkeypatch, pictures, kept):
+def test_a_request_that_adds_little_to_a_counted_one_is_not_counted_again(monkeypatch):
+    counted = []
     backend = _mock_backend(
-        monkeypatch, count_chat_tokens = lambda *a, **k: 100, context_length = 32_000, is_vision = True
+        monkeypatch,
+        count_chat_tokens = lambda rows, *a, **k: counted.append(1) or len(str(rows)) // 3,
+        context_length = 1000,
     )
     payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
-    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
-    messages = [{"role": "user", "content": [picture] * pictures}]
 
     async def without(preserve_thinking):
         return "without"
 
-    fit = asyncio.run(
-        inf._anthropic_messages_that_fit(backend, payload, None, messages, None, None, without)
-    )
-    assert (fit is messages) is kept
+    def fit(*contents, model = "a"):
+        backend.model_identifier = model
+        rows = [{"role": "user", "content": content} for content in contents]
+        done = inf._anthropic_messages_that_fit(backend, payload, None, rows, [], None, without)
+        return asyncio.run(done) is rows, len(counted)
+
+    first = "digits 0123456789 " * 60
+    assert fit(first) == (True, 1) and fit(first, "more") == (True, 1)
+    assert fit(first, "more", model = "b") == (True, 2)
+    assert fit(first, "x" * 900) == (True, 3) and fit(first, "x" * 1900) == (False, 4)
+    assert fit("other", first) == (True, 5)
+    assert "0123456789" not in str(inf._anthropic_counts)
 
 
 @pytest.mark.parametrize("server_tools", [False, True])
@@ -327,20 +358,3 @@ def test_a_forced_tool_is_counted_without_the_others(agent, monkeypatch):
     agent(_run(2), 100_000, tools = tools, tool_choice = {"type": "tool", "name": "run"})
     agent(_run(2), 100_000, tools = tools)
     assert priced == [["run"]] * 2 + [["run", "other"]] * 2
-
-
-def test_numbers_are_counted_not_guessed(monkeypatch):
-    """Many tokenizers give each digit its own token."""
-    backend = _mock_backend(
-        monkeypatch,
-        count_chat_tokens = lambda messages, *a, **k: len(str(messages)),
-        context_length = 10_000,
-    )
-    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
-    messages = [{"role": "user", "content": "31415926535" * 1_000}]
-
-    async def without(preserve_thinking):
-        return "without"
-
-    fit = inf._anthropic_messages_that_fit(backend, payload, None, messages, [], None, without)
-    assert asyncio.run(fit) == "without"

@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 checkpoint writes that fail on the writer rank (gloo CPU world of 2, RLIMIT_FSIZE as
-a full disk, or a raising write):
-
-* an optimizer.pt overwrite keeps the committed file whole, and every rank raises within seconds
-  instead of the other rank running on into a collective the writer never joins;
-* the Trainer hook keeps the other format's optimizer_dcp when the new optimizer.pt fails, so the
-  checkpoint still resumes;
-* a failed scheduler write, or a failed write inside fsdp2_gathered, raises on every rank too;
-* a sharded (DCP) optimizer save over a committed optimizer_dcp whose write fails on one rank keeps
-  the committed directory and resumes it bitwise, with one renaming rank or one per "node";
-* a save that stops between its two renames resumes from the new, complete copy, and the next save
-  clears the leftovers.
-
-UNSLOTH_TEST_BACKEND=nccl runs the same cases on two GPUs."""
-
 import multiprocessing
 import os
 
@@ -37,9 +22,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load_native():
-    """fsdp2_native.py without importing the unsloth package (which needs a GPU), as
-    test_fsdp2_native_units does; not imported from there, since that module hides the GPUs from
-    spawned ranks and this file also runs on NCCL."""
+    """Loads fsdp2_native.py without importing unsloth, which needs a GPU."""
     import importlib.util
     import types
 
@@ -89,7 +72,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _PG_TIMEOUT_S = 20  # a rank stranded in a collective fails after this, not after 30 minutes
-_FAST_S = 10  # every rank must raise well inside the collective timeout
+_FAST_S = 10
 
 
 def _new(native, seed):
@@ -133,7 +116,6 @@ def _attempt(fn):
 
 
 def _post_collective(dist):
-    """What the training loop does next on a rank whose save returned."""
     device = "cuda" if _BACKEND == "nccl" else "cpu"
     start = time.monotonic()
     try:
@@ -147,9 +129,7 @@ def _post_collective(dist):
 
 
 def _writer_stays_alive(dist, rank):
-    """The failed writer's process does not exit at once (a caller catching the save error, its own
-    teardown): it stays up until the other rank is done, so a stranded rank shows its wait instead of
-    a closed connection."""
+    """The failed writer stays up so a stranded rank shows its wait, not a closed connection."""
     store = dist.distributed_c10d._get_default_store()
     if rank == 0:
         store.wait(["unsloth_test_peer_done"], datetime.timedelta(seconds = _PG_TIMEOUT_S + 60))
@@ -181,7 +161,6 @@ def _leftovers(directory):
 
 
 def _case_optimizer_overwrite(native, dist, rank, tmp):
-    """Overwrite a committed optimizer.pt while the writer's disk is full."""
     model, opt = _new(native, 1)
     _train(model, opt, 1, rank)
     path = os.path.join(tmp, "optimizer.pt")
@@ -207,8 +186,6 @@ def _case_optimizer_overwrite(native, dist, rank, tmp):
 
 
 def _case_trainer_cross_format(native, dist, rank, tmp):
-    """A checkpoint directory holding a committed optimizer_dcp is saved again in the full format
-    through the Trainer hook while the writer's disk is full: the committed state must survive."""
     import types
 
     from transformers import Trainer
@@ -252,7 +229,7 @@ def _case_trainer_cross_format(native, dist, rank, tmp):
     )
     res["leftovers"] = _leftovers(ckpt)
     if error is not None and res["dcp_kept"]:
-        # Both ranks raised, so both are here: resume the optimizer from the kept checkpoint.
+        # Both ranks raised, so both are here for the collective resume.
         fresh, fresh_opt = _new(native, 1)
         load_error, _ = _attempt(lambda: native.native_load_optimizer(fresh, fresh_opt, dcp_dir))
         res["dcp_resume_error"] = load_error
@@ -260,7 +237,6 @@ def _case_trainer_cross_format(native, dist, rank, tmp):
 
 
 def _case_scheduler_fail(native, dist, rank, tmp):
-    """The optimizer write succeeds, the writer's scheduler write raises."""
     import types
 
     from transformers import Trainer
@@ -291,7 +267,6 @@ def _case_scheduler_fail(native, dist, rank, tmp):
 
 
 def _case_gathered_body_fail(native, dist, rank, tmp):
-    """The writer's write inside fsdp2_gathered raises."""
     import importlib
 
     fsdp2_save = importlib.import_module("unsloth.models.fsdp2_save")
@@ -309,7 +284,6 @@ def _case_gathered_body_fail(native, dist, rank, tmp):
 
 
 def _local_state(native, model, opt):
-    """This rank's optimizer shards (FQN keyed, plain local tensors), cloned."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
     from torch.distributed.tensor import DTensor
 
@@ -362,7 +336,6 @@ def _case_dcp_overwrite(
     tmp,
     per_node = False,
 ):
-    """A committed optimizer_dcp is saved over while rank 1's disk is full."""
     if per_node:
         native._node_id = lambda: f"node{rank}"  # every rank renames, in turn, on one filesystem
     model, opt = _new(native, 1)
@@ -394,7 +367,6 @@ def _case_dcp_overwrite_per_node(native, dist, rank, tmp):
 
 
 def _case_dcp_crash_between_renames(native, dist, rank, tmp):
-    """The save stops after `optimizer_dcp` -> `.old`, before the temp copy is renamed in."""
     model, opt = _new(native, 1)
     _train(model, opt, 1, rank)
     directory = os.path.join(tmp, "optimizer_dcp")
@@ -423,7 +395,6 @@ def _case_dcp_crash_between_renames(native, dist, rank, tmp):
     res["layout"] = sorted(os.listdir(tmp))
     res["resume_second"] = _resume_bitwise(native, rank, directory, second)
     dist.barrier()
-    # The next save swaps in cleanly and clears what the stopped one left.
     _train(model, opt, 3, rank)
     third = _local_state(native, model, opt)
     error3, _ = _attempt(lambda: native.native_save_optimizer_sharded(model, opt, directory))
@@ -525,7 +496,6 @@ def _run(
 def _assert_all_raised(results, case):
     writer, other = results[0], results[1]
     assert writer["save_error"] is not None, (case, results)
-    # The other rank raises with the writer, within seconds, naming the writer's error.
     assert other["save_error"] is not None, (case, results)
     assert "failed on rank 0" in other["save_error"], (case, results)
     assert other["elapsed"] < _FAST_S, (case, results)
@@ -549,7 +519,7 @@ def test_trainer_full_save_failure_keeps_committed_dcp(tmp_path):
     for r in results.values():
         assert r["dcp_kept"], r
         assert r["dcp_resume_error"] is None, r
-        assert r["optimizer_pt"] is None, r  # no truncated optimizer.pt next to it
+        assert r["optimizer_pt"] is None, r
         assert r["leftovers"] == [], r
 
 
@@ -568,9 +538,9 @@ def test_sharded_save_failure_keeps_committed_dcp(tmp_path, case):
     pytest.importorskip("transformers")
     results = _run(case, str(tmp_path))
     for r in results.values():
-        assert r["save_error"] is not None, (case, results)  # no rank runs on
+        assert r["save_error"] is not None, (case, results)
         assert r["elapsed"] < _FAST_S, (case, results)
-        assert r["dcp_kept"], (case, results)  # the committed directory, byte for byte
+        assert r["dcp_kept"], (case, results)
         assert r["leftovers"] == [], (case, results)
         assert r["resume_bitwise"] is True, (case, results)
 
@@ -583,7 +553,7 @@ def test_sharded_save_stopped_between_renames_resumes_new_copy(tmp_path):
     assert writer["layout"] == ["optimizer_dcp.old", "optimizer_dcp.tmp-2"], results
     for r in results.values():
         assert r["save_error"] is not None, results
-        assert r["resume_second"] is True, results  # the newer, complete copy
+        assert r["resume_second"] is True, results
         assert r["third_error"] is None, results
         assert r["layout_after"] == ["optimizer_dcp"], results
         assert r["resume_third"] is True, results
@@ -600,13 +570,13 @@ def test_resolve_dcp_dir_prefers_the_complete_copy(tmp_path):
 
     assert native._resolve_dcp_dir(d) is None
     make(d + ".old")
-    assert native._resolve_dcp_dir(d) == d + ".old"  # stopped after the first rename, no temp copy
+    assert native._resolve_dcp_dir(d) == d + ".old"
     make(d + ".tmp-3", complete = False)
-    assert native._resolve_dcp_dir(d) == d + ".old"  # a temp copy without metadata is never read
+    assert native._resolve_dcp_dir(d) == d + ".old"
     make(d + ".tmp-2")
     make(d + ".tmp-4")
-    assert native._resolve_dcp_dir(d) == d + ".tmp-4"  # stopped between the renames: the new copy
+    assert native._resolve_dcp_dir(d) == d + ".tmp-4"
     make(d, complete = False)
-    assert native._resolve_dcp_dir(d) is None  # an incomplete directory in place: not guessed past
+    assert native._resolve_dcp_dir(d) is None
     make(d)
-    assert native._resolve_dcp_dir(d) == d  # a stopped save before its swap: the committed copy
+    assert native._resolve_dcp_dir(d) == d

@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 
 
-# The first navigation compiles the whole vite module graph and exceeded 30s on cold Windows runners.
+# Cold Windows vite compiles exceed 30s.
 NAV_TIMEOUT_MS = 90_000
 
 MEASURE = """() => [...document.querySelectorAll('button[data-case]')].map(button => {
@@ -53,8 +53,6 @@ MEASURE = """() => [...document.querySelectorAll('button[data-case]')].map(butto
     };
 })"""
 
-# Applies one display case and measures it in the same evaluate, so a reload cannot reset the case
-# between the two and have the default layout recorded under the case's name.
 APPLY_AND_MEASURE = (
     """async ({font, zoom, dark, direction}) => {
     const root = document.documentElement;
@@ -77,10 +75,7 @@ def measure_case(
     case: dict,
     server = None,
 ) -> list:
-    """Measures a case, re-running it on a fresh render when the page navigates away mid-case.
-
-    The vite dev page sometimes reloads itself on Windows runners after its buttons have rendered
-    (main job 119495424607, PR 14592 job 119703801606); the evaluate then loses its context."""
+    """Vite may reload mid-case on Windows."""
     for attempt in range(1, CASE_ATTEMPTS + 1):
         try:
             return page.evaluate(APPLY_AND_MEASURE, case)

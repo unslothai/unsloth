@@ -119,8 +119,7 @@ def run_without_native_path_secret(
         except Exception:
             pass
 
-    # Bind the child to parent death (no preexec_fn here). Two try blocks: allow_child_processes
-    # is newer, and a combined import would lose the binding on old versions.
+    # Two try blocks: a combined import would lose parent-death binding on old versions.
     try:
         from utils.process_lifetime import bind_current_process_to_parent_lifetime
         bind_current_process_to_parent_lifetime()
@@ -130,6 +129,11 @@ def run_without_native_path_secret(
         # Clear the worker's daemon policy so HF prefetch can spawn (#9094).
         from utils.process_lifetime import allow_child_processes
         allow_child_processes()
+    except Exception:
+        pass
+    try:
+        from utils.windows_power import full_speed_without_window
+        full_speed_without_window()
     except Exception:
         pass
 
@@ -143,8 +147,12 @@ def run_without_native_path_secret(
             os.environ[key] = value
 
     try:
-        from utils.subprocess_compat import survive_refused_windows_libraries
+        from utils.subprocess_compat import (
+            run_without_science_packages,
+            survive_refused_windows_libraries,
+        )
         survive_refused_windows_libraries()
+        run_without_science_packages()
     except Exception:
         pass
 
@@ -186,8 +194,6 @@ def verify_native_path_lease(
     allowed_suffixes: Iterable[str] | None = None,
     consume: bool = True,
 ) -> NativePathGrant:
-    """Check a grant and use it up. ``consume = False`` only checks it, for a caller that verifies
-    a whole batch before reading any of it, and verifies each again (consuming) when it reads."""
     if not lease:
         raise NativePathLeaseError("Native path grant is required.")
 
@@ -253,8 +259,7 @@ def verify_native_path_lease(
 
 
 def release_native_path_lease(lease: str) -> None:
-    """Makes a consumed grant usable again once the caller undid what it read, so a failed batch's
-    retry is not a replay; only for a self-verified lease; expiry is unchanged."""
+    """Only for a self-verified lease, after the caller undid what it read."""
     payload = _decode_payload(_split_lease(lease)[0])
     with _REPLAY_LOCK:
         _USED_NONCES.pop(str(payload.get("nonce")), None)

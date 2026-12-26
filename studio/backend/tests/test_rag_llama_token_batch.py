@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The llama-server token counter counts many texts per /tokenize POST, and auto-inject encodes its query once."""
-
 import json
 import math
 import os
@@ -19,12 +17,12 @@ from core.rag.embed_llama_server import LlamaServerBackend  # noqa: E402
 
 
 def _tokens(text):
-    # Stand-in tokenizer: one token per word and per punctuation mark, never negative ids.
+    # Stand-in tokenizer that never yields negative ids.
     return [hash(w) & 0xFFFF for w in text.replace(".", " . ").replace(",", " , ").split()]
 
 
 class _Server:
-    """Answers /tokenize the way llama-server's tokenize_mixed does: strings tokenized alone, ints kept."""
+    """Mimics llama-server's tokenize_mixed: strings are tokenized alone, ints kept."""
 
     def __init__(
         self,
@@ -92,7 +90,7 @@ def test_batched_counts_equal_single_counts(monkeypatch):
     count = _counter(monkeypatch, server)
     texts = ["a b c", "", "d, e.", "a b c", "one", " "]
     assert count.many(texts) == [len(_tokens(t)) for t in texts]
-    # One array POST for the five distinct texts, then the memo answers singles and repeats.
+    # One array POST for the five distinct texts; the memo answers the rest.
     assert len(server.posts) == 1 and server.posts[0][1] == -1
     assert count("d, e.") == 4 and count.many(["one", "a b c"]) == [1, 3]
     assert len(server.posts) == 1
@@ -208,7 +206,7 @@ def test_autoinject_encodes_its_query_once(rag_conn, monkeypatch):
     store.add_chunks(rag_conn, "thread_T", "dt", [chunk], [_embed(text)])
     rag_conn.execute("UPDATE documents SET status='completed', num_chunks=1 WHERE id='dt'")
     rag_conn.commit()
-    # The floored search finds nothing strong, so the unfloored thread search asks the same query again.
+    # The unfloored thread search repeats the floored search's query.
     out = tools.build_rag_autoinject(
         [{"role": "user", "content": "summarize this"}],
         {

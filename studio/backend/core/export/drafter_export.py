@@ -36,7 +36,6 @@ def _hub_adapter_snapshot(
     revision = None,
     local_files_only = False,
 ) -> Optional[str]:
-    """A Hub adapter's cached files (its manifest and MTP head), read at the load's commit."""
     if os.path.isabs(repo_id) or repo_id.count("/") != 1:
         return None
     kwargs = {"token": token}
@@ -64,8 +63,7 @@ def training_manifest(
     revision = None,
     local_files_only = False,
 ) -> Optional[dict]:
-    """The manifest the training run wrote, when its drafter is still complete on disk. `token` is
-    the credential the checkpoint was loaded with (a private Hub adapter)."""
+    """token is the credential the checkpoint was loaded with, for a private Hub adapter."""
     if checkpoint_dir and not os.path.isdir(checkpoint_dir):
         checkpoint_dir = _hub_adapter_snapshot(checkpoint_dir, token, revision, local_files_only)
     if not checkpoint_dir or not os.path.isdir(checkpoint_dir):
@@ -93,7 +91,6 @@ def _engines(manifest: dict) -> dict:
 
 
 def clear_stale(directory: str, ggufs: Optional[list[str]] = None) -> None:
-    """Remove a previous export's drafter from a reused folder, so nothing pairs it with this model."""
     info = _read_json(os.path.join(directory, DRAFTER_MANIFEST))
     if not info or info.get("strategy") not in _STRATEGIES:
         return
@@ -110,8 +107,7 @@ def clear_stale(directory: str, ggufs: Optional[list[str]] = None) -> None:
 
 
 def _vllm_command(target: str, spec: dict, hub: bool) -> str:
-    """`vllm serve` for the exported pair. Hub repos: the repo id, after a download when the EAGLE-3
-    drafter sits in a subfolder (vLLM loads a speculative model from a repo id or a local path only)."""
+    """vLLM loads a speculative model only from a repo id or local path, so a Hub subfolder is downloaded first."""
     prefix = ""
     if hub and spec["method"] == "eagle3":
         local = target.rstrip("/").split("/")[-1] or "model"
@@ -168,11 +164,7 @@ def package_merged(
     revision = None,
     local_files_only = False,
 ) -> Optional[dict]:
-    """Write `drafter.json` (and copy the EAGLE-3 drafter) into a merged export. None when the run
-    trained no drafter. `verifier` is what the drafter's config names as its target: the Hub repo on a
-    push, else the base model id (vLLM refuses a local verifier path inside a speculators config, so
-    local serving passes the target explicitly). `allow_mtp` is False for exports that cannot carry
-    a stitched head (compressed-tensors, torchao): only an EAGLE-3 drafter ships with those."""
+    """verifier is the Hub repo on push, else base id; allow_mtp is False for compressed-tensors and torchao."""
     manifest = training_manifest(checkpoint_dir, token, revision, local_files_only)
     if manifest is None or (manifest["strategy"] == "mtp" and not allow_mtp):
         clear_stale(final_dir)
@@ -187,7 +179,7 @@ def package_merged(
         spec = {"method": "mtp", "num_speculative_tokens": steps}
         files: list[str] = []
     elif strategy == "dspark":
-        # llama.cpp only: the GGUF export converts this folder; vLLM has no DSpark proposer.
+        # Only llama.cpp can use DSpark: vLLM has no DSpark proposer.
         _copy_drafter_dir(checkpoint_dir, final_dir, DSPARK_DIRNAME)
         files = [DSPARK_DIRNAME]
         engines = {"vllm": False, "llama_cpp": engines["llama_cpp"]}
@@ -217,12 +209,12 @@ def package_merged(
 
 def eagle3_gguf_name(ggufs: list[str]) -> str:
     stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
-    # `eagle3-` prefix: Studio's model pickers treat it as a drafter companion, not a model.
+    # The eagle3- prefix makes Studio's model pickers treat it as a drafter, not a model.
     return f"eagle3-{stem or 'model'}-F16.gguf"
 
 
 def dspark_gguf_name(ggufs: list[str]) -> str:
-    """Drafter GGUF name without the quant, so detect_dspark_file pairs it with every `<model>.<quant>.gguf`."""
+    """No quant in the name, so detect_dspark_file pairs it with every <model>.<quant>.gguf."""
     stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
     try:
         from utils.gguf_names import GGUF_QUANT_RE
@@ -255,8 +247,7 @@ def convert_dspark_to_gguf(
         "--outfile",
         str(out_path),
     ]
-    # The converter prints tensor names: without PYTHONIOENCODING it encodes them with the ANSI codepage
-    # (or ASCII under a C locale) and dies on a non-ASCII name.
+    # Without PYTHONIOENCODING the converter dies printing non-ASCII tensor names (ANSI codepage or C locale).
     result = subprocess.run(
         cmd,
         capture_output = True,
@@ -281,7 +272,6 @@ def package_gguf(
     revision = None,
     local_files_only = False,
 ) -> tuple[Optional[dict], list[str]]:
-    """The MTP head is in each GGUF; an EAGLE-3 drafter converts against the merged target, or raises."""
     manifest = training_manifest(checkpoint_dir, token, revision, local_files_only)
     engines = _engines(manifest) if manifest else {}
     if manifest is None or not engines["llama_cpp"]:
@@ -359,8 +349,7 @@ def package_lora(
     revision = None,
     local_files_only = False,
 ) -> Optional[dict]:
-    """Carries the manifest with a LoRA export that kept the MTP head, so merges still mark it
-    trained; head_saved overrides the sidecar check (a Hub push saves elsewhere)."""
+    """head_saved overrides the sidecar file check, since a Hub push saves elsewhere."""
     manifest = training_manifest(checkpoint_dir, token, revision, local_files_only)
     if head_saved is None:
         head_saved = os.path.isfile(os.path.join(adapter_dir, "mtp_head.safetensors"))
@@ -387,7 +376,7 @@ def package_lora(
 
 
 def export_drafter_details(output_path: Optional[str]) -> Optional[dict[str, Any]]:
-    """The `drafter` block an export response carries (the frontend contract)."""
+    """The drafter block of an export response is a frontend contract."""
     if not output_path or not os.path.isdir(output_path):
         return None
     info = _read_json(os.path.join(output_path, DRAFTER_MANIFEST))
@@ -402,7 +391,6 @@ def export_drafter_details(output_path: Optional[str]) -> Optional[dict[str, Any
 
 
 def eagle3_sidecar_path(gguf_path: Optional[str]) -> Optional[str]:
-    """The EAGLE-3 drafter GGUF exported next to this GGUF, when its manifest pairs them."""
     info = gguf_drafter_sidecar(gguf_path)
     if not info or info.get("strategy") != "eagle3":
         return None
@@ -415,7 +403,6 @@ def eagle3_sidecar_path(gguf_path: Optional[str]) -> Optional[str]:
 
 
 def gguf_drafter_sidecar(gguf_path: Optional[str]) -> Optional[dict]:
-    """The export manifest next to a GGUF, when it names that GGUF (llama-server launch policy)."""
     if not gguf_path:
         return None
     directory = os.path.dirname(os.path.abspath(gguf_path))

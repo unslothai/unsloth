@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-// HTML artifacts open in the browser; this keeps the chat-side state.
 const autoOpenedArtifactIds = new Set<string>();
 
 export function hasAutoOpenedArtifact(artifactId: string): boolean {
@@ -23,7 +22,6 @@ type ChatArtifactsState = {
   pendingFixPrompt: string | null;
   stageFixPrompt: (prompt: string) => void;
   clearFixPrompt: () => void;
-  // Whether the last React compile found no Node, so every React card can say why.
   reactPreviewUnavailable: boolean;
   setReactPreviewUnavailable: (unavailable: boolean) => void;
 };

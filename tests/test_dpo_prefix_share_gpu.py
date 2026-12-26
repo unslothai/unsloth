@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO prefix share on a real Unsloth model (CUDA).
-
-* Per-sequence chosen / rejected logps and LoRA grads from the shared-prefix forward match the
-  unshared padded forward in fp32 (<= 1e-4 nats per sequence) over many layouts, in train and eval
-  mode, through TRL's fused LM head (TRL >= 1.15) or the plain LM head (older TRL).
-* With training dropout on (LoRA dropout p > 0), the forward stays unshared; eval mode still shares.
-* DPOTrainer (and ORPO / CPO / SimPO where Unsloth patches them) runs the decoder on P + 2C tokens
-  per pair, not 2 (P + C) (fails without the feature), and its losses match
-  UNSLOTH_DPO_PREFIX_SHARE=0 step for step.
-
-Model: UNSLOTH_DPS_TEST_MODEL (default trl-internal-testing/tiny-Qwen3ForCausalLM). fp32 runs pin dense
-attention to SDPA (see _pin_fp32_attention); UNSLOTH_DPS_TEST_REAL_ATTENTION=1 keeps the real backend."""
-
 import gc
 import importlib
 import os
@@ -24,7 +11,7 @@ import pytest
 
 try:
     from real_accelerator import has_real_cuda
-except Exception:  # run as a plain script
+except Exception:
 
     def has_real_cuda():
         import torch
@@ -69,7 +56,7 @@ def loaded():
     g = torch.Generator(device = "cpu").manual_seed(0)
     with torch.no_grad():
         for name, p in model.named_parameters():
-            if "lora_B" in name:  # a non-trivial adapter, so the policy differs from the reference
+            if "lora_B" in name:  # Non-zero lora_B, so the policy differs from the reference.
                 p.copy_((torch.randn(p.shape, generator = g) * 0.02).to(p))
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
@@ -83,13 +70,7 @@ def loaded():
 
 
 def _pin_fp32_attention():
-    """The fp32 comparisons need an fp32 reference. A training forward has no padding mask, so Unsloth's
-    attention takes FlashAttention or xformers when installed; neither has an fp32 kernel on every card
-    (xformers on sm_100+ runs only its fp16 / bf16 flash op), and the fp32 Q / K / V are downcast to
-    bf16 there. The unshared train-mode reference is then bf16-accurate (LoRA grads 6% off an fp64
-    oracle on tiny Qwen3 on a B200), while eval mode keeps the padding mask and SDPA. Pin dense
-    attention to SDPA for fp32 runs; bf16 runs (and UNSLOTH_DPS_TEST_REAL_ATTENTION=1) keep the real
-    backend."""
+    """Pin SDPA for fp32: FlashAttention or xformers may downcast to bf16 and spoil the reference."""
     from unsloth.utils import attention_dispatch as ad
 
     if DTYPE != "float32" or os.environ.get("UNSLOTH_DPS_TEST_REAL_ATTENTION") == "1":
@@ -120,7 +101,6 @@ def _fused_head_available():
 
 
 def _fused(model):
-    """Add TRL's fused LM head when this TRL has one; _logps falls back to the plain head."""
     if not _fused_head_available():
         return False
     from trl.trainer.utils import add_fused_lm_head
@@ -139,8 +119,6 @@ def _batch(
     pad_id,
     spec = None,
 ):
-    """[chosen_0 .. chosen_{B-1}, rejected_0 .. rejected_{B-1}] right-padded rows, the layout of TRL's
-    preference collators, built here so it does not depend on the TRL version."""
     import torch
 
     rows = [None] * (2 * B)
@@ -170,7 +148,7 @@ def _batch(
 
 
 def _plain_head_logps(model, ids, am, labels):
-    """Logps row by row, recomputed in backward, so [rows, L, vocab] logits never all alive."""
+    """Recomputed in backward so [rows, L, vocab] logits are never all alive."""
     import torch
     import torch.utils.checkpoint as checkpoint
 
@@ -249,7 +227,7 @@ def _layouts():
         ("one_token_completions", [(200, 1, 1, 0)], 1),
         ("identical_completions", [(64, 40, "same", 0), (30, 10, 12, 0)], 2),
         ("completions_share_head", [(100, 20, 30, 9)], 1),
-        ("t_exactly_128", [(64, 32, 32, 0)], 1),  # flat T = 128
+        ("t_exactly_128", [(64, 32, 32, 0)], 1),
         ("t_129", [(65, 32, 32, 0)], 1),
         ("rows_cross_128", [(120, 9, 7, 0), (127, 1, 2, 0)], 2),
         ("long", [(900, 300, 280, 0), (1000, 120, 300, 0)], 2),
@@ -275,7 +253,7 @@ def test_logps_and_grads_match_unshared(loaded, name, spec, B, train, monkeypatc
     batch = _batch(rng, B, min(len(tok), 30000), tok.pad_token_id, spec)
     ref, g_ref, n0 = _logps(model, batch, shared = False, train = train)
     got, g_got, n1 = _logps(model, batch, shared = True, train = train)
-    # A/A noise floor of the unshared path: the same rows with 64 more pad columns.
+    # A/A noise floor: the unshared path with 64 more pad columns.
     padded = {
         k: torch.nn.functional.pad(v, (0, 64), value = tok.pad_token_id if k == "input_ids" else 0)
         for k, v in batch.items()
@@ -288,8 +266,7 @@ def test_logps_and_grads_match_unshared(loaded, name, spec, B, train, monkeypatc
     )
     assert n0 == 0 and n1 == 1, (n0, n1)
     err = float((ref - got).abs().max())
-    # fp32 noise: a sum of |logp| ~ 1e3 is not resolved below its ulp (1.2e-4 at 1024 - 2048), and
-    # the unshared forward itself moves by aa_err when only its padding changes.
+    # fp32 cannot resolve a logp sum below its ulp, and padding alone moves the unshared result.
     ulp = float(torch.finfo(torch.float32).eps) * float(ref.abs().max())
     tol = max(TOL, 4 * ulp, 2 * aa_err)
     gerr = max(
@@ -308,7 +285,6 @@ _PREFERENCE_METHODS = ("_compute_loss", "compute_ref_log_probs", "concatenated_f
 
 
 def _preference_trainer(kind):
-    """(trainer class, config class, wrapped method names) of ``kind`` as this TRL exposes it."""
     import trl
 
     name = {"dpo": "DPO", "orpo": "ORPO", "cpo": "CPO", "simpo": "CPO"}[kind]
@@ -335,7 +311,6 @@ def _preference_trainer(kind):
 
 @pytest.mark.parametrize("kind", ["dpo", "orpo", "cpo", "simpo"])
 def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch, kind):
-    """Flip test: without the feature the decoder sees 2B x L tokens per forward."""
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_TOKR", "1.0")
     import torch
@@ -357,7 +332,6 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
     init = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
 
     def pad64(features, collate):
-        # A/A yardstick: 64 more right-pad columns on the completion side (other kernel tiling, same math).
         out = collate(features)
         for key, value in list(out.items()):
             if not (torch.is_tensor(value) and value.dim() == 2):
@@ -399,7 +373,7 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
             per_device_train_batch_size = B,
             gradient_accumulation_steps = 1,
             max_steps = 3,
-            # Not Adam: ~lr * sign(g) amplifies fp32 noise so A/A runs drift by step 3.
+            # Not Adam: ~lr * sign(g) amplifies fp32 noise into A/A drift.
             learning_rate = 1e-3,
             optim = "sgd",
             logging_steps = 1,
@@ -423,7 +397,7 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
             trainer.train()
         finally:
             h.remove()
-            # accelerate leaves the forward wrapped in bf16 autocast; later fp32 tests need the plain one.
+            # accelerate leaves the forward in bf16 autocast; later fp32 tests need it unwrapped.
             trainer.accelerator.unwrap_model(trainer.model, keep_fp32_wrapper = False)
         losses = [x["loss"] for x in trainer.state.log_history if "loss" in x]
         return losses, seen, dps.ENGAGED_COUNT - engaged0
@@ -449,7 +423,7 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
     )
     assert len(base_losses) == len(pg_losses) == 3
     assert e0 == 0 and e1 >= 3, (e0, e1)
-    # Every decoder call but the one verify forward ran on the shared stream (one prompt per pair).
+    # All decoder calls except the one verify forward must run on the shared stream.
     assert min(base_seen) >= 2 * B * (P // 2), base_seen
     assert sum(n > min(base_seen) - B * (P // 2) for n in pg_seen) <= 1, (pg_seen, base_seen)
     if kind == "dpo" and not rounded:
@@ -459,8 +433,7 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
 
 
 def test_training_dropout_keeps_the_forward_unshared(loaded, monkeypatch):
-    """With LoRA dropout (p > 0) in train mode the forward stays unshared: a shared prompt gives
-    chosen and rejected one dropout mask, changing the expected DPO gradient. Eval shares."""
+    """A shared prompt gives chosen and rejected one dropout mask, changing the expected gradient."""
     import torch
     from unsloth.models import dpo_prefix_share as dps
 
@@ -501,7 +474,6 @@ def test_training_dropout_keeps_the_forward_unshared(loaded, monkeypatch):
 
 
 def test_leaky_mask_is_caught(loaded, monkeypatch):
-    """Fault injection: completions that see their sibling must move the logps and trip the verify."""
     import torch
     from unsloth.models import dpo_prefix_share as dps
     from unsloth.utils import prefix_grouper_kernel as pgk
@@ -533,7 +505,6 @@ def test_leaky_mask_is_caught(loaded, monkeypatch):
         err = float((ref - got).abs().max())
         print(f"DPS_FAULT leaky_mask engaged={n} max_abs_logp_err={err:.3e}")
         assert n == 1 and err > 1e-2, err
-        # With the verify on, a fresh backbone flags the leak and falls back to the unshared result.
         monkeypatch.setattr(backbone, dps._VERIFIED, False, raising = False)
         monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
         pgk.clear_block_mask_cache()

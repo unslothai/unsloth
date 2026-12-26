@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only FLUX.2 sd.cpp renders: the server's final latent decodes in torch the way diffusers' FLUX.2 pipelines decode
-it, only where that is allowed, and a decode failure falls back to sd.cpp's own decode."""
-
 from __future__ import annotations
 
 import base64
@@ -56,7 +53,7 @@ def _clean(monkeypatch):
 def _tiny_vae_file(tmp_path, with_config = True):
     torch.manual_seed(0)
     vae = AutoencoderKLFlux2(**_TINY).eval()
-    # Non-trivial batch-norm statistics, so the denormalize step is exercised.
+    # Non-trivial batch-norm statistics exercise the denormalize step.
     vae.bn.running_mean.copy_(torch.randn_like(vae.bn.running_mean) * 0.1)
     vae.bn.running_var.copy_(torch.rand_like(vae.bn.running_var) + 0.5)
     path = tmp_path / "vae" / "diffusion_pytorch_model.safetensors"
@@ -70,7 +67,6 @@ def _tiny_vae_file(tmp_path, with_config = True):
 
 
 def _reference(vae, latent):
-    """Flux2KleinPipeline's post-denoise decode, written against diffusers' own helpers."""
     from diffusers.image_processor import VaeImageProcessor
     from diffusers.pipelines.flux2.pipeline_flux2_klein import Flux2KleinPipeline
 
@@ -96,14 +92,14 @@ def test_decode_matches_the_diffusers_pipeline_decode(tmp_path):
     import numpy as np
 
     diff = np.abs(np.asarray(got[0], dtype = np.int16) - np.asarray(want[0], dtype = np.int16))
-    # channels_last against contiguous fp32: at most one rounding step on a few pixels.
+    # channels_last vs contiguous fp32: at most one rounding step on a few pixels.
     assert diff.max() <= 1 and (diff > 0).mean() < 0.01
     assert tv.STATS["decoded"] == 1
 
 
 def test_decode_without_a_config_uses_the_flux2_defaults(tmp_path, monkeypatch):
     _vae, path = _tiny_vae_file(tmp_path, with_config = False)
-    # No config next to the file: AutoencoderKLFlux2() defaults, which the tiny weights do not fit.
+    # Without a config, AutoencoderKLFlux2() defaults apply, which the tiny weights do not fit.
     with pytest.raises(RuntimeError):
         tv.decode([_as_wire(torch.zeros(1, 32, 2, 2))], path)
 
@@ -408,8 +404,6 @@ def test_a_failed_torch_decode_falls_back_to_the_server_decode(tmp_path):
 
 
 class _WireServer(_Server):
-    """The real client parser on a completed job: a malformed latent response raises inside ``img_gen_latents``."""
-
     def __init__(self, job):
         super().__init__(None)
         self.job = job
@@ -443,7 +437,7 @@ def test_a_malformed_latent_response_falls_back_to_the_server_decode(tmp_path, j
 
 
 def test_a_failed_latent_render_is_not_retried_as_png(tmp_path):
-    # Only a response this client cannot use falls back; a render the server itself failed still raises.
+    # Only an unusable latent response falls back; a render the server itself failed still raises.
     class _Failing(_Server):
         def img_gen_latents(self, payload, **_kw):
             self.calls.append("latent")
@@ -470,7 +464,7 @@ def test_the_server_decode_stays_everywhere_else(tmp_path, monkeypatch, accepts,
 
 
 def test_an_unloadable_decoder_skips_the_latent_request(tmp_path):
-    # A decoder that cannot be built must not cost a render: the server decode runs once, no latent is asked for.
+    # A decoder that cannot be built must not cost a render, so no latent is requested.
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
     Path(state.files.vae).write_bytes(b"not a safetensors file")
@@ -651,7 +645,7 @@ def test_a_stop_during_the_torch_decode_skips_the_rest_of_the_chunk(tmp_path, mo
 
     def _decode(z, **kw):
         decoded.append(z.shape[0])
-        kwargs["cancel"].set()  # Stop pressed while the first image decodes.
+        kwargs["cancel"].set()
         return real(z, **kw)
 
     monkeypatch.setattr(vae, "decode", _decode)

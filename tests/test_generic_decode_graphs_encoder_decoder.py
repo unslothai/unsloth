@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Whisper generate() through decode graphs: plan counts the decoder prompt; tokens match eager, also on new audio."""
-
 import os
 import sys
 import types
@@ -57,7 +55,7 @@ def _gen(
     features,
     new = 12,
 ):
-    # Scores, not only tokens: a random tiny Whisper picks the same tokens for any clip.
+    # A random tiny Whisper picks the same tokens for any clip, so compare scores.
     out = model.generate(
         input_features = features,
         max_new_tokens = new,
@@ -91,7 +89,6 @@ def test_whisper_decode_steps_replay_and_match_eager(host, whisper, monkeypatch)
     assert stats["captures"] >= 1 and stats["replays"] > 0, stats
     assert stats["refusals"] == {}, stats
     assert all(torch.equal(x, y) for x, y in zip(graphed_a, eager_a))
-    # Another clip: transformers builds a new cross-attention cache, so nothing of the first call replays stale.
     graphed_b = _gen(whisper, b)
     assert all(torch.equal(x, y) for x, y in zip(graphed_b, eager_b))
     assert not torch.equal(eager_a[1], eager_b[1])

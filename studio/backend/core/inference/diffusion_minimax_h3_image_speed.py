@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image speed levers, reusing the MiniMax-H3 video ones (same attention layout).
-``UNSLOTH_H3_IMAGE_SPEED=0`` disables all; each also honours its video switch.
-
-Exact: h3_int8_gemm, h3_fused_qkv, h3_strided_attn, h3_shared_qkv_quant, h3_row_mod (AdaLN rows read through the
-row index instead of gathered, eager roundings kept, checked per device; every tier unless the opt-in compile is on,
-UNSLOTH_H3_ROW_MOD=0 turns it off),
-h3_qk_rope (bit-identical to the unfused norm + rope of its rounding, checked per device; on for every tier,
-UNSLOTH_H3_IMAGE_QK_ROPE=0 turns it off; h3_qk_rope_once: the reference kernel's single-rounding rotation, as the video
-denoiser, UNSLOTH_H3_QK_ROPE_ROUNDING=eager keeps diffusers' chain), the _native_flash pin on sm80 / sm89, and on Blackwell cuDNN (UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
-ROCm: MIOpen immediate mode, as the generic image load sets it (exact).
-Tolerance-level: h3_int8_gemm_streamed (the streamed tier's int8 Linears take the int8 GEMM while their weight is on
-the card; not byte-identical to the stock streamed path, the same GEMM the resident tiers run;
-UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps the stock path), h3_fused_swiglu, h3_compiled (opt-in via UNSLOTH_H3_IMAGE_COMPILE=1: workspace
-unmeasured beside the 37.5 GB A100-40 dit_resident peak). The streamed tier gets the attention levers and the
-streamed int8 GEMM; the resident-only ones (fused QKV, fused SwiGLU) need projections that stay on the card."""
+"""MiniMax-H3-Image speed levers; UNSLOTH_H3_IMAGE_SPEED=0 disables them all."""
 
 from __future__ import annotations
 
@@ -26,13 +12,8 @@ from typing import Any, Optional
 SPEED_ENV = "UNSLOTH_H3_IMAGE_SPEED"
 COMPILE_ENV = "UNSLOTH_H3_IMAGE_COMPILE"
 QK_ROPE_ENV = "UNSLOTH_H3_IMAGE_QK_ROPE"
-# "0": the streamed tier's int8 Linears keep the stock dequantize + matmul path
 STREAMED_GEMM_ENV = "UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED"
-# "0": an fp16 load (sm75 / sm70) keeps the stock attention processors (no strided layout, fused q/k norm + RoPE or
-# forced INT8 attention)
 FP16_STRIDED_ENV = "UNSLOTH_H3_IMAGE_FP16_STRIDED"
-# "0": a ROCm load whose Q / K / V are native RDNA W8A8 Linears keeps the stock attention processors (no shared
-# rotation + act quant across Q / K / V)
 RDNA_SHARED_QKV_ENV = "UNSLOTH_H3_IMAGE_RDNA_SHARED_QKV"
 LEVERS_ATTR = "_unsloth_h3_speed_levers"
 _RESIDENT_PLACEMENTS = ("resident", "dit_resident")
@@ -74,8 +55,7 @@ def compile_enabled() -> bool:
 
 
 def image_qk_rope_enabled(resident: bool = False) -> bool:
-    """Fused q/k norm + rope on every tier (resident is ignored: the op is bit-exact to its rounding's unfused math
-    and falls back to it where its device check fails); UNSLOTH_H3_IMAGE_QK_ROPE=0 disables it."""
+    """``resident`` is ignored: the op is bit-exact to the unfused math of its rounding."""
     value = (os.environ.get(QK_ROPE_ENV) or "").strip().lower()
     return value not in ("0", "off", "false", "no")
 
@@ -101,20 +81,20 @@ def _unwrap(pads: list, keep: Any = None) -> int:
 
 
 def _fuse_qkv(transformer: Any, logger: Any) -> int:
-    """fuse_h3_qkv_ needs bare projections: unwrap, fuse, re-pad so the int8 path keeps its row multiple."""
+    """fuse_h3_qkv_ needs bare projections."""
     from .diffusion_minimax_h3_image import wrap_row_multiple
     from .video_minimax_h3_attn import fuse_h3_qkv_
 
     pads = [p for p in _row_pads(transformer) if p[1] in ("to_q", "to_k", "to_v")]
     _unwrap(pads)
-    # the parent holds the projection; a wrapper still holding it keeps the source alive until pass end (OOM at 32 GB)
+    # A wrapper still holding the projection keeps its source alive until the pass ends (OOM at 32 GB).
     for _parent, _leaf, wrapper in pads:
         wrapper._modules.pop("inner", None)
     try:
         fused = fuse_h3_qkv_(transformer, logger = logger)
     finally:
         for parent, leaf, wrapper in pads:
-            if leaf in parent._modules:  # left unfused
+            if leaf in parent._modules:
                 wrapper._modules["inner"] = parent._modules[leaf]
                 setattr(parent, leaf, wrapper)
     for parent, _leaf, _wrapper in pads:
@@ -139,10 +119,7 @@ def install_h3_image_speed(
     int8_policy: Any = None,
     attention_backend: Optional[str] = None,
 ) -> tuple:
-    """Engage the levers after placement, before the first forward; returns the engaged names, never raises.
-    ``int8_policy``: the load's ``diffusion_int8_attention.Int8Policy`` (its ``on`` forces the INT8 kernel like the
-    env switch ``1``, its ``off`` keeps it off). ``attention_backend``: the load's attention pick; an explicit one other
-    than SageAttention replaces the automatic pick here (SageAttention is the DiT blocks' checkpoint route)."""
+    """Call after placement, before the first forward; returns the engaged names, never raises."""
     levers: list = []
     _rocm_miopen_immediate(device, logger)
     try:
@@ -182,8 +159,7 @@ def _on_rocm(device: Any) -> bool:
 
 
 def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
-    """As the generic image load (this one never reaches ``apply_speed_optims``); process-global, so not under the
-    speed switch. Also seeds the shipped MIOpen user db before H3-Image's first conv locks MIOpen's db path."""
+    """Process-global, so not under the speed switch; must run before the first conv locks MIOpen's db path."""
     if not _on_rocm(device):
         return False
     try:
@@ -199,9 +175,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
-
     streamers = [
         s
         for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
@@ -222,9 +196,7 @@ def int8_gemm_route(
     keeps_parameters: bool = False,
     streamed_gemm: bool = True,
 ) -> Optional[str]:
-    """Which int8 GEMM a placement gets: "resident" (``h3_int8_gemm``, with the fused QKV / SwiGLU levers),
-    "streamed" (``h3_int8_gemm_streamed``, taken per call while the weight is on the card), or None (stock path).
-    ``keeps_parameters``: the DiT streamer copies into the same parameters, or streams nothing."""
+    """``keeps_parameters``: the DiT streamer copies into the same parameters, or streams nothing."""
     if fp16_contract:
         return None
     if placement in _RESIDENT_PLACEMENTS:
@@ -305,12 +277,12 @@ def _install(
 
     from .diffusion_minimax_h3_image import _module_dtype
 
-    # the block stack's dtype: the fp32 embedders and heads come first in the parameter order
+    # The block stack's dtype: the fp32 embedders and heads come first in parameter order.
     dtype = _module_dtype(transformer, skip_fp32 = True)
     target = types.SimpleNamespace(device = dev.type, dtype = dtype, torch_device = str(dev))
     from .diffusion_minimax_h3_image import explicit_attention_pick
 
-    # an explicit pick replaces the automatic one; SageAttention is the DiT blocks' own route (install_checkpoint_attention)
+    # SageAttention is installed by the DiT blocks' own route (install_checkpoint_attention).
     pick = explicit_attention_pick(attention_backend)
     request = attention_backend if pick not in (None, "sage") else None
     backend = select_attention_backend(target, request, speed_active = True)
@@ -318,15 +290,13 @@ def _install(
         backend = h3_attention_backend(backend, requested = request, target = target)
     except Exception:  # noqa: BLE001 - keep the generic pick
         pass
-    # an explicit kernel that cannot run keeps the automatic pick (and so the strided processors + QK-RoPE)
     fallback = explicit_pick_fallback(target, request, speed_active = True)
     if fallback is not None:
         try:
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
-    # The generic shared QKV kernels bypass the fp16 contract. The native-default processor
-    # can share the input inside the fp32 epilogue path without bypassing any rescale.
+    # The generic shared QKV kernels bypass the fp16 contract; the native-default processor does not.
     strided = _enabled(STRIDED_ATTN_ENV) and (not fp16_contract or fp16_strided_enabled())
     engaged = apply_attention_backend(
         pipe,
@@ -343,14 +313,10 @@ def _install(
     from . import diffusion_int8_attention as int8_attention
 
     fused = engaged in ("_native_cudnn", "_native_flash")
-    # fp16 cards have no fused kernel to pin (cuDNN / flash SDPA need sm80): the strided layout calls native SDPA
-    # unwrapped, the kernel the stock processor reaches through diffusers, with the fused q/k norm + RoPE
+    # fp16 cards have no fused kernel to pin: cuDNN / flash SDPA need sm80.
     native_default = (
         fp16_contract and not engaged and pick not in ("native", "sdpa") and not _on_rocm(dev)
     )
-    # ROCm with native RDNA W8A8 Q / K / V: the strided processor calls the stock processor's own dispatch (any
-    # backend: flash_attn, native SDPA), with the stock q/k norm + RoPE, so only the shared Q / K / V rotation + act
-    # quant differs, and that is each Linear's own kernel on the same codes (bit-identical)
     rdna_qkv = False
     if (
         not (fused or native_default)
@@ -360,9 +326,8 @@ def _install(
     ):
         from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
         rdna_qkv = rdna_native_qkv(transformer)
-    # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
-    # ROCm: fused q/k norm + RoPE over the stock dispatch, in eager rounding, so an exact kernel keeps stock's bytes
+    # ROCm: fused q/k norm + RoPE in eager rounding, so an exact kernel keeps stock's bytes.
     rocm_qk = (
         not (fused or native_default or int8_forced)
         and not fp16_contract
@@ -371,7 +336,6 @@ def _install(
         and image_qk_rope_enabled(resident)
         and rocm_qk_rope_enabled()
     )
-    # bf16 (no native RDNA Q / K / V): only the q/k norm + RoPE changes, each projection keeps its own forward
     rocm_stock = rocm_qk and not rdna_qkv
     if (
         (fused or native_default or int8_forced or rdna_qkv or rocm_stock)
@@ -427,8 +391,7 @@ def _install(
             levers.append("h3_row_mod")
             from .diffusion_minimax_h3_image_batch import install_batched_row_mod
             install_batched_row_mod(transformer)
-    # the streamed GEMM keeps the swapped Linears and their parameters (the pinned streamer copies into them), so the
-    # fused SwiGLU serves there too; per call it runs stock while a weight is off the card (producer_linear)
+    # The streamed GEMM keeps the swapped Linears' parameters, so the fused SwiGLU serves there too.
     if "h3_int8_gemm" in levers or "h3_int8_gemm_streamed" in levers:
         from .video_minimax_h3_ffn import install as install_ffn
         if install_ffn(transformer, device = dev, logger = logger):

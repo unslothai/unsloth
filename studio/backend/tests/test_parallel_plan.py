@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""parallel_plan.py on spoofed hosts and models, with this checkout's capability table."""
-
 from __future__ import annotations
 
 import os
@@ -20,15 +18,13 @@ _REPO_UNSLOTH = os.path.abspath(
 
 @pytest.fixture(autouse = True)
 def _core_from_this_checkout(monkeypatch):
-    """Read Unsloth's parallel modules from this repository, not whatever unsloth is installed."""
-
     def _core_file(*parts):
         path = os.path.join(_REPO_UNSLOTH, *parts)
         return path if os.path.isfile(path) else None
 
     monkeypatch.setattr(pp, "_core_file", _core_file)
     monkeypatch.setattr(pp, "_CORE_MODULES", {})
-    # An unsloth_zoo before one-expert shards (2 experts per rank), whatever zoo is installed.
+    # Pretend unsloth_zoo predates one-expert shards (2 experts per rank).
     monkeypatch.setattr(pp, "_zoo_one_expert_shards", lambda: False, raising = False)
     monkeypatch.delenv("UNSLOTH_EP_ONE_EXPERT_SHARD", raising = False)
     monkeypatch.delenv("UNSLOTH_PARALLEL_AUTO_EP", raising = False)
@@ -96,7 +92,7 @@ def test_one_gpu_is_single_and_unpinned():
     assert plan["mode"] == "single"
     assert plan["launcher"] == "single_process"
     assert plan["world_size"] == 1 and plan["spec"] is None
-    assert plan["gpu_ids"] is None  # start-time auto selection still picks, as before
+    assert plan["gpu_ids"] is None
 
 
 def test_fits_each_gpu_is_ddp_over_all():
@@ -123,7 +119,7 @@ def test_does_not_fit_sharded_is_legacy_layer_split():
 def test_auto_prefers_ddp_and_needs_an_expert_size_for_expert_parallel():
     without = pp.plan({"parallel_mode": "auto"}, _host(2, ep = False), _model(need = 6.0, moe = True))
     assert without["mode"] == "ddp"
-    # A model that fits takes DDP; without an expert weight figure Automatic never picks expert parallel.
+    # Without an expert weight figure, Automatic never picks expert parallel.
     with_ep = pp.plan({"parallel_mode": "auto"}, _host(2, ep = True), _model(need = 6.0, moe = True))
     assert with_ep["mode"] == "ddp" and with_ep["spec"] == "dp=2", with_ep
     big = pp.plan(
@@ -249,7 +245,7 @@ def test_custom_spec_checks_the_world():
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": "dp=2,tp=2"}, four, _model())
     assert plan["spec"] == "dp=2,tp=2" and plan["world_size"] == 4
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": "tp=2"}, four, _model())
-    assert plan["world_size"] == 4  # dp fills the world
+    assert plan["world_size"] == 4
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "custom", "parallel_spec": "dp=2,tp=2"}, _host(2), _model())
     assert err.value.payload["code"] == "parallel_world_mismatch"
@@ -287,7 +283,7 @@ def test_gpu_ids():
         pp.plan({"parallel_mode": "ddp", "gpu_ids": [0]}, _host(2), _model())
     assert err.value.payload["code"] == "parallel_not_enough_gpus"
     single = pp.plan({"parallel_mode": "single"}, _host(gpus = [_t4(0, 3.0), _t4(1, 14.0)]), _model())
-    assert single["gpu_ids"] == [1]  # the freest card
+    assert single["gpu_ids"] == [1]
 
 
 def test_mixed_gpus_warn():
@@ -348,7 +344,7 @@ def test_duplicate_gpu_ids_are_refused():
 
 
 def test_explicit_gpus_keep_layer_split_without_multi_process():
-    # Today an explicit [0, 1] splits layers across both even when one would do; auto keeps that off Linux.
+    # An explicit [0, 1] splits layers across both even when one would do.
     host = _host(2, reason = "Windows has no NCCL ...", platform = "windows")
     plan = pp.plan({"parallel_mode": "auto", "gpu_ids": [0, 1]}, host, _model(need = 6.0))
     assert plan["mode"] == "layer_split" and plan["gpu_ids"] == [0, 1]
@@ -384,7 +380,6 @@ def test_custom_spec_checks_installed_axes():
 
 
 def test_compute_capability_comes_from_the_run_gpus():
-    # A T4 (sm 7) beside two sm 8 cards: a run on the sm 8 cards is judged on sm 8.
     gpus = [dict(_t4(0), sm = 7), dict(_t4(1), sm = 8), dict(_t4(2), sm = 8)]
     host = _host(gpus = gpus)
     host["sm"] = None
@@ -395,7 +390,7 @@ def test_compute_capability_comes_from_the_run_gpus():
 
 
 def test_hybrid_model_traits_reach_core():
-    # Core refuses cp x tp on hybrid (linear attention) models; the planner must forward the trait.
+    # Core refuses cp x tp on hybrid (linear attention) models.
     four = _host(4)
     pp.plan({"parallel_mode": "custom", "parallel_spec": "tp=2,cp=2"}, four, _model())
     with pytest.raises(pp.ParallelPlanError) as err:
@@ -430,8 +425,7 @@ def _mixed_host(**extra):
 
 
 def test_mixed_gpus_train_alone_on_the_card_that_holds_the_run():
-    # RTX 6000 Ada 48 GB + RTX 3090 24 GB, Qwen3-4B full fine-tune (~31.7 GB): FSDP2 ran out of memory on
-    # the 3090 at step 1; the 48 GB card trains it alone.
+    # RTX 6000 Ada 48 GB + RTX 3090 24 GB: FSDP2 ran out of memory on the 3090.
     plan = pp.plan(
         {"parallel_mode": "auto"}, _mixed_host(), _model(need = 31.7, shard = 16.8, mode = "full")
     )
@@ -447,7 +441,7 @@ def test_mixed_gpus_train_alone_on_the_card_that_holds_the_run():
 
 
 def test_one_card_is_not_pinned_on_a_mask_that_cannot_be_narrowed():
-    # GPUs visible by UUID: /start refuses a plan that pins a subset, so Automatic does not pick one card.
+    # With GPUs visible by UUID, /start refuses a plan that pins a subset.
     plan = pp.plan(
         {"parallel_mode": "auto"}, _mixed_host(pins_gpu_ids = False), _model(need = 31.7, shard = 16.8)
     )
@@ -501,7 +495,6 @@ def test_hunyuan_v1_moe_takes_ep_when_picked_and_auto_keeps_ddp():
     assert explicit["mode"] == "ep" and explicit["spec"] == "ep=2", explicit
     rows = {r["mode"]: r for r in explicit["modes"]}
     assert rows["ep"]["available"], rows["ep"]
-    # Automatic takes DDP when the model fits.
     auto = pp.plan({"parallel_mode": "auto"}, host, model)
     assert auto["mode"] == "ddp" and auto["spec"] == "dp=2", auto
 
@@ -520,7 +513,7 @@ def test_gpt_oss_qlora_plans_ep_like_16bit():
         _model(need = 6.0, moe = True, family = "gpt_oss", mode = "qlora"),
     )
     assert qlora["mode"] == "ep" and qlora["spec"] == "ep=2", qlora
-    # A pre-quantized repo name is 4-bit even when the request leaves load_in_4bit off.
+    # A pre-quantized repo name is 4-bit even with load_in_4bit off.
     named = pp.plan(
         {"parallel_mode": "ep", "model_name": "unsloth/gpt-oss-20b-unsloth-bnb-4bit"},
         ep_host,
@@ -546,7 +539,7 @@ def test_gpt_oss_qlora_plans_ep_like_16bit():
 def test_bare_switch_in_a_custom_layout_reads_as_one():
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": "fsdp, cp=2"}, _host(2), _model())
     assert plan["spec"] == "fsdp=1,cp=2"
-    # A bare size is not a switch: "tp" must not quietly mean tp=1 (two data-parallel replicas).
+    # A bare "tp" must not quietly mean tp=1.
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "custom", "parallel_spec": "tp"}, _host(2), _model())
     assert err.value.payload["code"] == "parallel_bad_spec"
@@ -597,14 +590,14 @@ def test_unpinned_layer_split_shows_no_per_gpu_figure():
     host = _host(2, gpus = [{**_t4(i), "total_gb": 24.0, "free_gb": 15.0} for i in range(2)])
     plan = pp.plan({"parallel_mode": "auto"}, host, model)
     assert plan["mode"] == "layer_split", plan["reason"]
-    # Unpinned, the start-time selection picks the cards: no per-GPU figure until the count is known.
+    # Unpinned, the GPU count is unknown until start, so there is no per-GPU figure.
     assert plan["estimate"]["per_gpu_gb"]["layer_split"] is None
     pinned = pp.plan({"parallel_mode": "layer_split", "gpu_ids": [0, 1]}, host, model)
     assert pinned["estimate"]["per_gpu_gb"]["layer_split"] == 16.4
 
 
 def test_the_cell_gate_is_left_to_the_load():
-    # An explicit backend no longer runs Core's cell gate at plan time: the load knows the model's traits.
+    # Core's cell gate is left to the load, which knows the model's traits.
     olmoe = _model(moe = True, family = "olmoe")
     plan = pp.plan(
         {"parallel_mode": "custom", "parallel_spec": "cp=2,cp_backend=ulysses"}, _host(2), olmoe
@@ -612,7 +605,7 @@ def test_the_cell_gate_is_left_to_the_load():
     assert plan["spec"] == "cp=2,cp_backend=ulysses"
 
 
-# Routed experts per MoE block of real checkpoints Studio can pick expert parallel for.
+# Routed experts per MoE block of real checkpoints.
 _FAMILY_EXPERTS = {
     "mixtral": 8,
     "llama4": 16,

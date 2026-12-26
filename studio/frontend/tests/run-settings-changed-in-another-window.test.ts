@@ -18,8 +18,7 @@ const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLE
 
 const MODEL = "unsloth/Qwen3-0.6B-GGUF";
 
-// Single-store scenarios reuse a captured payload to simulate a fresh edit
-// in another tab. The two-store race below delivers the original events as-is.
+// Bump the revision to simulate a fresh edit.
 let fixtureRevision = 0;
 function deliver(newValue: string | null): void {
   const edit = newValue && JSON.parse(newValue);
@@ -1430,9 +1429,125 @@ test("another tab changes the MCP default without switching off draft apps", asy
   useChatRuntimeStore.setState({ params: { ...state().params, checkpoint } });
   state().selectMcpServers(["telegram"]);
   localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
-  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: 1, nonce: 1 }));
+  localStorageFake.set("unsloth_chat_pills_by_model", JSON.stringify({ [checkpoint]: { mcpEnabledForChat: false } }));
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false", checkpoint, revision: Number.MAX_SAFE_INTEGER - 1, nonce: 1 }));
   assert.equal(state().mcpEnabledForChat, true);
   assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
   state().resetDraftChatSettings();
   assert.equal(state().mcpEnabledForChat, false);
+});
+
+test("apps picked in another tab reach an untouched New chat as that list, not every app", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().resetDraftChatSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["notion"]));
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "true");
+  deliver(JSON.stringify({
+    key: CHAT_MCP_ENABLED_KEY, raw: "true", checkpoint: state().params.checkpoint,
+    revision: Number.MAX_SAFE_INTEGER - 1, nonce: 2,
+  }));
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["notion"]);
+});
+
+test("MCP switched off in another tab keeps an app list this tab has not sent yet", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  state().selectMcpServers(["telegram", "notion"]);
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  await flushPendingChatSettings();
+  const sent = Object.assign({}, ...settingsHttp.puts);
+  assert.deepEqual(sent.mcpChatServerIds, ["telegram", "notion"]);
+  assert.equal(sent.mcpEnabledForChat, undefined);
+});
+
+test("turning MCP on tells other tabs when only this model had it off", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setMcpEnabledForChat(true);
+  useChatRuntimeStore.setState({ mcpEnabledForChat: false });
+  assert.equal(localStorageFake.get(CHAT_MCP_ENABLED_KEY), "true");
+  localStorageFake.delete(CROSS_WINDOW_EDIT_KEY);
+  state().setMcpEnabledForChat(true);
+  assert.equal(JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "null")?.key, CHAT_MCP_ENABLED_KEY);
+});
+
+test("the last app unchecked in another tab outlives settings that were still loading", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().resetDraftChatSettings();
+  await flushPendingChatSettings();
+  settingsHttp.settings = { mcpEnabledForChat: true, mcpChatServerIds: ["telegram"] };
+  useChatRuntimeStore.setState({ settingsHydrated: false });
+  settingsHttp.hold();
+  const hydrate = state().hydratePersistedSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", "[]");
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydrate;
+  assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), "[]");
+  assert.equal(state().mcpChatServerIds, undefined);
+});
+
+test("a New chat whose model keeps MCP off still gets the apps picked in another tab", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["telegram"]));
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  localStorageFake.set("unsloth_chat_pills_by_model", JSON.stringify({ quiet: { mcpEnabledForChat: false } }));
+  useChatRuntimeStore.setState({ params: { ...state().params, checkpoint: "quiet" }, mcpEnabledForChat: false });
+  state().resetDraftChatSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["notion"]));
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "true");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "true", checkpoint: "another-model" }));
+  assert.equal(state().mcpEnabledForChat, false);
+  state().setMcpEnabledForChat(true);
+  assert.deepEqual(state().mcpChatServerIds, ["notion"]);
+  assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), JSON.stringify(["notion"]));
+});
+
+test("an MCP edit from another tab brings its own app list", async () => {
+  const { CHAT_MCP_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  localStorageFake.delete(CROSS_WINDOW_EDIT_KEY);
+  state().selectMcpServers(["notion", "docs"]);
+  const sent = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "{}");
+  assert.equal(sent.apps, JSON.stringify(["notion", "docs"]));
+  state().resetDraftChatSettings();
+  localStorageFake.set("unsloth_chat_mcp_server_ids", JSON.stringify(["older"]));
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "true", apps: JSON.stringify(["linear"]) }));
+  assert.deepEqual(state().mcpChatServerIds, ["linear"]);
+  assert.equal(localStorageFake.get("unsloth_chat_mcp_server_ids"), JSON.stringify(["linear"]));
+});
+
+test("MCP turned on in another tab before either tab loaded the app list keeps that list", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const state = useChatRuntimeStore.getState;
+  localStorageFake.set("unsloth_chat_mcp_server_ids", "[]");
+  localStorageFake.set(CHAT_MCP_ENABLED_KEY, "false");
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  state().resetDraftChatSettings();
+  await flushPendingChatSettings();
+  localStorageFake.delete("unsloth_chat_mcp_server_ids");
+  settingsHttp.settings = { mcpEnabledForChat: false, mcpChatServerIds: ["telegram"] };
+  useChatRuntimeStore.setState({ settingsHydrated: false });
+  settingsHttp.hold();
+  const hydrate = state().hydratePersistedSettings();
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "true", apps: null }));
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydrate;
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
 });

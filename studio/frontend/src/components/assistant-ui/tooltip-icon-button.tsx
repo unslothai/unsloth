@@ -25,8 +25,7 @@ export const TooltipIconButton = forwardRef<
   TooltipIconButtonProps
 >(({ children, tooltip, side = "bottom", className, tooltipClassName, ...rest }, ref) => {
   return (
-    // No grace area: the label is wider than the icon, so the path to it covers the next icon in
-    // a row and kept this label up (and that icon's away) while the pointer rested there.
+    // No grace area: the path to a wide label covers the next icon.
     <Tooltip disableHoverableContent={true}>
       <TooltipTrigger asChild={true}>
         <Button

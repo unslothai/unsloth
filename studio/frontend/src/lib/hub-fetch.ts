@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The adapter and relays take the Unsloth session; a relay forwards the HF token in
- * `X-HF-Authorization`. */
-
 import {
   getHfDatasetsServerBase,
   getHfEndpoint,
@@ -19,7 +16,7 @@ import {
   noteHfTokenRejected,
 } from "@/lib/hf-token-rejection";
 
-// Set by the relay on the endpoint's own answers, whose 401 is about the HF token.
+// The relay sets this on upstream answers, whose 401 is about the HF token.
 const UPSTREAM_HEADER = "X-Hub-Upstream";
 
 function requestUrl(input: Parameters<typeof fetch>[0]): string {
@@ -30,7 +27,6 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
       : input.url;
 }
 
-/** As fetch does, `init.headers` replaces a Request input's own. */
 function requestHeaders(input: Parameters<typeof fetch>[0], init: RequestInit): Headers {
   if (init.headers !== undefined) return new Headers(init.headers);
   return new Headers(
@@ -62,7 +58,6 @@ function withHubAuth(
   return { ...init, headers };
 }
 
-/** ModelScope's relay drops the HF token, so it is excluded. */
 function sentHfToken(
   input: Parameters<typeof fetch>[0],
   init: RequestInit,
@@ -74,7 +69,6 @@ function sentHfToken(
   return token || null;
 }
 
-/** Explicit headers, so a Request input's Authorization cannot come back later. */
 function withoutHfToken(input: Parameters<typeof fetch>[0], init: RequestInit): RequestInit {
   const headers = requestHeaders(input, init);
   headers.delete("Authorization");
@@ -110,13 +104,12 @@ function isHubRefusal(response: Response, url: string): boolean {
   return isProxiedHubUrl(url) ? response.headers.has(UPSTREAM_HEADER) : !takesSession(url);
 }
 
-/** A 403/404 still means the token was read; a refused token gets 401. */
+/** A 403/404 still means the token was read. */
 function tokenAccepted(response: Response, url: string): boolean {
   if (isProxiedHubUrl(url) && !response.headers.has(UPSTREAM_HEADER) && !response.ok) return false;
   return response.ok || response.status === 403 || response.status === 404;
 }
 
-/** Per endpoint or datasets server, so one Hub's refusal never skips the token on another. */
 export function hubRejectionScope(url?: string): string {
   const endpoint = getHfEndpoint();
   let target = endpoint;
@@ -139,7 +132,6 @@ function urlOrigin(url: string): string {
   }
 }
 
-/** Optional: its network error must not replace the first answer. */
 async function probe(
   input: Parameters<typeof fetch>[0],
   init: RequestInit,
@@ -148,7 +140,6 @@ async function probe(
   try {
     return await fetchWithSession(input, init, url);
   } catch (error) {
-    // The caller's abort or timeout is the answer, not a failed probe.
     const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
     if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
       throw error;
@@ -157,8 +148,7 @@ async function probe(
   }
 }
 
-// Asking a rate-limited Hub again only extends the limit: until its window ends, a 429 answers
-// every request to that origin's bucket (API, /resolve/ downloads, pages) without a network call.
+// A 429 blocks its bucket locally, since asking again extends the limit.
 const RATE_LIMIT_DEFAULT_MS = 60_000;
 const RATE_LIMIT_MAX_MS = 10 * 60_000;
 const rateLimitedUntil = new Map<string, number>();
@@ -172,7 +162,6 @@ function credentialMark(token: string | null): string {
   return hash.toString(16);
 }
 
-/** Per upstream service (a relay counts as its upstream), bucket and credential: a new token is a new limit. */
 function rateLimitBucket(
   input: Parameters<typeof fetch>[0],
   init: RequestInit,
@@ -214,7 +203,6 @@ function rateLimitWindowMs(response: Response): number {
   return Math.min(Math.max(ms, 1000), RATE_LIMIT_MAX_MS);
 }
 
-/** Test hook: forget every rate-limit window. */
 export function resetHubRateLimits(): void {
   rateLimitedUntil.clear();
 }
@@ -233,7 +221,6 @@ export async function fetchHub(
         statusText: "Too Many Requests",
         headers: { "Retry-After": String(Math.ceil(left / 1000)) },
       });
-      // Errors built from response.url read as the Hub's own 429.
       Object.defineProperty(local, "url", { value: requestUrl(input) });
       return local;
     }
@@ -253,16 +240,14 @@ async function fetchHubOnce(
   const url = requestUrl(input);
   const hfToken = sentHfToken(input, init, url);
   const retryable = hfToken !== null && isRetryableRead(input, init);
-  // Already refused this session, so ask anonymously.
   const scope = hubRejectionScope(url);
   const skipToken = retryable && isHfTokenRejected(hfToken, scope);
   const started = hfTokenRejectionMark();
   let response = await fetchWithSession(input, skipToken ? withoutHfToken(input, init) : init, url);
   if (skipToken && !response.ok && [401, 403, 404].includes(response.status)) {
-    // Retry the token in case the refusal was transient.
     const withToken = await probe(input, init, url);
     if (withToken) {
-      // Keep the token's answer: an anonymous 404 would be cached as a missing repo.
+      // Keep the token's reply: an anonymous 404 gets cached.
       void response.body?.cancel().catch(() => undefined);
       if (tokenAccepted(withToken, url)) clearHfTokenRejected(scope);
       response = withToken;
@@ -270,7 +255,7 @@ async function fetchHubOnce(
   } else if (retryable && !skipToken && tokenAccepted(response, url)) {
     clearHfTokenRejected(scope);
   } else if (retryable && !skipToken && isHubRefusal(response, url)) {
-    // A valid token gets 404 for a hidden repo, so this 401 is a refused token.
+    // A valid token gets 404 for a hidden repo, so 401 means refused.
     const anonymous = await probe(input, withoutHfToken(input, init), url);
     if (anonymous?.ok) {
       void response.body?.cancel().catch(() => undefined);
@@ -280,7 +265,6 @@ async function fetchHubOnce(
       void anonymous?.body?.cancel().catch(() => undefined);
     }
   }
-  // The relay's own 502 means it could not reach the endpoint.
   if (response.status === 502 && !response.headers.has(UPSTREAM_HEADER) && isProxiedHubUrl(url)) {
     throw new TypeError("The Hub endpoint could not be reached.");
   }

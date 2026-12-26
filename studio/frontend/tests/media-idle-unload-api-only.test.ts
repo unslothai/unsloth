@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The API-only switch must render without chat idle unload, or the media TTL row is stuck paused.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -29,7 +27,7 @@ test("it is still reachable from the chat TTL alone", () => {
 });
 
 test("the KV-save option renders without the chat TTL", () => {
-  // It also saves the chat KV before an image or video model takes the GPU, so no guard.
+  // It also saves chat KV before an image or video model takes the GPU, so no guard.
   const file = ts.createSourceFile("s.tsx", SECTION, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
   let row: ts.Node | undefined;
   const visit = (node: ts.Node): void => {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Account boundaries shared by model services and inference routes."""
-
 from __future__ import annotations
 
 import re
@@ -105,7 +103,7 @@ def managed_account() -> bool:
 
 
 def account_scope() -> str | None:
-    """None keeps legacy install-wide scope; any managed-account record scopes owner work too."""
+    """None keeps install-wide scope; any managed-account record scopes owner work too."""
     if not is_owner_context():
         return current_account_id()
     return current_account_id() if policy.installation_has_managed_accounts() else None
@@ -139,15 +137,13 @@ def media_generation(modality: str):
 
 
 _generation_holders: dict[str, list[str]] = {}
-# Requests sharing a slot holder's call (a coalesced image batch renders every member under the leader's slot):
-# (account, stopped) per member, counted as holders until stopped, so the leader cannot unload or evict under them.
+# Riders share a holder's call and count as holders until stopped, so the leader cannot evict them.
 _generation_riders: dict[str, list[tuple[str, Callable[[], bool]]]] = {}
 _slot_riders: ContextVar[tuple] = ContextVar("media_slot_riders", default = ())
 
 
 @contextmanager
 def slot_riders(riders: Iterable[tuple[Optional[str], Callable[[], bool]]]):
-    """Bind the members of the call about to take a generation slot; ``media_generation_slot`` registers them."""
     token = _slot_riders.set(tuple(riders))
     try:
         yield
@@ -156,7 +152,7 @@ def slot_riders(riders: Iterable[tuple[Optional[str], Callable[[], bool]]]):
 
 
 def _holders_locked(modality: str) -> list[str]:
-    """Call with ``_generation_lock`` held: the slot holders and the live riders of their calls."""
+    """Call with _generation_lock held."""
     holders = _generation_holders.get(modality)
     if not holders:
         return []
@@ -166,7 +162,7 @@ def _holders_locked(modality: str) -> list[str]:
 
 @contextmanager
 def media_generation_slot(modality: str):
-    """Entered only with the slot held, so a queued request is not the running one."""
+    """Enter only with the slot held, so a queued request is not the running one."""
     account_id = current_account_id()
     riders = []
     if os.environ.get("UNSLOTH_IMAGE_BATCH_RIDER_GUARD", "1") != "0":
@@ -196,7 +192,6 @@ def media_generation_slot(modality: str):
 
 
 def foreign_slot_holders(modality: str, account_id: Optional[str]) -> bool:
-    """Another account holds ``modality``'s slot or rides the call holding it."""
     with _generation_lock:
         return any(holder != account_id for holder in _holders_locked(modality))
 
@@ -217,8 +212,7 @@ def generation_is_mine(modality: str) -> bool:
 
 
 def generation_is_foreign(modality: str, riders: bool = False) -> bool:
-    # account_scope, not login mode: a deactivated account's job keeps running and stays foreign.
-    # ``riders``: eviction guards only; Stop and progress still key on the slot holder (a leader keeps its own view).
+    # account_scope, not login mode: a deactivated account's job stays foreign. riders=True: eviction guards only.
     if account_scope() is None:
         return False
     account_id = current_account_id()
@@ -233,7 +227,6 @@ def generation_is_foreign(modality: str, riders: bool = False) -> bool:
 
 
 def foreign_media_generations(account_id: str) -> int:
-    """Other accounts' image and video work, tracked outside ``active_generations``."""
     total = 0
     with _generation_lock:
         for modality, counts in _generation_accounts.items():
@@ -249,7 +242,6 @@ def foreign_media_generations(account_id: str) -> int:
 
 
 def _video_holders(video: object) -> set:
-    """Accounts with a clip in the running video job: its own, and those riding its shared denoise."""
     holders: set = set()
     if video is None:
         return holders
@@ -263,9 +255,7 @@ def _video_holders(video: object) -> set:
     return holders
 
 
-# A failed load leaves the previous model resident, still owned by its account.
 _prior_resident_accounts: dict[str, tuple[str, frozenset[str]]] = {}
-# What each publish displaced, so a load that never commits can restore it.
 _uncommitted_resident: dict[str, tuple] = {}
 _uncommitted_components: dict[str, tuple] = {}
 
@@ -284,12 +274,11 @@ def note_resident_account(modality: str, *references: str) -> None:
         _resident_accounts[modality] = (current_account_id(), frozenset(references))
 
 
-# Admits a media load and scans for one at retirement, so neither slips between the other's steps.
+# Guards media load admission and retirement scans, so neither slips between the other's steps.
 media_load_lock = threading.Lock()
 
 
 def require_live_account() -> None:
-    """A tombstoned or disabled account starts nothing and shares nothing."""
     if managed_account():
         from core.training.account_jobs import account_is_retired
         from state import active_generations
@@ -301,7 +290,6 @@ def require_live_account() -> None:
 
 
 def admit_media_load(modality: str, start, *references: str):
-    """Start a load under the retirement scan's lock, so a tombstoned account starts none."""
     with media_load_lock:
         require_live_account()
         result = start()
@@ -310,7 +298,6 @@ def admit_media_load(modality: str, start, *references: str):
 
 
 def retire_media_load(modality: str, account_id: str, engine) -> bool:
-    """Tear down ``engine``'s in-flight load when ``account_id`` started it; True when one was."""
     with media_load_lock:
         resident = _resident_accounts.get(modality)
         if engine is None or resident is None or resident[0] != account_id:
@@ -321,13 +308,12 @@ def retire_media_load(modality: str, account_id: str, engine) -> bool:
         return True
 
 
-# Accounts sharing the resident: its loader plus every account whose matching load reused it.
+# The resident's loader plus every account whose matching load reused it.
 _resident_sharers: dict[str, set[str]] = {}
 _sharers_lock = threading.Lock()
 
 
 def publish_resident(modality: str, *references: str) -> None:
-    """A new resident: recorded as before, with its loader as the only sharer."""
     if not policy.installation_has_managed_accounts():
         return
     require_live_account()
@@ -337,11 +323,10 @@ def publish_resident(modality: str, *references: str) -> None:
 
 
 def join_resident(modality: str) -> None:
-    """A matching load reused the resident: the caller shares it from now on."""
     if not policy.installation_has_managed_accounts():
         return
     require_live_account()
-    # Seed the loader only with no record (pre-accounts); an empty one means it was retired.
+    # Seed the loader only when there is no record; an empty set means it was retired.
     loader = _resident_loader(modality)
     with _sharers_lock:
         if modality not in _resident_sharers and loader is not None:
@@ -350,7 +335,7 @@ def join_resident(modality: str) -> None:
 
 
 def _resident_loader(modality: str) -> str | None:
-    """The publish record (zero-VRAM residents drop the GPU claim), else the GPU claim."""
+    """The publish record comes first: zero-VRAM residents drop the GPU claim."""
     recorded = _resident_accounts.get(modality)
     if recorded is not None:
         return recorded[0]
@@ -360,7 +345,6 @@ def _resident_loader(modality: str) -> str | None:
 
 
 def shares_resident_with_others(modality: str) -> bool:
-    """Whether release_shared_resident would drop the caller's share, without dropping it."""
     if not policy.installation_has_managed_accounts():
         return False
     account_id = current_account_id()
@@ -370,7 +354,7 @@ def shares_resident_with_others(modality: str) -> bool:
 
 
 def release_shared_resident(modality: str) -> bool:
-    """Drop the caller's share while others keep the model; False leaves the share for a real unload."""
+    """False leaves the caller's share in place for a real unload."""
     if not policy.installation_has_managed_accounts():
         return False
     account_id = current_account_id()
@@ -383,13 +367,11 @@ def release_shared_resident(modality: str) -> bool:
 
 
 def clear_resident(modality: str) -> None:
-    """The backend was torn down; the next load publishes afresh."""
     with _sharers_lock:
         _resident_sharers.pop(modality, None)
 
 
 def retire_resident_shares(account_id: str) -> None:
-    """A deactivated or deleted account shares nothing; other sharers keep the model."""
     from core.inference import model_slots
 
     model_slots.retire_account(account_id)
@@ -407,7 +389,6 @@ _resident_components: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 def note_resident_components(modality: str, primary: str, *references: str) -> None:
-    """A generation on a shared resident must clear its base repo and baked adapters too."""
     if policy.installation_has_managed_accounts():
         _uncommitted_components[modality] = (
             current_account_id(),
@@ -421,7 +402,7 @@ def note_resident_components(modality: str, primary: str, *references: str) -> N
 
 
 def restore_resident_metadata(modality: str) -> bool:
-    """Undo a failed load's records; no-op once another load took residency."""
+    """No-op once another load took residency."""
     if not policy.installation_has_managed_accounts():
         return False
     account_id = current_account_id()
@@ -449,7 +430,6 @@ def restore_resident_metadata(modality: str) -> bool:
 
 
 def _resident_outside_allowlist(modality: str | None) -> bool:
-    """A resident the owner has since taken off the caller's list is no longer the caller's."""
     if modality is None or model_allowlist() is None:
         return False
     recorded = _resident_accounts.get(modality)
@@ -503,7 +483,7 @@ def hidden_resident_response():
 
 
 def hidden_chat_status_response():
-    """The chat status shape (``loaded`` is a list there), with nothing of the resident."""
+    """Chat status shape (`loaded` is a list there), revealing nothing about the resident model."""
     return JSONResponse(content = {"loaded": [], "loading": [], "yours": False})
 
 
@@ -616,7 +596,6 @@ def _remember_public_verdict(name: str, public: bool) -> None:
 
 
 def adopt_unnamed_public_proofs(endpoint: str) -> None:
-    """Name proofs recorded before proofs carried their endpoint after the one that recorded them."""
     with _public_lock:
         verdicts = _load_public_verdicts()
         unnamed = [name for name in verdicts if "|" not in name]
@@ -644,7 +623,7 @@ def _hub_public_answer(
     *,
     endpoint: str | None = None,
 ) -> bool | None:
-    """True when the Hub says public, False for private/gated/missing, None when unaskable."""
+    """None means the Hub could not be asked."""
     from core.inference.hub_replay import always_live
 
     try:
@@ -718,7 +697,6 @@ def repo_is_public(
 
 
 def _hub_probe_targets(references, repo_type: str, grants: set[str]) -> set[str]:
-    """Distinct repo ids ``model_visible`` would ask the Hub about, cheapest checks first."""
     candidates = {}
     for reference in references:
         if not isinstance(reference, str) or not reference:
@@ -761,7 +739,7 @@ def _hub_probe_targets(references, repo_type: str, grants: set[str]) -> set[str]
 
 
 def _warm_public_repos(repo_ids: set[str], repo_type: str) -> None:
-    """Probe unknown repos concurrently; helpers are joined so none outlives the request."""
+    """Helpers are joined so none outlives the request."""
     if len(repo_ids) < 2:
         return
     pending = deque(repo_ids)
@@ -795,7 +773,7 @@ def _grant_key(repo_id: str, repo_type: str) -> str:
 
 
 def model_grants() -> set[str]:
-    """This account's grants only; absent or malformed records confer no access."""
+    """Absent or malformed records confer no access."""
     path = studio_db_path()
     if not path.is_file():
         return set()
@@ -813,7 +791,6 @@ def model_grants() -> set[str]:
 
 
 def record_model_grant(repo_id: str, repo_type: str = "model") -> None:
-    """Record a grant in the initiating account's studio.db; transactional for concurrent writes."""
     if not managed_account() or not repo_id:
         return
     from core.training.account_jobs import account_is_retired
@@ -861,7 +838,7 @@ _allowlists_lock = threading.Lock()
 
 
 def model_allowlist() -> tuple[str, ...] | None:
-    """The caller's owner-set allowlist (#11650); ``None`` = every model, as before."""
+    """None means every model is allowed (#11650)."""
     if not managed_account():
         return None
     account_id = current_account_id()
@@ -969,7 +946,7 @@ def _cached_repo(path: Path) -> tuple[str, str] | None:
 
 
 def _is_own_shared_blob(path: Path, cached: tuple[str, str], resolved: Path) -> bool:
-    """Hub >= 1.32 stores Xet files once per cache: snapshot -> repo blob -> <cache>/blobs/<hash[:2]>/<hash>."""
+    """Hub >= 1.32 Xet layout: snapshot -> repo blob -> <cache>/blobs/<hash[:2]>/<hash>."""
     hop, last_in_repo = path, None
     for _ in range(8):
         if not hop.is_symlink():
@@ -992,7 +969,6 @@ def _is_own_shared_blob(path: Path, cached: tuple[str, str], resolved: Path) -> 
 
 
 def cached_model_repo(reference: str) -> str | None:
-    """Recover a resident's Hub identity only from a verified model-cache path."""
     from utils.hf_cache_settings import known_hf_hub_caches
     from utils.paths.path_utils import is_network_or_device_path
 
@@ -1022,7 +998,7 @@ def model_visible(
     repo_type: str = "model",
     offline: bool = False,
 ) -> bool:
-    """Grants cover repo ids and cache snapshot/file spellings; other local paths stay private."""
+    """Grants cover repo ids and cache snapshot/file paths; other local paths stay private."""
     if not managed_account():
         return True
     if not isinstance(reference, str) or not reference:
@@ -1091,8 +1067,7 @@ def _served_mirror(repo_id: str) -> Optional[str]:
 
 
 def listed_adapters(identifier) -> list[str]:
-    """The adapters an X-LoRA adapter_config.json lists: PEFT opens each by path or Hub id, past the
-    checks that cover only the adapter and its base."""
+    """PEFT opens each adapter an X-LoRA config lists, by path or Hub id, past the adapter and base checks."""
     config = None
     try:
         path = Path(str(identifier)).expanduser()
@@ -1123,7 +1098,6 @@ def listed_adapters(identifier) -> list[str]:
 
 
 def require_listed_adapters_access(identifier) -> None:
-    """A managed account may load an X-LoRA adapter only if it may load every adapter it lists."""
     if managed_account():
         for entry in listed_adapters(identifier):
             require_model_access(entry)
@@ -1133,8 +1107,7 @@ _MAX_ADAPTER_CHAIN = 4
 
 
 def require_adapter_chain_access(base) -> None:
-    """A base that carries its own adapter_config.json makes transformers load the model named there:
-    a managed account must be allowed every model along that chain, not only the first base."""
+    """transformers follows a base's own adapter_config.json, so every model in the chain is checked."""
     if not managed_account() or not isinstance(base, str) or not base.strip():
         return
     from utils.models.model_config import get_base_model_from_lora_identifier
@@ -1200,7 +1173,6 @@ def require_media_model_access(request) -> None:
 
 
 def require_model_allowed(reference) -> None:
-    """The allowlist alone, for routes that fetch a Hub model without the visibility gate."""
     if not isinstance(reference, str) or model_allowlist() is None:
         return
     reference = reference.strip()
@@ -1217,7 +1189,7 @@ def _row_reference(row):
 
 
 def filter_model_rows(rows, *, repo_type: str = "model"):
-    """Filter after shared scans/caches; never store a caller's filtered catalog globally."""
+    """Never store a caller's filtered catalog globally."""
     if not managed_account():
         return rows
     grants = model_grants()
@@ -1232,7 +1204,6 @@ def filter_model_rows(rows, *, repo_type: str = "model"):
 
 
 def private_directory(path: str, folder: str) -> str:
-    """Rebase import-time owner defaults; refuse account-external scans."""
     if not managed_account():
         return path
     from utils.paths.path_utils import is_network_or_device_path
@@ -1281,7 +1252,7 @@ def authorize_download(repo_id: str, repo_type: str, hf_token) -> None:
 def require_media_references(request) -> None:
     from utils.paths.path_utils import is_network_or_device_path
 
-    # Before the resolve()/is_dir() calls below: touching a share path is already an outbound SMB sign-in.
+    # Before resolve()/is_dir(): touching a share path is already an outbound SMB sign-in.
     fields = (
         "model_path",
         "gguf_filename",
@@ -1315,8 +1286,7 @@ def require_media_references(request) -> None:
 
 
 def media_component_file_references(request) -> list[str | None]:
-    """What each supplied text-encoder / VAE file loads: a resolved local path or the Hub ``owner/repo``. None for a
-    relative path with no local ``model_path`` to resolve against. Mirrors ``parse_component_file``."""
+    """None for a relative path with no local model_path. Mirrors parse_component_file."""
     supplied = getattr(request, "text_encoder_file", None)
     supplied = [supplied] if isinstance(supplied, str) else list(supplied or ())
     vae_file = getattr(request, "vae_file", None)
@@ -1366,7 +1336,6 @@ def resident_components(status: dict, modality: str | None = None) -> list[str]:
 
 
 def require_media_generation_access(status: dict, modality: str | None = None) -> None:
-    """Recheck the actual resident before a cache-only generation reuses it."""
     if managed_account() and status.get("loaded"):
         for reference in resident_components(status, modality):
             require_model_access(reference)
@@ -1402,7 +1371,6 @@ def require_media_adapters(request) -> None:
 
 
 def media_adapter_references(request) -> list[str]:
-    """Resolve catalog aliases to the repo or path each adapter loads."""
     references: list[str] = []
     loras = getattr(request, "loras", None)
     controlnet = getattr(request, "controlnet", None)

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA on a native FSDP2 chunked GGUF load refuses with fsdp2_load's message, not PEFT's shape mismatch.
-Each case runs in a fresh interpreter on this checkout (bare packages, as the gloo ranks do)."""
+"""Each case runs in a fresh interpreter on this checkout, with bare packages."""
 
 import os
 import subprocess

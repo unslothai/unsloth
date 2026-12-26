@@ -339,8 +339,6 @@ function ModelStatusChips({
     unslothSupport.status === "unsupported" &&
     !unslothSupport.supportedIn;
   const showVllm = !isDataset && unslothSupport.supportedIn === "vllm";
-  // The format-unsupported chip already explains itself; this one covers the
-  // supported-format model a chat-only host still can't run.
   const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
   const showVram = !isDataset && vramInfo && !isGguf;
   const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
@@ -683,8 +681,7 @@ export const ModelInspector = memo(function ModelInspector({
   const paramsLabel = model.totalParams
     ? formatCompact(model.totalParams)
     : "N/A";
-  // Media models use a separate runtime, so the llama.cpp memory estimate does
-  // not describe their load.
+  // The llama.cpp memory estimate does not describe media-runtime loads.
   const mediaTask = taskForMediaPick(model.pipelineTag, model.task);
   const mediaPage = studioPageForTask(mediaTask ?? undefined);
   const audioPage =

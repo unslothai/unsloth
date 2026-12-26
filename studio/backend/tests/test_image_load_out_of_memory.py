@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""System memory runs out while a quantised part of an image model loads: an error, never the full-size download.
-Full-size files on disk still load. A missing quantised file, or a full graphics card (the full-size denoiser may still run
-offloaded), still falls back to the download."""
-
 from __future__ import annotations
 
 import pytest
@@ -208,7 +204,6 @@ def test_the_piece_by_piece_build_does_not_go_on_to_the_whole_denoiser(monkeypat
 @pytest.mark.parametrize("at", ["digest", "read"])
 @pytest.mark.parametrize("exc, kept", [(PAGE_FILE, True), (MemoryError(), True), (CARD, False)])
 def test_a_shortage_does_not_condemn_the_saved_torchao_copy(monkeypatch, tmp_path, at, exc, kept):
-    """The full-size files it was built from are on disk, so the load goes on with them and the copy stays."""
     import hashlib
     import json
 
@@ -236,7 +231,6 @@ def test_a_shortage_does_not_condemn_the_saved_torchao_copy(monkeypatch, tmp_pat
 
 
 def test_a_full_page_file_does_not_hide_a_quantized_files_header(monkeypatch, tmp_path):
-    """Hidden, a saved copy was thrown away and a cached text encoder counted as unusable."""
     from core.inference.prequant_safetensors import (
         UNSLOTH_FORMAT_KEY,
         UNSLOTH_METADATA_KEY,

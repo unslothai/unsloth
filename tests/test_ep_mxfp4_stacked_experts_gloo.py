@@ -156,7 +156,7 @@ def _zoo_backend():
 
 
 def _base(seed = 0, set_param = None):
-    """`set_param`: set each raw packed tensor of a meta stack as transformers' loader does (one call per tensor)."""
+    """set_param sets each raw packed tensor of a meta stack, one call per tensor, as transformers does."""
     from unsloth_zoo.mxfp4_stacked_experts import Mxfp4StackedExperts
 
     mod = _remote()
@@ -192,8 +192,6 @@ def _base(seed = 0, set_param = None):
 
 
 def _load_cut(tpn, mesh):
-    """_base under expert parallel loading's converter cut (tp_native._ep_packed_load): each tensor transformers sets
-    goes through _cut_converter_stack, so a rank keeps only its experts once a stack is complete."""
     owner = object()
     info = {
         "owner": owner,
@@ -451,7 +449,6 @@ def test_ep_mxfp4_stacked_experts_match_one_process(load_cut):
             assert shape[0] == E // 2, (name, shape)
         assert r["bitwise"], "a rank's packed experts are not the one-process stack's rows"
         if load_cut:
-            # Expert parallel loading keeps this rank's half of both packed stacks of both layers, not every expert.
             cut = r["cut"]
             assert cut["stacks"] == 4, cut
             assert cut["held"] * 2 == cut["whole"], cut

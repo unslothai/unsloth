@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sidecar reserve across several cards: per-card shares, draft pins, split modes, host KV."""
-
 from __future__ import annotations
 
 import inspect
@@ -26,17 +24,14 @@ def _studio_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     for k in ("CUDA_VISIBLE_DEVICES", "LLAMA_ARG_DEVICE", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_RPC"):
         monkeypatch.delenv(k, raising = False)
-    # A discrete host on every runner, class-level budget reads included.
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
-    # These price the sidecar reserve over llama.cpp's own 1024 MiB margin; the small-card
-    # Auto trim of that margin has its own tests (test_auto_fit_target_trim.py).
+    # Zero the small-card Auto trim so reserves sit on llama.cpp's 1024 MiB margin.
     monkeypatch.setattr(lc, "_auto_fit_target_trim_mib", lambda *_a, **_k: 0.0)
 
 
 @pytest.fixture
 def _pci_ids(monkeypatch):
-    """Studio's GPU ids are nvidia-smi's PCI indices and no mask needs a UUID resolver."""
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
     monkeypatch.setattr(B, "_smi_uuid_mask_order", staticmethod(lambda: None))
     monkeypatch.setattr(B, "_visibility_mask_is_unmappable", staticmethod(lambda: False))
@@ -44,7 +39,6 @@ def _pci_ids(monkeypatch):
 
 @pytest.fixture
 def _budget(monkeypatch, _pci_ids):
-    """A 30% VRAM budget, so each card gets its own --fit-target margin."""
     monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.3)
     monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset())
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
@@ -55,8 +49,7 @@ def _band(m, lo, hi):
 
 
 def test_multi_gpu_cuda_does_not_broadcast_the_reserve(tmp_path):
-    """A scalar --fit-target applies to every device: adding the whole sidecar to it would
-    withhold the sidecar on each card and push target layers to the host."""
+    """A scalar --fit-target applies to every device."""
     backend, gguf = h.cuda_backend(tmp_path, memory = TWO)
     cmd = h.dspark(backend, gguf, tmp_path)
     assert h.last(cmd, "--model-draft") == str(tmp_path / "dspark-model-Q8_0.gguf")
@@ -141,9 +134,9 @@ def test_a_launch_left_on_two_cards_reserves_each_cards_share(tmp_path):
 @pytest.mark.parametrize(
     "memory, extras",
     [
-        # 30,000 of 40,000 MiB free: three quarters of the ~8.3 GiB reserve on card 0.
+        # 30,000 of 40,000 MiB free: card 0 takes three quarters of the reserve.
         (((0, 30_000, 30_000), (1, 10_000, 10_000)), []),
-        # The drafter inherits the target's --tensor-split even on equally free cards.
+        # The drafter inherits the target's --tensor-split.
         (TWO, ["--tensor-split", "3,1"]),
     ],
     ids = [
@@ -158,7 +151,6 @@ def test_draft_shares_three_to_one(tmp_path, memory, extras):
 
 
 def test_a_small_card_beside_a_large_one_is_not_over_reserved(tmp_path):
-    """A broadcast of the large card's share (~7.6 GiB) would exceed the 8,000 MiB card."""
     backend, gguf = h.cards(tmp_path, ((0, 80_000, 80_000), (1, 8_000, 8_000)))
     big, small = h.margins(h.dspark(backend, gguf, tmp_path))
     assert big >= 1024 + 7 * 1024
@@ -166,7 +158,6 @@ def test_a_small_card_beside_a_large_one_is_not_over_reserved(tmp_path):
 
 
 def test_per_device_margins_follow_an_inherited_mask_order(tmp_path, monkeypatch):
-    """CUDA_VISIBLE_DEVICES=1,0 makes physical 1 the child's device 0."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
     backend, gguf = h.cards(tmp_path, ((0, 30_000, 30_000), (1, 10_000, 10_000)))
     first, second = h.margins(h.dspark(backend, gguf, tmp_path))
@@ -190,9 +181,9 @@ def _three_blocks(
 @pytest.mark.parametrize(
     "extras, bands",
     [
-        # Equal cards: blocks 0-1 below 2/4, block 2 at it, so two on card 0 and one on card 1.
+        # Blocks 0-1 fall below 2/4 and block 2 sits at it: two on card 0, one on card 1.
         ([], [(5, 6), (2, 3)]),
-        # 3:2 keeps every block under 0.6 of n_layer + 1, so all three on card 0.
+        # 3:2 keeps every block under 0.6 of n_layer + 1: all three on card 0.
         (["--tensor-split", "3,2"], [(8, 9), (0, 1)]),
     ],
 )
@@ -204,14 +195,12 @@ def test_draft_shares_follow_llama_cpps_whole_layer_split(tmp_path, extras, band
 
 
 def test_the_output_card_keeps_the_draft_compute_buffers_without_a_block(tmp_path):
-    """A 3:2 split gives the output card no block, yet the draft still runs on it."""
     backend, gguf = _three_blocks(tmp_path)
     _big, small = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--tensor-split", "3,2"]))
     assert small >= 1024 + _COMPUTE_FLOOR
 
 
 def test_the_output_card_keeps_the_whole_vocabulary_graph(tmp_path):
-    """Borrowed-vocabulary draft logits are sized on the output card, not block shares."""
     backend, gguf = _three_blocks(tmp_path, graph_gib = 3)
     _big, small = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--tensor-split", "3,2"]))
     assert small >= 1024 + _COMPUTE_FLOOR + 3 * 1024
@@ -225,8 +214,7 @@ def test_a_split_that_leaves_the_last_card_out_keeps_the_graph_on_the_used_one(t
 
 
 def test_the_graph_follows_the_targets_output_layer_not_the_drafters(tmp_path):
-    """DSpark borrows the target's output tensor: with one target block and a 3:2 split the
-    target's output layer (index 1 of 2 units = 0.5 < 0.6) is on card 0, so the graph is too."""
+    """DSpark borrows the target's output tensor, so the graph follows its layer."""
     backend, gguf = _three_blocks(tmp_path, graph_gib = 3, target_layers = 1)
     used, idle = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--tensor-split", "3,2"]))
     assert used >= 1024 + 3 * 1024 + 4 * 1024
@@ -234,7 +222,7 @@ def test_the_graph_follows_the_targets_output_layer_not_the_drafters(tmp_path):
 
 
 def test_a_draft_with_its_own_head_keeps_its_graph_on_its_own_output_card(tmp_path, monkeypatch):
-    """Same split, but the draft owns its head: its output layer (3 / 4 = 0.75) is on card 1."""
+    """The draft owns its head: its output layer (3/4 = 0.75) is on card 1."""
     monkeypatch.setattr(lc, "_sidecar_borrows_output", lambda path: False)
     backend, gguf = _three_blocks(tmp_path, graph_gib = 3, target_layers = 1)
     _used, out = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--tensor-split", "3,2"]))
@@ -265,7 +253,6 @@ def test_an_owned_head_is_reserved_on_its_output_card(tmp_path, monkeypatch):
 
 
 def test_a_row_split_places_whole_draft_layers_like_a_layer_split(tmp_path):
-    """--split-mode row assigns blocks to devices like a layer split (llama-model.cpp)."""
     (tmp_path / "row").mkdir()
     backend, gguf = _three_blocks(tmp_path / "row")
     row = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--split-mode", "row"]))
@@ -284,14 +271,12 @@ def test_the_underscore_tensor_split_spelling_places_the_draft(tmp_path):
 
 
 def test_a_tensor_split_launch_gets_no_per_device_reserve(tmp_path):
-    """--split-mode tensor folds cards into one meta device; no per-card --fit-target applies."""
     backend, gguf = _three_blocks(tmp_path)
     margins = h.margins(h.dspark(backend, gguf, tmp_path, extra_args = ["--split-mode", "tensor"]))
     assert all(m < 2048 for m in margins), margins
 
 
 def test_shares_follow_each_cards_free_memory_past_its_own_margin(tmp_path):
-    """A user margin of 20,000 MiB leaves card 0 about 4 GB for weights against card 1's 23 GB."""
     backend, gguf = h.cards(tmp_path)
     margins = h.margins(
         h.dspark(backend, gguf, tmp_path, extra_args = ["--fit-target", "20000,1024"])
@@ -303,7 +288,7 @@ def test_shares_follow_each_cards_free_memory_past_its_own_margin(tmp_path):
 
 @pytest.mark.parametrize("order, per_card", [("FASTEST_FIRST", False), ("PCI_BUS_ID", True)])
 def test_per_card_shares_need_a_provable_device_order(tmp_path, monkeypatch, order, per_card):
-    """nvidia-smi keys free memory by PCI order, so per-card shares need PCI_BUS_ID ordering."""
+    """nvidia-smi keys free memory by PCI order."""
     monkeypatch.setenv("CUDA_DEVICE_ORDER", order)
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
     monkeypatch.setattr(B, "_smi_uuid_mask_order", staticmethod(lambda: None))
@@ -315,8 +300,7 @@ def test_per_card_shares_need_a_provable_device_order(tmp_path, monkeypatch, ord
 def test_torch_ordinals_in_another_order_than_the_child_get_no_positional_reserve(
     tmp_path, monkeypatch, parent_order, reserved
 ):
-    """No nvidia-smi: the ids are torch ordinals in the parent's CUDA_DEVICE_ORDER, while a
-    GPU pick pins the child to PCI_BUS_ID."""
+    """Without nvidia-smi, ids follow the parent's CUDA_DEVICE_ORDER; a GPU pick pins PCI_BUS_ID."""
     monkeypatch.setenv("CUDA_DEVICE_ORDER", parent_order)
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
@@ -332,7 +316,6 @@ def test_the_order_check_is_one_helper_for_planning_and_spawn(monkeypatch):
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
     monkeypatch.delenv("CUDA_DEVICE_ORDER", raising = False)
     backend = B()
-    # Unset is CUDA's default, FASTEST_FIRST.
     assert backend._positional_child_order_unproven({}) is False
     assert backend._positional_child_order_unproven({"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}) is False
     assert backend._positional_child_order_unproven({"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}) is True
@@ -390,7 +373,6 @@ def test_a_scalar_user_margin_is_broadcast_under_per_device_shares():
     [
         # A short list sets only the entries it names; the rest keep the earlier value.
         (["--fit-target", "4096", "--fit-target", "2048,3072"], {}, "3048,4072,5096"),
-        # The env applies first, the argv after it.
         ([], {"LLAMA_ARG_FIT_TARGET": "4096"}, "5096,5096,5096"),
         (["--fit-target", "2048"], {"LLAMA_ARG_FIT_TARGET": "4096,4096,8192"}, "3048,3048,3048"),
         (["--fit-target=2048,3072"], {"LLAMA_ARG_FIT_TARGET": "8192"}, "3048,4072,9192"),
@@ -413,10 +395,8 @@ def test_per_device_margins_follow_llama_cpps_update_order(user, env, want):
 @pytest.mark.parametrize(
     "user, base, reserve, per_device, by_device, want",
     [
-        # The smaller card's lower margin is not raised to the scalar.
         ([], 4000, 5000, [5000, 500], [4000, 1000], "9000,1500"),
         (["--fit-target", "2048"], 1024, 100, [100, 100], [1024, 4096], "2148,4196"),
-        # A child masked to the smaller card carries that card's own margin.
         ([], 4000, 5000, None, [1000], "6000"),
     ],
     ids = [
@@ -461,7 +441,7 @@ def test_each_card_keeps_its_budget_margin_under_the_reserve(tmp_path, _budget):
 
 @pytest.mark.parametrize("main_gpu", [[], ["--main-gpu", "1"]])
 def test_split_mode_none_keeps_the_other_cards_margins(tmp_path, _budget, main_gpu):
-    """llama.cpp keeps only devices[main_gpu]; the reserve goes in entry 0 for any main card."""
+    """llama.cpp keeps only devices[main_gpu]; the reserve goes in entry 0."""
     extras = ["--split-mode", "none", *main_gpu]
     base = _base_margins(tmp_path, extra_args = extras)
     backend, gguf = h.cards(tmp_path, _MIXED)
@@ -472,7 +452,6 @@ def test_split_mode_none_keeps_the_other_cards_margins(tmp_path, _budget, main_g
 
 
 def test_one_local_card_with_rpc_gets_no_broadcast_reserve(tmp_path, _budget):
-    """A scalar margin is broadcast to the remote devices too."""
     extras = ["--rpc", "10.0.0.2:50052"]
     (tmp_path / "base").mkdir()
     backend, gguf = h.cuda_backend(tmp_path / "base", memory = _MIXED[:1])
@@ -510,7 +489,6 @@ def test_a_draft_pinned_to_another_vulkan_device_is_not_reserved_on_the_target(
 
 @pytest.mark.parametrize("draft_device, reserved", [("Vulkan0", True), ("Vulkan1", False)])
 def test_a_stale_device_extra_does_not_decide_the_draft_device(tmp_path, draft_device, reserved):
-    """gpu_ids=[0] owns placement and strips the stale --device Vulkan1 at emission."""
     backend, gguf = h.cuda_backend(tmp_path, memory = TWO, vulkan = True)
     extras = ["--device", "Vulkan1", "--device-draft", draft_device]
     cmd = h.dspark(backend, gguf, tmp_path, gpu_ids = [0], extra_args = extras)
@@ -556,7 +534,6 @@ def test_an_inherited_target_device_decides_the_draft_pin(tmp_path, monkeypatch,
 @pytest.mark.parametrize(
     "argv, devices, on_target",
     [
-        # The masked child's device 0 is the target.
         (["--spec-draft-device", "CUDA0"], None, True),
         (["--spec-draft-device", "CUDA1"], None, False),
         # A companion widening: the target is --device CUDA0, the drafter its CUDA1.
@@ -623,8 +600,7 @@ def test_split_mode_none_narrows_an_inherited_device_list_at_planning(
 
 
 def test_planning_drops_an_inherited_split_mode_the_launch_clears(tmp_path, monkeypatch):
-    """A layer launch clears an inherited non-layer LLAMA_ARG_SPLIT_MODE before spawning, so
-    planning must not narrow the target to the main card on it."""
+    """A layer launch clears an inherited non-layer LLAMA_ARG_SPLIT_MODE before spawning."""
     monkeypatch.setenv("LLAMA_ARG_DEVICE", "CUDA0,CUDA1")
     monkeypatch.setenv("LLAMA_ARG_SPLIT_MODE", "none")
     backend, gguf = h.cards(tmp_path)
@@ -676,9 +652,6 @@ def test_the_underscore_split_mode_spelling_is_read(args, want):
     assert lc._extra_args_split_mode(args, {}) == want
 
 
-# The fit-sized report: planning and spawn agree on where a reserve is provable.
-
-
 @pytest.mark.parametrize(
     "extras, caps_fit_target, fit_sized",
     [
@@ -724,7 +697,6 @@ def test_a_multi_device_draft_pin_is_not_reported_as_reserved(tmp_path, pin, res
 
 
 def test_an_unpinned_multi_card_vulkan_launch_gets_no_positional_reserve(tmp_path):
-    """Vulkan orders its devices its own way, so neither planning nor spawn reserves."""
     backend, gguf = h.cards(tmp_path, vulkan = True)
     seen = h.spy_fit_sized(backend)
     cmd = h.dspark(backend, gguf, tmp_path, **MANUAL_AUTO)
@@ -737,9 +709,7 @@ def test_an_unpinned_multi_card_vulkan_launch_gets_no_positional_reserve(tmp_pat
     "extras, vulkan, reserved",
     [
         (["--device-draft", "CUDA2"], False, False),
-        # A repeated target entry leaves the pin's position unknown.
         (["--device", "CUDA0,CUDA1,CUDA0", "--device-draft", "CUDA0"], False, False),
-        # A Vulkan name with no target list to find it in.
         (["--device-draft", "Vulkan0"], True, False),
         (["--device-draft", "CUDA1"], False, True),
         ([*_BOTH, "--device-draft", "CUDA1"], False, True),
@@ -756,7 +726,7 @@ def test_planning_reports_only_a_draft_pin_the_spawn_resolves(tmp_path, extras, 
 
 
 def test_planning_resolves_a_draft_pin_against_studios_vulkan_pin(tmp_path):
-    """gpu_ids on Vulkan reaches the child as --device Vulkan0,Vulkan1 (added after planning)."""
+    """gpu_ids on Vulkan reaches the child as --device, added after planning."""
     backend, gguf = h.cards(tmp_path, vulkan = True)
     seen = h.spy_fit_sized(backend)
     cmd = h.dspark(
@@ -769,10 +739,9 @@ def test_planning_resolves_a_draft_pin_against_studios_vulkan_pin(tmp_path):
 @pytest.mark.parametrize(
     "memory, extras, caps_fit_target",
     [
-        # --rpc devices come first in the child's list: no reserve on one local card.
+        # --rpc devices come first in the child's list.
         (h.ONE, ["--rpc", "10.0.0.2:50052"], True),
         (h.ONE, [], False),
-        # --split-mode none keeps the target on card 0, the drafter on card 1.
         (TWO, ["--split-mode", "none", "--device-draft", "CUDA1"], True),
     ],
 )
@@ -807,7 +776,7 @@ def test_a_dflash_reserve_the_spawn_drops_is_reported_as_missing(tmp_path, monke
 
 
 def test_a_renumbered_companion_pin_is_reported_as_reserved(tmp_path):
-    """gpu_ids [1, 2] masks the child, so the request's CUDA2 arrives there as CUDA1."""
+    """gpu_ids [1, 2] masks the child, so the request's CUDA2 arrives as CUDA1."""
     backend, gguf = h.cards(tmp_path, (*TWO, (2, 24_000, 24_000)))
     seen = h.spy_fit_sized(backend)
     cmd = h.dspark(backend, gguf, tmp_path, gpu_ids = [1, 2], extra_args = ["--device-draft", "CUDA2"])
@@ -817,7 +786,6 @@ def test_a_renumbered_companion_pin_is_reported_as_reserved(tmp_path):
 
 
 def test_the_start_log_shows_the_argv_spawned(tmp_path, monkeypatch):
-    """The per-card reserve is spelled at spawn, so the logged command must be that one."""
     backend, gguf = h.cards(tmp_path)
     messages = h.info_messages(monkeypatch)
     spelled = h.last(h.dspark(backend, gguf, tmp_path), "--fit-target")
@@ -840,8 +808,7 @@ def test_auto_drops_a_drafter_pinned_across_both_target_cards(tmp_path):
     assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
-# Host-resident draft KV (-nkvo) leaves a card's reserve only on positive evidence that
-# the drafter's card is discrete; host memory is an APU's / iGPU's VRAM.
+# Host KV leaves a card's reserve only if the drafter's card is proven discrete.
 
 _DGPU = ["CUDA0", "CUDA1"]
 _VULKAN = ["Vulkan0", "Vulkan1"]
@@ -885,9 +852,7 @@ def test_a_named_card_beside_an_apu_decides_host_kv(tmp_path, monkeypatch, devic
     "listed",
     [_VULKAN, None],
     ids = [
-        # Vulkan Auto drops iGPU 0 before the shared-card set is built: unknown, not discrete.
         "test_a_vulkan_igpu_auto_filtered_out_keeps_host_kv",
-        # No --list-devices answer: the planned discrete card says nothing about the child's.
         "test_an_override_the_build_does_not_list_keeps_host_kv",
     ],
 )
@@ -913,7 +878,6 @@ def test_a_one_card_draft_pin_on_the_discrete_card_leaves_host_kv_out(tmp_path, 
 
 @pytest.mark.parametrize("devices, left_out", [("CUDA1,CUDA0", True), ("CUDA0,CUDA1", False)])
 def test_split_mode_none_narrows_to_the_main_card(tmp_path, monkeypatch, devices, left_out):
-    """--split-mode none keeps devices[main_gpu], 0 by default: the first listed card."""
     delta = h.host_kv_delta(
         tmp_path,
         monkeypatch,
@@ -944,8 +908,7 @@ def test_a_mixed_host_narrows_only_through_a_proven_child_order(
 
 
 def test_a_uuid_mask_is_not_read_as_physical_ids(tmp_path, monkeypatch, _pci_ids):
-    """CUDA_VISIBLE_DEVICES=GPU-<dgpu>,GPU-<apu>: the child's CUDA1 is the APU, which
-    _physical_ordinals (numeric masks only) would leave as card 1, the discrete one."""
+    """_physical_ordinals reads numeric masks only, so a UUID mask must not map to physical ids."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-11111111,GPU-00000000")
     delta = h.host_kv_delta(
         tmp_path, monkeypatch, memory = TWO, listed = _DGPU, apu = 0, extras = ["--device", "CUDA1"]
@@ -954,7 +917,6 @@ def test_a_uuid_mask_is_not_read_as_physical_ids(tmp_path, monkeypatch, _pci_ids
 
 
 def test_another_backends_device_name_is_not_read_as_cuda(tmp_path, monkeypatch, _pci_ids):
-    """A CUDA + Vulkan build lists Vulkan1 too, but it is not CUDA card 1."""
     delta = h.host_kv_delta(
         tmp_path,
         monkeypatch,
@@ -967,7 +929,6 @@ def test_another_backends_device_name_is_not_read_as_cuda(tmp_path, monkeypatch,
 
 
 def test_an_all_discrete_host_needs_no_ordinal_mapping(tmp_path, monkeypatch, _pci_ids):
-    """Control: no shared card anywhere, even under an order the child does not share."""
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     delta = h.host_kv_delta(
         tmp_path, monkeypatch, memory = TWO, listed = _DGPU, apu = None, extras = ["--device", "CUDA1"]

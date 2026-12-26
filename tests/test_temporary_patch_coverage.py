@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Fails on any temporary patch that raised; declining cleanly is a normal return, not a failure."""
 
 import ast
 import gc
@@ -103,7 +89,6 @@ def _collect(injection = ""):
 
 
 def _assert_no_patch_raised(report):
-    """The gate. Fails naming every patch that raised, and with what."""
     failures = []
     for phase in sorted(report):
         for name, exception_type, message in report[phase]["raised"]:
@@ -137,9 +122,6 @@ def test_every_pass_actually_ran_some_patches(_clean_report, phase):
     assert _clean_report[phase][
         "completed"
     ], f"no temporary patch completed in the {phase} pass, so the gate above is vacuous there"
-
-
-# Controls: gate must catch a breaking patch but ignore one that declines on this version.
 
 
 _RAISES = """
@@ -278,7 +260,7 @@ def test_a_repeated_pass_replaces_rather_than_grows_its_phase():
 
 
 def test_a_recorded_failure_does_not_pin_the_frames_it_raised_from():
-    # A raising patch stores an exception whose traceback pins frames; init entry lives forever.
+    # A stored exception's traceback would pin frames, and the init entry lives forever.
     class _Held:
         pass
 

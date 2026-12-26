@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the FLUX.3 Klein Base DiT LoRA trainer family. A random Flux3Transformer2DModel built from a config
-covers the offline checks; a tiny FLUX.3 pipeline folder (hf-internal-testing/tiny-flux3-image-modular's VAE and
-processor, a 32-layer random Qwen3-VL so the real hidden-state layers exist; skipped when unreachable) proves the
-trainer's conditioning and forward reproduce what Studio's FLUX.3 pipeline feeds the transformer, and that a trained
-adapter loads and renders on both the base and the step-distilled pipeline."""
-
 from __future__ import annotations
 
 import json
@@ -64,7 +58,6 @@ def _transformer_cls():
 
 
 def _needs_flux3_pipeline():
-    """Resolving / starting a FLUX.3 run checks the installed diffusers can build it (0.42+); skip where it cannot."""
     from core.inference.diffusion_flux3 import flux3_available
     if not flux3_available():
         pytest.skip("this diffusers cannot build FLUX.3 (needs 0.42+)")
@@ -113,8 +106,7 @@ def _build_tiny_pipe(
     *,
     distilled = False,
 ):
-    """The tiny repo laid out as the official one (processor inside text_encoder/), with a 32-layer encoder so the
-    pipeline's default hidden-state layers (4 ... 32) exist, and a transformer sized to their stacked width."""
+    """The 32-layer encoder makes the pipeline's default hidden-state layers (4 to 32) exist."""
     from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 
     dst.mkdir(parents = True)
@@ -136,7 +128,6 @@ def _build_tiny_pipe(
     if distilled:
         torch.manual_seed(2)
         flow = T(**{**tcfg, "flow_map": True})
-        # The distilled model is the base DiT plus the target-time embedder.
         flow.load_state_dict(base.state_dict(), strict = False)
         base = flow
     base.save_pretrained(dst / "transformer")
@@ -191,9 +182,6 @@ def _render(
     ).images[0]
 
 
-# --- registration -------------------------------------------------------------------------------------------------
-
-
 def test_spec_is_registered_bf16_only_and_routes_to_the_dit_trainer():
     spec = _SPECS[FAMILY]
     assert spec.family == FAMILY and spec.force_bf16
@@ -205,7 +193,6 @@ def test_spec_is_registered_bf16_only_and_routes_to_the_dit_trainer():
     assert spec.latent_shape is not None and spec.decode_latents is not None
     assert spec.save_takes_metadata and spec.training_scheduler is not None
     assert spec.training_mu is None and spec.timestep_density == "none"
-    # The distilled Klein has no trainer: it is a deploy target only.
     assert DISTILLED_FAMILY not in _SPECS
 
 
@@ -232,11 +219,9 @@ def test_train_ui_note_says_where_the_adapter_runs():
 def test_train_ui_pairs_the_base_with_klein():
     from core.training.diffusion_train_common import family_train_infos
 
-    # family_train_infos drops a family whose pipeline the installed diffusers lacks.
     _needs_flux3_pipeline()
     info = next(i for i in family_train_infos() if i["name"] == FAMILY)
     assert info["default_base"] == BASE and info["label"] == "FLUX.3 Klein Base"
-    # The mirror the trainer fetches pairs with Klein's own mirror (both hold the upstream diffusers folders).
     assert info["deploy_bases"] == {
         BASE: KLEIN,
         "unsloth/flux-3-image-klein-base-FP8": "unsloth/flux-3-image-klein-FP8",
@@ -245,7 +230,7 @@ def test_train_ui_pairs_the_base_with_klein():
     assert info["lora_families"] == [FAMILY, DISTILLED_FAMILY]
     from models.training import DiffusionTrainableFamily
 
-    # The info route serves each row through this model, which drops a field it does not declare.
+    # The info route's model drops any field it does not declare.
     assert DiffusionTrainableFamily(**info).lora_families == [FAMILY, DISTILLED_FAMILY]
     for other in family_train_infos():
         if other["name"] != FAMILY:
@@ -310,7 +295,7 @@ def test_the_catalog_offers_a_published_adapter_to_both_families(tmp_path, monke
         {"transformer.single_transformer_blocks.0.attn.to_q.lora_A.weight": torch.zeros(4, 8)},
         str(tmp_path / "tarot.safetensors"),
     )
-    # The resolved fields the sidecar reads, without normalized() (which checks the installed diffusers).
+    # normalized() checks the installed diffusers, so the resolved fields are set directly.
     cfg = DiffusionLoraConfig(
         base_model = BASE,
         data_dir = str(tmp_path),
@@ -321,9 +306,6 @@ def test_the_catalog_offers_a_published_adapter_to_both_families(tmp_path, monke
     _write_lora_sidecar(tmp_path / "tarot.json", cfg, 10)
     families, _w = diffusion_lora._read_lora_sidecar(tmp_path / "tarot.safetensors")
     assert families == (FAMILY, DISTILLED_FAMILY)
-
-
-# --- LoRA targets -------------------------------------------------------------------------------------------------
 
 
 def test_targets_adapt_every_attention_and_mlp_linear_and_nothing_else():
@@ -346,7 +328,6 @@ def test_targets_adapt_every_attention_and_mlp_linear_and_nothing_else():
     ]
     expected = {f"{b}.{leaf}" for b in blocks for leaf in leaves}
     assert adapted == expected
-    # Every Linear inside a block is covered; modulations, embedders, norm_out and proj_out are not.
     block_linears = {
         n
         for n, m in _tiny_transformer().named_modules()
@@ -367,7 +348,7 @@ def test_nf4_keeps_the_inference_keep_list_dense():
     ]
 
     def kept(name):
-        # bitsandbytes' rule: a module is skipped when "<key>." is in its dotted path, or it IS the key.
+        # bitsandbytes skips a module when "<key>." is in its dotted path or it is the key.
         return any(k + "." in name or k == name for k in skip)
 
     for n in names:
@@ -382,9 +363,6 @@ def test_nf4_keeps_the_inference_keep_list_dense():
             )
         )
         assert kept(n) == dense, n
-
-
-# --- conditioning + forward ---------------------------------------------------------------------------------------
 
 
 def test_forward_returns_the_image_tokens_in_the_latent_layout():
@@ -425,8 +403,6 @@ def test_mixed_window_lengths_run_unpadded_and_match_one_sample_at_a_time():
 
 @pytest.mark.allow_network
 def test_encode_and_forward_reproduce_the_pipelines_transformer_call(tiny_pipe_dir):
-    """Run Studio's FLUX.3 Klein Base pipeline, capture what it hands the transformer, and check the trainer builds the
-    same conditioning and the same call."""
     pipe = _load(tiny_pipe_dir)
     calls = []
     hook = pipe.transformer.register_forward_hook(
@@ -437,7 +413,7 @@ def test_encode_and_forward_reproduce_the_pipelines_transformer_call(tiny_pipe_d
     hook.remove()
 
     (embeds,) = dit._flux3_encode_prompts(pipe, [prompt], "cpu")
-    # The base pipeline runs CFG: one call per branch and step. The conditional one carries the prompt's window.
+    # The base pipeline runs CFG, with one call per branch and step.
     cond = [(k, o) for k, o in calls if torch.equal(k["encoder_hidden_states"], embeds[0])]
     assert cond and len(cond) == len(calls) // 2
     kwargs, out = cond[0]
@@ -478,7 +454,7 @@ def test_inference_load_samples_at_the_reference_shift_and_training_keeps_its_ow
 def test_conditioning_load_skips_the_transformer_and_encodes_the_same(tiny_pipe_dir):
     from core.inference.diffusion_flux3 import load_flux3_pipeline
 
-    # The trainer encodes in bf16, so compare against a bf16 load of the whole pipeline.
+    # The trainer encodes in bf16, so compare against a bf16 load.
     full = load_flux3_pipeline(tiny_pipe_dir, torch.bfloat16, family_name = FAMILY)
     cfg = type("Cfg", (), {"base_model": tiny_pipe_dir, "hf_token": None})()
     pipe, vae = dit._flux3_load_conditioners(cfg, "cpu", torch.float32)
@@ -493,8 +469,7 @@ def test_conditioning_load_skips_the_transformer_and_encodes_the_same(tiny_pipe_
 
 @pytest.mark.allow_network
 def test_freeing_the_encoders_releases_the_text_encoder(tiny_pipe_dir):
-    """The facade's block-graph pipeline holds its own reference to every component, so clearing pipe.text_encoder
-    alone left the encoder alive (and on the GPU) for the whole training loop."""
+    """The block-graph pipeline holds its own reference to every component, including the encoder."""
     import gc
     import weakref
 
@@ -535,9 +510,6 @@ def test_distilled_checkpoint_is_refused_as_a_training_base(tiny_src, tmp_path):
         dit._flux3_load_transformer(cfg, "cpu", torch.float32, "bf16")
 
 
-# --- sigma schedule -----------------------------------------------------------------------------------------------
-
-
 def test_training_sigmas_are_the_pipelines_shifted_schedule():
     _transformer_cls()
     from diffusers import FlowMatchEulerDiscreteScheduler
@@ -545,25 +517,21 @@ def test_training_sigmas_are_the_pipelines_shifted_schedule():
     sched = dit._flux3_training_scheduler(None)
     assert sched.config.shift == pytest.approx(6.93)
     assert not sched.config.use_dynamic_shifting
-    # The trainer's table: flow_shift unset (the family default), so the scheduler's own sigmas.
     table = _training_sigma_table(sched, None)
-    # What Flux3SetTimestepsStep does at inference: linspace(1, 1/N, N) through set_timesteps (static shift).
+    # Mirrors Flux3SetTimestepsStep: linspace(1, 1/N, N) through set_timesteps.
     n = sched.config.num_train_timesteps
     ref = FlowMatchEulerDiscreteScheduler.from_config(sched.config)
     ref.set_timesteps(sigmas = np.linspace(1.0, 1.0 / n, n).tolist())
     assert torch.allclose(table, ref.sigmas[:-1].to(table.dtype), atol = 1e-6)
     u = torch.linspace(1.0, 1.0 / n, n)
     assert torch.allclose(table, 6.93 * u / (1 + 5.93 * u), atol = 1e-5)
-    # Timesteps are sigma * 1000, so the forward's timestep / 1000 is exactly the pipeline's flow time.
     assert torch.allclose(sched.timesteps, table * n, atol = 1e-3)
-    # Without a shift override the preview schedule is the training scheduler's own.
     sig, _ = flow_sigmas(sched.config, FAMILY, 28, 64 * 64)
     ref.set_timesteps(sigmas = np.linspace(1.0, 1.0 / 28, 28).tolist())
     assert torch.allclose(sig, ref.sigmas.float(), atol = 1e-6)
 
 
 def _inference_sigmas(steps):
-    """The schedule Studio's FLUX.3 inference samples (load_flux3_pipeline's scheduler, Flux3SetTimestepsStep)."""
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     from core.inference.diffusion_flux3 import (
@@ -645,15 +613,12 @@ def test_timestep_draws_are_uniform_for_flux3_and_logit_normal_elsewhere():
     torch.manual_seed(0)
     _, idx = dit._sample_timesteps(sched, 20000, "cpu", _SPECS[FAMILY].timestep_density)
     frac_tail = float(((idx < 100) | (idx >= 900)).float().mean())
-    # Uniform puts ~20% of draws in the outer tenths; logit-normal (0, 1) puts ~7% there.
+    # Uniform puts ~20% of draws in the outer tenths, logit-normal (0, 1) ~7%.
     assert 0.18 < frac_tail < 0.22
     torch.manual_seed(0)
     _, idx = dit._sample_timesteps(sched, 20000, "cpu")
     assert float(((idx < 100) | (idx >= 900)).float().mean()) < 0.1
     assert all(s.timestep_density == "logit_normal" for f, s in _SPECS.items() if f != FAMILY)
-
-
-# --- training + save + reload -------------------------------------------------------------------------------------
 
 
 def test_loss_falls_on_a_fixed_batch():
@@ -687,13 +652,13 @@ def test_saved_lora_has_diffusers_keys_and_reloads_at_the_trained_strength(tmp_p
     _transformer_cls()
     try:
         from diffusers.loaders import Flux3LoraLoaderMixin
-    except ImportError as exc:  # a build with the transformer but no FLUX.3 LoRA loader
+    except ImportError as exc:
         pytest.skip(f"diffusers FLUX.3 LoRA loader unavailable: {exc}")
     from peft.utils import get_peft_model_state_dict
     from safetensors.torch import load_file
 
     trained = _adapted(rank = 4)
-    # alpha != rank: the metadata must carry the scale, or the loader assumes alpha == rank.
+    # alpha != rank: without the scale in metadata, the loader assumes alpha == rank.
     trained.peft_config["default"].lora_alpha = 8
     for m in trained.modules():
         if hasattr(m, "scaling") and "default" in getattr(m, "scaling", {}):
@@ -740,9 +705,6 @@ def test_saved_lora_has_diffusers_keys_and_reloads_at_the_trained_strength(tmp_p
 def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
     tiny_src, tiny_pipe_dir, tmp_path, monkeypatch
 ):
-    """The whole run_dit_lora_training loop on the tiny pipe: caption cache, latent cache, mixed window lengths in a
-    batch, a CFG preview round, save, catalog publish; then Studio's Klein Base AND distilled Klein pipelines load the
-    adapter and it changes their renders."""
     from PIL import Image
 
     data = tmp_path / "data"
@@ -756,7 +718,7 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
     catalog = tmp_path / "catalog"
     catalog.mkdir()
     monkeypatch.setattr("core.inference.diffusion_lora.loras_dir", lambda: catalog)
-    # CPU host: no nf4 / bf16 autocast, and unsloth_zoo refuses to import without an accelerator.
+    # On a CPU host unsloth_zoo refuses to import without an accelerator.
     monkeypatch.setattr(dit, "_resolve_base_precision", lambda cfg, spec, device: "bf16")
     monkeypatch.setitem(sys.modules, "unsloth_zoo", None)
     spec = _SPECS[FAMILY]
@@ -802,7 +764,7 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
             )
         assert not [w for w in caught if "modules" in str(w.message)], family
         adapted = {n for n, m in pipe.transformer.named_modules() if hasattr(m, "lora_A")}
-        # One block each of image, text and single, 6 linears apiece; the image_cond layers are dropped.
+        # One block each of image, text and single, 6 linears apiece; image_cond layers are dropped.
         assert len(adapted) == 6 * 3, family
         assert not any(".image_cond." in n for n in adapted), family
         with_lora = _render(pipe, "trtcrd, a red tile", **kw)

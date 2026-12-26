@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo world of 2): a trainable, untied input embedding is its own unit, resharded after forward.
-
-The root never reshards after forward (lm_head and the final norm run first in backward). As its own unit
-(torchtitan's tok_embeddings unit) the gathered table is freed after the lookup and never gathered in backward:
-
-* during the decoder blocks' backward and its own gradient the table is sharded (a DTensor) instead of gathered
-  (a plain tensor): FSDP2's set_unshard_in_backward(False) skips the backward all-gather;
-* losses and every gradient match the root placement (UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING=0) exactly,
-  also under gradient accumulation (every UNSLOTH_FSDP2_GA_SYNC mode);
-* PEFT's trained copy of embed_tokens (modules_to_save) moves, its frozen original does not;
-* tied tables and tables below split_large_root_embeddings stay in the root;
-* with layer-major windows possible (UNSLOTH_FSDP2_LAYER_MAJOR auto) the table stays in the root unless forced."""
+"""A trainable untied input embedding is its own unit, so backward never gathers it."""
 
 import multiprocessing
 import os
@@ -73,7 +62,7 @@ def _run_case(native, case):
     if ga_mode:
         os.environ["UNSLOTH_FSDP2_GA_SYNC"] = ga_mode
     model = _model(tied = case == "tied", lora = case == "lora")
-    counter = getattr(native, "INPUT_EMBEDDING_SPLITS", [0])  # absent before this change
+    counter = getattr(native, "INPUT_EMBEDDING_SPLITS", [0])
     before = counter[0]
     offload = {"offload_units": dict(cpu_offload = True, cpu_offload_units = 1)}.get(case, {})
     model = native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, **offload))
@@ -82,7 +71,7 @@ def _run_case(native, case):
     decoder = model.get_base_model().model if case == "lora" else model.model
 
     def _during_backward(grad):
-        # The last decoder block's output gradient: backward is past lm_head / the norm, before every block.
+        # Last decoder block's output gradient: past lm_head and norm, before every block's backward.
         seen.append(isinstance(table.weight, DTensor))
         return grad
 
@@ -95,7 +84,7 @@ def _run_case(native, case):
     at_lookup = []
 
     def _at_embedding_backward(grad):
-        # Runs after FSDP's own pre-backward hook on the lookup output: a backward all-gather would show here.
+        # Runs after FSDP's pre-backward hook, so a backward all-gather would show here.
         at_lookup.append(isinstance(table.weight, DTensor))
         return grad
 
@@ -240,7 +229,6 @@ def test_trainable_input_embedding_is_its_own_resharded_unit(case):
     for rank in (0, 1):
         s, r = split[rank], root[rank]
         assert s["reshard_after_forward"] and r["reshard_after_forward"], (rank, s, r)
-        # Failing before: the table stayed in the root, gathered through every block's backward.
         assert s["splits"] == 1 and s["extra_units"] == 1, (rank, s["splits"], s["extra_units"])
         n = 6 if case.startswith("ga_") else 3
         if case != "ga_defer":  # defer keeps units gathered across micro-batches by design
@@ -268,7 +256,7 @@ def test_tied_or_small_tables_stay_in_the_root():
     pytest.importorskip("transformers")
     for rank, r in _run("tied", _ON).items():
         assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])
-    # Below split_large_root_embeddings (the table is ~49% of this tiny model): today's root placement.
+    # The table is ~49% of this tiny model.
     native = _load_native()
     model = _model()
     units = native.find_shard_units(model, set())
@@ -276,9 +264,7 @@ def test_tied_or_small_tables_stay_in_the_root():
     assert native._trainable_input_embedding(model, units, 0.6) is None
     assert native._trainable_input_embedding(model, units, 0) is None
     model.model.embed_tokens.weight.requires_grad_(False)
-    assert (
-        native._trainable_input_embedding(model, units, 0.05) is None
-    )  # frozen: the io-table rules
+    assert native._trainable_input_embedding(model, units, 0.05) is None
 
 
 def test_the_table_is_split_by_default_with_layer_major_windows_on():
@@ -333,8 +319,7 @@ def test_row_sharded_input_embedding_is_never_gathered_and_trains_alike(case):
 
 
 def test_row_sharded_input_embedding_runs_under_partial_cpu_offload():
-    """cpu_offload_units = N offloads N decoder units; the input embedding unit stays on the device, so row
-    sharding serves it there (it is refused only where the table's own shards live on the host)."""
+    """cpu_offload_units offloads only decoder units; the embedding unit stays on the device."""
     pytest.importorskip("transformers")
     row = _run("offload_units", _ROW)
     split = _run("offload_units", _ON)

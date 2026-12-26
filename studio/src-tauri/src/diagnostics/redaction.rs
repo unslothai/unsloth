@@ -263,8 +263,7 @@ const SECRET_KEYS: &str = r"proxy-authorization|authorization|x-api-key|api[-_]?
 // See redact_weak_kv.
 const WEAK_SECRET_KEYS: &str = r"(?:[A-Za-z0-9]+[-_]?)?token|credentials?";
 
-// "plain", 'single', \"escaped\" (a dict inside a server-*.log JSON line) and \\\"twice\\\";
-// an escaped shape ends only at a quote with its own backslash count.
+// Escaped shapes end only at a quote with their own backslash count.
 const SECRET_VALUE: &str = r#"(?:\\\\\\"(?P<ev2>(?:[^"\\\r\n]|\\{4,}"|\\+[^"\\\r\n])+)(?:\\\\\\")?|\\"(?P<ev>(?:[^"\\\r\n]|\\{2,}"|\\+[^"\\\r\n])+)(?:\\")?|"(?P<dv>(?:[^"\\\r\n]|\\.)+)"?|'(?P<sv>(?:[^'\\\r\n]|\\.)+)'?|(?P<uv>[^"'\\\s,;}\]<>]{6,}))"#;
 
 // The leading class stands in for a lookbehind (regex has none), so OPENAI_API_KEY matches.
@@ -468,8 +467,7 @@ mod tests {
 
     #[test]
     fn redacts_credentials_in_every_shape_a_log_carries() {
-        // (input, secret that must not survive, text that must)
-        // Vendor-prefixed fakes are split with concat! so secret scanners don't flag them.
+        // concat! dodges secret scanners.
         let cases: &[(&str, &str, &str)] = &[
             (
                 "key sk-unsloth-0123456789abcdef0123456789abcdef ok",

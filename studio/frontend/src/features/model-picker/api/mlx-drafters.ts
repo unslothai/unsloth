@@ -4,7 +4,7 @@
 import { authFetch } from "@/features/auth";
 import type { MlxDrafter } from "@/lib/speculative-modes";
 
-/** Cached drafters an MLX load of `modelPath` could name; empty when the backend cannot say. */
+/** Empty if the backend cannot say. */
 export async function fetchMlxDrafters(
   modelPath: string,
   signal?: AbortSignal,

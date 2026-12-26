@@ -37,8 +37,7 @@ __all__ = [
     "take",
 ]
 
-_ASKED = "_unsloth_offload_layers_asked"  # on the model until installed: (count or "auto", prefetch depth)
-# On the model once this module installed the swap: shard_model and the Trainer checks accept that swap.
+_ASKED = "_unsloth_offload_layers_asked"  # (count or "auto", prefetch depth)
 INSTALLED = "_unsloth_offload_layers_layout"
 _KEYS = ("offload_layers", "block_swap_layers")
 
@@ -49,7 +48,6 @@ def _native_fsdp2():
 
 
 def layout_cuts():
-    """ "tp", "pp", "ep" or "fsdp2": what cuts the model last under this launch; None when nothing does."""
     from .ep_native import ep_env_size
     from .tp_env import env_layout
 
@@ -64,12 +62,8 @@ def layout_cuts():
 
 
 def take(kwargs):
-    """Removes offload_layers (or its old name) from a from_pretrained / get_peft_model call's `kwargs` when the
-    launch's layout cuts the model. Returns (count or "auto", prefetch depth), or None when nothing was asked."""
     if not any(kwargs.get(key) for key in _KEYS) or not torch.cuda.is_available():
-        return (
-            None  # on the CPU every layer is in host RAM already: the load says so and ignores it
-        )
+        return None
     if layout_cuts() is None:
         return None
     from ._utils import legacy_offload_layers, planned_prefetch_depth, prefetch_depth_arg
@@ -86,8 +80,7 @@ def take(kwargs):
 
 
 def refuse_trained_layers(request):
-    """full_finetuning = True: only FSDP2's own CPU offload moves trained weights, the swap would freeze them. Raises
-    for a count; "auto" keeps every layer on the GPU, as on one GPU."""
+    """Only FSDP2's own CPU offload moves trained weights; the swap would freeze them."""
     if request is None:
         return None
     from ._utils import refuse_block_swap_load
@@ -124,7 +117,6 @@ def note(model, request):
 
 
 def asked(model):
-    """The noted request that no swap serves yet."""
     if not isinstance(model, torch.nn.Module):
         return None
     return next((m.__dict__[_ASKED] for m in model.modules() if m.__dict__.get(_ASKED)), None)
@@ -141,8 +133,6 @@ def _rank0():
 
 
 def _can_swap_frozen(model, count, config):
-    """Whether this rank can swap `count` layers itself: whole frozen weights on its GPU, room for them in RAM, and a
-    dtype FSDP2 leaves unsharded."""
     from . import _utils
     from . import fsdp2_native as native
     from .fsdp2_load import has_preloaded_shards
@@ -170,9 +160,7 @@ def _can_swap_frozen(model, count, config):
 
 
 def fsdp2_config(model, config, agree):
-    """`config` for the noted request: frozen weights stay out of FSDP2 and `install` swaps them, or (see the top of
-    this file) FSDP2's own CPU offload takes the same number of decoder blocks, or its own "auto". An
-    UNSLOTH_FSDP2_CPU_OFFLOAD* setting wins. agree(flag): True when it holds on every rank."""
+    """Falls back to FSDP2's CPU offload of decoder blocks unless every rank can swap frozen layers."""
     request = asked(model)
     if request is None:
         return config
@@ -192,18 +180,16 @@ def fsdp2_config(model, config, agree):
 
 
 def _own_layers(layers, count):
-    """The layers `count` names in the whole model that this pipeline stage owns."""
     from unsloth_zoo.block_swap import swap_indices
 
     from ._utils import _pipeline_stand_in
-
     return [
         i for i in swap_indices(len(layers), count, "spread") if not _pipeline_stand_in(layers[i])
     ]
 
 
 def install(model):
-    """Swaps this rank's part of the noted request; no collective, so ranks may plan different counts."""
+    """No collective here, so ranks may plan different counts."""
     request = asked(model)
     if request is None:
         return None
@@ -226,9 +212,8 @@ def install(model):
         )
     existing = _swapper(model)
     if existing is not None and existing.indices:
-        return existing  # a stage read into host RAM; get_peft_model asking again keeps it, as on one GPU
+        return existing
     if count == "auto":
-        # The Trainer grows an automatic plan for its real batch on each rank alone, as under DDP.
         _utils.mark_auto_offload_for_ddp(model, True)
     else:
         count = _own_layers(_utils.find_decoder_layers(model), count)
@@ -246,8 +231,7 @@ def install(model):
 
 
 def _keep_unswapped_layers(model):
-    """checkpoint_skip_layers = K chose its layers before the swap. A swapped layer must recompute in backward, else
-    its weights stay on the card: choose as many again among the layers that stay."""
+    """A swapped layer must recompute in backward, else its weights stay on the card."""
     from . import _utils
 
     kept = getattr(model, "_unsloth_kept_layers", None)
@@ -270,8 +254,7 @@ def _report(model, swapper):
 
 
 def refuse_swapped(model, what):
-    """Before `what` cuts a model whose layers a call that did not know of it already swapped. An "auto" plan counts
-    even where it swapped nothing, so every rank refuses alike."""
+    """An "auto" plan counts even where it swapped nothing, so every rank refuses alike."""
     from ..parallel_capabilities import _block_swap
     if _block_swap(model) and not installed(model) and asked(model) is None:
         raise NotImplementedError(
@@ -281,7 +264,7 @@ def refuse_swapped(model, what):
         )
 
 
-_BACK = "_unsloth_offload_layers_back"  # (indices, prefetch depth) of a swap `bring_back` took out
+_BACK = "_unsloth_offload_layers_back"
 
 
 def _swapper(model):
@@ -296,11 +279,27 @@ def _point_at(model, swapper):
             m._unsloth_block_swap = swapper
 
 
+def swap_tensor_parallel_shards(model, layers, indices):
+    """The swapped layers' stand-ins of tensor parallel (tp_native) follow the shards into host RAM."""
+    import sys
+
+    tp_native = sys.modules.get(f"{__package__}.tp_native")
+    if tp_native is None:
+        return
+    left = {id(m) for i in indices for m in tp_native.follow_swapped_shards(layers[i])}
+    if left:
+        from .float8_training import _fp8_lora_owner
+
+        owner = _fp8_lora_owner(model).__dict__
+        bases = owner.get("_unsloth_fp8_lora_bases")
+        if bases:
+            owner["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in left)
+
+
 def bring_back(model, group, what):
-    """Collective over `group`, before tensor parallel gathers whole weights for a generate or an export: every swapped
-    layer returns to its GPU, or every rank refuses. `put_back` swaps them again."""
+    """Collective over `group`: every rank must call it."""
     if not installed(model):
-        return  # the same answer on every rank
+        return
     import torch.distributed as dist
 
     from ._utils import usable_cuda_bytes
@@ -331,10 +330,6 @@ def put_back(model):
 
 
 class StageHost:
-    """The layers of a pipeline stage that go to host RAM while the stage is read: `ids` / `take_in` for the reader,
-    `install` once the model is loaded. "auto" keeps what a training step needs free, from the checkpoint's size: the
-    adapters do not exist yet, and the Trainer moves more layers out when its batch needs it."""
-
     def __init__(
         self,
         request,
@@ -364,7 +359,7 @@ class StageHost:
         from . import _utils
 
         mine = [layers[i] for i in owned]
-        # A float32 adapter, its gradient and two 8-bit moments; every plan leaves room for two rows.
+        # A float32 adapter, its gradient and two 8-bit moments.
         extra = lora_param_count(mine) * 10
         reserve = _utils.estimate_training_reserve_bytes(
             config, seq_len or 2048, batch_size = _utils._AUTO_OFFLOAD_BATCH_SIZE, extra_bytes = extra
@@ -392,7 +387,6 @@ class StageHost:
         return {id(p) for i in self.indices for p in self.layers[i].parameters()}
 
     def take_in(self, p):
-        """A weight of a swapped layer, just read onto the GPU."""
         if p.device.type in ("cpu", "meta"):
             return
         with torch.no_grad():
@@ -405,9 +399,7 @@ class StageHost:
 
         if not self.indices:
             if self.auto:
-                note(
-                    model, ("auto", self.depth)
-                )  # the Trainer still plans for its real batch, after the split
+                note(model, ("auto", self.depth))
             return None
         for i in self.indices:
             self.layers[i].requires_grad_(False)
@@ -422,14 +414,13 @@ class StageHost:
         return _report(model, swapper)
 
 
-# from_pretrained's request while a pipeline stage loads: [request, max_seq_length, StageHost or None].
+# [request, max_seq_length, StageHost or None] per pipeline stage load.
 _LOADING = []
 
 
 @contextlib.contextmanager
 def stage_loading(request, seq_len = None):
-    """Around a pipeline parallel from_pretrained; yields the entry whose last item is the StageHost that took the
-    request, or None when the model was read whole."""
+    """Around a pipeline parallel from_pretrained."""
     entry = [request, seq_len, None]
     _LOADING.append(entry)
     try:
@@ -439,11 +430,10 @@ def stage_loading(request, seq_len = None):
 
 
 def stage_host(layers, owned, load_bytes, device, config):
-    """The StageHost of the load in progress, or None. load_bytes: a callable with the whole checkpoint's size."""
     if not _LOADING or _LOADING[-1][0] is None or device.type != "cuda":
         return None
     if layout_cuts() == "fsdp2":
-        return None  # FSDP2 shards the stage first and refuses swapped layers: `install` follows it
+        return None  # FSDP2 shards the stage first and refuses swapped layers
     entry = _LOADING[-1]
     entry[2] = StageHost(
         entry[0], layers, owned, max(1, load_bytes() // len(layers)), device, config, entry[1]
@@ -453,7 +443,6 @@ def stage_host(layers, owned, load_bytes, device, config):
 
 @contextlib.contextmanager
 def shaped(model):
-    """Swapped layers show their weights' shapes, for code that counts them (the pipeline split)."""
     swapper = _swapper(model)
     with swapper.shaped() if swapper is not None and swapper.indices else contextlib.nullcontext():
         yield

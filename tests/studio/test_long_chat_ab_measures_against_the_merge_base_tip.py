@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The long-chat A/B must compare the PR merge against the base tip it was merged onto.
-
-``github.event.pull_request.base.sha`` does not move when main advances. A PR opened before a
-chat regression landed on main was measured against that older base while its merge ref already
-carried the regression, so the check charged the PR with it (#19169 measured against cf00c93,
-merged onto 7d4eb4aa, and inherited #19172's stream_scroll long tasks).
-"""
+"""base.sha stays put when main advances, so the A/B uses the tip the PR was merged onto (#19169)."""
 
 from __future__ import annotations
 
@@ -31,7 +25,6 @@ def _step() -> dict:
 
 
 def _resolution_lines() -> str:
-    """The step's script up to (not including) the fetch of the base it resolved."""
     script = _step()["run"]
     return script[: script.index("git fetch")]
 

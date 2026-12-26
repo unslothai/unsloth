@@ -42,10 +42,7 @@ def _trains_with(transformers: Version, sentence_transformers: Version) -> bool:
 
 
 def _requirement_files(root: pathlib.Path) -> list[pathlib.Path]:
-    """The shipped requirement files. install_python_stack._filter_requirements writes a
-    hidden `.<stem>-filtered-*.txt` copy beside its source and deletes it again, and tests
-    that drive the installer do that in this tree on other xdist workers, so a dot-named
-    file can vanish between rglob and the read."""
+    """Other xdist workers' dot-named copies can vanish before they are read."""
     return [path for path in sorted(root.rglob("*.txt")) if not path.name.startswith(".")]
 
 

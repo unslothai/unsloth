@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--quantization is checked before the checkpoint load, and several quants share one load."""
-
 import ast
 import sys
 import types
@@ -99,7 +97,7 @@ def _dict_keys(tree, name):
 
 
 def test_quant_names_match_the_gguf_exporter():
-    """The CLI copies save.py's names (importing it needs torch); they must not drift apart."""
+    """save.py's names are copied because importing it needs torch; keep them in sync."""
     from unsloth_cli.commands.export import GGUF_IMATRIX_QUANTS, GGUF_QUANTS
 
     source = (_REPO_ROOT / "unsloth" / "save.py").read_text(encoding = "utf-8")

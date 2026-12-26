@@ -32,7 +32,7 @@ export function zoomInterface(direction: ZoomDirection): void {
 export type ZoomScope = {
   contains: (element: Element) => boolean;
   zoom: (direction: ZoomDirection) => void;
-  /** Holds the keys outside this document (a native page view), where activeElement can't show it. */
+  /** For native page views, whose keys activeElement can't show. */
   holdsKeys?: () => boolean;
 };
 
@@ -51,7 +51,7 @@ export function zoomScopeFor(target: EventTarget | null): ZoomScope | null {
   return null;
 }
 
-// Dedupes a macOS View menu echo of a chord the page already handled.
+// Dedupes the macOS View menu echo of a chord.
 const MENU_ECHO_MS = 150;
 let lastZoom: { source: "chord" | "menu"; at: number } | null = null;
 
@@ -72,8 +72,6 @@ export function zoomScopeFromChord(scope: ZoomScope, direction: ZoomDirection): 
 
 export function zoomInterfaceFromMenu(direction: ZoomDirection): void {
   if (echoed("menu")) return;
-  // A click into a native page moves the keys there but leaves activeElement wherever it was, e.g.
-  // the composer, so that alone would zoom the app.
   const scope = [...scopes].find((candidate) => candidate.holdsKeys?.()) ?? zoomScopeFor(document.activeElement);
   if (scope) scope.zoom(direction);
   else zoomInterface(direction);

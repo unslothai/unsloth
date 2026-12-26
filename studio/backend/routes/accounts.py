@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-managed account lifecycle. Private roots are retired, never erased."""
+"""Private account roots are retired, never erased."""
 
 import json
 import sqlite3
@@ -58,8 +58,7 @@ def _account_errors():
 
 
 def retire_account_roots(account: AccountContext):
-    """Signal this account's work, then rename each private root aside (children first, as roots
-    may nest). Returns a callable that renames them back if a later step fails."""
+    """Returns a callable that restores the roots if a later step fails."""
     if account.is_owner or account.account_id == "owner":
         raise ValueError("The installation owner cannot be retired")
     active_generations.fence(account.account_id)
@@ -70,7 +69,7 @@ def retire_account_roots(account: AccountContext):
     account_access.retire_resident_shares(account.account_id)
     from core.inference.external_provider import retire_account_clients
 
-    # Cache is keyed by account, so nothing else would drop these clients.
+    # Clients are cached by account, so nothing else would drop them.
     retire_account_clients(account.account_id)
     from core.inference.mcp_client import close_mcp_sessions, invalidate_tool_cache
     from core.training.account_jobs import retire_account_jobs
@@ -87,8 +86,6 @@ def retire_account_roots(account: AccountContext):
     from core.inference.diffusion_engine_router import cancel_generation_for_account
 
     # Signal both media generations before raising, so one delete retry stops them all.
-    # Its clip may be the running job's own, one riding that job's shared denoise, or one encoding after it
-    # handed the GPU on.
     video_active = (
         account.account_id
         in (
@@ -108,7 +105,6 @@ def retire_account_roots(account: AccountContext):
     restyle_active = video_restyle.runner.retire(account.account_id)
     if video_active or image_active or restyle_active:
         raise AccountRetirementError("Media generation is still active; retry deletion")
-    # A load the account started before its tombstone is torn down here; one after it is refused.
     from core.inference import video as video_module
     from core.inference.diffusion_engine_router import retire_load_for_account
     from routes.inference import retire_account_loads
@@ -126,7 +122,7 @@ def retire_account_roots(account: AccountContext):
     close_wal_keeper_for(run_as(account, storage_roots.workspace_root) / "studio.db")
     from storage import rag_db
 
-    # Built from the workspace like studio.db: rag_db_path() refuses an escaping link, which must not block deletion.
+    # Not rag_db_path(): it refuses an escaping link, which must not block deletion.
     rag_db.close_wal_keeper_for(run_as(account, storage_roots.workspace_root) / "rag" / "rag.db")
     from core.inference import file_history
 
@@ -136,7 +132,6 @@ def retire_account_roots(account: AccountContext):
     moved: list[tuple[Path, Path]] = []
 
     def restore() -> None:
-        # A root that will not come back stays listed, so the caller hears where its data is.
         stranded: list[tuple[Path, Path, OSError]] = []
         with storage_roots.root_retirement_lock:
             for root, destination in reversed(moved):
@@ -151,7 +146,7 @@ def retire_account_roots(account: AccountContext):
                 + ", ".join(str(destination) for _, destination, _ in stranded)
             ) from stranded[0][2]
 
-    # Same lock as ensure_account_dir: the rename never lands between its check and mkdir.
+    # Same lock as ensure_account_dir: no rename between its check and mkdir.
     with storage_roots.root_retirement_lock:
         try:
             for root in sorted(roots, key = lambda path: len(path.parts), reverse = True):
@@ -166,7 +161,7 @@ def retire_account_roots(account: AccountContext):
                 Path.rename(root, destination)
                 moved.append((root, destination))
         except OSError:
-            # All or nothing: reactivation restores no roots, so a half-retired account is empty.
+            # All or nothing: reactivation restores no roots.
             restore()
             raise
     return restore
@@ -229,7 +224,7 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
     with _account_errors():
         result = storage.set_account_active(account_id, payload.is_active)
         if payload.is_active:
-            # A delete that failed after retiring the jobs left the id tombstoned in-process.
+            # A delete that failed after retiring jobs leaves the id tombstoned in-process.
             from core.inference.external_provider import restore_account_clients
             from core.training.account_jobs import restore_account_jobs
 
@@ -249,7 +244,7 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)
-            # A scheduled run still waiting for the model gate has not registered yet.
+            # A scheduled run waiting for the model gate has not registered yet.
             cancel_account_runs(account_id)
             retire_account_loads(account_id)
             account_access.retire_resident_shares(account_id)

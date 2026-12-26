@@ -26,7 +26,6 @@ const { snapshotQueuedChatRunSettings } = await import(
 
 test("runs keep going after the tab closes unless the setting says otherwise", () => {
   assert.equal(DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED, true);
-  // On sends nothing, so admission is what it was before the setting existed.
   assert.deepEqual(tabCloseRunFields(true), {});
   assert.deepEqual(tabCloseRunFields(false), { stopWhenUnattended: true });
 });
@@ -57,7 +56,6 @@ test("a queued send keeps the choice it was sent with", () => {
     snapshotQueuedChatRunSettings(state).keepRunningWhenTabClosed,
     false,
   );
-  // Flipping it while a send waits must count as a settings change, like the settings beside it.
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
   const setter = store.slice(
     store.indexOf("setKeepRunningWhenTabClosed: (keepRunningWhenTabClosed) =>"),

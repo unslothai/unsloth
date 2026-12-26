@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Write `frozen_tables.json` next to adapter saves and check it on load.
-
-Adapters never carry the frozen lookup tables, so they are only valid on the same base tables.
-UNSLOTH_FROZEN_TABLE_PROVENANCE = "warn" (default), "strict" (error) or "off".
-"""
+"""Adapters never carry the frozen lookup tables, so they are only valid on the same base tables."""
 
 import functools
 import inspect
@@ -38,13 +34,13 @@ def _zoo():
 
 
 def table_provenance(model):
-    """unsloth_zoo's description of the bound frozen tables of `model`, or None (no tables / an older zoo)."""
+    """None when the model has no frozen tables or the installed unsloth_zoo is too old to describe them."""
     fn = getattr(_zoo(), "frozen_table_provenance", None)
     return fn(model) if fn is not None else None
 
 
 def merge_provenance(parts):
-    """One provenance from several (pipeline stages each hold their own tables)."""
+    """Pipeline stages each hold their own tables."""
     merged = None
     for part in parts:
         if not part:
@@ -57,7 +53,6 @@ def merge_provenance(parts):
 
 
 def write_provenance(save_directory, provenance):
-    """Write `provenance` as save_directory/frozen_tables.json; None when there is nothing to write."""
     if not provenance or _mode() == "off":
         return None
     os.makedirs(save_directory, exist_ok = True)
@@ -72,8 +67,7 @@ def adapter_directories(
     save_directory,
     selected_adapters = None,
 ):
-    """Where PeftModel.save_pretrained writes each adapter: "default" at save_directory, every other one in
-    save_directory/<name> (every adapter in peft_config unless selected_adapters names some)."""
+    """PeftModel.save_pretrained writes "default" at the root, every other adapter in <name>/."""
     names = list(selected_adapters) if selected_adapters is not None else None
     if names is None:
         names = list(getattr(model, "peft_config", None) or ()) or ["default"]
@@ -87,7 +81,6 @@ def write_adapter_provenance(
     provenance,
     selected_adapters = None,
 ):
-    """write_provenance next to each adapter a PEFT save wrote (see adapter_directories)."""
     if not provenance or _mode() == "off":
         return []
     return [
@@ -97,9 +90,7 @@ def write_adapter_provenance(
 
 
 def _without_resident_tables(saved, model, live):
-    """`saved` without the tables `model` holds resident (UNSLOTH_FROZEN_TABLE=gpu, or auto on a large GPU): those
-    are ordinary embeddings with no bound table to describe, so a residence change is not other base tables. A saved
-    table with no module at its path at all is kept, and still reported."""
+    """Resident tables are ordinary embeddings with nothing to describe; tables with no module stay reported."""
     tables = saved.get("tables") if isinstance(saved, dict) else None
     if not tables or not hasattr(model, "named_modules"):
         return saved
@@ -115,8 +106,7 @@ def _without_resident_tables(saved, model, live):
 
 
 def check_provenance(model, directory):
-    """Compare directory/frozen_tables.json with the tables bound in `model`: [] when they are the same base
-    tables (or there is nothing to check), else what differs (a warning, or an error in strict mode)."""
+    """Returns what differs from the saved tables, [] when nothing does; strict mode raises."""
     mode = _mode()
     if mode == "off" or directory is None:
         return []
@@ -157,10 +147,7 @@ _HUB_OPTIONS = (
 
 
 def _hub_sidecar(model_id, kwargs):
-    """The directory holding the Hub adapter's frozen_tables.json (downloaded into the Hub cache with the load's
-    revision / subfolder / token / cache options), or None when the repo has none (an adapter of a model without
-    frozen tables, or saved before provenance existed). In strict mode an unanswerable question (offline and not
-    cached, a network error) is an error: the file may exist."""
+    """None when the repo has no sidecar; strict mode raises when that cannot be determined."""
     from huggingface_hub import hf_hub_download
 
     try:
@@ -199,8 +186,7 @@ def _hub_sidecar(model_id, kwargs):
 
 
 def _adapter_dir(model, model_id, kwargs):
-    """Where the adapter's frozen_tables.json is: its local directory, or (a Hub id, only for a model with frozen
-    tables) the Hub cache directory it was downloaded to; None when there is nothing to check."""
+    """Local adapter directory or Hub cache directory; None when there is nothing to check."""
     if _mode() == "off" or not isinstance(model_id, (str, os.PathLike)):
         return None
     root = os.fspath(model_id)
@@ -213,8 +199,7 @@ def _adapter_dir(model, model_id, kwargs):
 
 
 def install():
-    """Write the provenance next to every PEFT adapter save of a model with frozen tables, and check it on
-    PeftModel.from_pretrained / load_adapter. Idempotent."""
+    """Patches PeftModel to write provenance on save and check it on load. Idempotent."""
     try:
         from peft import PeftModel
     except Exception:

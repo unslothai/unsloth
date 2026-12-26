@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend under torchrun: two gloo ranks of DDP LoRA SFT train the same model as one process.
-
-One process at per-device batch 2 with gradient_accumulation_steps = 2 and two DDP ranks at batch 2 sum the same
-two micro-batches in the same order, so their losses, grad norms and trained LoRA weights must agree; rows of
-different lengths also check that the ranks' losses are weighted by token count, against one batch of 4. A checkpoint
-written during the DDP run (adapter, optimizer, one RNG file per rank) resumes to the same weights under torchrun
-and in one process. UNSLOTH_PARALLEL=auto resolves to DDP on CPU ranks."""
+"""Two DDP ranks at batch 2 must match one process with gradient_accumulation_steps = 2."""
 
 from __future__ import annotations
 
@@ -199,7 +193,7 @@ def _close(
 
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
-@pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
+@pytest.mark.slow
 @pytest.mark.timeout(900)
 @pytest.mark.xdist_group("cpu_ddp_gloo")
 def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
@@ -223,8 +217,7 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
     _close(ddp["grad_norms"], one["grad_norms"], rel = 1e-5)
     assert ddp["weights"] == pytest.approx(one["weights"], rel = 1e-6)
     assert ddp["rank_weights"][0] == ddp["rank_weights"][1], ddp
-    # One batch of 4 holding the same rows: the first step sees the same weights, so only the summation order
-    # differs. A per-rank (or per micro-batch) mean would weight the ranks' rows wrongly here.
+    # A per-rank or per micro-batch mean would weight the ranks' rows wrongly here.
     assert ddp["losses"][0] == pytest.approx(whole["losses"][0], rel = 1e-5), (ddp, whole)
     assert ddp["grad_norms"][0] == pytest.approx(whole["grad_norms"][0], rel = 1e-3), (ddp, whole)
 
@@ -240,11 +233,10 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
     import transformers
 
     if int(transformers.__version__.split(".")[0]) < 5:
-        # transformers 4.x loads the optimizer with map_location = the CPU rank's device (cpu:0), which torch.load rejects.
+        # transformers 4.x loads the optimizer to cpu:0 on CPU ranks, which torch.load rejects.
         pytest.skip(
             reason = "transformers 4.x cannot reload a CPU DDP optimizer checkpoint (map_location cpu:0)"
         )
-    # Resume the DDP checkpoint under torchrun, and in one process with the same global batch.
     resumed, _ = _train(tmp_path, model_dir, tmp_path / "ddp", ranks = 2, ga = 1, resume = checkpoint)
     _close(resumed["losses"][2:], ddp["losses"][2:])
     assert resumed["weights"] == pytest.approx(ddp["weights"], rel = 1e-6)
@@ -255,7 +247,7 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
 
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
-@pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
+@pytest.mark.slow
 @pytest.mark.timeout(900)
 @pytest.mark.xdist_group("cpu_ddp_gloo")
 def test_cpu_parallel_auto_resolves_to_ddp(tmp_path):

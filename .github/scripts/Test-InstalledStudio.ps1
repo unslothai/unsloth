@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-<# Set Studio up with the installed desktop app, load a tiny model and chat, and report what Smart App Control or Defender stopped meanwhile (#25581).
-Runs after Test-InstallerLaunch.ps1 -Install -SmartAppControl on the same throwaway machine. Exit 1: one of our own signed files is refused, Defender
-detects something, or the app does not start. Everything else that goes wrong (downloads, a third party file) is a warning. #>
+<# Run after Test-InstallerLaunch.ps1 -Install -SmartAppControl; reports Smart App Control refusals. #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Report,
@@ -24,7 +22,6 @@ $failure = ''
 function Get-SecondsLeft([int]$Most) { [Math]::Max(1, [Math]::Min($Most, [int]($deadline - (Get-Date)).TotalSeconds)) }
 
 function Invoke-Step([string]$Name, [scriptblock]$Do) {
-    # After a failed step the next ones have nothing to work with.
     if (@($steps | Where-Object { -not $_.ok })) { return }
     $at = Get-Date
     try { $detail = "$(& $Do)"; $ok = $true } catch { $detail = "$($_.Exception.Message)"; $ok = $false }
@@ -41,7 +38,6 @@ function Invoke-Api([string]$Method, [string]$Path, $Body, [int]$Most) {
     Invoke-RestMethod @call -ErrorAction Stop
 }
 
-# Every refusal and detection since $Since, with the file it was about as a normal path.
 function Get-Refusal([datetime]$Since) {
     $filters = @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $Since },
         @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117; StartTime = $Since }
@@ -65,7 +61,7 @@ function Test-Ours([string]$File) {
     "$($signature.SignerCertificate.Subject)" -like '*Unsloth*'
 }
 
-# Map a copy of its own as code, which asks the cloud again: $true when that is refused too.
+# Loading a fresh copy asks the cloud again; $true when that is refused too.
 function Test-RefusedAgain([string]$File) {
     if (-not (Test-Path -LiteralPath $File)) { return $true }
     $since = Get-Date
@@ -84,10 +80,10 @@ $token = ''; $port = 0; $opened = $null
 
 Invoke-Step 'set up Studio' {
     if (-not $app) { throw 'the app is not installed' }
-    # The command behind the app's Install button (install.rs), which needs a click otherwise.
+    # The command behind the app's Install button (install.rs).
     $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'
     if (-not $env:UNSLOTH_DESKTOP_BACKEND_VERSION) { Remove-Item Env:UNSLOTH_DESKTOP_BACKEND_VERSION -ErrorAction SilentlyContinue }
-    # Through cmd: a process it leaves behind must not keep this step's own output open, which would hang the step.
+    # Through cmd: a leftover process must not keep this step's output open, which would hang the step.
     $setup = Start-Process cmd.exe -PassThru -WindowStyle Hidden -WorkingDirectory $env:USERPROFILE -ArgumentList ('/d /s /c "' +
         "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned" +
         " -File `"$folder\install.ps1`" --tauri > `"$logs\setup.log`" 2>&1 < nul`"")
@@ -145,7 +141,7 @@ $events = @(Get-Refusal $began | Where-Object { $_.reason -notlike '*EICAR*' -an
         $e = $_.Group[0]
         [pscustomobject]@{ id = $e.id; file = $e.file; reason = $e.reason; times = $_.Count; ours = [bool](Test-Ours $e.file); counts = $e.id -ne 3077 -and -not $e.older }
     })
-# One refusal can be an unlucky answer of the cloud: as for the installers, two more of up to three decide.
+# One refusal can be an unlucky answer of the cloud; two more of up to three decide.
 $again = @{}
 foreach ($ask in 1..3) {
     $open = @($events | Where-Object { $_.id -eq 3077 -and $_.ours -and -not $_.counts } | Select-Object -ExpandProperty file -Unique)

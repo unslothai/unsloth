@@ -10,11 +10,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
-  // Keep the prior headroom when measured startup imports move out of the entry graph.
   transferBytes: 1_147_560,
   rawBytes: 3_803_950,
-  // vite-plugin-start-files.ts ships the start as a few large files plus the boot scripts. Without
-  // it a start fetched over 250, which cost more time than running them.
   files: 30,
 };
 
@@ -84,7 +81,6 @@ function readAttributes(
     if (html[i] === "=") {
       ({ value, next: i } = readValue(html, i));
     }
-    // Duplicate attributes: the browser keeps the first.
     if (name && !attrs.has(name)) {
       attrs.set(name, value);
     }
@@ -107,7 +103,7 @@ function endOfScriptBody(html: string, start: number): number {
 
 const TAG_NAME_START = /[a-z]/i;
 
-// Escaped `<!-- <script` bodies may over-count a chunk, never miss one (checked vs parse5).
+// Escaped `<!-- <script` bodies may over-count a chunk, but never miss one.
 function* startTags(html: string): Generator<StartTag> {
   let i = 0;
   while (i < html.length) {
@@ -146,7 +142,6 @@ function relTokens(tag: StartTag): string[] {
   return (attr(tag, "rel") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-// blocking="render" delays first render even for async scripts (HTML spec).
 function blocksRender(tag: StartTag): boolean {
   return (attr(tag, "blocking") ?? "")
     .toLowerCase()
@@ -154,17 +149,12 @@ function blocksRender(tag: StartTag): boolean {
     .includes("render");
 }
 
-// Separate entry/preloads so a missing preload closure cannot pass the budget.
 export type EagerSet = {
   entry: string[];
   preloads: string[];
   blocking: string[];
 };
 
-/**
- * Types the browser runs as classic script: the full frozen JS MIME essence list, exact strings
- * (a parameter like `; charset=utf-8` makes it not run). mimesniff.spec.whatwg.org
- */
 const CLASSIC_TYPES = new Set([
   "application/ecmascript",
   "application/javascript",
@@ -210,7 +200,6 @@ export function eagerSetFromHtml(html: string): EagerSet {
     if (type === "module") {
       add(set.entry, attr(tag, "src"), "assets/");
     } else if (!type || CLASSIC_TYPES.has(type)) {
-      // `defer` counts (runs before DOMContentLoaded); `async` does not, unless blocking="render".
       if (!hasAttr(tag, "async") || blocksRender(tag)) {
         add(set.blocking, attr(tag, "src"));
       }
@@ -229,7 +218,6 @@ export function eagerChunksFromHtml(html: string): string[] {
   return [...blocking, ...entry, ...preloads];
 }
 
-// Preview runtime markers must stay outside the startup graph.
 export const LAZY_ONLY_NEEDLES = ["__unslothModules", "__vite_ssr_import__"];
 
 export function eagerChunksContaining(
@@ -243,7 +231,7 @@ export function eagerChunksContaining(
     try {
       text = readFileSync(join(distDir, chunk), "utf8");
     } catch {
-      continue; // measure() reports a missing chunk; this only looks inside the ones that exist.
+      continue;
     }
     for (const needle of needles) {
       if (text.includes(needle)) {
@@ -265,11 +253,10 @@ export function unlistedImports(distDir: string, chunks: string[]): string[] {
     try {
       text = readFileSync(join(distDir, chunk), "utf8");
     } catch {
-      continue; // measure() reports a missing chunk.
+      continue;
     }
     for (const [, file] of text.matchAll(STATIC_IMPORT)) {
       const path = `assets/${file}`;
-      // A code sample in a string can look like an import; it names no built file.
       if (!listed.has(path) && existsSync(join(distDir, path))) {
         missing.add(path);
       }
@@ -280,7 +267,7 @@ export function unlistedImports(distDir: string, chunks: string[]): string[] {
 
 type Measured = { name: string; raw: number; transfer: number };
 
-/** Only the `/assets` mount is gzipped by the backend; elsewhere raw size is transfer size. */
+/** Only the `/assets` mount is gzipped. */
 function transferBytes(name: string, bytes: Buffer): number {
   return name.startsWith("assets/")
     ? gzipSync(bytes, { level: 6 }).byteLength
@@ -326,7 +313,6 @@ function main(): number {
     console.error(sized);
     return 2;
   }
-  // Shape guard: a start file the page does not list would load unmeasured.
   const unlisted = unlistedImports(DIST, [...entry, ...preloads]);
   if (entry.length === 0 || unlisted.length > 0) {
     console.error(

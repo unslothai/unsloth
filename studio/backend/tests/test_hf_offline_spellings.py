@@ -59,7 +59,6 @@ def test_gguf_listing_reads_the_cache_without_asking_the_hub(monkeypatch, offlin
 def test_audio_stale_gate_follows_the_download_jobs_hub_client(
     monkeypatch, tmp_path, env, hub_asked
 ):
-    """The job fetches whenever its Hub client is online, so only then may the gate skip the etag check."""
     import huggingface_hub
 
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -84,7 +83,7 @@ def test_audio_stale_gate_follows_the_download_jobs_hub_client(
     ],
 )
 def test_trusted_org_skips_verification_only_when_the_hub_client_is_offline(var, value, hub_asked):
-    """A fresh process, since huggingface_hub reads the env at import: " TRUE " leaves its client online, so ownership is verified."""
+    """Fresh process: huggingface_hub reads the env at import, and " TRUE " leaves it online."""
     code = (
         "from unittest.mock import MagicMock, patch\n"
         "from utils.security.trusted_org import is_trusted_org_repo\n"

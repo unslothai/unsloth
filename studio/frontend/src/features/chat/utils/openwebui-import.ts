@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `history.messages` is the authoritative DAG and `currentId` its active branch. */
-
 import type { MessageRecord, ParsedConversation } from "../types";
 import {
   isSafeNavigableSourceUrl,
@@ -18,7 +16,6 @@ interface Node {
   raw: Dict;
 }
 
-/** Guards against cyclic parent chains. */
 const MAX_MESSAGES_PER_CHAT = 200_000;
 
 function isDict(value: unknown): value is Dict {
@@ -31,13 +28,13 @@ function str(value: unknown): string | null {
 
 const MAX_EPOCH_MS = 8.64e15;
 
-/** Open WebUI stores seconds on the record and milliseconds on `chat.timestamp`. */
+/** Record stamps are seconds; `chat.timestamp` is ms. */
 function epochMs(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return null;
   }
   const ms = value < 1e12 ? Math.round(value * 1000) : Math.round(value);
-  // Out-of-range stamps are dropped: past 2^53 `previousTs + 1` stops advancing.
+  // Past 2^53 `previousTs + 1` stops advancing.
   return ms > MAX_EPOCH_MS ? null : ms;
 }
 
@@ -228,9 +225,8 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   shell: "code_execution",
   code_interpreter: "code_execution",
 };
-// Hosted cards replay strips (chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES); only these may get a status-only result.
+// Replay strips these hosted cards; only they may get a status-only result.
 const REPLAY_STRIPPED_TOOL_NAMES = new Set(["web_search", "web_fetch", "code_execution", "image_generation"]);
-// Executed by the client, so neither hosted nor answered on its own.
 export const CLIENT_RUN_CALLS = new Set([
   "function_call",
   "custom_tool_call",
@@ -247,7 +243,6 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
     if (!isDict(item)) continue;
 
     if (item.type === "reasoning") {
-      // `summary` is an empty array when summaries are off.
       const summary = reasoningText(item.summary);
       const text = summary || reasoningText(item.content);
       if (text) parts.push({ type: "reasoning", text });
@@ -272,7 +267,6 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
       const encoded = str(item.result) ?? str(item.b64_json);
       if (encoded) {
         const format = str(item.output_format) ?? "png";
-        // Never wrap a url as a base64 data url.
         parts.push({
           type: "image",
           image: PORTABLE_IMAGE.test(encoded) ? encoded : `data:image/${format};base64,${encoded}`,
@@ -329,7 +323,7 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
                         ? item.action
                         : {},
       };
-      // Marked like Studio's own hosted-tool cards, so replay never resends them as client calls.
+      // Marks hosted tools so replay never resends them as client calls.
       if (hosted && isDict(part.args)) part.args = { ...part.args, _server_tool: true };
       const done =
         item.output ??
@@ -340,7 +334,7 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
           ? item.results
           : undefined) ??
         item.error ??
-        // A finished hosted card needs a result or it spins; any other card would replay a made-up one.
+        // A finished hosted card spins without a result; other cards would replay a made-up one.
         (hosted && REPLAY_STRIPPED_TOOL_NAMES.has(part.toolName as string)
           ? (str(item.status) ?? "completed")
           : undefined);
@@ -367,7 +361,7 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
       const resultText = typeof item.output === "string" ? item.output : texts.join("\n");
       const target = callId ? toolCallIndex.get(callId) : undefined;
       if (target) {
-        // Leave result unset, not "": an empty string renders an empty Result heading.
+        // An empty string renders an empty Result heading.
         if (resultText) target.result = resultText;
       } else if (resultText.trim()) {
         pushText(parts, resultText);
@@ -381,7 +375,7 @@ function outputItemsToParts(output: unknown[]): { parts: unknown[]; sawMessage: 
   return { parts, sawMessage };
 }
 
-/** Drop extracted document text, which would otherwise be resent to the model. */
+/** Extracted document text is dropped, or it would be resent to the model. */
 function filesToParts(files: unknown): { parts: unknown[]; attachments: unknown[] } {
   const parts: unknown[] = [];
   const attachments: unknown[] = [];
@@ -391,7 +385,7 @@ function filesToParts(files: unknown): { parts: unknown[]; attachments: unknown[
     if (!isDict(file)) continue;
     const url = str(file.url);
     if (file.type === "image") {
-      // A bare `/api/v1/files/<id>` url is dead outside Open WebUI; only inline data survives.
+      // A bare `/api/v1/files/<id>` url is dead outside Open WebUI.
       if (url?.startsWith("data:")) parts.push({ type: "image", image: url });
       continue;
     }
@@ -422,7 +416,7 @@ function qwenSummaryText(extra: unknown): string {
     .join("\n\n");
 }
 
-// Qwen Chat writes this layout too, with an answer's phases in `content_list` and an empty `content`.
+// Qwen Chat puts answer phases in `content_list` with an empty `content`.
 function qwenContentToParts(list: unknown[]): unknown[] {
   const parts: unknown[] = [];
   for (const item of list) {
@@ -452,10 +446,9 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
   });
 }
 
-// Formulas, a link's address and a bare one with [1] inside: ?v[1]=x. A price is no formula: $5 [1] and $6 [2].
+// Formulas and link addresses, where [1] is not a source.
 const KEPT_WHOLE =
   /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\s|\d[\d,.]*[KMBkmb]?[\s[])[^$\n]*[^\s$\\]\$(?!\d)|\]\((?:[^()\n]|\([^()\n]*\))*\)|<https?:[^\s<>]*>|https?:\/\/[^\s<>[\]]*(?:(?:\[[^\s\]]*\])+[=&/][^\s<>[\]]*)+/;
-// Code comes back whole: [1] in it is an index, not a source.
 const SOURCE_MARKS = new RegExp(
   `(${FENCED_CODE.source}|${KEPT_WHOLE.source}|(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`))|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
   "g",
@@ -467,14 +460,12 @@ interface SourceDocument {
   saved?: number;
 }
 
-/** A turn's sources, linked to those of the turns before it. */
 interface SourcedTurn {
   documents: SourceDocument[];
   earlier?: SourcedTurn;
   known?: KnownSources;
 }
 
-/** Every source up to a turn. */
 interface KnownSources {
   numbers: Map<string, number>;
   urls: Map<number, string>;
@@ -499,7 +490,7 @@ function sourceDocuments(message: Dict): SourceDocument[] {
   });
 }
 
-// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
+// Numbered like Open WebUI's getCitations.
 function ownUrls(documents: SourceDocument[]): Map<number, string> {
   const urls = new Map<number, string>();
   const seen = new Set<string>();
@@ -511,7 +502,7 @@ function ownUrls(documents: SourceDocument[]): Map<number, string> {
   return urls;
 }
 
-// Open WebUI's getCarriedSources: an answer can cite a source only an earlier turn holds.
+// An answer can cite a source only an earlier turn holds (getCarriedSources).
 function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> | undefined {
   if (!turn) return undefined;
   const added: SourcedTurn[] = [];
@@ -541,7 +532,7 @@ function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): voi
     JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
   );
   for (const part of texts) {
-    // [1] with a definition of its own is a link the answer wrote.
+    // [1] with its own definition is a link the answer wrote.
     const defined = new Set(
       [...(part.text as string).matchAll(/^ {0,3}\[(\d+)\]:/gm)].map(([, number]) => Number(number)),
     );
@@ -560,7 +551,6 @@ function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): voi
       },
     );
   }
-  // Open WebUI lists every source under the answer.
   const unmentioned = [...own.values()].filter((url) => url && !written.has(url));
   if (unmentioned.length > 0) {
     pushText(parts, `(${unmentioned.map((url) => webLinkMarkdown(url)).join(", ")})`);
@@ -589,7 +579,6 @@ function messageParts(
   if (!content && Array.isArray(message.content_list)) {
     parts.push(...qwenContentToParts(message.content_list));
   }
-  // Use `content` only when no output message item produced the answer.
   if (content && !sawMessage) {
     if (role === "assistant") parts.push(...contentWithDetailsToParts(content));
     else if (content.trim()) parts.push({ type: "text", text: content });
@@ -607,7 +596,7 @@ function activePath(byId: Map<string, Node>, currentId: unknown): Set<string> {
   const path = new Set<string>();
   let cursor = str(currentId);
   while (cursor) {
-    if (path.has(cursor)) break; // cycle
+    if (path.has(cursor)) break;
     const node = byId.get(cursor);
     if (!node) break;
     path.add(cursor);
@@ -635,7 +624,7 @@ export function orderedMessageTree(chat: Dict): Node[] {
       if (!isDict(raw)) continue;
       if (nodes.length >= MAX_MESSAGES_PER_CHAT) break;
       const id = str(raw.id) ?? crypto.randomUUID();
-      if (seen.has(id)) continue; // duplicate ids after a bad merge
+      if (seen.has(id)) continue;
       seen.add(id);
       nodes.push({ id, parentId: previousId, raw });
       previousId = id;
@@ -643,7 +632,7 @@ export function orderedMessageTree(chat: Dict): Node[] {
     return nodes;
   }
 
-  // Re-derive children from parentId: `childrenIds` goes stale on edits.
+  // `childrenIds` goes stale on edits.
   const children = new Map<string, Node[]>();
   const roots: Node[] = [];
   for (const node of byId.values()) {
@@ -662,8 +651,7 @@ export function orderedMessageTree(chat: Dict): Node[] {
   const ordered: Node[] = [];
   const visited = new Set<string>();
 
-  // Depth-first, active branch last, since studio restores the head from the final message.
-  // Iterative to avoid stack overflow on deep chains.
+  // Active branch last: studio restores the head from the final message.
   const walk = (root: Node): void => {
     const stack: Node[] = [root];
     while (stack.length > 0) {
@@ -680,7 +668,7 @@ export function orderedMessageTree(chat: Dict): Node[] {
     }
   };
 
-  // Walk cycle-trapped nodes before the selected branch so it is still emitted last.
+  // Cycle-trapped nodes go first, so the selected branch is still emitted last.
   const reachable = new Set<string>();
   const pending = [...roots];
   while (pending.length > 0) {
@@ -730,7 +718,6 @@ export function openWebUIRecordToConversation(
 
   const threadId = crypto.randomUUID();
   const nodes = orderedMessageTree(chat);
-  // `updated_at` is the conversation end, so prefer the first message's time.
   const createdAt =
     epochMs(outer.created_at) ??
     epochMs(chat.timestamp) ??
@@ -751,7 +738,6 @@ export function openWebUIRecordToConversation(
     const turn = { documents: sourceDocuments(node.raw), earlier };
     turns.set(node.id, turn.documents.length > 0 ? turn : earlier);
     const { content, attachments } = messageParts(node.raw, role, turn);
-    // Empty messages are dropped and children relink; attachment-only user turns still render.
     const renders = content.length > 0 || (role === "user" && attachments.length > 0);
     const parentId = node.parentId ? (keptIdByOriginal.get(node.parentId) ?? null) : null;
     if (!renders) {

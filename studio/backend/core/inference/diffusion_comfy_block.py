@@ -28,12 +28,12 @@ def _roundup(x: int, m: int) -> int:
 
 
 def tiled_scale_numel(rows: int, blocks: int) -> int:
-    """Elements of a cuBLAS 128x4-tiled scale buffer for ``rows`` x ``blocks`` scales (padding included)."""
+    """Elements of a cuBLAS 128x4-tiled scale buffer, padding included."""
     return _roundup(rows, 128) * _roundup(blocks, 4)
 
 
 def untile_scales(tiled: Any, rows: int, blocks: int) -> Any:
-    """The plain ``[rows, blocks]`` scale matrix from a 128x4-tiled buffer (any shape, same dtype)."""
+    """Plain [rows, blocks] scales from a 128x4-tiled buffer."""
     rp, bp = _roundup(rows, 128), _roundup(blocks, 4)
     flat = tiled.reshape(-1)
     if flat.numel() != rp * bp:
@@ -43,7 +43,7 @@ def untile_scales(tiled: Any, rows: int, blocks: int) -> Any:
     # tile (row // 128, block // 4) is 512 values: inner (row % 32, (row % 128) // 32, block % 4)
     from .diffusion_single_file_converters import charge_host_ram
 
-    # the permuted copy, and while it is still live the trimmed copy when the block count is padded
+    # the permuted copy, plus the trimmed copy live beside it when the block count is padded
     trimmed = rows * blocks if blocks != bp else 0
     charge_host_ram((rp * bp + trimmed) * flat.element_size())
     v = flat.reshape(rp // 128, bp // 4, 32, 4, 4).permute(0, 3, 2, 1, 4).reshape(rp, bp)
@@ -51,7 +51,7 @@ def untile_scales(tiled: Any, rows: int, blocks: int) -> Any:
 
 
 def tile_scales(plain: Any) -> Any:
-    """``untile_scales`` inverted: a flat 128x4-tiled buffer, zero padded."""
+    """Inverse of untile_scales: a flat 128x4-tiled buffer, zero padded."""
     import torch
 
     rows, blocks = plain.shape
@@ -67,14 +67,13 @@ def tile_scales(plain: Any) -> Any:
 
 
 def swap_nibbles(packed: Any) -> Any:
-    """High-first fp4 packing <-> low-first (``0xAB`` -> ``0xBA``)."""
+    """High-first fp4 packing <-> low-first (0xAB -> 0xBA)."""
     import torch
 
     from .diffusion_single_file_converters import charge_host_ram
 
     u = packed.view(torch.uint8) if packed.dtype != torch.uint8 else packed
-    # One output (the source stays memory-mapped), filled in bounded row chunks: the expression form held
-    # the left shift, the right shift and their OR at once, three packed copies.
+    # Filled in row chunks: a single expression would hold three packed copies at once.
     flat = u.reshape(u.shape[0], -1) if u.dim() > 1 else u.reshape(-1, 1)
     row = max(1, int(flat.shape[1]))
     chunk = max(1, min(int(flat.shape[0]), _DEQUANT_CHUNK_BYTES // row))
@@ -89,7 +88,7 @@ def swap_nibbles(packed: Any) -> Any:
 
 
 def decode_layer(fmt: str, weight: Any, weight_scale: Any) -> tuple[Any, Any]:
-    """Row-major ``(codes, plain scales)``; nvfp4 codes come out low-nibble-first (FlashInfer's packing)."""
+    """Row-major (codes, plain scales); nvfp4 codes come out low-nibble-first (FlashInfer's packing)."""
     import torch
 
     rows = int(weight.shape[0])
@@ -111,7 +110,7 @@ def logical_cols(fmt: str, codes: Any) -> int:
     return int(codes.shape[1]) * (2 if fmt == NVFP4 else 1)
 
 
-# Row chunks of a fallback block dequantization keep its float32 / int32 intermediates under this many bytes.
+# Bounds the float32 / int32 intermediates of a chunked dequantization.
 _DEQUANT_CHUNK_BYTES = 16 << 20
 
 
@@ -167,12 +166,7 @@ def dequant_block(
     chunk_bytes: Optional[int] = None,
     lut: Any = None,
 ) -> Any:
-    """Dense ``[N, K]`` weight; ``pre_quant_scale`` folds into the columns: ``(x * s) @ W.T == x @ (W * s).T``.
-
-    Dequantized in row chunks straight into the output, so the float32 intermediates stay bounded by
-    ``chunk_bytes`` (default ``_DEQUANT_CHUNK_BYTES``) instead of several times the layer; every op is per row, so
-    the result is bit-identical to one pass. ``tensor_scale``: one value or one per row. ``lut``: the e2m1 table
-    already on the device (a forward under CUDA graph capture must not upload one)."""
+    """Dense [N, K] weight, pre_quant_scale folded into columns; under CUDA graph capture, pass an on-device lut."""
     import torch
 
     from .diffusion_single_file_converters import charge_host_ram
@@ -202,7 +196,7 @@ def dequant_block(
 
 
 def mx_quantize_activation(x: Any) -> tuple[Any, Any]:
-    """``[M, K]`` -> (e4m3 codes, tiled e8m0 scales), exponent ``ceil(log2(amax / 448))`` per 32 columns (ComfyUI's rule)."""
+    """[M, K] -> (e4m3 codes, tiled e8m0 scales), exponent ceil(log2(amax / 448)) per 32 columns."""
     import torch
 
     m, k = x.shape
@@ -281,7 +275,7 @@ _NVFP4_DYNAMIC_CLASS = None
 
 
 def nvfp4_dynamic_linear_class():
-    """FlashInfer NVFP4 Linear scaling activations from each call's amax, for layers without ``input_scale``."""
+    """Scales activations from each call's amax, for layers without input_scale."""
     global _NVFP4_DYNAMIC_CLASS
     if _NVFP4_DYNAMIC_CLASS is not None:
         return _NVFP4_DYNAMIC_CLASS
@@ -334,7 +328,7 @@ def nvfp4_dynamic_linear_class():
 
 _PROBE_LOCK = threading.Lock()
 _MX_PROBE: dict = {}
-# ROCm archs whose torch build has hipBLASLt MX GEMM; the sm gate below still applies.
+# ROCm archs whose torch build has hipBLASLt MX GEMM.
 ROCM_MX_GEMM_ARCHS = frozenset({"gfx950", "gfx1250"})
 
 
@@ -351,7 +345,6 @@ def _device_of(target: Any) -> Any:
 
 
 def mxfp8_runtime_reason(target: Any) -> Optional[str]:
-    """None when ``torch._scaled_mm`` runs e8m0 block-scaled fp8 on ``target``'s device (cached probe), else why not."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -364,7 +357,7 @@ def mxfp8_runtime_reason(target: Any) -> Optional[str]:
     index = device.index if device.index is not None else torch.cuda.current_device()
     from .rocm_bf16 import _device_gfx_arch, is_rocm_torch
 
-    # ROCm gfx caps (gfx1151 -> 11.5) pass the sm_100 gate; gate by arch name, not torch.version.hip (unset on AMD wheels).
+    # ROCm gfx caps pass the sm_100 gate, so gate by arch; torch.version.hip is unset on AMD wheels.
     if is_rocm_torch(torch):
         arch = _device_gfx_arch(torch, index)
         if arch not in ROCM_MX_GEMM_ARCHS:
@@ -379,8 +372,7 @@ def mxfp8_runtime_reason(target: Any) -> Optional[str]:
         if index not in _MX_PROBE:
             try:
                 with torch.cuda.device(index):
-                    # An explicit CPU generator: up to torch 2.11 a default-generator draw raises while another thread
-                    # records, and a CPU draw moved to the device needs no CUDA generator (absent on a spoofed / CPU-only torch).
+                    # CPU generator: up to torch 2.11 a default-generator draw raises while another thread records.
                     gen = torch.Generator().manual_seed(0)
                     x = torch.randn(128, 64, dtype = torch.bfloat16, generator = gen).to("cuda")
                     w = torch.randn(32, 64, dtype = torch.bfloat16, generator = gen).to("cuda")
@@ -391,7 +383,7 @@ def mxfp8_runtime_reason(target: Any) -> Optional[str]:
                     err = float((y - ref).norm() / ref.norm())
                     _MX_PROBE[index] = None if err < 0.1 else f"probe error {err:.3f}"
             except Exception as exc:  # noqa: BLE001 -- any failure means dequantize
-                # not cached: a transient failure (an OOM on a busy GPU) must not pin this process to dequant
+                # Not cached: a transient failure (OOM on a busy GPU) must not pin this process to dequant.
                 return f"{type(exc).__name__}: {str(exc)[:160]}"
         return _MX_PROBE[index]
 
@@ -406,7 +398,7 @@ def _env_off(name: str) -> bool:
 
 
 def comfy_block_runtime_layers(model: Any) -> int:
-    """How many nvfp4 / mxfp8 layers of a ComfyUI load kept their codes (they cannot carry LoRA adapters)."""
+    """Count of nvfp4 / mxfp8 layers that kept their codes; those cannot carry LoRA adapters."""
     info = getattr(model, "_unsloth_comfy_quant", None) or {}
     try:
         return int(info.get(NVFP4) or 0) + int(info.get(MXFP8) or 0)
@@ -415,7 +407,6 @@ def comfy_block_runtime_layers(model: Any) -> int:
 
 
 def comfy_nvfp4_runtime_possible(family: Optional[str]) -> bool:
-    """Whether the switch and the family let a ComfyUI nvfp4 file keep its codes (the device is the load's call)."""
     try:
         from .diffusion_transformer_quant import TQ_NVFP4, _family_denied
         return not _env_off(COMFY_NVFP4_ENV) and not _family_denied(family, TQ_NVFP4)
@@ -430,8 +421,7 @@ def comfy_block_backend(
     *,
     dtype: Any = None,
 ) -> tuple[Optional[str], str]:
-    """``(runtime or None, reason)`` for ``fmt`` layers on ``target``; None = dequantize (always correct).
-    nvfp4 follows Studio's own NVFP4 gating (flag, FlashInfer backend choice, family); mxfp8 needs the probe + bf16."""
+    """(runtime or None, reason); None = dequantize (always correct)."""
     try:
         from .diffusion_transformer_quant import TQ_MXFP8, TQ_NVFP4, _family_denied
         if fmt == NVFP4:
@@ -545,7 +535,6 @@ def comfy_block_backends(
     logger: Any = None,
     lora: bool = False,
 ) -> dict:
-    """``load_comfy_quant_transformer`` backend kwargs, logging per format which runtime keeps it or why not."""
     out = {"nvfp4_backend": None, "mxfp8_backend": None}
     counts = scan.counts() if scan is not None else {}
     for fmt in (NVFP4, MXFP8):

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Stands in for "@/lib/toast" (sonner + react); tests read `calls` instead.
 export const calls = [];
 
 export const toast = Object.assign(
-  // Like Sonner, return the id the caller passed.
+  // Returns the caller's id, like Sonner.
   (title, options) => {
     const n = calls.push({ kind: "default", title, options });
     return options?.id ?? n;

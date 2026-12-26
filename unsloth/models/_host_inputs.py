@@ -7,8 +7,7 @@ __all__ = ["_inputs_to_model_card"]
 
 
 def _inputs_to_model_card(model, *inputs):
-    """Inputs in host RAM, as the tokenizer returns them, go to the card the model runs on, as in transformers'
-    prepare_inputs_for_generation. Anything else stays where it is."""
+    """Moves host RAM inputs to the model's device, unless the model is on cpu or meta."""
     if not any(isinstance(x, torch.Tensor) and x.device.type == "cpu" for x in inputs):
         return inputs
     device = getattr(model, "device", None)

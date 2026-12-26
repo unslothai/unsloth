@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_zimage_cfg_split.py``: a guided Z-Image call after guidance-off ones compiles nothing new."""
-
 from __future__ import annotations
 
 import types
@@ -56,7 +54,7 @@ def _caption(n, seed):
 
 
 def _guided_args(latent, t, cond_len, neg_len, seed):
-    # What ZImagePipeline passes on a guided step: the latent repeated, the prompt then the negative embeddings.
+    # ZImagePipeline's guided call: latent repeated, prompt then negative embeddings.
     return (
         [latent, latent.clone()],
         t.repeat(2),
@@ -65,7 +63,6 @@ def _guided_args(latent, t, cond_len, neg_len, seed):
 
 
 def _compile_blocks(model):
-    """Studio's regional compile: every repeated block's forward through one dynamic dynamo code object."""
     for block in (*model.noise_refiner, *model.context_refiner, *model.layers):
         block.forward = torch.compile(block.forward, backend = "eager", dynamic = True)
 
@@ -88,12 +85,11 @@ def test_guided_call_after_guidance_off_compiles_nothing_new():
     _compile_blocks(model)
     t = torch.tensor([0.4])
     with zs.render(pipe, 1):
-        # Guidance-off renders at two prompt lengths (two 32-token caption buckets).
         _run(model, [_latent(0)], t, [_caption(9, 0)])
         _run(model, [_latent(1)], t, [_caption(45, 1)])
         warm = _graphs()
         assert warm > 0
-        # CFG turned on: captions in different buckets (a mask when batched), then in the same bucket (no mask).
+        # Captions in different buckets batch with a mask; in the same bucket, without one.
         _run(model, *_guided_args(_latent(2), t, 45, 9, 2))
         _run(model, *_guided_args(_latent(3), t, 7, 9, 3))
         _run(model, *_guided_args(_latent(4), t, 70, 9, 4))
@@ -102,7 +98,6 @@ def test_guided_call_after_guidance_off_compiles_nothing_new():
 
 
 def test_batched_guided_call_recompiles_without_the_split(monkeypatch):
-    """The defect the split removes: the doubled batch (and its attention mask) are new graphs."""
     torch._dynamo.reset()
     monkeypatch.setenv(zs.ZIMAGE_CFG_SPLIT_ENV, "0")
     model = _model()
@@ -128,7 +123,6 @@ def test_split_output_is_each_branch_alone_and_matches_the_batched_call():
     zs.install_zimage_cfg_split(pipe, offload_policy = "none")
     with zs.render(pipe, 1):
         split = _run(model, x, tt, cap)
-        # return_dict=True (img2img / inpaint) joins the output dataclass the same way
         with torch.no_grad():
             split_dc = model(x, tt, cap).sample
     assert len(split) == 2
@@ -145,9 +139,7 @@ def test_guidance_off_and_unarmed_calls_are_untouched():
     t = torch.tensor([0.4, 0.4])
     x, cap = [_latent(6), _latent(7)], [_caption(9, 6), _caption(12, 7)]
     with zs.render(pipe, 2):
-        # Two images per call with guidance off: one batched call, as before.
         _run(model, x, t, cap)
-    # Outside a render, nothing splits.
     _run(model, *_guided_args(_latent(8), torch.tensor([0.4]), 45, 9, 8))
     assert zs.zimage_cfg_split_status(pipe)["split"] == 0
 
@@ -160,7 +152,6 @@ def test_streamed_denoiser_is_not_armed(policy):
 
 
 def test_group_offload_with_every_group_resident_splits():
-    """12 GiB Z-Image-Turbo int8 / fp8 = group offload, all 37 groups resident; declining it cost 3 recompiles."""
     torch._dynamo.reset()
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
@@ -183,7 +174,6 @@ def test_group_offload_with_every_group_resident_splits():
 
 @pytest.mark.parametrize("state", [None, {"streamed": 3}, {"streamed": "?"}])
 def test_group_offload_while_groups_stream_keeps_the_batched_call(state, monkeypatch):
-    """Streaming groups (partial, released, or hooked with no record) keep the batched call."""
     monkeypatch.setattr(zs, "_has_offload_groups", lambda module: True)
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
@@ -196,7 +186,7 @@ def test_group_offload_while_groups_stream_keeps_the_batched_call(state, monkeyp
     stats = zs.zimage_cfg_split_status(pipe)
     assert stats["split"] == 0 and stats["batched"] == 1
     zs.uninstall_zimage_cfg_split(pipe)
-    stock = _run(model, *_guided_args(_latent(2), t, 45, 9, 2))  # the unpatched, batched call
+    stock = _run(model, *_guided_args(_latent(2), t, 45, 9, 2))
     assert all(torch.equal(a, b) for a, b in zip(out, stock))
 
 
@@ -249,8 +239,6 @@ def _denoise(
     cond_len = 45,
     neg_len = 9,
 ):
-    """A Z-Image denoise loop as ZImagePipeline runs it: one transformer call per step (2 samples when guided), the
-    step-end callback after it. Returns the per-step noise predictions."""
     from core.inference import diffusion_step_skip as ss
 
     if skip is not None:
@@ -299,7 +287,6 @@ def test_static_step_skip_splits_and_turning_cfg_on_compiles_nothing_new():
 
 
 def test_static_step_skip_split_matches_the_batched_schedule(monkeypatch):
-    """Same steps skipped, same predictions: the split only keys cond as ``#0`` and uncond as ``#1``."""
     pipe, model, skip = _static_pipe(compile_blocks = False)
     split = _denoise(pipe, model, True, 12, 2, skip)
     split_stats = dict(skip.stats)
@@ -366,8 +353,6 @@ def test_cfg_parallel_router_splits_and_keeps_both_branches_on_the_primary():
 
 
 def test_compiled_only_keeps_an_eager_denoiser_batched_and_splits_once_compiled():
-    """Eager tier: the split has no graph to protect and two serial calls are slower, so the guided call stays batched;
-    a compile engaged after the load (deferred / auto compile) splits from the next render on."""
     torch._dynamo.reset()
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
@@ -423,8 +408,7 @@ def test_studio_load_arms_the_split_compiled_only():
 
 
 def test_compiled_only_failed_compile_runs_batched():
-    """A compile that fell back to eager at its first forward leaves the regional-compile marks on the transformer; the
-    load runs eager, so the guided call stays batched."""
+    """A compile that fell back to eager leaves the regional-compile marks behind."""
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
     zs.install_zimage_cfg_split(pipe, offload_policy = "none", compiled_only = True)
@@ -440,8 +424,7 @@ def test_compiled_only_failed_compile_runs_batched():
 
 
 def test_compiled_only_sees_graphs_on_a_shared_workflow_transformer():
-    """img2img / inpaint pipelines built by from_pipe share the transformer (and its graph wrapper) but not the root
-    pipe's ``_unsloth_cuda_graphs``: the live wrapper on the denoiser keeps the split."""
+    """from_pipe pipelines lack the root's _unsloth_cuda_graphs; the denoiser's live wrapper counts."""
     from core.inference import diffusion_cuda_graph as cg
 
     model = _model()
@@ -463,8 +446,6 @@ def test_compiled_only_sees_graphs_on_a_shared_workflow_transformer():
 
 
 def test_compiled_only_eager_oom_retries_split_for_the_render(monkeypatch):
-    """An eager guided call that runs out of memory batched retries as the two half-batch calls, and keeps splitting
-    for the rest of that render; the next render tries batched again."""
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
     zs.install_zimage_cfg_split(pipe, offload_policy = "none", compiled_only = True)
@@ -499,7 +480,7 @@ def test_compiled_only_eager_oom_retries_split_for_the_render(monkeypatch):
 
 
 def test_group_offload_resident_transformer_tier_splits():
-    """stream_transformer=False: only the text encoders stream, the transformer has no groups and no residency record."""
+    """stream_transformer=False: the transformer has no groups and no residency record."""
     torch._dynamo.reset()
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
@@ -517,7 +498,6 @@ def test_group_offload_resident_transformer_tier_splits():
 
 
 def test_request_guard_reprices_doubled_when_the_split_would_be_declined():
-    """Releasing groups or an AUTO FBCache engaging after the guard declines the split: the doubled call is priced."""
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
     zs.install_zimage_cfg_split(pipe, offload_policy = "none")
@@ -531,7 +511,7 @@ def test_request_guard_reprices_doubled_when_the_split_would_be_declined():
     for workflow in ("txt2img", "img2img", "inpaint", "upscale"):
         assert zs.split_aware_request_extra(pipe, True, workflow, price(0, 900)) == (False, 0)
     assert zs.split_aware_request_extra(pipe, None, "upscale", price(-5, 900)) == (False, -5)
-    # Fits only after a release: the release can demote denoiser groups, so the batched call is priced.
+    # A fit only after release may demote denoiser groups, so the batched call is priced.
     assert zs.split_aware_request_extra(pipe, True, "txt2img", price(100, 900)) == (True, 900)
     assert zs.split_aware_request_extra(pipe, None, "txt2img", price(100, 900)) == (None, 900)
     assert zs.split_aware_request_extra(pipe, True, "txt2img", price(0, 900), step_cache = True) == (
@@ -565,11 +545,11 @@ def test_studio_guard_passes_the_auto_step_cache_prediction():
 
 
 def test_request_guard_sizes_a_split_guided_render_as_guidance_off(monkeypatch):
-    """Pricing a split render doubled released 5 GiB of resident groups, declining the split; it needs no extra memory."""
+    """Pricing a split render doubled released resident groups, which declined the split."""
     monkeypatch.setattr(zs, "_has_offload_groups", lambda module: True)
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
-    assert zs.guided_runs_at_guidance_off_batch(pipe) is False  # not armed
+    assert zs.guided_runs_at_guidance_off_batch(pipe) is False
     zs.install_zimage_cfg_split(pipe, offload_policy = "group")
     assert (
         zs.guided_runs_at_guidance_off_batch(pipe) is False
@@ -580,7 +560,7 @@ def test_request_guard_sizes_a_split_guided_render_as_guidance_off(monkeypatch):
     assert zs.guided_runs_at_guidance_off_batch(pipe) is False
     model._unsloth_stream_state = {"streamed": 0}
     model._unsloth_step_cache = object()
-    assert zs.guided_runs_at_guidance_off_batch(pipe) is False  # FBCache keeps the batched call
+    assert zs.guided_runs_at_guidance_off_batch(pipe) is False
     del model._unsloth_step_cache
     resident = types.SimpleNamespace(transformer = _model())
     zs.install_zimage_cfg_split(resident, offload_policy = "none")
@@ -588,7 +568,6 @@ def test_request_guard_sizes_a_split_guided_render_as_guidance_off(monkeypatch):
 
 
 def test_request_guard_prices_an_eager_compiled_only_load_as_doubled():
-    """compiled_only: eager keeps the doubled price, compiled gets the guidance-off one."""
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
     assert zs.install_zimage_cfg_split(pipe, offload_policy = "group", compiled_only = True) is None
@@ -601,8 +580,7 @@ def test_request_guard_prices_an_eager_compiled_only_load_as_doubled():
 
 
 def test_eager_oom_split_keeps_static_skip_branch_keys(monkeypatch):
-    """A batched eager call that runs out of memory consumed a static-skip ordinal; the two halves still key cond as
-    ``#0`` and uncond as ``#1``, so a later skipped step reuses each branch's own prediction."""
+    """A batched OOM consumed a static-skip ordinal; the halves must still key #0 and #1."""
     from core.inference import diffusion_step_skip as ss
 
     class ZImageTransformer2DModel(torch.nn.Module):
@@ -652,7 +630,6 @@ def test_eager_oom_split_keeps_static_skip_branch_keys(monkeypatch):
 
 
 def test_compiled_only_eager_with_a_disabled_router_runs_batched():
-    """A CFG-parallel router that gave up (replica build or run failed) pairs nothing: the eager call stays batched."""
     from core.inference.diffusion_multigpu import CfgParallelRouter
 
     model = _model()
@@ -672,7 +649,7 @@ def test_compiled_only_eager_with_a_disabled_router_runs_batched():
 
 
 def test_compiled_only_ignores_a_poisoned_graph_handle():
-    """A whole-step capture that failed for good stays in ``_unsloth_cuda_graphs`` but replays nothing."""
+    """A poisoned graph handle stays in _unsloth_cuda_graphs but replays nothing."""
     model = _model()
     pipe = types.SimpleNamespace(transformer = model)
     zs.install_zimage_cfg_split(pipe, offload_policy = "none", compiled_only = True)
@@ -689,7 +666,7 @@ def test_compiled_only_ignores_a_poisoned_graph_handle():
 
 
 def test_compiled_only_honours_the_background_compile_eager_gate():
-    """Eager-forced with nothing recording (compile already running): the guided call runs batched."""
+    """Eager-forced with nothing recording means the compile is already running."""
     from core.inference import diffusion_bg_compile as bg
 
     model = _model()
@@ -714,7 +691,6 @@ def test_compiled_only_honours_the_background_compile_eager_gate():
 
 
 def test_background_compile_recording_render_splits_and_records_the_compiled_shape():
-    """The recording render splits, so the compiled render after the background replay compiles nothing new."""
     from core.inference import diffusion_bg_compile as bg
     from core.inference.diffusion_cuda_graph import _rebuild
 
@@ -760,7 +736,6 @@ def test_background_compile_recording_render_splits_and_records_the_compiled_sha
 
 
 def test_eager_render_behind_an_active_router_is_priced_and_run_split():
-    """Eager compiled_only behind an active router: priced guidance-off and keeps splitting if the router gives up."""
     from core.inference import diffusion_bg_compile as bg
     from core.inference.diffusion_multigpu import CfgParallelRouter
 
@@ -788,7 +763,6 @@ def test_eager_render_behind_an_active_router_is_priced_and_run_split():
 
 
 def test_studio_guard_disengages_a_pending_auto_cache_before_pricing():
-    """A cache the AUTO toggle will turn off is disengaged before the guard, so the split is not priced as declined."""
     source = _diffusion_source()
     predict = source.index("auto_step_cache_on = auto_step_cache_mode(cache_steps)")
     guard = source.index("guard_cfg, extra_mib = split_aware_request_extra(")

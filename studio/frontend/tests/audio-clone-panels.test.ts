@@ -673,8 +673,8 @@ test("reference transcription sends no language hint", () => {
 });
 
 test("a run whose clips carry no output role still selects its first clip, except an edit", () => {
-  const clone = readSrc("features/audio/hooks/use-clone-generation.ts");
-  const body = clone.slice(clone.indexOf("export async function showRunResult("));
+  const run = readSrc("features/audio/hooks/use-generation-run.ts");
+  const body = run.slice(run.indexOf("export async function showRunResult("));
   assert.match(
     body,
     /response\.clips\.find\(\(item\) => item\.role === "output"\) \?\?\s*\(workflow === "edit" \? undefined : response\.clips\[0\]\)/,
@@ -682,10 +682,10 @@ test("a run whose clips carry no output role still selects its first clip, excep
 });
 
 test("a run's inline fallback clip stays on the page that started it", () => {
-  const clone = readSrc("features/audio/hooks/use-clone-generation.ts");
-  const body = clone.slice(clone.indexOf("export async function showRunResult("));
+  const run = readSrc("features/audio/hooks/use-generation-run.ts");
+  const body = run.slice(run.indexOf("export async function showRunResult("));
   assert.doesNotMatch(body.slice(0, body.indexOf("\n}\n")), /workflow: "clone"/);
-  assert.match(readSrc("features/audio/hooks/use-speech-generation.ts"), /showRunResult\(\{[^}]*workflow: "speak"/);
+  assert.match(readSrc("features/audio/hooks/use-speech-generation.ts"), /show\(\{[^}]*workflow: "speak"/);
 });
 
 test("transcribing the reference holds the page busy until it ends", () => {

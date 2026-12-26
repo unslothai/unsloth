@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate streams the offloaded layers exactly when the whole model, brought back to the GPU, is refused."""
-
 from types import SimpleNamespace
 
 import pytest

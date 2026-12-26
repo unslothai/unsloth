@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The low-bit IQ types diffusers' GGUF table lacks: bit-identical to gguf-py's dequant, loadable, reversible."""
-
 from __future__ import annotations
 
 import pytest
@@ -37,7 +35,7 @@ def _blocks(
     per_row = 2,
     seed = 0,
 ):
-    """Random blocks with a finite fp16 super-scale (IQ1_M keeps its scale in the top nibbles of its scale words)."""
+    """IQ1_M keeps its scale in the top nibbles of its scale words."""
     qtype = getattr(T, name)
     _, size = gguf.GGML_QUANT_SIZES[qtype]
     rng = np.random.default_rng(seed)
@@ -74,7 +72,6 @@ def test_dequant_is_bit_identical_to_gguf_py(name, rows):
 
 @pytest.mark.parametrize("name", TYPES)
 def test_raw_random_blocks_match_gguf_py_too(name):
-    # any scale bits, NaN and inf included: same values, same NaN positions
     qtype = getattr(T, name)
     block, size = gguf.GGML_QUANT_SIZES[qtype]
     raw = np.random.default_rng(9).integers(0, 256, size = (64, size), dtype = np.uint8)
@@ -107,7 +104,7 @@ def test_a_gguf_with_low_bit_iq_tensors_loads_and_runs(tmp_path):
     path = tmp_path / "lowbit.gguf"
     _write_gguf(path, tensors)
     with pytest.raises(ValueError, match = "unsupported"):
-        load_gguf_checkpoint(str(path))  # the stock table refuses the file
+        load_gguf_checkpoint(str(path))
 
     assert lb.install_lowbit_iq() == TYPES
     state = load_gguf_checkpoint(str(path))
@@ -140,7 +137,6 @@ def test_kill_switch_install_idempotence_and_uninstall(monkeypatch):
 
 
 def test_compiled_dequant_matches_eager():
-    # Studio compiles dequantize_gguf_tensor on the default tier; the new types must trace and keep their bits
     lb.install_lowbit_iq()
     compiled = torch.compile(gguf_utils.dequantize_gguf_tensor, dynamic = True)
     for name in ("IQ2_XXS", "IQ3_S", "IQ1_M"):
@@ -158,7 +154,7 @@ def _oracle(name, raw):
 
 @pytest.mark.parametrize("name", TYPES)
 def test_cold_fullgraph_dequant_has_no_graph_break(name):
-    # Studio's resident max tier compiles blocks with fullgraph=True before any eager forward: no device table yet
+    # The resident max tier compiles fullgraph=True before any eager forward, with no device table yet.
     from torch._dynamo.testing import CompileCounter
 
     lb.install_lowbit_iq()
@@ -173,7 +169,7 @@ def test_cold_fullgraph_dequant_has_no_graph_break(name):
         part = raw[:rows].contiguous()
         got = compiled(gguf_utils.GGUFParameter(part, quant_type = getattr(T, name)))
         assert torch.equal(got.float().view(torch.int32), _oracle(name, part).view(torch.int32))
-    assert counter.frame_count == 1  # no break, no recompile
+    assert counter.frame_count == 1
     torch._dynamo.reset()
 
 
@@ -197,7 +193,7 @@ def test_prepared_tables_are_per_type_and_recompile_at_most_once():
     assert set(lb._CONSTS) == {("IQ2_XS", "cpu"), ("ksigns", "cpu")}
     warm = compiled(module.weight)
     assert torch.equal(cold, warm) and torch.equal(warm.float(), _oracle("IQ2_XS", raw))
-    assert counter.frame_count <= 2  # a prepared table recompiles at most once
+    assert counter.frame_count <= 2
     torch._dynamo.reset()
 
 
@@ -225,7 +221,7 @@ def _read_sites():
     "site", ["whole_pipeline", "ltx23_assembly", "ltx25_transformer", "ltx25_read_tensors"]
 )
 def test_every_gguf_read_sees_the_low_bit_types_on_a_first_load(site, monkeypatch):
-    # diffusers' GGUF reader refuses unknown types, so the types must be in its table before the file is read
+    # diffusers' GGUF reader refuses unknown types, so register them before the file is read.
     import diffusers.loaders.single_file_utils as sfu
 
     seen = []

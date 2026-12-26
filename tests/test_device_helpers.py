@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import ast
 import importlib.util
 import sys
@@ -145,7 +146,7 @@ def test_xpu_cache_and_current_device_dispatch(monkeypatch):
 
 
 def test_cpu_fallback_does_not_override_mlx(monkeypatch):
-    # UNSLOTH_ALLOW_CPU checked first made an MLX Mac report "cuda" and import torch.
+    # Checking UNSLOTH_ALLOW_CPU first made an MLX Mac report "cuda".
     device_type = _load_device_type(
         monkeypatch,
         torch_module = None,
@@ -212,13 +213,12 @@ def _resume_helper(device_count, flushes):
 
 @pytest.mark.parametrize("device_count", [1, 4])
 def test_vllm_resume_sleeps_and_flushes_on_any_accelerator(device_count):
-    # Resolved without torch.cuda: on NPU / XPU torch.cuda.is_available() is False.
+    # On NPU / XPU torch.cuda.is_available() is False.
     flushes = []
     helper = _resume_helper(device_count, flushes)
     llm = _SleepingLLM(enable_sleep_mode = True)
     helper(types.SimpleNamespace(llm = llm))
     assert llm.slept == [1] and len(flushes) == 3
-    # The engine can also hang off the model; no sleep mode means nothing to release.
     engine = _SleepingLLM(enable_sleep_mode = True)
     helper(types.SimpleNamespace(llm = None, model = types.SimpleNamespace(vllm_engine = engine)))
     assert engine.slept == [1] and len(flushes) == 6
@@ -267,15 +267,12 @@ def test_model_call_sites_use_shared_cache_dispatch():
     assert "collect_garbage(after = clean_gpu_cache)" in gemma2_source
     assert "torch.cuda.empty_cache()" not in granite_source
     assert "collect_garbage(after = clean_gpu_cache)" in granite_source
-    # Keyed off cuda alone, the load-retry flush and the optimizer fence were no-ops on NPU / XPU.
     assert "torch.cuda.empty_cache()" not in loader_utils_source
     assert "torch.xpu.empty_cache()" not in loader_utils_source
     assert "clean_gpu_cache()" in loader_utils_source
     assert "torch.cuda.synchronize()" not in q_galore_source
     assert "device_synchronize()" in q_galore_source
-    # The vLLM resume / teardown releases were keyed off CUDA too, so on NPU / XPU the
-    # sleep-and-free path returned before flushing and the freed blocks stayed reserved.
-    # Scoped to the resume helper: rl.py keeps CUDA-only paths (optimizer parking) elsewhere.
+    # Scoped to the resume helper: rl.py keeps CUDA-only paths elsewhere.
     assert "torch.cuda.is_available()" not in resume_source
     assert "DEVICE_COUNT < 1" in resume_source
     assert "torch.cuda.empty_cache()" not in resume_source
@@ -287,7 +284,7 @@ def test_model_call_sites_use_shared_cache_dispatch():
 NPU_PROPERTIES = types.SimpleNamespace(
     name = "Ascend910B2",
     total_memory = 60 * 1024**3,
-    # major/minor are std::optional on real hardware, so None. The npu arm must not read them.
+    # major/minor are None on real NPU hardware; the npu arm must not read them.
     major = None,
     minor = None,
 )
@@ -381,7 +378,7 @@ def test_xpu_wins_over_npu(monkeypatch):
 
 
 def test_npu_probe_survives_raising_is_available(monkeypatch):
-    # Must stay a clean NotImplementedError, not a RuntimeError escaping `import unsloth`.
+    # Must stay NotImplementedError, not a RuntimeError escaping `import unsloth`.
     torch = _fake_torch(properties = CUDA_PROPERTIES, cuda_available = False)
     torch.npu = _npu_backend(available = "raise")
 
@@ -409,7 +406,7 @@ def test_unsupported_accelerator_is_named_in_the_error(monkeypatch):
 
 
 def test_error_without_torch_accelerator_has_no_device_name(monkeypatch):
-    # torch < 2.6 has no torch.accelerator, so there is no name to report.
+    # torch < 2.6 has no torch.accelerator.
     torch = _fake_torch(properties = CUDA_PROPERTIES, cuda_available = False)
 
     with pytest.raises(NotImplementedError, match = "does not currently work on this device"):

@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""DeepSeek-V4.1 LoRA -> llama.cpp LoRA GGUF, written directly.
-
-llama.cpp's converter cannot do it: its DeepSeek-V4.1 class copies the packed fp4 experts out of the checkpoint, and
-an adapter has none. A LoRA GGUF is one (A, B) pair per base tensor under that tensor's own name, so no converter is
-needed."""
+"""LoRA GGUF written directly: llama.cpp's converter needs the packed fp4 experts, which an adapter lacks."""
 
 import json
 import os
@@ -28,7 +14,7 @@ __all__ = [
     "write_deepseek_v41_lora_gguf",
 ]
 
-# Module path inside a decoder layer -> base GGUF tensor (inverse of gguf_packed_archs._deepseek41).
+# Module path -> base GGUF tensor; inverse of gguf_packed_archs._deepseek41.
 _LAYER_TENSORS = {
     "self_attn.q_a_proj": "attn_q_a",
     "self_attn.q_b_proj": "attn_q_b",
@@ -55,8 +41,7 @@ def is_deepseek_v41_config(config):
 
 
 def refuse_merged_deepseek_v41_gguf(model):
-    """Raise before a merged GGUF export writes the 16-bit merge (about 1.5 TB) that llama.cpp's converter cannot
-    read: it takes the routed experts from the released fp4 files only. A model without an adapter passes."""
+    """Raise before the 16-bit merge (about 1.5 TB) is written: llama.cpp's converter cannot read it."""
     if not getattr(model, "peft_config", None) or not is_deepseek_v41_config(
         getattr(model, "config", None)
     ):
@@ -70,7 +55,7 @@ def refuse_merged_deepseek_v41_gguf(model):
 
 
 def _pairs(name, A, B, groups):
-    """(GGUF tensor, A [(E,) r, in], B [(E,) out, r]) of one saved LoRA pair; [] for an unknown module."""
+    """(GGUF tensor, A [(E,) r, in], B [(E,) out, r]) per saved LoRA pair; [] for an unknown module."""
     if name == "lm_head":
         return [("output", A, B)]
     layer = _LAYER.match(name)
@@ -97,7 +82,7 @@ def _pairs(name, A, B, groups):
 
 
 def _encode(gguf, tensor, outtype):
-    """(numpy data, raw dtype) for GGUFWriter. q8_0 needs rows of a multiple of 32; other tensors stay f16."""
+    """q8_0 needs rows of a multiple of 32; other tensors stay f16."""
     Q = gguf.GGMLQuantizationType
     tensor = tensor.detach().contiguous()
     if outtype == "f32":
@@ -116,8 +101,7 @@ def write_deepseek_v41_lora_gguf(
     outtype = "f16",
     name = None,
 ):
-    """Write the adapter in `adapter_dir` to `out_path` and return its number of (A, B) pairs. Every lora_B must run
-    at `lora_alpha / r` and expert factors be stacked per expert (save.py's converter input does both)."""
+    """Every lora_B must run at `lora_alpha / r`, and expert factors must be stacked per expert."""
     import gguf
     from safetensors import safe_open
 

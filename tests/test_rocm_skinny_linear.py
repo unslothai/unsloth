@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""gfx11 ROCm / NVIDIA L4 decode linear (unsloth/kernels/rocm_skinny_linear.py): out = X @ W.T + s * (X @ A.T) @ B.T
-for <= 16 decode rows in one Triton launch.
-
-CPU: config heuristic, gating, the fast_linear_forward hook, and the kernel itself under TRITON_INTERPRET=1
-(fp16; the interpreter has no bf16 dot). GPU (gfx1151 ROCm, or an NVIDIA card the CUDA gate takes): bf16 / fp16
-accuracy against fp64, at least as close as the BLAS three-GEMM sequence it replaces, determinism, row
-independence, strided outputs."""
 
 import ast
 import importlib.util
@@ -25,8 +18,8 @@ UTILS = ROOT / "unsloth" / "kernels" / "utils.py"
 
 
 def _load(hip = "7.0", env = None):
-    """The kernel module on its own (no unsloth import), as if on a ROCm build (hip = None: a CUDA build)."""
-    # The feature flags are set explicitly: an ambient UNSLOTH_ROCM_SKINNY_LINEAR=0 must not change the tests.
+    """hip = None loads the module as a CUDA build."""
+    # Set flags explicitly so an ambient UNSLOTH_ROCM_SKINNY_LINEAR=0 cannot change the tests.
     env = {
         "UNSLOTH_ROCM_SKINNY_LINEAR": "1",
         "UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG": "",
@@ -35,7 +28,7 @@ def _load(hip = "7.0", env = None):
     }
     old_hip, old_cuda, old_tag = torch.version.hip, torch.version.cuda, torch.version.__version__
     old_env = {k: os.environ.get(k) for k in env}
-    # None: the variable is unset, so the module's own default applies.
+    # None unsets the variable so the module's default applies.
     for k, v in env.items():
         if v is None:
             os.environ.pop(k, None)
@@ -106,7 +99,7 @@ def test_cuda_arch_gate(monkeypatch, env, cc, want):
 
 def test_cuda_routing_and_config_match_l4_measurements():
     mod = _load(hip = None)
-    # (N, K) -> routed, from the L4 sweep (weights streamed from DRAM, LoRA r32, M = 8 / 16)
+    # The keys are (N, K); the values say whether the call is routed to the kernel.
     measured = {
         (1024, 1024): True,
         (2048, 1024): True,
@@ -125,7 +118,6 @@ def test_cuda_routing_and_config_match_l4_measurements():
     if _have_triton():
         assert mod.pick_config(1024, 1024) == (64, 128, 4, 2, 2)
         assert mod.pick_config(151936, 4096) == (64, 128, 4, 2, 2)
-        # The ROCm tuning override is not a CUDA one.
         forced = _load(hip = None, env = {"UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG": "32,128,4,2"})
         assert forced.pick_config(1024, 1024) == (64, 128, 4, 2, 2)
 
@@ -136,7 +128,6 @@ def test_cuda_takes_lora_calls_of_two_or_more_rows_only(monkeypatch):
         X, W, A, B = _operands(M = 2)
         assert mod.skinny_decode_linear(X, W, A, B, 2.0, None) is not None
         assert len(ran) == 1
-        # no active LoRA (a base layer, or a folded adapter): cuBLAS
         assert mod.skinny_decode_linear(X, W, None, None, None, None) is None
         X1, W1, A1, B1 = _operands(M = 1)
         assert mod.skinny_decode_linear(X1, W1, A1, B1, 2.0, None) is None
@@ -190,7 +181,6 @@ def test_pick_config_measured_rule():
         (1024, 3072): 8,
     }.items():
         assert mod.pick_config(N, K) == (64, 64, 2, split, 2)
-    # wide outputs keep the grid bounded; tiny K never splits
     bn, bk, nw, split, st = mod.pick_config(151936, 1024)
     assert split == 1
     assert mod.pick_config(4096, 128)[3] == 1
@@ -203,7 +193,6 @@ def test_pick_config_measured_rule():
 
 def test_routing_rule_matches_measurements():
     mod = _load()
-    # (N, K) -> routed, from the gfx1151 sweep
     measured = {
         (2048, 1024): True,
         (1024, 1024): True,
@@ -269,14 +258,12 @@ def test_forced_config_env():
 def test_decode_gate_refuses_non_decode_shapes_on_cpu():
     mod = _load()
     W = torch.randn(6, 8, dtype = torch.bfloat16)
-    # CPU tensors: never a gfx11 device
     assert (
         mod.skinny_decode_linear(
             torch.randn(4, 1, 8, dtype = torch.bfloat16), W, None, None, None, None
         )
         is None
     )
-    # prefill (q_len > 1) and > 16 rows are not decode-shaped
     assert (
         mod.skinny_decode_linear(
             torch.randn(4, 2, 8, dtype = torch.bfloat16), W, None, None, None, None
@@ -289,13 +276,10 @@ def test_decode_gate_refuses_non_decode_shapes_on_cpu():
         )
         is None
     )
-    # fp32 is not routed
     assert mod.skinny_decode_linear(torch.randn(4, 1, 8), W.float(), None, None, None, None) is None
 
 
 def test_fast_linear_forward_hook_is_rocm_gated():
-    """Hook before the 16-bit decode GEMM, behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
-    (or a CUDA build) and the kill switch unset, and returns early only when the kernel took the call."""
     src = UTILS.read_text(encoding = "utf-8")
     tree = ast.parse(src)
     flag = [
@@ -317,7 +301,7 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     )
     body = ast.unparse(fn)
     hook = body.index("_rocm_skinny_decode_linear(X, W, A, B, lora_S, out)")
-    # The prefill early return may carry more conditions (#21601 added forward AD), so find it by its q_len test.
+    # The prefill return may carry extra conditions (#21601), so find it by its q_len test.
     prefill = [
         n for n in ast.walk(fn) if isinstance(n, ast.If) and "q_len != 1" in ast.unparse(n.test)
     ]
@@ -408,8 +392,7 @@ def _radeon():
 
 
 def _interpreter_ok():
-    # Triton 3.6's interpreter cannot run the split-K loop bound (InterpreterError on a 1-element array);
-    # 3.8 can. GPU hosts run the compiled kernel tests below instead.
+    # Triton 3.6's interpreter cannot run the split-K loop bound; 3.8 can.
     if not _have_triton() or _radeon():
         return False
     import triton
@@ -484,7 +467,7 @@ def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
         capture_output = True,
         text = True,
         timeout = 900,
-        # The child loads the module as a CUDA build: an ambient UNSLOTH_CUDA_SKINNY_LINEAR=0 would drop Triton.
+        # The child loads a CUDA build, where an ambient UNSLOTH_CUDA_SKINNY_LINEAR=0 would drop Triton.
         env = dict(os.environ, TRITON_INTERPRET = "1", UNSLOTH_CUDA_SKINNY_LINEAR = "1"),
         cwd = str(tmp_path),
     )
@@ -492,7 +475,6 @@ def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
 
 
 def _rocm_skinny_gpu():
-    # The production gate on the current card, under the ambient UNSLOTH_ROCM_SKINNY_LINEAR (=0: none, =all: more).
     if not _radeon() or not _have_triton():
         return False
     mod = _load(
@@ -502,7 +484,6 @@ def _rocm_skinny_gpu():
 
 
 def _cuda_skinny_gpu():
-    # The production gate on the current device, under the ambient UNSLOTH_CUDA_SKINNY_LINEAR (=0: none).
     if torch.version.hip is not None or torch.version.cuda is None or not torch.cuda.is_available():
         return False
     if not _have_triton():
@@ -520,7 +501,6 @@ gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled ROCm
     "hip,mode,want", [(None, "0", False), (None, "1", True), ("7.0", "0", False)]
 )
 def test_gpu_selectors_honour_the_kill_switches(monkeypatch, hip, mode, want):
-    # An L4 (or gfx1151) host with the backend's kill switch set must not select the raw-kernel GPU tests.
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(torch.version, "cuda", None if hip else (torch.version.cuda or "12.8"))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -571,12 +551,11 @@ def test_gpu_accuracy_vs_rocblas_sequence(dtype, M, shape):
 @pytest.mark.skipif(not _cuda_skinny_gpu(), reason = "needs an NVIDIA card the CUDA gate takes")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_gpu_split_k_cancellation_matches_cublas(dtype):
-    # The compiled split-K schedule on the two cases of the interpreter test above.
     from unsloth.kernels import rocm_skinny_linear as S
 
     X = torch.ones(4, 256, dtype = dtype, device = "cuda")
     A = torch.zeros(16, 256, dtype = dtype, device = "cuda")
-    # N = 100: a second projection column tile and a partial last reduce tile, as in the interpreter test.
+    # N = 100 gives a second projection column tile and a partial last reduce tile.
     N = 100
     assert S.pick_config(N, 256)[3] == 2
     B = torch.zeros(N, 16, dtype = dtype, device = "cuda")
@@ -613,8 +592,6 @@ def test_gpu_decode_linear_strided_out_and_fallbacks():
 
 
 class _Packed(torch.Tensor):
-    """A minimal traceable wrapper subclass: float dtype and a 2D logical shape over other storage (as NF4Tensor)."""
-
     @staticmethod
     def __new__(cls, inner):
         return torch.Tensor._make_wrapper_subclass(
@@ -644,7 +621,6 @@ class _Packed(torch.Tensor):
 
 
 def test_wrapper_subclass_weights_keep_their_own_matmul(monkeypatch):
-    # Past every device / shape gate, a plain weight reaches the kernel and a wrapper-subclass weight does not.
     mod = _load()
     ran = []
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
@@ -663,7 +639,6 @@ def test_wrapper_subclass_weights_keep_their_own_matmul(monkeypatch):
 
 
 def _gated(monkeypatch, hip = "7.0"):
-    """The kernel module past every device / shape gate on CPU, skinny_linear replaced by a recorder."""
     mod = _load(hip = hip)
     ran = []
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
@@ -690,8 +665,7 @@ def _operands(
 
 
 def test_lora_operands_get_the_raw_storage_checks_of_W(monkeypatch):
-    # A / B are read through raw pointers like W: wrapper subclasses, sparse and missing operands keep the
-    # dispatched path, and so does a non-scalar scale.
+    # A / B are read through raw pointers like W, so they need the same checks.
     mod, ran = _gated(monkeypatch)
     X, W, A, B = _operands()
     with torch.no_grad():
@@ -712,7 +686,7 @@ def test_lora_operands_get_the_raw_storage_checks_of_W(monkeypatch):
 
 
 def test_inner_and_empty_dimensions_fall_back(monkeypatch):
-    # X's width must be W's K (else the kernel reads past W), and N, K, R must be >= 1.
+    # X's width must be W's K, else the kernel reads past W.
     mod, ran = _gated(monkeypatch)
     X, W, A, B = _operands()
     bf = torch.bfloat16
@@ -737,24 +711,23 @@ def test_inner_and_empty_dimensions_fall_back(monkeypatch):
 
 
 def test_unsafe_out_buffers_fall_back(monkeypatch):
-    # The kernel writes out while it reads X / W / A / B: aliased, self-overlapping, inference-only (outside
-    # inference mode) and grad-tracked buffers keep the PyTorch path, which raises or handles them itself.
+    # The kernel writes out while reading inputs, so unsafe buffers must fall back.
     mod, ran = _gated(monkeypatch)
     bf = torch.bfloat16
     X, W, A, B = _operands(N = 8, K = 8)
     buf = torch.zeros(2, 2, 1, 16, dtype = bf)
     flat = torch.zeros(32, dtype = bf)
     with torch.no_grad():
-        # Disjoint views of one buffer are fine (temp_mlp[0] -> down_proj -> temp_mlp[1][..., :hd]).
+        # Disjoint views of one buffer are allowed, as temp_mlp uses them.
         out = buf[1, :, :, :8]
         assert mod.skinny_decode_linear(buf[0, :, :, :8], W, None, None, None, out) is out
         assert len(ran) == 1
         bad_cases = (
-            (X, X, None),  # out is X
-            (flat[:16].view(2, 1, 8), flat[8:24].view(2, 1, 8), None),  # out overlaps X
-            (X, torch.zeros(1, 1, 8, dtype = bf).expand(2, 1, 8), None),  # rows alias each other
-            (X, W[:2].view(2, 1, 8), None),  # out is W
-            (X, A[:2].view(2, 1, 8), (A, B, 2.0)),  # out is the LoRA A
+            (X, X, None),
+            (flat[:16].view(2, 1, 8), flat[8:24].view(2, 1, 8), None),
+            (X, torch.zeros(1, 1, 8, dtype = bf).expand(2, 1, 8), None),
+            (X, W[:2].view(2, 1, 8), None),
+            (X, A[:2].view(2, 1, 8), (A, B, 2.0)),
         )
         for x, bad, lora in bad_cases:
             assert mod.skinny_decode_linear(x, W, *(lora or (None, None, None)), bad) is None
@@ -770,9 +743,7 @@ def test_unsafe_out_buffers_fall_back(monkeypatch):
 
 
 def test_supplied_out_bumps_its_version_and_negated_views_fall_back(monkeypatch):
-    # The kernel writes out through a raw pointer: a buffer autograd saved for backward must still be seen as
-    # modified (torch.matmul(out = out) bumps the version), and lazily negated operands / outputs keep the
-    # dispatched path because the raw storage holds the un-negated values.
+    # Raw-pointer writes must bump out's version; negated views hold un-negated raw values.
     mod, ran = _gated(monkeypatch)
     fp = torch.float16
     X, W, A, B = (t.to(fp) for t in _operands(N = 8, K = 8))
@@ -785,7 +756,7 @@ def test_supplied_out_bumps_its_version_and_negated_views_fall_back(monkeypatch)
     assert len(ran) == 1 and saved._version > v0
     with pytest.raises(RuntimeError, match = "modified by an inplace operation"):
         loss.backward()
-    # A fresh output and an inference tensor (no version counter) need no bump.
+    # Inference tensors have no version counter to bump.
     with torch.inference_mode():
         frozen = torch.zeros(2, 1, 8, dtype = fp)
         assert mod.skinny_decode_linear(X, W, None, None, None, frozen) is frozen
@@ -807,7 +778,6 @@ def test_supplied_out_bumps_its_version_and_negated_views_fall_back(monkeypatch)
 
 
 def test_forward_ad_functorch_and_autocast_fall_back(monkeypatch):
-    # Tangents, vmap batching and a different autocast dtype exist only on the dispatched ops.
     import torch.autograd.forward_ad as fwAD
 
     mod, ran = _gated(monkeypatch)
@@ -830,7 +800,6 @@ def test_forward_ad_functorch_and_autocast_fall_back(monkeypatch):
 
 
 def test_launch_failure_falls_back_and_stays_off(monkeypatch):
-    # A launch that cannot compile is reported as "not taken", never raised mid-decode, and not retried.
     mod = _load()
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
     if mod.triton is None:
@@ -861,7 +830,6 @@ def test_unlaunchable_forced_config_is_ignored(text):
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
 def test_skinny_linear_rejects_shapes_it_cannot_write():
-    # Direct callers: rows past 16 would be left unwritten and a short W read out of bounds.
     mod = _load()
     W = torch.randn(6, 8, dtype = torch.float16)
     for X, w in (
@@ -873,8 +841,6 @@ def test_skinny_linear_rejects_shapes_it_cannot_write():
 
 
 def test_hook_skips_the_cast_and_kernel_for_trainable_adapters_and_other_devices(monkeypatch):
-    """fast_linear_forward decides before the LoRA cast: under grad, trainable adapters keep the PyTorch path even
-    when a no_grad decode cached a detached cast; an unsupported device casts once (on the path below)."""
     U = pytest.importorskip("unsloth.kernels.utils")
     seen = []
     casts = []
@@ -916,8 +882,7 @@ def test_hook_skips_the_cast_and_kernel_for_trainable_adapters_and_other_devices
 
 
 def test_row_count_is_not_specialized():
-    # M (1 to MAX_ROWS rows) varies per decode batch; a specialized M compiles M == 1 and M % 16 == 0 as extra
-    # variants (three per call site). Static check: the kernels only exist on a ROCm build.
+    # A specialized M would compile extra variants for M == 1 and M % 16 == 0.
     import ast
     import pathlib
 
@@ -945,7 +910,7 @@ def test_row_count_is_not_specialized():
 
 
 def test_scratch_offset_guard_counts_the_rank_partials(monkeypatch):
-    # The scratch holds up to 64 splits of [16, N] base partials and [16, 128] rank partials, all int32 offsets.
+    # Scratch holds up to 64 splits of [16, N] base and [16, 128] rank partials at int32 offsets.
     mod, ran = _gated(monkeypatch)
     X = torch.randn(2, 1, 1, dtype = torch.bfloat16)
     for N, want in ((2**21 - 64, False), (2**21 - 128 - 1, True)):
@@ -957,8 +922,7 @@ def test_scratch_offset_guard_counts_the_rank_partials(monkeypatch):
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
 @pytest.mark.parametrize("hip", ["7.0", None])
 def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
-    # Triton keys a compiled variant on every argument, used or not: the sum-only reduce (ROCm, or a base-only
-    # split K call) must not get a new variant per adapter rank or B layout.
+    # Triton keys a compiled variant on every argument, even unused ones.
     mod = _load(hip = hip)
     calls = []
 
@@ -1021,8 +985,7 @@ def test_split_k_lora_after_reduce_by_rank(hip):
 
 
 def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):
-    """OOM goes to the caller's recovery (generate()'s graph-OOM eager redo), and a HIP launch error is not
-    hidden: neither returns None nor turns the kernel off. Only a compile failure falls back and latches."""
+    """OOM and HIP launch errors must raise; only a compile failure falls back and latches."""
     mod = _load()
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
     if mod.triton is None:
@@ -1059,8 +1022,6 @@ def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):
 
 
 def test_rejected_decode_casts_the_adapters_once(monkeypatch):
-    """A call the kernel rejects (rows, routing, a fallback check) reuses the LoRA cast it made for the kernel:
-    one _fast_lora_weights lookup per projection, as without the kernel."""
     U = pytest.importorskip("unsloth.kernels.utils")
     real_cast = U._fast_lora_weights
     casts = []
@@ -1093,7 +1054,7 @@ def test_rejected_decode_casts_the_adapters_once(monkeypatch):
 
 
 def test_cuda_compile_failure_names_the_cuda_switch(monkeypatch):
-    # The warning names the backend's own kill switch: the CUDA import gate never reads the ROCm one.
+    # The CUDA import gate never reads the ROCm kill switch.
     for hip, flag, other in (
         (None, "UNSLOTH_CUDA_SKINNY_LINEAR=0", "ROCM"),
         ("7.0", "UNSLOTH_ROCM_SKINNY_LINEAR=0", "CUDA"),
@@ -1111,7 +1072,7 @@ def test_cuda_compile_failure_names_the_cuda_switch(monkeypatch):
 
 
 def test_zero_scale_adapter_keeps_the_blas_path(monkeypatch):
-    # BLAS skips the adapters at alpha = 0; the kernel would compute 0 * (NaN or an fp16 overflow) = NaN.
+    # BLAS skips adapters at alpha = 0; the kernel's 0 * (NaN or fp16 overflow) would give NaN.
     for hip in (None, "7.0"):
         mod, ran = _gated(monkeypatch, hip = hip)
         X, W, A, B = _operands()
@@ -1123,7 +1084,6 @@ def test_zero_scale_adapter_keeps_the_blas_path(monkeypatch):
 
 
 def test_function_dispatch_modes_and_tracing_keep_the_dispatched_ops(monkeypatch):
-    # A mode overriding matmul, make_fx's proxy mode or a JIT trace never sees the kernel's raw-pointer write.
     from torch.overrides import TorchFunctionMode
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.fx.experimental.proxy_tensor import make_fx
@@ -1170,7 +1130,7 @@ def test_function_dispatch_modes_and_tracing_keep_the_dispatched_ops(monkeypatch
 
 
 def test_triton_stub_is_not_a_runtime(monkeypatch):
-    # With no Triton package, `import unsloth` resolves unsloth's `import triton` to unsloth_zoo's stub.
+    # Without Triton, unsloth's `import triton` resolves to unsloth_zoo's stub.
     import types
 
     stub = types.ModuleType("unsloth_zoo.stubs.triton_stub")
@@ -1190,8 +1150,7 @@ def test_triton_stub_is_not_a_runtime(monkeypatch):
 
 
 def test_hook_writes_a_callers_temp_lora(monkeypatch):
-    """fast_linear_forward(temp_lora = buf) fills buf with X @ A.T; the fused kernel never materializes it, so
-    such calls keep the PyTorch path."""
+    """The fused kernel never materializes X @ A.T, so it cannot fill temp_lora."""
     U = pytest.importorskip("unsloth.kernels.utils")
     lin = torch.nn.Linear(8, 6, bias = False).to(torch.bfloat16)
     lin.weight.requires_grad_(False)

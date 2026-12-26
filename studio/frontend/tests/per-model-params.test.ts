@@ -86,8 +86,7 @@ test("editing one model leaves every other model's memory alone", () => {
   );
   assert.deepEqual(after?.[LLAMA], { temperature: 0.9 });
   assert.equal(after?.[QWEN].temperature, 0.2);
-  // The input map is not mutated: the store compares by identity to decide
-  // whether anything has to be persisted.
+  // The store compares maps by identity to decide whether to persist.
   assert.deepEqual(before, { [LLAMA]: { temperature: 0.9 } });
 });
 
@@ -314,8 +313,7 @@ test("the snapshot covers every remembered key and excludes the checkpoint", () 
     false,
     "the checkpoint names the model, it is not one of the values",
   );
-  // The context a model loads with is already kept per model by its load
-  // config, and that is the copy the load uses.
+  // The load config already keeps each model's context, and the load uses that copy.
   assert.equal("maxSeqLength" in picked, false);
   for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
     if (params()[key] !== undefined) {
@@ -391,8 +389,7 @@ for (const [label, id] of [
   });
 }
 
-// #10671: "Max" is recorded apart from the window it was on, and replays as the
-// window of whatever load replays it.
+// #10671: "Max" is recorded apart from its window and replays as the load's window.
 test("a remembered Max replays as the load's window, never as itself", () => {
   assert.deepEqual(recordMaxTokensAsMax({ maxTokens: 30000 }, 30000), {
     maxTokens: REMEMBERED_MAX_TOKENS_MAX,
@@ -400,7 +397,6 @@ test("a remembered Max replays as the load's window, never as itself", () => {
   assert.deepEqual(recordMaxTokensAsMax({ maxTokens: 4096 }, 30000), {
     maxTokens: 4096,
   });
-  // No window known (or an external model): recorded as before.
   assert.deepEqual(recordMaxTokensAsMax({ maxTokens: 30000 }, null), {
     maxTokens: 30000,
   });

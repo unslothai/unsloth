@@ -35,7 +35,7 @@ export function registerLiveThreadView(view: LiveThreadView): () => void {
   };
 }
 
-// The branch picker moves the head only in memory, so storage alone cannot say which branch is on screen.
+// The branch picker moves the head only in memory, not in storage.
 function liveThreadState(threadId: string) {
   for (const view of views) {
     try {

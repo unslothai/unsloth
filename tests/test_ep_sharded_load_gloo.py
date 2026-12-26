@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of 16-bit and pre-quantized bnb 4-bit MoE checkpoints (gloo CPU, 2 ranks, fp32)."""
 
 import functools
 import multiprocessing
@@ -105,7 +104,7 @@ def _step(epn, model, rank, world, mesh, vocab):
 
 
 def _save_refused(model):
-    """save_pretrained of a sharded load before apply: (message or "ran", what the destination holds after)."""
+    """save_pretrained before apply returns (message or "ran", destination contents)."""
     dest = tempfile.mkdtemp()
     with open(os.path.join(dest, "keep.txt"), "w") as f:
         f.write("x")
@@ -196,8 +195,7 @@ _ZOO_PATCHES = (
 
 
 def _per_expert_4bit_checkpoint(path):
-    """The unsloth/*-bnb-4bit layout (a transformers 4.x save): nf4 Linear weights and one nf4 tensor per expert
-    projection; lm_head, embeddings, norms and the router 16-bit."""
+    """unsloth/*-bnb-4bit layout: nf4 Linears and per-expert tensors; lm_head, embeddings, norms, router 16-bit."""
     import bitsandbytes as bnb
     from safetensors.torch import save_file
     from transformers import BitsAndBytesConfig, Qwen3MoeConfig, Qwen3MoeForCausalLM
@@ -245,7 +243,7 @@ def _per_expert_4bit_checkpoint(path):
 
 
 def _dequantized_experts_forward(model, tpn):
-    """W4A16 as zoo's bnb4 experts backend: the 4-bit stacks dequantized for the call, then transformers' forward."""
+    """W4A16 like zoo's bnb4 experts backend: dequantize the 4-bit stacks, then run transformers' forward."""
     import bitsandbytes as bnb
 
     cls = type(tpn.moe_blocks_with_experts(model)[0].experts)
@@ -265,7 +263,7 @@ def _dequantized_experts_forward(model, tpn):
         finally:
             self._parameters.update(saved)
 
-    # zoo packs only the stacks of an experts forward it routes: keep transformers' wrapper visible to it.
+    # zoo packs only stacks of an experts forward it routes, so keep transformers' wrapper visible to it.
     cls.forward = functools.update_wrapper(forward, prior)
     cls._test_4bit = True
 
@@ -378,7 +376,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -439,7 +437,7 @@ def test_ep_sharded_16bit_load_keeps_only_local_experts_and_matches_full_load():
 
 
 def test_ep_prequantized_per_expert_4bit_load_keeps_only_local_experts():
-    """unsloth/*-bnb-4bit checkpoints store one 4-bit tensor per expert; zoo stacks them as [E, n, 1] bytes."""
+    """unsloth/*-bnb-4bit stores one 4-bit tensor per expert; zoo stacks them as [E, n, 1] bytes."""
     results = _spawn("_case_prequantized_per_expert")
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:

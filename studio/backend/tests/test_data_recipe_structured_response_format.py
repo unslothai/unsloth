@@ -94,8 +94,7 @@ def test_non_gguf_model_keeps_prompt_level_json(monkeypatch):
 
 
 def test_the_injected_response_format_is_what_a_non_gguf_backend_refuses(monkeypatch):
-    """The gate's premise: without llama.cpp, /v1 refuses the payload the GGUF path injects.
-    Teaching the safetensors/MLX backend guided decoding must break this, not go unnoticed."""
+    """Breaks when a non-GGUF backend gains guided decoding."""
     # Own context so the fake backend modules unwind before the route is called for real.
     with pytest.MonkeyPatch.context() as injection:
         recipe = inject_with_loaded_model(injection, gguf = True)

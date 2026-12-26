@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Vulkan audio.cpp build on an NVIDIA + AMD host launches on the AMD card (#12248).
-
-The server takes ``"device"`` from its config (default 0) as an index into the rows
-``--list-devices`` prints, and Vulkan can list the NVIDIA card first.
-"""
+"""The config device indexes --list-devices rows, and Vulkan may list NVIDIA first (#12248)."""
 
 import json
 import types

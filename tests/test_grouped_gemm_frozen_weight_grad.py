@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Backward runs only the kernels autograd asks for: a frozen W (LoRA, dequantized experts) gets no
-dW kernel or (E, N, K) buffer, a constant X no dX, and trainable operands keep both."""
-
 import sys
 from pathlib import Path
 
@@ -73,7 +70,7 @@ def test_backward_launches_only_the_needed_kernels(x_grad, w_grad, want, monkeyp
 
 
 def test_fused_mul_training_is_still_rejected_with_frozen_operands():
-    # The router weights train even when X and W do not: backward must refuse, not return None for them.
+    # The router weights train even when X and W do not: backward must refuse.
     X = torch.randn(T, K, device = "cuda", dtype = torch.float16)
     W = torch.randn(E, N, K, device = "cuda", dtype = torch.float16)
     m_sizes = torch.full((E,), T // E, device = "cuda", dtype = torch.int32)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eager bias add for the NVFP4 output, bit-identical to ``add_``; CUTLASS's fused epilogue rounds wrong."""
+"""Eager NVFP4 bias add, bit-identical to add_; CUTLASS's fused epilogue rounds wrong."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ if _HAVE_TRITON:
         mask = offsets < n_elements
         x = tl.load(ptr + offsets, mask = mask)
         b = tl.load(bias_ptr + (offsets % n_cols), mask = mask)
-        # fp32 accumulate, one round on store: matches torch's bf16 add exactly.
+        # fp32 accumulate, one rounding on store, as torch's bf16 add.
         tl.store(ptr + offsets, (x.to(tl.float32) + b.to(tl.float32)).to(x.dtype), mask = mask)
 
 
@@ -50,7 +50,6 @@ def fast_bias_enabled() -> bool:
 
 
 def _eligible(out: Any, bias: Any) -> bool:
-    """Each clause is a case the flat 1-D indexing gets WRONG, or a size that does not pay."""
     import torch
     return (
         _HAVE_TRITON
@@ -66,7 +65,7 @@ def _eligible(out: Any, bias: Any) -> bool:
 
 
 def fused_bias_add_(out: Any, bias: Any):
-    """``out += bias``, bit-identical to ``add_``; the device guard matters (Triton uses the CURRENT device)."""
+    """Triton launches on the current device, hence the device guard."""
     import torch
 
     if _thread_compiling() or not fast_bias_enabled() or not _eligible(out, bias):

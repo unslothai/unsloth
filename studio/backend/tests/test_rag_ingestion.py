@@ -251,8 +251,6 @@ def test_start_ingestion_accepts_precomputed_content_hash(
 def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
     rag_home, stub_embeddings, monkeypatch, owner
 ):
-    """Every upload route already reads the whole file to copy it into the uploads root,
-    so it hashes as it writes and start_ingestion is spared a second full read."""
     import hashlib
     import io
 

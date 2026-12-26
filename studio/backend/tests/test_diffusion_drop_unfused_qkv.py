@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The U-Net QKV fuse drops the projections its fused processor no longer calls, bit-identically, and can rebuild them."""
-
 from __future__ import annotations
 
 import types
@@ -64,8 +62,7 @@ def _env(monkeypatch):
 
 
 def test_fuse_drops_the_unused_projections_and_output_is_bit_identical(monkeypatch):
-    # the claim is about the drop, not the fuse: a fused U-Net that keeps its unfused copies (main) against one that
-    # dropped them (the fused GEMM itself may differ from three GEMMs in the last bit on some BLAS builds)
+    # The fused GEMM may differ from three GEMMs in the last bit on some BLAS builds.
     kept = _unet()
     monkeypatch.setenv(ENV, "0")
     dspeed._fuse_qkv(_pipe(kept), None)
@@ -78,7 +75,7 @@ def test_fuse_drops_the_unused_projections_and_output_is_bit_identical(monkeypat
     with torch.no_grad():
         after = unet(*_inputs()).sample
     assert torch.equal(before, after)
-    # the fused weights replace the dropped ones byte for byte: nothing is held twice
+    # Nothing is held twice.
     assert _bytes(unet) == unfused_bytes
     for m in _attn(unet):
         if m.is_cross_attention:
@@ -98,7 +95,7 @@ def test_restore_rebuilds_the_projections_bit_exactly():
     assert dspeed.restore_unfused_projections(unet) == len(_attn(unet))
     for (i, n), w in originals.items():
         assert torch.equal(getattr(_attn(unet)[i], n).weight, w)
-    assert dspeed.restore_unfused_projections(unet) == 0  # nothing left to rebuild
+    assert dspeed.restore_unfused_projections(unet) == 0
 
 
 def test_kill_switch_keeps_them(monkeypatch):

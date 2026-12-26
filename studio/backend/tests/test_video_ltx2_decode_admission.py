@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The request guard prices an LTX-2 tiled decode from the tile it takes (measured peaks plus headroom), not from the
-flat three-clips estimate that refused LTX-2.5 1280x704x121 on a 6 GiB card."""
-
 from __future__ import annotations
 
 import types
@@ -18,8 +15,7 @@ if not hasattr(diffusers, "AutoencoderKLLTX2Video"):
 from core.inference import video_ltx2_vae_tiles as vt  # noqa: E402
 from core.inference import video_vae_untiled as U  # noqa: E402
 
-# Colab L4, stock modules, 1280x704x121 (latent 16 x 22 x 40) at a 6 GiB cap: 16x16 tiles, unbudgeted (bf16 clip),
-# 3171 MiB decoder intermediates + 624 MiB clip over the weights. At 8 GiB: 16x19, 3765 MiB intermediates.
+# Colab L4 peaks, 1280x704x121: 6 GiB cap (16x16, bf16 clip, decoder + clip), 8 GiB cap (16x19).
 MEASURED_6GIB_STOCK_MIB = 3171 + 624
 MEASURED_8GIB_STOCK_INTERMEDIATES_MIB = 3765
 W, H, F = 1280, 704, 121
@@ -62,21 +58,21 @@ def _price(vae, free_mib, **shape):
 
 def test_tight_card_prices_the_stock_tile_with_its_bf16_clip_and_headroom():
     vae = _ltx_vae()
-    # 3.4 GiB left beside the decode-phase weights: nothing budgets, the decode takes 16x16 with a bf16 clip
+    # 3.4 GiB free: nothing budgets, so the decode takes 16x16 with a bf16 clip.
     assert vt._plan_shape(vae, 1, 16, 22, 40, 3_465 << 20) == ((16, 16), False)
     need = _price(vae, 3_465)
     assert need >= int(MEASURED_6GIB_STOCK_MIB * 1.15)
     assert need <= int(MEASURED_6GIB_STOCK_MIB * 1.25)
     fused = _price(_ltx_vae(fused = True), 3_465)
     assert fused < need
-    # fused intermediates at the planner's fused rate (0.071 measured) plus the bf16 clip, 15% over
+    # Fused intermediates at the planner's rate plus the bf16 clip, with 15% headroom.
     assert fused == int(-(-((0.075 * 121 * 256 + 624.0) * 1.15) // 1)) or abs(fused - 3_389) <= 2
 
 
 def test_old_flat_estimate_refuses_6gib_and_the_priced_decode_admits_it():
     from core.inference.video import video_offload_shortfall_message
 
-    # streaming tier at a 6 GiB cap: ~5.1 GiB available to the server, 1.7 GiB of decode-phase weights, 2.8 GiB floor
+    # 6 GiB cap, streaming: ~5.1 GiB available, 1.7 GiB decode-phase weights, 2.8 GiB floor.
     common = dict(
         family = "ltx-2.5",
         floor_mib = 2_800,
@@ -90,7 +86,6 @@ def test_old_flat_estimate_refuses_6gib_and_the_priced_decode_admits_it():
     assert video_offload_shortfall_message(**common) is not None
     fused = _price(_ltx_vae(fused = True), 5_150 - 1_735)
     assert video_offload_shortfall_message(**common, decode_mib = fused) is None
-    # the stock modules' 4.4 GiB decode still does not fit there
     stock = _price(_ltx_vae(), 5_150 - 1_735)
     message = video_offload_shortfall_message(**common, decode_mib = stock)
     assert message is not None and "1280x704 at 121 frames" in message
@@ -99,7 +94,7 @@ def test_old_flat_estimate_refuses_6gib_and_the_priced_decode_admits_it():
 def test_priced_decode_never_lowers_the_denoise_term():
     from core.inference.video import video_offload_shortfall_message
 
-    # the denoise phase (floor + base overhead) binds: a cheap decode price cannot admit it
+    # The denoise phase binds, so a cheap decode price cannot admit it.
     assert (
         video_offload_shortfall_message(
             family = "ltx-2.5",
@@ -126,12 +121,10 @@ def test_budgeted_tile_prices_the_fp32_clip():
     assert need == int(
         -(-((vt.ADMISSION_MIB_PER_FRAME_LATENT * 121 * tile[0] * tile[1] + fp32_clip) * 1.15) // 1)
     )
-    # within the room the planner itself budgeted for it
     assert need <= free * 1.15
 
 
 def test_measured_8gib_stock_tile_is_covered_with_headroom():
-    # the 8 GiB cell's 16x19 intermediates, priced at the admission rate with headroom
     assert vt.ADMISSION_MIB_PER_FRAME_LATENT * 121 * 16 * 19 * vt.ADMISSION_HEADROOM >= (
         MEASURED_8GIB_STOCK_INTERMEDIATES_MIB * 1.15
     )
@@ -167,7 +160,7 @@ def test_request_guard_price_reads_the_decode_floor_and_its_switch(monkeypatch):
         pipe = types.SimpleNamespace(vae = vae), vram_floor_mib = 2_800, vram_decode_floor_mib = 1_735
     )
     monkeypatch.delenv(video.VIDEO_TILED_DECODE_PRICE_ENV, raising = False)
-    # the live tiler's reading: everything above the decode-phase weights is reusable here
+    # The live tiler can reuse everything above the decode-phase weights here.
     monkeypatch.setattr(U, "_free_bytes", lambda device: (5_150 - 1_735) << 20)
     got = video._video_tiled_decode_mib(state, width = W, height = H, frames = F, available_mib = 5_150)
     assert got == _price(vae, 5_150 - 1_735)
@@ -185,7 +178,6 @@ def test_request_guard_price_reads_the_decode_floor_and_its_switch(monkeypatch):
 def test_priced_decode_is_never_stricter_than_the_flat_estimate():
     from core.inference.video import video_offload_shortfall_message
 
-    # a short-side clip whose stock floor tile prices above the flat share: the flat estimate's verdict stands
     common = dict(
         family = "ltx-2.5",
         floor_mib = 2_800,
@@ -211,11 +203,8 @@ def test_budgeted_tile_is_never_priced_above_the_room_it_was_budgeted_in(monkeyp
     monkeypatch.setattr(vt, "ADMISSION_HEADROOM", 3.0)
     assert vt._plan_shape(vae, 1, 16, 22, 40, 7_000 << 20)[1]
     assert _price(vae, 7_000) == 7_000
-    # unbudgeted keeps the full price (the decode may still OOM and is refused up front)
+    # An unbudgeted decode may still OOM, so it keeps the full price.
     assert _price(vae, 3_465) > 3_465
-
-
-# ── load: whole-module offload refined to streaming with the connectors streamed ──
 
 
 class LTX2TextConnectors(torch.nn.Module):
@@ -234,7 +223,6 @@ def _ltx_pipe():
     import types as _t
 
     pipe = _t.SimpleNamespace()
-    # small-card shape: a 24 MiB DiT, 6 MiB connectors, 2 MiB VAE, against an 8 MiB budget
     pipe.transformer = _mib_module(24)
     pipe.connectors = LTX2TextConnectors(6)
     pipe.vae = _mib_module(2)
@@ -264,11 +252,9 @@ def test_small_card_load_streams_instead_of_counting_the_connectors_resident(mon
 
     monkeypatch.delenv(dm.STREAM_RUN_ONCE_COMPANIONS_ENV, raising = False)
     out = dm.refine_memory_plan_for_components(_ltx_pipe(), _model_plan(7))
-    # streamed: only the 2 MiB VAE stays; the 6 MiB connectors fit only off the card, pinned or not
     assert out.offload_policy == dm.OFFLOAD_STREAMING
     assert out.estimates["streaming_resident_mib"] == 2
     assert dm.streams_companions_unpinned(out)
-    # the streaming switch keeps them resident, and then streaming cannot fit either: the plan stands
     monkeypatch.setenv(dm.STREAM_RUN_ONCE_COMPANIONS_ENV, "0")
     assert dm.refine_memory_plan_for_components(_ltx_pipe(), _model_plan(7)).offload_policy == (
         dm.OFFLOAD_MODEL
@@ -278,8 +264,7 @@ def test_small_card_load_streams_instead_of_counting_the_connectors_resident(mon
 def test_decode_guard_never_credits_memory_a_cuda_graph_pool_holds(monkeypatch):
     from core.inference import video
 
-    # 3,465 MiB driver free, 1,735 MiB of decode-phase weights, a 2,000 MiB CUDA-graph private pool: the request reading
-    # (free + reserved) is 7,200 MiB, the tiler's (free + reusable cache) 3,465 MiB
+    # The 2,000 MiB CUDA-graph pool counts in the request reading, not in the tiler's.
     vae = _ltx_vae()
     state = types.SimpleNamespace(
         pipe = types.SimpleNamespace(vae = vae), vram_floor_mib = 2_800, vram_decode_floor_mib = 1_735
@@ -289,7 +274,6 @@ def test_decode_guard_never_credits_memory_a_cuda_graph_pool_holds(monkeypatch):
     decode_mib = video._video_tiled_decode_mib(
         state, width = W, height = H, frames = F, available_mib = 7_200
     )
-    # priced at the unbudgeted 16x16 tile the decode really takes, plus the 2,000 MiB it cannot reuse
     assert decode_mib == _price(vae, 3_465) + 2_000
     assert (
         video.video_offload_shortfall_message(
@@ -375,8 +359,6 @@ def _stub_streaming(
 
 @pytest.mark.parametrize("why", ["pin_budget", "no_prefetch"])
 def test_refined_streaming_load_never_places_the_connectors_on_the_card(monkeypatch, why):
-    """The refinement counts the connectors streamed; the installer must not move them on the card when it cannot pin
-    them: they stream unpinned (no copy stream, nothing pinned) instead."""
     import core.inference.diffusion_memory as dm
 
     calls = _stub_streaming(
@@ -411,8 +393,6 @@ def test_streaming_connectors_stay_resident_only_when_switched_off(monkeypatch):
 
 
 def test_a_card_the_connectors_fit_keeps_them_resident_when_it_cannot_pin_them(monkeypatch):
-    """Main's placement wherever main's plan works: the connectors fit beside the rest (9 MiB budget, 8 MiB resident),
-    so the plan carries no unpinned request and a short pin budget keeps them on the card."""
     import core.inference.diffusion_memory as dm
 
     calls = _stub_streaming(monkeypatch, 1)
@@ -464,9 +444,7 @@ def test_apply_memory_plan_hands_the_unpinned_request_to_the_streaming_installer
 
 
 def test_an_image_conditioned_request_counts_its_vae_encoder_once(monkeypatch):
-    """The parked VAE encoder joins the card for an image-conditioned request and the request guard adds it to the
-    decode floor; the tiled-decode price must then not charge it again as credit beyond the tiler's room. 1280x704x121,
-    6,100 MiB available, 3,465 MiB tiler room, a 612 MiB encoder: admitted, as without the parking."""
+    """The guard adds the parked VAE encoder to the decode floor; the price must not recharge it."""
     from core.inference import video
 
     monkeypatch.delenv(video.VIDEO_TILED_DECODE_PRICE_ENV, raising = False)
@@ -496,9 +474,6 @@ def test_an_image_conditioned_request_counts_its_vae_encoder_once(monkeypatch):
         )
 
     held = decoder_floor + encoder
-    # no parking: the encoder is in the saved floor
     assert guard(held, held) is None
-    # parked encoder brought back for the request: counted once, so the same verdict
     assert guard(decoder_floor, held, decode_floor_mib = held) is None
-    # the old call (saved floor without the encoder) counted it twice and refused
     assert guard(decoder_floor, held) is not None

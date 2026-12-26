@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gpt-oss-20b feasibility probe on one T4; load_in_4bit redirects to an NF4 checkpoint, not MXFP4."""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +40,7 @@ def _log(msg: str) -> None:
 
 
 def compile_counters(before: dict | None = None) -> dict:
-    """Dynamo counters are process-global, so pass the pre-training reading as before to get the delta."""
+    """Dynamo counters are process-global; pass `before` to get a delta."""
     state: dict = {"available": False}
     try:
         import torch._dynamo.utils as dynamo_utils
@@ -69,7 +67,7 @@ def compile_counters(before: dict | None = None) -> dict:
 
 
 def placement(model) -> dict:
-    """Walks parameters: hf_device_map is absent when nothing dispatched; the walk tells CPU from meta."""
+    """hf_device_map may be absent; walking parameters tells CPU from meta."""
     counts: dict = {}
     off_gpu: list = []
     try:
@@ -80,8 +78,7 @@ def placement(model) -> dict:
                 off_gpu.append({"name": name, "numel": param.numel(), "device": key})
     except Exception as exc:  # noqa: BLE001
         counts = {"error": f"{type(exc).__name__}: {exc}"}
-    # offload_embedding deliberately moves the input embedding to RAM with forward hooks; its flag
-    # separates that from an accidental CPU placement.
+    # offload_embedding deliberately moves the input embedding to RAM.
     embed = {}
     try:
         module = model.get_input_embeddings()
@@ -128,7 +125,6 @@ def memory() -> dict:
 
 
 def build_dataset(tokenizer, rows: list[dict]):
-    """Uses apply_chat_template, not a hand-rolled prompt, so gpt-oss's channel template is what runs."""
     from datasets import Dataset
 
     texts = []
@@ -147,7 +143,7 @@ def build_dataset(tokenizer, rows: list[dict]):
 
 
 def build_completion_dataset(tokenizer, rows: list[dict]):
-    """Prompt/completion columns let TRL mask the prompt; a response template can silently mask nothing."""
+    """TRL masks the prompt by column; a response template can silently mask nothing."""
     from datasets import Dataset
 
     prompts, completions = [], []
@@ -164,7 +160,6 @@ def build_completion_dataset(tokenizer, rows: list[dict]):
 
 
 def masking_evidence(trainer) -> dict:
-    """Reads labels off a real collated batch, since a run that masks nothing still converges normally."""
     record: dict = {}
     try:
         batch = next(iter(trainer.get_train_dataloader()))
@@ -181,7 +176,6 @@ def masking_evidence(trainer) -> dict:
 
 
 def masking_failures(record: dict | None, *, expected: bool) -> list[str]:
-    """The rule, as a pure function, so it is checkable without a GPU."""
     if not expected:
         return []
     if not record:
@@ -223,7 +217,7 @@ def train_and_infer(args) -> dict:
     )
     result["load_seconds"] = round(time.time() - t0, 1)
     result["model_dtype"] = str(getattr(model, "dtype", None))
-    # MXFP4 cannot train, so load_in_4bit redirects to the NF4 bnb checkpoint; record what loaded.
+    # MXFP4 cannot train, so load_in_4bit redirects to the NF4 bnb checkpoint.
     model_config = getattr(model, "config", None)
     result["resolved_checkpoint"] = getattr(model_config, "_name_or_path", None)
     quant = getattr(model_config, "quantization_config", None)
@@ -288,8 +282,7 @@ def train_and_infer(args) -> dict:
         weight_decay = 0.0,
         seed = SEED,
         data_seed = SEED,
-        # fp16/bf16 deliberately unset: gpt-oss is in FORCE_FLOAT32 and fp16 through MXFP4-derived
-        # weights overflows, so Unsloth switches to float32 on cards without bf16.
+        # fp16/bf16 unset on purpose: fp16 overflows here; Unsloth uses float32 without bf16.
         dataloader_num_workers = 0,
         dataloader_pin_memory = False,
         report_to = "none",
@@ -316,11 +309,9 @@ def train_and_infer(args) -> dict:
     }
     _log(f"precision {json.dumps(result['precision'])}")
 
-    # Baseline counters: loading already compiles into the same process-global counter.
     compile_before = compile_counters()
     _log(f"compile counters before training: {json.dumps(compile_before)}")
 
-    # Fingerprint before training so the update check does not depend on logged grad_norm.
     adapter_before = adapter_fingerprint(model)
     _log(f"adapter before training: {json.dumps(adapter_before)}")
 
@@ -352,7 +343,6 @@ def train_and_infer(args) -> dict:
             reasoning_effort = "low",
         ).to("cuda")
     except TypeError:
-        # reasoning_effort is gpt-oss specific; a template without it is recorded, not fatal.
         result["reasoning_effort_supported"] = False
         inputs = tokenizer.apply_chat_template(
             [{"role": "user", "content": rows[0]["question"]}],
@@ -380,9 +370,6 @@ def train_and_infer(args) -> dict:
     result["canary_found"] = CANARY in generated
     result["memory_peak"] = memory()
 
-    # GGUF last: the 20B merge is the heaviest step.
-    # Request q8_0 but accept only mxfp4: unsloth rejects mxfp4 as input, and gpt-oss overrides any
-    # requested quant to MXFP4, so the override is the only route to an MXFP4 file.
     if getattr(args, "export_gguf", False):
         from gguf_export import export_gguf, llama_cpp_facts, run_gguf
 
@@ -405,7 +392,7 @@ def train_and_infer(args) -> dict:
             facts = {"error": f"{type(exc).__name__}: {exc}"[:2000]}
         _log(f"llama.cpp: {json.dumps(facts)}")
 
-        # Not under outdir: /kaggle/working is 21GB and the export needs ~28GB; /tmp is large.
+        # Not under outdir: the export needs ~28GB, more than /kaggle/working holds.
         gguf_dir = tempfile.mkdtemp(prefix = "gptoss_gguf_")
         record = export_gguf(
             model,
@@ -418,7 +405,7 @@ def train_and_infer(args) -> dict:
         result["gguf_export"] = record
         _log(f"gguf export: {json.dumps({k: v for k, v in record.items() if k != 'llama_cpp'})}")
 
-        # Not run through llama.cpp: the bundle is CPU-only and a 20B file is too slow on 4 vCPUs.
+        # GGUF is not run: the llama.cpp bundle is CPU-only, too slow for a 20B file.
         ggufs = record.get("ggufs") or []
         result["gguf_ran"] = False
         if ggufs:
@@ -428,7 +415,6 @@ def train_and_infer(args) -> dict:
 
 
 def _placement_failures(placement: dict | None) -> list[str]:
-    """Every parameter must sit on the one visible GPU; unreadable placement is a failure, not a skip."""
     if not isinstance(placement, dict):
         return [
             "where the weights landed was never recorded, so whether the "
@@ -446,7 +432,7 @@ def _placement_failures(placement: dict | None) -> list[str]:
             device: n for device, n in counts.items() if not str(device).startswith("cuda")
         }
         if elsewhere:
-            # Only the input embedding may be off the card, and only with the offload hook flag set.
+            # Only the input embedding may be off the card, and only with the offload hook flag.
             embed = placement.get("input_embedding") or {}
             deliberate = (
                 embed.get("offload_hooks_installed") is True
@@ -475,7 +461,6 @@ def _placement_failures(placement: dict | None) -> list[str]:
                     f"that, it is a different run, and accelerate's offload does not "
                     f"support training at all"
                 )
-    # Absent on a healthy run; placement() always writes a bool, so anything else is unreadable.
     offloaded = placement.get("offloaded")
     if offloaded is True:
         failures.append(
@@ -488,12 +473,9 @@ def _placement_failures(placement: dict | None) -> list[str]:
 
 
 def failures_for(result: dict, args) -> list[str]:
-    """The pass/fail rule for a costly Kaggle leg, kept GPU-free so it can be unit-tested on CPU."""
     failures: list[str] = []
     if getattr(args, "export_gguf", False):
         from gguf_export import export_failures
-
-        # MXFP4 only: gpt-oss overrides every other quantization.
         failures += export_failures(result.get("gguf_export"), accept_quantizations = ("mxfp4",))
     failures += masking_failures(
         result.get("masking"), expected = bool(getattr(args, "train_on_completions", False))
@@ -508,8 +490,6 @@ def failures_for(result: dict, args) -> list[str]:
     if bad:
         failures.append(f"non-finite loss: {losses}")
 
-    # Adapter fingerprints decide whether training applied an update, with grad_norm only as fallback:
-    # an empty grad_norm list must not pass. See training_evidence.py.
     update = update_verdict(metrics, result.get("adapter_update"))
     if update["verdict"] == "not_applied":
         failures.append(
@@ -525,7 +505,6 @@ def failures_for(result: dict, args) -> list[str]:
             f"failure landing in the adapter rather than in the loss"
         )
     elif update["verdict"] != "applied":
-        # Any unknown verdict fails rather than passing silently.
         failures.append(
             f"whether the optimizer applied anything could not be established: "
             f"{update['detail']}. LoRA training on this path is the only thing "
@@ -533,8 +512,6 @@ def failures_for(result: dict, args) -> list[str]:
             f"number in this report"
         )
 
-    # FORCE_FLOAT32 only fires on cards without bf16; bf16 support must be literally True or False,
-    # anything else is unverifiable and fails.
     environment = result.get("environment") or {}
     bf16_supported = environment.get("bf16_supported")
     if bf16_supported is not True and bf16_supported is not False:
@@ -561,7 +538,7 @@ def failures_for(result: dict, args) -> list[str]:
                     f"is the patch having stopped firing, not a slow pass."
                 )
             elif precision.get("force_float32_env") != "1":
-                # Exact "1": the loader writes "0" on its normal branch, so truthiness is wrong.
+                # Exact "1": the loader writes "0" on its normal branch.
                 failures.append(
                     f'UNSLOTH_FORCE_FLOAT32 is not "1": {precision}. The loader sets '
                     f'it to "0" and only writes "1" when the forcing actually fired, '
@@ -569,13 +546,11 @@ def failures_for(result: dict, args) -> list[str]:
                     f"nothing else in CI does."
                 )
 
-    # The 20B model must load and train wholly on one T4; offloaded layers still train green but
-    # measure something else, and accelerate offload is inference-only.
     failures.extend(_placement_failures(result.get("placement_after_load")))
 
     if args.require_compile:
         compiled = result.get("compile") or {}
-        # The delta across training, since loading alone makes the global total nonzero.
+        # Use the training delta: loading alone makes the global total nonzero.
         graphs = compiled.get("unique_graphs_delta")
         if not compiled.get("available"):
             failures.append(
@@ -584,7 +559,6 @@ def failures_for(result: dict, args) -> list[str]:
                 f"{compiled.get('error')}"
             )
         elif graphs is None:
-            # No baseline: the absolute count is nonzero from loading, so it cannot be used.
             failures.append(
                 "the pre-training dynamo counters were not readable, so what "
                 "training itself compiled cannot be separated from what loading the "
@@ -627,7 +601,6 @@ def main() -> int:
     )
     ap.add_argument("--no-train-on-completions", dest = "train_on_completions", action = "store_false")
     ap.add_argument("--export-gguf", dest = "export_gguf", action = "store_true", default = False)
-    # q8_0 is the request; mxfp4 is not an accepted input. See the export block.
     ap.add_argument("--gguf-quantization", default = "q8_0")
     ap.add_argument("--require-compile", dest = "require_compile", action = "store_true", default = True)
     ap.add_argument("--no-require-compile", dest = "require_compile", action = "store_false")
@@ -657,7 +630,6 @@ def main() -> int:
         "failures": [],
     }
 
-    # Versions first so a crash in the loader is still attributable.
     report["versions"] = resolved_versions(
         GOAL_PACKAGES, import_check = ("torch", "transformers", "trl")
     )
@@ -698,7 +670,6 @@ def main() -> int:
 
     report["observed_failures"] = failures
     if args.probe:
-        # A probe reports only; it is not wired into CI yet.
         report["failures"] = []
         report["passed"] = True
     else:

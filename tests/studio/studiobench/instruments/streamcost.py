@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming phase is detected from SSE traffic, not window kind, which tags idle gaps as stream."""
-
 from __future__ import annotations
 
 from typing import Optional
@@ -18,8 +16,6 @@ def _stream_cost():
 
 
 class StreamCostInstrument(_PageInstrument):
-    """Per-window streaming cost, and the streamed characters to divide it by."""
-
     name = "stream_cost"
     level = 0
     script_name = "streamcost.js"
@@ -31,18 +27,16 @@ class StreamCostInstrument(_PageInstrument):
         self._overhead_ms = 0.0
 
     def start_cell(self, cell: Cell) -> None:
-        # Per cell: one instance serves the session, and a carried total fakes growth across rungs.
+        # Per cell: one instance serves the session, so carried totals fake growth.
         super().start_cell(cell)
         self._overhead_ms = 0.0
         self._chars_open = None
 
     def open(self, window: Window) -> None:
-        # Drain first in case the previous close did not run.
         self._eval("() => window.__sb.streamcost && window.__sb.streamcost.reset()")
         self._chars_open = self._eval(
             "() => window.__sb.streamcost && window.__sb.streamcost.replyChars()"
         )
-        # Sample integrity at both ends: a parse failure or unterminated frame makes the delta unscoreable.
         self._integrity_open = (
             self._eval("() => window.__sb.streamcost && window.__sb.streamcost.wireIntegrity()")
             or {}
@@ -63,7 +57,7 @@ class StreamCostInstrument(_PageInstrument):
         out["reply_chars_open"] = self._chars_open
         out["reply_chars_close"] = chars_close
         out["reply_chars_source"] = "sse_wire"
-        # Ask about the decoder pending at the open; buffer and flush must belong to the same decoder.
+        # Ask about the decoder pending at open; buffer and flush must share a decoder.
         integrity = (
             self._eval(
                 "(id) => window.__sb.streamcost.wireIntegrity(id)",
@@ -73,8 +67,7 @@ class StreamCostInstrument(_PageInstrument):
         )
         failures = (integrity.get("failures") or 0) - (self._integrity_open.get("failures") or 0)
         residual = integrity.get("pending_chars") or 0
-        # Refuse a window that opened on a buffered frame only if that frame completed inside it.
-        # An aborted response's half frame never completes and must not refuse the window.
+        # Refuse a frame buffered at open only if it completed.
         pending_at_open = self._integrity_open.get("pending_chars") or 0
         carried = (integrity.get("carried_flushes") or 0) - (
             self._integrity_open.get("carried_flushes") or 0
@@ -110,7 +103,6 @@ class StreamCostInstrument(_PageInstrument):
                 "than the idle gap when the window opened"
             )
         elif chars_close < self._chars_open:
-            # Unreachable since the counter is monotonic; going backwards means the instrument was reset.
             out["reply_chars_delta"] = None
             out["reply_chars_delta_reason"] = (
                 f"the wire character counter went backwards, from {self._chars_open} to "
@@ -123,7 +115,7 @@ class StreamCostInstrument(_PageInstrument):
 
         self._overhead_ms += float(out.get("overhead_ms") or 0.0)
 
-        # read() resets overhead_ms, so drain the close-side scan cost here or it is never counted.
+        # read() resets overhead_ms, so drain the close-side scan cost here.
         tail = self._eval("() => window.__sb.streamcost.read(0)")
         close_scan_ms = float(tail.get("overhead_ms") or 0.0) if isinstance(tail, dict) else 0.0
         self._overhead_ms += close_scan_ms
@@ -134,7 +126,7 @@ class StreamCostInstrument(_PageInstrument):
         return out
 
     def end_cell(self, cell: Cell) -> Optional[dict]:
-        # The one DOM read, between cells so no window or arm is charged for it.
+        # The one DOM read, between cells so no window or arm is charged.
         wire = self._eval("() => window.__sb.streamcost.wireStats()") or {}
         dom_chars = self._eval("() => window.__sb.streamcost.replyCharsDom(true)")
         return {

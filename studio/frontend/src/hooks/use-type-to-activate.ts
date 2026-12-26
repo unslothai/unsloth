@@ -4,14 +4,13 @@
 import { useEffect } from "react";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 
-/** Focusing during keydown lets the default action insert the character there. */
 export function useTypeToActivate(): void {
   const settingsOpen = useSettingsDialogStore((s) => s.open);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      // AltGr (Ctrl+Alt) and macOS Option type characters, so they are not shortcuts.
+      // AltGr and macOS Option type characters.
       const altGraph =
         typeof e.getModifierState === "function" &&
         e.getModifierState("AltGraph");
@@ -24,7 +23,7 @@ export function useTypeToActivate(): void {
       ) {
         return;
       }
-      // IME start and dead keys must reach the target so composition begins there.
+      // IME and dead keys must compose in the target.
       const compositionStart =
         e.keyCode === 229 || e.isComposing || e.key === "Dead";
       if (
@@ -37,7 +36,6 @@ export function useTypeToActivate(): void {
       if (isEditable(document.activeElement)) return;
       if (hasOpenOverlay(settingsOpen)) return;
 
-      // Radix keeps the settings dialog mounted while closing, so exclude its search then.
       const target = firstVisible(
         settingsOpen
           ? '[data-type-to-activate="settings-search"]'
@@ -71,7 +69,6 @@ const TEXT_INPUT_TYPES = new Set([
   "week",
 ]);
 
-/** Surrogate pairs count as one character. */
 function codePointCount(value: string): number {
   return Array.from(value).length;
 }
@@ -87,7 +84,6 @@ function isEditable(el: Element | null): boolean {
   return false;
 }
 
-/** Any dialog except settings owns the keystroke. */
 function hasOpenOverlay(settingsOpen: boolean): boolean {
   const notSettings = settingsOpen ? ":not([data-settings-dialog])" : "";
   const overlaySelector = [

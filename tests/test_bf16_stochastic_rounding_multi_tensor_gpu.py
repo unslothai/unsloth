@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding on CUDA: the multi-tensor AdamW launch (one per device and gradient dtype) gives
-the same bits as one _adamw_kernel launch per weight, and UNSLOTH_BF16_SR_MULTI_TENSOR=0 restores the latter."""
-
 import importlib.util
 from pathlib import Path
 
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytestmark = [
     pytest.mark.gpu,
@@ -18,7 +15,6 @@ pytestmark = [
 ]
 pytest.importorskip("triton")
 
-# Sizes: tiny, one block plus a tail, past one 16384-element chunk, a 2-D weight, and an empty one.
 SHAPES = [(3,), (1025,), (16384 * 2 + 5,), (96, 257), (0,), (64, 64)]
 G_DTYPES = [
     torch.bfloat16,
@@ -46,7 +42,7 @@ def sr(monkeypatch):
 
 
 def _active(step, index):
-    """Weight 0 first gets a gradient at step 2 and weight 3 skips step 3: steps differ inside one launch."""
+    """Weight 0 starts at step 2 and weight 3 skips step 3, so one launch has mixed steps."""
     return not (index == 0 and step < 2) and not (index == 3 and step == 3)
 
 
@@ -109,7 +105,6 @@ def test_multi_tensor_is_bitwise_one_launch_per_weight(sr, monkeypatch, groups):
     if not sr._multi_ok(multi[0].device):
         pytest.skip("multi-tensor kernel unavailable on this device")
     _same(multi, multi_opt, single, single_opt)
-    # Engaged on one side only, and every weight still counted as a fused step.
     assert multi_opt.__dict__.get("_unsloth_sr_multi_tensor_launches", 0) > 0
     assert single_opt.__dict__.get("_unsloth_sr_multi_tensor_launches", 0) == 0
     assert (
@@ -122,8 +117,7 @@ def test_multi_tensor_buckets_by_gradient_dtype(sr, monkeypatch):
     _, opt = _run(sr, monkeypatch, True, steps = 1)
     if not sr._multi_ok(torch.device("cuda")):
         pytest.skip("multi-tensor kernel unavailable on this device")
-    # Step 0: weight 0 has no gradient; bf16 grads (weights 1, 3) share one launch, the fp32 and fp16 grads are
-    # alone in their buckets and the empty weight needs no launch, so they take one launch per weight.
+    # One launch for bf16 weights 1 and 3; lone fp32/fp16 buckets go per weight, empty needs none.
     assert opt.__dict__["_unsloth_sr_multi_tensor_launches"] == 1
 
 
@@ -159,8 +153,7 @@ def test_multi_tensor_probe_compares_bits(sr):
 
 
 def test_per_weight_failure_keeps_multi_tensor_version_bumps(sr, monkeypatch, capsys):
-    """A per-weight launch failing (the lone fp32-gradient weight, first in the group) after the multi-tensor
-    launch stepped the bf16-gradient weights: those still get their version bump, so autograd sees the write."""
+    """Weights the multi-tensor launch stepped need a version bump even if a later launch fails."""
     monkeypatch.setenv("UNSLOTH_BF16_SR_MULTI_TENSOR", "1")
     g = torch.Generator().manual_seed(0)
     params = [
@@ -195,9 +188,6 @@ def test_per_weight_failure_keeps_multi_tensor_version_bumps(sr, monkeypatch, ca
 
 
 def test_multi_tensor_declines_under_a_dispatch_mode(sr, monkeypatch):
-    """Under a TorchDispatchMode (what fake tensors and make_fx use) no raw-pointer launch runs: neither the
-    address table nor the per-weight kernel. The float32 route steps every weight with torch ops, which a mode
-    sees."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class Passthrough(TorchDispatchMode):
@@ -220,7 +210,7 @@ def test_multi_tensor_declines_under_a_dispatch_mode(sr, monkeypatch):
     monkeypatch.setattr(
         sr, "_round_cuda_", lambda *a, **k: pytest.fail("raw rounding launch under a mode")
     )
-    multi, multi_opt = _run(sr, monkeypatch, True, steps = 3)  # weight 0 first steps at step 2
+    multi, multi_opt = _run(sr, monkeypatch, True, steps = 3)
     assert multi_opt.__dict__.get("_unsloth_sr_multi_tensor_launches", 0) == 0
     assert multi_opt.__dict__.get("_unsloth_sr_fused_steps", 0) == 0
     for p in multi:

@@ -103,8 +103,7 @@ def test_glm_arg_value_with_literal_less_than():
 
 
 def test_glm_4_7_no_newlines_between_name_and_arg_key():
-    """GLM 4.7 strips the ``\\n`` after the name (``{{- ... -}}`` in the
-    template) so ``<arg_key>`` follows directly. Parser must accept both."""
+    """GLM 4.7 strips the newline after the name."""
     text = (
         "<tool_call>get_weather"
         "<arg_key>city</arg_key><arg_value>London</arg_value>"
@@ -149,8 +148,6 @@ def test_kimi_dotted_namespace_keeps_full_dotted_name():
 
 
 def test_kimi_two_sections_in_one_stream_both_parse():
-    """Outer loop walks every ``<|tool_calls_section_begin|>...end|>``
-    so vLLM / SGLang parity holds even on multi-section streams."""
     text = (
         "<|tool_calls_section_begin|>"
         "<|tool_call_begin|>functions.a:0"
@@ -204,9 +201,7 @@ def test_deepseek_r1_fenceless_body_with_one_distant_object_is_linear():
 
 
 def test_glm_unclosed_body_many_arg_keys_is_linear():
-    """An unclosed GLM ``<tool_call>`` body runs to EOF; a lazy-group ``finditer``
-    over many bare ``<arg_key>`` tokens was O(N^2). The parser now walks pairs with
-    ``str.find``."""
+    """A lazy-group finditer over an unclosed GLM body was O(N^2)."""
     build = lambda n: "<tool_call>foo\n" + "<arg_key>k" * n
     assert_linear(parse_tool_calls_from_text, build, "GLM", 10_000)
 

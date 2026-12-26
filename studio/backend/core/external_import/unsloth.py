@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another Unsloth install (an older one, a copy from another machine, a Docker volume):
-its owner's chats and projects, merged in under fresh ids so a re-import only adds what is new."""
+"""Another Unsloth install's chats and projects, merged under fresh ids; a re-import only adds what is new."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Relative with .ts: the node tests import this file and cannot resolve @/.
+// Relative: node tests cannot resolve @/.
 import { accountDatabaseName } from "../../../lib/account-transition.ts";
 
 export const PENDING_SECTIONS = [
@@ -17,7 +17,7 @@ export const PENDING_SECTIONS = [
 ] as const;
 
 export type PendingSection = (typeof PENDING_SECTIONS)[number];
-// true: the whole section; a list: only those fields.
+// true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
 
@@ -59,7 +59,6 @@ export function addPending(
   return [...new Set([...(pending || []), ...fields])];
 }
 
-// Re-read first: other tabs of this account share the marker.
 export function markPending(
   sections: readonly PendingSection[],
   value: PendingFields | false,
@@ -71,7 +70,7 @@ export function markPending(
   writePending(pending);
 }
 
-// A whole-section mark outlives a field list sent from it; a list loses only the sent fields.
+// A whole-section mark survives sending a field list from it.
 export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>): void {
   const pending = readPending();
   for (const [section, fields] of Object.entries(sent) as [PendingSection, PendingFields][]) {
@@ -87,7 +86,6 @@ export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>):
 
 let forced: { section: PendingSection; fields: string[] } | null = null;
 
-// For a reset: these fields are sent even if this window already had their new values.
 export function forcePending(
   section: PendingSection,
   fields: string[],

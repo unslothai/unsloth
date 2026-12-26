@@ -15,8 +15,7 @@ export type NativeModelDropState =
   | { status: "idle" }
   | { status: "valid"; action: "load" | "replace" | "chip" }
   | { status: "attach" }
-  // `reason` explains a refusal the file types alone do not. Absent means the
-  // files themselves are the problem.
+  // An absent reason means the files themselves are the problem.
   | { status: "invalid"; reason?: string };
 
 interface NativeModelDropOptions {
@@ -59,8 +58,6 @@ function canAutoLoadModel(options: NativeModelDropOptions): boolean {
   );
 }
 
-/** Anything this handler would otherwise act on. "none" and "unsupported"
- * already have their own answers. */
 function isActionableKind(
   dropped: ReturnType<typeof classifyDropPaths>,
 ): boolean {
@@ -126,7 +123,7 @@ interface RegisteredDrop {
   failures: string[];
 }
 
-// Per path, so one bad file does not discard siblings that already registered.
+// Per path, so one bad file keeps its siblings.
 async function registerEach(paths: string[]) {
   const settled = await Promise.allSettled(
     paths.map(registerNativeAttachmentPath),
@@ -199,7 +196,7 @@ async function registerDroppedAttachments(
   };
 }
 
-// None of these can happen mid native drag; a click or a window switch clears a stuck overlay.
+// None of these fire mid native drag, so they safely clear a stuck overlay.
 const WINDOW_RESET_EVENTS = ["blur", "focus", "pointerdown"] as const;
 
 function sameDropState(
@@ -232,12 +229,12 @@ export function useNativeModelDrop(
     }
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    // "over" carries no paths, so keep the ones announced on "enter".
+    // "over" carries no paths, so keep those from "enter".
     let draggedPaths: string[] = [];
-    // "over" fires per cursor move; returning `prev` makes React bail out.
+    // Returning `prev` makes React bail out on each cursor move.
     const publish = (next: NativeModelDropState) =>
       setDropState((prev) => (sameDropState(prev, next) ? prev : next));
-    // A missed "leave" left the overlay stuck (#19346); a live drag brings it back on its next "over".
+    // A missed "leave" left the overlay stuck (#19346).
     const clearOverlay = () => publish({ status: "idle" });
     for (const type of WINDOW_RESET_EVENTS) {
       globalThis.window?.addEventListener(type, clearOverlay);
@@ -272,7 +269,7 @@ export function useNativeModelDrop(
             toast.error(SUPPORTED_DROP_HINT);
             return;
           }
-          // Before the model branch: this view loads nothing, so a GGUF must not replace the model.
+          // Must precede the model branch: this view must not replace the model with a GGUF.
           if (
             currentOptions.dropsUnsupportedReason &&
             isActionableKind(dropped)
@@ -328,7 +325,7 @@ export function useNativeModelDrop(
               });
               return;
             }
-            // Hold the send gate across registration, or Enter sends the text without the attachment.
+            // Hold the send gate across registration, or Enter sends without the attachment.
             const store = useNativeIntentStore.getState();
             // Call before the finally releases the gates, so a parked send is cancelled.
             const failRegistration = (key?: string) => {
@@ -351,7 +348,7 @@ export function useNativeModelDrop(
             try {
               const registered = await registerDroppedAttachments(dropped);
               const latestOptions = optionsRef.current;
-              // Callbacks only enqueue by target key, so a drop outliving this listener still lands.
+              // Callbacks enqueue by target key, so a drop outliving this listener still lands.
               const attachOptions =
                 !disposed &&
                 latestOptions.attachmentScope === currentOptions.attachmentScope

@@ -19,7 +19,7 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
     input.value === "" ? Number(input.placeholder) : Number(input.value);
   let next: number;
   if (Number.isFinite(current)) {
-    // Snap to the step grid anchored at min, as HTMLInputElement.stepUp/stepDown do.
+    // Snap to the step grid anchored at min, as native stepUp/stepDown do.
     const base = min ?? 0;
     const pos = (current - base) / step;
     const rounded = Math.round(pos);
@@ -31,7 +31,6 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
         : Math.floor(pos);
     next = base + nextPos * step;
   } else {
-    // Stepping an empty, non-numeric field starts from the minimum, matching the native spinner.
     next = min ?? direction * step;
   }
   if (min !== null) {
@@ -42,7 +41,7 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
   }
   const decimals = (String(step).split(".")[1] ?? "").length;
   const value = String(Number(next.toFixed(decimals)));
-  // Native setter plus an "input" event so controlled callers' onChange fires.
+  // Native setter plus "input" event so controlled callers' onChange fires.
   const setter = Object.getOwnPropertyDescriptor(
     HTMLInputElement.prototype,
     "value",
@@ -99,14 +98,11 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   if (type !== "number") {
     return field;
   }
-  // Number fields swap the native spinner (hidden in index.css) for this stepper; :has() keeps
-  // it hidden when disabled.
   return (
     <span
       data-slot="number-input"
       className={cn(
-        // The wrapper is now the flex item, so mirror the field's width; carry React Flow's
-        // nodrag/nopan/nowheel so the stepper does not drag the node.
+        // nodrag/nopan/nowheel keep React Flow from dragging the node via the stepper.
         "group/number relative inline-flex items-center w-full min-w-0",
         (className ?? "")
           .split(/\s+/)

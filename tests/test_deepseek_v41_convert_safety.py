@@ -307,8 +307,7 @@ def test_full_finetuning_converts_the_fp4_experts_to_bf16(monkeypatch):
 
 
 def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, monkeypatch):
-    """Local directories are used as they are (str, Path, relative, ~); a missing local path is a FileNotFoundError,
-    not a Hub lookup (which raised HFValidationError for '/w/pl4/ds_tiny'); a repo id still goes to the Hub."""
+    """A missing local path must not become a Hub lookup."""
     import huggingface_hub
 
     asked = []

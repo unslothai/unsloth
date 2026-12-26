@@ -337,8 +337,7 @@ def test_the_worker_exits_when_its_caller_is_killed(tmp_path):
 def test_a_large_batch_costs_the_worker_about_what_it_costs_one_shot(monkeypatch):
     import time
 
-    # A JSON line carries no raw newline until its end, so rescanning the buffer per stdin chunk
-    # was quadratic: 18x one-shot for 32 MB, past the deadline on slower hosts.
+    # Rescanning the buffer for a newline on every stdin chunk was quadratic.
     batch = (
         "js",
         "syntax",

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pinned sd.cpp prebuilt against what is keyed on it: every tag allowlist in sd_cpp_args must
-name DEFAULT_TAG (a pin bump that forgets one silently turns its feature off), and the shipped asset
-list must carry the per-GPU-family CUDA bundles of the pinned release, so the family pick works even
-when the releases API is rate limited. CPU only: no network, every host fact is monkeypatched."""
-
 from __future__ import annotations
 
 import re
@@ -21,8 +16,7 @@ from core.inference import sd_cpp_args  # noqa: E402
 
 TAG = sdmod.DEFAULT_TAG
 
-# The CUDA rows of the pinned release's sd-prebuilt-manifest.json (its sha256 is in
-# PINNED_RELEASE_ASSETS): (os, runtime_line, coverage_class) -> (rank, supported_sms, min, max, ptx).
+# CUDA rows of the release manifest: (os, runtime, class) -> (rank, sms, min, max, ptx).
 _ROWS = {
     ("linux", "cuda12", "portable"): (
         30,
@@ -115,7 +109,6 @@ def test_the_shipped_asset_list_carries_every_cuda_family_bundle():
     want = {_asset(*key) for key in _ROWS}
     assert want <= shipped, sorted(want - shipped)
     assert sdmod.SD_MANIFEST_ASSET in shipped
-    # No family bundle is in the shipped list that the manifest rows above do not describe.
     family = {n for n in shipped if re.search(r"-x64-cuda\d+-(older|newer)\.", n)}
     assert family == {_asset(*key) for key in _ROWS if key[2] != "portable"}
     assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in sdmod.PINNED_RELEASE_ASSETS[TAG].values())

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Off by default so upgrading installs behave as before and send no extra requests.
+// Off by default so upgrades send no extra requests.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -35,7 +35,6 @@ test("the bar is off unless the user turns it on", () => {
 test("a disabled bar issues no estimate request", () => {
   const plan = HOOK.indexOf("const plan = useMemo(");
   assert.ok(plan > 0, "no plan memo");
-  // Bounded window so a guard buried after real work does not pass.
   assert.match(
     HOOK.slice(plan, plan + 600),
     /if \(!enabled\b/,
@@ -50,7 +49,7 @@ test("a disabled bar issues no estimate request", () => {
 });
 
 test("the settings request is gated on a row that will draw a bar", () => {
-  // loadVramBudgetSettings has no cache, so gating on plan avoids one request per row.
+  // loadVramBudgetSettings has no cache.
   const effect = HOOK.match(
     /useEffect\(\(\) => \{\s*if \(!plan\) return;[\s\S]*?loadVramBudgetSettings/,
   );
@@ -67,7 +66,6 @@ test("Reset All clears the memory-bar opt-in", () => {
   );
   const key = STORE.match(/CHAT_SHOW_MEMORY_BAR_KEY\s*=\s*"([^"]+)"/);
   assert.ok(key, "no CHAT_SHOW_MEMORY_BAR_KEY");
-  // The reset list spells the key out to avoid an import cycle (TDZ), so drift is possible.
   assert.match(
     GENERAL_TAB,
     new RegExp(`PREFS_KEYS[\\s\\S]*?"${key[1]}"`),
@@ -76,7 +74,7 @@ test("Reset All clears the memory-bar opt-in", () => {
 });
 
 test("only a row that could draw a bar watches the runtime store", () => {
-  // The store ticks per streamed token, so ungated subscriptions multiply work by row count.
+  // The store ticks per streamed token.
   assert.match(
     HOOK,
     /const watching = enabled && source != null;/,
@@ -90,7 +88,6 @@ test("only a row that could draw a bar watches the runtime store", () => {
 });
 
 test("the session GPU pin moves the config epoch", () => {
-  // The GPU pin lives in the runtime store, so it must be in the snapshot to rerender.
   assert.match(
     HOOK,
     /pinSignature[\s\S]{0,160}selectedGpuIds/,

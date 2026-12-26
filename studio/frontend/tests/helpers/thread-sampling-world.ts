@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each scenario gets its own store module via the "?scenario=" query.
-// Register thread-sampling-resolver.mjs and the localStorage fake before importing.
+// Register the resolver and localStorage fake first.
 
 import { drainMockedTimers } from "./mock-timer-drain.ts";
 import { threadRows } from "./store-stubs/chat-history-storage.ts";

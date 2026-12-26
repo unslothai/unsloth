@@ -72,8 +72,6 @@ test("browser update searches keep routing to About", () => {
 });
 
 test("interface scale is searchable on every build", () => {
-  // The browser build scales through the UI tokens, so the row renders there
-  // too and search has to find it.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 
@@ -136,10 +134,7 @@ test("desktop startup entries are absent from browser search", () => {
 });
 
 test("the repair row is searchable on the desktop, where it exists", () => {
-  // The capability message for a host whose PyTorch cannot use its GPUs sends the user to
-  // "Repair installation in Settings", so searching Settings for it has to find it. Only
-  // on the desktop: DesktopRepairControl renders nothing in a browser, and an index entry
-  // there would scroll to a row that is not on the page.
+  // The PyTorch GPU error sends users to Settings search; browsers don't render this row.
   const desktop = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
   const browser = createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false });
 

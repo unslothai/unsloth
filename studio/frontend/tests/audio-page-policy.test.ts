@@ -586,7 +586,7 @@ test("the refresh passes the page's completeness into the merge", () => {
 test("generating waits for the transcribe release the mode switch started", () => {
   assert.match(
     audioPageSource,
-    /const handleGenerate = useCallback\(async \(\) => \{[\s\S]{0,1100}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
+    /if \(busyRef\.current\) return;[\s\S]{0,500}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
   );
 });
 
@@ -623,11 +623,11 @@ test("a gguf selection served by Transformers still reads as resident", () => {
 test("generation is claimed before the transcribe release is awaited", () => {
   assert.match(
     audioPageSource,
-    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);\s*updateGenerationPhase\("preparing"\);\s*const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
+    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);[\s\S]{0,400}?const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
   );
   assert.match(
     audioPageSource,
-    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*setMode\("transcribe"\);/,
+    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*release\(\);\s*setMode\("transcribe"\);/,
   );
 });
 
@@ -1193,8 +1193,6 @@ test("reconcile keeps the same repo id when only the resident engine changed", (
   );
 });
 
-// The Audio page with a speech model loaded beside the chat model: it shows, generates with and
-// ejects the speech model, never the chat model.
 const chatPrimary = {
   active_model: "unsloth/Qwen3-1.7B-GGUF",
   model_identifier: "unsloth/Qwen3-1.7B-GGUF",
@@ -1290,8 +1288,7 @@ test("a kept local speech model is routed by its path, not its short name", asyn
 });
 
 test("a local speech model is replaced by its path, not its short name", () => {
-  // Loaded first with the chat model kept beside it, it is the active model: its status shows the
-  // file stem and model_identifier holds the path the unload needs.
+  // Loaded first, it is the active model: model_identifier holds the path unload needs.
   const local = {
     ...kokoroSlot,
     active_model: "MyVoice",

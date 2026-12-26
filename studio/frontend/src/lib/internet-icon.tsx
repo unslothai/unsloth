@@ -5,7 +5,6 @@ import { InternetIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps } from "react";
 
-// Stroke 2 matches the lucide icons beside it.
 export const InternetGlyph = (
   props: Omit<ComponentProps<typeof HugeiconsIcon>, "icon">,
 ) => <HugeiconsIcon icon={InternetIcon} strokeWidth={2} {...props} />;

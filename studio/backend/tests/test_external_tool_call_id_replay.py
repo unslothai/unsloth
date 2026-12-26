@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Replayed tool-call ids must fit provider limits, or the provider rejects the whole request."""
-
 import re
 
 from models.inference import ChatMessage
@@ -105,7 +103,7 @@ def test_mistral_native_ids_pass_through_unchanged():
     assert output_id == "AbCdEfGhI"
 
 
-# Anthropic requires ids matching ^[a-zA-Z0-9_-]+$; colon ids are under 64 chars, so the length branch misses them
+# Anthropic requires ^[a-zA-Z0-9_-]+$; short colon ids miss the length branch.
 ANTHROPIC_ID = re.compile(r"[a-zA-Z0-9_-]+")
 
 
@@ -211,7 +209,6 @@ def test_replayed_mcp_images_are_stripped_on_a_text_only_provider():
 
 
 def test_replay_promotion_is_moved_off_the_event_loop(monkeypatch):
-    """Promotion re-encodes every picture as PIL work, so it must leave the event loop."""
     import asyncio
 
     import routes.inference as inference_route
@@ -236,7 +233,6 @@ def test_replay_promotion_is_moved_off_the_event_loop(monkeypatch):
 
 
 def test_a_plain_conversation_keeps_its_direct_call(monkeypatch):
-    """No envelope, no PIL work: the thread hop would be pure overhead."""
     import asyncio
 
     import routes.inference as inference_route

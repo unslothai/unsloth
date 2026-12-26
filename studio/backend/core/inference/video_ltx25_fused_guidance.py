@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev guidance in one denoiser forward per step (``UNSLOTH_LTX25_FUSED_GUIDANCE``: 1 on, 0 off, unset Auto).
-
-The CFG call also runs the STG row (via ``perturbation_mask``, exact at 0 and 1) and the modality-isolation row (a2v /
-v2a outputs zeroed per row, since ``isolate_modalities`` is one bool per call); the later two calls are answered from
-it only when their inputs match. Batch-shaped kernels make rows not bit-identical, so this is drift-gated. Auto fuses
-only with a passing G2c verdict for the card class and a persisted speed race that promoted this load and canvas;
-otherwise nothing is installed and the render is the unfused one, bit for bit."""
+"""LTX-2.5 dev guidance in one forward per step (UNSLOTH_LTX25_FUSED_GUIDANCE, unset Auto); drift-gated."""
 
 from __future__ import annotations
 
@@ -115,8 +109,7 @@ def _cross_modal_attentions(transformer: Any) -> list:
 
 
 def ensure_row_keep_processors(transformer: Any) -> list:
-    """Every a2v / v2a processor of ``transformer`` as its keep-mask subclass (state copied, so a pinned attention
-    backend stays); re-wraps one a reset replaced. Empty when the layout is not LTX-2's."""
+    """Copies processor state so a pinned attention backend stays; re-wraps any processor a reset replaced."""
     attns = _cross_modal_attentions(transformer)
     procs = []
     for attn in attns:
@@ -172,8 +165,6 @@ class _Pending:
 
 
 class FusedGuidanceState:
-    """Per render: the pipeline (its guidance flags), the STG blocks it was called with, and the rows owed."""
-
     def __init__(
         self,
         runner: Any,
@@ -353,8 +344,7 @@ def dev_guidance(
     decision: Optional[dict] = None,
     separate: tuple = (),
 ):
-    """Fused guidance or the separate passes with each ``separate`` lever (``(runner, call, logger)`` factory)
-    entered; never both. Yields ``"fused"`` or ``"separate"``. An OOM fallback finishes without those levers."""
+    """Enters the ``separate`` levers only when fused is off; an OOM fallback finishes without them."""
     with fused_guidance(runner, call, logger, decision = decision) as state:
         if state is not None:
             yield "fused"
@@ -478,7 +468,7 @@ _STORE: list = []
 LAST_DECISION: dict[str, Any] = {}
 _DECISION_LOCK = threading.Lock()
 
-# Measured A100-40 768x512x49 (2688 tokens): +143.5 MiB per extra row; priced at 1.5x plus slack until measured.
+# MiB per extra row per 1000 tokens, measured on an A100-40; margin and slack cover unmeasured cards.
 _EXTRA_MIB_PER_ROW_KTOK = 53.4
 _EXTRA_MARGIN = 1.5
 _EXTRA_SLACK_MIB = 128
@@ -500,7 +490,7 @@ def extra_rows_mib(
     frames: Any,
     rows: int = 2,
 ) -> int:
-    """Activation headroom the fused call needs above the CFG pair's (``rows`` extra rows) at this canvas."""
+    """Activation headroom in MiB the fused call needs above the CFG pair's, for ``rows`` extra rows."""
     try:
         tokens = (
             max(1, int(width) // 32)
@@ -603,7 +593,7 @@ def lookup_speed(
         store = _store()
         path = store._path()
         if path is None or not path.is_file():
-            return None  # no race ever ran here: no fingerprint read
+            return None
         found = store.get(card, verdict_key(state, width, height, frames, steps, guidance))
         return found if isinstance(found, dict) else None
     except Exception:  # noqa: BLE001 - an unreadable store is no verdict
@@ -689,7 +679,7 @@ def _decision(
 
 
 def _note_outcome(decision: dict) -> None:
-    """The render's outcome on the last decision (status reads ``engaged`` from the last clip, not the process)."""
+    """Status reads ``engaged`` from the last clip, not the process."""
     with _DECISION_LOCK:
         if (
             decision
@@ -712,8 +702,7 @@ def decide(
     conditioned: bool = False,
     rows: int = 1,
 ) -> dict:
-    """Whether this request's dev render fuses: ``{"on", "mode" (forced | off | auto | race), "reason", "key"}``.
-    Auto reads only stored verdicts: nothing runs on a request."""
+    """Whether this request's dev render fuses; Auto reads only stored verdicts and runs nothing on a request."""
     out = _decide(
         state,
         width = width,
@@ -823,7 +812,6 @@ def decline_for_budget(decision: Optional[dict], reason: str) -> Optional[dict]:
 
 
 def status(state: Any) -> Optional[dict]:
-    """The video status block: mode, the last request's decision, the card's G2c verdict and the counters."""
     pipe = getattr(state, "pipe", None)
     if getattr(getattr(state, "family", None), "name", None) != "ltx-2.5" or not getattr(
         pipe, _DEV_ATTR, False
@@ -831,7 +819,7 @@ def status(state: Any) -> Optional[dict]:
         return None
     forced = fused_guidance_enabled()
     with _DECISION_LOCK:
-        # this load's last request only: a decision made on an earlier load says nothing about this one
+        # A decision made on an earlier load says nothing about this one.
         mine = dict(LAST_DECISION) if LAST_DECISION.get("pipe") == id(pipe) else {}
     quality = None
     try:
@@ -883,8 +871,7 @@ def run_race(
     repeats: int = 3,
     timer: Any = None,
 ) -> dict:
-    """Time interleaved unfused vs fused renders (alternating order, each arm warmed first) and persist the verdict.
-    ``idle()`` is checked before every render and before recording: a request arriving stops the race unrecorded."""
+    """``idle()`` is checked before every render and before recording: an arriving request stops the race unrecorded."""
     import time
 
     from .diffusion_batch_race import MIN_REPEATS, RaceRefused, judge
@@ -949,7 +936,7 @@ def run_race(
     )
     if not idle():
         raise RaceRefused("a request arrived during the last render; the race recorded nothing")
-    # A fused arm that fell back is not a measurement: never persist it, so one transient OOM cannot disable Auto.
+    # Never persist a fused arm that fell back, so one transient OOM cannot disable Auto.
     recorded = (
         False if fell_back else record_speed(state, width, height, frames, steps, guidance, verdict)
     )

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Download transport (HTTPS, Xet or Auto) saved per install, not browser localStorage; default Auto."""
+"""Download transport (HTTPS, Xet or Auto), saved per install, not in browser localStorage; default Auto."""
 
 from __future__ import annotations
 
@@ -13,12 +13,10 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 DOWNLOAD_TRANSPORT_SETTING_KEY = "download_transport_mode"
-# Unchanged by this setting: an install nobody has touched still lets the backend pick.
 DEFAULT_DOWNLOAD_TRANSPORT = TRANSPORT_AUTO
 
 
 def normalize_transport_mode(value: Any) -> Optional[str]:
-    """``value`` as one of http/xet/auto, or None when it is not a transport mode."""
     if not isinstance(value, str):
         return None
     mode = value.strip().lower()
@@ -26,7 +24,6 @@ def normalize_transport_mode(value: Any) -> Optional[str]:
 
 
 def get_download_transport_mode() -> str:
-    """The install's stored transport, or Auto when nobody has picked one."""
     try:
         from storage.studio_db import get_app_setting
         stored = normalize_transport_mode(get_app_setting(DOWNLOAD_TRANSPORT_SETTING_KEY, None))
@@ -37,7 +34,6 @@ def get_download_transport_mode() -> str:
 
 
 def set_download_transport_mode(value: Any) -> str:
-    """Persist the install's download transport. Raises ValueError on anything else."""
     mode = normalize_transport_mode(value)
     if mode is None:
         raise ValueError("Download transport must be one of: http, xet, auto.")

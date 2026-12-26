@@ -1,4 +1,4 @@
-//! Browser panel downloads: folder, approval for site downloads, and where each landed. The webview only gets opaque ids.
+//! Browser panel downloads; the webview only gets opaque ids.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -11,8 +11,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime, State, Url};
 use tauri_plugin_dialog::DialogExt;
 
-/// Well past MAX_DOWNLOADS in history-store.ts. The history forgets ids it drops, so only orphans
-/// (a tab closed mid-download) build up toward this, not rows the history still shows.
+/// Well past history-store.ts MAX_DOWNLOADS, so only orphaned ids build up toward this.
 const MAX_ENTRIES: usize = 1000;
 const ID_BYTES: usize = 16;
 const FILE_NAME: &str = "browser-downloads.json";
@@ -20,7 +19,7 @@ const FOLDER_FILE_NAME: &str = "browser-download-folder.json";
 const STAGING_DIR: &str = "browser-download-staging";
 const ASK_HEADER: &str = "x-unsloth-ask";
 const SOURCE_HEADER: &str = "x-unsloth-source";
-/// Per-tab cap on unanswered page downloads, so an ignored prompt can't fill the disk with staged files.
+/// Per tab, so an ignored prompt can't fill the disk with staged files.
 pub(crate) const MAX_UNANSWERED_PER_TAB: usize = 3;
 /// An unanswered prompt (window reloaded, say) counts as Cancel after this.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -66,8 +65,7 @@ pub fn new_browser_downloads() -> BrowserDownloads {
 pub struct SavedDownload {
     id: String,
     name: String,
-    /// False when the internet mark couldn't be written (FAT, exFAT, some network drives): the panel
-    /// warns. None when nothing marks it (no web source, or Linux).
+    /// False if the internet mark failed (e.g. FAT); None if nothing marks it (no web source, or Linux).
     marked: Option<bool>,
 }
 
@@ -162,7 +160,6 @@ fn push(entries: &mut Vec<Entry>, path: PathBuf) -> String {
     id
 }
 
-/// Remember where a download landed; its id for the panel's history.
 pub(crate) fn record<R: Runtime>(app: &AppHandle<R>, path: PathBuf) -> String {
     let state = app.state::<BrowserDownloads>();
     with_entries(app, &state, |entries| (push(entries, path), true))
@@ -175,7 +172,7 @@ fn path_of(entries: &[Entry], id: &str) -> Option<PathBuf> {
         .map(|entry| entry.path.clone())
 }
 
-/// Save a panel file in the download folder, or via a dialog when `x-unsloth-ask` is set, and remember it.
+/// Save a panel file to the download folder, or via a dialog if `x-unsloth-ask` is set.
 #[tauri::command]
 pub async fn browser_download_save(
     webview: tauri::Webview,
@@ -221,7 +218,6 @@ pub async fn browser_download_save(
     }))
 }
 
-/// Show a remembered download in Finder or Explorer, selected.
 #[tauri::command]
 pub fn browser_download_reveal(
     webview: tauri::Webview,
@@ -265,7 +261,7 @@ pub(crate) fn runs_code(path: &Path) -> bool {
     })
 }
 
-/// Open a download with its default app. Programs and scripts are refused: they stay a reveal away.
+/// Programs and scripts are refused; they can only be revealed.
 #[tauri::command]
 pub fn browser_download_open(
     webview: tauri::Webview,
@@ -285,7 +281,7 @@ pub fn browser_download_open(
     crate::process::open_detached(&path).map_err(|error| error.to_string())
 }
 
-/// Whether each download is still where it was saved, in the order asked.
+/// Results are in the order of `ids`.
 #[tauri::command]
 pub fn browser_download_exists(
     webview: tauri::Webview,
@@ -304,7 +300,7 @@ pub fn browser_download_exists(
         .collect())
 }
 
-/// Forget downloads taken off the history (the files stay). Always by id: accounts share this list.
+/// Files stay on disk. Always by id, because accounts share this list.
 #[tauri::command]
 pub fn browser_download_forget(
     webview: tauri::Webview,
@@ -422,7 +418,7 @@ pub fn browser_download_folder_reset(
     folder_info(&app)
 }
 
-/// A fresh staging folder for one page download, with its id; the staging root is emptied on first use after launch.
+/// The staging root is emptied on first use after launch.
 pub(crate) fn staging_dir<R: Runtime>(app: &AppHandle<R>) -> Option<(String, PathBuf)> {
     let root = app.path().app_cache_dir().ok()?.join(STAGING_DIR);
     let state = app.state::<BrowserDownloads>();
@@ -492,8 +488,7 @@ pub(crate) fn add_pending<R: Runtime>(
 /// Windows and macOS file systems ignore case, so `Report.pdf` and `report.pdf` are one file.
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(any(windows, target_os = "macos")) {
-        // Compared upper-cased as Windows does (`m\u{17f}i` is `MSI`); on Windows `\\?\C:\x` is
-        // `C:\x` and `\\?\UNC\h\s` is `\\h\s`.
+        // Upper-cased as Windows compares names; on Windows the \\?\ and \\?\UNC\ prefixes are normalized.
         let plain = |p: &Path| {
             let text = p.to_string_lossy().to_uppercase();
             if !cfg!(windows) {
@@ -565,7 +560,7 @@ pub fn browser_download_decide(
     Ok(())
 }
 
-/// A second answer is refused: after ANSWER_TIMEOUT denied it, a late Download click must not allow it.
+/// A second answer is refused, so a late Download click can't override the timeout's Deny.
 fn decide(
     pending: &mut HashMap<String, Pending>,
     id: &str,
@@ -581,7 +576,6 @@ fn decide(
     Ok(())
 }
 
-/// Once answered and finished, move the download out of staging or drop it.
 fn settle<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let entry = {
         let state = app.state::<BrowserDownloads>();
@@ -700,9 +694,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| format!("Failed to save the download: {error}"))?
 }
 
-/// Put a staged download at a new name without ever replacing a file there: a hard link where the
-/// volume allows it (no copy, and AlreadyExists if the name was taken), else a copy that only lands
-/// while the name is still free.
+/// Never replaces a file: hard link where possible, else a no-clobber copy.
 fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => {
@@ -732,7 +724,7 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     copy_into_place(from, to)
 }
 
-/// Copied beside `to` and renamed over it once complete, so a failed copy leaves no half file and the target intact.
+/// Copy beside `to`, then rename, so a failure leaves no half file and the target intact.
 fn copy_into_place(from: &Path, to: &Path) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Failed to save {}: {error}", to.display());
     let mut temporary = crate::native_file_dialogs::staged_temp_file(to)?;
@@ -845,7 +837,6 @@ mod tests {
                 finished: None,
             },
         );
-        // A late Download click after the timeout's Deny changes nothing.
         decide(&mut pending, "a", Decision::Deny).unwrap();
         assert!(decide(&mut pending, "a", Decision::Allow { ask: false }).is_err());
         assert_eq!(pending["a"].decision, Some(Decision::Deny));
@@ -913,7 +904,6 @@ mod tests {
                 finished: None,
             },
         );
-        // The engine reported no path (macOS) or another one: the reserved path still finds it.
         let other = PathBuf::from("/elsewhere/x.pdf");
         assert!(pending_for(&mut pending, &[Some(&staged), Some(&other)]).is_some());
         assert!(pending_for(&mut pending, &[None, Some(&other)]).is_none());

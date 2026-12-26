@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No path aliases here, so node:test can import it directly.
+// No path aliases, so node:test can import this.
 
 import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
@@ -17,7 +17,6 @@ export const FAVORITES_TAB = "favorites";
 export const RECOMMENDED_TAB = "recommended";
 export const DEVICE_TAB = "device";
 export const CONNECTED_TAB = "connected";
-/** One-click setups offered on an empty Connected tab, beside Add connection. */
 export const DEFAULT_PROVIDERS = [
   {
     type: "openai",
@@ -36,7 +35,6 @@ export const DEFAULT_PROVIDERS = [
 }[];
 export const OFF_LEVEL = "off";
 
-/** `prev` with the changes (undefined removes a key), or `prev` itself when none differs, so a read that finds nothing new redraws nothing. */
 export function mergeChanged<T>(
   prev: ReadonlyMap<string, T>,
   changes: Iterable<readonly [string, T | undefined]>,
@@ -95,7 +93,6 @@ export function repoSection(id: string): DeviceSection {
   return id.trim().toLowerCase().startsWith("unsloth/") ? "unsloth" : "other";
 }
 
-/** Local rows carry their store as `baseModel` ("LM Studio", "Local models", ...). */
 export function localSection(
   source: string | undefined,
   baseModel: string | undefined,
@@ -129,7 +126,6 @@ export function orderBySection<T extends { section?: ListSection }>(
     .map(({ row }) => row);
 }
 
-/** Custom-folder rows count too: a search that finds only one must not also say "No models found". */
 export function sectionsHaveRows(
   sections: readonly ListSection[],
   rows: readonly { section?: ListSection }[],
@@ -155,11 +151,8 @@ export interface PickerRow {
   groups?: string[];
   section?: ListSection;
   sizeBytes?: number;
-  /** Curated position (the Hub's NPU order); breaks date ties before the name does. */
   rank?: number;
-  /** In the listing's own units. */
   updatedAt?: number;
-  /** Runs on that page: a pick opens it there instead of loading into Chat. */
   media?: "audio" | "images" | "video";
 }
 
@@ -182,7 +175,6 @@ export const DEVICE_SORT_ORDER: Record<
   size: { desc: "composerModelPicker.sort.largestFirst", asc: "composerModelPicker.sort.smallestFirst" },
   name: { desc: "composerModelPicker.sort.zToA", asc: "composerModelPicker.sort.aToZ" },
 };
-/** Each key's first direction: newest and largest first, names A to Z. */
 export const DEVICE_SORT_DESC: Record<DeviceSort, boolean> = {
   recent: true,
   size: true,
@@ -212,7 +204,6 @@ export function matchesFormat(
   row: Pick<PickerRow, "format" | "kind" | "media">,
   filter: FormatFilter,
 ): boolean {
-  // Only their own filter lists them: they open on their own pages.
   if (filter === "media" || isGenerationMedia(row.media)) {
     return filter === "media" && isGenerationMedia(row.media);
   }
@@ -236,7 +227,7 @@ export function sortDeviceRows<T extends PickerRow>(
   lastLoaded: (row: T) => number,
   desc: boolean = DEVICE_SORT_DESC[key],
 ): T[] {
-  // One key order (date, rank, name) keeps the comparator transitive; unranked rows rank last.
+  // One key order keeps the comparator transitive.
   const rankOf = (row: T) => row.rank ?? Number.MAX_SAFE_INTEGER;
   const byDate = (a: T, b: T) =>
     (b.updatedAt ?? -1) - (a.updatedAt ?? -1) ||
@@ -260,13 +251,11 @@ export function sortDeviceRows<T extends PickerRow>(
   return desc === DEVICE_SORT_DESC[key] ? sorted : sorted.reverse();
 }
 
-/** A model id's first version run (`gpt-5.6-sol` -> [5, 6], `claude-opus-4-7` -> [4, 7]). */
 export function modelVersion(id: string): number[] {
   const run = /\d+(?:[.-]\d+)*/.exec(id.replace(/^.*\//, ""));
   return run ? run[0].split(/[.-]/).map(Number) : [];
 }
 
-/** Each connection's favorites first, then last used, then newest version; ties keep the provider's order. */
 export function sortConnectedRows<T extends PickerRow>(
   rows: readonly T[],
   isFavorite: (row: T) => boolean = () => false,
@@ -339,7 +328,7 @@ export function filterRows<T extends PickerRow>(
   tab: string,
   query: string,
   isFavorite: (row: T) => boolean,
-  /** Rows a Hub search already matched (it expands maker aliases), kept without a text match. */
+  /** Hub matches need no text match. */
   matched?: (row: T) => boolean,
 ): T[] {
   const seen = new Set<string>();
@@ -429,7 +418,6 @@ export function expandQuantFavorites<
   });
 }
 
-/** The pin a Favorites row stands for: its own quant's key, else the repo's first. */
 export function favoritePinKey(
   pinned: readonly string[],
   id: string,
@@ -538,10 +526,8 @@ export function sliderValue(
   return effort;
 }
 
-// Judged once per opening from the trigger, never the panel's height: a new chat opens down while
-// 180px fit there; otherwise down only when above is short of 180px and below has more room.
+// Side is judged once per opening, never from panel height.
 const PICKER_MIN_ROOM = 180;
-/** The panel's gap to the window edge, which the side rule's room already leaves. */
 export const PICKER_EDGE = 8;
 export function pickerSide(
   preferred: "top" | "bottom",
@@ -560,7 +546,6 @@ export function pickerSide(
 }
 
 export const PICKER_GAP = 8;
-/** From the window, never a tab's row count, in on-screen px. */
 export function pickerMinHeight(
   innerWidth: number,
   innerHeight: number,
@@ -572,7 +557,6 @@ export function pickerMinHeight(
   return Math.round(440 + 100 * t);
 }
 
-/** Short of room below, a downward panel rides up over the composer, never past the window top. */
 export function pickerDropOffset(
   triggerBottom: number,
   panelHeight: number,
@@ -582,7 +566,7 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w in index.css, or the Settings width override. */
+/** Mirrors --composer-picker-w (index.css) or the Settings override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,
@@ -598,7 +582,7 @@ export function pickerWidth(
   );
 }
 
-/** Browser zoom moves innerWidth but not outerWidth; the desktop app reports its webview zoom. */
+/** Browser zoom moves innerWidth, not outerWidth; desktop reports webview zoom. */
 export function pickerZoomOut(
   innerWidth: number,
   outerWidth: number,
@@ -607,11 +591,11 @@ export function pickerZoomOut(
   const zoom =
     webviewZoom ??
     (innerWidth > 0 && outerWidth > 0 ? outerWidth / innerWidth : 1);
-  // Window borders and side-docked devtools read as a slight zoom; only a real step counts.
+  // Borders or docked devtools can read as slight zoom.
   return zoom < 0.95 ? Math.min(4, 1 / zoom) : 1;
 }
 
-/** Slides a fixed-side panel back inside a narrow window, since Radix's own shift is off. */
+/** Radix's shift is off; this slides the panel into the window. */
 export function pickerAlignOffset(
   align: "start" | "end",
   trigger: { left: number; right: number } | null,
@@ -621,7 +605,7 @@ export function pickerAlignOffset(
   if (!trigger || trigger.right <= trigger.left) {
     return 0;
   }
-  // PopoverContent caps its width at the window less 32px.
+  // PopoverContent caps width at window less 32px.
   const width = Math.min(panelWidth, viewportWidth - 32);
   const left = align === "end" ? trigger.right - width : trigger.left;
   const clamped = Math.max(
@@ -631,14 +615,13 @@ export function pickerAlignOffset(
   return align === "end" ? left - clamped : clamped - left;
 }
 
-// llama.cpp's stories260K test fixtures, which Discover's all-uploader search surfaces.
+// llama.cpp's stories260K test fixtures.
 const TEST_FIXTURE = /stories\d+k/i;
 export function isTestFixtureRepo(id: string): boolean {
   return TEST_FIXTURE.test(id);
 }
 
-/** Discover falls back to the chat list only before a search has results; else rows the Hub matched
- * without a text match would show unrelated models. */
+/** Falling back once a search has results would show unrelated models. */
 export function discoverUsesFallback(
   hubQuery: string,
   hubResultCount: number,
@@ -646,8 +629,7 @@ export function discoverUsesFallback(
   return hubQuery === "" || hubResultCount === 0;
 }
 
-/** Discover rows that need a file listing for their size: the listing's dtype counts already size a
- * plain checkpoint, not packed MLX weights. */
+/** Dtype counts size plain checkpoints, not packed MLX weights. */
 export function hubSizeIds<
   T extends { id: string; isGguf: boolean; estimatedSizeBytes?: number },
 >(
@@ -665,9 +647,7 @@ export function hubSizeIds<
   );
 }
 
-/** Discover lists plain safetensors on a Mac, and under the Safetensors filter on any host that runs
- * them; a chat-only host runs GGUF, plus checkpoints where it serves MLX. On a Mac `chatOnly` is a guess
- * until measured, so only `chatOnlyKnown` narrows it. */
+/** On Mac `chatOnly` is a guess until `chatOnlyKnown`. */
 export function discoverListsCheckpoints(
   isMac: boolean,
   formatFilter: string,
@@ -680,7 +660,6 @@ export function discoverListsCheckpoints(
   return isMac || (formatFilter === "safetensors" && !chatOnly && !isMlx);
 }
 
-/** Reads `items` with at most `workers` in flight; stops taking new ones once `live()` is false. */
 export async function readBounded<T, R>(
   items: T[],
   workers: number,
@@ -702,7 +681,7 @@ export async function readBounded<T, R>(
   );
 }
 
-/** The chosen model goes to the host's guarded unload (no id), as the header picker's Eject did. */
+/** No id sends the chosen model to the host's guarded unload. */
 export function ejectTargetId(
   row: { id: string; loadedId?: string; loadedCopies?: LoadedCopy[] },
   chosenId: string | undefined,
@@ -742,7 +721,7 @@ export function quantUpdateCachePath(
   );
 }
 
-/** A local effort model has no Off stop: its lowest one is "none". */
+/** For local effort models, "none" means Off. */
 export function isThinkingOffLevel(level: string): boolean {
   return level === OFF_LEVEL || level === "none";
 }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Two stream-only costs are pinned at the source: run subscriptions and markdown plugins.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -51,7 +49,7 @@ test("the report renderer is deferred and its plugins are conditional", () => {
 });
 
 test("deferred readiness belongs to a markdown value, not to the component", () => {
-  // Blanking readiness in a passive effect lands a commit late and parses twice.
+  // Blanking readiness in a passive effect parses twice.
   const preview = readSrc("components/markdown/markdown-preview.tsx");
   assert.match(preview, /const ready = !defer \|\| readyMarkdown === markdown;/);
   assert.match(preview, /scheduleIdleTask\(\(\) => setReadyMarkdown\(markdown\), 200\)/);
@@ -69,7 +67,7 @@ test("plugin needs follow the document", () => {
   assert.equal(markdownPluginNeeds("a $$x^2$$ b").math, true);
   assert.equal(markdownPluginNeeds("\\(x\\)").math, true);
   assert.equal(markdownPluginNeeds("\\[x\\]").math, true);
-  // A lone $ is too common in prose (prices, shell prompts) to pull KaTeX in for.
+  // A lone $ is common in prose.
   assert.equal(markdownPluginNeeds("costs $5 to run").math, false);
   // The bare @streamdown/math export disables singleDollarTextMath; keep NEEDS_MATH in sync.
   assert.equal(markdownPluginNeeds("the area is $x^2$ per unit").math, false);
@@ -79,7 +77,6 @@ test("plugin needs follow the document", () => {
   );
   assert.equal(markdownPluginNeeds("```mermaid\ngraph TD;\n```").mermaid, true);
   assert.equal(markdownPluginNeeds("```python\npass\n```").mermaid, false);
-  // CommonMark fences use 3+ backticks or tildes, all reaching the renderer as mermaid.
   assert.equal(markdownPluginNeeds("~~~mermaid\ngraph TD;\n~~~").mermaid, true);
   assert.equal(markdownPluginNeeds("````mermaid\ngraph TD;\n````").mermaid, true);
   assert.equal(markdownPluginNeeds("~~~~mermaid\ngraph TD;\n~~~~").mermaid, true);

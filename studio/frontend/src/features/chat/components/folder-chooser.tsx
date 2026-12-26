@@ -135,7 +135,6 @@ export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
   );
 }
 
-/** Keeps an unsent chat's files when its composer moves it to a project, and tells whether it did. */
 function keepDraftForProject(id: string): boolean {
   const here = new URLSearchParams(window.location.search);
   if (chatHasMessages() || here.has("thread")) return false;
@@ -200,7 +199,6 @@ function useMoveUnsentChat(): (
     unsentMoves.delete(threadId);
     if (!movedTo || shownChatId() !== threadId) return true;
     runtime.setActiveProjectId(movedTo);
-    // Sending the first message can have changed the address.
     const { draft, onProjectPage } = route();
     // Elsewhere the page follows the chat's project, and the message box stays mounted.
     if (draft || onProjectPage) {

@@ -243,9 +243,7 @@ def test_rdna_explicit_int8_reason_is_rocm_only(nvidia, monkeypatch):
 
 
 def test_rdna_auto_w8a8_ships_only_for_the_measured_families():
-    # Wan, small DiTs, edit / layered stay bf16; FLUX.3 Klein, MOSS-Image and Z-Image only on gfx1151
-    # (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY); Krea-2 only on gfx1151 with the resident build cache on
-    # (RDNA_AUTO_W8A8_CACHED_BUILD).
+    # Some families ship only on gfx1151; Krea-2 also needs the resident build cache on.
     assert set(tq._FAMILY_RDNA_AUTO_W8A8) == {
         "qwen-image",
         "qwen-image-2.1",
@@ -362,9 +360,10 @@ def test_the_shared_selector_is_untouched_on_rocm(rocm):
 def test_native_layer_reconstructs_the_weight(scheme, bound):
     torch.manual_seed(0)
     lin = torch.nn.Linear(256, 512).to(torch.bfloat16)
-    err = nq.native_weight_error(lin, scheme)
-    assert err is not None and err < bound
     layer = nq.native_linear_class()(lin, scheme)
+    weight = lin.weight.detach().float()
+    err = (layer.dequantized_weight(torch.float32) - weight).norm() / weight.norm()
+    assert err.item() < bound
     assert layer.weight_q.dtype == (torch.int8 if scheme == "int8" else torch.uint8)
     assert layer.weight_scale.dtype == torch.int32 and layer.weight_scale.shape == (512,)
     assert layer.weight_q.element_size() == 1
@@ -544,8 +543,7 @@ def test_int_mm_keeps_the_cat_where_one_chunk_outweighs_the_output(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA torch._int_mm")
 @pytest.mark.parametrize("compiled", [False, True])
 def test_int_mm_takes_a_transposed_activation_without_rotation(compiled):
-    # cuBLASLt runs int8 GEMMs only on a row-major activation. A patch-embed style [B, C, S] -> [B, S, C] view is
-    # column-major, and Inductor keeps that layout for the int8 codes even through an explicit .contiguous().
+    # cuBLASLt int8 GEMM needs a row-major activation; Inductor stays column-major despite .contiguous().
     torch.manual_seed(0)
     lin = torch.nn.Linear(256, 128).to("cuda", torch.bfloat16)
     layer = nq.native_linear_class()(lin, "int8", act_int8 = True)
@@ -631,8 +629,7 @@ def test_int8_act_kill_switch_reads_only_zero(monkeypatch):
 
 
 def _block_torchao(monkeypatch):
-    # peft caches is_torchao_available() per process: a True from an earlier test on this worker would send its torchao
-    # LoRA dispatcher into the blocked import. Answer as peft does with torchao absent (monkeypatch restores it).
+    # peft caches is_torchao_available(): an earlier True would send it into the blocked import.
     try:
         import importlib
         importlib.import_module("peft.tuners.lora.torchao")
@@ -645,8 +642,7 @@ def _block_torchao(monkeypatch):
     # A None sys.modules entry makes any torchao import raise, proving the branch never reaches it.
     monkeypatch.setitem(sys.modules, "torchao", None)
     monkeypatch.setitem(sys.modules, "torchao.quantization", None)
-    # peft caches is_torchao_available() per process: an earlier True in this worker would send its
-    # LoRA dispatcher into the blocked import, so peft must see torchao as absent too.
+    # peft caches is_torchao_available(), so it must also see torchao as absent.
     for name in ("peft.import_utils", "peft.tuners.lora.torchao"):
         module = sys.modules.get(name)
         if module is not None and hasattr(module, "is_torchao_available"):
@@ -1470,9 +1466,6 @@ def test_fp8_integer_decode_equals_the_cast_bit_for_bit(fmt):
 
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 def test_fp8_codes_layer_matches_the_dequant_formula_eager_and_compiled(fmt):
-    """A native fp8 layer built from checkpoint codes + per-row scale: its forward equals F.linear on
-    ``(codes.float() * scale).to(dtype)`` (the load-time dequant) in eager, and the compiled forward (integer
-    decode) matches eager exactly with no graph break."""
     from core.inference.diffusion_native_quant import NATIVE_FP8, native_linear_class
 
     torch.manual_seed(0)
@@ -1501,8 +1494,6 @@ def test_fp8_codes_layer_matches_the_dequant_formula_eager_and_compiled(fmt):
 
 
 def test_blocked_torchao_holds_after_peft_cached_it_available(monkeypatch):
-    """An earlier test on the same worker can leave peft's cached ``is_torchao_available()`` True; the blocked tests
-    must still keep peft's torchao dispatcher off the import (it raised ``torchao.quantization halted`` in CI)."""
     peft = pytest.importorskip("peft")
     import peft.tuners.lora.torchao as peft_torchao
 

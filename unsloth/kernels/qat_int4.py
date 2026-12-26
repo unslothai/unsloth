@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA int4 tail in one Triton pass: from the fp32 merge M = W + s B A (save.py's own addmm) write
-R = Q(M16) - (M - W) in W.dtype, Q = _int4_export_numerics. Bitwise the eager result: each fp32 step is pinned
-by inline PTX to what PyTorch's CUDA kernel issues (scalar division as a multiply by the fp32 reciprocal, div.rn,
-cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only."""
+"""Merged QAT-LoRA int4 tail in one Triton pass, bitwise equal to eager via PTX-pinned rounding. NVIDIA only."""
 
 import functools
 
@@ -26,7 +23,7 @@ _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dty
 _SYMMETRIC_BOUNDS = {4: (-8, 7), 8: (-128, 127)}
 
 
-# Computed at import: a tensor -> float inside a traced wrapper is a graph break (and fails fullgraph).
+# Computed at import: a tensor -> float inside a traced wrapper is a graph break.
 _SYMMETRIC_RCP = {
     bits: float(
         torch.tensor(1.0, dtype = torch.float32)
@@ -42,7 +39,7 @@ def _symmetric_rcp(bits):
 
 _RCP448 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(448.0, dtype = torch.float32))
 _BLOCK_ROWS = 32
-_TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
+_TILE = 4096  # elements per program: a larger BLOCK_ROWS x GROUP spills registers
 _OUT_DTYPES = (torch.bfloat16, torch.float16)
 
 
@@ -52,7 +49,7 @@ def _bin(a, b, OP: tl.constexpr):  # OP: one f32 PTX instruction with an explici
 
 
 @triton.jit
-def _max(a, b):  # NaN propagating, as torch.amax / torch.clamp
+def _max(a, b):  # NaN propagating, as torch.amax
     return tl.maximum(a, b, propagate_nan = tl.PropagateNan.ALL)
 
 
@@ -81,9 +78,7 @@ def _int4_residual_kernel(
     mask = (row < rows)[:, None]
     m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
     w = tl.load(W + row[:, None] * stride_w + col[None, :], mask = mask, other = 0.0).to(tl.float32)
-    x = m.to(OUT.dtype.element_ty).to(
-        tl.float32
-    )  # merged.to(W.dtype), then the quantizer's .to(float32)
+    x = m.to(OUT.dtype.element_ty).to(tl.float32)
     hi = tl.reduce(x, 1, _max)
     lo = tl.reduce(x, 1, _min)
     scale = _max(_bin(hi, lo, "sub.rn.f32 $0, $1, $2;"), 1e-6)
@@ -107,7 +102,6 @@ def _int4_residual_kernel(
     if QUANTIZED:
         out = q
     else:
-        # as merged.sub_(W).neg_().add_(quantized)
         out = _bin(q, _bin(m, w, "sub.rn.f32 $0, $1, $2;"), "sub.rn.f32 $0, $1, $2;")
     tl.store(OUT + row[:, None] * stride_o + col[None, :], out.to(OUT.dtype.element_ty), mask = mask)
 
@@ -245,7 +239,7 @@ def _intx_symmetric_row_kernel(
 
 @triton.jit
 def _round16(x, IS_BF16: tl.constexpr):  # IS_BF16: round to bf16, else to fp16
-    """x rounded to the weight dtype (nearest even) and back. bf16 by integer bits: the interpreter's cast truncates."""
+    """bf16 by integer bits (nearest even): the interpreter's cast truncates."""
     if IS_BF16:
         bits = x.to(tl.int32, bitcast = True)
         bits = (bits + (0x7FFF + ((bits >> 16) & 1))) & -65536
@@ -256,7 +250,7 @@ def _round16(x, IS_BF16: tl.constexpr):  # IS_BF16: round to bf16, else to fp16
 
 @triton.jit
 def _round_e4m3(v):
-    """float32(float8_e4m3fn(v)): only the 1.5 * 2**23 add rounds, power-of-two scaling is exact."""
+    """only the 1.5 * 2**23 add rounds, power-of-two scaling is exact."""
     bits = v.to(tl.int32, bitcast = True)
     mag = bits & 0x7FFFFFFF
     e = tl.maximum((mag >> 23) - 127, -6)
@@ -309,7 +303,7 @@ def _fp8_int4_kernel(
         rcp = _round16(
             tl.math.div_rn(tl.full(group_scale.shape, 1.0, tl.float32), group_scale), IS_BF16
         )
-        # codes multiply by the reciprocal of the scale, not divide, as torchao does
+        # torchao multiplies by the reciprocal of the scale, not divides
         q = _round16(y * rcp[:, :, None], IS_BF16)
         q = (
             q + 12582912.0
@@ -326,7 +320,7 @@ _CAPABILITY = {}
 
 
 def _bf16_ok(device):
-    """Triton emits bf16 conversions only for sm80+ (a bf16 weight on a T4 keeps the eager path)."""
+    """Triton emits bf16 conversions only for sm80+."""
     index = device.index if device.index is not None else torch.cuda.current_device()
     if index not in _CAPABILITY:
         _CAPABILITY[index] = torch.cuda.get_device_capability(index) >= (8, 0)
@@ -366,10 +360,8 @@ def int4_residual(
     group_size,
     quantized = False,
 ):
-    """R = Q(M16) - (M - W) in W.dtype (quantized = True: Q(M16) itself), bitwise the eager PyTorch result."""
     out = torch.empty(W.shape, dtype = W.dtype, device = W.device)
     rows, cols = W.shape
-    # Per-row math: any row count is bitwise equal. Spilling would make the driver keep that stack reserved for good.
     block_rows = min(_BLOCK_ROWS, max(1, _TILE // group_size))
     grid = (-(-rows // block_rows), cols // group_size)
     with torch.cuda.device(W.device):
@@ -398,7 +390,6 @@ def int4_symmetric_quantized(
     lowp_scale = True,
     eps = None,
 ):
-    """Bitwise torchao 0.15-0.18 symmetric int4 IntxFakeQuantizer of merged; requires supported()."""
     return intx_symmetric(merged, W, group_size, lowp_scale, eps)
 
 
@@ -411,7 +402,7 @@ def intx_symmetric(
     bits = 4,
     quantized = True,
 ):
-    """Bitwise torchao 0.15-0.18 symmetric int4 / int8 IntxFakeQuantizer of merged; requires supported()."""
+    """Bitwise torchao 0.15-0.18 symmetric IntxFakeQuantizer; requires supported()."""
     if eps is None:
         eps = torch.finfo(W.dtype).smallest_normal
     qmin, qmax = _SYMMETRIC_BOUNDS[bits]
@@ -429,7 +420,7 @@ def intx_symmetric(
     with torch.cuda.device(W.device):
         if group_size == 0:
             chunk = min(_FP8_CHUNK, triton.next_power_of_2(cols))
-            # At most 32 rows: more spills the per-row reductions of short rows to the stack.
+            # More than 32 rows spills the per-row reductions of short rows to the stack.
             block_rows = min(_BLOCK_ROWS, max(1, _FP8_TILE // chunk))
             _intx_symmetric_row_kernel[(-(-rows // block_rows),)](
                 merged,

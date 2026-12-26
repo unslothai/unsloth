@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Superseded pull-request runs must cancel; main, scheduled and manual runs must never be cancelled."""
-
 import re
 from pathlib import Path
 
@@ -14,8 +12,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # Cancelling the runner cannot stop a pushed Kaggle kernel, which keeps billing quota.
 QUOTA_BOUND = frozenset({"kaggle-t4-notebook-ci.yml", "kaggle-t4-studio-gpu-ci.yml"})
 
-# A `types: [labeled]`-only workflow would also need care: concurrency is claimed before
-# the job `if`. Putting the label in the group is the better fix.
+# A labeled-only workflow needs care: concurrency is claimed before the job `if`.
 EXEMPT = QUOTA_BOUND
 
 A_PULL_REQUEST = "refs/pull/9082/merge"
@@ -76,7 +73,7 @@ def _cancels(
     ref: str,
     event_name: str = "pull_request",
 ) -> bool:
-    """Evaluates the expression rather than grepping it, since a reversed comparison has the same tokens."""
+    """The expression is evaluated, not grepped: a reversed comparison has the same tokens."""
     if isinstance(value, bool):
         return value
     if value is None:
@@ -124,7 +121,6 @@ def _scanned() -> dict[str, dict]:
 
 
 def test_every_pull_request_workflow_declares_concurrency():
-    """Checked apart from rendering; runner-pool-probe.yml once reached main with no block at all."""
     offenders = sorted(name for name, document in _scanned().items() if not _group(document))
     assert not offenders, (
         f"{offenders} are triggered by pull_request and declare no concurrency group, so "
@@ -134,7 +130,6 @@ def test_every_pull_request_workflow_declares_concurrency():
 
 
 def test_every_pull_request_workflow_cancels_the_superseded_run():
-    """Only cancel-in-progress reaches an executing run; a shared group discards just pending ones."""
     offenders = {}
     for name, document in _scanned().items():
         if not _group(document):
@@ -154,7 +149,6 @@ def test_every_pull_request_workflow_cancels_the_superseded_run():
 
 
 def test_cancelling_is_still_gated_off_main():
-    """A blanket cancel-in-progress: true would cancel main runs and recreate the merge-burst incident."""
     offenders = {}
     for name, document in _scanned().items():
         triggers = document.get(True) or document.get("on") or {}
@@ -195,7 +189,6 @@ def _non_pull_request_runs(triggers: dict):
 
 
 def test_only_a_superseded_pull_request_run_is_cancelled():
-    """A ref check alone still cancels branch dispatches, so cancelling is gated per trigger and ref."""
     offenders = {}
     for name, document in _scanned().items():
         triggers = document.get(True) or document.get("on") or {}
@@ -215,7 +208,6 @@ def test_only_a_superseded_pull_request_run_is_cancelled():
 
 
 def test_every_cancel_expression_is_understood():
-    """A refusal to evaluate must be loud rather than a silent skip."""
     unreadable = {}
     for name, document in _scanned().items():
         if not _group(document):
@@ -232,7 +224,6 @@ def test_every_cancel_expression_is_understood():
 
 
 def test_the_evaluator_reads_the_direction_of_the_comparison():
-    """Every string mentions github.ref and refs/heads/main, so only evaluation tells == from !=."""
     gated = "${{ github.ref != 'refs/heads/main' }}"
     reversed_ = "${{ github.ref == 'refs/heads/main' }}"
 
@@ -252,14 +243,12 @@ def test_the_evaluator_reads_the_direction_of_the_comparison():
     assert not _cancels(by_event, ref = MAIN, event_name = "schedule")
     assert _cancels(gated, ref = "refs/heads/a-feature-branch", event_name = "workflow_dispatch")
 
-    # The ternary form renders to a string rather than a bool.
     ternary = "${{ github.ref == 'refs/heads/main' && 'false' || 'true' }}"
     assert _cancels(ternary, ref = A_PULL_REQUEST)
     assert not _cancels(ternary, ref = MAIN)
 
 
 def test_the_scan_actually_found_the_workflows():
-    """A glob that matched nothing would pass every check above."""
     scanned = _scanned()
     assert len(scanned) > 20, f"only found {len(scanned)} pull_request workflows; the scan is wrong"
     assert (
@@ -269,12 +258,10 @@ def test_the_scan_actually_found_the_workflows():
 
 
 def test_the_exemptions_still_name_workflows_that_exist():
-    """An exemption pointing at a moved file silently widens to nothing."""
     documents = _documents()
     missing = sorted(name for name in EXEMPT if name not in documents)
     assert not missing, f"EXEMPT names workflows that no longer exist: {missing}"
 
-    # An exemption for a workflow that now cancels anyway hides the next real one.
     pointless = sorted(
         name
         for name in EXEMPT
@@ -287,7 +274,7 @@ def test_the_exemptions_still_name_workflows_that_exist():
 
 
 def test_this_guard_runs_on_a_workflow_only_pull_request():
-    """Runs from workflow-trigger-lint.yml, which has no paths filter, so workflow-only PRs reach it."""
+    """workflow-trigger-lint.yml has no paths filter, so workflow-only PRs reach this guard."""
     lint = WORKFLOWS / "workflow-trigger-lint.yml"
     text = lint.read_text(encoding = "utf-8")
     assert Path(__file__).name in text, (

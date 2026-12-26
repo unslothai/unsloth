@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth's Unreal game-template toolset, with a stand-in `unreal` module and an engine Templates folder laid out
-like UE 5.8's (TP_VehicleAdvBP + TemplateResources shared packs)."""
+"""The `unreal` module is a stand-in, and the Templates layout mimics UE 5.8's."""
 
 import importlib.util
 import json
@@ -74,7 +73,7 @@ def _load(
     loadable: bool,
     running = None,
 ):
-    """running: plugin names the editor session started with (None = an engine without PluginBlueprintLibrary)."""
+    """running: plugins the editor started with; None means no PluginBlueprintLibrary."""
     scans = []
     fake = types.SimpleNamespace(
         uclass = lambda: (lambda cls: cls),
@@ -159,7 +158,7 @@ def test_adding_a_template_copies_content_and_packs_and_keeps_project_files(
     assert (
         project / "Content" / "__ExternalActors__" / "VehicleTemplate" / "Maps" / "A.uasset"
     ).exists()
-    assert not (project / "Content" / "Variant_Offroad").exists()  # variants are opt-in
+    assert not (project / "Content" / "Variant_Offroad").exists()
     plugins = json.loads((project / "Game.uproject").read_text())["Plugins"]
     assert {"Name": "ChaosVehiclesPlugin", "Enabled": True} in plugins and len(plugins) == 2
     assert (

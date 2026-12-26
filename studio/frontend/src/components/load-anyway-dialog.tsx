@@ -25,9 +25,7 @@ interface PendingRetry {
   retry: () => void;
 }
 
-/**
- * The toast action only opens a confirmation; only Confirm retries, and dismiss retires the prompt.
- */
+/** Only the dialog's Confirm retries. */
 export function useLoadAnywayPrompt(): {
   offer: (message: string, retry: () => void) => void;
   dismiss: () => void;

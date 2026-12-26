@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A layer split across the image backend's lifecycle, CPU only: the generate-time guard on the cards that run blocks
-(priced from what the plan reserved there, read off the loaded pipe even for a workflow pipeline built with
-from_pipe), and the on-demand resident hooks a stale one-card measured reserve would otherwise put on a split
-denoiser."""
-
 from __future__ import annotations
 
 import sys
@@ -103,8 +98,7 @@ def test_block_card_guard_scales_only_the_working_set_not_the_fixed_reserve(monk
 
 @pytest.mark.parametrize("held_mib, released", [(6000, True), (100, False)])
 def test_block_card_guard_releases_idle_graphs_on_that_card(monkeypatch, held_mib, released):
-    """A block card short only by its own idle graph pool drops the graphs and re-reads, like the primary guard;
-    the pool read is the block card's, not the primary's."""
+    """The pool read and graph release are for the block card, not the primary."""
     monkeypatch.delenv(dm.GUARD_RELEASE_GRAPHS_ENV, raising = False)
     pipe = _placed(_split())
     reads, resets = [], []

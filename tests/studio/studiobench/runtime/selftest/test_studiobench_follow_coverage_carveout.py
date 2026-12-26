@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stream-coverage shortfall is set by the schedule, not measured; pinning failures stay fatal."""
+"""A stream-coverage shortfall comes from the schedule; pinning failures stay fatal."""
 
 from __future__ import annotations
 
@@ -37,8 +37,6 @@ def _records(detail: dict) -> list[dict]:
 
 
 def _refuses(tmp_path: Path, detail: dict) -> tuple[bool, bool]:
-    """(does the A/B table drop this cell, does the UI parity job refuse its pair)."""
-
     records = _records(detail)
     tmp_path.mkdir(parents = True, exist_ok = True)
     path = tmp_path / "rows.jsonl"
@@ -47,8 +45,6 @@ def _refuses(tmp_path: Path, detail: dict) -> tuple[bool, bool]:
 
 
 def _coverage_short(coverage: float) -> dict:
-    """What `session.py` writes when coverage is the ONLY thing that fell short."""
-
     return {
         "follow_attempted": True,
         "pinned_fraction": 1.0,
@@ -61,24 +57,18 @@ def _coverage_short(coverage: float) -> dict:
 
 
 def test_coverage_only_shortfall_is_carved_out(tmp_path) -> None:
-    """0.481 is the film, not the build. Neither admission list may drop the cell for it."""
-
     dropped, refused = _refuses(tmp_path, _coverage_short(OBSERVED_COVERAGE))
     assert not dropped, "a coverage shortfall must not void the A/B table"
     assert not refused, "a coverage shortfall must not refuse the UI parity pair"
 
 
 def test_a_sliver_is_also_not_measured_rather_than_failed(tmp_path) -> None:
-    """A 13% sliver is also not measured: the cell is admitted while its gate row still reads failed."""
-
     dropped, refused = _refuses(tmp_path, _coverage_short(0.13))
     assert not dropped
     assert not refused
 
 
 def test_a_bad_pinned_fraction_still_bites(tmp_path) -> None:
-    """Healthy coverage, genuinely bad pinning. Both lists must still drop the cell."""
-
     detail = {
         "follow_attempted": True,
         "pinned_fraction": 0.30,
@@ -94,8 +84,6 @@ def test_a_bad_pinned_fraction_still_bites(tmp_path) -> None:
 
 
 def test_falling_behind_still_bites(tmp_path) -> None:
-    """`ever_fell_behind` is a property of the arm and stays fatal on its own."""
-
     detail = {
         "follow_attempted": True,
         "pinned_fraction": 1.0,
@@ -111,8 +99,6 @@ def test_falling_behind_still_bites(tmp_path) -> None:
 
 
 def test_low_coverage_does_not_launder_a_real_pinning_failure(tmp_path) -> None:
-    """The waiver is set only when coverage is the sole shortfall, never over a pinning failure."""
-
     detail = {
         "follow_attempted": True,
         "pinned_fraction": 0.30,
@@ -127,7 +113,7 @@ def test_low_coverage_does_not_launder_a_real_pinning_failure(tmp_path) -> None:
     assert refused
 
 
-# Both admission lists must agree on every case, or the scorers drift on what invalidates a cell.
+# Both admission lists must agree, or the scorers drift on what invalidates a cell.
 _AGREEMENT_CASES: list[tuple[str, dict, bool]] = [
     ("coverage-only shortfall", _coverage_short(OBSERVED_COVERAGE), False),
     ("sliver", _coverage_short(0.13), False),
@@ -192,14 +178,12 @@ _AGREEMENT_CASES: list[tuple[str, dict, bool]] = [
         True,
     ),
     ("absent instrument", {"follow_attempted": False, "reason": "sampler is not installed"}, False),
-    # A missing thread viewport is the arm's failure, not an absent instrument, so it stays fatal.
+    # A missing thread viewport is the arm's failure, not an absent instrument, so it is fatal.
     ("no thread viewport", {"probe_attempted": False, "reason": "no thread viewport"}, True),
 ]
 
 
 def test_both_admission_lists_agree_on_every_shape(tmp_path) -> None:
-    """The property the copied predicate threatened, pinned directly."""
-
     disagreed: list[str] = []
     wrong: list[str] = []
     for index, (label, detail, want_fatal) in enumerate(_AGREEMENT_CASES):
@@ -212,7 +196,7 @@ def test_both_admission_lists_agree_on_every_shape(tmp_path) -> None:
     assert not wrong, "wrong verdict: " + "; ".join(wrong)
 
 
-# Tests the writer: consumer tests cannot catch a follow_verdict that waives every low reading.
+# Consumer tests cannot catch a follow_verdict that waives every low reading.
 
 
 def _sampled(
@@ -233,8 +217,6 @@ def _sampled(
 
 
 def test_writer_waives_only_a_lone_coverage_shortfall() -> None:
-    """The waiver is derived by the writer, and requires that nothing else fell short."""
-
     passed, rec = follow_verdict(_sampled(1.0, OBSERVED_COVERAGE))
     assert passed is False, "the gate row must still read as failed"
     assert rec["stream_coverage_unmeasured"] is True
@@ -250,8 +232,6 @@ def test_writer_waives_only_a_lone_coverage_shortfall() -> None:
 
 
 def test_an_arm_that_never_reattached_is_not_waived(tmp_path) -> None:
-    """An arm that never re-pins stays detached, so its coverage shortfall is the build's and not waived."""
-
     _, rec = follow_verdict(_sampled(1.0, 0.10, reattachments = 0))
     assert rec["stream_coverage_unmeasured"] is False
 
@@ -263,15 +243,11 @@ def test_an_arm_that_never_reattached_is_not_waived(tmp_path) -> None:
 
 
 def test_the_schedules_own_shortfall_is_still_waived(tmp_path) -> None:
-    """The control: same coverage story, but the arm DID come back, so 0.481 is the film."""
-
     _, rec = follow_verdict(_sampled(1.0, OBSERVED_COVERAGE, reattachments = 2))
     assert rec["stream_coverage_unmeasured"] is True
 
 
 def test_writer_records_the_coverage_as_a_number_either_way() -> None:
-    """Coverage must be recorded as a number whatever the verdict, not only as a pass or a fail."""
-
     for coverage in (OBSERVED_COVERAGE, 0.13, 0.99):
         _, rec = follow_verdict(_sampled(1.0, coverage))
         assert rec["stream_coverage"] == coverage
@@ -279,8 +255,6 @@ def test_writer_records_the_coverage_as_a_number_either_way() -> None:
 
 
 def test_writer_passes_the_gate_when_the_film_does_cover_the_stream() -> None:
-    """The carve-out must not make the gate unfailable OR unpassable."""
-
     passed, rec = follow_verdict(_sampled(1.0, 0.90))
     assert passed is True
     assert rec["stream_coverage_unmeasured"] is False
@@ -288,8 +262,6 @@ def test_writer_passes_the_gate_when_the_film_does_cover_the_stream() -> None:
 
 
 def test_writer_treats_an_absent_coverage_reading_as_short() -> None:
-    """None is not a high number. A sampler that returned no coverage has not shown the film."""
-
     passed, rec = follow_verdict(_sampled(1.0, None))
     assert passed is False
     assert rec["stream_coverage"] is None
@@ -297,8 +269,6 @@ def test_writer_treats_an_absent_coverage_reading_as_short() -> None:
 
 
 def test_not_measured_stays_distinguishable_from_a_pass(tmp_path) -> None:
-    """Not measured stays distinct from a pass: the gate row reads passed: False, coverage is a number."""
-
     detail = _coverage_short(OBSERVED_COVERAGE)
     records = _records(detail)
     gate = [r for r in records if r["row_type"] == "gate"][0]

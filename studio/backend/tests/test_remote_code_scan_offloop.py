@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The remote-code scan must not run on the event loop, and a managed account that may not
-use remote code must not make Studio download and scan a repo's Python first."""
+"""Managed accounts barred from remote code must not trigger a download and scan of repo Python."""
 
 import asyncio
 import time

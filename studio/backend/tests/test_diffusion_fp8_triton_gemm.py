@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Triton row-wise fp8 GEMM: routing per arch / mode, fallbacks, operand gate, interpreter numerics."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,7 +26,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _sibling(name: str):
-    # The fake-card helpers of the tensorwise-route tests, loaded by path (two "tests" packages share the name).
+    # Loaded by path because two "tests" packages share the name.
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -61,7 +59,6 @@ def _clean(monkeypatch):
         ("_current_device", lambda: 0),
     ):
         monkeypatch.setattr(us, name, stub)
-    # No on-disk verdicts unless a test asks for them (``verdict_cache``).
     monkeypatch.setattr(tg, "_persisted", lambda index, slot: None)
     monkeypatch.setattr(tg, "_persist", lambda index, slot, value: None)
     monkeypatch.setitem(tg._STATE, "persisted", set())
@@ -79,8 +76,6 @@ def _clean(monkeypatch):
 
 
 class _Kernel:
-    """Stands in for the Triton kernel on a CPU host: records calls, returns the dequantised reference."""
-
     def __init__(
         self,
         monkeypatch,
@@ -92,7 +87,6 @@ class _Kernel:
         precise = False,
     ):
         self.eager, self.traced, self.verified = [], [], []
-        # Accuracy verdict per accumulate mode (fast, precise), any dtype.
         self.kinds = {True: fast, False: precise}
         monkeypatch.setattr(tg, "available", lambda: True)
         monkeypatch.setattr(tg, "traced_available", lambda: traced)
@@ -165,7 +159,7 @@ def test_fallback_card_runs_the_fused_kernel_in_eager(monkeypatch, cap, bias):
     assert k.verified == [(0, torch.bfloat16)]
     calls.clear()
     got, (a, sa, b, sb, bv) = _call(bias = bias)
-    assert k.eager == [torch.bfloat16] and calls == []  # no tensorwise GEMM, no epilogue
+    assert k.eager == [torch.bfloat16] and calls == []
     assert torch.equal(got, rf._reference(a, sa, b, sb, bv).to(torch.bfloat16))
     assert us.stats()["triton_gemm"] == 1 and us.stats()["unit_scale"] == 0
     status = us.gemm_path(0)
@@ -175,7 +169,7 @@ def test_fallback_card_runs_the_fused_kernel_in_eager(monkeypatch, cap, bias):
 
 @pytest.mark.parametrize("cap,compiled", [((12, 0), True), ((12, 1), True), ((8, 9), False)])
 def test_traced_calls_take_the_triton_op_on_sm12x_only(monkeypatch, cap, compiled):
-    # sm_89: the compiled fallback is as fast or faster at 512 rows (L4), so a trace keeps the tensorwise GEMM there.
+    # sm_89: the compiled fallback is as fast or faster, so a trace keeps the tensorwise GEMM.
     calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
@@ -267,7 +261,6 @@ def test_failed_self_check_keeps_the_tensorwise_route(monkeypatch):
 
 
 def test_a_declined_eager_launch_falls_back_to_the_tensorwise_gemm(monkeypatch):
-    # eager_gemm returns None (capture before tuning, a failed launch, an OOM while autotuning): same call, old route.
     calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
     k = _Kernel(monkeypatch, eager_result = None)
     tq._make_quant_config(tq.TQ_FP8)
@@ -296,7 +289,6 @@ def test_rocm_never_loads_the_kernel(monkeypatch):
 
 
 def test_rowwise_cards_never_reach_the_kernel(monkeypatch):
-    # Linux (row-wise kernel present): these cards run byte for byte what they ran before.
     seen = []
     monkeypatch.setattr(
         us,
@@ -311,9 +303,6 @@ def test_rowwise_cards_never_reach_the_kernel(monkeypatch):
     us.install(fast_accum = False)
     assert us.stats()["installed"] is True and us.fallback_cards() == frozenset()
     assert all(not in_use for in_use, *_ in seen)
-
-
-# ---------------------------------------------------------------- the real gate and arch table (no stubs)
 
 
 def _meta_operands(
@@ -409,13 +398,10 @@ def test_eager_gemm_declines_an_untuned_shape_inside_a_capture(monkeypatch):
             return a.stride(i)
 
     assert tg.eager_gemm(_A(), sa, b, sb, None, torch.bfloat16) is None and launched == []
-    # unverified dtype inside a capture: no self-check is run there either
     monkeypatch.setitem(tg._STATE, "verified", {})
     monkeypatch.setattr(tg, "verify", lambda *a: launched.append("verify") or True)
     assert tg.eager_gemm(_A(), sa, b, sb, None, torch.float16) is None and launched == []
 
-
-# ---------------------------------------------------------------- kernel numbers, Triton interpreter (CPU)
 
 _INTERP = textwrap.dedent(
     """
@@ -519,8 +505,6 @@ def test_traced_op_registers_and_traces_with_fake_tensors():
 def test_each_accumulate_mode_takes_the_kernel_on_its_own_accuracy_verdict(
     monkeypatch, fast_ok, precise_ok
 ):
-    # Fast and precise accumulate requests are gated separately, eager and traced: a mode whose accuracy check failed
-    # keeps the tensorwise cuBLAS GEMM, the other one still takes the kernel.
     calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
     k = _Kernel(monkeypatch, fast = fast_ok, precise = precise_ok)
     tq._make_quant_config(tq.TQ_FP8)
@@ -542,10 +526,7 @@ def test_each_accumulate_mode_takes_the_kernel_on_its_own_accuracy_verdict(
 def test_prequant_checkpoint_load_routes_precise_gemms_to_the_kernel(
     monkeypatch, cap, compiled, meta_fast
 ):
-    # Studio's own FP8 load seeds the hosted pre-quantized denoiser (unsloth/FLUX.2-klein-4B-FP8): its Float8Tensors
-    # are baked with Float8MMConfig(use_fast_accum=False), and the dispatcher is installed from the checkpoint, not
-    # from _make_quant_config. On a card whose accuracy check passed precise accumulate, those GEMMs must take the
-    # kernel, eager and (sm_12x) traced, exactly like the quantize_ route.
+    # Prequant FP8 bakes use_fast_accum=False and installs from the checkpoint, not _make_quant_config.
     from core.inference import diffusion_prequant as dp
 
     calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
@@ -569,7 +550,7 @@ def test_prequant_checkpoint_load_routes_precise_gemms_to_the_kernel(
 
 
 def test_traced_call_needs_a_self_checked_dtype(monkeypatch):
-    # No launch can run inside a trace, so a dtype the install did not check (fp16 here) keeps the fallback there.
+    # No launch can run inside a trace, so an unchecked dtype keeps the fallback there.
     calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
@@ -583,8 +564,7 @@ def test_traced_call_needs_a_self_checked_dtype(monkeypatch):
 
 
 def test_traced_kinds_are_frozen_at_install_and_named_in_the_tag(monkeypatch):
-    # An fp16 self-check that passes after install (from an eager fp16 call) must not change what a trace emits under
-    # the same compile cache tag: the next install picks it up and names it.
+    # A later self-check pass must not change what a trace emits under the same cache tag.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
@@ -593,7 +573,7 @@ def test_traced_kinds_are_frozen_at_install_and_named_in_the_tag(monkeypatch):
     tq._make_quant_config(tq.TQ_FP8)
     tag = ccfg.cache_key_tag
     assert tag.endswith(":kinds=0bf16f")
-    k.verified.append((0, torch.float16))  # the eager fp16 self-check passed since
+    k.verified.append((0, torch.float16))
     _traced_calls(monkeypatch, True)
     calls.clear()
     _call(out = torch.float16)
@@ -649,13 +629,13 @@ def test_verify_oom_is_no_verdict(monkeypatch):
     monkeypatch.setattr(tg, "_check_operands", oom)
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     assert tg.verify(0, torch.bfloat16) is False
-    assert (0, torch.bfloat16) not in tg._STATE["verified"]  # checked again next time
-    assert tg.check_pending(0, torch.bfloat16) is True  # the dispatcher keeps the card a candidate
+    assert (0, torch.bfloat16) not in tg._STATE["verified"]
+    assert tg.check_pending(0, torch.bfloat16) is True
     assert not tg._STATE["failed"]
 
 
 def test_autotune_key_tells_apart_what_triton_does():
-    # A capture launches only an already-seen autotune / specialization key (dtypes and stride classes included).
+    # A capture launches only an already-seen autotune / specialization key.
     a, sa, b, sb, _ = _meta_operands(512, 3072, 3072)
 
     class _A:
@@ -682,7 +662,7 @@ def test_autotune_key_tells_apart_what_triton_does():
 
 
 def test_eligible_bounds_strided_offsets():
-    # A row-padded activation view: sizes fit 32 bits, the offsets the kernel forms do not.
+    # Sizes fit 32 bits, but the offsets the kernel forms do not.
     base = torch.empty((40000, 60000), device = "meta", dtype = torch.float8_e4m3fn)
     a = base[:, :3072]
     w = torch.empty((3072, 3072), device = "meta", dtype = torch.float8_e4m3fn)
@@ -694,8 +674,6 @@ def test_eligible_bounds_strided_offsets():
 
 
 class _Deferred:
-    """A self-check (bf16 or accuracy) that hits an OOM until ``passes()``: no verdict meanwhile, then a pass."""
-
     def __init__(
         self,
         monkeypatch,
@@ -742,7 +720,7 @@ def _traced_calls(monkeypatch, on):
 
 
 def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
-    # Codex P2: an OOM in the install-time self-check left the card out of the dispatcher for the whole process.
+    # An OOM in the install-time self-check must not drop the card for the whole process.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
@@ -754,7 +732,7 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
     assert ccfg.cache_key_tag == fallback_tag
     assert us.gemm_path(0)["triton_gemm"]["eager"] is False
     calls.clear()
-    _call()  # still OOM: the tensorwise GEMM, a retry was made
+    _call()
     assert calls == ["tensorwise32"] and k.eager == [] and len(d.bf16_calls) == 2
     d.passes()
     calls.clear()
@@ -768,7 +746,6 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
     _call()
     assert k.traced == [] and calls == ["tensorwise32"]
     _traced_calls(monkeypatch, False)
-    # The next install (the next load) rebuilds the dispatcher: compiled path and its cache tag.
     us.install()
     assert us.gemm_path(0)["triton_gemm"] == _status(True, True, precise = True)
     assert ccfg.cache_key_tag == (
@@ -810,8 +787,6 @@ def test_deferred_self_check_backs_off_between_retries(monkeypatch):
 
 
 def test_oom_deferred_accuracy_check_retries_from_an_eager_call(monkeypatch):
-    # The self-check passed but the accuracy check hit an OOM: no request kind has a verdict, so fast and precise
-    # requests alike keep the tensorwise GEMM (eager and traced) until a retry measures it.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
@@ -850,15 +825,10 @@ def test_a_real_self_check_failure_is_not_retried(monkeypatch):
     _Kernel(monkeypatch)
     d = _Deferred(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
-    monkeypatch.setattr(
-        tg, "check_pending", lambda index, dt: False, raising = False
-    )  # a mismatch verdict, cached
+    monkeypatch.setattr(tg, "check_pending", lambda index, dt: False, raising = False)
     _call()
     _call()
-    assert len(d.bf16_calls) == 2  # the one retry learned the verdict, then nothing more
-
-
-# ---------------------------------------------------------------- accuracy gate vs the tensorwise path (CPU)
+    assert len(d.bf16_calls) == 2
 
 
 def _accuracy_env(
@@ -880,8 +850,6 @@ def _accuracy_env(
     seen = []
 
     def run(kernel, cublas):
-        """kernel(a, b) -> fp32 [M, N] unscaled accumulator; cublas(a, b, fast) likewise."""
-
         def scaled_mm(a, b, scale_a, scale_b, out_dtype, use_fast_accum):
             seen.append(use_fast_accum)
             return cublas(a, b, use_fast_accum).to(out_dtype)
@@ -922,7 +890,7 @@ def test_accuracy_shapes_are_production_gemms():
 @pytest.mark.parametrize(
     "kernel_err,fast_err,precise_err,want",
     [
-        # 2.9x cuBLAS precise (the Spark residue ratio) but far under every floor: all kinds pass.
+        # 2.9x cuBLAS precise but far under every floor: all kinds pass.
         (2.9e-7, 1e-7, 1e-7, dict(bf16f = True, bf16p = True, fp16f = True, fp16p = True)),
         # Over the fp16 floor and 1.05x cuBLAS precise, under cuBLAS fast and the bf16 floor.
         (2e-5, 1e-4, 1e-6, dict(bf16f = True, bf16p = True, fp16f = True, fp16p = False)),
@@ -947,9 +915,8 @@ def test_accuracy_gate_compares_with_the_existing_path_per_kind(
         for fast in (True, False)
     }
     assert got == want, info
-    assert seen == [True, False, True, False]  # both accumulate modes measured, per shape
+    assert seen == [True, False, True, False]
     row = info["shapes"][0]
-    # the metric reads the injected relative error (fp32 rounding adds ~1e-8)
     assert (
         abs(row["kernel_fp32"] / kernel_err - 1) < 0.3
         and abs(row["precise_fp32"] / precise_err - 1) < 0.3
@@ -958,8 +925,7 @@ def test_accuracy_gate_compares_with_the_existing_path_per_kind(
 
 
 def test_accuracy_gate_passes_fp32_accumulation_and_fails_a_14_bit_accumulator(monkeypatch):
-    # Emulated on CPU at production K: a tensor-core style blocked fp32 accumulator passes every kind against cuBLAS
-    # fp32; a reduced-precision (14-bit, Hopper-style fast accumulate) accumulator fails every kind.
+    # The 14-bit accumulator emulates Hopper-style fast accumulate.
     run, _ = _accuracy_env(monkeypatch)
 
     def blocked(bits):
@@ -1008,13 +974,8 @@ def test_accuracy_check_error_fails_closed(monkeypatch):
     assert not tg.accuracy_pending(0)
 
 
-# ---------------------------------------------------------------- verdicts persisted across processes
-
-
 @pytest.fixture
 def verdict_cache(monkeypatch, tmp_path):
-    """A real ``diffusion_probe_cache.Namespace`` on a tmp file, a fake card fingerprint the test can change, and
-    ``new_process()`` dropping every in-process verdict and slot."""
     from core.inference import diffusion_probe_cache as pc
 
     fp = {
@@ -1050,11 +1011,9 @@ def _measure_fails(monkeypatch):
 def test_accuracy_verdict_cache_hit_skips_the_measurement(monkeypatch, verdict_cache):
     run, seen = _accuracy_env(monkeypatch)
     info = run(_scaled(1.2e-4), lambda a, b, fast: _scaled(1e-3 if fast else 1e-4)(a, b))
-    assert verdict_cache.path.is_file() and seen  # miss: measured and stored
+    assert verdict_cache.path.is_file() and seen
     want = dict(info["ok"])
-    assert (
-        want["bfloat16:fast"] and not want["bfloat16:precise"]
-    )  # a mixed verdict, persisted as measured
+    assert want["bfloat16:fast"] and not want["bfloat16:precise"]
     verdict_cache.new_process()
     seen.clear()
     _measure_fails(monkeypatch)
@@ -1085,7 +1044,7 @@ def test_accuracy_verdict_cache_key_change_is_a_miss(monkeypatch, verdict_cache,
     else:
         us._FP32_OUT[0] = False  # the tensorwise path it was measured against changed
     assert tg.verify_accuracy(0) is True
-    assert seen and "persisted" not in tg._STATE["accuracy"][0]  # measured again
+    assert seen and "persisted" not in tg._STATE["accuracy"][0]
 
 
 def test_accuracy_verdict_cache_never_stores_an_error_or_an_oom(monkeypatch, verdict_cache):
@@ -1111,7 +1070,7 @@ def test_accuracy_verdict_cache_ignores_a_corrupt_file(monkeypatch, verdict_cach
     verdict_cache.new_process()
     seen.clear()
     _measure_fails(monkeypatch)
-    assert tg.verify_accuracy(0) is True and not seen  # rewritten whole by the store
+    assert tg.verify_accuracy(0) is True and not seen
 
 
 def test_accuracy_verdict_cache_rejects_a_malformed_entry(monkeypatch, verdict_cache):
@@ -1148,15 +1107,13 @@ def test_self_check_failure_is_never_persisted_and_a_pass_is(monkeypatch, verdic
     calls = _self_check_env(monkeypatch)
     assert tg.verify(0, torch.bfloat16) is False and calls
     assert tg._persisted(0, "verify|bfloat16") is None
-    # a pass stored by an earlier process: adopted without a launch, per dtype
     tg._persist(0, "verify|bfloat16", True)
     verdict_cache.new_process()
     tg._STATE["verified"].clear()
     calls.clear()
     assert tg.verify(0, torch.bfloat16) is True and not calls
     assert (0, "verify|bfloat16") in tg._STATE["persisted"]
-    assert tg.verify(0, torch.float16) is False and calls  # no stored fp16 pass: measured
-    # a launch failure in this process still turns the card off
+    assert tg.verify(0, torch.float16) is False and calls
     tg._STATE["failed"][0] = "boom"
     assert not tg.verified(0, torch.bfloat16)
 
@@ -1165,7 +1122,7 @@ def test_self_check_pass_is_stored_and_adopted_by_the_next_process(monkeypatch, 
     _self_check_env(monkeypatch)
     launches = []
 
-    def launch(kern, a, sa, b, sb, bias, dt):  # a bit-exact kernel
+    def launch(kern, a, sa, b, sb, bias, dt):
         launches.append(dt)
         out = (a.float() * sa) @ (b.float() * sb)
         return (out + bias.float() if bias is not None else out).to(dt)
@@ -1178,9 +1135,6 @@ def test_self_check_pass_is_stored_and_adopted_by_the_next_process(monkeypatch, 
     tg._STATE["verified"].clear()
     launches.clear()
     assert tg.verify(0, torch.bfloat16) is True and not launches
-
-
-# ---------------------------------------------------------------- self-check depth, autotune key, retries, floor
 
 
 def test_self_check_runs_the_pipelined_k_loop_in_steady_state():
@@ -1252,9 +1206,9 @@ def test_eager_autotune_oom_retries_the_shape_with_backoff(monkeypatch):
 
     call = lambda: tg.eager_gemm(_A(), sa, b, sb, None, torch.bfloat16)  # noqa: E731
     assert call() is None and len(launches) == 1
-    assert call() is None and len(launches) == 1  # backing off
+    assert call() is None and len(launches) == 1
     now[0] += tg._SKIP_RETRY_S + 1
-    assert call() is None and len(launches) == 2  # retried, OOM again: the wait doubles
+    assert call() is None and len(launches) == 2
     now[0] += tg._SKIP_RETRY_S + 1
     assert call() is None and len(launches) == 2
     now[0] += tg._SKIP_RETRY_S
@@ -1343,7 +1297,7 @@ _PTX = textwrap.dedent(
 
 
 def test_epilogue_ptx_rounds_to_nearest_without_ftz_or_fma(tmp_path):
-    # libdevice mul_rn / add_rn lowered to mul.rn.ftz.f32 / add.rn.ftz.f32 (denormals flushed). Offline compile, no GPU.
+    # libdevice mul_rn / add_rn lower to .ftz (denormals flushed); compiles offline, no GPU.
     pytest.importorskip("triton")
     pytest.importorskip("triton.backends.compiler")
     if not tg.available():
@@ -1424,10 +1378,10 @@ def test_no_activation_can_overflow_a_shifted_weight_and_its_values_stay():
     g = torch.Generator().manual_seed(0)
     k = 3 * tg._ACC16_K
     w = torch.randn(7, k, generator = g)
-    w[1] = 1.0  # every code the largest
-    w[2, 5] = 400.0  # one outlier, the others tiny
+    w[1] = 1.0
+    w[2, 5] = 400.0
     w[3] = 0.0
-    w[4, : tg._ACC16_K] = 50.0  # one heavy run
+    w[4, : tg._ACC16_K] = 50.0
     s = w.abs().amax(1, keepdim = True).clamp_min(1e-12) / 448
     codes = (w / s).to(torch.float8_e4m3fn)
     down, up = tg.acc16_weight(codes, s)
@@ -1438,7 +1392,7 @@ def test_no_activation_can_overflow_a_shifted_weight_and_its_values_stay():
     # exact but for codes that become subnormal: half a step of 2**-9 at most
     assert ((new - old).abs() <= 2.0**-10 * up * 1.001).all()
     assert (new - old).norm() / old.norm() < 1e-3
-    # a row is shifted only as far as its own sum needs, so an outlier does not cost the others their bits
+    # A row is shifted only as far as its own sum needs.
     assert float(up[2] / s[2]) < float(up[0] / s[0]) < float(up[1] / s[1]) == 512.0
     again, same = tg.acc16_weight(down, up)
     assert torch.equal(again.float(), down.float()) and torch.equal(same, up)
@@ -1468,7 +1422,6 @@ def test_a_lora_written_into_a_prepared_weight_is_shifted_again(monkeypatch):
     assert tg._within(weight.qdata)
     old = backup["qdata"].float() * backup["scale"]
     assert ((weight.qdata.float() * weight.scale - old).norm() / old.norm()) < 1e-3
-    # a weight that was never prepared (another card, Linux) is left alone
     tg._STATE["shifted"].clear()
     merge._restore([layer])
     assert torch.equal(weight.qdata.float(), backup["qdata"].float())
@@ -1477,10 +1430,10 @@ def test_a_lora_written_into_a_prepared_weight_is_shifted_again(monkeypatch):
 @pytest.mark.parametrize(
     "total,codes,want",
     [
-        (1.015, 1.15, True),  # the RTX 5090: fp8's own error hides the rounding of the short sums
+        (1.015, 1.15, True),
         (1.0, 1.0, True),
-        (1.06, 1.15, False),  # a visible loss
-        (1.0, 1.26, False),  # a kernel that is slightly wrong, hidden below fp8's own error
+        (1.06, 1.15, False),
+        (1.0, 1.26, False),  # A slightly wrong kernel, hidden below fp8's own error.
         (float("nan"), 1.0, False),
         (1.0, float("nan"), False),
     ],
@@ -1522,9 +1475,7 @@ def test_only_shifted_weights_take_the_short_sums(monkeypatch):
     down, _ = tg.acc16_weight(w, s)
     call(down)
     assert seen == [False, False, True]
-    tg._STATE["acc16"][None] = {
-        "ok": False
-    }  # a launch failed later: fp32 sums, the shifted weight stays right
+    tg._STATE["acc16"][None] = {"ok": False}
     call(down)
     assert seen[-1] is False
 
@@ -1540,7 +1491,7 @@ def test_an_address_used_again_is_not_taken_for_the_old_weight(monkeypatch):
     assert new.data_ptr() == old.data_ptr()
     new.copy_(codes)
     assert not tg.weight_shifted(new)
-    # a load drops only what is gone: another live pipeline keeps its verdicts
+    # A load drops only what is gone: a live pipeline keeps its verdicts.
     kept = tg.acc16_weight(codes, torch.ones(4, 1))[0].contiguous()
     assert tg.weight_shifted(kept)
     ptr = kept.data_ptr()
@@ -1559,7 +1510,6 @@ def test_a_streamed_weight_is_read_once_per_address(monkeypatch):
     room = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
     onload = lambda: torch.from_numpy(room.view(torch.uint8).numpy()).view(room.dtype)  # noqa: E731
     assert not any(tg.weight_shifted(onload()) for _ in range(5)) and len(reads) == 1
-    # weights a load prepares at that address are taken again
     codes, scale = onload(), torch.ones(4, 1)
     tg._shift_(codes, scale)
     assert tg.weight_shifted(codes) and len(reads) == 1
@@ -1653,7 +1603,6 @@ def test_traced_bf16_calls_take_the_short_sums_only_where_the_check_passed(
     monkeypatch.setattr(tg, "acc16_eligible", lambda a: False)
     _call()
     assert seen == [(torch.bfloat16, want), (torch.bfloat16, False)]
-    # eager calls (MiniMax-H3 runs uncompiled) likewise, for a weight that is prepared
     monkeypatch.setattr(us, "_traced", lambda a: False)
     monkeypatch.setattr(tg, "acc16_eligible", lambda a: True)
     kinds = []

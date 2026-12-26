@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Shared counters and assertions. Sourced, never executed: named outside the test_*.sh glob.
-# A suite may shadow one of these after sourcing to change its failure wording.
+# Sourced, never executed, so outside the test_*.sh glob.
 
 PASS=0
 FAIL=0
@@ -43,7 +42,6 @@ assert_not_contains() {
     fi
 }
 
-# Non-zero exit is what the CI loop reads.
 summary() {
     echo ""
     echo "Results: $PASS passed, $FAIL failed"

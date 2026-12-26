@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression: _patch_trl_rl_trainers (the ring-fencing wrapper in
-unsloth/models/rl.py) must never raise."""
+"""_patch_trl_rl_trainers must never raise."""
 
 from __future__ import annotations
 

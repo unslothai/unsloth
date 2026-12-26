@@ -3,6 +3,7 @@
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { SliderRoot } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   Popover,
@@ -50,7 +51,6 @@ import {
 } from "../lib/dataset-filters";
 import { CAPABILITY_FILTER_OPTIONS } from "../lib/view-models";
 
-/** On Device's own capability picks, kept apart from Discover's. */
 export interface OnDeviceFilters {
   capabilities: HubCapabilityFilter[];
   onCapabilitiesChange: (value: HubCapabilityFilter[]) => void;
@@ -60,7 +60,7 @@ export interface OnDeviceFilters {
 
 const CAPABILITY_ICONS: Record<HubCapabilityFilter, IconSvgElement | null> = {
   text: TextFontIcon,
-  // The composer's thinking bulb, which isn't a Hugeicons glyph.
+  // The composer's thinking bulb isn't a Hugeicons glyph.
   reasoning: null,
   vision: ViewIcon,
   audio: AiSpeechIcon,
@@ -69,7 +69,7 @@ const CAPABILITY_ICONS: Record<HubCapabilityFilter, IconSvgElement | null> = {
   "video-gen": FlimSlateIcon,
 };
 
-// Gaps are 17px scaled; leading-[1.25] is Inter's text box, so they measure to the glyphs.
+// leading-[1.25] is Inter's text box, so gaps measure to the glyphs.
 const TEXT_BOX = "leading-[1.25]";
 const SECTION_LABEL = cn(
   "flex w-full items-center justify-between px-3 pb-2 text-ui-12 text-muted-foreground",
@@ -93,11 +93,9 @@ interface RangeSpec {
   about: string;
   min: LimitKey;
   max: LimitKey;
-  /** The first stop as a minimum and the last as a maximum mean no limit. */
+  /** The first stop as minimum and the last as maximum mean no limit. */
   stops: readonly number[];
-  /** Index -> label; unlabelled stops show only a tick. */
   labels: readonly (string | null)[];
-  /** An unlabelled stop's pill text. */
   format: (value: number) => string;
 }
 
@@ -110,7 +108,6 @@ const RANGES: readonly RangeSpec[] = [
       "Both limits are included. Models that don't publish a parameter count are left out.",
     min: "minParams",
     max: "maxParams",
-    // Labelled stops sit evenly with one step between each pair, as on the Hugging Face Hub.
     stops: [1, 3, 6, 9, 12, 24, 32, 64, 128, 256, 500].map((n) => n * B),
     labels: [
       "<1B",
@@ -217,8 +214,6 @@ function stopIndex(
   return best;
 }
 
-/** A two-thumb range over fixed stops. The value chips ride the thumbs and stand in for the
- *  tick labels under them; the limits apply on release. */
 function RangeStops({
   spec,
   value,
@@ -233,8 +228,7 @@ function RangeStops({
     stopIndex(spec.stops, value[spec.min], 0),
     stopIndex(spec.stops, value[spec.max], last),
   ];
-  // Only while dragging. Radix can report a keyboard step after its commit, so a new committed
-  // value (or a reset elsewhere) clears it too.
+  // Radix can report a keyboard step after commit, so a new committed value clears dragging.
   const [dragging, setDragging] = useState<[number, number] | null>(null);
   const minValue = value[spec.min];
   const maxValue = value[spec.max];
@@ -242,9 +236,7 @@ function RangeStops({
   useEffect(() => setDragging(null), [minValue, maxValue]);
   const [lo, hi] = dragging ?? committed;
   const set = lo !== 0 || hi !== last;
-  // Thumbs stay inside the track, so stop i sits half a thumb in from each end.
   const covered = (i: number) => i === lo || i === hi;
-  // The end labels and chips hug the track's ends instead of hanging past them.
   const edge = (i: number) =>
     i === 0 ? { left: 0 } : i === last ? { right: 0 } : undefined;
   const at = (i: number) =>
@@ -275,7 +267,6 @@ function RangeStops({
           </button>
         )}
       </legend>
-      {/* Inset by an end pill's overhang, so the pills line up with the labels above. */}
       <div className={cn("hub-range relative mx-4.5 pt-7", SLIDER_FG)}>
         <div aria-hidden={true} className="absolute inset-x-0 top-0 h-5">
           {spec.labels.map((label, i) =>
@@ -285,7 +276,6 @@ function RangeStops({
                 key={i}
                 style={edge(i) ?? { left: at(i) }}
                 className={cn(
-                  // A thumb's stop wears a pill; the padding sits outside the text so it stays put.
                   "absolute top-0.5 whitespace-nowrap text-ui-11 tabular-nums",
                   !edge(i) && "-translate-x-1/2",
                   covered(i)
@@ -301,7 +291,7 @@ function RangeStops({
             ),
           )}
         </div>
-        <SliderPrimitive.Root
+        <SliderRoot
           min={0}
           max={last}
           step={1}
@@ -316,11 +306,11 @@ function RangeStops({
               [spec.max]: next[1] === last ? undefined : spec.stops[next[1]],
             });
           }}
-          className="group/range relative flex h-(--hub-range-thumb) w-full touch-none select-none items-center"
+          className="group/range relative flex h-(--hub-range-thumb) w-full select-none items-center"
         >
           <SliderPrimitive.Track className="relative h-(--hub-range-track) w-full grow rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]">
             {spec.stops.map((_, i) =>
-              // Under the range, which covers them where it runs, so its fill stays unbroken.
+              // Ticks sit under the range, so its fill stays unbroken.
               i === 0 || i === last ? null : (
                 <span
                   // biome-ignore lint/suspicious/noArrayIndexKey: fixed stops
@@ -346,14 +336,12 @@ function RangeStops({
               )}
             />
           ))}
-        </SliderPrimitive.Root>
+        </SliderRoot>
       </div>
     </fieldset>
   );
 }
 
-/** A tick option as a pill in the Hub's control look: the picked ones raised like a selected
- *  segment, with a check on the right. */
 function OptionTile({
   icon,
   label,
@@ -399,7 +387,6 @@ function OptionTile({
   );
 }
 
-/** A labelled switch; its note shows on hovering the label. */
 function SwitchField({
   label,
   about,
@@ -425,7 +412,6 @@ function SwitchField({
   );
 }
 
-/** A labelled pill toggle, the Hugging Face / ModelScope switch's look. */
 function SegmentedRow<T extends string>({
   label,
   about,
@@ -448,8 +434,6 @@ function SegmentedRow<T extends string>({
       <div
         role="radiogroup"
         aria-label={label}
-        // Light keeps the segmented toggle's raised white pick; dark takes the pills' fills, the track
-        // at field-soft's rest.
         className="hub-tab-toggle inline-flex h-8 items-center rounded-full dark:[--hub-tab-track:color-mix(in_srgb,var(--accent)_60%,transparent)]"
       >
         {options.map(([key, text]) => {
@@ -487,8 +471,7 @@ function SegmentedRow<T extends string>({
   );
 }
 
-/** A section label with an i. Its note shows while the label is hovered, not on focus (opening the
- *  popover doesn't pop it), and to the left of the popover so it never covers the other section. */
+/** Opens on hover, not focus, so opening the popover does not pop it. */
 function HoverInfo({ label, children }: { label: string; children: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -524,7 +507,7 @@ function HoverInfo({ label, children }: { label: string; children: string }) {
   );
 }
 
-/** Capability ticks: none picked means every box ticked; a model with any pick is listed. */
+/** None picked means every box is ticked. */
 function CapabilityTiles({
   capabilities,
   onChange,
@@ -555,7 +538,6 @@ function CapabilityTiles({
             capabilities.length === 0 || capabilities.includes(key);
           const checked = ticked(option.value);
           const glyph = CAPABILITY_ICONS[option.value];
-          // Kept in the list's order, so it doesn't depend on click order.
           const next = CAPABILITY_FILTER_OPTIONS.map((o) => o.value).filter(
             (key) => (key === option.value ? !checked : ticked(key)),
           );
@@ -593,8 +575,6 @@ function CapabilityTiles({
   );
 }
 
-/** The Hub's filter popover: capabilities, then (where the Hub search takes them) size and
- *  context limits and the uploader. Ticks apply at once; the limits on release. */
 export function ModelSearchFiltersControl({
   value,
   onChange,
@@ -617,28 +597,22 @@ export function ModelSearchFiltersControl({
 }: {
   value: ModelSearchFilters;
   onChange: (value: ModelSearchFilters) => void;
-  /** Empty means every box ticked (no filter); otherwise a model with any of the picks is listed. */
+  /** Empty means no filter; otherwise a model with any of the picks is listed. */
   capabilities: HubCapabilityFilter[];
   onCapabilitiesChange: (value: HubCapabilityFilter[]) => void;
-  /** True until the first change from the defaults: that capability pick keeps just that one. */
   isolateFirstCapability: boolean;
   uploaders: readonly HubUploader[];
-  /** False while the default applies, which leaves the icon without its dot. */
   uploadersChanged: boolean;
   onUploadersChange: (value: HubUploader[]) => void;
-  /** Back to no filters: every capability, the default uploaders, no limits. */
   onReset: () => void;
   showModelFilters: boolean;
   datasets: boolean;
-  /** Capabilities, ranges and uploader apply (Discover models). */
   modelSections: boolean;
-  /** Modalities and size apply (Discover datasets). */
   datasetSections: boolean;
   /** Empty means every modality ticked (no filter). */
   modalities: DatasetModality[];
   onModalitiesChange: (value: DatasetModality[]) => void;
   onDatasetsChange: (value: boolean) => void;
-  /** Set on On Device, whose sections replace the Hub search's. */
   onDevice?: OnDeviceFilters;
   className?: string;
 }) {
@@ -653,7 +627,6 @@ export function ModelSearchFiltersControl({
       ((showModelFilters || datasetSections) && hasModelSearchFilters(value));
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      {/* Icon-sized so the Discover toolbar keeps its existing single-row layout. */}
       <Tooltip>
         <TooltipTrigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -661,7 +634,6 @@ export function ModelSearchFiltersControl({
               <HugeiconsIcon
                 icon={FilterMailIcon}
                 strokeWidth={1.75}
-                // Lifts the glyph's ink 0.5px to centre.
                 className="size-5 -translate-y-[0.5px]"
               />
               {filtered && (
@@ -682,8 +654,7 @@ export function ModelSearchFiltersControl({
         sideOffset={8}
         collisionPadding={12}
         onCloseAutoFocus={(event) => event.preventDefault()}
-        // The sections scroll inside the padding, so a short window keeps the corners round and
-        // Reset all in view; flex children would otherwise shrink the separators away.
+        // Flex children would shrink the separators away unless the sections scroll.
         className="hub-menu-instant hub-composer-menu menu-soft-surface gap-0 overflow-hidden w-[calc(392px*var(--ui-space-scale,1))] max-w-[calc(100vw-1rem)] ring-0"
       >
         <div className="flex min-h-0 flex-1 flex-col gap-4.25 overflow-y-auto overscroll-contain pt-2.25 pb-4.25 [scrollbar-width:thin]">
@@ -750,7 +721,6 @@ export function ModelSearchFiltersControl({
                         locked={next.length === 0}
                         onToggle={() =>
                           onModalitiesChange(
-                            // Like Capabilities: the first pick from the defaults keeps just that one.
                             modalities.length === 0 && isolateFirstCapability
                               ? [modality]
                               : next.length === DATASET_MODALITIES.length
@@ -800,7 +770,7 @@ export function ModelSearchFiltersControl({
             type="button"
             variant="ghost"
             size="xs"
-            // "Reset all" has no descenders: its ink sits 0.25em inside the text box on each side.
+            // "Reset all" has no descenders; the negative margin trims the text box.
             className={cn(TEXT_BOX, "-my-[0.25em]")}
             disabled={!filtered}
             onClick={onDevice ? onDevice.onReset : onReset}

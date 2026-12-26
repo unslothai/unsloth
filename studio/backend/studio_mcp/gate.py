@@ -37,13 +37,11 @@ INFERENCE_ONLY_KEY = "Inference only API keys cannot use Unsloth Studio MCP; use
 RETIRED_TOKEN = (
     "The MCP static token is no longer supported; use an Unsloth Studio API key (sk-unsloth-…)"
 )
-# Sent only to a valid full-access key while the switch is off; everyone else gets the bare 404.
+# Only valid full-access keys see this; others get the bare 404.
 OFF_HINT = (
     "Unsloth Studio MCP is off. The owner turns it on in Settings > Agents > Allow agent connections, "
     "or starts Unsloth Studio with UNSLOTH_STUDIO_ENABLE_MCP=1."
 )
-# The mcp SDK refuses bodies over 4 MiB from 1.29 on, as a bare 413 before any tool runs. Holding
-# every version to it here keeps the limit the same everywhere and says what to send instead.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 TOO_LARGE = (
     "Unsloth Studio MCP requests are limited to 4 MiB. Send larger media as an Unsloth Studio id "
@@ -67,7 +65,7 @@ async def send_json(
 
 
 async def _unauthorized(send: Any, detail: str) -> None:
-    # No resource_metadata: advertising OAuth would send agents into a login flow Studio does not have.
+    # No resource_metadata: Studio has no OAuth.
     await send_json(send, 401, {"detail": detail}, ((b"www-authenticate", b"Bearer"),))
 
 
@@ -85,7 +83,7 @@ def _validate_key(token: str) -> tuple[Optional[dict], str]:
         verified = storage.validate_api_key_account(token, touch = False)
         if verified is None:
             return None, INVALID_KEY
-        # Recipe and Deep Research keys carry narrower authority than every MCP tool.
+        # Recipe and Deep Research keys have less authority than MCP tools.
         if storage.is_internal_api_key(token):
             return None, WORKFLOW_KEY
         if verified[0].get("key_access") == storage.API_KEY_ACCESS_INFERENCE:
@@ -109,7 +107,6 @@ async def _bounded_receive(scope: dict, receive: Any) -> Optional[Any]:
     while True:
         message = await receive()
         if message["type"] != "http.request":
-            # The client went away; let the app see the disconnect.
             pending = [message]
             break
         body = message.get("body", b"")
@@ -184,7 +181,6 @@ class StudioMcpGate:
             await send({"type": "websocket.close", "code": 4404})
             return
 
-        # The decisions mount only matches with the trailing slash, so /mcp/decisions lands here.
         if _mount_relative_path(scope).rstrip("/") == "/decisions":
             target = URL(scope = {**scope, "path": scope["path"].rstrip("/") + "/"})
             await _respond(send, 307, b"", [(b"location", str(target).encode("latin-1"))])
@@ -252,13 +248,12 @@ class StudioMcpGate:
         from utils.client_ip import is_direct_local_request
 
         outer = URL(scope = scope)
-        # Behind a root_path, Studio's own routes sit under the same prefix as /mcp.
         mounted = scope.get("root_path", "")
         prefix = mounted[: -len(MOUNT)] if mounted.endswith(MOUNT) else ""
         scope.setdefault("state", {})[STATE_KEY] = Caller(
             token = token,
             account_id = record["account_id"],
-            # Host files are the owner's: a managed account stays inside its sandbox even on loopback.
+            # Host files are owner-only; managed accounts stay sandboxed even on loopback.
             direct_local = record.get("role") == ROLE_OWNER
             and is_direct_local_request(Request(scope)),
             public_base = f"{outer.scheme}://{outer.netloc}{prefix}",

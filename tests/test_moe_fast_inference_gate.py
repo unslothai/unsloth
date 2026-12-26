@@ -63,7 +63,7 @@ def test_a_config_without_text_config_is_read_directly():
 
 
 def test_dense_gemma4_is_refused_only_with_an_old_zoo():
-    """Dense Gemma-4 shares the gemma4 model type; an old zoo leaves vLLM profiling its audio encoder."""
+    """Dense Gemma-4 shares model type gemma4; an old zoo leaves vLLM profiling its audio encoder."""
     assert set(_module_constant("VLLM_DENSE_NEEDS_ZOO_VLM")) == {"gemma4", "gemma4_text"}
     gate, parents = _gate("needs a newer unsloth_zoo", "_zoo_supports_dense_gemma4_fast_inference")
     # text_only = True sets is_vlm_config False, so the gate must not sit under it.
@@ -92,7 +92,7 @@ def test_the_4bit_refusal_uses_the_same_moe_test():
 
 
 def _gate(message, condition = ""):
-    """The `if` raising `message` (test mentions `condition`) plus its enclosing `if` tests."""
+    """Return the `if` raising `message` plus its enclosing `if` tests."""
 
     def walk(node, parents):
         for child in ast.iter_child_nodes(node):
@@ -127,7 +127,6 @@ def _evaluate(node, **names):
 
 
 def test_the_zoo_gate_covers_text_only_moe_loads():
-    """text_only = True sets is_vlm_config False, so the zoo gate must not sit under it."""
     gate, parents = _gate("needs a newer unsloth_zoo", "_zoo_supports_moe_fast_inference")
     assert not any("is_vlm_config" in test for test in parents)
     old_zoo = lambda: False
@@ -207,7 +206,7 @@ def test_bnb_moe_loads_are_refused_without_load_in_4bit():
 
 
 def test_bnb_refusal_covers_text_sparse_moe():
-    """Qwen3-MoE 4-bit crashed in vLLM init ("output with shape [8, 1] ... [8, 768]"); vLLM serves no LoRA on bnb experts."""
+    """vLLM serves no LoRA on bnb experts."""
     gate, _ = _gate("does not support bitsandbytes weights")
 
     def refused(

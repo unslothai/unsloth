@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4.6 dev: one DiT with reference-image conditioning, the Ideogram 4 Qwen3-VL-8B encoder and FLUX.2 VAE.
-
-diffusers carries ``Ideogram46Pipeline`` on main only (huggingface/diffusers#15555); until a release does, the
-pipeline and transformer load from ``vendor/diffusers_ideogram4_6`` under a private module name. The official
-``-fp8`` repo stores the Ideogram 4 fp8 layout (fused ``qkv`` / ``o``, per-row ``weight_scale``) and loads through
-``diffusion_ideogram4``'s converter; ``-nf4`` stores bitsandbytes NF4 states in the same fused layout with no
-``quantization_config``, so its fused ``qkv`` is split here in NF4 space (rows are whole quant blocks)."""
+"""Ideogram 4.6 dev loader; classes are vendored until a diffusers release ships huggingface/diffusers#15555."""
 
 from __future__ import annotations
 
@@ -51,8 +45,7 @@ IDEOGRAM46_COMPONENT_FOLDERS = {
     "transformer": ("transformer", "diffusers", IDEOGRAM46_TRANSFORMER_CLASS),
 }
 
-# The pipeline's own limits (Ideogram46Pipeline): every reference costs (w/32) * (h/32) tokens of a 20480 budget,
-# each side from 256 px, so the budget (not a count) is the real cap: 20 references at 1024 x 1024.
+# Ideogram46Pipeline's own limits: the 20480-token budget, not a count, is the real reference cap.
 MAX_REFERENCE_TOKENS = 20480
 REFERENCE_PIXELS_PER_TOKEN_SIDE = 32
 MAX_REFERENCE_PIXELS = 4096 * 4096
@@ -67,8 +60,7 @@ _QKV_SPLIT = ("to_q", "to_k", "to_v")
 
 
 def _vendor_package() -> types.ModuleType:
-    """A namespace module for the vendored files, so their relative imports resolve without running the guard
-    ``__init__.py`` (which raises on purpose)."""
+    """Lets the vendored files' relative imports resolve without running ``__init__.py``, which raises on purpose."""
     package = sys.modules.get(_VENDOR_PACKAGE)
     if package is None:
         package = types.ModuleType(_VENDOR_PACKAGE)
@@ -79,7 +71,6 @@ def _vendor_package() -> types.ModuleType:
 
 
 def _load_vendored(module: str) -> Any:
-    """The vendored module by file path, registered under a private name (never on sys.path)."""
     _vendor_package()
     name = f"{_VENDOR_PACKAGE}.{module}"
     loaded = sys.modules.get(name)
@@ -111,7 +102,6 @@ def _diffusers_class(name: str) -> Any:
 
 
 def classes_source() -> str:
-    """``"diffusers"`` when the installed diffusers ships the 4.6 pipeline and transformer, else ``"vendored"``."""
     both = _diffusers_class(IDEOGRAM46_PIPELINE_CLASS) and _diffusers_class(
         IDEOGRAM46_TRANSFORMER_CLASS
     )
@@ -120,7 +110,6 @@ def classes_source() -> str:
 
 @functools.lru_cache(maxsize = None)
 def pipeline_class() -> Any:
-    """``Ideogram46Pipeline``: diffusers' when installed (with its transformer), else the vendored copy."""
     if classes_source() == "diffusers":
         return _diffusers_class(IDEOGRAM46_PIPELINE_CLASS)
     return getattr(_load_vendored("pipeline_ideogram4_6"), IDEOGRAM46_PIPELINE_CLASS)
@@ -128,14 +117,13 @@ def pipeline_class() -> Any:
 
 @functools.lru_cache(maxsize = None)
 def transformer_class() -> Any:
-    """``Ideogram46Transformer2DModel`` from the same source as ``pipeline_class`` (never mixed)."""
+    """Same source as ``pipeline_class``, never mixed."""
     if classes_source() == "diffusers":
         return _diffusers_class(IDEOGRAM46_TRANSFORMER_CLASS)
     return getattr(_load_vendored("transformer_ideogram4_6"), IDEOGRAM46_TRANSFORMER_CLASS)
 
 
 def in_tree_class(name: str) -> Any:
-    """Resolve a class name the family table or a model_index names to the 4.6 class, else None."""
     if name == IDEOGRAM46_PIPELINE_CLASS:
         return pipeline_class()
     if name == IDEOGRAM46_TRANSFORMER_CLASS:
@@ -144,12 +132,12 @@ def in_tree_class(name: str) -> Any:
 
 
 def snapback_available() -> bool:
-    """Snapback (restore the pixels an edit did not change) needs OpenCV; without it the pipeline raises on edits."""
+    """Snapback needs OpenCV; without it the pipeline raises on edits."""
     return importlib.util.find_spec("cv2") is not None
 
 
 def reference_snap_size(width: int, height: int) -> tuple[int, int]:
-    """The pipeline's ``_snap_reference_size``: sides cut to the 32 px reference grid, area at most 4096 x 4096."""
+    """Must match the pipeline's ``_snap_reference_size``."""
     step = REFERENCE_PIXELS_PER_TOKEN_SIDE
     scale = min(1.0, (MAX_REFERENCE_PIXELS / float(max(1, width * height))) ** 0.5)
     return (
@@ -159,7 +147,6 @@ def reference_snap_size(width: int, height: int) -> tuple[int, int]:
 
 
 def reference_tokens(sizes: list[tuple[int, int]]) -> int:
-    """Reference tokens a list of (width, height) references costs after the pipeline's snap."""
     step = REFERENCE_PIXELS_PER_TOKEN_SIDE
     total = 0
     for w, h in sizes:
@@ -169,7 +156,6 @@ def reference_tokens(sizes: list[tuple[int, int]]) -> int:
 
 
 def reference_budget_error(sizes: list[tuple[int, int]]) -> Optional[str]:
-    """Why the pipeline would refuse these references (token budget, side, aspect), checked before the load."""
     for index, (w, h) in enumerate(sizes):
         sw, sh = reference_snap_size(int(w), int(h))
         if min(sw, sh) < MIN_IMAGE_SIDE or max(sw, sh) > 6 * min(sw, sh):
@@ -189,10 +175,7 @@ def reference_budget_error(sizes: list[tuple[int, int]]) -> Optional[str]:
 def edit_kwargs(
     images: list, width: Optional[int], height: Optional[int], *, size_from_source: bool
 ) -> dict[str, Any]:
-    """Generate-call kwargs for the reference workflow: one prompt's ordered references as ``reference_images``.
-
-    ``size_from_source``: the request named no size, so width / height are left out and the pipeline renders on the
-    32 px grid and returns the first reference's exact size (and snapback can apply)."""
+    """``size_from_source``: omit width / height so the pipeline returns the first reference's exact size."""
     out: dict[str, Any] = {"reference_images": [list(images)]}
     if not size_from_source and width is not None and height is not None:
         out["width"] = int(width)
@@ -207,8 +190,7 @@ def checkpoint_format(
     check_cancelled: Optional[Callable[[], None]] = None,
     local_files_only: bool = False,
 ) -> str:
-    """``"fp8"`` (vendor per-row scales), ``"nf4"`` (bitsandbytes states without a quantization_config) or
-    ``"bf16"``, from the shard headers."""
+    """``nf4`` here means bitsandbytes states without a quantization_config."""
     import safetensors
 
     paths = _transformer_shard_paths(
@@ -241,8 +223,7 @@ def _nf4_state_tensor(state: dict) -> Any:
 def split_nf4_rows(
     packed: Any, absmax: Any, shape: tuple[int, int], blocksize: int, row_counts: tuple[int, ...]
 ) -> list[tuple[Any, Any]]:
-    """Split one row-major NF4 weight (packed two codes per byte, one absmax per ``blocksize`` codes) into row
-    blocks. Exact (no requantisation) when a row is a whole number of quant blocks, which is checked."""
+    """Exact, without requantisation, because each row must be a whole number of quant blocks."""
     rows, cols = int(shape[0]), int(shape[1])
     if sum(row_counts) != rows:
         raise RuntimeError(f"NF4 split {row_counts} does not cover {rows} rows")
@@ -278,10 +259,7 @@ def convert_nf4_state_dict(
     dtype: Any,
     check_cancelled: Optional[Callable[[], None]] = None,
 ) -> tuple[dict, dict]:
-    """``(dense, quantized)`` in the diffusers module layout. ``quantized[weight_key]`` holds ``data`` (packed
-    codes), ``absmax``, ``quant_map`` and ``state`` (the decoded quant-state JSON, shape rewritten for split rows);
-    the fused ``attention.qkv`` splits into ``to_q`` / ``to_k`` / ``to_v`` and ``attention.o`` becomes
-    ``to_out.0``. Dense tensors (norms, biases, the bf16-kept ``adaln_modulation``) cast to ``dtype``."""
+    """``(dense, quantized)`` in the diffusers module layout, with fused ``qkv`` split into ``to_q/k/v``."""
     check_cancelled = check_cancelled or (lambda: None)
     dense: dict = {}
     quantized: dict = {}
@@ -338,8 +316,7 @@ def _load_nf4_transformer(
     subfolder: str = "transformer",
     model_class: Any = None,
 ) -> Any:
-    """A vendor-layout -nf4 DiT (Ideogram 4.6, or an Ideogram 4 tower via ``model_class``) as bitsandbytes ``Linear4bit``
-    layers built from the stored NF4 states, as the official loader does, on the diffusers module layout."""
+    """Builds ``Linear4bit`` layers from the stored NF4 states of a vendor-layout -nf4 DiT."""
     import bitsandbytes as bnb
     import torch
 
@@ -410,7 +387,7 @@ def _load_nf4_transformer(
             f"ideogram nf4 remap left keys unmatched for {repo_id}/{subfolder}: "
             f"missing={real_missing[:8]} unexpected={unexpected[:8]}"
         )
-    # What diffusers' bitsandbytes loader stamps, so pipeline.to() / offload / the quant planner treat it as bnb.
+    # diffusers' bitsandbytes loader stamps these, so .to(), offload and the quant planner treat it as bnb.
     model.is_loaded_in_4bit = True
     try:
         from diffusers.quantizers.quantization_config import QuantizationMethod
@@ -435,8 +412,6 @@ def load_ideogram46_transformer(
     fp8_storage: bool = False,
     local_files_only: bool = False,
 ) -> Any:
-    """bf16 via ``from_pretrained``; vendor fp8 via the Ideogram 4 converter (same key / scale layout, optionally
-    kept as stored fp8 codes); NF4 via bitsandbytes."""
     check_cancelled = check_cancelled or (lambda: None)
     fmt = checkpoint_format(
         repo_id,
@@ -465,8 +440,7 @@ def load_ideogram46_transformer(
             local_files_only = local_files_only,
             **storage_kwargs,
         )
-    # The fp8 path ends in ``model.to(dtype)``, which rounds the fp32 RoPE ``inv_freq``; image positions start past
-    # 65536, where a bf16 table is far off. Rebuild it before any offload hook holds a reference.
+    # The fp8 path's .to(dtype) rounds the fp32 RoPE ``inv_freq``; rebuild it before offload hooks hold it.
     from .diffusion_init_buffers import restore_fp32_init_buffers
 
     restore_fp32_init_buffers(model, logger)
@@ -474,10 +448,7 @@ def load_ideogram46_transformer(
 
 
 def unwrap_text_encoder(encoder: Any) -> Any:
-    """The pipeline's ``Qwen3VLModel`` out of a ``Qwen3VLForConditionalGeneration`` (the hosted Qwen-Image-2.1 pre-cast
-    files build that class): its ``.model``, the same modules and weights. Studio's ``_unsloth*`` tags move to it, a
-    full reload unwraps again, and the weight-file tag is dropped (its tensor names carry the outer ``model.`` prefix),
-    so a release snapshots instead. Anything else comes back as is."""
+    """Returns the inner ``.model``, dropping the weight-file tag (its tensor names have an outer ``model.`` prefix)."""
     if encoder is None or not type(encoder).__name__.endswith("ForConditionalGeneration"):
         return encoder
     inner = getattr(encoder, "model", None)
@@ -507,8 +478,7 @@ def load_ideogram46_pipeline(
     fp8_storage: bool = False,
     local_files_only: bool = False,
 ) -> Any:
-    """Assemble ``Ideogram46Pipeline`` per component. ``text_encoder``: a ready (hosted pre-cast) encoder; else the
-    repo's own (bf16, vendor fp8 dequantised, or bitsandbytes NF4)."""
+    """``text_encoder``: a ready encoder; None loads the repo's own."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers
@@ -568,18 +538,16 @@ def load_ideogram46_pipeline(
     return pipe
 
 
-# "0": every call builds the block-diagonal attention mask, all True or not. "1": no card builds an all-True one.
+# "0" always builds the attention mask; "1" drops an all-True one on every card.
 FULL_SEGMENT_MASK_ENV = "UNSLOTH_IDEOGRAM46_DROP_FULL_MASK"
-# Cards whose images were compared with and without the all-True mask and are the same bit for bit. A T4 has no flash
-# attention, so both run one kernel. An L4 (sm_89) goes to flash without the mask, which changes the image slightly.
+# Cards whose images are bit-identical without the all-True mask; on an L4 flash attention changes them.
 _SAME_IMAGE_WITHOUT_MASK = ("Tesla T4",)
 _FULL_SEGMENT_HOOK = "_unsloth_full_segment_hook"
 _FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
 
 
 def _single_segment(module: Any, segment_ids: Any) -> bool:
-    """Whether every row is one segment (no padding), memoised: reading it syncs the card, and every step passes the
-    same tensor. Weak references, so no render's tensor outlives it or is copied into a multi-GPU replica."""
+    """Memoised because reading it syncs the card; weak references so no render's tensor outlives it."""
     version = "inference" if segment_ids.is_inference() else segment_ids._version
     memo = module.__dict__.setdefault(_FULL_SEGMENT_MEMO, [])
     for held, held_version, verdict in memo:
@@ -606,7 +574,7 @@ def _same_image_without_mask(device: Any) -> bool:
 
 
 def _call_devices(module: Any, device: Any) -> set:
-    """``device`` and every other card holding a block: a denoiser split over two cards runs attention on both."""
+    """A denoiser split over two cards runs attention on both."""
     devices = {device}
     for block in getattr(module, "layers", None) or ():
         weight = next(block.parameters(), None)
@@ -627,11 +595,7 @@ def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
 
 
 def install_full_segment_mask_drop(pipe: Any) -> bool:
-    """Pass no ``segment_ids`` when nothing is padded, on the cards in ``_SAME_IMAGE_WITHOUT_MASK``.
-
-    The mask would be all True, and it costs a packed_length^2 tensor that every attention call reads.
-    A batch of different prompt lengths is padded and keeps it. Outside ``forward``, so the CUDA graph key (which holds
-    the kwargs) separates the two. Vendored class only: diffusers' own reads ``segment_ids`` unconditionally."""
+    """Vendored class only: diffusers' own reads ``segment_ids`` unconditionally."""
     transformer = getattr(pipe, "transformer", None)
     if _full_segment_mask_setting() in ("0", "off", "false", "no"):
         return False
@@ -644,11 +608,7 @@ def install_full_segment_mask_drop(pipe: Any) -> bool:
 
 
 def track_packed_scopes(pipe: Any) -> None:
-    """Label each render's denoiser calls with its canvas (requested size + reference image sizes).
-
-    The transformer's ``hidden_states`` is [conditioning][image] (cond_len + grid_h * grid_w), so its length alone
-    follows the prompt; CUDA graphs seal a new prompt length per canvas (diffusion_cuda_graph._image_scope). The label
-    comes from ``check_inputs``, which every call runs first; ``encode_prompt`` is skipped on a prompt cache hit."""
+    """Labels denoiser calls by canvas in ``check_inputs``; ``encode_prompt`` is skipped on a prompt cache hit."""
     from .diffusion_cuda_graph import PACKED_CANVAS_ATTR
 
     transformer = getattr(pipe, "transformer", None)
@@ -669,7 +629,7 @@ def track_packed_scopes(pipe: Any) -> None:
     def check_inputs(*args: Any, **kwargs: Any) -> Any:
         label = None
         try:
-            # Keyword or positional: an unbindable call stays unlabelled (keys on its full shape, as before).
+            # An unbindable call stays unlabelled and keys on its full shape.
             bound = signature.bind_partial(*args, **kwargs).arguments
             refs = tuple(
                 tuple(tuple(getattr(image, "size", ())) for image in sample)

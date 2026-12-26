@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Worker teardown on a model switch waits on worker exit, not on fixed sleeps."""
 
 import inspect
 import multiprocessing as mp
@@ -287,15 +286,13 @@ def test_stalled_reader_is_abandoned_after_the_idle_grace(monkeypatch):
 
 
 def _write_partial_frame(replies):
-    """Writes the first 32 KiB of a 1 MiB frame directly, under one pipe buffer so the write never
-    blocks and a reader stays blocked in it; replies.put raced the shutdown drainer and flaked."""
+    """Write a partial frame under one pipe buffer, so it never blocks; replies.put raced the drainer."""
     payload = pickle.dumps({"type": "diffusion_frame", "request_id": "r1", "image": "x" * 1048576})
     writer = replies._writer
     if hasattr(writer, "_send"):
         writer._send(struct.pack("!i", len(payload)) + payload[: 32 * 1024])
     else:
-        # Windows PipeConnection has no raw write: send the frame through the feeder and keep the
-        # earlier wait for bytes on the pipe, so the caller does not exit before anything is sent.
+        # Windows PipeConnection has no raw write: use the feeder and wait for bytes before the caller exits.
         replies.put(pickle.loads(payload))
         assert replies._reader.poll(30)
 

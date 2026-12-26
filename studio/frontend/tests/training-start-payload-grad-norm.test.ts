@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Omitting max_grad_norm is the fix: MLX now honors an explicit value, so a hardcoded 0 would
-// override every UI run, and the optional field would still typecheck.
+// max_grad_norm must be omitted: MLX honors an explicit value, overriding every UI run.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -97,7 +96,7 @@ test("the payload leaves max_grad_norm unset so the backend default governs", ()
     false,
     "max_grad_norm must be absent, not null and not 0",
   );
-  // An explicit null would also pin "no clipping", so check the wire form.
+  // An explicit null would also pin "no clipping".
   assert.equal("max_grad_norm" in JSON.parse(JSON.stringify(payload)), false);
 });
 

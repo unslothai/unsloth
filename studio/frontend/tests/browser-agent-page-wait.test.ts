@@ -7,8 +7,7 @@ import { type PageWait, waitForPage } from "../src/features/browser/agent/page-w
 
 const QUIET = 350;
 
-/** A page on a fake clock: requests open from `start` to `end`, DOM changes at `mutations`. The status
- *  call answers as page-agent.ts does, counting open requests started at or after `since`. */
+/** `status` counts open requests started at or after `since`, as page-agent.ts does. */
 function page(requests: Array<{ start: number; end: number }>, mutations: number[] = []) {
   let now = 0;
   const wait = (since: number, maxMs: number, changingMaxMs: number): PageWait => ({
@@ -18,7 +17,6 @@ function page(requests: Array<{ start: number; end: number }>, mutations: number
       now += ms;
     },
     status: async () => {
-      // The command takes a moment to reach the page.
       now += 5;
       const pending = requests.filter((r) => r.start >= since && r.start <= now && now < r.end).length;
       const last = Math.max(-Infinity, ...mutations.filter((t) => t <= now));
@@ -30,7 +28,7 @@ function page(requests: Array<{ start: number; end: number }>, mutations: number
 }
 
 test("a request the action set off at once is waited for, though it started as the action went out", async () => {
-  // The click handler fetches synchronously: the request starts before the click's answer comes back.
+  // The click's fetch starts before the click's answer comes back.
   const p = page([{ start: 1003, end: 2500 }], [0]);
   p.at(1120);
   assert.equal(await waitForPage(p.wait(1000, 3000, 3000)), "settled");
@@ -73,7 +71,7 @@ test("a page that moves away hands back to the caller", async () => {
 });
 
 test("the DOM a slow response sets off still gets its quiet time after the request closes", async () => {
-  // The list's request is open past changingMaxMs; drawing it takes 100 ms after it lands.
+  // The request outlasts changingMaxMs; drawing takes 100 ms after it lands.
   const drawing = Array.from({ length: 6 }, (_, i) => 1500 + i * 20);
   const p = page([{ start: 0, end: 1500 }], [0, ...drawing]);
   assert.equal(await waitForPage(p.wait(0, 3000, 1000)), "settled");
@@ -81,7 +79,6 @@ test("the DOM a slow response sets off still gets its quiet time after the reque
 });
 
 test("a DOM quiet while a request was open is not read as settled the moment it closes", async () => {
-  // Nothing changes while the list loads; it is drawn 200 ms after its response lands.
   const p = page([{ start: 0, end: 800 }], [0, 1000]);
   assert.equal(await waitForPage(p.wait(0, 3000, 1000)), "settled");
   assert.ok(p.now() >= 1000 + QUIET, `read at ${p.now()}, before the list was drawn`);

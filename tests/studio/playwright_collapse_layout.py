@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measures whether a collapsible toggle's forced layout grows with document size, not the pane."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,17 +34,15 @@ SMOKE_ENTRY = "smoke-collapse-layout-main.tsx"
 
 ARMS = ("radix-height", "radix-grid", "unmeasured-grid", "reasoning")
 
-# The flag is build-time, so read it from the source vite serves and record it with the numbers.
+# The flag is build-time, so read it from the source vite serves.
 FLAG_SOURCE = FRONTEND / "src" / "components" / "assistant-ui" / "thread-feature-flags.ts"
 
-# Two sizes because the claim is about scaling; layout objects are roughly 40x the row count.
+# Two sizes because the claim is about scaling.
 DEFAULT_FILLERS = (200, 5000)
 DEFAULT_PANE_PARAGRAPHS = int(os.environ.get("SMOKE_COLLAPSE_PANE_PARAGRAPHS", "40"))
 DEFAULT_CYCLES = int(os.environ.get("SMOKE_COLLAPSE_CYCLES", "6"))
-# Throttling scales both sides equally; kept only as a knob for very fast hosts.
 DEFAULT_THROTTLE = int(os.environ.get("SMOKE_COLLAPSE_THROTTLE", "1"))
 
-# The pane animates for 200ms; measurements wait past it.
 SETTLE_MS = 400
 # Deliberately inside the 200ms transition.
 MIDFLIGHT_GROW_DELAY_MS = 60
@@ -54,7 +50,7 @@ GROW_PARAGRAPHS = 20
 STACK_FRAMES_KEPT = 4
 READY_TIMEOUT_MS = 180_000
 
-# Match on event name and record the category, so an upstream recategorisation shows up, not a zero.
+# Match by event name and record the category, so recategorisation is visible.
 TRACE_CATEGORIES = (
     "devtools.timeline",
     "disabled-by-default-devtools.timeline",
@@ -62,7 +58,7 @@ TRACE_CATEGORIES = (
     "blink.user_timing",
 )
 
-# Toggle inside one evaluate so Playwright hit-testing and round trips stay out of the trace window.
+# Toggle in one evaluate to keep Playwright round trips out of the trace.
 TOGGLE_CYCLES_JS = """
 async ([cycles, settleMs]) => {
   const trigger = () => document.querySelector('[data-probe="trigger"]');
@@ -90,14 +86,14 @@ CLICK_TRIGGER_JS = """
 }
 """
 
-# __probeReady is set from module scope even when the arm threw during render.
+# __probeReady is set even when the arm threw during render.
 ARM_DRIVABLE_JS = """
 () => Boolean(document.querySelector('[data-probe="trigger"]'))
     && typeof window.__probeGrow === "function"
     && typeof window.__probeReset === "function"
 """
 
-# A height animated to a toggle-time value clips later content; `1fr` re-resolves every frame.
+# A height fixed at toggle time clips later content; `1fr` re-resolves every frame.
 PANE_SNAPSHOT_JS = """
 () => {
   const content = document.querySelector('[data-probe="content"]');
@@ -126,8 +122,6 @@ def info(message: str) -> None:
 
 
 def reasoning_flag_in_source() -> bool | None:
-    """Returns None when the file is unreadable or SMOKE_BASE_URL serves someone else's tree."""
-    # An external bundle was built elsewhere, so the local flag source says nothing about it.
     if _EXTERNAL:
         return None
     try:
@@ -148,7 +142,7 @@ def delta(before: dict[str, float], after: dict[str, float], name: str) -> float
 
 
 def start_tracing(cdp) -> list[dict]:
-    """ReportEvents mode delivers nothing until Tracing.end, so the returned list stays empty until then."""
+    """The returned list stays empty until Tracing.end."""
     collected: list[dict] = []
     cdp.on("Tracing.dataCollected", lambda payload: collected.extend(payload.get("value") or []))
     cdp.send(
@@ -171,7 +165,7 @@ def stop_tracing(
     *,
     timeout_s: float = 60.0,
 ) -> list[dict]:
-    """Waits for Tracing.tracingComplete; sleep would not dispatch CDP events, so use wait_for_timeout."""
+    """sleep would not dispatch CDP events, so use wait_for_timeout."""
     done = {"seen": False}
     cdp.on("Tracing.tracingComplete", lambda _payload: done.__setitem__("seen", True))
     cdp.send("Tracing.end")
@@ -184,13 +178,12 @@ def stop_tracing(
 
 
 def _frame_label(frame: dict) -> str:
-    """Drops the dev server URL and cache-busting ?v= query so file:line stays visible in a table."""
     url = str(frame.get("url") or "?").split("?")[0].rsplit("/", 1)[-1]
     return f"{frame.get('functionName') or '(anonymous)'} {url}:{frame.get('lineNumber', '?')}"
 
 
 def summarise_layouts(events: list[dict]) -> dict:
-    """Only forced layouts carry a stackTrace, so an all-zero forced column means categories are missing."""
+    """Only forced layouts carry a stackTrace; all zeros means categories are missing."""
     durations: list[float] = []
     forced_durations: list[float] = []
     dirty: list[int] = []
@@ -220,7 +213,7 @@ def summarise_layouts(events: list[dict]) -> dict:
             total.append(begin["totalObjects"])
             if stack:
                 forced_total.append(begin["totalObjects"])
-        # The top frame is an anonymous dependency callee; the layout-effect frame is a few down.
+        # The top stack frame is an anonymous callee, so keep a few.
         if stack:
             sources.add(" <- ".join(_frame_label(frame) for frame in stack[:STACK_FRAMES_KEPT]))
         scope = begin.get("partialLayout")
@@ -250,7 +243,6 @@ def summarise_layouts(events: list[dict]) -> dict:
 
 
 def grow_probe(page) -> dict:
-    """Grows an open pane twice, settled and mid-animation, to catch a height captured at toggle time."""
     page.evaluate(CLICK_TRIGGER_JS)
     page.wait_for_timeout(SETTLE_MS)
     settled_before = page.evaluate(PANE_SNAPSHOT_JS)
@@ -278,7 +270,7 @@ def grow_probe(page) -> dict:
 
 
 def run_cell(context, arm: str, fillers: int, options: argparse.Namespace) -> dict:
-    """Each cell gets a fresh page, since Performance.getMetrics is cumulative per page."""
+    """Fresh page per cell: Performance.getMetrics is cumulative per page."""
     url = (
         f"{BASE}/{SMOKE_PAGE}?arm={arm}&fillers={fillers}"
         f"&paneParagraphs={options.pane_paragraphs}"
@@ -314,11 +306,10 @@ def run_cell(context, arm: str, fillers: int, options: argparse.Namespace) -> di
 
         cdp = context.new_cdp_session(page)
         cdp.send("Performance.enable")
-        # Throttle after load so the page build is never throttled.
         if options.throttle > 1:
             cdp.send("Emulation.setCPUThrottlingRate", {"rate": options.throttle})
 
-        # Discard one cycle: the first open mounts and styles the content, which would dominate.
+        # Discard one cycle: the first open mounts and styles the content.
         page.evaluate(TOGGLE_CYCLES_JS, [1, SETTLE_MS])
 
         collected = start_tracing(cdp)
@@ -374,7 +365,6 @@ def render_table(cells: list[dict]) -> str:
 
 
 def render_scaling(cells: list[dict]) -> str:
-    """Compares small and large document sizes per arm, read on the forced layouts, not the totals."""
     by_arm: dict[str, list[dict]] = {}
     for cell in cells:
         by_arm.setdefault(cell["arm"], []).append(cell)
@@ -405,8 +395,6 @@ def render_scaling(cells: list[dict]) -> str:
 
 
 def render_forced_sources(cells: list[dict]) -> str:
-    """Where the forced layouts came from, so a surprising row can be attributed rather than
-    argued about. On the Radix arms this is the collapsible's layout effect."""
     seen: dict[str, set[str]] = {}
     for cell in cells:
         for source in cell["trace"]["forced_layout_sources"]:
@@ -437,7 +425,7 @@ def _px(value) -> str:
 
 
 def collect_failures(report: dict) -> list[str]:
-    """Reports harness failures only, never timing: a run that measured nothing must not look clean."""
+    """Harness failures only, never timing."""
     failures: list[str] = []
     cells = report["cells"]
     if not cells:
@@ -475,7 +463,7 @@ def collect_failures(report: dict) -> list[str]:
                 "the streaming check measured nothing"
             )
 
-    # The forced column needs the disabled-by-default stack category; radix-height cannot legitimately read zero.
+    # radix-height always forces layout, so all zeros means the stack category is missing.
     ran_radix_height = [cell for cell in cells if cell["arm"] == "radix-height"]
     if ran_radix_height and not any(cell["trace"]["forced_layouts"] for cell in cells):
         failures.append(
@@ -582,7 +570,7 @@ def run(options: argparse.Namespace) -> dict:
     }
     with sync_playwright() as p:
         browser = p.chromium.launch(headless = not options.headful, args = chromium_launch_args())
-        # Fixed viewport: row height depends on wrapping, so a varying width would move the layout-object count.
+        # Fixed viewport: width changes wrapping and so the layout-object count.
         context = browser.new_context(viewport = {"width": 1200, "height": 900})
         try:
             for arm in options.arms:

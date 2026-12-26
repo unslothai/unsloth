@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only an MLX load resolves the context triple; WSL rows mirror Linux rather than testing it."""
-
 from __future__ import annotations
 
 import ast
@@ -32,12 +30,11 @@ import routes.inference as routes_inference  # noqa: E402
 
 WORKER_SOURCE = (STUDIO_BACKEND / "core" / "inference" / "worker.py").read_text(encoding = "utf-8")
 HARDWARE_PACKAGE = STUDIO_BACKEND / "utils" / "hardware"
-# Re-seated at the top of every spoof so a later cell does not build on the previous fake.
+# Restored before every spoof so a later cell does not build on the previous fake.
 _REAL_TORCH = sys.modules.get("torch")
 
 
 def _code_without_comments(path: Path) -> str:
-    """Comments removed, string literals kept, so a WSL discriminator string stays visible."""
     text = path.read_text(encoding = "utf-8")
     return "".join(
         token.string if token.type != tokenize.COMMENT else ""
@@ -46,10 +43,9 @@ def _code_without_comments(path: Path) -> str:
 
 
 def _load_sibling(name: str, path: Path):
-    """Loads by path: tests/studio and studio/backend/tests are unpackaged, so neither imports the other."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    # Registered before execution: @dataclass resolves annotations via sys.modules.
+    # Register before exec: @dataclass resolves annotations via sys.modules.
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
@@ -65,7 +61,7 @@ _DISPATCH = _load_sibling(
 )
 
 OS_KEYS = _OS_MATRIX.OS_KEYS
-# "amd" is the ROCm wheel shape; the Radeon wheel without torch.version.hip is a row below.
+# "amd" is the ROCm wheel shape.
 VENDORS = ("nvidia", "amd", "cpu")
 CELLS = [(os_key, vendor) for os_key in OS_KEYS for vendor in VENDORS]
 CELL_IDS = [f"{os_key}-{vendor}" for os_key, vendor in CELLS]
@@ -73,8 +69,6 @@ CELL_IDS = [f"{os_key}-{vendor}" for os_key, vendor in CELLS]
 
 @dataclass(frozen = True)
 class Expectation:
-    """What one cell must produce. ``real`` records whether the cell can be booted."""
-
     device: str
     is_rocm: bool
     mlx_selected: bool
@@ -91,7 +85,7 @@ _NOT_A_REAL_CELL = (
     "macOS build. Kept as an expectation about the detector's ordering, not a machine."
 )
 
-# A CPU-only wheel and an unusable CUDA build are not "no_gpu" (see _chat_only_reason).
+# A CPU-only wheel and an unusable CUDA build report reasons other than "no_gpu".
 _CPU_ONLY_REASONS = ("no_gpu", "torch_cpu_build", "torch_cuda_unavailable")
 
 EXPECTED: dict[tuple[str, str], Expectation] = {
@@ -166,7 +160,6 @@ EXPECTED: dict[tuple[str, str], Expectation] = {
 
 
 def _devices_for(vendor: str) -> list:
-    """The enumerated device list a vendor's torch reports."""
     if vendor == "cpu":
         return []
     if vendor == "nvidia":
@@ -176,7 +169,7 @@ def _devices_for(vendor: str) -> list:
 
 @pytest.fixture
 def spoof_cell(monkeypatch, spoof_hardware):
-    """Fake torch is installed last so it shadows the real one for the detector's import."""
+    """Fake torch goes in last to shadow the real one for the detector's import."""
 
     def _apply(
         os_key: str,
@@ -216,7 +209,7 @@ def spoof_cell(monkeypatch, spoof_hardware):
         for var in ("ZE_AFFINITY_MASK", "UNSLOTH_FORCE_XPU", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(var, raising = False)
         hw = _DISPATCH._import_studio_hardware_module()
-        # The real sysctl answers hw.optional.arm64=1 on an Apple Silicon runner, turning a spoofed Intel Mac into Rosetta.
+        # A real sysctl on Apple Silicon would turn a spoofed Intel Mac into Rosetta.
         monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)
         return hw
 
@@ -225,13 +218,11 @@ def spoof_cell(monkeypatch, spoof_hardware):
 
 @pytest.fixture
 def spoof_hardware(monkeypatch):
-    """``test_hardware_dispatch_matrix``'s fixture, bound to this module's monkeypatch."""
     return _DISPATCH.spoof_hardware.__wrapped__(monkeypatch)
 
 
 @pytest.mark.parametrize(("os_key", "vendor"), CELLS, ids = CELL_IDS)
 def test_detected_device_per_cell(os_key, vendor, spoof_cell):
-    """Each cell resolves to the DeviceType recorded above, with a healthy MLX stack."""
     expected = EXPECTED[(os_key, vendor)]
     hw = spoof_cell(os_key, vendor)
     device = hw.detect_hardware()
@@ -250,7 +241,6 @@ def test_detected_device_per_cell(os_key, vendor, spoof_cell):
 
 @pytest.mark.parametrize(("os_key", "vendor"), CELLS, ids = CELL_IDS)
 def test_mlx_backend_selection_per_cell(os_key, vendor, spoof_cell):
-    """Selection is the worker's own DEVICE == DeviceType.MLX check, pinned as the whole condition below."""
     expected = EXPECTED[(os_key, vendor)]
     hw = spoof_cell(os_key, vendor)
     hw.detect_hardware()
@@ -262,7 +252,6 @@ def test_mlx_backend_selection_per_cell(os_key, vendor, spoof_cell):
 
 
 def test_worker_selects_mlx_on_device_type_alone():
-    """Parsed with ast: a grep for DeviceType.MLX would match the import and a comment, not the guard."""
     tree = ast.parse(WORKER_SOURCE)
     guards = []
     for node in ast.walk(tree):
@@ -282,12 +271,10 @@ def test_worker_selects_mlx_on_device_type_alone():
 
 
 _MLX_MODEL = SimpleNamespace(args = SimpleNamespace(max_position_embeddings = 131072))
-# Unsloth writes only the served length onto a transformers model.
 _TORCH_MODEL = SimpleNamespace(max_seq_length = 4096)
 
 
 def _model_info_for(mlx_selected: bool, requested: int) -> dict:
-    """Both branches call the shipped resolvers, so the test cannot drift from what serving publishes."""
     if mlx_selected:
         served, native, ceiling = MLXInferenceBackend._resolve_context_lengths(
             None, _MLX_MODEL, requested
@@ -316,7 +303,6 @@ class _FakeOrchestrator:
 @pytest.mark.parametrize(("os_key", "vendor"), CELLS, ids = CELL_IDS)
 @pytest.mark.parametrize("requested", [0, 8192], ids = ["auto", "pinned"])
 def test_context_triple_reported_per_cell(os_key, vendor, requested, spoof_cell, monkeypatch):
-    """The triple reaches /v1/models only on the MLX cell; a loss at any of three seams looks identical."""
     expected = EXPECTED[(os_key, vendor)]
     hw = spoof_cell(os_key, vendor)
     hw.detect_hardware()
@@ -332,8 +318,6 @@ def test_context_triple_reported_per_cell(os_key, vendor, requested, spoof_cell,
         assert mirrored["max_context_length"] == 131072
         assert mirrored["requested_context_length"] == requested
     else:
-        # 4096 under both requests: the request is only runtime_context_length's fallback, so
-        # the attached length wins.
         assert mirrored["context_length"] == 4096
         assert mirrored["native_context_length"] is None
         assert mirrored["max_context_length"] is None
@@ -360,8 +344,6 @@ def test_context_triple_reported_per_cell(os_key, vendor, requested, spoof_cell,
 
 
 def test_only_the_mlx_backend_resolves_a_native_window():
-    """Only MLX resolves a native window; inference.py publishes context_length alone, so others
-    withhold it."""
     assert runtime_context_length(_MLX_MODEL, 8192) == 8192
     served, native, ceiling = MLXInferenceBackend._resolve_context_lengths(None, _MLX_MODEL, 0)
     assert (served, native, ceiling) == (131072, 131072, 131072)
@@ -369,7 +351,6 @@ def test_only_the_mlx_backend_resolves_a_native_window():
 
 
 def test_wsl_is_indistinguishable_from_linux_in_the_detector():
-    """Nothing in utils/hardware tells WSL from Linux; WSL discrimination lives in llama_cpp.py instead."""
     # Not the bare token "WSL": hardware.py mentions it in comments.
     markers = (
         "WSL_DISTRO_NAME",
@@ -397,7 +378,6 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
 
 @pytest.mark.parametrize("vendor", VENDORS)
 def test_wsl_row_equals_the_linux_row(vendor, spoof_cell):
-    """Measured, not merely argued: the two rows produce the same verdict."""
     hw = spoof_cell("linux", vendor)
     hw.detect_hardware()
     linux = (hw.DEVICE, hw.IS_ROCM, hw.CHAT_ONLY, hw.CHAT_ONLY_REASON)
@@ -407,7 +387,6 @@ def test_wsl_row_equals_the_linux_row(vendor, spoof_cell):
 
 
 def test_windows_on_arm_with_a_healthy_mlx_stack_is_still_cpu(spoof_cell):
-    """is_apple_silicon ANDs Darwin with arm64, so Windows-on-ARM with MLX still lands on CPU."""
     hw = spoof_cell("windows", "cpu", machine = "arm64", mlx = True)
     assert hw.detect_hardware() == hw.DeviceType.CPU
     assert hw.is_apple_silicon() is False
@@ -415,7 +394,7 @@ def test_windows_on_arm_with_a_healthy_mlx_stack_is_still_cpu(spoof_cell):
 
 
 def test_the_apple_silicon_gate_is_a_conjunction():
-    """Source-level, because the runtime answer cannot distinguish AND from OR here."""
+    """Source-level: the runtime answer cannot tell AND from OR here."""
     source = (HARDWARE_PACKAGE / "hardware.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     (gate,) = [
@@ -431,7 +410,6 @@ def test_the_apple_silicon_gate_is_a_conjunction():
 
 
 def test_apple_silicon_without_the_mlx_stack_falls_to_chat_only(spoof_cell):
-    """The macos/cpu cell's other half: Darwin + arm64 with no usable stack is CPU."""
     hw = spoof_cell("macos", "cpu", mlx = False)
     assert hw.detect_hardware() == hw.DeviceType.CPU
     assert hw.is_apple_silicon() is True
@@ -439,7 +417,6 @@ def test_apple_silicon_without_the_mlx_stack_falls_to_chat_only(spoof_cell):
 
 
 def test_intel_mac_is_not_an_mlx_host(spoof_cell):
-    """x86_64 Darwin: the second impossible-on-macOS shape, and a real machine."""
     hw = spoof_cell("macos", "cpu", machine = "x86_64", mlx = True)
     assert hw.detect_hardware() == hw.DeviceType.CPU
     assert hw.is_apple_silicon() is False
@@ -447,7 +424,6 @@ def test_intel_mac_is_not_an_mlx_host(spoof_cell):
 
 
 def test_amd_sdk_wheel_reaches_is_rocm_without_version_hip(monkeypatch, spoof_hardware):
-    """AMD SDK wheels leave torch.version.hip unset; IS_ROCM is read from torch.__version__ instead."""
     spoof_hardware(
         _DISPATCH.HardwareProfile(
             name = "windows-amd-sdk",
@@ -479,7 +455,6 @@ def test_amd_sdk_wheel_reaches_is_rocm_without_version_hip(monkeypatch, spoof_ha
 
 
 def test_every_cell_in_the_product_has_an_expectation():
-    """No cell may be quietly dropped, and every impossible one must say so."""
     assert set(EXPECTED) == set(CELLS)
     unreal = {cell for cell, exp in EXPECTED.items() if not exp.real}
     assert unreal == {("macos", "nvidia"), ("macos", "amd")}

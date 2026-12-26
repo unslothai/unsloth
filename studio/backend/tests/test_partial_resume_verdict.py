@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offer Resume only for partials that can be reopened; the installed hub version alone cannot tell."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,7 @@ NONCE_PARTIAL = f"{BLOB}.deadbeef{hf_cache_state.INCOMPLETE_SUFFIX}"
 
 @pytest.fixture
 def cache(monkeypatch, tmp_path):
-    """A legacy huggingface_hub is installed, so only the per-file check can reject a partial."""
+    """A legacy huggingface_hub, so only the per-file check can reject a partial."""
     root = tmp_path / "hub"
     entry = root / "models--Org--Model"
     (entry / "blobs").mkdir(parents = True)
@@ -40,7 +38,6 @@ def cache(monkeypatch, tmp_path):
 
 
 def _record(transport: str, entry: Path):
-    """A worker leaves a manifest and a marker naming the writer of its partial."""
     download_manifest.write_manifest(
         "model",
         "Org/Model",
@@ -62,7 +59,7 @@ def test_a_reopenable_http_partial_can_be_resumed(cache):
 
 
 def test_a_nonce_partial_cannot_be_resumed_by_any_writer(cache):
-    """Version-only check resumed HTTP partials on hub<=1.17; 1.18+ nonce partial is purged."""
+    """huggingface_hub 1.18+ purges a nonce partial, so a version check is not enough."""
     _record("http", cache)
     _partial(cache, NONCE_PARTIAL)
     assert partial_resume_available("model", "Org/Model", "Q4_K_M") is False
@@ -80,7 +77,6 @@ def test_a_row_with_no_partial_left_has_nothing_to_resume(cache):
 
 
 def test_a_writer_that_cannot_reopen_anything_never_promises_a_resume(cache, monkeypatch):
-    """With hub >= 1.18 the refetch starts from zero, so even a legacy-named partial is litter."""
     monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda _root = None: False)
     _record("http", cache)
     _partial(cache, LEGACY_PARTIAL)
@@ -88,15 +84,11 @@ def test_a_writer_that_cannot_reopen_anything_never_promises_a_resume(cache, mon
 
 
 def test_an_unmarked_partial_is_not_resumable(cache):
-    """No manifest and no marker: nothing attributes the partial to a writer that resumes."""
     _partial(cache, LEGACY_PARTIAL)
     assert partial_resume_available("model", "Org/Model", "Q4_K_M") is False
 
 
 def test_a_siblings_resumable_partial_does_not_speak_for_this_one(cache):
-    """Two quants of one repo: this one's partial is nonce-named and doomed, the sibling's is
-    reopenable. The blob scan behind is_resumable_partial is repo-wide, so the sibling's bytes
-    must not answer for this row."""
     _record("http", cache)
     _partial(cache, NONCE_PARTIAL)
     sibling = "b" * 64
@@ -118,7 +110,6 @@ COMPANION = "c" * 64
 
 
 def _record_with_companion(transport: str, entry: Path):
-    """A vision quant: its own shard plus the shared mmproj, which every sibling downloads."""
     download_manifest.write_manifest(
         "model",
         "Org/Model",
@@ -133,7 +124,7 @@ def _record_with_companion(transport: str, entry: Path):
 
 
 def test_a_companion_partial_from_another_transport_is_not_a_resume(cache):
-    """Governed by .transport.companion, not this marker; an HTTP run purges it, so no Resume."""
+    """The companion follows .transport.companion; an HTTP run purges a xet partial."""
     _record_with_companion("http", cache)
     download_registry._write_companion_marker(cache, "xet")
     _partial(cache, f"{COMPANION}{hf_cache_state.INCOMPLETE_SUFFIX}")
@@ -154,14 +145,10 @@ def test_an_unmarked_companion_partial_is_not_a_resume(cache):
 
 
 def test_the_variants_own_partial_still_decides_for_the_variant(cache):
-    """A disagreeing companion says nothing of the main shard; the variant's marker decides."""
     _record_with_companion("http", cache)
     download_registry._write_companion_marker(cache, "xet")
     _partial(cache, LEGACY_PARTIAL)
     assert partial_resume_available("model", "Org/Model", "Q4_K_M") is True
-
-
-# Case-sensitive FSs hold models--Org--Model beside models--org--model; judge each dir alone.
 
 
 @pytest.fixture
@@ -215,7 +202,6 @@ def test_a_partial_and_its_own_directorys_marker_still_resume(split_cache):
 
 @pytest.fixture
 def two_roots(monkeypatch, tmp_path):
-    """The active hub cache plus a remembered one, both holding the same repo."""
     active = tmp_path / "hub"
     previous = tmp_path / "old" / "hub"
     for root in (active, previous):
@@ -252,9 +238,6 @@ def _record_in(
 
 
 def test_another_roots_partial_does_not_vouch_for_this_row(two_roots):
-    """The displayed row lives in the remembered cache and its partial is nonce-named, so
-    nothing can reopen it. The active root's legacy partial for the same repo must not be
-    what turns this row into "Resume with HTTP to keep the progress you already have"."""
     active, previous = two_roots
     _record_in(active, "http", None)
     _partial(active, LEGACY_PARTIAL)
@@ -265,7 +248,6 @@ def test_another_roots_partial_does_not_vouch_for_this_row(two_roots):
 
 
 def test_a_remembered_roots_own_partial_still_resumes(two_roots):
-    """A remembered root's partial still resumes though the active root is empty; bytes reopen."""
     active, previous = two_roots
     _record_in(previous, "http", "Q4_K_M")
     _partial(previous, LEGACY_PARTIAL)

@@ -4,10 +4,8 @@
 import { isTauri } from "@/lib/api-base";
 import { holdHoliday } from "./hold.ts";
 
-/** Sent by src-tauri/src/window_visibility.rs, only on Windows: the other webviews hide a covered page themselves. */
 const COVERED_EVENT = "main-window-covered";
 
-/** Hold the decorations still while other windows cover all of the desktop app's window. */
 export function followWindowCover(): () => void {
   if (!(isTauri && /Windows/.test(navigator.userAgent))) {
     return () => undefined;
@@ -31,13 +29,12 @@ export function followWindowCover(): () => void {
       return;
     }
     unlisten = off;
-    // A page that loads while covered missed the event; one that comes before the answer is newer than it.
+    // An event arriving first is newer than this answer.
     const covered = await invoke<boolean>("main_window_covered");
     if (!(stopped || heard)) {
       holdHoliday(covered);
     }
   };
-  // Without an answer the decorations just keep moving.
   follow().catch(() => undefined);
   return () => {
     stopped = true;

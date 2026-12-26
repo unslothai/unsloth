@@ -753,7 +753,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     <div
       ref={anchorRef}
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
-      // Sticky top-1/2 measures below the viewport's top padding; take half back to centre on the page.
+      // Sticky top-1/2 sits below the viewport's top padding; take half back to centre.
       className="aui-turn-navigator-anchor pointer-events-none select-none sticky top-[calc(50%_-_var(--thread-header-offset,1rem)/2)] z-10 h-0 w-full shrink-0"
     >
       <div

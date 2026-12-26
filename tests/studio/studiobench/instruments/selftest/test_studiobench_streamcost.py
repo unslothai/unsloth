@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs the shipped streamcost.js under node, since a Python port would drift; skips without node."""
+"""Runs the shipped streamcost.js under node, since a Python port would drift."""
 
 from __future__ import annotations
 
@@ -53,7 +53,6 @@ setTimeout(() => {
 """
 
 
-# Same file, driven through the ordering where a window closes before the chain's macrotask.
 PENDING_HARNESS_JS = r"""
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8");
@@ -95,7 +94,6 @@ if (readWhilePending) {
 """
 
 
-# Same file, driven through one decode() of a whole batched read.
 BATCH_HARNESS_JS = r"""
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8");
@@ -223,7 +221,6 @@ BURST_CHAIN_MS = 40.0
 
 
 def test_a_burst_still_in_flight_at_the_window_close_is_charged_to_that_window():
-    """A burst still in flight at window close must be charged to that window, not dropped by reset()."""
     out = burst_across_a_window_close(BURST_CHAIN_MS, read_while_pending = True)
 
     assert out["first"]["delta_task_ms"] >= BURST_CHAIN_MS * 0.9, (
@@ -237,9 +234,6 @@ def test_a_burst_still_in_flight_at_the_window_close_is_charged_to_that_window()
 
 
 def test_a_burst_whose_chain_has_already_closed_is_charged_once():
-    """THE CONTROL, and it passes with or without the flush: the ordinary ordering, where the
-    chain reaches its macrotask before the window closes, must keep charging exactly once."""
-
     out = burst_across_a_window_close(BURST_CHAIN_MS, read_while_pending = False)
 
     assert out["first"]["delta_task_ms"] >= BURST_CHAIN_MS * 0.9, out
@@ -251,7 +245,6 @@ MAX_SSE_CHUNK_CHARS = 65536
 
 
 def test_a_batched_sse_read_above_the_decoder_scan_bound_is_still_detected():
-    """Batched SSE reads over MAX_SSE_CHUNK_CHARS are detected; stalls make them largest."""
     out = one_decoded_batch("batch-over", BURST_CHAIN_MS)
 
     assert out["decoded_chars"] > MAX_SSE_CHUNK_CHARS, out
@@ -264,9 +257,6 @@ def test_a_batched_sse_read_above_the_decoder_scan_bound_is_still_detected():
 
 
 def test_a_batched_sse_read_below_the_decoder_scan_bound_is_detected_too():
-    """THE CONTROL, and it passes with or without the fix: the same batch, built to sit under the
-    bound, is the path that always worked and may not be broken by widening the one above it."""
-
     out = one_decoded_batch("batch-under", BURST_CHAIN_MS)
 
     assert out["decoded_chars"] < MAX_SSE_CHUNK_CHARS, out
@@ -275,7 +265,6 @@ def test_a_batched_sse_read_below_the_decoder_scan_bound_is_detected_too():
 
 
 def test_a_decoded_blob_above_the_scan_bound_is_still_kept_out_of_the_detector():
-    """A decoded blob above the scan bound must stay out of the detector, or it is charged as a stream."""
     out = one_decoded_batch("blob", BURST_CHAIN_MS)
 
     assert out["decoded_chars"] > MAX_SSE_CHUNK_CHARS, out
@@ -286,7 +275,6 @@ def test_a_decoded_blob_above_the_scan_bound_is_still_kept_out_of_the_detector()
 
 
 def test_a_stall_longer_than_the_idle_gap_is_still_charged_to_the_stream():
-    """A stall longer than IDLE_GAP_MS is charged to the stream, not judged by the idle state at its end."""
     stall_ms = IDLE_GAP_MS + 400
     out = drain_after_stall(stall_ms)
     assert out["streaming_observed"] is True
@@ -295,7 +283,6 @@ def test_a_stall_longer_than_the_idle_gap_is_still_charged_to_the_stream():
 
 
 def test_a_stall_shorter_than_the_idle_gap_is_charged_too():
-    """The case that always worked, kept so the fix above cannot be undone by loosening it."""
     stall_ms = 300
     out = drain_after_stall(stall_ms)
     assert out["streaming_ms"] >= stall_ms * 0.9, out
@@ -307,7 +294,6 @@ class _FakeCell:
 
 
 def test_overhead_is_reported_per_cell_and_not_accumulated_across_them():
-    """Overhead must reset per cell; a running total would climb with the rung and look like growth."""
     inst = StreamCostInstrument()
 
     inst.start_cell(_FakeCell())
@@ -326,9 +312,9 @@ class _FakeWindow:
 
 
 class _FakeStreamCostPage:
-    """Mirrors streamcost.js: read() snapshots then resets overheadMs, so driver call order matters."""
+    """Mirrors streamcost.js: read() resets overheadMs, so call order matters."""
 
-    # querySelectorAll scans the whole document, so this is the cost that grows with rung.
+    # querySelectorAll scans the whole document, so this cost grows with rung.
     SCAN_MS = 3.9
 
     def __init__(self) -> None:
@@ -355,7 +341,6 @@ class _FakeStreamCostPage:
 
 
 def test_the_close_side_reply_scan_is_counted_in_the_declared_overhead():
-    """The close-side forced reply scan must be counted in overhead_ms, not lost to the next reset."""
     inst = StreamCostInstrument()
     page = _FakeStreamCostPage()
     inst.start_cell(_FakeCell())
@@ -373,7 +358,6 @@ def test_the_close_side_reply_scan_is_counted_in_the_declared_overhead():
 
 
 def test_the_close_side_drain_does_not_disturb_the_window_s_own_reading():
-    """The scan is harvested AFTER the window's numbers are taken, so it cannot move them."""
     inst = StreamCostInstrument()
     inst.start_cell(_FakeCell())
     inst.page = _FakeStreamCostPage()
@@ -387,7 +371,6 @@ def test_the_close_side_drain_does_not_disturb_the_window_s_own_reading():
 
 
 def test_a_half_open_window_does_not_leak_its_open_reading_into_the_next_cell():
-    """`_chars_open` is per window: a cell that died mid-window must not seed the next window."""
     inst = StreamCostInstrument()
     inst.start_cell(_FakeCell())
     inst._chars_open = 12345

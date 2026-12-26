@@ -24,7 +24,7 @@ async function readQuant(
   }
 }
 
-/** Quant on disk: true / false, null when unknown. Hub asked only if disk does not show it complete. */
+/** null means unknown, not absent. */
 export async function quantOnDisk(
   quant: string,
   list: (localOnly: boolean) => Promise<readonly VariantRow[]>,

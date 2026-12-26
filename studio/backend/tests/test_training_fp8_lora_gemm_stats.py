@@ -76,8 +76,7 @@ def _core(stats):
 
 
 def _needs_trainer():
-    # A submodule, with ImportError: other files stub `unsloth` as a plain module, and an install without
-    # unsloth_zoo raises ImportError (not ModuleNotFoundError) from the package init.
+    # unsloth may be stubbed, or raise ImportError without zoo.
     pytest.importorskip("unsloth.models.loader", exc_type = ImportError)
     pytest.importorskip("trl", exc_type = ImportError)
 

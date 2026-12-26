@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The desktop picker returns long Windows paths with `\\?\`.
+// Picker adds \\?\ prefix.
 function folderKey(path: string): string {
   const plain = path
     .replace(/^\\\\\?\\UNC\\/i, "\\\\")

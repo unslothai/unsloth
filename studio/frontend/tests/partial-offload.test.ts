@@ -232,7 +232,6 @@ test("the advice does not promise that a smaller quantization fits", () => {
 });
 
 test("the notice says how much of the weights is on the GPU and on the CPU", () => {
-  // A T4 load of a 27B: CUDA0 12677.16 MiB, CPU_Mapped 5833.19 MiB.
   assert.match(
     offloadWarning({ offloaded: 45, total: 66, gpuWeightsMib: 12677.16, hostWeightsMib: 5833.19 })
       ?.description ?? "",
@@ -269,7 +268,6 @@ test("missing or nonsense weight figures leave the notice as it was", () => {
 });
 
 test("expert weights the fit kept on the CPU are stated, not warned about", () => {
-  // gemma-4-26B-A4B Q8_0 on a 3090: llama.cpp logs "offloaded 31/31" with seven layers' experts in CUDA_Host.
   const spill = {
     offloaded: 31,
     total: 31,
@@ -292,7 +290,6 @@ test("expert weights the fit kept on the CPU are stated, not warned about", () =
 });
 
 test("a lookup table read from disk is not counted as weights on the CPU", () => {
-  // DeepSeek-V4.1-Flash-1214 UD-IQ1_S on a 32 GB card.
   const spill = { offloaded: 41, total: 41, overflowLayers: 37, gpuWeightsMib: 14500, hostWeightsMib: 207671.9 };
   assert.match(
     expertSpillNote({ ...spill, diskTableMib: 105471 }) ?? "",
@@ -307,7 +304,6 @@ test("only a spill nobody chose, on an otherwise full load, gets the expert note
   assert.equal(expertSpillNote({ offloaded: 31, total: 31 }), null);
   assert.equal(expertSpillNote({ ...spill, gpuMemoryMode: "manual", gpuLayers: 31 }), null);
   assert.equal(expertSpillNote({ ...spill, offloadOverridden: true }), null);
-  // Manual with GPU Layers on Auto is still the fit's doing.
   assert.notEqual(expertSpillNote({ ...spill, gpuMemoryMode: "manual", gpuLayers: -1 }), null);
   assert.equal(expertSpillNote({ ...spill, offloaded: 20 }), null);
   assert.equal(expertSpillNote({ ...spill, cpuFallbackReason: "vulkan_startup_crash" }), null);
@@ -319,6 +315,5 @@ test("a full count with every buffer in system memory is not a success", () => {
   const broken = offloadWarning({ ...hostOnly, gpuBackendUnavailable: true });
   assert.equal(broken?.titleSuffix, ", on CPU");
   assert.match(broken?.description ?? "", /could not use it/);
-  // The same buffers on a machine with no GPU to miss are the expected placement.
   assert.equal(offloadWarning(hostOnly), null);
 });

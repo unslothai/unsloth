@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A package index that lags PyPI must not make every install unsatisfiable (#14031): install.sh lowers its
-# unsloth / unsloth-zoo floors to the newest release that index has, and only then. uv is a stub.
+# A package index that lags PyPI must not make installs unsatisfiable (#14031).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,9 +25,7 @@ export XDG_CONFIG_HOME="$VENV_DIR/xdg" UV_CONFIG_FILE="" XDG_CONFIG_DIRS=""
 unset UV_DEFAULT_INDEX UV_INDEX_URL UV_INDEX UV_EXTRA_INDEX_URL UV_EXCLUDE_NEWER UV_EXCLUDE_NEWER_PACKAGE
 cd "$VENV_DIR"
 
-# The index serves unsloth releases $FEED_UNSLOTH_ALL (newest $FEED_UNSLOTH by default) and unsloth-zoo $FEED_ZOO;
-# a floor above what it has is unsatisfiable, FEED_DOWN=1 fails every resolve (an unreachable index), and zoo lines
-# carry --hash continuations as with uv.toml's generate-hashes.
+# FEED_DOWN=1 fails every resolve; zoo lines carry --hash continuations, as with generate-hashes.
 uv() {
     echo "$*" >> "$CALLS"
     _req=$(cat)

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows CUDA line ordering, the portable fallback attempt, and SM coverage on the two
-keep paths that skip the selector (the no-plan fast path and the update-failure keep)."""
 
 from __future__ import annotations
 
@@ -210,7 +208,7 @@ def seed_install(root, h, choice):
 
 @pytest.fixture
 def healthy_payload(monkeypatch):
-    """Coverage policy only: the bytes on disk are placeholders, so the loader checks are stubbed."""
+    """The bytes on disk are placeholders, so the loader checks are stubbed."""
     for name in (
         "_install_tree_is_usable",
         "_kept_install_payload_is_healthy",

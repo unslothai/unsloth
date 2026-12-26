@@ -106,6 +106,7 @@ export const sv = {
     revealFolder: "Visa i mapp",
     pathCopied: "Sökvägen kopierades",
     contentsCopied: "Innehållet kopierades",
+    versionNotKept: "Det här svarets version av {name} sparades inte. Det här är den som nu finns i projektets mapp.",
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
@@ -4005,6 +4006,8 @@ export const sv = {
             matplotlib: "Teckensnittscache för Matplotlib",
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
+            mlxDiffusion: "Bildmodeller konverterade för Mac",
+            unslothFp8: "Modeller konverterade till FP8",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -4394,6 +4397,8 @@ export const sv = {
         size: "{used} / {max} KB",
         save: "Spara",
         saved: "Minnet sparat",
+        changedElsewhere: "Den här texten har ändrats någon annanstans, så din sparades inte. Den sparade texten visas nedan. Spara igen för att ersätta den med din, eller avbryt för att behålla den.",
+        savedText: "Sparad text",
         loadError: "Det gick inte att läsa in minnet.",
         saveError: "Det gick inte att spara minnet.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md minne komma ihåg anpassning profil anteckningar",
@@ -5116,6 +5121,8 @@ export const sv = {
         dockerCopyData: "Kopiera dem till en ny volym innan du byter till den senaste imagen om du vill behålla dem. Kommandot stoppar Unsloth först. Filer i andra mappar i containern kopieras inte. Kör det i Kommandotolken (cmd) i Windows, eftersom PowerShell kan skada kopian:",
         dockerCopyDataCommand: "Docker-kommando för kopiering",
         dockerPullThenAddVolume: "Hämta sedan den senaste imagen, ta bort containern och starta den igen med samma docker run-kommando och volymalternativet nedan:",
+        dockerModelsNotKept: "Nedladdade modeller ligger inte på en namngiven volym eller i en mapp på värden, så de går förlorade när den här containern tas bort. Volymalternativet nedan behåller de modeller du laddar ner därefter. Volymen är tom från början och tar inte tillbaka modellerna du har nu.",
+        dockerPullAndAddVolume: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer, med volymalternativet nedan tillagt:",
         dockerVolumeOption: "Volymalternativ för docker run",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
@@ -6448,7 +6455,7 @@ export const sv = {
       presencePenalty: "Närvarostraff",
       modelDefaultHint: "Av använder chattens egen inställning.",
       webFetch: "Läs webbsidor",
-      webFetchHint: "Låt nya chattar öppna och läsa länkar.",
+      webFetchHint: "Låt nya chattar öppna och läsa länkar. Slår på Sök om modellen behöver det.",
       deepResearch: "Djupsökning",
       deepResearchHint: "Slå på Djupsökning i nya chattar.",
       settings: "Inställningar",
@@ -7899,6 +7906,7 @@ export const sv = {
     skippedUpdates: "Hoppade över uppdateringarna av {components} tills vidare",
     vulkanFaster: "Över 10 % snabbare",
     noRestart: "Ingen omstart krävs",
+    takenBack: "{component} {version} har ett fel och har dragits tillbaka. Uppdateringen går tillbaka till {target}.",
     downloadSize: "{size} att ladda ned",
     backendChange: "Bakände: {change}",
     updating: "Uppdaterar {component}...",
@@ -8406,6 +8414,10 @@ export const sv = {
         "Ingen matchande DFlash-sidecar hittades. Lägg dess dflash-*.gguf bredvid modellen och läs sedan in modellen igen.",
       dflashNotFoundRemote:
         "DFlash-sidecaren kunde inte hämtas, så modellen körs utan spekulativ avkodning. Kontrollera nätverket eller åtkomsten till Hugging Face och läs sedan in den igen.",
+      drafterNotPublished:
+        "Modellens repository har ingen {drafter}-drafter, så den körs utan spekulativ avkodning. Välj Auto eller en annan metod för spekulativ avkodning.",
+      mtpNotInModel:
+        "Modellen har varken MTP-huvud eller MTP-drafter, så MTP används inte. Välj Auto eller en annan metod för spekulativ avkodning.",
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
@@ -8962,6 +8974,7 @@ export const sv = {
       fastVerifyHint: "Snabbar upp spekulativ avkodning genom snabbare kontroller av utkastmodellens token. Svaren kan skilja sig något från vanlig avkodning, på samma sätt vid varje körning. Gäller endast när en utkastmodell läses in; en ändring läser in modellen igen.",
       ggufHint: "Snabbare generering. Auto väljer den bästa strategin för modellen och plattformen, eller välj en för att tvinga fram den. DSpark och DFlash laddar ned en separat utkastmodell (cirka 11 GB och 1,5 GB) och byter VRAM mot hastighet; MTP och ngram ändrar inte utdata.",
       ggufDraftTokensHint: "Max antal utkasttoken per steg. Lämna tomt för standard (2 eller 3, beroende på strategi och enhet).",
+      noDrafter: "Modellen har ingen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energisparläge",
@@ -9912,11 +9925,13 @@ export const sv = {
         contextWindow: "Svaret fyllde modellens kontextfönster.",
         empty: "Modellen returnerade ett tomt svar.",
         quoteCut: "Svaret kan ha avslutats för tidigt.",
+        repeating: "Stoppades eftersom modellen upprepade samma text om och om igen.",
       },
       remedy: {
         contextWindow: "Starta en ny chatt eller korta den här för att fortsätta.",
         empty: "Försök igen eller välj en annan modell.",
         quoteCut: "Modellen kan ha skickat en specialtoken när den citerade den. Skriv specialtoken med ett mellanslag i, som < |im_end|> eller < end_of_turn>, be modellen göra likadant och försök igen.",
+        repeating: "Svaret hittills finns kvar. Försök igen eller sänk resonemangsnivån.",
       },
     },
     infoHint: {
@@ -9979,6 +9994,27 @@ export const sv = {
     newFolder: "Ny mapp",
     folderName: "Mappnamn",
     confirm: "Använd den här mappen",
+  },
+  recipePackages: {
+    title: "Förbereder Data Recipes",
+    body: "Data Recipes behöver några paket till. Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
+    preparing: "Förbereder...",
+    waiting: "Väntar på att en annan installation ska bli klar...",
+    downloading: "Laddar ner {packages}...",
+    installing: "Installerar...",
+    failedTitle: "Data Recipes kunde inte förberedas",
+    offline: "Unsloth kunde inte nå paketservern. Kontrollera din internetanslutning.",
+    diskFull: "Det finns inte tillräckligt med ledigt diskutrymme.",
+    failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
+    retry: "Försök igen",
+    notInstalled: "Paketen för Data Recipes är inte installerade än.",
+  },
+  recipeCommand: {
+    title: "Köra kommandot i det här receptet?",
+    body: "Det här receptet är importerat och startar en lokal MCP-server: kommandot nedan körs på datorn som kör Unsloth, utanför sandlådan. Kör det bara om du litar på var receptet kommer ifrån.",
+    env: "Miljövariabler: {names}",
+    run: "Kör",
+    refused: "Kommandot från det importerade receptet godkändes inte.",
   },
   projectDialog: {
     removeItem: "Ta bort {name}",

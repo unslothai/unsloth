@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto transformer quant on sm_103 (B300 / GB300): fp8 first where fp8 passed its accuracy gate, int8 first for
-every other family, and every other capability exactly as before. CPU only: the card is mocked."""
-
 from __future__ import annotations
 
 import pytest
@@ -13,7 +10,7 @@ from core.inference.diffusion_transformer_quant import TQ_FP8, TQ_INT8, TQ_MXFP8
 
 SM103 = (10, 3)
 
-# Frozen here, not read from the module: the test then collects on any tree and catches a family dropped by accident.
+# Frozen here, not read from the module, to catch a family dropped by accident.
 FP8_FIRST = (
     "flux.1",
     "flux.2-klein",
@@ -26,7 +23,7 @@ FP8_FIRST = (
     "qwen-image",
     "wan2.2-ti2v-5b",
 )
-# FP8-first families with an mxfp8 row on record: mxfp8 before int8 when fp8 fails. The rest go fp8, int8, mxfp8.
+# FP8-first families that try mxfp8 before int8 when fp8 fails.
 MXFP8_BEFORE_INT8 = (
     "flux.1",
     "flux.2-klein",
@@ -37,7 +34,6 @@ MXFP8_BEFORE_INT8 = (
     "krea-2",
 )
 
-# The ladder before the sm_103 rung: one Blackwell rung for every cap >= (10, 0).
 _OLD_LADDER = (
     ((10, 0), (TQ_INT8, TQ_FP8, TQ_MXFP8)),
     ((8, 9), (TQ_INT8, TQ_FP8)),
@@ -119,7 +115,6 @@ def test_every_other_capability_is_unchanged(family, cap, monkeypatch):
 
 
 def test_failed_or_skipped_fp8_families_stay_off_fp8_first():
-    # fp8 over the bar (HunyuanVideo-1.5 0.35-0.37, LTX-2.5 0.366, H3-Image 0.255) or auto-skipped (Chroma, MOSS).
     for family in (
         "hunyuanvideo-1.5",
         "ltx-2.5",
@@ -142,7 +137,7 @@ def test_a_gated_int8_first_family_head_also_puts_int8_last_on_sm103(monkeypatch
     assert tq._auto_scheme_order("flux.1", "cuda", SM103) == (TQ_FP8, TQ_NVFP4, TQ_MXFP8, TQ_INT8)
     assert tq._auto_scheme_order("flux.1", "cuda", (10, 7)) == (TQ_INT8, TQ_FP8, TQ_NVFP4, TQ_MXFP8)
     assert tq._auto_scheme_order("flux.1", "cuda", (10, 0)) == (TQ_INT8, TQ_FP8, TQ_NVFP4, TQ_MXFP8)
-    # Unmeasured on fp8: the head is kept as it is.
+    # Unmeasured on fp8, so int8 stays first.
     assert tq._auto_scheme_order("qwen-image-2.1", "cuda", SM103)[0] == TQ_INT8
 
 
@@ -155,10 +150,9 @@ def test_a_mocked_sm103_card_selects_fp8_and_falls_back(monkeypatch):
     assert tq.auto_scheme_candidates(target, "lumina-2") == (TQ_FP8, TQ_INT8, TQ_MXFP8)
     assert tq.auto_scheme_candidates(target, "ltx-2.5")[0] == TQ_INT8
     assert tq.select_transformer_quant_scheme(target, "auto", family = "z-image") == TQ_FP8
-    # fp8's smoke probe fails on this card: auto moves on to the next rung entry, not to bf16.
     monkeypatch.setattr(tq, "_scheme_supported", lambda scheme, device, *a, **k: scheme != TQ_FP8)
     assert tq.select_transformer_quant_scheme(target, "auto", family = "z-image") == TQ_MXFP8
-    # No mxfp8 row for these: int8 is the fallback, not mxfp8.
+    # No mxfp8 row for these, so int8 is the fallback.
     assert tq.select_transformer_quant_scheme(target, "auto", family = "lumina-2") == TQ_INT8
     assert tq.select_transformer_quant_scheme(target, "auto", family = "wan2.2-ti2v-5b") == TQ_INT8
     monkeypatch.setattr(tq, "_capability", lambda ordinal = None: (10, 7))
@@ -176,7 +170,6 @@ def test_only_the_exact_sm103_capability_reorders(cap):
 
 
 def test_mixed_host_live_and_cached_answers_read_the_target_card(monkeypatch):
-    """Current device sm_103 (ordinal 0), target an sm_100 at ordinal 1: every reader answers for the target."""
     caps = {0: SM103, 1: (10, 0)}
     monkeypatch.setattr(tq, "dense_transformer_supported", lambda target: True)
     monkeypatch.setattr(

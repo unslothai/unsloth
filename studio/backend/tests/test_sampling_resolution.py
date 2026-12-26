@@ -135,12 +135,35 @@ _QWEN_CASES = json.loads(
 )
 
 
-@pytest.mark.parametrize("case", _QWEN_CASES, ids = lambda case: case["model"])
+@pytest.mark.parametrize(
+    "case", _QWEN_CASES, ids = lambda case: f"{case['model']} {case.get('variant', '')}".strip()
+)
 def test_qwen_thinking_sampling_follows_the_model_card(case):
     fields = ("temperature", "top_p", "top_k", "min_p", "presence_penalty")
     for thinking, expected in ((True, case["thinking"]), (False, case["nonThinking"])):
-        effective = resolve_effective_sampling(case["model"], _all_omitted(), thinking = thinking)
+        effective = resolve_effective_sampling(
+            case["model"], _all_omitted(), thinking = thinking, variant = case.get("variant")
+        )
         assert [effective[field] for field in fields] == expected
+
+
+def test_the_small_quant_guard_yields_to_pin_client_saved_value_and_extra_argument(monkeypatch):
+    model = "unsloth/Qwen3.8-27B-GGUF"
+
+    def presence(explicit = None, **kwargs):
+        got = resolve_effective_sampling(
+            model, explicit or {}, thinking = True, variant = "UD-IQ1_S", **kwargs
+        )
+        assert got["min_p"] == 0.01
+        return got["presence_penalty"]
+
+    assert presence() == 1.5
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.4
+    monkeypatch.setattr(ic, "_saved_sampling", lambda model_id: {"presence_penalty": 0.3})
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.3
+    assert presence({"presence_penalty": 0.0}) == 0.0
+    monkeypatch.setenv("UNSLOTH_SAMPLING_PRESENCE_PENALTY", "0.2")
+    assert presence({"presence_penalty": 0.0}) == 0.2
 
 
 def test_repetition_penalty_not_auto_recommended(monkeypatch):
@@ -451,7 +474,7 @@ def _qwen_backend(
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {}, (0.7, 0.8, 1.5)),
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (1.0, 0.95, 1.5)),
         ("unsloth/Qwen3-8B-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 0.0)),
-        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.6, 0.95, 0.0)),
+        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.7, 0.8, 0.0)),
     ],
 )
 def test_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(

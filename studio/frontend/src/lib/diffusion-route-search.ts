@@ -7,14 +7,12 @@ export interface DiffusionRouteSearch {
   model: string;
   /** An exact repo filename, never a label. */
   quant?: string;
-  /** A quant label (`Q4_K_S`), resolved against the listing. */
   ggufQuant?: string;
 }
 
 const trimmed = (value: string | null | undefined): string | null =>
   typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 
-/** The label rides its own param because `quant` is consumed as a filename. */
 export function diffusionRouteSearch(
   model: string,
   meta: {
@@ -41,7 +39,6 @@ export function routedImageFilename(search: Pick<DiffusionRouteSearch, "quant">)
   return filename?.toLowerCase().endsWith(".safetensors") ? filename : routedGgufFilename(search);
 }
 
-/** A non-filename in `quant` (hand-built link, older producer) is a label too. */
 export function routedGgufLabel(
   search: Pick<DiffusionRouteSearch, "quant" | "ggufQuant">,
 ): string | null {

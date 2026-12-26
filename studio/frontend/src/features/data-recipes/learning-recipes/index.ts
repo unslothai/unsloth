@@ -3,7 +3,6 @@
 
 import type { RecipePayload } from "@/features/recipe-studio";
 
-// Templates are fetched under a same-origin CSP; small JSON files must not become data: URLs.
 const structuredOutputsJinjaUrl = new URL(
   "./structured-outputs-jinja.json?no-inline",
   import.meta.url,

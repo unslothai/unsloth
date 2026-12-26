@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""studio-windows-installer-smoke.yml runs only on what small-checks reads, so every file the
-Pester suite opens and every module the prebuilt resolver imports must match its path filters."""
+"""Every file small-checks reads must match the workflow's path filters."""
 
 import ast
 import re
@@ -14,9 +13,7 @@ WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-installer-smoke.yml"
 PESTER = REPO / "tests" / "studio_setup_ps1"
 STUDIO = REPO / "studio"
 
-# Join-Path $PSScriptRoot '..\..\install.ps1'
 _FROM_SCRIPT_ROOT = re.compile(r"""Join-Path\s+\$PSScriptRoot\s+['"]([^'"]+)['"]""")
-# Join-Path (Split-Path -Parent $script:SetupPs1) 'install_node_prebuilt.py'
 _FROM_SETUP_DIR = re.compile(
     r"""Join-Path\s+\(Split-Path\s+-Parent\s+\$script:SetupPs1\)\s+['"]([^'"]+)['"]"""
 )
@@ -27,7 +24,7 @@ def _glob(pattern: str) -> re.Pattern:
 
 
 def _covered(path: str, patterns) -> bool:
-    """GitHub path filters: the last pattern that matches decides, and `!` excludes."""
+    """The last matching pattern decides, and `!` excludes."""
     covered = False
     for pattern in patterns:
         if _glob(pattern.lstrip("!")).fullmatch(path):
@@ -50,12 +47,10 @@ def _pester_reads() -> set[str]:
             found.add(_rel(script.parent / rel.replace("\\", "/")))
         for rel in _FROM_SETUP_DIR.findall(text):
             found.add(_rel(STUDIO / rel.replace("\\", "/")))
-    # $PSScriptRoot "venv" and similar scratch names resolve inside the suite's own directory.
     return {p for p in found if p and not (REPO / p).is_dir()}
 
 
 def _resolver_imports() -> set[str]:
-    """Repo modules install_llama_prebuilt.py imports, followed transitively."""
     roots = [STUDIO, REPO]
     seen, todo = set(), [STUDIO / "install_llama_prebuilt.py"]
     while todo:
@@ -81,7 +76,6 @@ def _resolver_imports() -> set[str]:
 
 
 def test_the_scans_find_the_known_inputs():
-    """A scan that matched nothing would pass the check below."""
     assert {"install.ps1", "studio/setup.ps1", "studio/install_node_prebuilt.py"} <= _pester_reads()
     assert {"studio/install_llama_prebuilt.py", "studio/prebuilt_core.py"} <= _resolver_imports()
 

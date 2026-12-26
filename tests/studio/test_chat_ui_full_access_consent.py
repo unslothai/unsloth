@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The permission step finds the consent dialog by data-slot attributes, not by its English copy."""
-
 from __future__ import annotations
 
 import ast
@@ -57,7 +55,6 @@ def _constants() -> dict[str, str]:
 
 
 def _full_access_dialog_source() -> str:
-    """The JSX of the component that renders the Full access consent card."""
     source = _read(_PERMISSION_SELECT)
     start = source.find("<AlertDialogContent")
     assert start != -1, f"{_PERMISSION_SELECT.name} no longer renders an AlertDialogContent"
@@ -67,8 +64,7 @@ def _full_access_dialog_source() -> str:
 
 
 def test_the_consent_step_names_no_dialog_copy():
-    """No dialog.get_by_role("heading" | "button", name = <literal>) in the step. Lookups on the
-    permission menu itself are left alone: they take mode names, which are the product's terms."""
+    """Menu lookups may use literals: mode names are the product's terms."""
     pinned = []
     for node in ast.walk(_step()):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -124,7 +120,6 @@ def test_the_dialog_still_says_what_it_asks_consent_for():
 
 
 def _pill_source() -> str:
-    """The JSX of the composer pill trigger: the button that carries the step's aria-label."""
     source = _read(_PERMISSION_SELECT)
     start = source.find("export function PermissionModeComposerPill")
     assert start != -1, f"{_PERMISSION_SELECT.name} no longer defines PermissionModeComposerPill"

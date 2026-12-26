@@ -34,7 +34,12 @@ function between(start: string, end: string): string {
 
 function countFields(state: unknown): unknown {
   const body = between("export function buildLocalTokenCountReasoning", "// Never for a temporary chat").replace("export ", "");
-  return run(`${body}; return buildLocalTokenCountReasoning(state);`, { state, useChatRuntimeStore, ...caps });
+  return run(`${body}; return buildLocalTokenCountReasoning(state);`, {
+    state,
+    useChatRuntimeStore,
+    localPreserveThinkingField: () => ({}),
+    ...caps,
+  });
 }
 
 function requestFields(runtime: ReturnType<typeof useChatRuntimeStore.getState>): unknown {

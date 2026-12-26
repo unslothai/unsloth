@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The WebKit leg's CI wiring. No harness imports, so the unfiltered workflow-trigger-lint job can run it."""
+"""No harness imports, as workflow-trigger-lint runs this."""
 
 from pathlib import Path
 
@@ -13,7 +13,6 @@ def test_frontend_ci_runs_the_webkit_leg_with_webkit_installed():
     jobs = ci[ci.index("\njobs:") :]
     build = jobs[jobs.index("\n  build:") : jobs.index("\n  webkit-firefox:")]
     webkit = jobs[jobs.index("\n  webkit-firefox:") : jobs.index("\n  long-chat-ab:")]
-    # Its own job, in parallel: the build job's critical path installs no WebKit and runs no leg.
     assert "needs:" not in webkit
     for needle in (
         "install webkit",

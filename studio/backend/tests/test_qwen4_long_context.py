@@ -248,6 +248,7 @@ def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
         return lc._qwen4_prompt_room_env(cmd, env, tmp_path)
 
     assert room() == {pool: "384", graphs: "384"}
+    assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
     assert not room(ctx = 98304) and not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
     assert not room(kv = ()) and not room(spec = ("--spec-type", "none"))
     assert not room(llama = "") and not room(cuda = "")

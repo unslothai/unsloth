@@ -8,7 +8,7 @@ import { GlassLenses } from "./lens";
 import { startStaticGlass } from "./static-glass";
 
 const BACKDROP_SAFE = "0.55";
-// Glass over the plain page, with no image: light mode tunes its menus for that.
+// Glass with no image; light mode tunes its menus for that.
 const ROOT_PLAIN = "data-glass-plain";
 
 export function GlassBackdrop() {

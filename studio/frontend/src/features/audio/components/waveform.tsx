@@ -25,8 +25,6 @@ const BAR_GAP_PX = 2;
 // Fraction of the track height above the baseline.
 const BASELINE = 0.7;
 
-/** Bar levels for drawing: lightly smoothed, then spread between the clip's quiet floor and its peak,
- *  so loud, compressed audio (music) still shows its shape instead of a flat comb. */
 function shapeLevels(levels: readonly number[]): number[] {
   if (levels.length === 0) return [];
   const smoothed = levels.map((value, index) => {
@@ -38,7 +36,7 @@ function shapeLevels(levels: readonly number[]): number[] {
   const floor = sorted[Math.floor(sorted.length * 0.05)] ?? 0;
   const top = sorted[sorted.length - 1] ?? 1;
   const span = top - floor;
-  // A near-flat clip keeps its absolute levels rather than amplifying noise.
+  // A near-flat clip keeps absolute levels so noise is not amplified.
   if (span < 0.08) return smoothed;
   return smoothed.map((value) => Math.min(1, Math.max(0, (value - floor) / span)));
 }
@@ -48,7 +46,6 @@ export interface WaveformControl {
   toggle: () => void;
 }
 
-/** The position is also spoken, so colour never carries it alone. */
 export function Waveform({
   peaks,
   durationS,
@@ -76,7 +73,6 @@ export function Waveform({
   onPositionChange?: (seconds: number, playing: boolean) => void;
   onError?: () => void;
   size?: "default" | "lg";
-  /** The host draws its own play button through `controlRef` (the clip card's header). */
   hidePlay?: boolean;
   timeAlign?: "start" | "end";
 }) {
@@ -89,11 +85,23 @@ export function Waveform({
     durationS && durationS > 0 ? durationS : (mediaDuration ?? 0);
   const fraction = duration > 0 ? Math.min(1, position / duration) : 0;
 
+  // A signed link lasts an hour; its replacement (same path, new token) resumes from here.
+  const failed = useRef<{ path: string; at: number; play: boolean } | null>(null);
   useEffect(() => {
+    const audio = audioRef.current;
     setPlaying(false);
-    setPosition(0);
     setMediaDuration(null);
-    if (src === null) audioRef.current?.pause();
+    setPosition(0);
+    if (src === null) {
+      audio?.pause();
+      return;
+    }
+    const from = failed.current;
+    failed.current = null;
+    if (!(audio && from && from.at > 0 && from.path === src.split("?")[0])) return;
+    audio.currentTime = from.at;
+    setPosition(from.at);
+    if (from.play) audio.play().catch(() => setPlaying(false));
   }, [src]);
 
   const toggle = useCallback(() => {
@@ -225,7 +233,10 @@ export function Waveform({
           className="hidden"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onError={onError}
+          onError={() => {
+            failed.current = { path: src.split("?")[0], at: position, play: playing };
+            onError?.();
+          }}
           onEnded={() => {
             setPlaying(false);
             setPosition(0);
@@ -310,7 +321,7 @@ export function WaveformBars({
   );
 }
 
-/** Holds the width of "duration / duration", so starting playback never narrows the bars beside it; start-aligned so the time hugs the bars. */
+/** Reserves "duration / duration" width so playback never narrows the bars. */
 export function PlaybackTime({
   position,
   duration,
@@ -345,7 +356,7 @@ export function PlaybackTime({
   );
 }
 
-/** HTML pills, not SVG: preserveAspectRatio="none" squashes rx; whole-pixel bars so none renders thinner. */
+/** HTML pills, since SVG preserveAspectRatio="none" squashes rx. */
 export function WaveformBarGlyphs({
   peaks,
   isPlayed,

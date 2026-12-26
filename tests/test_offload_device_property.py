@@ -1,4 +1,4 @@
-"""While embed_tokens is offloaded, model.device must report the decoder device, not the CPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, os
 import torch
@@ -20,15 +20,12 @@ def _load_pinner():
 
 
 pin = _load_pinner()
-# "meta" cannot stand in for the accelerator: it means an unplaced parameter, which the pinner skips.
-# Without CUDA the decoder is tagged "cuda" and _Base.parameters reports the tag as its device.
+# "meta" means unplaced and the pinner skips it, so without CUDA a "cuda" tag stands in.
 DECODER = "cuda"
 _REAL = torch.cuda.is_available()
 
 
 class _Placed:
-    """A parameter seen through a placement tag; only .device is read by the pinner."""
-
     def __init__(self, param, device):
         self._param, self.device = param, torch.device(device)
 
@@ -78,7 +75,7 @@ def test_reports_decoder_device_while_offloaded():
 
 
 def test_untouched_model_of_same_class_is_unaffected():
-    # The property lives on the class, so a non-offloaded instance must keep the stock answer.
+    # The property lives on the class, so other instances must keep the stock answer.
     class _M(_Base):
         pass
 
@@ -127,7 +124,6 @@ def test_repeated_pin_is_idempotent():
 
 
 def test_an_unplaced_meta_parameter_is_never_reported():
-    # A meta parameter is one the loader has not placed yet; reporting it would send inputs to meta.
     class _M(_Base):
         pass
 
@@ -151,6 +147,17 @@ def test_class_without_device_property_is_left_alone():
         pass
 
     assert pin(_model(_M)) is False
+
+
+def test_a_trained_embedding_reports_the_decoder_without_counting_as_offloaded():
+    # get_peft_model with embed_tokens trained leaves the original table first and on the CPU.
+    class _M(_Base):
+        pass
+
+    model = _model(_M)
+    assert pin(model, "_unsloth_embedding_on_cpu") is True
+    assert model.device.type == DECODER, model.device
+    assert not hasattr(model, "_unsloth_embedding_offloaded")
 
 
 if __name__ == "__main__":

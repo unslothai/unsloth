@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 UD-IQ3_XXS on a Radeon card, where the file just fits: with 17,883 MiB free Auto planned 207,360 tokens, with
-17,886 MiB 132,352, with 17,889 MiB 207,616, and so on for 65 MiB."""
-
 from __future__ import annotations
 
 import sys
@@ -23,7 +20,6 @@ _CELLS = [
     (card, free)
     for card, frees in {
         "rocm-linux|qwen4_35b_a3b_iq3xxs|v24": range(17868, 18010, 3),
-        # Embedded MTP on a free NVIDIA card: a resident plan keeps its drafter.
         "cuda-linux|qwen4_35b_a3b_iq3xxs|v24": range(19860, 20100, 80),
     }.items()
     for free in frees
@@ -53,7 +49,7 @@ def plans(tmp_path_factory):
 
 
 def test_a_few_mib_do_not_flip_the_plan(plans):
-    # Growing by a step of 256 tokens is fine, a plan that was left must not come back.
+    # Context may grow by 256-token steps, but an abandoned plan must not return.
     short = [ctx < 180_000 for ctx, _, _, _ in plans["rocm"]]
     slots = [n for _, n, _, _ in plans["rocm"]]
     assert True in short and False in short
@@ -62,7 +58,6 @@ def test_a_few_mib_do_not_flip_the_plan(plans):
 
 
 def test_the_longer_plan_wins_where_the_plan_flipped(plans):
-    # 17,868 to 17,943 MiB: 17,886 had 132,352 tokens in 2 slots, 17,940 had 65,536.
     assert {n for _, n, _, _ in plans["rocm"][:26]} == {4}
     assert min(ctx for ctx, _, _, _ in plans["rocm"][:26]) > 200_000
 

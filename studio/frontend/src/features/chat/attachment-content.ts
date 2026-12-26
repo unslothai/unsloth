@@ -46,18 +46,15 @@ const AUDIO_ATTACHMENT_RE =
   /\.(wav|mp3|mp2|m4a|ogg|oga|opus|flac|webm|mp4|aac|aiff|aif|aifc|caf|wma|amr|m4b|weba|mka)$/i;
 const AUDIO_MIME_RE = /^audio\//i;
 const PDF_ATTACHMENT_RE = /\.pdf$/i;
-// Tested first so every other file starts its read without waiting on a sniff.
 const OFFICE_TEMPLATE_NAME_RE = /\.(?:dot|pot)$/i;
 const DOCX_ATTACHMENT_RE = /\.docx$/i;
 const HTML_ATTACHMENT_RE = /\.x?html?$/i;
 const LABELLED_ATTACHMENT_TEXT_RE = /^\[(PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n/;
 const ATTACHMENT_TAG_OPEN_RE = /^<(attachment|pasted_text) name=[^\n]*>\n/;
-// Both wrappers start on the first line, so only a prefix is matched against.
 const MAX_ATTACHMENT_WRAPPER_LENGTH = 4096;
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// mammoth picks parts from the relationships, not filenames, so the bound follows docx-reader.js:
-// two package parts plus the five resolved targets, each with its "word/<name>.xml" fallback.
+// Mirrors how mammoth's docx-reader.js resolves parts from relationships, not filenames.
 const DOCX_CONTENT_TYPES_PART = "[Content_Types].xml";
 const DOCX_PACKAGE_RELATIONSHIPS = "_rels/.rels";
 const DOCX_RELATIONSHIP_NAMESPACE =
@@ -70,16 +67,14 @@ const DOCX_RELATED_PART_NAMES = [
   "numbering",
   "styles",
 ];
-// readXmlFileWithBody opens each body part's relationships, so these carry their own .rels.
+// mammoth opens each body part's own .rels.
 const DOCX_BODY_PART_NAMES = new Set(["comments", "endnotes", "footnotes"]);
 const DOCX_MAIN_DOCUMENT_FALLBACK = "word/document.xml";
-// Matches the prefixes mammoth's namespace mapping accepts, skipping ">" inside attributes.
 const DOCX_RELATIONSHIP_TAG_RE =
   /<(?:[^\s/>"'=]+:)?Relationship(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g;
-// Whole name="value" pairs, so a value containing Target= is not an attribute; mammoth ignores r:Target.
+// Match whole name="value" pairs so Target= inside a value is not an attribute; mammoth ignores r:Target.
 const XML_ATTRIBUTE_RE = /([^\s/>"'=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-/** Non-element markup: a `<Relationship>` inside a comment, CDATA section or processing
- *  instruction is text to mammoth's parser, and each ends at its first delimiter. */
+/** mammoth ignores a <Relationship> inside a comment, CDATA or processing instruction. */
 const XML_NON_ELEMENT_RE =
   /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g;
 const XML_ENTITY_RE = /&(?:#(\d+)|#[xX]([\da-fA-F]+)|([a-zA-Z]+));/g;
@@ -90,8 +85,7 @@ const XML_NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
 };
-/** jszip inflates each part fully before anything can reject it (zip bombs), so mammoth gets a
- *  repack of fflate's declared-size output. */
+/** jszip inflates parts fully (zip bombs), so mammoth gets a size-bounded fflate repack. */
 const MAX_DOCX_UNPACKED_BYTES = 2 * MAX_OPEN_DOCUMENT_ARCHIVE_BYTES;
 const MAX_DOCX_ENTRIES = 100_000;
 const AUDIO_EXTENSION_MIMES: Record<string, string> = {
@@ -116,10 +110,9 @@ const AUDIO_EXTENSION_MIMES: Record<string, string> = {
   mka: "audio/x-matroska",
   webm: "audio/webm",
 };
-// Node.TEXT_NODE and Node.ELEMENT_NODE, spelled out so the extractor runs where the DOM globals do not.
+// Node.TEXT_NODE and ELEMENT_NODE, for where DOM globals are missing.
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
-/** The elements that end a line of rendered text; everything else stays inline. */
 const HTML_BLOCK_TAGS = new Set([
   "address",
   "article",
@@ -158,7 +151,6 @@ const HTML_BLOCK_TAGS = new Set([
   "tr",
   "ul",
 ]);
-/** The extensions the text and html previews colour, mapped to shiki ids; one missing here previews unstyled. */
 const CODE_ATTACHMENT_LANGUAGES: Record<string, string> = {
   ada: "ada",
   adb: "ada",
@@ -401,12 +393,11 @@ const CODE_ATTACHMENT_LANGUAGES: Record<string, string> = {
   zig: "zig",
   zsh: "shellscript",
 };
-// Cap so a single huge <pre> does not stall the webview.
 const MAX_PREVIEW_TEXT_LENGTH = 200_000;
-// 5 bytes per char keeps the slice past the char cap for any UTF-8, so truncation is detected.
+// A slice of 5 bytes per char always exceeds the char cap, for any UTF-8, so truncation is detected.
 const MAX_PREVIEW_TEXT_BYTES = MAX_PREVIEW_TEXT_LENGTH * 5;
 
-/** Own-property lookup, so "constructor" does not resolve to Object.prototype. */
+/** Own-property only: "constructor" must not resolve. */
 function lookUp(
   table: Record<string, string>,
   key: string,
@@ -424,7 +415,6 @@ export function isAudioAttachment(
   );
 }
 
-// Prefer content type, then extension for empty browser types, then the part format.
 export function attachmentAudioSrc(
   audio: { data: string; format: string },
   contentType: string | undefined,
@@ -461,7 +451,7 @@ export function isHtmlAttachment(
   return contentType === "text/html" || HTML_ATTACHMENT_RE.test(name ?? "");
 }
 
-// CompositeAttachmentAdapter takes the first matching accept, and text comes before documents.
+// CompositeAttachmentAdapter takes the first matching accept; text precedes documents.
 export function isTextAttachment(
   name: string,
   contentType: string | undefined,
@@ -480,8 +470,7 @@ export function isTextAttachment(
   });
 }
 
-// Refuse oversized documents before reading (decoded on the main thread), also from add(): the
-// composer clears the message before awaiting send().
+// Refuses oversized documents before reading; also check in add(): composer clears before awaiting send().
 export function getDocumentAttachmentSizeError(
   file: File,
   label: "PDF" | "XLSX" | "PPTX",
@@ -509,7 +498,7 @@ function joinDocxPath(basePath: string, target: string): string {
   return joined.startsWith("/") ? joined.slice(1) : joined;
 }
 
-// mammoth's parser entity-decodes attributes, so targets match the archive only once decoded.
+// mammoth decodes attribute entities, so targets must be decoded to match.
 function decodeXmlEntities(value: string): string {
   return value.replace(XML_ENTITY_RE, (match, decimal, hex, name) => {
     const code = decimal
@@ -524,8 +513,7 @@ function decodeXmlEntities(value: string): string {
   });
 }
 
-// Scanned, not parsed (no DOMParser under test); accepts every attribute form mammoth resolves so
-// a crafted rels file cannot hide a target.
+// Accepts every attribute form mammoth resolves, so a crafted rels cannot hide a target.
 function readDocxXmlTargets(
   rels: Uint8Array | undefined,
   basePath: string,
@@ -557,7 +545,6 @@ function readDocxXmlTargets(
   return targets;
 }
 
-// The .rels part that names the XML parts of the part at `path`.
 function docxRelationshipsPath(path: string): string {
   const cut = path.lastIndexOf("/");
   const dirname = cut === -1 ? "" : path.slice(0, cut);
@@ -567,13 +554,11 @@ function docxRelationshipsPath(path: string): string {
 
 type DocxArchive = {
   entries: Unzipped;
-  /** All central-directory names, so targets resolve the way findPartPath resolves them. */
   names: Set<string>;
   oversized: Set<string>;
 };
 
-/** Entries past the XML ceiling are left out rather than refused (unreferenced parts must still
- *  preview); `assertDocxPartSizes` refuses the ones mammoth parses. */
+/** Oversized XML entries are left out, not refused; assertDocxPartSizes refuses parsed ones. */
 const DOCX_IMAGE_PART = /\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)$/i;
 
 function docxPreviewImages(bytes: Uint8Array): { isImage: (name: string) => boolean; used: Set<string> } {
@@ -655,9 +640,7 @@ function unpackDocxEntries(
   return { entries, names, oversized };
 }
 
-/** Refuses the parts mammoth goes on to parse when they exceed the XML ceiling. mammoth takes
- *  no entry filter, so the set is resolved as findPartPaths resolves it, each falling back
- *  to a fixed name when no target resolves. Both sides read the same bytes. */
+/** Resolve parts exactly as mammoth's findPartPaths does, since mammoth takes no entry filter. */
 function assertDocxPartSizes(filename: string, archive: DocxArchive): string {
   const { entries, names, oversized } = archive;
   const bound = (path: string) => {
@@ -665,7 +648,7 @@ function assertDocxPartSizes(filename: string, archive: DocxArchive): string {
       throw new Error(`DOCX XML file is too large: ${filename}:${path}`);
     }
   };
-  // findPartPath keeps the first target that exists, and every target it discards is one mammoth never opens.
+  // findPartPath keeps the first existing target; mammoth never opens the others.
   const resolve = (targets: string[] | undefined, fallback: string) =>
     targets?.find((path) => names.has(path)) ?? fallback;
 
@@ -709,7 +692,7 @@ function wordValue(node: Element | undefined, name: string): string | undefined 
   return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
 }
 
-// Labels are an extra: a numbering part this cannot read leaves the text as Mammoth reads it.
+// Labels are optional: on failure the text stays as Mammoth reads it.
 function writeDocxListNumberParts(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
   try {
     return injectDocxListNumbers(parts);
@@ -747,7 +730,6 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     ([, style]) => style.getAttributeNS(style.namespaceURI ?? "", "type") === "paragraph" &&
       ["1", "true", "on"].includes(style.getAttributeNS(style.namespaceURI ?? "", "default") ?? ""),
   )?.[0];
-  // numId and ilvl inherit through basedOn independently, like any other paragraph property.
   const styleNumbering = new Map<string, string | undefined>();
   const styleNum = (id: string | undefined, name: "numId" | "ilvl", depth = 0): string | undefined => {
     if (id === undefined) return undefined;
@@ -774,7 +756,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
   const definedLevels = new Map<string, Map<string, Element>>();
   type Instance = { abstractId: string; levels: Level[]; restarts: number[]; byStyle: Map<string, number> };
   const instances = new Map<string, Instance | undefined>();
-  // A list defined through a numbering style (numStyleLink) takes its levels from that style's list.
+  // numStyleLink lists take their levels from that style's list.
   const linkedAbstract = (id: string, depth = 0): string => {
     const numId = styleNum(wordValue(abstracts.get(id), "numStyleLink"), "numId");
     if (numId === undefined || depth > 5) return id;
@@ -799,7 +781,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
           start: Number(wordValue(override, "startOverride") ?? wordValue(lvl, "start") ?? 0) || 0,
           format: wordValue(lvl, "numFmt"),
           restart: wordValue(lvl, "lvlRestart"),
-          // isLgl (legal numbering) shows every level's number in Arabic digits: "Section 1.01" under "Article I".
+          // isLgl shows every level's number in Arabic digits.
           legal: !!lvl && childElements(lvl, n, "isLgl").some((node) => !/^(?:0|false|off)$/.test(node.getAttributeNS(n, "val") ?? "")),
           text: wordValue(lvl, "lvlText") ?? "",
         };
@@ -831,7 +813,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
   const tag = (local: string) => (body.root.prefix ? `${body.root.prefix}:${local}` : local);
   let found = false;
   let budget = 1 << 20;
-  // Mammoth folds an item whose paragraph mark is tracked-deleted into the next one, so the number goes before both.
+  // Mammoth folds a tracked-deleted paragraph into the next, so the number precedes both.
   let folded: Element | undefined;
   const label = (p: Element, pPr: Element | undefined) => {
     const mark = pPr && childElements(pPr, w, "rPr")[0];
@@ -844,7 +826,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     const list = numId === undefined ? undefined : instance(numId);
     if (!list) return;
     const { abstractId, levels, restarts, byStyle } = list;
-    // A heading style's numPr often names only the list; the level linked to its style supplies ilvl.
+    // A heading style's numPr may omit ilvl; the level linked to the style supplies it.
     let linked: number | undefined;
     for (let style = styleId, depth = 0; style !== undefined && linked === undefined && depth <= 20; depth++) {
       linked = byStyle.get(style);
@@ -853,7 +835,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     const ilvl = Math.min(8, Math.max(0, Math.trunc(Number(wordValue(direct, "ilvl") ?? styleNum(styleId, "ilvl") ?? linked ?? 0) || 0)));
     const { lvl, format, legal, text } = levels[ilvl];
     if (!lvl) return;
-    // Word shares counters across instances of one abstract; a startOverride restarts them once.
+    // Instances of one abstract share counters; a startOverride restarts them once.
     const counts = counters.get(abstractId) ?? [];
     counters.set(abstractId, counts);
     if (restartsAfterBreak.has(abstractId)) restartable.add(abstractId);
@@ -864,7 +846,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     for (let i = 0; i < ilvl; i++) counts[i] ??= levels[i].start;
     const current = counts[ilvl];
     counts[ilvl] = current === undefined ? levels[ilvl].start : current + 1;
-    // A deeper level restarts after any shallower one unless lvlRestart (1-based, 0 = never) says otherwise.
+    // Deeper levels restart after a shallower one unless lvlRestart (1-based, 0 = never) says otherwise.
     for (let i = ilvl + 1; i < counts.length; i++) {
       const restart = levels[i].restart;
       if (restart === undefined || ilvl < Number(restart)) counts[i] = undefined;
@@ -892,7 +874,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     const properties = childElements(at, w, "pPr")[0];
     at.insertBefore(run, properties ? properties.nextSibling : at.firstChild);
   };
-  // Mammoth reads only mc:Fallback, so paragraphs under mc:Choice must not count twice.
+  // mammoth reads only mc:Fallback, so mc:Choice paragraphs must not count.
   const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
   const paragraphs: Element[] = [];
   const stack: Element[] = [doc.documentElement];
@@ -980,9 +962,7 @@ function docxMarginText({ entries }: DocxArchive, mainDocument: string, main: st
   return Array.from(root.getElementsByTagNameNS(ns, "p"), (paragraph) => docxNoteText(paragraph, ns).trim()).filter(Boolean).join("\n");
 }
 
-// Element tags only, skipping any ">" inside an attribute value.
 const XML_ELEMENT_TAG_RE = /<[^\s/>!?](?:"[^"]*"|'[^']*'|[^"'>])*>/g;
-// Relationship id attributes, whatever their prefix.
 const DOCX_RELATIONSHIP_ID_ATTRIBUTE_RE = /^[\w.-]+:(?:embed|link|id)$/;
 const DOCX_IMAGE_RELATIONSHIP_TYPE_RE = /\/image$/;
 
@@ -1007,7 +987,6 @@ function docxRelationships(rels: Uint8Array | undefined, base: string): DocxRela
   return list;
 }
 
-/** Each element tag's local name and attributes; comments, CDATA and text are skipped. */
 function* docxElementTags(xml: string): Generator<{ local: string; attributes: Map<string, string> }> {
   for (const tag of xml.replace(XML_NON_ELEMENT_RE, "").match(XML_ELEMENT_TAG_RE) ?? []) {
     const name = /^<([^\s/>]+)/.exec(tag)![1]!;
@@ -1033,19 +1012,17 @@ const DOCX_NOTE_REFERENCES: Record<string, string> = {
   commentReference: "comment",
 };
 
-/** Inflates only the images the kept body, and the notes it refers to, reference. */
 function addKeptDocxImages(bytes: Uint8Array, archive: DocxArchive, mainDocument: string, body: string): void {
   const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
   const wanted = new Set<string>();
   const addImages = (relationships: DocxRelationship[], ids: Set<string>) => {
     for (const rel of relationships) {
-      // Images only: an oversized altChunk or OLE part the first pass left out stays out.
+      // Images only: an oversized altChunk or OLE part must stay out.
       if (ids.has(rel.id) && DOCX_IMAGE_RELATIONSHIP_TYPE_RE.test(rel.type)) wanted.add(rel.path);
     }
   };
   const mainRels = docxRelationships(archive.entries[docxRelationshipsPath(mainDocument)], dirname(mainDocument));
   addImages(mainRels, relationshipIdsIn(body));
-  // Notes the kept body refers to, by element name ("footnote") and id.
   const notes = new Map<string, Set<string>>();
   for (const { local, attributes } of docxElementTags(body)) {
     const note = DOCX_NOTE_REFERENCES[local];
@@ -1056,7 +1033,6 @@ function addKeptDocxImages(bytes: Uint8Array, archive: DocxArchive, mainDocument
     const part = mainRels.find((rel) => rel.type.endsWith(`/${note}s`))?.path;
     const xml = part ? archive.entries[part] : undefined;
     if (!part || !xml) continue;
-    // Just the referenced notes' elements, not the whole part.
     const element = new RegExp(`<([\\w.-]+:)?${note}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>[\\s\\S]*?</\\1?${note}>`, "g");
     const kept = [...strFromU8(xml).replace(XML_NON_ELEMENT_RE, "").matchAll(element)]
       .map(([whole]) => whole)
@@ -1113,7 +1089,7 @@ export async function extractPdfAttachmentText(
   return withNotes(unreadScans && text ? `${text}\n\n${UNREAD_SCANS_NOTE}` : text);
 }
 
-// A text attachment's limit, in UTF-8 bytes. Cells are not capped, so the total must be.
+// Cells are not capped, so the total UTF-8 bytes must be.
 const MAX_OFFICE_TEXT_BYTES = MAX_TEXT_ATTACHMENT_BYTES;
 
 function utf8Within(text: string, limit: number): { bytes: number; end: number } {
@@ -1175,7 +1151,7 @@ export async function extractOfficeAttachmentText(
       parts.push(`[Truncated: only the first ${deck.slides.length} slides are included.]`);
     }
   } else {
-    for (const sheet of readXlsx(bytes, undefined, { keepHidden: true })) {
+    for (const sheet of await readXlsx(bytes, undefined, { keepHidden: true })) {
       if (budget.cut) break;
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {
@@ -1197,19 +1173,19 @@ export async function extractOfficeAttachmentText(
   return parts.join("\n\n");
 }
 
-// The server reads by extension, and a Word file can arrive with only its type.
+// The server reads by extension; a Word file may arrive with only its type.
 export async function extractDocxAttachmentText(file: File): Promise<string> {
   const { extractServerDocumentText } = await import("./server-document");
   const named = DOCX_ATTACHMENT_RE.test(file.name) ? file : new File([file], `${file.name}.docx`, { type: file.type });
   return extractServerDocumentText(file, named).catch((cause: Error) => {
-    // A picture-only file still attaches: the python tool opens the original, which is kept up to this size.
+    // A picture-only file up to this size still attaches: the python tool opens the original.
     if (cause.name === "NoDocumentTextError" && file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES) return "";
     throw cause;
   });
 }
 
 const HTML_PRESCAN_BYTES = 1024;
-// Comment or whole tag, quotes included; an unterminated tag ends the scan, as in browsers.
+// An unterminated tag ends the scan, as in browsers.
 const HTML_PRESCAN_TAG_RE =
   /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)((?:[\s/](?:[^>"']|"[^"]*"|'[^']*')*)?)>|<[!/?][^>]*>|<[a-z!/?][\s\S]*/gi;
 const HTML_META_ATTR_RE =
@@ -1272,7 +1248,7 @@ export function decodeHtmlAttachmentBytes(
     return new TextDecoder(bom).decode(bytes);
   }
   const declared = declaredHtmlEncoding(bytes);
-  // Stale meta after a UTF-8 re-save; short CJK can be valid in both, and ISO-2022-JP is 7-bit.
+  // Meta may be stale; short CJK can decode both ways, and ISO-2022-JP is 7-bit.
   if (declared && declared !== "utf-8") {
     const utf8 = strictDecode("utf-8", bytes, truncated);
     if (
@@ -1323,7 +1299,7 @@ export function extractHtmlAttachmentText(html: string): string {
     .join("");
 }
 
-/** preserves breaks because `textContent` omits block and `<br>` boundaries. */
+/** Keeps the breaks textContent loses at block and <br> boundaries. */
 function collectHtmlBlockText(
   node: Node | null,
   preformatted?: string[],
@@ -1459,7 +1435,7 @@ function containsPre(node: Node): boolean {
   );
 }
 
-// reads what the matching adapter would send, except html, which previews as raw markup
+// Matches what the adapter would send, except HTML previews as raw markup.
 export async function readAttachmentText(
   file: File,
   name: string,
@@ -1491,7 +1467,6 @@ export async function readAttachmentText(
       truncated: false,
     };
   }
-  // raw markup, not the extraction
   if (isHtmlAttachment(name, contentType)) {
     return { label: null, ...(await readBoundedHtml(file)) };
   }
@@ -1505,7 +1480,6 @@ export async function readAttachmentText(
   return { label: null, ...(await readBoundedText(file)) };
 }
 
-// Formats that declare their encoding beyond the first bytes (gettext, mail, vCard).
 const DECLARES_ITS_CHARSET_RE = /\.(?:po|pot|eml|mbox|vcf)$/i;
 
 async function readBoundedText(
@@ -1513,13 +1487,12 @@ async function readBoundedText(
 ): Promise<{ text: string; truncated: boolean }> {
   const truncated = file.size > MAX_PREVIEW_TEXT_BYTES;
   const slice = truncated ? file.slice(0, MAX_PREVIEW_TEXT_BYTES) : file;
-  // Strict decoding only for files the text adapter owns; a preview may not be stricter than the
-  // adapter that accepted the file.
+  // A preview must not be stricter than the adapter that accepted the file.
   if (!isTextAttachmentName(file.name)) {
     return { text: await slice.text(), truncated };
   }
   const bytes = new Uint8Array(await slice.arrayBuffer());
-  // The declaration can sit past the preview slice, so only these formats pay for a full read.
+  // The charset declaration can sit past the preview slice.
   const whole =
     truncated && DECLARES_ITS_CHARSET_RE.test(file.name)
       ? new Uint8Array(await file.arrayBuffer())
@@ -1537,9 +1510,7 @@ async function readBoundedHtml(
   return { text: decodeHtmlAttachmentBytes(bytes, truncated), truncated };
 }
 
-// A sent attachment keeps only the text its adapter produced, so the preview unwraps the
-// adapter's header rather than showing it. The stored payload has no size limit, so the
-// wrapper is matched on a prefix and only the capped body is copied out.
+// Stored payload has no size limit: match a prefix and copy only the capped body.
 export function parseAttachmentText(raw: string): AttachmentText {
   const { label, start, end } = attachmentBodyRange(raw);
   return { label, ...sliceAttachmentBody(raw, start, end) };
@@ -1602,9 +1573,7 @@ export function truncateAttachmentPreviewText(text: string): {
   return { text: text.slice(0, MAX_PREVIEW_TEXT_LENGTH), truncated: true };
 }
 
-/** The shiki language a plain-text attachment previews as, or null for prose. Only the
- *  filename decides; text pulled out of a PDF or DOCX is prose whatever the document was
- *  called, so callers pass the extracted label instead. */
+/** Only the filename decides; for extracted PDF/DOCX text callers pass the label, which means prose. */
 export function attachmentTextLanguage(
   name: string | undefined,
   label: AttachmentTextLabel | null,

@@ -145,6 +145,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
+import type { SideChatMessage } from "./lib/side-chat";
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
@@ -154,6 +155,8 @@ import {
   isOpenDocumentAttachmentName,
   isRtfAttachmentName,
   isToolOnlyAttachmentName,
+  markToolOnlyFile,
+  temporaryChatRefusal,
 } from "./open-document-accept";
 import {
   providerHostsCodeExecution,
@@ -191,6 +194,7 @@ import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime
 import { useCharactersStore } from "@/features/characters/store";
 import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
+import { endLeftTemporaryChats, endTemporaryChat, keepTemporaryChat } from "./utils/temporary-chat-end";
 import { takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
@@ -267,6 +271,7 @@ import {
 } from "./utils/chat-attachment-events";
 import { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
 import { useBranchHeadRecorder } from "./hooks/use-branch-head-recorder";
+import { unmarkedFolder } from "./hooks/use-chat-projects";
 import { savedBranchHead } from "./utils/branch-head";
 import {
   createParentResolver,
@@ -414,9 +419,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
       throw new Error(reason);
     }
     if (file !== state.file) state = { ...state, file: withProjectPlace(file, projectPlaceOf(state.file)) };
-    // A composite picks its adapter synchronously from the name and MIME type, and both say "video"
-    // for an audio-only 3GP recording or a TypeScript .ts, so settle that from the file's own bytes
-    // first, as the native readers do. Every other file goes straight through.
+    // Audio-only 3GP and TypeScript .ts look like video by name/MIME, so inspect bytes.
     if (!needsAttachmentTrackInspection(state.file)) {
       return this.delegate.add(state);
     }
@@ -439,6 +442,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
 
   remove(attachment: Attachment): Promise<void> {
     return this.delegate.remove(attachment);
+  }
+
+  read(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.delegate.send(attachment);
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -471,8 +478,7 @@ const MCP_TOOL_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp"];
 const MCP_LOOKUP_FAILED =
   "Could not read your MCP servers, so the image was not attached. Try again.";
 
-async function mcpToolOnlyEnabled(): Promise<boolean | null> {
-  const state = useChatRuntimeStore.getState();
+export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState()): Promise<boolean | null> {
   const checkpoint = state.params.checkpoint;
   const toolsSupported = parseExternalModelId(checkpoint)
     ? externalModelSupportsStudioTools(checkpoint)
@@ -550,7 +556,7 @@ class VisionImageAdapter implements AttachmentAdapter {
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
     // Fail closed: a configured mapping may be what this read missed.
     if (mcpToolOnlyState === null) {
-      // The message is the id, so a refusal that covers the whole drop toasts once.
+      // The message is the id, so a refusal covering a whole drop toasts once.
       toast.error(MCP_LOOKUP_FAILED, { id: MCP_LOOKUP_FAILED });
       throw new Error(MCP_LOOKUP_FAILED);
     }
@@ -712,6 +718,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     }
     yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
       const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      if (!text) markToolOnlyFile(file);
       return {
         text,
         refused: refused && (unread ?? refused),
@@ -740,7 +747,6 @@ class TextAttachmentAdapter implements AttachmentAdapter {
   accept = TEXT_ATTACHMENT_ACCEPT;
 
   async add({ file }: { file: File }): Promise<PendingAttachment> {
-    // Check size before reading to avoid holding huge bytes and decoded text.
     if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
       const reason = `Text attachments are limited to ${
         MAX_TEXT_ATTACHMENT_BYTES / (1024 * 1024)
@@ -919,7 +925,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
     RTF_ATTACHMENT_EXTENSIONS,
   ].join(",");
-  // null: no text to inline, so the python tool opens the file, as when .epub/.odp were tool-only.
+  // null means no text to inline, so the python tool opens the file.
   private readonly texts = new Map<string, Promise<string | null>>();
 
   owns(id: string): boolean {
@@ -927,11 +933,9 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   }
 
   private read(file: File): Promise<string | null> {
-    // Loaded on use: the first screen has no document to read.
     const text = import("./server-document").then((m) => m.extractServerDocumentText(file));
     return text.catch((cause: unknown) => {
-      // Only tool-only types keep an original over 50 MB (chat_originals.max_bytes), and the python tool
-      // needs one, so a larger textless file of another type, such as a PDF, is refused.
+      // Only tool-only types keep an original over 50 MB (chat_originals.max_bytes), and the python tool needs one.
       if (
         (cause as Error | undefined)?.name === "NoDocumentTextError" &&
         (isToolOnlyAttachmentName(file.name) ||
@@ -939,6 +943,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
             (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
         pythonToolOpensAttachments()
       ) {
+        markToolOnlyFile(file);
         return null;
       }
       throw cause;
@@ -953,7 +958,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     const pending = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
     const text = await pending;
-    // Rechecked: without the python tool no original is kept, leaving the model only the placeholder.
+    // Rechecked: without the python tool no original is kept.
     if (text === null && !pythonToolOpensAttachments()) {
       throw new Error(`${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`);
     }
@@ -1004,7 +1009,7 @@ class LargeDocumentFallbackAdapter implements AttachmentAdapter {
   }
 }
 
-/** .dot/.pot are Graphviz and gettext text unless their bytes are a Word or PowerPoint template. */
+/** .dot/.pot are Graphviz and gettext text unless the bytes are an Office template. */
 class OfficeTemplateAdapter implements AttachmentAdapter {
   accept = ".dot,.pot";
   private readonly text: AttachmentAdapter;
@@ -1042,7 +1047,6 @@ const MAX_TOOL_ONLY_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 export function pythonToolRunsInStudio(
   state: Parameters<typeof codeToolsOn>[0] = useChatRuntimeStore.getState(),
 ): boolean {
-  // The effective Code state, as the send path computes it: Full access turns it on locally.
   const codeToolsEnabled = codeToolsOn(state);
   const external = parseExternalModelId(state.params.checkpoint);
   if (!external) return state.supportsTools && codeToolsEnabled;
@@ -1139,8 +1143,12 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   >();
   private readonly uploadedAt = new Map<string, number>();
 
+  private get temporary(): boolean {
+    return this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+  }
+
   private upload(file: File): Promise<ChatAttachmentOriginal | null> {
-    return uploadChatAttachmentOriginal(file).catch(() => null);
+    return this.temporary ? Promise.resolve(null) : uploadChatAttachmentOriginal(file).catch(() => null);
   }
 
   async *add({
@@ -1150,8 +1158,8 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   }): AsyncGenerator<PendingAttachment, void> {
     const refusal = !pythonToolRunsInStudio()
       ? `Turn on Tools with a model that runs the python tool to attach ${file.name}.`
-      : this.alwaysTemporary || useChatRuntimeStore.getState().incognito
-        ? `Temporary chats save no files, so the python tool cannot open ${file.name}.`
+      : this.temporary
+        ? temporaryChatRefusal(file.name)
         : file.size > MAX_TOOL_ONLY_ATTACHMENT_BYTES
           ? `File is too large: ${file.name}`
           : null;
@@ -1159,6 +1167,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
       toast.error(refusal);
       throw new Error(refusal);
     }
+    markToolOnlyFile(file);
     const attachment = {
       id: crypto.randomUUID(),
       type: "document",
@@ -1188,7 +1197,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const original =
-      (reuseStagedUpload(this.uploadedAt.get(attachment.id))
+      (!this.temporary && reuseStagedUpload(this.uploadedAt.get(attachment.id))
         ? await this.uploads.get(attachment.id)
         : null) ?? (await this.upload(attachment.file));
     this.uploads.delete(attachment.id);
@@ -1222,7 +1231,6 @@ function extractTextParts(m: ThreadMessage | undefined): string {
     .trim();
 }
 
-// A paste-only turn has its text in an attachment, so include it for the title.
 function titleTextOf(m: ThreadMessage | undefined): string {
   const text = extractTextParts(m);
   if (m?.role !== "user") return text;
@@ -1299,7 +1307,6 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.createdAtEstimated === true ? { createdAtEstimated: true } : {}),
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
-          // A character chat's hidden opening and turn markers must stay hidden after a reload.
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
         },
       },
@@ -1349,7 +1356,11 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
     generationUnfinished &&
     !needsGenerationRecovery &&
     custom.incomplete === undefined
-      ? { ...custom, incomplete: { reason: "interrupted" as const } }
+      ? {
+          ...custom,
+          incomplete: { reason: "interrupted" as const },
+          generationInterrupted: true,
+        }
       : custom;
   const restoredStatus = restoredAssistantStatus({ custom: restoredCustom });
   return {
@@ -1425,12 +1436,11 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
-    });
+    }, history, unmarkedFolder);
     // Settled before disarmAll so an arm cannot land after the run is over.
     let seededApprovals: Promise<void> | null = null;
     let { raw, reasoningOpen } = stored;
     let splitReasoningSeen = metadata.splitReasoningSeen === true;
-    // The live stream marked a trailing tag fragment only when reasoning arrived split out.
     if (splitReasoningSeen) raw = markPendingThinkTag(raw);
     let parseThink = metadata.parseThinkTags !== false;
     let completionTokens: number | undefined;
@@ -1456,6 +1466,9 @@ function scheduleGenerationRecovery(
     let quoteCut =
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
+    let repeating =
+      (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
+      "repeating";
     let currentMetadata = { ...metadata };
     let stopped = false;
     const serverCancel = () => {
@@ -1487,7 +1500,6 @@ function scheduleGenerationRecovery(
           : [];
       });
 
-    /** `running` is passed in: a stalled follow settles while the run is non-terminal. */
     const commit = async (
       nextMetadata: Record<string, unknown>,
       running: boolean,
@@ -1573,6 +1585,7 @@ function scheduleGenerationRecovery(
         lastEventSeq: run.lastEventSeq,
         lengthLimited,
         quoteCut,
+        repeating,
         firstChunkAt,
         totalChunks,
         usage: recoveryUsage,
@@ -1616,7 +1629,7 @@ function scheduleGenerationRecovery(
     try {
       let lastPublishedStatus = "";
       let identityValidated = false;
-      // Catch the follower's no-progress deadline throw here, or the message stays running forever.
+      // Catch the follower's no-progress throw, or the message stays running forever.
       let followStalled = false;
       try {
         for await (const update of withTrailingPublish(
@@ -1648,7 +1661,6 @@ function scheduleGenerationRecovery(
                 raw = lastRequestMessage.content;
               }
             }
-            // Re-arm parked approvals only while the run can still be answered.
             if (!isTerminalChatGenerationRun(update.run)) {
               // Not awaited: awaiting holds /events closed, and /events marks the run attended.
               seededApprovals = toolRecovery.armSeededApprovals(
@@ -1716,6 +1728,7 @@ function scheduleGenerationRecovery(
                 choices?: Array<{ delta?: unknown }>;
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
+                repeating?: boolean;
               };
               if (
                 caughtUp(update.run) &&
@@ -1741,7 +1754,7 @@ function scheduleGenerationRecovery(
                 }
                 continue;
               }
-              // Live figures only once caught up: a replayed backlog would flash every old sample.
+              // Live figures only once caught up, or a replayed backlog flashes old samples.
               if ("_generationProgress" in chunk) {
                 if (caughtUp(update.run)) {
                   const progress = readGenerationProgress(chunk._generationProgress);
@@ -1755,7 +1768,7 @@ function scheduleGenerationRecovery(
                   } else if (progress?.phase === "compaction_failed") {
                     store.setLiveCompacting(threadId, false);
                   }
-                  // A frame can end the replay: show what it rebuilt, or a replayed tool result stays hidden.
+                  // A frame can end the replay; publish, or a replayed tool result stays hidden.
                   if (update.run.status !== lastPublishedStatus) {
                     lastPublishedStatus = update.run.status;
                     await publish(update.run);
@@ -1826,6 +1839,7 @@ function scheduleGenerationRecovery(
                 };
               }
               if (chunk.quote_cut === true) quoteCut = true;
+              if (chunk.repeating === true) repeating = true;
               if (chunk.usage) recoveryUsage = chunk.usage;
               if (chunk.timings) recoveryTimings = chunk.timings;
               if (typeof chunk.usage?.completion_tokens === "number") {
@@ -1859,7 +1873,6 @@ function scheduleGenerationRecovery(
           const toolEvent = (
             update.event?.payload as { _toolEvent?: { type?: unknown } } | undefined
           )?._toolEvent?.type;
-          // A tool card, a status change and the end publish at once, held text included.
           if (
             shouldPublish &&
             toolEvent !== "tool_start" &&
@@ -1976,7 +1989,6 @@ function scheduleGenerationRecovery(
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
         // Fence the run server-side, or create_run 409s Continue and the next message.
         serverCancel();
-        // The follow hit its no-progress deadline; settle the reply, keeping replayed content.
         await commit(
           {
             ...currentMetadata,
@@ -1988,7 +2000,8 @@ function scheduleGenerationRecovery(
               timings: recoveryTimings,
             }),
             incomplete: { reason: "interrupted" as const },
-            // Stops another follower starting; history.load clears it if the server still has the run.
+            generationInterrupted: true,
+            // Stops another follower; history.load clears it if the server still has the run.
             generationLocallyInterrupted: true,
           },
           false,
@@ -1996,12 +2009,7 @@ function scheduleGenerationRecovery(
       }
     } finally {
       useChatRuntimeStore.getState().clearLiveGenerationForThread(threadId);
-      // EVERY exit, not just the terminal one: a permanent follower error (another tab deletes the
-      // thread, the run row cascades, the request 404s) throws past the terminal branch into the
-      // outer catch, leaving a seeded card in the global store for the session. `soleRequest` counts
-      // entries, so a later real approval reads as non-sole and loses its Enter/Escape chords.
-      // Joined first because the arming is no longer awaited at its call site, so without this a
-      // late arm lands after the disarm and leaves the card up on a finished run.
+      // Disarm on EVERY exit, after the un-awaited arming, or a stale approval card stays.
       unregisterStop();
       if (seededApprovals) await seededApprovals.catch(() => {});
       toolRecovery.disarmAll();
@@ -2051,7 +2059,7 @@ export async function ensureThreadRecord({
   if (isChatThreadDeleted(threadId)) {
     return;
   }
-  // Snapshot synchronously before the await, so later toggles cannot change a retry's identity.
+  // Snapshot before the await, so later toggles cannot change a retry's identity.
   const runtimeStateAtInit = useChatRuntimeStore.getState();
   const incognitoAtInit = incognito ?? runtimeStateAtInit.incognito;
   const modelIdAtInit = modelId ?? runtimeStateAtInit.params.checkpoint ?? "";
@@ -2061,7 +2069,7 @@ export async function ensureThreadRecord({
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
   const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
-  // Gate on the caller knowing the thread is new: `__LOCALID_` ids are permanent for all chats.
+  // `__LOCALID_` ids are permanent, so the caller must say the thread is new.
   const creation = {
     modelId: modelIdAtInit,
     modelGgufVariant: modelGgufVariantAtInit,
@@ -2080,7 +2088,7 @@ export async function ensureThreadRecord({
     if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
-  // After the row check, so an already-persisted thread is never tagged temporary.
+  // After the row check, so a persisted thread is never tagged temporary.
   if (incognitoAtInit) {
     markThreadIncognito(threadId);
     temporaryThreadCreation.set(threadId, creation);
@@ -2105,7 +2113,7 @@ export async function ensureThreadRecord({
     await saveStoredChatThread(record);
     if (pairId) compareRowSaved(pairId);
   } catch (error) {
-    // assistant-ui can overlap first-message persistence, so a concurrent create is success.
+    // assistant-ui can overlap first-message saves, so a concurrent create is success.
     const existingAfterRace = await getStoredChatThread(threadId).catch(
       () => undefined,
     );
@@ -2155,7 +2163,6 @@ export async function persistTemporaryThread({
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
-      // On the row itself, so a chat is never saved without its settings.
       ...(character
         ? {
             title: character.title,
@@ -2163,11 +2170,11 @@ export async function persistTemporaryThread({
           }
         : { settings: temporaryChatSettingsForRow(threadId) }),
     });
-    // Before the messages, so a failed save never leaves a transcript without its characters.
+    // Save the scene before messages, so a failure never leaves a transcript without its characters.
     const scene = character ? await character.saveScene() : null;
     const epoch = getAuthSessionEpoch();
     const records: MessageRecord[] = await Promise.all(parentsFirst(messages).map(async ({ parentId, message }) => {
-      // Upload in-memory documents now, before the File is lost to JSON.
+      // Upload in-memory documents before the File is lost to JSON.
       const attachments =
         message.role === "user"
           ? cloneAttachments(await persistAttachmentOriginals(message.attachments, epoch))
@@ -2188,6 +2195,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    keepTemporaryChat(threadId);
     saveTemporaryChatSettings(threadId);
     if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
@@ -2248,7 +2256,7 @@ function createStudioDbAdapter(
     },
 
     initialize(threadId: string) {
-      // Recorded synchronously: a pending attachment may finish after several later drafts.
+      // Read synchronously: a pending attachment may finish after later drafts.
       const attachmentDraft = getAttachmentDraft(newThreadSwitchStateRef?.current, threadId);
       // Tracked, not awaited: assistant-ui withholds the first message until this resolves.
       const claim = readThreadCreationClaim(threadId);
@@ -2279,7 +2287,6 @@ function createStudioDbAdapter(
           memoryOff: memoryOffAtInit,
         }),
       );
-      // Re-key handles a running stream filed under "__default".
       useChatRuntimeStore.getState().adoptDefaultThreadRun(threadId);
       if (attachmentDraft) attachmentDraft.initialized = true;
       return Promise.resolve({ remoteId: threadId, externalId: undefined });
@@ -2324,7 +2331,6 @@ function createStudioDbAdapter(
     messages: readonly ThreadMessage[],
   ): Promise<string> {
     const autoTitle = useChatRuntimeStore.getState().autoTitle;
-    // A bounded persistence wait can expire; the title is cosmetic so fall back to default.
     const thread = await ensureStoredChatThread(remoteId).catch(
       () => undefined,
     );
@@ -2560,8 +2566,7 @@ function createPersistedRunAdapter(
         if (reservationToken) {
           releasePreStreamRunReservation(reservationToken);
         }
-        // The history write ignores abortSignal, so a rejection here is a real failure (or clear-all)
-        // even after a steer.
+        // The history write ignores abortSignal, so a rejection is a real failure (or clear-all), even after a steer.
         notifyPromptQueueRunFailed(
           options.unstable_threadId ?? persistedRunThreadIds[0] ?? null,
         );
@@ -2594,6 +2599,24 @@ function createPersistedRunAdapter(
       }
     },
   };
+}
+
+function useTemporaryEnds(aui: ReturnType<typeof useAui>): { readonly current: number } {
+  const ends = useRef(0);
+  useEffect(
+    () =>
+      useChatRuntimeStore.subscribe((state, prev) => {
+        if (!prev.incognito || state.incognito) return;
+        try {
+          const { remoteId } = aui.threadListItem().getState();
+          if (remoteId && !isThreadIncognito(remoteId)) return;
+        } catch {
+        }
+        ends.current += 1;
+      }),
+    [aui],
+  );
+  return ends;
 }
 
 function useStudioRuntimeAdapters(
@@ -2965,7 +2988,6 @@ function useStudioRuntimeAdapters(
           activeGenerationRuns = [];
           activeGenerationRunsLoaded = false;
         }
-        // The endpoint can return just-terminalised rows; publish only live ones.
         activeGenerationRuns = activeGenerationRuns.filter(
           (run) => !isTerminalChatGenerationRun(run),
         );
@@ -2986,7 +3008,6 @@ function useStudioRuntimeAdapters(
         activeGenerationRuns = activeGenerationRuns.filter(
           (run) => !terminalMessageRuns.has(run.assistantMessageId),
         );
-        // Runs are read before messages; recheck when a message names a run the first read missed.
         if (!activeGenerationRunsLoaded) {
           // Retract stale answers, or another tab's live run would show as interrupted.
           markServerActiveGenerationRunsUnknown(remoteId);
@@ -3036,7 +3057,6 @@ function useStudioRuntimeAdapters(
             generationStatus: run.status,
             generationSettled: false,
             serverManaged: true,
-            // The server still has the run, so clear the local interrupted marker.
             generationLocallyInterrupted: false,
           };
         }
@@ -3091,7 +3111,6 @@ function useStudioRuntimeAdapters(
           }
         }
 
-        // select the persisted branch for import and context-usage restoration
         const savedHeadId = savedBranchHead(remoteId, msgs);
         // follow the newest stored row to a leaf before parent-first ordering moves the tail.
         const headId = resolveSavedBranchHead(
@@ -3114,21 +3133,19 @@ function useStudioRuntimeAdapters(
           ) ??
           estimateBranch(branch);
         if (shownUsage) {
-          // key usage by the loaded thread because the active thread may change during awaits
           store.setThreadContextUsage(remoteId, shownUsage);
           if (store.activeThreadId === remoteId) {
             store.setContextUsage(shownUsage);
           }
         }
-        // recount only without exact usage; model switches qualify, and compare panes never own the bar (#7450)
+        // Recount only without exact usage; compare panes never own the bar (#7450).
         if ((!shownUsage || shownUsage.estimated) && modelType === "base" && !pairId) {
           void refreshContextUsage({ threadId: remoteId });
         }
 
-        // rebuild branches when parentIds exist; infer sequential parents for mixed legacy threads
         const hasParentIds = msgs.some((m) => m.parentId != null);
         if (hasParentIds) {
-          // resolve legacy parents in storage order before sorting parents ahead of children.
+          // Resolve legacy parents in storage order, before sorting parents first.
           const resolveParent = createParentResolver();
           const ordered = orderParentsFirst(
             msgs.map((m) => ({ record: m, id: m.id, parentId: resolveParent(m) })),
@@ -3181,7 +3198,7 @@ function useStudioRuntimeAdapters(
             await deleteStoredChatThreads([remoteId]);
             return;
           }
-          // Not while backgrounded or mid-switch (mainThreadId is still the outgoing thread then).
+          // Not while backgrounded or mid-switch, when mainThreadId is still the outgoing thread.
           const switchState = newThreadSwitchStateRef?.current;
           const switchInFlight = Boolean(
             switchState &&
@@ -3282,8 +3299,8 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  // Always registered: the engine is resolved at listen() time.
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
@@ -3303,7 +3320,7 @@ function useStudioRuntimeAdapters(
           new AudioAttachmentAdapter(),
           // Before document adapters: first match wins and .mkv/.mov must not fall through.
           new VideoAttachmentAdapter(),
-          // Before text, which claims message/rfc822 (.mht), and tool-only, which lists .epub/.docm/.odp.
+          // Before text, which claims .mht, and tool-only, which lists .epub/.docm/.odp.
           server,
           new OfficeTemplateAdapter(text, server),
           text,
@@ -3328,16 +3345,18 @@ function useStudioRuntimeAdapters(
         const draftAttempt = switchState?.draftAttempt;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
+        const temporary = !detached && useChatRuntimeStore.getState().incognito;
+        const endsAtStart = temporaryEnds.current;
         return () => {
+          if (temporary && temporaryEnds.current !== endsAtStart) return false;
           let current: ReturnType<ReturnType<typeof aui.threadListItem>["getState"]>;
           try {
             current = aui.threadListItem().getState();
           } catch {
-            return false; // The thread was deleted while the adapter read it.
+            return false;
           }
           if (current.id !== id) return false;
           if (isChatThreadDeleted(current.remoteId ?? id)) return false;
-          // Saved runtimes remain their own destination while backgrounded.
           if (remoteId) return true;
           const latest = newThreadSwitchStateRef?.current;
           if (latest?.draftAttempt === draftAttempt) return true;
@@ -3346,7 +3365,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached]);
+  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
@@ -3424,17 +3443,13 @@ type AttachmentDraft = { openedBy: number; threadId: string; initialized: boolea
 type NewThreadSwitchState = {
   activeNonce: string | null;
   hasSwitched: boolean;
-  // Bumped per switch: two switches for the same nonce can be in flight.
+  // Two switches for the same nonce can be in flight.
   attempt: number;
-  // The attempt that opened the current draft: a project picked for the draft keeps it.
   draftAttempt: number;
-  // Current draft only: pending adds hold their captured token, so no thread-ID map grows.
   attachmentDraft?: AttachmentDraft;
-  // One entry per switch started, matched by id, not id shape.
   pendingSavedThreadIds: PendingSavedThreadSwitch[];
   // ?new= survives materialization, so the nonce/thread pair tells return from new.
   nonceThread: { nonce: string; threadId: string } | null;
-  // Only record ownership from a thread this nonce's switch actually opened.
   landedAttempt: number;
 };
 
@@ -3484,9 +3499,11 @@ function ThreadAutoSwitch({
       if (claims.length > MAX_PENDING_SAVED_THREAD_SWITCHES) {
         claims.splice(0, claims.length - MAX_PENDING_SAVED_THREAD_SWITCHES);
       }
-      // A temporary chat is unreachable after this switch, so stop its queue.
-      requestTemporaryPromptQueueStop();
       const switchResult = aui.threads().switchToThread(threadId) as unknown;
+      // A failed switch leaves the chat open. Back still opens the nonce's own; the next new chat ends that one.
+      if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) {
+        void Promise.resolve(switchResult).then(() => endTemporaryChat(mainThreadId), () => undefined);
+      }
       if (
         switchResult &&
         typeof (switchResult as Promise<void>).then === "function"
@@ -3526,7 +3543,7 @@ function ThreadAutoSwitch({
     if (isLoading || mainThreadId !== threadId) {
       return;
     }
-    // Release every settled claim here; in-flight ones can still land wrong.
+    // Release only settled claims; in-flight ones can still land wrong.
     const state = newThreadSwitchStateRef.current;
     state.pendingSavedThreadIds = state.pendingSavedThreadIds.filter(
       (claim) => !claim.settled,
@@ -3543,8 +3560,7 @@ function ThreadAutoSwitch({
     threadId,
   ]);
 
-  // Leaving Chat clears activeThreadId but keeps this view mounted, so coming back to the same thread
-  // changes none of the deps above. Only fills that hole, never overwrites a live id.
+  // Leaving Chat clears activeThreadId and returning changes no deps above; refill it, never overwrite a live id.
   useEffect(() => {
     if (!chatActive || !syncActiveThreadId || isLoading || mainThreadId !== threadId) {
       return;
@@ -3559,7 +3575,6 @@ function ThreadAutoSwitch({
   return null;
 }
 
-/** Fills a new temporary chat with the character chat queued for it, if any. */
 async function openTemporaryCharacterChat(
   aui: ReturnType<typeof useAui>,
   nonce: string,
@@ -3624,7 +3639,7 @@ function ThreadNewChatSwitch({
         ? switchState.nonceThread.threadId
         : null;
     const runtimeThreads = aui.threads().__internal_getAssistantRuntime?.();
-    // Guarded: getItemById() throws for a dropped id rather than returning undefined.
+    // getItemById() throws for a dropped id.
     let recordedRemoteId: string | undefined;
     if (recorded) {
       try {
@@ -3639,7 +3654,9 @@ function ThreadNewChatSwitch({
     const returningToOwnChat = Boolean(
       recorded && recordedRemoteId && !isChatThreadDeleted(recordedRemoteId),
     );
+    const left = new Set<string | undefined>();
     if (!returningToOwnChat) {
+      left.add(switchState.nonceThread?.threadId).add(aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
@@ -3655,7 +3672,6 @@ function ThreadNewChatSwitch({
     switchState.hasSwitched = true;
     const clearAttachments = () => {
       try {
-        // Chained: clearAttachments() may reject via the adapter's remove().
         void Promise.resolve(aui.composer().clearAttachments()).catch(
           () => undefined,
         );
@@ -3666,7 +3682,7 @@ function ThreadNewChatSwitch({
     if (shouldClearAttachments && !clearAfterSwitch) {
       clearAttachments();
     }
-    requestTemporaryPromptQueueStop();
+    if (!returningToOwnChat) requestTemporaryPromptQueueStop();
     // A project landing remounts with the old nonce, so the reopen must be cancellable.
     let reopenClaim: PendingSavedThreadSwitch | null = null;
     if (returningToOwnChat && recorded) {
@@ -3698,12 +3714,16 @@ function ThreadNewChatSwitch({
     ).then(
       () => {
         settleReopenClaim();
+        for (const id of left) void endTemporaryChat(id);
         {
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            // An unsent chat keeps its thread under a new address, so no change of thread records it below.
+            const { mainThreadId: landed } = aui.threads().getState();
+            const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
+            if (landed && !isLate) switchStateNow.nonceThread = { nonce, threadId: landed };
             const store = useChatRuntimeStore.getState();
-            // A temporary chat's settings are found by its thread.
             if (returningToOwnChat && store.activeThreadId === null) {
               store.setActiveThreadId(recorded);
             }
@@ -3716,7 +3736,7 @@ function ThreadNewChatSwitch({
         }
         if (!clearAfterSwitch) return;
         const switchStateNow = newThreadSwitchStateRef.current;
-        // By attempt as well as nonce, or an older completion wipes a newer attachment.
+        // Check the attempt too, or an older completion wipes a newer attachment.
         if (switchStateNow.attempt !== attempt) return;
         if (switchStateNow.activeNonce !== nonce) return;
         clearAttachments();
@@ -3736,7 +3756,6 @@ function ThreadNewChatSwitch({
     useChatRuntimeStore.getState().setActiveThreadId(null);
   }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
 
-  // Reassert this view's thread if a stale switch lands anyway.
   useEffect(() => {
     if (isLoading || paused) {
       return;
@@ -3757,7 +3776,6 @@ function ThreadNewChatSwitch({
       ? switchState.pendingSavedThreadIds.findIndex((claim) => claim.id === mainThreadId)
       : -1;
     if (claimed === -1) {
-      // Recorded here: the id changes on materialization.
       if (mainThreadId && switchState.landedAttempt === switchState.attempt) {
         switchState.nonceThread = { nonce, threadId: mainThreadId };
       }
@@ -3817,7 +3835,6 @@ function NewThreadIdRegistrar(): null {
 function ActiveThreadSync({
   enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
-  // Leaving Chat clears activeThreadId, and a temporary chat's address names no thread to restore it from.
   const enabled = useChatActive() && owned;
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const setActiveThreadId = useChatRuntimeStore(
@@ -3848,7 +3865,6 @@ function NonceThreadResumeRestore({
     if (!resumed) {
       return;
     }
-    // Only fills a hole, never overwrites a live id.
     if (useChatRuntimeStore.getState().activeThreadId != null) {
       return;
     }
@@ -3856,14 +3872,12 @@ function NonceThreadResumeRestore({
     if (!mainThreadId) {
       return;
     }
-    // An untouched landing must stay untouched; check remoteId, not id shape.
     const runtime = aui.threads().__internal_getAssistantRuntime?.();
     const { remoteId } =
       runtime?.threads.getItemById(mainThreadId).getState() ?? {};
     if (!remoteId) {
       return;
     }
-    // Deletes tombstone storage, so check that too.
     if (isChatThreadDeleted(remoteId)) {
       return;
     }
@@ -3910,7 +3924,7 @@ function ThreadScopedSettingsSync({
       if (settingsHydrated) applyThreadScopedSettings(null, null);
       return;
     }
-    // Start holding edits as soon as the id is known; settings may still be loading.
+    // Hold edits as soon as the id is known; settings may still be loading.
     beginThreadScopedPairing(activeThreadId);
     if (!settingsHydrated) {
       return () => {
@@ -3936,7 +3950,7 @@ function ThreadScopedSettingsSync({
 
     const sync = () => {
       if (cancelled || paired) return;
-      // Use defaults while the read is out, or a send could run with the outgoing chat's permissions.
+      // Use defaults during the read, or a send could use the outgoing chat's permissions.
       if (!defaulted) {
         defaulted = true;
         applyThreadScopedSettings(null, null);
@@ -4010,9 +4024,7 @@ function ThreadScopedSettingsSync({
         });
     };
 
-    // The read did not answer for this chat: send what is held to the chat it was made in, then
-    // keep the chat paired, or every later edit would fall through to the installation defaults.
-    // Retry a bounded few times.
+    // The read did not answer: send held edits to their chat but keep it paired, or later edits hit the defaults.
     const retryThreadRead = () => {
       if (cancelled) return;
       commitHeldThreadScopedEditsToTheirThread();
@@ -4105,7 +4117,6 @@ function ActiveBranchRegistrar({
         const state = aui.thread().getState();
         return state.isLoading ? null : state.messages;
       } catch {
-        // without a mounted thread, recount from stored records
         return null;
       }
     });
@@ -4115,7 +4126,6 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,
 }: {
@@ -4139,7 +4149,6 @@ function BranchHeadRecorder(): ReactElement | null {
   return null;
 }
 
-// recount an empty bar after a model change or when deep-link loading races model status
 function ThreadContextUsageRecount({
   enabled,
 }: { enabled: boolean }): ReactElement | null {
@@ -4160,7 +4169,7 @@ function ThreadContextUsageRecount({
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
   const savedUsage = useAuiState(({ thread }) => thread.messages.at(-1)?.metadata?.custom?.contextUsage);
-  // When prompt settings last changed per thread and model: older saved counts priced another prompt.
+  // Saved counts older than a prompt settings change priced another prompt.
   const promptChangedAtRef = useRef(new Map<string, number>());
   const pricedReasoningRef = useRef<{
     threadId: string | null;
@@ -4172,7 +4181,6 @@ function ThreadContextUsageRecount({
     savedUsage: unknown;
     stale: boolean;
   } | null>(null);
-  // subscribe to run state so a recount skipped while busy is retried when the run ends
   const runActive = useChatRuntimeStore((s) =>
     Object.values(s.runningByThreadId).some(Boolean),
   );
@@ -4294,7 +4302,6 @@ function ThreadContextUsageRecount({
     ) {
       return;
     }
-    // Only into a blank or estimated bar: restored usage is exact.
     const shown = useChatRuntimeStore.getState().contextUsage;
     if (shown != null && !shown.estimated) return;
     void refreshContextUsage({ threadId: activeThreadId });
@@ -4307,13 +4314,11 @@ function ThreadContextUsageRecount({
     modelLoading,
   ]);
 
-  // No exact count follows (cloud model, none, or a local model on a branch the recount declines),
-  // and a mounted chat never reruns the history loader, so estimate from the branch it shows. No
-  // storage read: a just-sent chat has no server row yet.
+  // If no exact count follows, estimate from the shown branch, not storage: a just-sent chat has no server row.
   useEffect(() => {
-    // The run ends before its last text reaches the thread; the tip stops running once it has.
+    // The run ends before its last text reaches the thread.
     if (!enabled || !activeThreadId || runActive || tipRunning || modelLoading) return;
-    // An estimate is replaced, so a run that ends without usage still re-prices the new turn.
+    // An estimate is replaced, so a run ending without usage still re-prices the new turn.
     const shown = useChatRuntimeStore.getState().contextUsage;
     if (shown != null && !shown.estimated) return;
     let messages: readonly ThreadMessage[];
@@ -4325,7 +4330,7 @@ function ThreadContextUsageRecount({
     }
     const localWindow =
       checkpoint && !isExternalModelId(checkpoint) ? loadedContextLength : null;
-    // The same media checks refreshContextUsage declines on, so exactly one of the two answers.
+    // Matches refreshContextUsage's media checks, so exactly one of the two answers.
     if (
       localWindow != null &&
       !messagesContainImage(messages) &&
@@ -4334,9 +4339,7 @@ function ThreadContextUsageRecount({
     ) {
       return;
     }
-    // The history loader's rules, keyed on the SELECTED model (a resident GGUF stays loaded under a
-    // cloud pick): llama.cpp stops at its window (MLX runs past it), and legacy usage without a
-    // modelId is trusted only under a local window.
+    // Keyed on the selected model, since a resident GGUF stays loaded under a cloud pick.
     const store = useChatRuntimeStore.getState();
     const branch = threadBranchRecords(messages);
     const usage =
@@ -4543,7 +4546,7 @@ function ThreadBackendAutosave({
   const pendingFirstSavesRef = useRef(new Map<string, Promise<void>>());
   // Threads whose last whole-chat save failed: a reply-only checkpoint would leave its parent unsaved.
   const fullSaveDueRef = useRef(new Set<string>());
-  // A ref: the save may resolve after the pane is hidden, so read at publish time.
+  // A ref: the save may resolve after the pane is hidden.
   const backgroundedRef = useRef(backgrounded);
   backgroundedRef.current = backgrounded;
 
@@ -4583,7 +4586,6 @@ function ThreadBackendAutosave({
         return;
       }
 
-      // Only publication is suppressed while backgrounded or mid-switch.
       const switchState = newThreadSwitchStateRef.current;
       const switchInFlight =
         switchState.activeNonce !== null &&
@@ -4646,7 +4648,6 @@ function ThreadBackendAutosave({
       try {
         return runtime.threads.getById(threadId).getState().isRunning === true;
       } catch {
-        // getById throws for deleted or detached threads.
         return false;
       }
     },
@@ -4751,8 +4752,7 @@ function ThreadBackendAutosave({
 // False while the chat tab is hidden: runtime stays mounted, views unmount.
 export const ChatActiveContext = createContext(true);
 
-// False while a Run handoff (Hub, Library, shared link) owns the chat model picker, so the composer
-// cannot take focus from it.
+// False while a Run handoff owns the model picker, so the composer cannot take focus.
 export const ChatComposerFocusableContext = createContext(true);
 
 export function useChatActive(): boolean {
@@ -4769,7 +4769,7 @@ export function useInComparePane(): boolean {
 const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
-  context: () => { role: "user" | "assistant"; content: string }[];
+  context: () => SideChatMessage[];
   messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
@@ -4813,7 +4813,7 @@ export function ChatRuntimeProvider({
 }): ReactElement {
   const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
-  // A ref so the memo never rebuilds the runtime; a side chat never publishes as the active chat.
+  // A ref so the memo never rebuilds the runtime; a side chat never publishes as active.
   const backgroundedRef = useRef(backgrounded || detached);
   backgroundedRef.current = backgrounded || detached;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
@@ -4852,6 +4852,7 @@ export function ChatRuntimeProvider({
   }, [modelType, onInitialHistoryReady, pairId, signalReady]);
 
   const aui = useAui({});
+  useEffect(endLeftTemporaryChats, []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       newThreadSwitchStateRef.current.hasSwitched = true;
@@ -4860,20 +4861,16 @@ export function ChatRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime} aui={aui}>
-      {/* Pane identity for the tool-output store maps: the adapter prefixes its keys with this scope so
-          concurrent panes with colliding tool ids cannot bleed output into each other's cards. */}
+      {/* Scopes tool-output keys per pane so colliding tool ids cannot cross panes. */}
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
       <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
         <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
         <DetachedChatContext.Provider value={detached}>
         {detached ? null : <NewThreadIdRegistrar />}
         <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
-        {/* Compare clears activeThreadId on the way in and this view is hidden rather than unmounted, so
-            nothing puts it back: the nonce is unchanged so ThreadNewChatSwitch returns, and
-            ActiveThreadSync is off while a nonce is present. ThreadScopedSettingsSync is NOT
-            nonce-gated, so the chat came back detached, with no title or context usage. */}
+        {/* Compare clears activeThreadId, and nothing else restores it for a nonce chat. */}
         <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        {/* When disabled it writes the defaults, which would replace the open chat's own level. */}
+        {/* Skipped when detached: disabled, it writes defaults over the open chat's settings. */}
         {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
         <ActiveBranchRegistrar enabled={ownsActiveChat} />
         <ThreadContextUsageRecount enabled={ownsActiveChat} />
@@ -4905,8 +4902,7 @@ export function ChatRuntimeProvider({
             newThreadSwitchStateRef={newThreadSwitchStateRef}
           />
         )}
-        {/* The view stays mounted (only CSS-hidden) while off-route so the run stays attached and the
-            stream alive; unmounting aborts generation. */}
+        {/* The view stays mounted (CSS-hidden) off-route; unmounting aborts generation. */}
         <NewChatNonceContext.Provider value={initialThreadId ? null : newThreadNonce ?? null}>
           {children}
         </NewChatNonceContext.Provider>

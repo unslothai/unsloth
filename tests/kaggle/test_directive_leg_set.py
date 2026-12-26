@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pins the leg set as spec properties, so a leg quietly losing its export flag fails a test."""
-
 from __future__ import annotations
 
 import sys
@@ -37,20 +35,17 @@ def test_every_directive_leg_is_pointed_at_the_model_it_was_specified_for():
         ), f"{name} trains {args[args.index('--model') + 1]!r}, not {model!r}"
 
 
-# Only the two cheapest checkpoints carry the export; latest_compile and gptoss were dropped
-# on cost (~660s) since they re-run llama.cpp without asking anything new.
 EXPORTING = ("default", "vision_fla_compile")
 NOT_EXPORTING = ("latest_compile", "gptoss")
 
 
 def test_the_cheap_legs_export_a_gguf_and_run_it():
-    """--export-gguf gates export and inference; one leg keeps it or llama.cpp is uncovered."""
     missing = [n for n in EXPORTING if "--export-gguf" not in legs.LEGS[n].args]
     assert missing == [], f"these legs never export a GGUF: {missing}"
 
 
 def test_the_expensive_exports_stay_off():
-    """Wall-clock removals stay off: a re-added export slows the suite without making it go red."""
+    """A re-added export slows the suite without turning it red."""
     back = [n for n in NOT_EXPORTING if "--export-gguf" in legs.LEGS[n].args]
     assert back == [], (
         f"these legs export again: {back}. They were dropped at 310.8s and "
@@ -61,7 +56,6 @@ def test_the_expensive_exports_stay_off():
 
 
 def test_at_least_one_wired_leg_still_exports():
-    """Reads KERNELS, not a local list: removing every export, or the exporting leg, fails."""
     wired = {name for kernel in legs.KERNELS for name in kernel}
     exporting = [n for n in wired if "--export-gguf" in legs.LEGS[n].args]
     assert exporting, (
@@ -71,8 +65,7 @@ def test_at_least_one_wired_leg_still_exports():
 
 
 def test_the_grpo_leg_keeps_the_settings_it_was_measured_with():
-    """0.95 gpu memory utilisation and sleep mode were measured passing on Kaggle and Colab; the
-    flashinfer uninstall stays because removing it broke the leg; none is a default."""
+    """The leg only runs with the flashinfer uninstall."""
     grpo = legs.LEGS["grpo"]
     args = grpo.args
     assert "--gpu-memory-utilization" in args
@@ -82,20 +75,16 @@ def test_the_grpo_leg_keeps_the_settings_it_was_measured_with():
 
 
 def test_the_grpo_leg_cannot_share_a_card():
-    """GRPO measured at 13.39-13.40 GB of 14.56, so its vram_gb must block any co-tenant."""
     assert legs.LEGS["grpo"].vram_gb >= 13.0
 
 
 def test_no_directive_leg_is_scheduled_beside_a_co_tenant_it_cannot_fit():
-    """A vram_gb over budget is exclusive: two legs each needing most of a card cannot share."""
     budget = 13.0
     for name in DIRECTIVE:
         vram = legs.LEGS[name].vram_gb
         assert vram > 0, f"{name} declares no VRAM at all"
         assert vram <= 14.5, f"{name} declares {vram}, which is more than a T4 has"
-        # This rule only applies above half the budget; the UNWIRED note guards placeholders below it.
         if vram > budget / 2:
-            # Round numbers have always been placeholders, never measurements.
             assert vram != round(vram), (
                 f"{name} declares {vram}, a round number over half the budget, "
                 f"which is what every placeholder in this file's history looked "
@@ -104,7 +93,6 @@ def test_no_directive_leg_is_scheduled_beside_a_co_tenant_it_cannot_fit():
 
 
 def test_a_wired_leg_never_carries_a_round_placeholder_over_a_gigabyte():
-    """Wired legs with a round VRAM figure of 1 GB or more are flagged; measured figures are not round."""
     offenders = []
     for name in legs.KERNELS[0]:
         vram = legs.LEGS[name].vram_gb

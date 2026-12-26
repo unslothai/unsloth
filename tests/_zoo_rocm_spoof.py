@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Spoof an AMD Radeon ROCm device; apply before importing unsloth, which caches DEVICE_TYPE."""
+"""Apply before importing unsloth: it caches DEVICE_TYPE."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import importlib.util
 import os
 import sys
 
-# gfx -> (marketing name, (capability major, minor), torch.version.hip).
+# gfx: (name, (capability major, minor), torch.version.hip)
 _PROFILES: dict[str, tuple[str, tuple[int, int], str]] = {
     "gfx1030": ("AMD Radeon RX 6900 XT", (10, 3), "6.4.43483"),
     "gfx1031": ("AMD Radeon RX 6700 XT", (10, 3), "6.4.43483"),
@@ -26,7 +26,6 @@ _PROFILES: dict[str, tuple[str, tuple[int, int], str]] = {
 
 
 def _cuda_spoof():
-    """Load the sibling CUDA spoof by path (robust to sys.path) to reuse torch.cuda machinery."""
     if "_zoo_aggressive_cuda_spoof" in sys.modules:
         return sys.modules["_zoo_aggressive_cuda_spoof"]
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_zoo_aggressive_cuda_spoof.py")
@@ -38,7 +37,6 @@ def _cuda_spoof():
 
 
 def apply(gfx: str = "gfx1100", device_count: int = 1) -> None:
-    """Present torch as gfx; re-callable to switch arch, no-op machinery applied once."""
     import torch
 
     if gfx not in _PROFILES:
@@ -63,7 +61,7 @@ def apply(gfx: str = "gfx1100", device_count: int = 1) -> None:
     _p.major, _p.minor = cap
     _p.total_memory = 16 * 1024**3
     _p.multi_processor_count = 40
-    _p.warp_size = 32  # RDNA wavefront (CDNA is 64)
+    _p.warp_size = 32
     _p.is_integrated = gfx in ("gfx1150", "gfx1151", "gfx1152")
     _p.is_multi_gpu_board = False
     torch.cuda.get_device_properties = lambda *a, **k: _p

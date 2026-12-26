@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A model loaded with device_map={"": 1} is published on cuda:1 at load; accelerate's prepare then moves a
-single-device model to cuda:0, and fast decode moved activations back to cuda:1 ("cuda:1 and cuda:0" at
-`X *= self.weight`). Decode now republishes when a layer's weights left the published device."""
-
 from __future__ import annotations
 
 import pathlib
@@ -45,9 +41,9 @@ def test_a_layer_moved_to_another_index_is_republished():
     _verify_and_set_device()
     from unsloth.models._utils import per_layer_device, refresh_moved_layer_devices
 
-    # CPU stands in for an accelerator: published cpu:1 (the load-time card), weights now on cpu (index None).
+    # CPU stands in for an accelerator.
     layers = torch.nn.ModuleList([_Layer(torch.device("cpu", 1)) for _ in range(3)])
-    assert per_layer_device(layers[1])[0] == torch.device("cpu", 1)  # stale, and memoised
+    assert per_layer_device(layers[1])[0] == torch.device("cpu", 1)
     refresh_moved_layer_devices(layers)
     for layer in layers:
         assert layer._per_layer_device == torch.device("cpu")
@@ -67,7 +63,7 @@ def test_an_up_to_date_layer_is_left_alone():
 def test_block_swap_and_other_device_types_are_left_alone():
     from unsloth.models._utils import refresh_moved_layer_devices
 
-    # Block swap / offload park weights on CPU while the published device is the accelerator they run on.
+    # Block swap/offload park weights on CPU; the published device stays the accelerator.
     layers = torch.nn.ModuleList([_Layer(torch.device("meta")) for _ in range(2)])
     refresh_moved_layer_devices(layers)
     assert all(layer._per_layer_device == torch.device("meta") for layer in layers)

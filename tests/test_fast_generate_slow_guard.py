@@ -1,4 +1,4 @@
-"""With fast_inference=False, vLLM-only inputs must be rejected, not leak into HF generate."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, functools, os
 

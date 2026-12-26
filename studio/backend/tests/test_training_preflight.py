@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_preflight_first_batch rejects an empty/non-integer first batch (the base-model
-empty-chat-template crash) before train(). The real methods are bound onto a light
-fake self so the production logic runs against controlled batches."""
-
 import contextlib
 import importlib
 import json
@@ -37,7 +33,7 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs unsloth and trl when absent, since the backend CI job lacks them; real installs are kept."""
+    """Stubs unsloth and trl only when absent, since the backend CI job lacks them."""
     if name in sys.modules:
         return
     try:
@@ -110,7 +106,6 @@ def _fake_self(
     tokenizer = None,
 ):
     s = SimpleNamespace(trainer = inner, model_name = model_name, tokenizer = tokenizer)
-    # Bind real methods so self._chat_template_renders_empty() resolves.
     s._preflight_first_batch = _preflight.__get__(s)
     s._chat_template_renders_empty = _renders_empty.__get__(s)
     return s
@@ -480,7 +475,6 @@ def _cached_only_loader(
     train,
     validation = None,
 ):
-    """A trainer whose dataset comes from cache, with remote access fatal."""
     from hub.utils import dataset_cache
 
     _patch_dataset_formatting(monkeypatch)
@@ -524,7 +518,6 @@ def test_max_steps_dataset_rows_bounds_the_run():
 
 
 def test_max_steps_bound_subsets_before_formatting(monkeypatch):
-    # 30 steps must not tokenize a corpus of 500k rows.
     trainer = _cached_only_loader(monkeypatch, _SizedDataset(500_000))
 
     result = trainer.load_and_format_dataset(
@@ -574,7 +567,6 @@ def test_max_steps_bound_defers_to_an_explicit_slice(monkeypatch):
 
     assert result is not None
     sliced = result[0]["dataset"]
-    # The user named the rows; the bound must not resample them.
     assert len(sliced) == 25
     assert sliced.shuffle_seeds == []
 
@@ -672,7 +664,6 @@ def test_max_steps_dataset_rows_survives_unusable_numbers():
 
 
 def _single_process_launch(monkeypatch):
-    """Clear every launcher variable, so a bound reads as Unsloth's own launch."""
     from core.training.dataset_bounds import WORLD_SIZE_ENV_FILES, WORLD_SIZE_ENV_VARS
     for name in WORLD_SIZE_ENV_VARS + WORLD_SIZE_ENV_FILES:
         monkeypatch.delenv(name, raising = False)
@@ -691,13 +682,12 @@ def test_max_steps_dataset_rows_scales_with_world_size(monkeypatch):
     assert max_steps_dataset_rows(2000, 8, 16) == 2000 * 8 * 16 * MAX_STEPS_ROW_SLACK
     assert max_steps_dataset_rows(30, 2, 4, world_size = 1) == MIN_MAX_STEPS_ROWS
 
-    # Every replica draws its own batch per step, so the subset grows with them.
     for world_size in (2, 4, 8):
         assert (
             max_steps_dataset_rows(2000, 8, 16, world_size = world_size)
             == 2000 * 8 * 16 * world_size * MAX_STEPS_ROW_SLACK
         )
-        # The slack is what stops a run recycling rows, so it must survive the scaling.
+        # The slack stops a run recycling rows, so it must survive the scaling.
         rows = max_steps_dataset_rows(60, 2, 4, world_size = world_size)
         assert rows >= 60 * 2 * 4 * world_size * MAX_STEPS_ROW_SLACK
 
@@ -727,7 +717,6 @@ def test_world_size_comes_from_the_launcher_env(monkeypatch):
     _single_process_launch(monkeypatch)
     assert world_size_from_env() == 1
 
-    # torchrun and accelerate set WORLD_SIZE; mlx.launch and mpirun set their own.
     for name, size in (("WORLD_SIZE", 4), ("MLX_WORLD_SIZE", 2), ("OMPI_COMM_WORLD_SIZE", 8)):
         _single_process_launch(monkeypatch)
         monkeypatch.setenv(name, str(size))
@@ -756,7 +745,6 @@ def test_world_size_comes_from_the_launcher_env(monkeypatch):
 
 
 def test_world_size_comes_from_an_mlx_launch_hostfile(tmp_path, monkeypatch):
-    """mlx.launch on Apple exports ranks as a hostfile path, so numeric variables alone undercount."""
     from core.training.dataset_bounds import (
         MAX_STEPS_ROW_SLACK,
         max_steps_dataset_rows,
@@ -767,7 +755,7 @@ def test_world_size_comes_from_an_mlx_launch_hostfile(tmp_path, monkeypatch):
     _single_process_launch(monkeypatch)
     assert world_size_from_rank_files() == 1
 
-    # The ring backend writes one "ip:port" list per rank; mlx.launch --hostfile ring-4.
+    # The ring backend writes one "ip:port" list per rank.
     ring = tmp_path / "ring.json"
     ring.write_text(json.dumps([[f"10.0.0.{rank}:5000"] for rank in range(4)]), encoding = "utf-8")
     _single_process_launch(monkeypatch)
@@ -831,7 +819,7 @@ def test_world_size_comes_from_an_mlx_launch_hostfile(tmp_path, monkeypatch):
     try:
         os.mkfifo(fifo)
     except (AttributeError, NotImplementedError, OSError):
-        pass  # Windows has no fifos, which is the point.
+        pass
     else:
         assert world_size_from_rank_files({"MLX_HOSTFILE": str(fifo)}) == 1
 
@@ -844,7 +832,6 @@ def test_world_size_comes_from_an_mlx_launch_hostfile(tmp_path, monkeypatch):
 
 
 def test_a_rank_file_read_is_capped_in_bytes_not_characters(tmp_path):
-    """Rank files are read as bytes, since a text-mode read(n) counts characters, not bytes."""
     from core.training.dataset_bounds import (
         MAX_WORLD_SIZE_FILE_BYTES,
         world_size_from_rank_files,
@@ -866,7 +853,6 @@ def test_a_rank_file_read_is_capped_in_bytes_not_characters(tmp_path):
 
 
 def test_the_launcher_env_report_names_the_variable_that_claimed_the_ranks():
-    """The launcher report names the variable that claimed the ranks and stays bounded in size."""
     from core.training.dataset_bounds import world_size_env_report
 
     assert world_size_env_report({}) == "no launcher variable set"
@@ -917,8 +903,6 @@ def test_bound_dataset_rows_edges():
     from core.training.dataset_bounds import bound_dataset_rows
 
     class _Streaming:
-        """No __len__, like an IterableDataset."""
-
         def shuffle(self, seed = None):
             raise AssertionError("a streaming dataset must not be shuffled eagerly")
 
@@ -926,7 +910,6 @@ def test_bound_dataset_rows_edges():
     assert bound_dataset_rows(exact, 1024, 3407) is exact
     assert len(bound_dataset_rows(_SizedDataset(1025), 1024, 3407)) == 1024
 
-    # A non-positive bound would otherwise select an empty dataset.
     untouched = _SizedDataset(500_000)
     assert bound_dataset_rows(untouched, 0, 3407) is untouched
     assert bound_dataset_rows(untouched, -5, 3407) is untouched
@@ -999,7 +982,6 @@ def test_row_bound_marker_round_trips_through_a_resume(tmp_path):
     assert row_bound_for_resume(None, 4096, 3407) == (4096, 3407)
 
     record_row_bound(str(run_dir), 4096, 3407)
-    # Resuming reads back the original bound, so edits do not move the rows.
     assert row_bound_for_resume(str(checkpoint), 40960, 99) == (4096, 3407)
     assert row_bound_for_resume(str(run_dir), 40960, 99) == (4096, 3407)
 
@@ -1111,7 +1093,6 @@ def test_bound_dataset_rows_is_deterministic_and_seed_sensitive():
     assert len(first) == 1024
     assert first == second
     assert first != other
-    # The head of a corpus ordered by source is not a sample of it.
     assert first != list(range(1024))
     assert bound_dataset_rows(source, 1024, 3407).column_names == ["row", "text"]
 
@@ -1129,7 +1110,7 @@ def test_bound_leaves_enough_rows_after_the_eval_carve():
     bounded = bound_dataset_rows(source, rows, 3407)
     train, _eval = split_dataset_for_evaluation(bounded)
 
-    # Run must still reach max_steps without re-reading rows; MAX_STEPS_ROW_SLACK covers the carve.
+    # MAX_STEPS_ROW_SLACK covers the eval carve.
     needed = config["max_steps"] * config["batch_size"] * config["gradient_accumulation_steps"]
     assert len(train) >= needed
 
@@ -1150,7 +1131,6 @@ def test_bound_leaves_enough_rows_for_every_rank_after_the_eval_carve(monkeypatc
         bounded = bound_dataset_rows(source, rows, 3407)
         train, _eval = split_dataset_for_evaluation(bounded)
 
-        # Each rank draws its own batch, so rows needed scale with the ranks.
         needed = (
             config["max_steps"]
             * config["batch_size"]
@@ -1203,7 +1183,6 @@ def test_row_bound_marker_round_trips_a_world_size_scaled_bound(tmp_path, monkey
 
 
 def test_both_loaders_size_the_bound_for_the_world():
-    """Both loaders must pass the world size into the row bound; checked from source, not run."""
     import ast
     from pathlib import Path
 
@@ -1259,7 +1238,7 @@ def test_data_parallel_world_size_counts_ranks_and_devices(monkeypatch):
     # non-distributed multi-GPU runs get DataParallel, scaling the batch by visible devices.
     monkeypatch.setitem(sys.modules, "torch", _torch(4))
     assert training_worker._data_parallel_world_size() == 4
-    # A layer split trains one copy over every visible GPU (Trainer sets n_gpu to 1 for a split model).
+    # A layer split trains one copy over all visible GPUs (Trainer sets n_gpu to 1).
     assert training_worker._data_parallel_world_size({"parallel": {"mode": "layer_split"}}) == 1
 
     # A torchrun rank pins n_gpu to 1: take the larger, never the product.
@@ -1283,7 +1262,6 @@ def test_data_parallel_world_size_counts_ranks_and_devices(monkeypatch):
 
 
 def test_both_loaders_apply_the_row_bound():
-    """Both loaders must still call the row-bound helpers; checked from source, as CI cannot run them."""
     import ast
     from pathlib import Path
 
@@ -1522,7 +1500,7 @@ class TestPreflightFirstBatch(unittest.TestCase):
         )
         msg = s._preflight_first_batch()
         self.assertIsNotNone(msg)
-        self.assertNotIn("such as", msg)  # no Instruct suggestion for an Instruct model
+        self.assertNotIn("such as", msg)
         self.assertIn("instruction-tuned variant", msg)
 
     def test_empty_int_input_ids_generic_message(self):
@@ -1855,7 +1833,7 @@ def test_run_mlx_training_process_applies_side_effects_before_hardware_detection
         hw.DEVICE = hw.DeviceType.CPU
         return hw.DEVICE
 
-    # setenv, not delenv: deleting an absent variable records nothing to undo, so the worker's values would stay.
+    # setenv, not delenv: deleting an absent variable records no undo, so worker values would stay.
     monkeypatch.setenv("HF_HUB_DISABLE_XET", "0")
     monkeypatch.setenv("HF_HUB_ENABLE_HF_TRANSFER", "1")
     monkeypatch.setattr(worker, "_validate_training_worker_config", fake_validate)
@@ -2003,8 +1981,7 @@ if __name__ == "__main__":
 
 
 def test_a_cached_spark_snapshot_root_still_gets_the_llm_subfolder(tmp_path):
-    """An offline or cache-pinned snapshot root has an LLM/ child, which the previous check
-    read as "already at the tokenizer" and sent AutoTokenizer at the root, which has none."""
+    """A cached snapshot root has an LLM/ child and must not be taken as the tokenizer dir."""
     from core.training.trainer import _spark_tts_tokenizer_kwargs
 
     snapshot = tmp_path / "snapshots" / "abc123"

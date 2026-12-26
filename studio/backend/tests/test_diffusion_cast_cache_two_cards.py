@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cast cache reader copies device tensors to the host on a side stream of the tensor's own card.
-
-A layer split puts blocks of one component on two cards. The reader kept one side stream, made on the first tensor's
-card, so a tensor on cuda:1 was copied under a cuda:0 stream: the copy then ran on cuda:1's default stream, behind the
-render the side stream exists to stay out of. CPU only: a fake two-card ``torch.cuda``."""
+"""The reader's side stream must be made on each tensor's own card, not the first's."""
 
 from __future__ import annotations
 
@@ -71,6 +67,5 @@ def test_each_card_gets_its_own_side_stream(monkeypatch):
     monkeypatch.setattr(reader, "_kept_copy", lambda ref, name: None)
     for name in ("a", "b", "a", "b"):
         assert reader.tensor(name).device.type == "cpu"
-    # every copy ran under a side stream on the tensor's own card, and one stream was made per card
     assert log == [(0, 0), (1, 1), (0, 0), (1, 1)]
     assert sorted(s.device.index for s in made) == [0, 1]
