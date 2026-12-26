@@ -25,7 +25,7 @@ from unsloth.kernels import layernorm, rms_layernorm, triton_launch
 
 BF16 = torch.cuda.get_device_capability()[0] >= 8
 DTYPE = torch.bfloat16 if BF16 else torch.float16
-FAST = triton_launch._ENABLED  # off on HIP and with UNSLOTH_TRITON_FAST_LAUNCH=0
+FAST = triton_launch._ENABLED  # off with UNSLOTH_TRITON_FAST_LAUNCH=0
 # (kind, width, gemma): 128 takes the multi-row kernels where enabled, 4096 / 1000 the one-row ones.
 CASES = [
     ("rms", 128, False),
@@ -82,7 +82,7 @@ def _inputs(
     )
 
 
-@pytest.mark.skipif(not FAST, reason = "fast launch disabled (HIP or UNSLOTH_TRITON_FAST_LAUNCH=0)")
+@pytest.mark.skipif(not FAST, reason = "fast launch disabled (UNSLOTH_TRITON_FAST_LAUNCH=0)")
 @pytest.mark.parametrize("train", [False, True], ids = ["frozen", "trainable"])
 @pytest.mark.parametrize("kind,width,gemma", CASES)
 def test_warm_eager_call_skips_triton_dispatch(monkeypatch, kind, width, gemma, train):

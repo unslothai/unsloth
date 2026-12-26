@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import sys
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -712,3 +714,138 @@ def test_relayout_grouping_lives_outside_the_compiled_modeling_module():
     # Python ints, which Dynamo traces as symbolic and cannot sort.
     assert not hasattr(dsv41, "relayout_groups")
     assert callable(packing.relayout_groups)
+
+
+def test_a_leftover_document_shares_its_forward():
+    # torch.compile builds a second set of graphs for one-row batches.
+    assert packing.relayout_groups([43, 36, 43, 42], 164, min_rows = 1) == [[0, 2], [1, 3]]
+    assert packing.relayout_groups([9, 9, 9, 8, 8, 7], 27, min_rows = 1) == [[0, 1, 2], [3, 4, 5]]
+    assert packing.relayout_groups([20, 20, 20, 13, 13, 9], 60, min_rows = 1) == [
+        [0, 1, 2],
+        [3, 4, 5],
+    ]
+    # A document that fills a forward of its own needs those graphs anyway.
+    assert packing.relayout_groups([50, 8, 8, 8, 8, 8, 8, 8, 8, 8], 60, min_rows = 1)[0] == [0]
+    for lengths in ([30, 29, 28, 27, 26, 25, 24], [12] * 9 + [3], [40, 30, 20, 10], [7, 7, 7, 5]):
+        budget = sum(lengths)
+        for budget in (budget, budget // 2 + 1):
+            groups = packing.relayout_groups(lengths, budget, min_rows = 1)
+            assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
+            assert all(
+                len(g) * max(lengths[k] for k in g) <= max(budget, max(lengths)) for g in groups
+            )
+
+
+def test_the_switch_restores_the_old_groups(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RELAYOUT_SHARE_GRAPHS", "0")
+    assert packing.relayout_groups([43, 36, 43, 42], 164, min_rows = 1) == [[0, 2, 3], [1]]
+
+
+def _count_layer_compiles(model, batches):
+    """Graphs torch.compile builds for the attention of every layer over these training batches."""
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    torch._dynamo.reset()
+    layers, per_batch = model.model.layers, []
+    plain = [layer.self_attn.forward for layer in layers]
+    for layer in layers:
+        layer.self_attn.forward = torch.compile(
+            layer.self_attn.forward, backend = backend, dynamic = True
+        )
+    try:
+        for ids, positions in batches:
+            before = len(graphs)
+            model(input_ids = ids, position_ids = positions, use_cache = False).logits.sum().backward()
+            per_batch.append(len(graphs) - before)
+    finally:
+        for layer, forward in zip(layers, plain):
+            layer.self_attn.forward = forward
+        torch._dynamo.reset()
+    return per_batch
+
+
+def _packed_ids(lengths, seed):
+    ids = torch.randint(0, 512, (1, sum(lengths)), generator = torch.Generator().manual_seed(seed))
+    return ids, torch.cat([torch.arange(n) for n in lengths])[None]
+
+
+@needs_native
+def test_document_lengths_do_not_build_new_graphs():
+    model = _tiny_native().train()
+    model.model._unsloth_relayout_min_rows = 1  # what GRPO and dataset packing set
+    batches = [
+        _packed_ids(n, k)
+        for k, n in enumerate(([43, 43, 42, 36], [40, 39, 37, 36], [38, 37, 37, 32]))
+    ]
+    first, *later = _count_layer_compiles(model, batches)
+    assert first and later == [0, 0]
+    # A plain batch: odd and even widths (none equal to a layer width: dynamo would tie the two).
+    rows = [(torch.randint(0, 512, (2, n)), None) for n in (41, 42, 45, 48)]
+    first, *later = _count_layer_compiles(model, rows)
+    assert first and later == [0, 0, 0]
+
+
+@needs_native
+def test_widened_rows_change_no_number():
+    lengths = [23, 23, 22, 17]
+    ids, positions = _packed_ids(lengths, 11)
+    model = _tiny_native().train()
+    model.model._unsloth_relayout_min_rows = 1
+    assert model.model._row_multiple() == 2 and model.eval().model._row_multiple() == 1
+    model.train()
+    out = model(input_ids = ids, position_ids = positions, use_cache = False).logits
+    out.float().pow(2).sum().backward()
+    got = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+    model.zero_grad(set_to_none = True)
+    model.model._row_multiple = lambda: 1
+    start = 0
+    for n in lengths:
+        alone = model(input_ids = ids[:, start : start + n], use_cache = False).logits
+        torch.testing.assert_close(out[:, start : start + n], alone, rtol = 1e-5, atol = 1e-5)
+        alone.float().pow(2).sum().backward()
+        start += n
+    for name, p in model.named_parameters():
+        if p.grad is not None:
+            # Per weight, not per element: some gradients nearly cancel, and their rounding depends on the row layout
+            # (also between two unpadded layouts). A padded token that reaches a real one changes far more.
+            off = ((got[name] - p.grad).norm() / p.grad.norm().clamp_min(1e-12)).item()
+            assert off < 1e-3, (name, off)
+
+
+@needs_native
+def test_rows_keep_their_width_where_a_table_follows_them(monkeypatch):
+    from unsloth.models import ep_native
+
+    model = _tiny_native().train()
+    ids = torch.randint(0, 512, (2, 23))
+    mask = torch.ones_like(ids)
+    mask[1, 18:] = 0
+    widths = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: widths.append(args[0].shape[1]))
+
+    def width(mask = mask):
+        model(input_ids = ids, attention_mask = mask, use_cache = False)
+        return widths.pop()
+
+    assert width() == width(mask.float()) == 24
+    with monkeypatch.context() as patch:
+        patch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
+        assert width() == 23
+    with monkeypatch.context() as patch:
+        patch.delitem(sys.modules, "unsloth.utils.packing")
+        assert width() == 23
+        assert "unsloth.utils.packing" not in sys.modules
+    assert ep_native._install_padding_mask(model)
+    kept = []
+    model.model.layers[0].register_forward_pre_hook(
+        lambda m, args: kept.append(ep_native._kept_rows(ids.numel(), ids.device))
+    )
+    with torch.no_grad():
+        assert width() == 23
+    assert torch.equal(kept[0], mask.bool().flatten())
+    kept.clear()
+    assert width() == 23

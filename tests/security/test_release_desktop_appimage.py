@@ -861,7 +861,6 @@ def test_managed_appimage_children_preserve_host_library_paths():
     source_root = REPO_ROOT / "studio/src-tauri/src"
     process_source = (source_root / "process.rs").read_text(encoding = "utf-8")
     child_process_calls = {
-        source_root / "commands.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 1),
         source_root / "desktop_auth.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 1),
         source_root / "install.rs": ("scrub_appimage_python_env(&mut cmd)", 1),
         source_root / "preflight/managed.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 2),

@@ -43,6 +43,9 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     _IMAGE_PART_TYPES,
     _OMITTED_TOOL_EXCHANGE,
+    WithoutThought,
+    counted_without_thoughts,
+    source_of,
     _calibrated_total,
     _counted_overflow,
     _reply_floor,
@@ -873,6 +876,167 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     except Exception:  # noqa: BLE001 -- e.g. a template without a system role
         logger.warning("Keeping the dropped requests failed", exc_info = True)
     return fitted
+
+
+# "<think></think>" and its line breaks: 4 where they are tokens of their own, 12 with the tokenizer of Llama 2.
+_EMPTY_TAGS_TOKENS = 12
+
+
+def _thought_can_go(message: dict) -> bool:
+    return bool(
+        message.get("role") == "assistant"
+        and message.get("reasoning_content")
+        and (message.get("tool_calls") or _text_of(message).strip())
+    )
+
+
+def fit_old_thoughts_first(
+    fit: Callable,
+    messages: list[dict],
+    *,
+    sticky_thoughts: int = 0,
+    cut_ones_too: bool = False,
+    **kwargs,
+):
+    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out.
+    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
+    count_tokens = kwargs["count_tokens"]
+    window = kwargs["context_length"]
+    target = prompt_budget(window, kwargs.get("max_tokens"))
+    protected = kwargs.get("protected_message_ids")
+    estimate = kwargs.get("estimate_message", estimate_message_tokens)
+    stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
+    asked = _followup_index(messages, kwargs.get("checkpoint_source"))
+    bare, thoughts, turns = list(messages), {}, []
+    seen, answered, pending = 0, False, False
+    for index, message in enumerate(messages[: 0 if asked is None else asked + 1]):
+        if message.get("role") == "user" and pending:
+            turns.append(seen)
+            pending = False
+        seen += message.get("role") not in ("system", "developer")
+        answered = answered or message.get("role") == "assistant"
+        can_go = _thought_can_go(message) or (
+            cut_ones_too and message.get("role") == "assistant" and message.get("reasoning_content")
+        )
+        if can_go and id(message) not in stays:
+            bare[index] = WithoutThought(message)
+            thoughts[id(bare[index])] = seen, message
+            pending = True
+    if not answered:
+        return fit(messages, **kwargs)
+    before = None
+    if not (
+        sticky_thoughts
+        or kwargs.get("sticky_dropped")
+        or kwargs.get("force_reset")
+        or _counted_overflow(messages, target, count_tokens, estimate, protected)
+    ):
+        before = count_tokens(messages)
+        if before <= target:
+            return messages, None
+
+    def count_bare(rows: list[dict]) -> int:
+        token = counted_without_thoughts.set(True)
+        try:
+            return count_tokens(rows)
+        finally:
+            counted_without_thoughts.reset(token)
+
+    fitted, truncation = fit(
+        bare,
+        **{
+            **kwargs,
+            "count_tokens": count_bare,
+            "estimate_message": lambda message: estimate(
+                source_of(message) if isinstance(message, WithoutThought) else message
+            ),
+        },
+    ) or (bare, None)
+    if truncation and not truncation["fits"]:
+        return (messages if fitted is bare else fitted), truncation
+
+    def leaving_out(upto: int) -> list[dict]:
+        return [
+            thoughts[id(message)][1] if thoughts.get(id(message), (0,))[0] > upto else message
+            for message in fitted
+        ]
+
+    best, thoughts_off = None, {}
+    if kwargs.get("can_reset") and not (truncation and truncation.get("checkpoint_started", True)):
+        kept = leaving_out(sticky_thoughts)
+        if any(message is not given for message, given in zip(kept, fitted)):
+            size = count_tokens(kept)
+            before = size if before is None else before
+            if size <= target:
+                best = kept, size
+            else:
+                ratio = clamp_compaction_headroom_ratio(kwargs.get("headroom_ratio"))
+                ratio = _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+                cuts = [turn for turn in turns if turn > sticky_thoughts]
+                low, high = 0, len(cuts)
+                while low < high:
+                    middle = (low + high) // 2
+                    kept = leaving_out(cuts[middle])
+                    size = count_tokens(kept)
+                    if size <= target - int(target * ratio):
+                        best, high = (kept, size), middle
+                    else:
+                        low = middle + 1
+    if best is None:
+        # The counts above leave out kept thoughts and the empty tags that can fill a small reply room.
+        held = any(
+            message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
+            for index, message in enumerate(messages[:asked])
+        )
+        line = target + (window - target) // 4
+        if truncation and not held:
+            tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
+            # Nor are thoughts inside the text, or a running turn's before a notice or a continued answer:
+            # templates hide thoughts up to the last user message or the last answer without a call.
+            border = max(
+                (
+                    i
+                    for i, m in enumerate(fitted, 1)
+                    if m.get("role") == "user"
+                    or (m.get("role") == "assistant" and not m.get("tool_calls"))
+                ),
+                default = 0,
+            )
+            hidden = any(
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:border]
+            )
+            if not hidden and (
+                window - target >= window // 4
+                or (not thoughts and truncation["prompt_tokens_after"] + tags <= line)
+            ):
+                return fitted, truncation
+        best = fitted, count_tokens(fitted)
+        if best[1] > line:
+            if held and not cut_ones_too:
+                return fit_old_thoughts_first(
+                    fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
+                )
+            if held:
+                shown, truncation = fit(bare, **kwargs) or (bare, None)
+                best = shown, count_tokens(shown)
+            else:
+                # Empty tags or thoughts of the running turn: they go with the switch, not a message for them.
+                best, thoughts_off = (fitted, count_bare(fitted)), {"thoughts_off": True}
+    shown, tokens = best
+    if truncation:
+        return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
+    if not thoughts_off and all(message is given for message, given in zip(shown, messages)):
+        return messages, None
+    return shown, {
+        **thoughts_off,
+        "dropped_messages": 0,
+        "prompt_tokens_before": tokens if before is None else before,
+        "prompt_tokens_after": tokens,
+        "context_length": window,
+        "fits": True,
+        "checkpoint": True,
+        "checkpoint_started": False,
+    }
 
 
 def fit_checkpoint_context(
