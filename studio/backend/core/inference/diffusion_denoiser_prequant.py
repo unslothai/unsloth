@@ -30,11 +30,13 @@ HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
 # H3-Image checks its own.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {
+        "flux.1",
         "flux.2-klein",
         "flux.3-klein",
         "flux.3-klein-base",
         "krea-2",
         "moss-image",
+        "qwen-image",
         "qwen-image-2.1",
         "z-image",
     }
