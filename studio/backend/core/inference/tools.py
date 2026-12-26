@@ -10348,10 +10348,43 @@ def _memory_watchdog(
         logger.debug("sandbox memory watchdog stopped", exc_info = True)
 
 
+def _end_tool_first(pid) -> None:
+    """Mark the program and its existing descendants for the OOM killer; later forks inherit the mark."""
+    programs = [(pid, os.getpid())]
+    for pid, parent in programs:
+        try:
+            # Pins this process: a reused pid is never marked in its place.
+            program = os.open(f"/proc/{pid}", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            inside = partial(os.open, dir_fd = program)
+            with open("stat", "rb", opener = inside) as status:
+                if int(status.read().rpartition(b")")[2].split()[1]) != parent:
+                    continue
+            with open("oom_score_adj", "w", encoding = "ascii", opener = inside) as mark:
+                mark.write("1000")
+            with open(f"task/{pid}/children", encoding = "ascii", opener = inside) as children:
+                programs += [(int(child), pid) for child in children.read().split()]
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            os.close(program)
+
+
+def _end_tool_first_again(proc) -> None:
+    """The OS sandbox forks at once, and a program forked just before the first mark has none."""
+    if proc.returncode is None:
+        _end_tool_first(proc.pid)
+
+
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it only notes the kernel's count for _killed_note."""
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
     if sys.platform == "linux":
+        _end_tool_first(proc.pid)
+        again = threading.Timer(0.1, _end_tool_first_again, (proc,))
+        again.daemon = True
+        again.start()
         proc._unsloth_oom_kills = _oom_kills()
         return
     if not sandboxed:
