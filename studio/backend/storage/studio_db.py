@@ -363,11 +363,6 @@ def _delete_project_workspace(project: dict) -> None:
     shutil.rmtree(root_resolved)
 
 
-def delete_chat_project_workspace(project: dict) -> None:
-    """Backward-compatible name for callers predating sandbox-aware cleanup."""
-    delete_project_workspace(project)
-
-
 _INVENTORY_UPDATE_TRIGGER = "chat_attachment_inventory_dirty_update"
 
 _INVENTORY_UPDATE_TRIGGER_SQL = f"""
@@ -947,6 +942,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    from storage.qwen_thinking_defaults import move_qwen_thinking_defaults
+
+    move_qwen_thinking_defaults(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_settings_quarantine (
@@ -1403,6 +1401,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """UPDATE chat_generation_runs SET worker_token=lower(hex(randomblob(16)))
            WHERE worker_token IS NULL"""
+    )
+    # Not a column of the run: every streamed batch updates that row, which rereads all of it.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_generation_requests (
+            run_id TEXT NOT NULL PRIMARY KEY
+                REFERENCES chat_generation_runs(id) ON DELETE CASCADE,
+            request_json TEXT NOT NULL
+        )
+        """
     )
     conn.execute(
         """
@@ -3185,6 +3193,19 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             END
             """
         )
+    # Either trigger may fire first; a recreated chat counts above its old revisions.
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_history_revision_thread_insert_floor
+        AFTER INSERT ON chat_threads
+        BEGIN
+            INSERT INTO chat_history_revisions (scope, revision)
+            SELECT NEW.id, revision FROM chat_history_revisions
+            WHERE scope = '{_CHAT_HISTORY_REVISION_ALL}'
+            ON CONFLICT(scope) DO UPDATE SET revision = max(revision, excluded.revision);
+        END
+        """
+    )
     conn.execute(
         f"""
         CREATE TRIGGER IF NOT EXISTS chat_history_revision_thread_delete
@@ -3990,7 +4011,7 @@ _RECLAIM_ACTIVE_WORK_SQL = """
 """
 
 
-def reclaim_free_space() -> None:
+def reclaim_free_space(max_rewrite_bytes: Optional[int] = None) -> None:
     try:
         conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
         try:
@@ -4009,6 +4030,7 @@ def reclaim_free_space() -> None:
                 # A full rewrite holds the writer lock past a live run's busy timeout.
                 if (
                     free * 4 < pages
+                    or (max_rewrite_bytes is not None and live_bytes > max_rewrite_bytes)
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
                     or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
                 ):
@@ -4469,13 +4491,6 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
         raise
     finally:
         conn.close()
-
-
-def delete_chat_project_with_active_research_runs(id: str) -> tuple[Optional[dict], list[str]]:
-    project = delete_chat_project(id, delete_files = False)
-    if project is None:
-        return None, []
-    return project, list(project.get("activeResearchRunIds") or [])
 
 
 class ChatMessageConflictError(RuntimeError):
@@ -7060,6 +7075,16 @@ def list_chat_messages_for_threads(
     """include_metadata=False skips reading and decoding metadata_json (the search view drops it)."""
     if not thread_ids:
         return []
+    conn = get_connection()
+    try:
+        return _read_messages_for_threads(conn, thread_ids, include_metadata)
+    finally:
+        conn.close()
+
+
+def _read_messages_for_threads(
+    conn: sqlite3.Connection, thread_ids: list[str], include_metadata: bool
+) -> list[dict]:
     columns = (
         "*"
         if include_metadata
@@ -7067,24 +7092,65 @@ def list_chat_messages_for_threads(
     )
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     messages: list[dict] = []
+    for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
+        chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT {columns} FROM chat_messages
+            WHERE thread_id IN ({placeholders})
+            ORDER BY created_at ASC, id ASC
+            """,
+            chunk,
+        ).fetchall()
+        messages.extend(_chat_message_from_row(row) for row in rows)
+    return sorted(
+        messages,
+        key = lambda message: (message["createdAt"], message["id"]),
+    )
+
+
+# Counters compare only within one database file and one server run; a restored copy counts again.
+_revision_sources: dict[tuple, str] = {}
+
+
+def _revision_source() -> str:
+    path = studio_db_path()
+    metadata = os.stat(path)
+    return _revision_sources.setdefault(
+        (str(path), metadata.st_dev, metadata.st_ino), os.urandom(8).hex()
+    )
+
+
+def list_changed_chat_messages_for_threads(
+    thread_ids: list[str],
+    known: Mapping[str, str],
+    *,
+    include_metadata: bool = True,
+) -> tuple[dict[str, str], list[str], list[dict]]:
+    """(revision of each thread that exists, ids not at their known revision, those ids' messages),
+    from one read transaction, so no write can land between a revision and its messages."""
+    unique_thread_ids = list(dict.fromkeys(thread_ids))
+    revisions: dict[str, str] = {}
     conn = get_connection()
     try:
+        source = _revision_source()
+        conn.execute("BEGIN")
         for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
             chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
-            placeholders = ",".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"""
-                SELECT {columns} FROM chat_messages
-                WHERE thread_id IN ({placeholders})
-                ORDER BY created_at ASC, id ASC
-                """,
+            for row in conn.execute(
+                "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+                " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+                f" WHERE t.id IN ({','.join('?' for _ in chunk)})",
                 chunk,
-            ).fetchall()
-            messages.extend(_chat_message_from_row(row) for row in rows)
-        return sorted(
-            messages,
-            key = lambda message: (message["createdAt"], message["id"]),
-        )
+            ):
+                revisions[row[0]] = f"{source}.{row[1]}"
+        changed = [
+            thread_id
+            for thread_id in unique_thread_ids
+            if thread_id not in revisions or known.get(thread_id) != revisions[thread_id]
+        ]
+        return revisions, changed, _read_messages_for_threads(conn, changed, include_metadata)
     finally:
         conn.close()
 

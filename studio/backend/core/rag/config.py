@@ -145,6 +145,8 @@ OCR_SCANNED = os.environ.get("RAG_OCR_SCANNED", "1") == "1"
 OCR_MIN_CHARS = int(os.environ.get("RAG_OCR_MIN_CHARS", "16"))
 OCR_MAX_PAGES = int(os.environ.get("RAG_OCR_MAX_PAGES", "20"))
 OCR_DPI = int(os.environ.get("RAG_OCR_DPI", "150"))
+# The largest picture decoded, or rendered from a page, for a model or OCR.
+IMAGE_MAX_PIXELS = 50_000_000
 OCR_TIMEOUT_S = float(os.environ.get("RAG_OCR_TIMEOUT_S", "60"))
 OCR_MAX_TOKENS = int(os.environ.get("RAG_OCR_MAX_TOKENS", "2048"))
 

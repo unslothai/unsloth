@@ -619,7 +619,7 @@ def start_load_prefetch(
     """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises.
 
     ``resident_with``: the text encoder files read beside it when the whole model stays on the card (None: it does not);
-    the card's memory for a hosted denoiser and these files is then taken ahead (``card_room_ahead``)."""
+    the card's memory for a hosted or stored INT8 denoiser and these files is then taken ahead (``card_room_ahead``)."""
     if not prefetch_enabled():
         return None
     try:
@@ -656,7 +656,8 @@ def start_load_prefetch(
                     seeded = True
         elif (
             native_resident_act is not None
-            and sys.platform.startswith("linux")
+            # Windows reads nothing ahead here, but the open page's list and the card's memory go by these files.
+            and (sys.platform.startswith("linux") or sys.platform == "win32")
             and _switch_on("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
         ):
             from .diffusion_native_cache import resident_prefetch_path
@@ -672,7 +673,7 @@ def start_load_prefetch(
         )
         if native:
             paths.append(native)
-        if seeded and native is None and resident_with is not None:
+        if seeded and resident_with is not None:
             card_room_ahead.start(
                 [*paths, *resident_with], getattr(target, "torch_device", None), logger
             )
@@ -816,14 +817,37 @@ def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[An
     return [t for t in sources if id(t) in wanted]
 
 
+def _windows_commit_holds(modules: Sequence[Any]) -> bool:
+    """Whether Windows can promise the card's copy of these weights beside their mapped files, with 8 GiB to spare: past
+    its limit it grows the page file. The tensor by tensor copy needs less at once."""
+    from .windows_free_pages import _RESERVE_MIB, _memory_status_mib
+
+    tensors = {
+        id(t): t.numel() * t.element_size()
+        for module in modules
+        if hasattr(module, "parameters")
+        for t in (*module.parameters(), *module.buffers())
+        if t.device.type == "cpu"
+    }
+    return _memory_status_mib()[1] - (sum(tensors.values()) >> 20) >= _RESERVE_MIB
+
+
 def mapped_upload(
     modules: Sequence[Any],
     device: Any,
     logger: Any = None,
+    shared_radeon: bool = False,
 ) -> Any:
+    """The ring where it is the better way for a placed module. ``shared_radeon``: also on a Windows Radeon that shares
+    the PC's memory, where it takes all of the card's memory before it reads the files."""
     try:
         import torch
-        wanted = torch.device(device).type == "cuda" and _mapped_only_ring(device)
+        wanted = torch.device(device).type == "cuda" and (
+            _mapped_only_ring(device)
+            or (
+                shared_radeon and _windows_rocm_igpu_ring(device) and _windows_commit_holds(modules)
+            )
+        )
     except Exception:  # noqa: BLE001
         wanted = False
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
@@ -925,9 +949,12 @@ def upload_mapped(
     sources: Iterable[Any],
     device: Any,
     logger: Any = None,
+    *,
+    windows_igpu: bool = False,
 ) -> dict:
     """``{id(tensor): device copy}`` of those of ``sources`` that lie in a mapped file, read from it through the ring.
-    Windows only (``mapped_file_read``); empty when that does not apply or fails: the caller copies as before."""
+    Windows only (``mapped_file_read``); empty when that does not apply or fails: the caller copies as before.
+    ``windows_igpu``: also on a Radeon that shares the PC's memory, with enough of it free."""
     import torch
 
     from .mapped_file_read import mapped_file_read_enabled, mapped_file_reader
@@ -939,7 +966,8 @@ def upload_mapped(
         from .host_pinning import host_pinning_allowed
 
         target = torch.device(device)
-        if not host_pinning_allowed(target):
+        igpu = windows_igpu and _windows_rocm_igpu_ring(target)
+        if not (igpu or host_pinning_allowed(target)):
             return {}
         unique = {
             id(t): t
@@ -954,7 +982,7 @@ def upload_mapped(
             return {}
         mapped = [t for t in unique.values() if reader.holds(t)]
         total = sum(t.numel() * t.element_size() for t in mapped)
-        if total < _UPLOAD_MIN_TOTAL_BYTES:
+        if total < _UPLOAD_MIN_TOTAL_BYTES or (igpu and not _host_room_for(total)[0]):
             return {}
         with torch.no_grad():
             copies = _ring_copy(mapped, target, reader)
