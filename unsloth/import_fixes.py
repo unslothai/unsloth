@@ -2377,7 +2377,7 @@ def fix_gemma4_string_tool_arguments():
             kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str) and _MISTRAL_SYSTEM_GUARD in chat_template:
-            # Also TRL's training copy of these templates; the loaded tokenizer is repaired once at load.
+            # A template a trainer or the caller passes in; the loaded tokenizer's own is repaired at load.
             chat_template = _mistral_system_in_last_user_turn(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
