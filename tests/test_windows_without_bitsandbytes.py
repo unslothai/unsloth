@@ -1,0 +1,270 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""Windows without the bitsandbytes package: each way a script can ask for it runs on Unsloth's stand-in, or ends in one
+line that says `pip install bitsandbytes`. Every case is a process of its own, in an environment without the package."""
+
+import importlib.machinery
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+import torch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _package():
+    # Not find_spec: a conftest that imported unsloth has registered the stand-in.
+    return importlib.machinery.PathFinder.find_spec("bitsandbytes") is not None
+
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "win32", reason = "the package is left out on Windows only"),
+    pytest.mark.skipif(_package(), reason = "the package is installed"),
+    pytest.mark.timeout(900),
+]
+
+
+TINY = """
+import torch
+from transformers import AutoModelForCausalLM, BitsAndBytesConfig, LlamaConfig, LlamaForCausalLM
+def tiny(**kw):
+    torch.manual_seed(0)
+    LlamaForCausalLM(LlamaConfig(vocab_size = 64, hidden_size = 64, intermediate_size = 128, num_hidden_layers = 2,
+        num_attention_heads = 4, num_key_value_heads = 2, max_position_embeddings = 64)).save_pretrained("tiny")
+    return AutoModelForCausalLM.from_pretrained("tiny", quantization_config = BitsAndBytesConfig(**kw), dtype = torch.float32)
+ids = (torch.arange(48).view(2, 24) % 64).to("cuda" if torch.cuda.is_available() else "cpu")
+"""
+LORA = """
+import peft
+def lora(model):
+    torch.manual_seed(1)
+    return peft.get_peft_model(model, peft.LoraConfig(r = 8, target_modules = ["q_proj", "v_proj"]))
+"""
+
+
+def run(
+    tmp_path,
+    body,
+    fails = False,
+    path = ROOT,
+    **env,
+):
+    # None of the switches conftest sets: it turns off, for one, running without a graphics card.
+    full = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "BNB_"))}
+    full.update(PYTHONPATH = path, PYTHONUTF8 = "1", HF_HUB_OFFLINE = "1", WANDB_DISABLED = "true", **env)
+    p = subprocess.run(
+        [sys.executable, "-c", body], env = full, cwd = tmp_path, capture_output = True,
+        text = True, encoding = "utf-8", errors = "replace",
+    )  # fmt: skip
+    if fails:
+        assert p.returncode, p.stdout[-2000:]
+        return p.stdout + p.stderr
+    assert p.returncode == 0, p.stdout[-2000:] + p.stderr[-4000:]
+    return json.loads([l for l in p.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
+
+
+CONFIGS = {
+    "nf4": dict(load_in_4bit = True, bnb_4bit_quant_type = "nf4", bnb_4bit_use_double_quant = True),
+    "fp4": dict(load_in_4bit = True, bnb_4bit_quant_type = "fp4"),
+    "8bit": dict(load_in_8bit = True),
+}
+
+
+@pytest.mark.parametrize("order", ["unsloth first", "transformers and peft first"])
+@pytest.mark.parametrize("name", CONFIGS)
+def test_config_loads_trains_saves(tmp_path, name, order):
+    early = (
+        ""
+        if order == "unsloth first"
+        else "import accelerate, peft, transformers, trl\nfrom peft import LoraConfig\n"
+    )
+    body = f"""{early}import unsloth, json{TINY}{LORA}
+model = tiny(**{CONFIGS[name]!r})
+kind = type(model.model.layers[0].self_attn.q_proj).__name__
+model = lora(model); opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2); losses = []
+for _ in range(6):
+    loss = model(ids, labels = ids).loss; loss.backward(); opt.step(); opt.zero_grad(); losses.append(float(loss))
+model.save_pretrained("adapter")
+merged = model.merge_and_unload(); merged.save_pretrained("merged")
+from transformers.utils import is_bitsandbytes_available
+from peft.import_utils import is_bnb_4bit_available, is_bnb_available
+from accelerate.utils import is_4bit_bnb_available, is_8bit_bnb_available
+print("OUT " + json.dumps([kind, losses, [bool(f()) for f in (is_bitsandbytes_available, is_bnb_available,
+    is_bnb_4bit_available, is_4bit_bnb_available, is_8bit_bnb_available)]]))
+"""
+    kind, losses, checks = run(tmp_path, body)
+    assert kind == ("Linear8bitLt" if name == "8bit" else "Linear4bit") and all(checks)
+    assert losses[-1] < losses[0]
+
+
+@pytest.mark.parametrize("on_cpu", ["0", "1"], ids = ["as shipped", "8-bit states on a CPU"])
+def test_trainer_takes_every_optimizer_name(tmp_path, on_cpu):
+    body = """
+import unsloth, json
+from transformers import Trainer, TrainingArguments
+from transformers.training_args import OptimizerNames
+import torch
+names = sorted(str(n.value) for n in OptimizerNames if "bnb" in str(n.value) or "8bit" in str(n.value))
+out = {}
+class M(torch.nn.Module):
+    def __init__(s): super().__init__(); s.l = torch.nn.Linear(128, 64)
+    def forward(s, x, labels = None): return {"loss": s.l(x).pow(2).mean()}
+for name in names:
+    torch.manual_seed(0); model = M(); before = model.l.weight.detach().clone()
+    t = Trainer(model = model, args = TrainingArguments("o", optim = name, max_steps = 3, learning_rate = 1e-2, report_to = "none",
+        save_strategy = "no", per_device_train_batch_size = 2), train_dataset = [{"x": torch.randn(128)} for _ in range(8)])
+    try: t.train()
+    except ImportError as error:  # GaLore: a package of its own
+        assert "bitsandbytes" not in str(error), error
+        print("NEEDS", name, error); continue
+    out[name] = [type(t.optimizer.optimizer).__module__, not torch.equal(before, model.l.weight.cpu())]
+out["card"] = torch.cuda.is_available()
+print("OUT " + json.dumps(out))
+"""
+    out = run(tmp_path, body, UNSLOTH_CPU_8BIT_OPTIMIZER = on_cpu)
+    card = out.pop("card")
+    assert len(out) >= 10, out
+    assert all(changed for _, changed in out.values()), out
+    # Without a card Unsloth trains with PyTorch's AdamW, with the package too; the switch keeps AdamW's 8-bit states.
+    ours = {name for name, (module, _) in out.items() if module.startswith("bitsandbytes.")}
+    if card:
+        assert ours == {
+            name for name in out if name != "adamw_torch_8bit" and name != "adafactor_8bit"
+        }, out
+    else:
+        assert ours == (
+            {"adamw_8bit", "adamw_bnb_8bit"} & set(out) if on_cpu == "1" else set()
+        ), out
+
+
+# What Studio's installer wrote into the environment of an AMD PC while it still installed the package.
+OLD_SITECUSTOMIZE = """# BEGIN Unsloth BNB_ROCM_VERSION
+import os as _unsloth_os
+_unsloth_existing_bnb_rocm = _unsloth_os.environ.get('BNB_ROCM_VERSION')
+_unsloth_os.environ.setdefault('BNB_ROCM_VERSION', '72')
+if _unsloth_existing_bnb_rocm is None and _unsloth_os.environ.get('BNB_ROCM_VERSION') == '72':
+    _unsloth_os.environ.setdefault('UNSLOTH_BNB_ROCM_VERSION_SOURCE', 'sitecustomize')
+del _unsloth_existing_bnb_rocm
+# END Unsloth BNB_ROCM_VERSION
+"""
+
+
+def test_sitecustomize_of_an_old_installation_does_no_harm(tmp_path):
+    body = f"""import json, os
+version = os.environ.get("BNB_ROCM_VERSION")
+import unsloth{TINY}{LORA}
+import bitsandbytes as bnb
+model = lora(tiny(load_in_4bit = True, bnb_4bit_quant_type = "nf4"))
+opt = bnb.optim.AdamW8bit([p for p in model.parameters() if p.requires_grad], lr = 1e-2); losses = []
+for _ in range(4):
+    loss = model(ids, labels = ids).loss; loss.backward(); opt.step(); opt.zero_grad(); losses.append(float(loss))
+print("OUT " + json.dumps([version, bnb.__unsloth_shim__, losses]))
+"""
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "sitecustomize.py").write_text(OLD_SITECUSTOMIZE, encoding = "utf-8")
+    with_it = run(tmp_path, body, path = os.pathsep.join([str(old), ROOT]))
+    without = run(tmp_path, body)
+    assert (
+        without[0] is None
+        and with_it[0] == "72"
+        and with_it[1:] == without[1:]
+        and with_it[1] is True
+    )
+
+
+def test_every_optimizer_class_steps(tmp_path):
+    body = """
+import unsloth, json, torch, bitsandbytes as bnb
+out = {}
+for name in ("Adagrad", "Adam", "AdamW", "AdEMAMix", "LAMB", "LARS", "Lion", "RMSprop", "SGD"):
+    for bits in ("", "8bit", "32bit"):
+        for paged in ("", "Paged"):
+            cls = getattr(bnb.optim, paged + name + bits, None)
+            if cls is None: continue
+            torch.manual_seed(0); w = torch.nn.Parameter(torch.randn(128, 128)); before = w.detach().clone(); first = None
+            kw = {"momentum": 0.9} if name in ("LARS", "SGD") else {}
+            opt = cls([w], lr = 1e-2, **kw)
+            for _ in range(5):
+                loss = (w * w).mean(); first = first or float(loss); loss.backward(); opt.step(); opt.zero_grad()
+            opt.load_state_dict(opt.state_dict())
+            out[cls.__name__] = bool(torch.isfinite(w).all() and float((w * w).mean()) < first)
+print("OUT " + json.dumps(out))
+"""
+    out = run(tmp_path, body)
+    assert all(out.values()), out
+    assert {
+        "LAMB8bit",
+        "LARS8bit",
+        "PagedAdamW8bit",
+        "RMSprop8bit",
+        "Adagrad8bit",
+        "SGD8bit",
+    } <= set(out)
+
+
+def test_package_imported_first_is_pythons_own_line(tmp_path):
+    out = run(tmp_path, "import bitsandbytes", fails = True)
+    assert "No module named 'bitsandbytes'" in out
+
+
+def test_import_after_unsloth_works(tmp_path):
+    body = """
+import json
+try: import bitsandbytes
+except ImportError: pass
+import unsloth
+import bitsandbytes as bnb
+from bitsandbytes.nn import Linear4bit, Linear8bitLt
+print("OUT " + json.dumps([bnb.__unsloth_shim__]))
+"""
+    assert run(tmp_path, body) == [True]
+
+
+@pytest.mark.parametrize("code, extra", [
+    ("import bitsandbytes.functional as F; F.get_ptr(None)", {}),
+    ("import bitsandbytes as bnb; bnb.cextension.lib.cquantize_blockwise_cpu_fp32()", {}),
+    ("import bitsandbytes as bnb; bnb.nn.Linear8bitLt(8, 8)", {"UNSLOTH_BNB_SHIM_INT8": "0"}),
+    ("import torch, bitsandbytes as bnb; bnb.optim.AdamW8bit([torch.nn.Parameter(torch.ones(8, 8))], skip_zeros = True)", {}),
+    ("tiny(load_in_4bit = True)", {"UNSLOTH_BNB_SHIM": "0"}),
+    ("tiny(load_in_8bit = True)", {"UNSLOTH_BNB_SHIM": "0"}),
+], ids = ["get_ptr", "native", "8-bit off", "skip_zeros", "switched off 4-bit", "switched off 8-bit"])  # fmt: skip
+def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
+    out = run(tmp_path, f"import unsloth{TINY}\n{code}", fails = True, **extra)
+    last = [line for line in out.splitlines() if line.strip()][-6:]
+    assert any("pip install" in line and "bitsandbytes" in line for line in last), "\n".join(last)
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason = "a card keeps no decoded weights in RAM")
+def test_out_of_ram_drops_the_kept_weights_then_says_what_helps(tmp_path):
+    body = f"""import unsloth, json{TINY}
+import bitsandbytes.functional as F
+model = tiny(load_in_4bit = True, bnb_4bit_quant_type = "nf4")
+with torch.no_grad():
+    want = model(ids).logits; held = len(F._CPU_DENSE)
+    real, calls = F._dequantize_4bit_once, []
+    def short(times):
+        def decode(*a):
+            calls.append(len(F._CPU_DENSE))
+            if len(calls) <= times: raise RuntimeError("[enforce fail at alloc_cpu.cpp:121] data. DefaultCPUAllocator: not enough memory: you tried to allocate 1 bytes.")
+            return real(*a)
+        return decode
+    F._forget_cpu_dense(next(iter(F._CPU_DENSE)))
+    F._dequantize_4bit_once = short(1); same = torch.equal(model(ids).logits, want); first = calls[:2]
+    for key in list(F._CPU_DENSE): F._forget_cpu_dense(key)
+    calls.clear(); F._dequantize_4bit_once = short(99)
+    try: model(ids); text = ""
+    except RuntimeError as error: text = str(error)
+print("OUT " + json.dumps([held, first, bool(same), text, F._free_ram()]))
+"""
+    held, (before, after), same, text, free = run(tmp_path, body)
+    assert held > 1 and before == held - 1 and after == 0 and same
+    assert (
+        "ran out of RAM" in text
+        and "pip install bitsandbytes" in text
+        and "UNSLOTH_BNB_SHIM=0" in text
+    )
+    assert free > 0
