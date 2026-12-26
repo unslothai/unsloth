@@ -76,6 +76,19 @@ export function keepPlace(event: MouseEvent<HTMLElement>) {
   if (event.detail === 0) promptBox(event.currentTarget)?.focus();
 }
 
+/** A removed row takes the pressed key's focus along: hand it to the next row, else to the prompt. */
+export function keepQueuePlace(event: MouseEvent<HTMLElement>) {
+  const pressed = (event.target as Element).closest("button");
+  if (event.detail !== 0 || !pressed) return;
+  const row = pressed.closest("li");
+  if (row && pressed.nextElementSibling) return;
+  const next = row?.nextElementSibling ?? row?.previousElementSibling;
+  const prompt = pressed
+    .closest(".create-dock")
+    ?.querySelector<HTMLElement>(".create-composer textarea");
+  (next?.querySelector<HTMLElement>("button:last-of-type") ?? promptBox(prompt ?? null))?.focus();
+}
+
 export function RunArrow({
   label,
   hint = label,
@@ -388,7 +401,7 @@ export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 export const COMPOSER_QUEUE =
-  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13";
+  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 @[44rem]:@max-[64rem]:tool-rail:self-end @[44rem]:@max-[64rem]:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
 
 const RING = 2 * Math.PI * 8;
 

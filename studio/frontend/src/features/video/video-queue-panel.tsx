@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { COMPOSER_QUEUE } from "@/features/create";
+import { COMPOSER_QUEUE, keepQueuePlace } from "@/features/create";
 
 import type { MoreClip } from "./more-clips";
 import { queuedVideoLabel } from "./video-queue";
@@ -22,7 +22,7 @@ export function VideoQueuePanel({
   if (clips.length === 0) return null;
   const waiting = clips.filter((clip) => clip.status === "waiting").length;
   return (
-    <div className={COMPOSER_QUEUE} data-testid="video-queue-panel">
+    <div className={COMPOSER_QUEUE} data-testid="video-queue-panel" onClick={keepQueuePlace}>
       <div className="flex items-center justify-between py-1.5 pl-2.5 pr-1">
         <span className="font-medium">
           {waiting > 0 ? `Queue · ${waiting} waiting` : `${clips.length} more in progress`}

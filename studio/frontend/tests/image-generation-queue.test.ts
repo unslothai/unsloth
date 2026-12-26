@@ -53,6 +53,13 @@ test("a waiting job shows its place in the whole line, other accounts' jobs incl
   assert.match(readSrc("features/images/generation-queue-panel.tsx"), /label=\{\(job\.place \?\? index\) \+ 1\}/);
 });
 
+test("each row's buttons name their job, and a removed row hands the keyboard on", () => {
+  const panel = readSrc("features/images/generation-queue-panel.tsx");
+  assert.match(panel, /aria-label=\{`\$\{label\}: \$\{promptSnippet\(prompt\)\}`\}/);
+  assert.match(panel, /onClick=\{keepQueuePlace\}/);
+  assert.match(readSrc("features/video/video-queue-panel.tsx"), /onClick=\{keepQueuePlace\}/);
+});
+
 test("two jobs that render at once are both running, and the page follows the first", () => {
   const jobs = [job("a", "running"), job("b", "running"), job("c", "queued")];
   assert.deepEqual(runningJobs(jobs).map((j) => j.id), ["a", "b"]);
