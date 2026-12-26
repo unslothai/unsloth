@@ -213,12 +213,13 @@ def test_qwen4_low_bit_quants_get_loop_guard_sampling(model_id, variant):
         ("unsloth/Qwen4-35B-A3B-GGUF", None),
         ("unsloth/Qwen4-35B-A3B-MLX-4bit", None),
         ("/data/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", None),
+        ("/data/models/UD-IQ1_S/Qwen4-35B-A3B-UD-Q4_K_XL.gguf", None),
         # Other families keep their own defaults even at the same quant.
-        ("unsloth/Qwen3.6-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/Qwen3-30B-A3B-GGUF", "UD-IQ1_S"),
         ("unsloth/gemma-4-26b-a4b-it-GGUF", "UD-IQ2_XXS"),
     ],
 )
-def test_loop_guard_stays_scoped_to_qwen4_low_bit(model_id, variant):
+def test_loop_guard_stays_scoped_to_low_bit_quants(model_id, variant):
     from utils.inference.inference_config import load_inference_config
 
     from utils.inference.inference_config import with_low_bit_sampling

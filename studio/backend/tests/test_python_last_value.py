@@ -157,6 +157,8 @@ def test_a_script_that_keeps_a_copy_of_its_output_keeps_all_of_it(run):
     assert run(code).split("\n")[:3] == ["a", "b", "['a', 'b']"]
 
 
-def test_a_warning_above_the_script_does_not_name_the_helper(run):
+def test_a_warning_above_the_script_does_not_name_the_helper(run, monkeypatch):
+    # Importing Studio's main in an earlier test sets this, and a full access script inherits it.
+    monkeypatch.delenv("PYTHONWARNINGS", raising = False)
     shown = run("import warnings\nwarnings.warn('old name', stacklevel = 2)\n5")
     assert "old name" in shown and "_unsloth_last_value" not in shown and "exec(" not in shown
