@@ -486,6 +486,13 @@ def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
     assert _score(spec, completions, [value, fraction, mixed, mixed]) == [1, 0, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_reward_a_mixed_radicand(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = ["√(3 1/2)", r"\sqrt{3 1/2}", "∛(3 1/2)", "∜(3 1/2)", "√(3 1/2 ×10^3)"]
+    assert _score(spec, replies, ["3.5"] * 4 + ["3500"]) == [0] * 5
+
+
 @pytest.mark.parametrize(
     "text, value",
     [

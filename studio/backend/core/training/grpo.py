@@ -225,22 +225,24 @@ _POWER_OF_TEN = _re.compile(
 )
 
 
-def _expression_pattern(opening, closing = ""):
+def _expression_pattern(*, mixed = False):
+    opening = r"(?:[({\[|]|\\\{|\\lbrack|\\lvert)" if mixed else r"[({]"
+    closing = r"|(?<!(?<!\w)\[[A-Za-z])\]" if mixed else ""
+    radicals = "√∛∜" if mixed else ""
     # A sign after a line break, an option label "(C)" or "\text{is }" belongs to the number.
     return _re.compile(
         r"(?:(?:\d|(?<!(?<!\w)\([A-Za-z])\)|(?<![A-Za-z:]{2}\s)(?<!(?<!\w)\([A-Z]\))\}"
         rf"{closing})"
         r"(?:[^\S\n]*[-+*xX]|\*\*(?=[({+-]|\Z)|[^\S\n]+\*\*[^\S\n])"
-        r"|[/^×·⋅÷]|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
+        rf"|[/^×·⋅÷{radicals}]"
+        r"|\\(?:times|cdot|div)\}?|\\[cdt]?frac|\}\s*\{|\{,\}"
         r"|(?<![A-Za-z])(?:log|ln|lg|sqrt)(?:_(?:\w+|\{\w+\})|\[\w+\])?)"
         rf"{_TEX_SPACE}(?:(?:\\left)?{opening}{_TEX_SPACE})*[+-]?$"
     )
 
 
-_INSIDE_EXPRESSION = _expression_pattern(r"[({]")
-_MIXED_EXPRESSION = _expression_pattern(
-    r"(?:[({\[|]|\\\{|\\lbrack|\\lvert)", r"|(?<!(?<!\w)\[[A-Za-z])\]"
-)
+_INSIDE_EXPRESSION = _expression_pattern()
+_MIXED_EXPRESSION = _expression_pattern(mixed = True)
 
 
 def _inside_expression(
