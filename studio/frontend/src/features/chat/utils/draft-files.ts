@@ -64,7 +64,8 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   if (before?.length === files.length && files.every((file, index) => sameFile(file, before[index]!))) return writes as Promise<void>;
   kept.set(key, files);
   let bytes = 0;
-  const fitting = files.filter((file) => (bytes += file.size) <= MAX_BYTES);
+  // A queued message needs all its files and the trailing attachment metadata to reload.
+  const fitting = key.startsWith(QUEUED_FILES_PREFIX) ? files : files.filter((file) => (bytes += file.size) <= MAX_BYTES);
   const write = writes.then(async () => {
     if (kept.get(key) !== files) return;
     const table = drafts();

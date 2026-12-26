@@ -162,6 +162,22 @@ test("a photo is saved as soon as it is queued, and again once it is read", asyn
   }
 });
 
+test("a queued document at the draft limit keeps its metadata and any accompanying file", async () => {
+  const archive = new File(["zip"], "project.zip");
+  Object.defineProperty(archive, "size", { value: 200 * 1024 * 1024 });
+  for (const attachmentFiles of [[archive], [archive, new File(["hello"], "notes.txt")]]) {
+    const attachments = attachmentFiles.map(({ name }) => ({ name, content: [] })) as never;
+    const item = { id: "large", prompt: "Review", attachments, attachmentFiles };
+    (await openTab()).savePromptQueues(new Map([["chat", [item]]]));
+    await settled();
+    channels.clear();
+    const [restored] = await restore(await openTab(), "chat");
+    assert.deepEqual(restored.attachments, attachments);
+    assert.deepEqual(restored.attachmentFiles?.map((file) => file.name), attachmentFiles.map((file) => file.name));
+    await settled();
+  }
+});
+
 test("a paste queued with a photo is still a paste when a reload cuts the read short", async () => {
   const attachmentFiles = [new File(["pixels"], "cat.jpg", { type: "image/jpeg" }), createPastedTextFile("A long pasted log")];
   const attachments = attachmentFiles.map(({ name }) => ({ name, content: [] })) as never;
