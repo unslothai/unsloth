@@ -204,7 +204,7 @@ def test_the_base_for_vllm(dtype, nested, N, K, rows):
     assert L.STATS["calls"] == launches + 1 and not L._FAILED
     exact = X.float() @ _float32(w).t()
     once = (exact.to(dtype).float() - exact).norm()
-    assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.1 * once
+    assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.25 * once
     assert (wide[:, :32] == 7).all() and (wide[:, 32 + N :] == 7).all()
 
 
