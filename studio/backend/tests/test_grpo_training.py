@@ -265,7 +265,6 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
 
 
 def test_numeric_match_reads_latex_digit_group_commas():
-    # Answers copied from the MATH dataset, which groups digits with ,\! or {,}.
     answers = [
         r"$5! \times 5! = \boxed{14,\!400}$",
         r"$\boxed{10{,}000}$",

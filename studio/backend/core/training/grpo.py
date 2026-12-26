@@ -117,7 +117,6 @@ _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
-# LaTeX spellings of the digit-group comma, as MATH writes 14,\!400 and 10{,}000.
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d)")
 
 
