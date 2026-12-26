@@ -5972,6 +5972,11 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 45%) 78%, transparent);
 }
 
+/* The viewer's edit bar reaches the corner where these cards sit; they would cover Send and Stop. */
+body:has([data-edit-bar]) [data-overlay-rail] {
+	visibility: hidden;
+}
+
 .transparency-checker {
 	background: repeating-conic-gradient(rgb(128 128 128 / 0.22) 0% 25%, transparent 0% 50%) 0 0 / 20px 20px var(--card);
 }

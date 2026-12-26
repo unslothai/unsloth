@@ -60,6 +60,7 @@ export interface MediaViewerActions {
 export interface ViewerEditor {
   read: () => Promise<Blob>;
   galleryId?: string;
+  temporaryChat?: string;
   before?: () => Promise<Blob>;
   onEdited: (image: GalleryImage, show: boolean, from: string) => void;
 }
@@ -445,9 +446,12 @@ export function MediaViewer({
           step();
         }}
         onEscapeKeyDown={(event) => {
-          if (!tool) return;
+          const field = document.activeElement;
+          const typing = field instanceof HTMLTextAreaElement && field.value.trim() !== "" && field.closest("[data-edit-bar]") !== null;
+          if (!tool && !typing) return;
           event.preventDefault();
-          useEditSession.getState().set({ mode: null, openPin: null });
+          if (tool) useEditSession.getState().leaveTool();
+          else field?.closest<HTMLElement>("[role=dialog]")?.focus({ preventScroll: true });
         }}
         onOpenAutoFocus={(event) => {
           const active = document.activeElement;

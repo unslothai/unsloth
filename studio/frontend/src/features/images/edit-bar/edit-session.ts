@@ -22,8 +22,9 @@ interface Marks {
 interface EditSession extends Marks {
   color: string;
   thickness: number;
-  set: (patch: Partial<Omit<EditSession, "set" | "clear">>) => void;
+  set: (patch: Partial<Omit<EditSession, "set" | "clear" | "leaveTool">>) => void;
   clear: () => void;
+  leaveTool: () => void;
 }
 
 const EMPTY: Marks = {
@@ -45,4 +46,11 @@ export const useEditSession = create<EditSession>((set) => ({
   thickness: 0.012,
   set: (patch) => set(patch),
   clear: () => set(EMPTY),
+  leaveTool: () =>
+    set(({ pins }) => ({
+      mode: null,
+      openPin: null,
+      erased: [],
+      pins: pins.filter((pin) => pin.text.trim()).map((pin, at) => ({ ...pin, id: at + 1 })),
+    })),
 }));
