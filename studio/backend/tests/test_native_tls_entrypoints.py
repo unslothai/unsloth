@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Injection is process-local and lost on spawn, so every spawned HTTPS interpreter must activate it."""
-
 from __future__ import annotations
 
 import ast
@@ -23,7 +21,7 @@ _ENTRYPOINTS = [
     "core/data_recipe/jobs/worker.py",
 ]
 
-# Read the assembled script: it is concatenated, so AST literal scraping misses parts.
+# The script is concatenated, so AST literal scraping misses parts.
 _PROBE_SCRIPTS = [
     ("utils.transformers_version", "_PROBE_CONFIG_SCRIPT"),
     ("utils.models.model_config", "_VISION_CHECK_SCRIPT"),
@@ -31,7 +29,6 @@ _PROBE_SCRIPTS = [
 
 
 def _import_time_calls(body):
-    """Call names reachable at import: module level, including if/try/with bodies."""
     names = set()
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -66,7 +63,6 @@ def test_probe_script_activates_before_it_downloads(module, attr):
 
 
 def test_prebuilt_core_gate_matches_the_generated_source():
-    """prebuilt_core.py's gate is a pasted copy, and drift is silent, so compare parsed AST, not text."""
     from utils.native_tls import inline_gate_source
 
     source = (_BACKEND.parent / "prebuilt_core.py").read_text(encoding = "utf-8")
@@ -78,7 +74,7 @@ def test_prebuilt_core_gate_matches_the_generated_source():
     )
 
 
-# Builds the server context with truststore's peer-chain hook removed; test_studio_tls.py proves the handshake.
+# studio_tls.py builds the server context with truststore's peer-chain hook removed.
 _TLS_SERVER_MODULE = Path("utils") / "studio_tls.py"
 _UVICORN_SERVERS = {"Config", "run"}
 
@@ -101,7 +97,6 @@ def _builds_tls_server(tree) -> bool:
 
 
 def test_backend_serves_no_tls_in_process():
-    """In-process HTTPS listeners must use utils/studio_tls.py; truststore only affects clients."""
     offenders = []
     for path in _BACKEND.rglob("*.py"):
         if "tests" in path.parts or "vendor" in path.parts:
@@ -118,7 +113,6 @@ def test_backend_serves_no_tls_in_process():
 
 
 def test_prebuilt_installer_core_injects_at_import():
-    """The llama.cpp / whisper.cpp installers are vendored standalone: no backend import."""
     source = (_BACKEND.parent / "prebuilt_core.py").read_text(encoding = "utf-8")
     assert "UNSLOTH_STUDIO_NATIVE_TLS" in source
     assert "inject_into_ssl" in _import_time_calls(ast.parse(source).body)

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Same sandboxed frame and strict CSP as an HTML page: every script is inline (no eval, blob: or modules).
-
 export type RuntimeScript = { name: string; code: string };
 
 export type CompileDiagnostic = { message: string; line: number; column: number };
 
-// Only `</script` and `<!--` change the tokenizer's state inside a <script>; left as is, the page
-// after them is swallowed with no error at all. `\x21`, not `\!`, which breaks /u regexes.
+// `\x21`, not `\!`, which breaks /u regexes; an unescaped `<!--` silently swallows the page.
 export function escapeInlineScript(code: string): string {
   return code.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\x21--");
 }
@@ -21,7 +18,6 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-// JSON that is safe inside a <script>: no `<` can end it.
 function scriptJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
@@ -30,7 +26,6 @@ export function usesTailwind(source: string): boolean {
   return /\bclassName\s*[=:]/.test(source);
 }
 
-// The module-runner helpers the compiled code calls, backed by the registry the runtime files fill.
 // `importedNames` is absent for namespace, `export *` and side-effect imports.
 export function previewBootstrap(available: readonly string[]): string {
   return `(() => {
@@ -71,8 +66,7 @@ export function previewBootstrap(available: readonly string[]): string {
 })();`;
 }
 
-// Runs the compiled module, then mounts its default export (or an `App`). React 19's root hooks
-// re-dispatch render errors as ErrorEvents: WebKit otherwise reports them as "Script error.".
+// WebKit reports render errors as "Script error." unless React's root hooks re-dispatch them.
 export function componentScript(code: string, file: string): string {
   return `(async () => {
   "use strict";
@@ -120,9 +114,7 @@ export function buildReactPreviewHtml({
   file,
 }: {
   code: string;
-  /** Library files in load order, React first. */
   runtimes: readonly RuntimeScript[];
-  /** Tailwind's browser build, or null when the source has no className. */
   tailwind: string | null;
   available: readonly string[];
   title: string;
@@ -141,7 +133,6 @@ ${inline(componentScript(code, file))}
 </html>`;
 }
 
-// Diagnostics as ErrorEvents, so the console, banner and Fix with model treat them like runtime errors.
 export function buildCompileErrorHtml(diagnostics: readonly CompileDiagnostic[], title: string): string {
   const messages = diagnostics.map(({ message, line, column }) => {
     const where = line > 0 ? (column > 0 ? `line ${line}, column ${column}` : `line ${line}`) : "";

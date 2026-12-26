@@ -8112,6 +8112,7 @@ export const pl = {
     skippedUpdates: "Na razie pominięto aktualizacje: {components}",
     vulkanFaster: "Ponad 10% szybciej",
     noRestart: "Nie trzeba uruchamiać ponownie",
+    takenBack: "{component} {version} zawiera błąd i została wycofana. Aktualizacja przywraca {target}.",
     downloadSize: "Do pobrania: {size}",
     backendChange: "Backend: {change}",
     updating: "Aktualizowanie: {component}...",

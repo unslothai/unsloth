@@ -230,8 +230,7 @@ def _loader(
     return helper.forward_repeat_sampler_set_epoch(dataloader)
 
 
-# Resume orders: transformers 4.x sets the epoch before skip_first_batches; accelerate < 1.15 builds the skip loader
-# at iteration 0 (a late set_epoch(0)); 5.0-5.16 set it on the skip loader only; 5.17+ also on its inner batch sampler.
+# Each transformers/accelerate version sets the resume epoch at another point.
 @pytest.mark.parametrize("order", ["tf4_old_accelerate", "tf4", "tf5_16", "tf5_17"])
 @pytest.mark.parametrize("ranks, process_index", [(1, 0), (2, 0), (2, 1)])
 def test_resume_reaches_the_sampler_in_every_trainer_order(order, ranks, process_index):

@@ -7803,6 +7803,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
@@ -7821,8 +7822,6 @@ export const en = {
     update: "Update",
     undo: "Undo",
   },
-  // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
-  // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
   claudeAgent: {
     title: "Claude Agent",
     experimental: "Experimental",

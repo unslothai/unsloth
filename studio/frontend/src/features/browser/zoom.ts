@@ -9,7 +9,7 @@ export function canZoom(tab: BrowserTab | undefined): tab is BrowserTab {
   const entry = tab ? currentEntry(tab) : null;
   if (entry?.kind === "web") return true;
   if (entry?.kind !== "file") return false;
-  // Video and audio players don't scale with the page zoom.
+  // Video and audio players don't page-zoom.
   const media = entry.plainText ? null : mediaKind(entry.name, entry.contentType);
   return media !== "video" && media !== "audio";
 }
@@ -21,15 +21,12 @@ export function stepZoom(zoom: number, direction: 1 | -1): number {
   return [...ZOOM_STEPS].reverse().find((step) => step < zoom - 0.001) ?? zoom;
 }
 
-/** Reset target: 100% for files (attached or fetched), the default zoom for web pages. */
 export function homeZoom(tab: BrowserTab, preferred = defaultZoom()): number {
   return currentEntry(tab).kind === "file" || pageDownload(tab.id) ? 1 : preferred;
 }
 
-// Tabs moved to 100% for a fetched file, so the next web page goes back to the default.
 const fittedForFile = new Set<string>();
 
-/** Show a fetched file at 100% and restore the default zoom after it, unless the reader zoomed. */
 export function fitZoomToPage(tabId: string, isFile: boolean): void {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);
@@ -37,7 +34,7 @@ export function fitZoomToPage(tabId: string, isFile: boolean): void {
   const preferred = defaultZoom();
   const at = (zoom: number) => Math.abs(tab.zoom - zoom) < 0.001;
   if (isFile) {
-    // Marked even when the default is 100%, so a default changed while it shows applies after.
+    // Marked even at 100% so a later default applies.
     if (!at(preferred)) return;
     fittedForFile.add(tabId);
     if (!at(1)) store.setZoom(tabId, 1);
@@ -46,7 +43,6 @@ export function fitZoomToPage(tabId: string, isFile: boolean): void {
   }
 }
 
-/** Zoom a tab's page in (1), out (-1), or back to its default (0), apart from the interface's zoom. */
 export function zoomTab(tabId: string, direction: 1 | -1 | 0): void {
   const store = useBrowserStore.getState();
   const tab = store.tabs.find((candidate) => candidate.id === tabId);

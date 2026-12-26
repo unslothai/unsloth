@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native TP / FSDP2 sync_ref_model must mix the gathered policy into the dense reference, not add DTensor in place."""
 
 import importlib.util
 import json
@@ -48,9 +47,7 @@ _CPU_FSDP2 = pytest.mark.skipif(
     [
         ("tp", "Phi3", "dpo"),
         ("tp", "Qwen3", "grpo"),
-        # torch_compile: accelerate keeps `_orig_mod.` wrappers. Compiling on two ranks takes about 3 minutes
-        # alone and longer on a shared 4 vCPU runner, past the shard's 330 s per-test cap. 960 s sits above
-        # the subprocess's 900 s so a hang raises TimeoutExpired (killing torchrun) before the worker dies.
+        # torch_compile is slow; 960 s exceeds the subprocess's 900 s so a hang raises TimeoutExpired.
         pytest.param("tp", "Qwen3", "dpo_compile", marks = pytest.mark.timeout(960)),
         pytest.param("fsdp2", "Qwen3Tied", "dpo", marks = _CPU_FSDP2),
     ],

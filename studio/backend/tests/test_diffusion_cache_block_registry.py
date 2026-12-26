@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks Unsloth's first-block-cache metadata against the real diffusers registry, not a stub."""
-
 from __future__ import annotations
 
 import pytest
@@ -11,7 +9,7 @@ from core.inference import diffusion_cache as dc
 
 
 def _registry_and_block():
-    """Skip instead of importorskip: a host whose bitsandbytes cannot find CUDA raises RuntimeError."""
+    """Not importorskip: bitsandbytes raises RuntimeError on a host without CUDA."""
     try:
         from diffusers.hooks._helpers import TransformerBlockRegistry
         from diffusers.models.transformers.transformer_qwenimage21 import (
@@ -23,7 +21,6 @@ def _registry_and_block():
 
 
 def test_the_qwen_image_21_block_is_registered_for_step_caching():
-    """No metadata for QwenImage21TransformerBlock: enable_cache raised, so the family ran uncached."""
     registry, block = _registry_and_block()
 
     dc.register_unregistered_transformer_blocks()
@@ -33,7 +30,6 @@ def test_the_qwen_image_21_block_is_registered_for_step_caching():
 
 
 def test_registration_is_idempotent_and_never_overwrites_diffusers_own():
-    """Idempotent: our fill-in never overwrites a block class that diffusers registers itself."""
     registry, _ = _registry_and_block()
     from diffusers.models.transformers.transformer_qwenimage import QwenImageTransformerBlock
 
@@ -49,7 +45,6 @@ def test_step_cache_probe_refuses_unregistered_blocks():
     from diffusers.hooks._helpers import TransformerBlockMetadata
 
     class _Block(torch.nn.Module):
-        # Must take ``hidden_states`` (the default stream name), or the argument check refuses it.
         def forward(self, hidden_states):
             return hidden_states
 

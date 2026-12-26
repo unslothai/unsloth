@@ -691,6 +691,10 @@ def fsdp2_gathered(
         for name, param in module._parameters.items():
             if param is not None:
                 owners.setdefault(id(param), []).append((module, name))
+    layouts = {}
+    if any("_unsloth_tp_layouts" in module.__dict__ for module in model.modules()):
+        from .tp_native import _full_layout, _param_layouts
+        layouts = _param_layouts(model)
     replaced = {}
     staged = {}
     seen = set()
@@ -740,6 +744,9 @@ def fsdp2_gathered(
             if not writer:
                 del full
                 continue
+            # A tensor parallel shard of a fused layer (the experts' gate and up projections) holds a part of each half.
+            if id(param) in layouts:
+                full = _full_layout(full, param, None, layouts[id(param)])
             module = owners[id(param)][0][0]
             offload = offload_to_cpu(name, param) if callable(offload_to_cpu) else offload_to_cpu
             quant_state = getattr(param, "quant_state", None)

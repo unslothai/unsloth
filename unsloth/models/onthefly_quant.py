@@ -743,6 +743,9 @@ def _architecture_skips(config):
     # The per-architecture extras NF4 keeps 16 bit (layers whose kernels read `.weight` as a dense matrix).
     model_types = _model_types(config)
     skip = ["out_proj"] if "falcon_h1" in model_types else []
+    if "falcon_mamba" in model_types:
+        # Its forward computes `self.dt_proj.weight @ x`; the layer is small.
+        skip.append("dt_proj")
     try:
         from unsloth.models.vision import _architecture_skip_modules
         skip += list(_architecture_skip_modules(model_types))
