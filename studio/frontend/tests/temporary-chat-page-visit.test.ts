@@ -273,6 +273,7 @@ function chatThreads() {
   return {
     go,
     stops: () => stops,
+    late: (id: string) => adapter.initialize(id),
     async send() {
       await adapter.initialize(main);
       sent.add(main);
@@ -296,6 +297,19 @@ test("Back finds a temporary chat again when its address came after its thread",
     assert.notEqual(await chats.go({ new: "n9" }), chat, "a new chat is another one");
     assert.equal(chats.stops(), before + 1);
   }
+});
+
+test("a first message that arrives late does not take the address of the chat opened since", async () => {
+  const chats = chatThreads();
+  await chats.go({ new: "a" });
+  const left = await chats.send();
+  await chats.go({ thread: "older" });
+  await chats.go({ new: "b" });
+  const open = await chats.send();
+  assert.notEqual(open, left);
+  await chats.late(left);
+  await chats.go({ thread: "older" });
+  assert.equal(await chats.go({ new: "b" }), open);
 });
 
 test("a page that loads after Chat was left does not go back to it", () => {
