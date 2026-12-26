@@ -207,6 +207,44 @@ def test_named_template_sets_are_left_to_trl(patched):
     assert any(value is not None for value in _parser(tokenizer))
 
 
+REASONS = {"role": "assistant", "reasoning_content": "Three groups.", "content": "12."}
+
+
+def test_reasoning_of_an_ordinary_reply_breaks_a_tie(patched):
+    # Gemma 4 before v5 writes the thought only next to a tool call, and is otherwise the same as v5.
+    if not hasattr(trl_utils, "gemma4_v5_training_chat_template"):
+        pytest.skip("this TRL has no second Gemma 4 training template")
+    chat = [{"role": "user", "content": "What is 3 times 4?"}, REASONS]
+    for name in ("gemma4", "gemma4_v5"):
+        edited = "{#- Chat template fixes by Unsloth #}\n" + getattr(trl_utils, f"{name}_chat_template")
+        tokenizer = _tokenizer(edited)
+        training = trl_utils.get_training_chat_template(tokenizer)
+        text = tokenizer.apply_chat_template(chat, tokenize = False)
+        assert ("Three groups." in text) == (name == "gemma4_v5")
+        assert tokenizer.apply_chat_template(chat, chat_template = training, tokenize = False) == text
+
+
+def test_a_family_with_other_reasoning_is_kept_when_it_is_the_only_one(patched):
+    # Older TRL has no template with the same reasoning. It used to find a match, so it still does.
+    module, _ = patched
+    tokenizer = _tokenizer(PLAIN)
+    same = "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}{{ '\\n' }}{% endfor %}"
+    writes = PLAIN.replace("{{ m['content'] }}", "{{ m['reasoning_content'] }}{{ m['content'] }}")
+    drops = PLAIN.replace("messages %}", "messages %}{#- again #}")
+
+    def found(**templates):
+        class Trl:
+            pass
+
+        for name, template in templates.items():
+            setattr(Trl, f"{name}_chat_template", template)
+        module._matches.clear()
+        return [name for name, _ in module._matching_families(Trl, tokenizer, writes, "conversation")]
+
+    assert found(a = same, b = drops) == ["a_chat_template", "b_chat_template"]
+    assert found(a = same, b = "{#- again #}" + writes) == ["b_chat_template"]
+
+
 def test_typed_tool_arguments_pick_the_right_training_family(patched):
     # Qwen3.6 writes JSON true / null, Qwen3.5 Python True / None.
     if not (hasattr(trl_utils, "qwen3_6_chat_template") and hasattr(trl_utils, "qwen3_5_think_chat_template")):
