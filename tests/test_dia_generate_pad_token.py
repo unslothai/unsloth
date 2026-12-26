@@ -63,6 +63,7 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "transformers_version": installed_version("transformers"),
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": _load_function(
             "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),

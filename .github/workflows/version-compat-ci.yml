@@ -10,7 +10,6 @@ on:
       - 'unsloth/**'
       - 'tests/vllm_compat/**'
       - 'tests/version_compat/**'
-      # Only this workflow runs the modules.json trust gate.
       - 'tests/test_st_modules_json_trust_gate.py'
       # The floor lane is the only torch 2.6 run of this Dynamo regression test.
       - 'tests/test_multi_lora.py'
@@ -19,14 +18,11 @@ on:
       - '.github/workflows/**'
       - 'tests/test_transformers_cap_sites.py'
       - 'tests/test_trl_cap_sites.py'
-      # Studio Backend CI ignores tests/version_compat and tests/vllm_compat.
       - 'tests/conftest.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       - 'studio/install_manifest.py'
       - 'tests/_zoo_aggressive_cuda_spoof.py'
-      # Every job here `uses:` the pip cache pair, so an edit to either action changes
-      # what it runs.
       - '.github/actions/pip-cache-restore/**'
       - '.github/actions/pip-cache-save/**'
   schedule:
@@ -35,17 +31,13 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # -n 4: fetch-bound; -n 8 measured 2.7x slower (upstream throttling).
-  # tests/studio/test_version_compat_bundle.py asserts every suite is named here.
+  # -n 4: the suites are fetch-bound, and upstream throttles more workers.
   pinned-symbol-matrix:
     name: pinned-symbol matrix (vLLM, TRL, PEFT, ST, bitsandbytes, transformers)
     runs-on: ubuntu-latest
@@ -63,7 +55,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install 'pytest>=8,<9.2' 'pytest-xdist>=3' packaging
       - name: Resolve the transformers and vLLM matrices once
-        # Resolve the matrices once so xdist workers collect identical parameters.
+        # Resolve once so xdist workers collect identical parameters.
         env:
           PYTEST_TRANSFORMERS_MATRIX_FILE: ${{ runner.temp }}/transformers-matrix.json
           PYTEST_VLLM_MATRIX_FILE: ${{ runner.temp }}/vllm-matrix.json
@@ -78,7 +70,7 @@ jobs:
           echo "PYTEST_VLLM_MATRIX_FILE=${{ runner.temp }}/vllm-matrix.json" >> "$GITHUB_ENV"
       - name: Run every pinned-symbol suite
         env:
-          # Authenticated raw fetches get 5000/h vs 60/h, which is also why workers stay at 4.
+          # Authenticated raw fetches get 5000/h, not 60/h.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PYTHONPATH=. python -m pytest \
@@ -105,7 +97,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 for text/PyPI; Windows for native paths and shell; macOS dropped, repeats Linux.
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -146,10 +137,9 @@ jobs:
               'datasets>=3.4,<4.4' 'bitsandbytes>=0.45.5' 'triton==3.2.0'
               hf_transfer
           - slug: ceiling
-            # --no-deps skips the cap, so datasets is pinned; 3.11 avoids a shared pip cache key;
-            # pins match pyproject's ceilings (test_a_ceiling_lane_pins_the_declared_ceiling).
+            # --no-deps skips the cap, so datasets is pinned.
             python: '3.11'
-            # Newest tested torch. torchvision 0.29.2 is one build for torch 2.14 and newer.
+            # torchvision 0.29.2 is one build for torch 2.14 and newer.
             torch_pins: >-
               'torch<2.17' torchvision 'torchcodec>=0.12'
             pkg_pins: >-
@@ -186,13 +176,12 @@ jobs:
             sleep "$delay"
           done
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        # Deps are pinned inline below, so the workflow file is the cache key's dependency spec.
         with:
           python-version: ${{ matrix.python }}
 
       - name: Restore the pip cache
         id: pip-cache
-        # Checkout in unsloth/; literal name per lane, so no two lanes share an interpreter.
+        # This job checks the repo out under `unsloth/`.
         uses: ./unsloth/.github/actions/pip-cache-restore
         with:
           name: version-compat-spoof
@@ -205,7 +194,6 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             ${{ matrix.torch_pins }}
           # torchcodec is required on transformers 5.x: audio_utils reads its metadata unconditionally.
-          # ABI-coupled to torch, so the pair is chosen per lane. huggingface_hub unpinned: 4.x wants <1.0, 5.x >=1.5.0.
           pip install ${{ matrix.pkg_pins }} \
             sentencepiece protobuf safetensors numpy 'pytest>=8,<9.2' \
             tqdm packaging psutil Pillow requests
@@ -240,8 +228,7 @@ jobs:
         env:
           UNSLOTH_IS_PRESENT: '1'
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
-        # Dynamo stays on here (no UNSLOTH_COMPILE_DISABLE): torch 2.6 traces an autograd.Function backward
-        # in strict mode, and the general CPU shards resolve a newer torch, so only the floor lane catches it.
+        # Dynamo stays on: only the floor lane's torch 2.6 traces an autograd.Function backward in strict mode.
         run: |
           cd unsloth
           PYTHONPATH=. python -m pytest \
@@ -250,15 +237,12 @@ jobs:
 
       - name: Save the pip cache
         if: always()
-        # Prefixed: this job checks the repo out under `unsloth/`.
         uses: ./unsloth/.github/actions/pip-cache-save
         with:
           dir: ${{ steps.pip-cache.outputs.dir }}
           key: ${{ steps.pip-cache.outputs.key }}
           cache-hit: ${{ steps.pip-cache.outputs.cache-hit }}
 
-  # Fake-CUDA GRPO/SFT/DPO patch run against REAL TRL: drives models/rl.py and
-  # rl_replacements.py transforms to catch structural TRL drift the greps miss.
   grpo-fake-run:
     name: GRPO fake-run (CPU spoof, TRL ${{ matrix.slug }})
     runs-on: ubuntu-latest
@@ -275,11 +259,9 @@ jobs:
               'transformers==4.52.4' 'peft==0.18.0'
               'accelerate>=1.0' 'datasets>=3.4,<4.4' 'bitsandbytes>=0.45.5'
               'triton==3.2.0' hf_transfer
-            # The declared minimum, like the zoo-imports floor lane.
             trl_pin: 'trl==0.18.2'
           - slug: latest
             python: '3.12'
-            # Newest tested torch. torchvision 0.29.2 is one build for torch 2.14 and newer.
             torch_pins: >-
               'torch<2.17' torchvision 'torchcodec>=0.12'
             pkg_pins: >-
@@ -308,13 +290,11 @@ jobs:
             sleep "$delay"
           done
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        # Deps are pinned inline below, so the workflow file is the cache key's dependency spec.
         with:
           python-version: ${{ matrix.python }}
 
       - name: Restore the pip cache
         id: pip-cache
-        # Prefixed: this job checks the repo out under `unsloth/`.
         uses: ./unsloth/.github/actions/pip-cache-restore
         with:
           name: version-compat-grpo
@@ -392,14 +372,12 @@ jobs:
 
       - name: Save the pip cache
         if: always()
-        # Prefixed: this job checks the repo out under `unsloth/`.
         uses: ./unsloth/.github/actions/pip-cache-save
         with:
           dir: ${{ steps.pip-cache.outputs.dir }}
           key: ${{ steps.pip-cache.outputs.key }}
           cache-hit: ${{ steps.pip-cache.outputs.cache-hit }}
 
-  # Daily-only: same suites with --strict on importable upstream tags.
   daily-fresh-fetch:
     name: daily fresh-fetch sweep (cron only)
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}

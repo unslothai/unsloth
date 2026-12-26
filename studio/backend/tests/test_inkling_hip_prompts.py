@@ -57,9 +57,10 @@ def _build(
     hip = NAMES[:4],
     llama = LLAMA,
     gpu = "libggml-hip.so",
+    lib = "libllama.so",
 ):
     path.mkdir(parents = True, exist_ok = True)
-    for name, keys in ((gpu, hip), ("libllama.so", llama)):
+    for name, keys in ((gpu, hip), (lib, llama)):
         (path / name).write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in keys))
     (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
     return str(path / "llama-server")
@@ -140,16 +141,30 @@ def test_other_launches_keep_the_library_default(tmp_path, gfx, kw):
 
 
 @pytest.mark.parametrize("gfx", CHIPS)
-def test_older_libraries_and_windows_set_nothing(tmp_path, monkeypatch, gfx):
+def test_older_libraries_set_nothing(tmp_path, gfx):
     # The released build's libllama never asks for the kernel.
     released = _build(tmp_path / "released", hip = (RDNA3, MATMUL), llama = (CAUSAL, SEQS))
     assert _run(released, gfx = gfx) == {}
     assert _run(_build(tmp_path / "old_llama", llama = (CAUSAL, SEQS)), gfx = gfx) == {}
     assert _run(_build(tmp_path / "old_hip", hip = ()), gfx = gfx) == {}
     assert _run(_build(tmp_path / "cuda", gpu = "libggml-cuda.so"), gfx = gfx) == {}
-    binary = _build(tmp_path / "win")
+
+
+def test_strix_halo_only_on_windows(tmp_path, monkeypatch):
+    binary = _build(tmp_path, gpu = "ggml-hip.dll", lib = "llama.dll")
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _run(binary, gfx = gfx) == {}
+    for backend in ("rocm", "unified"):
+        assert _run(binary, backend = backend) == STRIX
+        assert _run(binary, ["--parallel", "1"], backend = backend) == _masked(STRIX)
+        assert _run(binary, backend = backend, gfx = "gfx1201") == {}
+    for kw in OTHER_LAUNCHES:
+        got = _run(binary, **kw)
+        assert not {BANDED, EXPERTS, SEQS} & set(got), (kw, got)
+    assert _plan(_backend(monkeypatch), binary) == YES
+    assert _plan(_backend(monkeypatch, **CARD), binary) == NO
+    monkeypatch.setenv(GROUP, "0")
+    assert _run(binary) == {}
+    assert _plan(_backend(monkeypatch), binary) == NO
 
 
 def _without(name, gfx):
@@ -506,7 +521,11 @@ def plans(tmp_path_factory):
     cells += [
         c.replace("rocm-linux", "rocm-win")
         for c in (
-            POOL_CELL.format("", "gfx1151_ink_64_fa128"),
+            *(
+                POOL_CELL.format(draft, f"ink_hip_pool{gib}_auto")
+                for gib in (24, 32, 48, 64)
+                for draft in ("", "_dspark")
+            ),
             CARD_CELL.format("", 32, "r9700_ink_fa128"),
         )
     ]
@@ -573,12 +592,17 @@ def test_every_card_keeps_room_by_the_measured_use(plans, monkeypatch):
     assert seen >= 25
 
 
-def test_windows_keeps_its_launch(plans):
+def test_windows_is_for_strix_halo_only(plans):
     _models, off, on = plans
-    for cell in off:
-        if cell.startswith("rocm-win"):
-            assert _launch(on, cell) == _launch(off, cell)
-            assert _launch(on, cell)[2] == {}
+    strix = 0
+    for cell in (c for c in off if c.startswith("rocm-win")):
+        ctx, kv, env, argv = _launch(on, cell)
+        if "|v100|" not in cell:  # an R9700, not measured there
+            assert (ctx, kv, env, argv) == _launch(off, cell) and env == {}, cell
+            continue
+        assert env == (STRIX if kv == "f16" else {}), cell
+        strix += kv == "f16"
+    assert strix == 7
 
 
 def test_freed_memory_becomes_context(plans):

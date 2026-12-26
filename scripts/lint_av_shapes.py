@@ -128,8 +128,7 @@ _BYPASS = _J((r"-Execution", r"Policy(?:\s+|\s*:\s*)", "(?:By", "pass|Unre", "st
 _BYPASS_ARRAY = _J(
     (r"['\"]-Execution", r"Policy['\"]\s*,\s*['\"](?:By", "pass|Unre", r"stricted)['\"]")
 )
-# Product and profile names stay case-sensitive: "local state" and "local storage" are ordinary
-# prose in the frontend. File paths are matched in any case, as Windows resolves them.
+# Product and profile names stay case-sensitive: "local state" is ordinary prose in the frontend.
 _CRED_NAMES = [
     _J(p)
     for p in (
@@ -344,11 +343,6 @@ def _check_system_copy(path, lines, text):
 
 
 def _system_copy_through_a_helper(text, sysdir):
-    """A System32 path handed to a function of this file that copies its argument.
-
-    The signing test did exactly this: the copy sat in a small helper and the System32
-    path only appeared at the call site, far from any copy call.
-    """
     import ast
 
     try:
@@ -666,9 +660,7 @@ RULES = [
         "use the interpreter's own module entry point (python3 -m zipfile -e ARCHIVE DIR), unzip or tar",
         applies = lambda p: not p.endswith((".py", ".rs", ".js", ".mjs", ".cjs", ".ts", ".tsx")),
         needles = tuple(_J(p) for p in (("ext", "ract"), ("unpack_", "archive"))),
-        # Options may take an argument (-W ignore) or combine with the command flag (-Ic). The call must
-        # sit inside the quoted program (escaped quotes included, not a later command or comment) after
-        # an archive name, so an HTML node's .extract() is not an archive.
+        # The call must be in the quoted program after an archive name, so an HTML node's .extract() does not match.
         line_patterns = [
             r"(?i)\b(?:python[0-9.]*|py|node|perl|ruby)(?:\.exe)?"
             r"(?:\s+--?[\w-]+(?:\s+[^\s'\"-][^\s'\"]*)?)*?\s+-[a-z]*[ce]\s*(['\"])(?:\\.|(?!\1)[^\n])*?"
@@ -794,10 +786,7 @@ def _load_baseline() -> dict:
 
 
 def _allowed(document: dict) -> tuple[dict, dict, set]:
-    """Baseline groups: one reason per (file, rule), digest -> count underneath.
-
-    Returns the allowed counts, every group's reason, and the groups recorded as errors.
-    """
+    """One reason per (file, rule), digest -> count underneath."""
     allowed, reasons, error_groups = {}, {}, set()
     for group in document.get("groups", []):
         key = (group["file"], group["rule"])
