@@ -618,6 +618,45 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
     monkeypatch.undo()
 
 
+class _FlagOffInsideLayer(_FakeLayer):
+    """DeepSeek-V4.1: the layer's own checkpoint runs it with its flag off, and puts the flag back after."""
+
+    def __call__(self, hidden):
+        if not self.gradient_checkpointing:
+            return super().__call__(hidden)
+        self.gradient_checkpointing = False
+        held = self.memory["allocated"]
+        try:
+            return super().__call__(hidden)
+        finally:
+            self.gradient_checkpointing = True
+            self.memory["allocated"] = held
+
+
+@pytest.mark.parametrize("checkpointing", [True, False])
+def test_auto_plans_for_layers_whose_flag_is_off_while_they_run(monkeypatch, checkpointing):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 * gib)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_FlagOffInsideLayer(gib, memory) for _ in range(4))
+    for layer in model.model.layers:
+        layer.gradient_checkpointing = checkpointing
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    model(hidden)
+    if checkpointing:
+        assert planner.non_reentrant and planner.layer_bytes == gib
+        assert planner.kept == [0, 1, 2, 3]
+        assert _checkpointed(model) == [False] * 4
+    else:
+        assert not planner.kept
+    monkeypatch.undo()
+
+
 def _hybrid_planned(
     monkeypatch,
     ns,
@@ -1714,8 +1753,15 @@ def test_counts_apply_only_to_checkpointable_layers():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 @pytest.mark.parametrize("mode", ["fullgraph", "dynamic"])
-def test_auto_planner_stays_out_of_compiled_regions(mode):
+def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
+
+    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
+    # torch.compile refuses for a whole model, also without Unsloth.
+    forward = Qwen3Attention.forward
+    if forward.__globals__["__name__"].startswith("kernels."):
+        monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)
 
     class Wrapped(torch.nn.Module):
         def __init__(self, base):
