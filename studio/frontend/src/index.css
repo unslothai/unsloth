@@ -2395,7 +2395,7 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	/* Stops body's modal pointer-events: none inheriting; key rules on mirrored attributes, not body style. */
+	/* Stops body's modal pointer-events: none inheriting; key rules on the attributes src/lib/modal-pointer-lock.ts mirrors. */
 	:where(.aui-thread-viewport) {
 		pointer-events: auto;
 	}

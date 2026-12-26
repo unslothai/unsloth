@@ -115,6 +115,7 @@ function unlock(watcher: LockWatcher): void {
   watcher.lower.clear();
 }
 
+/** Sets the attributes index.css keys its modal rules on. */
 export function watchModalPointerLock(doc: Document = document): () => void {
   const existing = watchers.get(doc);
   if (existing || typeof MutationObserver === "undefined" || !doc.body) {

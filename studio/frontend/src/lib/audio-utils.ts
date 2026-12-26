@@ -31,7 +31,7 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
-// Sync with backend _MAX_AUDIO_SECONDS
+// Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
 const MAX_AUDIO_MINUTES = 30;
 const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
 const AUDIO_PROBE_TIMEOUT_MS = 2000;
