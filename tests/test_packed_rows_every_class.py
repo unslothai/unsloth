@@ -468,6 +468,18 @@ def test_a_check_that_fails_on_another_rank_decides_here_too(monkeypatch, listed
     assert packed_rows._checked_packed_rows(model, model.config)[0] == "mixes"
 
 
+@pytest.mark.parametrize(
+    "kind, listed",
+    [("full_attention", True), ("sliding_attention", True), ("indexed_attention", False)],
+)
+def test_a_listed_class_is_trusted_only_with_the_layer_kinds_it_was_measured_with(kind, listed):
+    from unsloth._packed_rows import _measured_to_keep_rows_apart
+
+    model = _llama()
+    model.config.layer_types = [kind, "full_attention"]
+    assert _measured_to_keep_rows_apart(model) is listed
+
+
 def test_the_switch_is_named_only_where_it_works():
     from unsloth._packed_rows import _unchecked_packed_rows
 

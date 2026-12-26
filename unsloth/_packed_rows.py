@@ -182,6 +182,7 @@ def _packed_rows_verdict(
 
 
 _PACK_UNCHECKED_ENV = "UNSLOTH_PACK_UNCHECKED_ROWS"
+_MEASURED_LAYER_TYPES = frozenset({"full_attention", "sliding_attention", "chunked_attention"})
 
 
 def _measured_to_keep_rows_apart(model):
@@ -199,6 +200,9 @@ def _measured_to_keep_rows_apart(model):
         # The wrapper keeps the recurrent state per document; the list measures these classes without it.
         return model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    # The tiny copies had no other kinds: MiniMax-M3's "indexed_attention" layers mix documents.
+    if not set(getattr(text_config, "layer_types", None) or ()) <= _MEASURED_LAYER_TYPES:
+        return False
     # Measured with these two only: a flash attention that ignores the document borders leaks on every class.
     return type(target).__name__ in ROWS_KEPT_APART and getattr(
         text_config, "_attn_implementation", None
