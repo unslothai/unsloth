@@ -73,6 +73,8 @@ export type QueuedChatRunSettings = Pick<
   params: ChatRuntimeState["params"];
   // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
+  chatThinking?: boolean;
   // When the turn was decided: a pick made after queueing outranks this turn's model.
   modelIntent?: number;
   // Create image lives in its own store; a queued turn sent with it off stays off.
@@ -93,6 +95,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatThinking?: boolean;
     modelIntent?: number;
   },
 ): QueuedChatRunSettings {
@@ -105,6 +108,9 @@ export function snapshotQueuedChatRunSettings(
   snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.chatThinking !== undefined) {
+    snapshot.chatThinking = options.chatThinking;
   }
   if (options?.modelIntent !== undefined) {
     snapshot.modelIntent = options.modelIntent;

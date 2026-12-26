@@ -633,6 +633,7 @@ for (const researched of [true, false]) {
       withChatMaxTokens: (chat: unknown) => chat,
       snapshotQueuedChatRunSettings: () => settings,
       chatOwnedSamplingKeys: () => [],
+      withChatOwnedSettings: (state: unknown) => state,
       persistChatModelSelection: { intent: () => 1 },
       parseExternalModelId,
       registerQueuedChatRunSettings: (_ids: unknown, run: Record<string, unknown>) => {
@@ -700,6 +701,7 @@ async function targetForSelection(
       return settings;
     },
     chatOwnedSamplingKeys: () => [],
+    withChatOwnedSettings: (state: unknown) => state,
     persistChatModelSelection: { intent: () => 1, supersededBy: () => null },
     parseExternalModelId,
     pythonToolRunsInStudio: () => false,

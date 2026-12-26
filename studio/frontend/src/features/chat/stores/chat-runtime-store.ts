@@ -1781,6 +1781,13 @@ function restoreChatOwnedValues(
   // A provider constraint moves pills without persisting: the chat keeps its stored value.
   if (keepsStoredValueUnderConstraint("reasoningEnabled", threadId, settings)) {
     settings.reasoningEnabled = activeThreadScopedSettings?.reasoningEnabled;
+  } else if (
+    threadId === threadScopedSettingsThreadId &&
+    constraintSuppressedThreadFields.has("reasoningEnabled") &&
+    !explicitlyEditedThreadFields.has("reasoningEnabled") &&
+    activeThreadScopedSettings?.reasoningEnabled === undefined
+  ) {
+    settings.reasoningEnabled = globalThreadScopedDefaults?.reasoningEnabled ?? settings.reasoningEnabled;
   }
   if (keepsStoredValueUnderConstraint("toolsEnabled", threadId, settings)) {
     settings.toolsEnabled = activeThreadScopedSettings?.toolsEnabled;
@@ -6929,6 +6936,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           target.toolsEnabled = false;
         } else {
           applied.reasoningEnabled = false;
+          if (threadId !== null) constraintSuppressedThreadFields.add("reasoningEnabled");
           if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
         }
       }

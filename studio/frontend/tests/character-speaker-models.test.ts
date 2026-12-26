@@ -444,3 +444,19 @@ test("a new assistant chat says whether the answering model needs Search to open
     assert.deepEqual(await needsSearch(claude, open), { plain: false, ownClaude: false, ownOllama: true, ownGone: false, ownLocal: true, hint: false });
   }
 });
+
+test("a speaker's own model thinks as the chat chose, not as the chat's model allows", async () => {
+  const signal = new AbortController().signal;
+  const kimi = buildExternalModelId("kimi", "kimi-k2.6");
+  const ollama = buildExternalModelId("ollama", "m");
+  const chat = { ...(chatRuntime() as object), params: { checkpoint: kimi }, toolsEnabled: true, reasoningEnabled: false } as never;
+  serveStatus({ [GEMMA]: { ...gemmaStatus, supports_reasoning: true } }, primaryStatus);
+  for (const id of [GEMMA, ollama]) {
+    const { runtime } = await speakerModelRun(turnOf({ mira: { id } }, "mira"), chat, signal, true);
+    assert.deepEqual([runtime.params.checkpoint, runtime.toolsEnabled, runtime.reasoningEnabled], [id, true, true]);
+    assert.equal((await speakerModelRun(turnOf({ mira: { id } }, "mira"), chat, signal, false)).runtime.reasoningEnabled, false);
+  }
+  for (const own of [null, { id: kimi }]) {
+    assert.equal((await speakerModelRun(turnOf({ mira: own }, "mira"), chat, signal, true)).runtime.reasoningEnabled, false);
+  }
+});

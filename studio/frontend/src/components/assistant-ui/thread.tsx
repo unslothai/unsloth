@@ -380,6 +380,7 @@ import { PermissionModeComposerPill } from "@/features/chat/permission-mode-sele
 import {
   codeToolsOn,
   useChatRuntimeStore,
+  withChatOwnedSettings,
   withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
@@ -4737,6 +4738,7 @@ const Composer: FC<{
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+        chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
         modelIntent: persistChatModelSelection.intent(),
       },
     );

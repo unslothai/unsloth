@@ -433,3 +433,71 @@ test("chat A's unowned sampling follows the new model's load; its own stays", ()
   assert.equal(pinned.temperature, 0.2);
   assert.equal(pinned.topP, 0.41);
 });
+
+test("a chat keeps its own Thinking for another model while Kimi's Search turns it off", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+  const { awaitThreadScopedSettingsWrite } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const store = useChatRuntimeStore;
+  const call = (name: string, ...args: unknown[]) => (store.getState()[name] as (...args: unknown[]) => void)(...args);
+  useExternalProvidersStore.getState().setProviders([{
+    id: "kimi", providerType: "kimi", name: "Kimi", baseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k2.6"], createdAt: 0, updatedAt: 0,
+  }]);
+  call("applyThreadScopedSettings", null, null);
+  const open = (threadId: string, thinkingDefault: boolean, stored: object) => {
+    call("applyThreadScopedSettings", null, null);
+    store.setState({
+      settingsHydrated: true, activeThreadId: null, modelLoading: false, permissionMode: "ask", deepResearchEnabled: false,
+      supportsTools: true, supportsBuiltinWebSearch: true, reasoningAlwaysOn: false,
+      toolsEnabled: false, reasoningEnabled: thinkingDefault,
+      params: { ...store.getState().params, checkpoint: "external::kimi::kimi-k2.6" },
+    });
+    store.setState({ activeThreadId: threadId });
+    threadRows.rows.set(threadId, { ...stored });
+    call("applyThreadScopedSettings", threadId, stored);
+  };
+  const thinking = () => [store.getState().reasoningEnabled, withChatOwnedSettings(store.getState()).reasoningEnabled];
+  const cases: [string, boolean, object, boolean][] = [
+    ["asked", false, { toolsEnabled: true, reasoningEnabled: true }, true],
+    ["default-on", true, { toolsEnabled: true }, true],
+    ["off", true, { toolsEnabled: true, reasoningEnabled: false }, false],
+    ["default-off", false, { toolsEnabled: true }, false],
+  ];
+  for (const [id, thinkingDefault, stored, own] of cases) {
+    open(id, thinkingDefault, stored);
+    assert.equal(store.getState().toolsEnabled, true, id);
+    assert.deepEqual(thinking(), [false, own], id);
+    call("setParams", { ...store.getState().params, temperature: 0.33 });
+    await awaitThreadScopedSettingsWrite(id);
+    assert.equal(threadRows.rows.get(id)?.temperature, 0.33, id);
+    assert.equal(threadRows.rows.get(id)?.reasoningEnabled, own, `${id} saved`);
+    assert.deepEqual(thinking(), [false, own], `${id} after another edit`);
+  }
+  open("picked-off", true, { toolsEnabled: true, reasoningEnabled: true });
+  call("setReasoningEnabled", false);
+  assert.deepEqual(thinking(), [false, false]);
+  await awaitThreadScopedSettingsWrite("picked-off");
+  call("applyThreadScopedSettings", null, null);
+  useExternalProvidersStore.setState({ providers: [] });
+});
+
+test("a speaker's own model gets the Thinking of the chat that sent the turn", () => {
+  const start = ADAPTER.indexOf("const chatThinking = ");
+  const end = ADAPTER.indexOf("const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);", start);
+  assert.ok(start >= 0 && end > start, "chatThinking moved");
+  const pick = new Function(
+    "queuedRunSettings", "runChatSettingsLive", "withChatOwnedSettings", "liveRuntime", "chatOwnedAtSend",
+    `${ADAPTER.slice(start, end)}\nreturn chatThinking;`,
+  );
+  const live = { reasoningEnabled: "live" };
+  const owned = (state: { reasoningEnabled: string }) => ({ reasoningEnabled: `own ${state.reasoningEnabled}` });
+  const atSend = { reasoningEnabled: "own sent" };
+  assert.equal(pick(null, true, owned, live, atSend), "own live");
+  assert.equal(pick(null, false, owned, live, atSend), "own sent");
+  assert.equal(pick({ chatThinking: "own queued" }, true, owned, live, atSend), "own queued");
+  assert.match(
+    readSrc("components/assistant-ui/thread.tsx"),
+    /snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: withChatOwnedSettings\(chatStateAtQueueStart\)\.reasoningEnabled/,
+  );
+});
