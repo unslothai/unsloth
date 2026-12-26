@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AutoencoderKL strips: the KL strip gate, the in-strip upsample with its carried conv bias (exact vs the stock decoder in
-fp32 on CPU), and the fused path's Upsample2D."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -14,8 +11,6 @@ import torch.nn.functional as TF  # noqa: E402
 from core.inference import diffusion_vae_fused as F  # noqa: E402
 from core.inference import diffusion_vae_strips as S  # noqa: E402
 
-# reversed per decoder level: identity + upsample, halving after an upsample, general shortcut after an upsample, and
-# an upsample in the last block (its bias then goes into conv_norm_out)
 CONFIGS = [
     dict(block_out_channels = (32, 64, 128, 128), up_last = False),
     dict(block_out_channels = (16, 64, 64, 128), up_last = False),
@@ -38,7 +33,7 @@ def _kl(
         norm_num_groups = 16,
         layers_per_block = 1,
     ).eval()
-    if up_last:  # an upsampler in the last block too (a stage shape the bias carry must end in conv_norm_out)
+    if up_last:  # The bias carried from a last-block upsampler must end in conv_norm_out.
         from diffusers.models.upsampling import Upsample2D
         c = vae.decoder.up_blocks[-1].resnets[-1].conv2.out_channels
         vae.decoder.up_blocks[-1].upsamplers = torch.nn.ModuleList(
@@ -94,7 +89,7 @@ def test_upsample_carries_its_bias_and_writes_the_conv_in_place(torch_stats, mon
         out, bias = S._upsample(up, x, defer_bias = True)
         plain, none = S._upsample(up, x, defer_bias = False)
     assert bias is up.conv.bias and none is None
-    # float32 rounding, which differs between CPUs; a lost or doubled bias is far larger
+    # float32 rounding differs between CPUs; a lost or doubled bias is far larger.
     tol = 1e-5 * max(1.0, ref.abs().max().item())
     assert bias.abs().max().item() > 100 * tol
     assert (out + bias.view(1, -1, 1, 1) - ref).abs().max().item() < tol
@@ -122,11 +117,11 @@ def test_kl_strips_install_by_structure_and_switch(monkeypatch):
     monkeypatch.delenv(S.KL_STRIPS_ENV, raising = False)
     vae = _kl(**CONFIGS[0])
     assert S.kl_strip_candidate(vae)
-    assert S.install(vae) is True  # the card policy decides per decode
+    assert S.install(vae) is True
     assert not S.engaged(
         vae
-    )  # CPU weights: no card that takes them, so the planner prices the fused decode
-    monkeypatch.setenv(S.KL_STRIPS_ENV, "1")  # every decode: priced as strips wherever it runs
+    )  # CPU weights are not engaged, so the planner prices the fused decode.
+    monkeypatch.setenv(S.KL_STRIPS_ENV, "1")
     assert S.engaged(vae)
     monkeypatch.delenv(S.KL_STRIPS_ENV)
     F.uninstall(vae)
@@ -134,7 +129,7 @@ def test_kl_strips_install_by_structure_and_switch(monkeypatch):
     monkeypatch.setenv(S.KL_STRIPS_ENV, "0")
     assert S.install(_kl(**CONFIGS[0])) is False
     monkeypatch.setenv(S.KL_STRIPS_ENV, "1")
-    monkeypatch.setenv(S.STRIPS_ENV, "0")  # the strips kill switch covers the KL family too
+    monkeypatch.setenv(S.STRIPS_ENV, "0")
     assert S.install(_kl(**CONFIGS[0])) is False
 
 
@@ -164,17 +159,8 @@ def test_kl_policy_by_card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i: caps[i])
     try:
         on = lambda: [S.kl_always_on(torch.device("cuda", i)) for i in range(6)]  # noqa: E731
-        assert on() == [
-            True,
-            True,
-            True,
-            True,
-            False,
-            False,
-        ]  # H100 / B200 unmeasured: only when the fused would not fit
-        monkeypatch.setenv(
-            S.STRIP_UPSAMPLE_ENV, "0"
-        )  # the older upsample: A100 and RTX PRO 6000 measured slower
+        assert on() == [True, True, True, True, False, False]
+        monkeypatch.setenv(S.STRIP_UPSAMPLE_ENV, "0")
         assert on() == [True, False, True, False, False, False]
         monkeypatch.setenv(S.KL_STRIPS_ENV, "1")
         assert all(on())
@@ -193,7 +179,7 @@ def test_fused_path_patches_upsample2d_with_a_kill_switch(monkeypatch):
     F.install_group_norm_vae(vae)
     assert all(getattr(m.__dict__.get("forward"), "_unsloth_vae_fused", False) for m in ups)
     x = torch.randn(1, ups[0].channels, 4, 5)
-    with torch.no_grad():  # off CUDA: the stock forward, unchanged
+    with torch.no_grad():
         assert torch.equal(ups[0](x), type(ups[0]).forward(ups[0], x))
     F.uninstall(vae)
     assert all("forward" not in m.__dict__ for m in ups)
@@ -214,7 +200,7 @@ def _cuda_triton() -> bool:
 def test_kl_strip_and_upsample_paths_on_cuda(monkeypatch, dtype):
     import copy
 
-    # fp32 means fp32: sm80+ runs fp32 convs / matmuls in TF32 by default, and strips of other shapes pick other algorithms
+    # sm80+ runs fp32 convs and matmuls in TF32 by default.
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
 
@@ -249,7 +235,7 @@ def test_planner_prices_the_kl_strip_decode_when_it_runs(monkeypatch):
     z = torch.zeros(1, 4, 256, 256)
     monkeypatch.setattr(S, "strip_elems", lambda device: 1 << 24)
     vae._unsloth_vae_fused_installed = 5
-    assert vt.strips_decode_mib(vae, z, 256, 256) is None  # strips not engaged: the fused figure
+    assert vt.strips_decode_mib(vae, z, 256, 256) is None
     monkeypatch.setattr(S, "engaged", lambda v: v is vae)
     assert vt.strips_decode_mib(vae, z, 256, 256) == pytest.approx(0.048 * 256 * 256 + 128)
     monkeypatch.setattr(
@@ -259,8 +245,6 @@ def test_planner_prices_the_kl_strip_decode_when_it_runs(monkeypatch):
 
 
 def test_kl_strips_decline_off_their_cards_without_the_memory_reading(monkeypatch):
-    """H100 / B200 (outside the measured cards): the KL forward goes straight to the fused decode, never pays the
-    free-memory reading, and the planner keeps pricing the fused decode."""
     _runtime(monkeypatch)
     monkeypatch.delenv(S.KL_STRIPS_ENV, raising = False)
     vae = _kl(**CONFIGS[0])

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 over zoo packed expert stacks (NVFP4, MXFP8, MXFP4), gloo world of 2: the stacks stay
-replicated (fully_shard cannot take uint8 subclasses), the rest is sharded, LoRA grads match one process."""
+"""fully_shard cannot take the packed uint8 subclasses, so they stay replicated."""
 
 import multiprocessing
 import os

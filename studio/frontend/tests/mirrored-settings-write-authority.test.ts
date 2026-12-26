@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The backfill reads "field absent" as "unset on the server". That only holds
-// for a GET that answered; the legacy-storage fallback knows nothing about the server.
-// The store and chat-settings-storage cannot be imported in a bare node test (a .tsx barrel
-// sits in both graphs), so these pin the source the way the sibling store tests do.
+// The backfill reads an absent field as unset on the server, so the GET must have answered.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -36,7 +33,6 @@ test("hydration backfills only from an authoritative read", () => {
     hydrate,
     /if \(fromServer\) backfillMirroredSettings\(hydratedSettings\);/,
   );
-  // An ungated call is the bug: a failed GET would push this browser's stale values.
   assert.doesNotMatch(hydrate, /\n\s*backfillMirroredSettings\(settings\);/);
 });
 

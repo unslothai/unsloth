@@ -3,10 +3,8 @@
 
 import type { TransformersUpgradeCheck } from "@/features/transformers-upgrade";
 
-// Avoids a round trip per render; keyed on sidecar generation, since install invalidates all.
 const cache = new Map<string, TransformersUpgradeCheck>();
 
-// Separator no field can contain: a model id, a cache path and a token are all printable.
 const KEY_SEPARATOR = "\u0001";
 
 let cachedGeneration = 0;
@@ -18,7 +16,7 @@ export function upgradeNoticeCacheKey(
   localPath: string | null,
   hfToken: string,
 ): string {
-  // preferLocalCache is its own field: a null-path known-cached row resolves to a pinned snapshot.
+  // A null-path known-cached row resolves to a pinned snapshot.
   return [
     sidecarGeneration,
     modelName,
@@ -28,7 +26,6 @@ export function upgradeNoticeCacheKey(
   ].join(KEY_SEPARATOR);
 }
 
-// Old generations return null on read and write, so a straggler cannot rewind the generation.
 function activeCache(sidecarGeneration: number): typeof cache | null {
   if (sidecarGeneration < cachedGeneration) {
     return null;

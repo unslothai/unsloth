@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for Anthropic server-side `code_execution` tool translation in
-`_stream_anthropic`: request body/beta header, combined web_search,
-bash/text_editor SSE tool events, and the container_expired error path."""
-
 import asyncio
 import json
 

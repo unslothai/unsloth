@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# FastDecisionModel and DecisionTrainer on Apple Silicon, over unsloth-zoo's MLX decision models.
 # Loaded by path as unsloth._decision_mlx, because importing unsloth.models needs torch.
 
 __all__ = [
@@ -100,8 +99,7 @@ def _decision_clef_items(
     skip,
     d1 = False,
 ) -> list:
-    # One item per row. `options(question)` names a question's options in the head's order and
-    # `encode(state, questions, images, audio)` returns the backend's tokenized fields, raising when they do not fit.
+    # `encode` returns the backend's tokenized fields and raises when they do not fit.
     items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
@@ -1030,9 +1028,7 @@ class FastDecisionModel:
         images = None,
         audio = None,
     ) -> dict:
-        """Answers a Decision API request at calibrated temperatures; images (PIL, data URLs, bytes
-        or path dicts) need a vision tower, audio (data URLs, bytes, path dicts or decoded 16 kHz
-        mono clips) an audio tower; each answer adds answer and probabilities"""
+        """Answers a Decision API request; images need a vision tower, audio an audio tower."""
         import torch
 
         from unsloth._vendor.clef.joint_schema_model import systemone_answer
@@ -1161,12 +1157,6 @@ def _decision_arguments(args):
 
 
 class DecisionTrainer:
-    """The MLX decision trainer behind the torch DecisionTrainer's arguments.
-
-    Everything else, such as `train(resume_from_checkpoint = ...)`, `evaluate` and `predict`,
-    is the MLX trainer's own.
-    """
-
     def __init__(
         self,
         model = None,

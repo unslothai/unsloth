@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 Small (``inkling2``) and Mini (``inkling2_loop``) on tiny in-test configs: the released NVFP4 / MXFP8
-expert layout decodes bit for bit, Unsloth's default LoRA targets (attention Linears + expert parameters) train,
-one LoRA step equals plain transformers + PEFT computed in a process that never imports unsloth, and the saved
-adapter reloads with PEFT to the same logits and the same next step."""
 
 import copy
 import importlib.util
@@ -48,8 +44,7 @@ def _config(loop):
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
 
-    # Real layer structure (every 6th layer global, residual blocks of 6, Mini's loop over 6..12), tiny widths;
-    # the window is shorter than the batch so the local layers really window.
+    # The window is shorter than the batch so the local layers really window.
     text = dict(
         vocab_size = 256,
         unpadded_vocab_size = 250,
@@ -128,7 +123,6 @@ def _step(
     labels,
     lr = 0.05,
 ):
-    """One plain SGD step on the stock shifted fp32 CE; returns (loss, grads)."""
     for p in train.values():
         p.grad = None
     logits = model(input_ids = ids, attention_mask = am, use_cache = False).logits
@@ -170,7 +164,6 @@ def _unsloth_peft(monkeypatch, model):
 
 
 def _assert_default_trainables(train):
-    """Exactly the 5 attention Linears and the 2 expert parameters of every language layer, lora_A + lora_B."""
     per_layer = {}
     for n in train:
         m = re.search(r"language_model\.layers\.(\d+)\.(.*)\.lora_[AB]\.", n)
@@ -178,7 +171,7 @@ def _assert_default_trainables(train):
         per_layer.setdefault(int(m.group(1)), set()).add(m.group(2))
     assert sorted(per_layer) == list(range(_LAYERS))
     for leaves in per_layer.values():
-        # PEFT stacks one ParamWrapper per expert parameter: experts (down_proj) wraps experts.base_layer (gate_up).
+        # PEFT stacks one ParamWrapper per expert parameter: experts wraps experts.base_layer.
         assert leaves == _ATTN_LEAVES | {"mlp.experts", "mlp.experts.base_layer"}, leaves
     assert len(train) == _LAYERS * (len(_ATTN_LEAVES) + 2) * 2
 
@@ -273,9 +266,7 @@ def _decode(sd, key):
 
 @pytest.mark.parametrize("loop", [True, False], ids = ["inkling2_loop", "inkling2"])
 def test_released_layout_decodes_bit_exact(tmp_path, loop):
-    """Every expert stack of a released-layout checkpoint (NVFP4 layers, MXFP8 last layers, as Mini 0-19 / 20-23
-    and Small 0-39 / 40-47) loads exactly as an independent decode of the packed bytes; every other tensor is
-    unchanged. Small needs Unsloth's conversion (transformers 5.24 maps its packed experts as dense tensors)."""
+    """Small needs Unsloth's conversion: transformers 5.24 maps its packed experts as dense tensors."""
     from safetensors.torch import load_file, save_file
     from transformers import AutoModelForImageTextToText
 
@@ -321,8 +312,6 @@ def test_released_layout_decodes_bit_exact(tmp_path, loop):
 
 @pytest.mark.parametrize("loop", [True, False], ids = ["inkling2_loop", "inkling2"])
 def test_one_lora_step_matches_peft(tmp_path, monkeypatch, loop):
-    """Unsloth's get_peft_model with the default targets (attention Linears + routed experts by parameter): same
-    trainable tensors as plain PEFT on the exact names, same loss and same gradients after one step (fp32)."""
     base = _tiny(loop)
     base.save_pretrained(tmp_path / "base")
     model, train = _unsloth_peft(monkeypatch, copy.deepcopy(base))
@@ -348,8 +337,6 @@ def test_one_lora_step_matches_peft(tmp_path, monkeypatch, loop):
 
 @pytest.mark.parametrize("loop", [True, False], ids = ["inkling2_loop", "inkling2"])
 def test_adapter_save_reload_round_trip(tmp_path, monkeypatch, loop):
-    """After a step, save_pretrained writes every LoRA tensor (attention and both expert ParamWrappers) with its
-    trained value; PeftModel.from_pretrained on a fresh base gives the same logits and the same next step."""
     from peft import PeftModel
     from safetensors.torch import load_file
 

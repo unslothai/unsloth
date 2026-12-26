@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused int8 FFN activation kernel, bit-identical to eager; only a plain dynamic symmetric per-row
-Int8Tensor on CUDA with Triton 3.2 or newer takes it, else stock path;
-UNSLOTH_DIFFUSION_INT8_FUSED=0 disables."""
+"""Fused int8 FFN activation kernels, bit-identical to eager; anything unsupported takes the stock path."""
 
 from __future__ import annotations
 
@@ -19,7 +17,7 @@ from .triton_closure_globals import publishes_closure_globals
 INT8_FUSED_ENV = "UNSLOTH_DIFFUSION_INT8_FUSED"
 MLP_FAST_ACT_QUANT_ENV = "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT"
 _MIN_TRITON = (3, 2)
-# torch._int_mm needs more than 16 rows; torchao's own safe_int_mm handles the rest, so small M keeps the stock path.
+# torch._int_mm needs more than 16 rows, so smaller M keeps the stock path.
 _MIN_ROWS = 17
 _OP_NAMESPACE = "unsloth_studio"
 _OP_NAME = "int8_dq_gelu_quant"
@@ -32,22 +30,22 @@ _LOCK = threading.Lock()
 _OP_HANDLE: Any = None
 # set once the act quant kernel matched torchao bit for bit on a device; None = torchao's quant
 _ACTQ_HANDLE: Any = None
-# device indices whose own probe passed; the kernel never runs on a device that failed or was never probed
+# Device indices whose own probe passed; the kernel never runs on any other device.
 _ACTQ_DEVICES: frozenset = frozenset()
 _RQ_HANDLE: Any = None
 _RQ_DEVICES: frozenset = frozenset()
 # UNSLOTH_DIFFUSION_INT8_FUSED=0 at the last install: int8_linear is then module(x)
 _LINEAR_OFF = False
-# MLP_FAST_ACT_QUANT_ENV at the last install: a global, so traced forwards never read os.environ
+# Set at install: a global, so traced forwards never read os.environ.
 _MLP_FAST_ACTQ = True
-# torchao's safe_int_mm home, resolved at install (outside any trace) for the same reason.
+# torchao's safe_int_mm home, resolved at install, outside any trace.
 _INTMM_MODULE: Any = None
-# Marker on each patched module (no global registry: it would pin an unloaded transformer).
+# Marker on each patched module; a global registry would pin an unloaded transformer.
 _MARK = "_unsloth_i8_fused_prev"
 _NO_PREV = object()
 # diffusion_int8_gemm's marker: int8_linear leaves those Linears to their fused-dequant GEMM forward
 _I8_GEMM_MARK = "_unsloth_i8_gemm_prev"
-# FluxSingleTransformerBlock's class forward (stock or the addcmul arch patch) at install, for the fused forward's fallback
+# FluxSingleTransformerBlock's class forward at install, for the fused forward's fallback.
 _FLUX_STOCK_ATTR = "_unsloth_i8_flux_stock"
 
 
@@ -83,7 +81,6 @@ def _triton_jit_toolchain_ok() -> bool:
 @lru_cache(maxsize = 1)
 @publishes_closure_globals
 def _kernels() -> Optional[types.SimpleNamespace]:
-    """Compile-on-first-use Triton kernel, or None when Triton is unavailable."""
     try:
         import triton
         import triton.language as tl
@@ -94,12 +91,12 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 
     @triton.jit
     def _rbf16(x):
-        # Round-to-nearest-even to bf16, kept in fp32 (one cvt; faster here than the integer-op form).
+        # Round-to-nearest-even to bf16, kept in fp32.
         return x.to(tl.bfloat16).to(tl.float32)
 
     @triton.jit
     def _gelu_tanh(y):
-        # ATen's GELU(tanh) op for op (y / (1 + exp(-2u)) is NOT bf16-equal); *_rn: ptxas FMA-fuses f32x2 on sm_100.
+        # ATen's GELU(tanh) op for op; *_rn because ptxas fuses f32x2 mul + add into an FMA on sm_100.
         cube = tl.extra.cuda.libdevice.mul_rn(tl.extra.cuda.libdevice.mul_rn(y, y), y)
         inner = 0.7978845608028654 * tl.extra.cuda.libdevice.add_rn(
             y, tl.extra.cuda.libdevice.mul_rn(0.044715, cube)
@@ -132,7 +129,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         w = tl.load(ws_ptr + offs, mask = mask, other = 0.0, eviction_policy = "evict_last").to(
             tl.float32
         )
-        # PIN_RN (sm_100+): ptxas fuses packed f32x2 mul + add into an FMA even with fp fusion off; elsewhere it costs.
+        # PIN_RN (sm_100+): ptxas fuses packed f32x2 mul + add into an FMA even with fp fusion off.
         if PIN_RN:
             y = tl.extra.cuda.libdevice.mul_rn(y, w)
         else:
@@ -182,8 +179,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         base = tl.arange(0, CHUNK)
         crow = c_ptr + row * stride_c
         qrow = q_ptr + row * stride_q
-        # pass 1a: max of the pre-activation. GELU is increasing for y > -0.75 and |gelu(y)| < 0.16997 for y < 0,
-        # so max|bf16(gelu)| over the row is bf16(gelu(max y)) whenever that is >= 0.171875; otherwise recompute.
+        # GELU rises for y > -0.75 and |gelu(y)| < 0.17 for y < 0: gelu(max y) is the row max if >= 0.171875.
         vmax = tl.full((CHUNK,), float("-inf"), tl.float32)
         for k in range(0, N, CHUNK):
             offs = k + base
@@ -231,7 +227,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 acc = tl.maximum(acc, tl.where(m, tl.abs(g), 0.0))
             amax = tl.max(acc, axis = 0)
         if HAS_PREFIX:
-            # FluxSingleTransformerBlock: the bf16 attention output sits in front of the GELU branch in the row.
+            # FluxSingleTransformerBlock: the bf16 attention output precedes the GELU branch in the row.
             b_idx = row // S
             s_idx = row % S
             pbase = p_ptr + b_idx * p_sb + s_idx * p_ss
@@ -264,7 +260,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 qi = tl.extra.cuda.libdevice.nearbyint(p)
                 qi = tl.minimum(tl.maximum(qi, -128.0), 127.0)
                 tl.store(qrow + j, qi.to(tl.int8), mask = m)
-        # pass 2: rebuild (the int32 row is mostly still in L2) and quantize.
+        # Pass 2: rebuild the activation and quantize.
         for k in range(0, N, CHUNK):
             offs = k + base
             m = offs < N
@@ -579,13 +575,13 @@ def _pin_rn(device: Any) -> bool:
 
 
 def _scale_dtype(xs: Any) -> Any:
-    """The output act-quant scale dtype: the incoming one (torchao's contract: fp32 on >= 0.18, bf16 on <= 0.17)."""
+    """Output act-quant scale dtype follows the incoming one: fp32 on torchao >= 0.18, bf16 on <= 0.17."""
     import torch
     return torch.float32 if xs.dtype == torch.float32 else torch.bfloat16
 
 
 def _launch(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
-    """Run the kernel. ``prefix`` is None or a [B, S, H, D] view (any strides, last dim contiguous)."""
+    """prefix is None or a [B, S, H, D] view (any strides, last dim contiguous)."""
     import torch
 
     k = _kernels()
@@ -633,7 +629,7 @@ def _launch(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
 def _launch_swiglu(
     c: Any, xs: Any, ws: Any, bias: Any, gate_col: int, value_col: int, n: int
 ) -> tuple:
-    """SwiGLU on the int32 output ``c`` of one fused GEMM: gate columns [gate_col, +n), value columns [value_col, +n)."""
+    """c is one fused GEMM's int32 output: gate columns [gate_col, +n), value columns [value_col, +n)."""
     import torch
 
     k = _kernels()
@@ -669,7 +665,7 @@ def _launch_swiglu(
 def reference_dq_swiglu_quant(
     c: Any, xs: Any, ws: Any, bias: Any, gate_col: int, value_col: int, n: int
 ) -> tuple:
-    """Eager mirror: two torchao epilogues (gate, value), ATen SiLU, bf16 product, torchao per-row act quant."""
+    """Eager mirror: two torchao epilogues, ATen SiLU, bf16 product, torchao per-row act quant."""
     import torch
     import torch.nn.functional as F
 
@@ -695,7 +691,7 @@ def _reference_act_quant(h: Any, scale_dtype: Any) -> tuple:
 
 @lru_cache(maxsize = 1)
 def _op() -> Any:
-    """The torch.library op (opaque to dynamo, CUDA-graph safe: no host sync, allocations only), or None."""
+    """Opaque to dynamo and CUDA-graph safe: no host sync, allocations only."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -749,7 +745,7 @@ def _op() -> Any:
 
 @lru_cache(maxsize = 1)
 def _act_scale_fp32() -> bool:
-    """Whether this torchao's ``Int8Tensor.from_hp`` returns an fp32 activation scale (0.18+) or the input's bf16."""
+    """torchao 0.18+ returns an fp32 activation scale from Int8Tensor.from_hp, older ones the input's bf16."""
     try:
         import torch
         from torchao.quantization.granularity import PerRow
@@ -762,7 +758,7 @@ def _act_scale_fp32() -> bool:
 
 
 def _launch_act_quant(x2d: Any) -> tuple:
-    """(int8 [M, K], scale [M] in torchao's dtype) for a contiguous-row bf16 ``x2d``."""
+    """(int8 [M, K], scale [M] in torchao's dtype) for a bf16 x2d."""
     import torch
 
     k = _kernels()
@@ -879,7 +875,6 @@ def _h3_fp16_project(layer: Any, codes: Any, xs: Any, scaled_matmul: Any) -> Any
         return None
     if not _h3_fp16_store_ok(codes.device.index):
         return None
-    # Keep the installed torchao safe_int_mm and Studio's layout selection.
     acc = _int_mm(codes, weight)
     try:
         return _h3_fp16_store(
@@ -909,7 +904,6 @@ def _h3_fp16_launch(x: Any, dtype: Any, with_zero: bool) -> Any:
             num_warps = 8,
             enable_fp_fusion = False,
         )
-    # Keep the optional zero tensor for the stock path and the parity probe.
     zero = torch.zeros_like(s, dtype = torch.int8) if with_zero else None
     result = types.SimpleNamespace(qdata = q, scale = s, zero_point = zero)
     if os.environ.get("UNSLOTH_H3_IMAGE_FP16_STORE", "").strip().lower() not in (
@@ -1011,7 +1005,6 @@ def h3_fp16_quantizer(x: Any, weight: Any, stock: Any) -> Any:
 
 
 def reference_act_quant(x2d: Any) -> tuple:
-    """torchao's own dynamic symmetric per-row quant of ``x2d``: (int8, scale [M])."""
     from torchao.quantization.granularity import PerRow
     from torchao.quantization.quantize_.workflows.int8.int8_tensor import Int8Tensor
 
@@ -1021,7 +1014,6 @@ def reference_act_quant(x2d: Any) -> tuple:
 
 @lru_cache(maxsize = 1)
 def _act_quant_op() -> Any:
-    """``unsloth_studio::int8_act_quant_rows`` (opaque to Inductor, allocation only), or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -1066,14 +1058,12 @@ def _store() -> Any:
     return CardStore("int8_fused", ("diffusion_int8_fused.py",), extra = _persist_extra)
 
 
-# The device checks' verdicts per card across processes (card, driver, torch, Triton, torchao, env and this file
-# in the key): a returning process skips their compiles and host syncs.
+# Device check verdicts persist across processes, keyed by card, driver, torch, Triton, torchao, env, this file.
 _STORE = _store()
 
 
 def _stored_check(index: int, slot: str, check: Any) -> bool:
-    """A stored bool verdict, else ``check(index)``: its finished answer is stored, an error never is (the stock
-    path runs and the next process checks again)."""
+    """A finished verdict is stored; an error never is, so the next process checks again."""
     found = _STORE.get(index, slot)
     if isinstance(found, bool):
         return found
@@ -1087,8 +1077,7 @@ def _stored_check(index: int, slot: str, check: Any) -> bool:
 
 @lru_cache(maxsize = 8)
 def _act_quant_device_ok(index: int) -> bool:
-    """The per-row act quant kernel must equal torchao's quant bit for bit on this device and torchao: outlier
-    channels, a zero row, huge values, one-pass and looped widths, ragged M."""
+    """The act quant kernel must equal torchao's quant bit for bit on this device."""
     try:
         if _kernels() is None or _act_quant_op() is None:
             return False
@@ -1119,9 +1108,7 @@ def _act_quant_check(index: int) -> bool:
 
 
 def _fast_act_quant(x2d: Any, weight: Any) -> tuple:
-    """``_act_quant`` for a plain per-row Int8Tensor weight: the probed kernel when it matched torchao on this
-    device (one pass over the row at bandwidth, where Inductor's codegen of the same quant ran 2-3x slower on B200),
-    else torchao's own."""
+    """Uses the probed kernel only where it matched torchao on this device, else torchao's own quant."""
     import torch
 
     if (
@@ -1138,7 +1125,7 @@ def _fast_act_quant(x2d: Any, weight: Any) -> tuple:
 
 
 def _mlp_act_quant(x2d: Any, weight: Any) -> tuple:
-    """``_fast_act_quant`` for ``_plain_int8_weight`` weights, torchao's quant under the kill switch."""
+    """The weight must have passed _plain_int8_weight."""
     if _MLP_FAST_ACTQ:
         return _fast_act_quant(x2d, weight)
     return _act_quant(x2d, weight)
@@ -1146,7 +1133,6 @@ def _mlp_act_quant(x2d: Any, weight: Any) -> tuple:
 
 @lru_cache(maxsize = 8)
 def _device_ok(index: int) -> bool:
-    """CUDA NVIDIA, Triton new enough, toolchain present, kernel compiles and matches the reference once."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -1190,7 +1176,7 @@ def _device_check(index: int) -> bool:
 
 
 def _bf16_tie_ints(shape: tuple, generator: Any) -> Any:
-    """int32 values in [2^24, 2^30) within one fp32 ulp of a bf16 midpoint: one vs two roundings disagree there."""
+    """int32 values near a bf16 midpoint, where one and two roundings disagree."""
     import torch
 
     n = 1
@@ -1216,7 +1202,7 @@ def _epilogue_matches_torchao(
     m: int = 1031,
     n: int = 2056,
 ) -> bool:
-    """The epilogue equals torchao's ``bf16(bf16(c * xs) * ws + bias)``; fp32 ``ws`` + bias exposes an FMA."""
+    """fp32 ws with a bias exposes an unwanted FMA in the epilogue."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(2)
@@ -1250,7 +1236,7 @@ def _epilogue_matches_torchao(
 
 
 def _gelu_matches_aten(dev: Any) -> bool:
-    """The kernels' GELU(tanh) equals ``F.gelu(x, approximate="tanh")`` on every finite bf16 ``x``, bit for bit."""
+    """Compares every finite bf16 x bit for bit."""
     import torch
     import torch.nn.functional as F
 
@@ -1266,7 +1252,7 @@ def _gelu_matches_aten(dev: Any) -> bool:
 
 
 def _act_quant_contract_ok(dev: Any) -> bool:
-    """``_reference_act_quant`` in this torchao's scale dtype equals ``Int8Tensor.from_hp(h, PerRow())`` bit for bit."""
+    """Checks that _reference_act_quant equals this torchao's Int8Tensor.from_hp bit for bit."""
     import torch
     from torchao.quantization.granularity import PerRow
     from torchao.quantization.quantize_.workflows.int8.int8_tensor import Int8Tensor
@@ -1283,7 +1269,7 @@ def _act_quant_contract_ok(dev: Any) -> bool:
 
 
 def reference_dq_gelu_quant(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
-    """Eager torch mirror of the stock chain (torchao epilogue, ATen GELU, torchao per-row act quant)."""
+    """Eager mirror of the stock chain: torchao epilogue, ATen GELU, torchao per-row act quant."""
     import torch
     import torch.nn.functional as F
 
@@ -1331,7 +1317,6 @@ def _plain_int8_weight(w: Any) -> bool:
 
 
 def _act_quant(x2d: Any, weight: Any) -> tuple:
-    """torchao's own dynamic activation quant for ``weight`` (the stock path's call), as (int8 rows, fp32 scale)."""
     from torchao.quantization.quantize_.common.quantize_tensor_kwargs import (
         _choose_quant_func_and_quantize_tensor,
     )
@@ -1345,9 +1330,7 @@ def _act_quant(x2d: Any, weight: Any) -> tuple:
 
 
 def _resolve_intmm() -> Any:
-    """The module holding torchao's ``safe_int_mm``, or None. torchao <= 0.18 ships it in ``torchao.kernel.intmm``;
-    main after pytorch/ao#4718 moved it to the int8 workflow and deleted ``torchao.kernel``. Read off the module at
-    call time, so Studio's capture-safe rebinding (diffusion_torchao_patches) is the one that runs."""
+    """torchao <= 0.18 has safe_int_mm in torchao.kernel.intmm; pytorch/ao#4718 moved it to the int8 workflow."""
     import importlib
 
     from .diffusion_torchao_patches import _TORCHAO_INTMM_MODULES
@@ -1366,10 +1349,7 @@ def _resolve_intmm() -> Any:
 
 
 def ensure_intmm_module() -> Any:
-    """Resolve and cache ``_INTMM_MODULE`` (idempotent). Must run eagerly, outside any trace: ``int8_linear`` runs on
-    every int8 Linear of a fused attention processor whether or not ``_finalize`` installed anything (an offloaded or
-    not yet resident denoiser), and an ``importlib.import_module`` reached from ``_int_mm`` under ``torch.compile`` is
-    a graph break in every one of them."""
+    """Must run eagerly, outside any trace: an import reached under torch.compile is a graph break."""
     global _INTMM_MODULE
     module = _INTMM_MODULE
     if module is None:
@@ -1381,7 +1361,7 @@ def ensure_intmm_module() -> Any:
 
 def _int_mm(a: Any, weight: Any) -> Any:
     module = _INTMM_MODULE
-    if module is None:  # a direct call before any install (tests): resolve eagerly
+    if module is None:
         module = _resolve_intmm()
         if module is None:
             raise ImportError("torchao ships no safe_int_mm in any known module")
@@ -1389,7 +1369,7 @@ def _int_mm(a: Any, weight: Any) -> Any:
 
 
 def _linear_from_q(q: Any, xs: Any, weight: Any, bias: Any, out_dtype: Any) -> Any:
-    """torchao Int8Tensor linear on an already-quantized activation: same ops, same order, as the stock epilogue."""
+    """Same ops in the same order as torchao's stock Int8Tensor linear epilogue."""
     import torch
 
     if out_dtype == torch.bfloat16:
@@ -1406,10 +1386,9 @@ def _linear_from_q(q: Any, xs: Any, weight: Any, bias: Any, out_dtype: Any) -> A
 
 
 def _ff_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
-    """``FeedForward.forward`` for GELU(tanh) -> Linear with plain int8 weights."""
     import torch
 
-    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    # A LoRA layer runs fused only while every adapter is off; None means PEFT's forward must run.
     proj = _lora_off_base(self.net[0].proj)
     down = _lora_off_base(self.net[2])
     lead = hidden_states.shape[:-1]
@@ -1441,13 +1420,12 @@ def _flux_single_forward(
     image_rotary_emb: Any = None,
     joint_attention_kwargs: Any = None,
 ) -> Any:
-    """``FluxSingleTransformerBlock.forward`` with the GELU branch, the concat and ``proj_out``'s activation
-    quant fused into one kernel. Mirrors the installed class forward (stock or Studio's addcmul arch patch)."""
+    """Mirrors the installed class forward (stock or Studio's addcmul arch patch); keep in sync."""
     import torch
 
     text_seq_len = encoder_hidden_states.shape[1]
     rows = hidden_states.shape[0] * (hidden_states.shape[1] + text_seq_len)
-    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    # A LoRA layer runs fused only while every adapter is off; None means PEFT's forward must run.
     proj_mlp = _lora_off_base(self.proj_mlp)
     proj_out = _lora_off_base(self.proj_out)
     if (
@@ -1457,8 +1435,7 @@ def _flux_single_forward(
         or hidden_states.dtype != torch.bfloat16
         or not hidden_states.is_cuda
     ):
-        # diffusers marks this block allow_in_graph: Dynamo cannot call type(self).forward, and that failure
-        # sends the whole load to eager. The class forward captured at install traces inline.
+        # diffusers marks this block allow_in_graph: Dynamo cannot call type(self).forward here.
         stock = self.__dict__.get(_FLUX_STOCK_ATTR) or type(self).forward
         return stock(
             self,
@@ -1500,8 +1477,7 @@ def _flux_single_forward(
 
 
 def _swiglu_spec(module: Any) -> Optional[tuple]:
-    """(fused in-proj name, None, down name, width, gate column, value column) for the SwiGLU MLPs whose two halves
-    already come from ONE Linear, else None."""
+    """(in-proj, None, down, width, gate col, value col) if one Linear yields both SwiGLU halves, else None."""
     name = type(module).__name__
     try:
         if name == "FeedForward" and type(module).__module__ == "diffusers.models.attention":
@@ -1527,7 +1503,7 @@ def _swiglu_spec(module: Any) -> Optional[tuple]:
 
 
 def _split_spec(module: Any) -> Optional[tuple]:
-    """Two separate projections (gate, value) + down: Z-Image FeedForward (w1, w3, w2), Qwen-Image-2.1 SwiGLU."""
+    """(gate, value, down) projection names for Z-Image and Qwen-Image-2.1 SwiGLU, else None."""
     name = type(module).__name__
     mod = type(module).__module__
     if (
@@ -1566,8 +1542,7 @@ def _get(module: Any, dotted: str) -> Any:
 
 
 def _torchao_epilogue(c: Any, xs: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:
-    """torchao's Int8Tensor linear after ``_int_mm``, op for op: ``int_scaled_matmul``'s ``c * x_scale`` in the scale's
-    dtype (fp32 for an fp16 scale), cast, ``* w_scale``, ``+ bias``, cast."""
+    """torchao's Int8Tensor linear after _int_mm, op for op; an fp16 activation scale multiplies in fp32."""
     import torch
 
     inter = torch.float if xs.dtype == torch.half else xs.dtype
@@ -1579,12 +1554,12 @@ def _torchao_epilogue(c: Any, xs: Any, ws: Any, bias: Any, out_dtype: Any) -> An
 
 
 def int8_linear(module: Any, x: Any) -> Any:
-    """Skips the torchao 0.17 zero-point correction (a no-op for symmetric int8 activations); LoRA, legacy, small-M, CPU and other cases stay module(x)."""
+    """Skips torchao 0.17's zero-point correction, a no-op for symmetric int8 activations."""
     from torch import nn
 
     from .diffusion_convrot import is_rotated_linear
 
-    # an instance-level forward is an offload hook (accelerate / diffusers) or another wrapper: only it may run
+    # An instance-level forward is an offload hook or another wrapper: only it may run.
     if (
         _LINEAR_OFF
         or not (type(module) is nn.Linear or is_rotated_linear(module))
@@ -1596,8 +1571,7 @@ def int8_linear(module: Any, x: Any) -> Any:
 
 
 def int8_linear_core(module: Any, x: Any) -> Any:
-    """``int8_linear`` minus its wrapper checks, for a forward installed on ``module``: fallbacks run the class
-    forward, never ``module(x)`` (would recurse)."""
+    """For a forward installed on module: fallbacks run the class forward, as module(x) would recurse."""
     import torch
 
     from .diffusion_convrot import is_rotated_linear
@@ -1642,8 +1616,7 @@ def _rotate(x2d: Any, group: int) -> Any:
 
 
 def _rotated_act_quant(x2d: Any, group: int, weight: Any) -> tuple:
-    """``_fast_act_quant(_rotate(x2d, group), weight)``: one fused rotation + quant kernel (``rotq_h16``) on a device
-    it was armed for (an arch the tiled ``rotq_i8`` does not cover), else the rotation GEMM + act quant."""
+    """One fused rotation + quant kernel on armed devices, else the rotation GEMM + act quant."""
     import torch
 
     if (
@@ -1662,7 +1635,7 @@ def _rotated_act_quant(x2d: Any, group: int, weight: Any) -> tuple:
 
 
 def arm_rotated(index: int) -> bool:
-    """Arm ``rotq_h16`` for card ``index`` (outside any trace); False keeps the rotation GEMM + act quant."""
+    """Call outside any trace; False keeps the rotation GEMM + act quant."""
     global _RQ_HANDLE, _RQ_DEVICES
     if int8_fused_disabled():
         return False
@@ -1695,8 +1668,7 @@ def _lora_off_base(module: Any) -> Any:
 
 
 def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
-    """SwiGLU MLP with plain int8 weights: one act quant, one GEMM over [gate | value], fused SiLU-product quant.
-    ConvRot parts: the shared input rotates once; a rotated down projection gets the bf16 product (see module doc)."""
+    """One GEMM over [gate | value]; the shared input rotates once, a rotated down projection gets the bf16 product."""
     import torch
 
     rec = self.__dict__.get(_SWIGLU_ATTR)
@@ -1752,7 +1724,6 @@ def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) ->
 
 
 def _prepare_swiglu(module: Any) -> bool:
-    """Attach the (off-tree) record the SwiGLU forward reads; False keeps the stock forward."""
     from torch import nn
 
     if not _swiglu_layout_allowed(module):
@@ -1781,7 +1752,7 @@ def _prepare_swiglu(module: Any) -> bool:
         return False
     gate_name, value_name, down_name = split
     wrappers = [_get(module, gate_name), _get(module, value_name), _get(module, down_name)]
-    # judged by the base Linears; _swiglu_forward serves the fused path only while every adapter is off
+    # Judged by the base Linears; _swiglu_forward runs fused only while every adapter is off.
     from .diffusion_int8_gemm import lora_split
 
     splits = [lora_split(m) for m in wrappers]
@@ -1805,8 +1776,7 @@ def _prepare_swiglu(module: Any) -> bool:
 
 
 def _split_rotation_groups(gate: Any, value: Any, down: Any) -> Optional[tuple]:
-    """(in-projection ConvRot group, down ConvRot group), 0 = plain, for a split SwiGLU; None when the parts are
-    neither plain Linears nor ConvRotLinears the forward reproduces (gate and value must agree: one input)."""
+    """(in-projection, down) ConvRot groups, 0 = plain, None = unsupported; gate and value must agree."""
     from .diffusion_zimage_fused import _rotation_group
 
     in_group = _rotation_group([gate, value])
@@ -1817,8 +1787,7 @@ def _split_rotation_groups(gate: Any, value: Any, down: Any) -> Optional[tuple]:
 
 
 def _lora_bases(*modules: Any) -> Optional[tuple]:
-    """Each module, or a baked LoRA layer's base Linear (the fused forwards run it only while its adapters are off,
-    see ``_lora_off_base``); None when a LoRA layer is one the fused path cannot stand in for (merged, hooked, DoRA)."""
+    """None when a LoRA layer is one the fused path cannot stand in for (merged, hooked, DoRA)."""
     from .diffusion_int8_gemm import lora_split
 
     splits = [lora_split(m) for m in modules]
@@ -1828,7 +1797,7 @@ def _lora_bases(*modules: Any) -> Optional[tuple]:
 
 
 def _exact_linear(*modules: Any) -> bool:
-    """Plain nn.Linear only: a subclass (ConvRotLinear) may transform the input the fused _int_mm would skip."""
+    """A subclass (ConvRotLinear) may transform the input, which the fused _int_mm would skip."""
     from torch import nn
     return all(type(m) is nn.Linear for m in modules)
 
@@ -1887,7 +1856,6 @@ def _flux_single_class_is_arch_patched(module: Any) -> bool:
 
 
 def resident_cuda_device(module: Any) -> Any:
-    """The one CUDA device every parameter of ``module`` lives on (NVIDIA, not ROCm), else None."""
     try:
         import torch
         if is_rocm_torch(torch):
@@ -1902,8 +1870,7 @@ def resident_cuda_device(module: Any) -> Any:
 
 
 def resident_cuda_cards(module: Any) -> tuple:
-    """The CUDA ordinals ``module``'s weights sit on: its one resident card, or every card of a layer split (each
-    block on one card). Empty when any weight is off the GPU, or on ROCm."""
+    """Empty when any weight is off the GPU, or on ROCm."""
     dev = resident_cuda_device(module)
     if dev is not None:
         import torch
@@ -1914,8 +1881,7 @@ def resident_cuda_cards(module: Any) -> tuple:
 
 
 def run_on_first_call(module: Any, key: str, fn: Any) -> None:
-    """Run ``fn(module)`` once, eagerly, right before ``module``'s first forward (after load-time placement moved
-    the weights, before the regional compile traces the blocks and before any CUDA-graph capture). Idempotent per key."""
+    """Runs after load-time placement, before the regional compile traces and any CUDA-graph capture."""
     hooks = module.__dict__.setdefault("_unsloth_first_call_hooks", {})
     if key in hooks:
         return
@@ -1938,7 +1904,6 @@ def run_on_first_call(module: Any, key: str, fn: Any) -> None:
 
 
 def cancel_first_call(module: Any, key: str) -> None:
-    """Drop a ``run_on_first_call`` hook that has not fired yet (no-op if it has, or was never registered)."""
     hooks = getattr(module, "__dict__", {}).get("_unsloth_first_call_hooks")
     handle = hooks.pop(key, None) if hooks else None
     if handle is not None:
@@ -1950,7 +1915,7 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> int:
-    """Idempotent; returns the (candidate) count. Must run before the first compiled forward, which traces ``forward``."""
+    """Idempotent; must run before the first compiled forward, which traces forward."""
     global _ACTQ_HANDLE, _ACTQ_DEVICES, _RQ_DEVICES, _LINEAR_OFF, _MLP_FAST_ACTQ
     _MLP_FAST_ACTQ = (os.environ.get(MLP_FAST_ACT_QUANT_ENV) or "").strip().lower() not in (
         "0",
@@ -1986,9 +1951,7 @@ def install(
 
 
 def arm_linear(device: Any) -> bool:
-    """Arm ``int8_linear`` on ``device`` for a denoiser with no fused-MLP candidate (MOSS-Image calls it from its own
-    block forward): resolve torchao's ``safe_int_mm`` home and probe the act quant kernel. True when the probed kernel
-    serves this device; False keeps torchao's quant (``int8_linear`` still works, at the stock quant's speed)."""
+    """For a denoiser with no fused-MLP candidate; False keeps torchao's quant and int8_linear still works."""
     global _ACTQ_HANDLE, _ACTQ_DEVICES, _INTMM_MODULE, _LINEAR_OFF
     if int8_fused_disabled():
         _LINEAR_OFF = True
@@ -2168,9 +2131,7 @@ _OFF_TREE_RECORDS = (
 
 
 def relocate_after_layer_split(transformer: Any, logger: Any = None) -> dict:
-    """After a layer split, off-tree fused Linears are rebuilt on their parts' new card or dropped
-    to the stock path, and cards failing the probe get stock forwards back; idempotent, must run
-    before the first forward."""
+    """Must run after a layer split and before the first forward: off-tree fused Linears do not move with it."""
     from .diffusion_zimage_fused import _fuse_linears, _share_storage
 
     out = {"rebuilt": 0, "dropped": 0, "restored": 0}
@@ -2225,8 +2186,7 @@ def relocate_after_layer_split(transformer: Any, logger: Any = None) -> dict:
 
 
 def drop_stranded_fused_records(transformer: Any) -> int:
-    """Drop fused records whose parts left their card after a failed split (``pipe.to("cpu")`` cannot free them).
-    Returns how many were dropped."""
+    """After a failed split, pipe.to("cpu") cannot free these off-tree fused records."""
     dropped = 0
     with _LOCK:
         for module in transformer.modules():
@@ -2251,7 +2211,7 @@ def drop_stranded_fused_records(transformer: Any) -> int:
 
 
 def _hooked_forward_slot(module: Any) -> Optional[tuple]:
-    """(fn_ref, attribute) holding the module's own forward in the innermost ``HookFunctionReference``, else None."""
+    """(fn_ref, attribute) holding the module's own forward in the innermost HookFunctionReference."""
     registry = getattr(module, "_diffusers_hook", None)
     fn_refs = getattr(registry, "_fn_refs", None)
     if not fn_refs or "forward" not in getattr(module, "__dict__", {}):
@@ -2286,7 +2246,7 @@ def _cache_hooks(module: Any) -> list:
 
 
 def _drop_compiled_inner(module: Any) -> Any:
-    """Drop a cache hook's compiled wrapper of the STOCK inner forward (deferred install); return that inner, else None."""
+    """Drops a cache hook's compiled wrapper of the stock inner forward and returns that inner, else None."""
     stock = None
     for hook in _cache_hooks(module):
         inner = getattr(hook, "_unsloth_orig_inner", None)
@@ -2297,7 +2257,7 @@ def _drop_compiled_inner(module: Any) -> Any:
 
 
 def _disarm_fused_inner(module: Any, prev: Any) -> None:
-    """Uninstall under an armed cache hook: its compiled inner wraps the fused forward, point it back at stock."""
+    """An armed cache hook's compiled inner wraps the fused forward: point it back at stock."""
     for hook in _cache_hooks(module):
         inner = getattr(hook, "_unsloth_orig_inner", None)
         if inner is not None and _is_fused_forward(inner, module):
@@ -2310,7 +2270,6 @@ def _disarm_fused_inner(module: Any, prev: Any) -> None:
 
 
 def uninstall(transformer: Any = None) -> None:
-    """Restore the stock forwards under ``transformer`` (a dropped transformer needs nothing: the patch is per instance)."""
     if transformer is None:
         return
     # A deferred install still pending (weights not yet on the GPU) must not fire at the next forward.
@@ -2321,7 +2280,7 @@ def uninstall(transformer: Any = None) -> None:
 
 
 def _restore_module(module: Any) -> None:
-    """One region's stock forward back (caller holds ``_LOCK`` or owns the module)."""
+    """Caller holds _LOCK or owns the module."""
     prev = module.__dict__.pop(_MARK, None)
     if prev is None:
         return

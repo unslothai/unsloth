@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The per-width launch settings cache must not hash a symbolic width: a traced norm op's fake run
-under dynamic=True passes one, outside Dynamo (is_compiling() is False there)."""
-
 import pytest
 import torch
 
@@ -34,13 +31,12 @@ def test_a_symbolic_width_skips_the_cache(module, n):
 @pytest.mark.parametrize("module", [rms_layernorm, layernorm], ids = ["rms", "layernorm"])
 @pytest.mark.parametrize("dw", [False, True], ids = ["fwd", "dw"])
 def test_a_symbolic_width_reads_the_cuda_warps_table(module, dw, monkeypatch):
-    # On CUDA the warps come from a (capability, width) table, which must not hash the width either.
     table = module._DW_NUM_WARPS if dw else module._NUM_WARPS
     (capability, n), warps = next(iter(table.items()))
     monkeypatch.setattr(kernel_utils, "_NORM_ARCH_WARPS", True)
     monkeypatch.setattr(kernel_utils, "_cuda_capability", lambda index: capability)
     monkeypatch.setattr(torch.version, "hip", None)
-    # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+    # is_rocm_torch also reads the version tag, so drop it too.
     monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     device = torch.device("cuda", 0)
     expected = module._arch_settings(n, device, dw)
