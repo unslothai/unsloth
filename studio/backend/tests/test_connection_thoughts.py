@@ -66,6 +66,30 @@ def test_one_short_prompt_tells_what_the_template_keeps(server, keeps):
     assert server["asked"] == ["/v1/chat/count_tokens"]
 
 
+@pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
+def test_a_slow_server_is_asked_once_even_if_the_page_does_not_wait(monkeypatch, server, kind):
+    post = ep._http_client.post
+
+    async def run():
+        ready = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await ready.wait()
+            return await post(*args, **kwargs)
+
+        monkeypatch.setattr(ep._http_client, "post", slow)
+        client = ExternalProviderClient(kind, "http://127.0.0.1:8000/v1", "")
+        asks = [asyncio.create_task(client.served_model_capabilities()) for _ in range(4)]
+        await asyncio.sleep(0.05)
+        asks.pop(0).cancel()
+        ready.set()
+        return await asyncio.gather(*asks)
+
+    answers = asyncio.run(run())
+    assert len(server["asked"]) == 1 and not ep._thought_questions
+    assert [a[0]["reasoning"]["preserve_thinking_default"] for a in answers] == [True] * 3
+
+
 def test_the_answer_reaches_the_page(server):
     from auth.authentication import authenticated_via_api_key, get_current_subject
     from fastapi import FastAPI
