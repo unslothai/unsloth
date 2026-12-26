@@ -96,9 +96,18 @@ def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():
     assert _render(_fit(chat, window, **_saved(fitted, chat, truncation))[0]) == _render(fitted)
 
 
-def _render_switch(messages, keeps = True):
+def _render_switch(
+    messages,
+    keeps = True,
+    answers_hide = False,
+):
     keeps = keeps and not counted_without_thoughts.get()
-    asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    asked = max(
+        i
+        for i, m in enumerate(messages)
+        if m["role"] == "user"
+        or (answers_hide and m["role"] == "assistant" and not m.get("tool_calls"))
+    )
     return "".join(
         f"<{m['role']}>"
         + (
@@ -342,32 +351,38 @@ def test_with_a_small_reply_limit_no_message_leaves_earlier(thought, max_tokens,
     assert switched_off or can_reset
 
 
-@pytest.mark.parametrize("where", ["running turn", "text"])
-def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
+@pytest.mark.parametrize("max_tokens", [1, None])
+@pytest.mark.parametrize("where", ["running turn", "text", "continued answer"])
+def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where, max_tokens):
     chat = _without_any_thought(60, answer = 1)
     if where == "text":
         for message in chat[2::2]:
             message["content"] = "t" * 60 + "</think>" + message["content"]
     source = list(chat)
-    if where == "running turn":
+    if where != "text":
         call = {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
         chat += [
             {
                 "role": "assistant",
                 "content": "",
-                "reasoning_content": "r" * 300,
+                "reasoning_content": "r" * (300 if max_tokens else 1500),
                 "tool_calls": [call],
             },
             {"role": "tool", "tool_call_id": "c1", "content": "ok"},
             {"role": "user", "content": "a notice of Studio's own"},
         ]
+    if where == "continued answer":
+        chat[-1] = {"role": "assistant", "content": "half an ans"}
+        source = list(chat)
 
     def split(message):
         thought, end, text = (message.get("content") or "").rpartition("</think>")
         return {**message, "content": text, "reasoning_content": thought} if end else message
 
     def render(rows, keeps = True):
-        return _render_switch([split(message) for message in rows], keeps)
+        return _render_switch(
+            [split(message) for message in rows], keeps, where == "continued answer"
+        )
 
     passed = []
     for window in range(1000, 5000, 125):
@@ -378,7 +393,7 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
             can_reset = False,
             archive_health = {"degraded": False},
             context_length = window,
-            max_tokens = 1,
+            max_tokens = max_tokens,
             headroom_ratio = 0.0,
             checkpoint_source = source,
             count_tokens = lambda rows: len(render(rows)),

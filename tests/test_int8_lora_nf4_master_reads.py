@@ -166,7 +166,10 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
 
     model, proj = _tiny_llama_qlora()
     options = dict(
-        save_method = "merged_16bit", push_to_hub = False, temporary_location = str(tmp_path / "scratch")
+        save_method = "merged_16bit",
+        push_to_hub = False,
+        temporary_location = str(tmp_path / "scratch"),
+        safe_serialization = None,  # the default writes pytorch_model.bin with two CPU cores or fewer
     )
     unsloth_save_pretrained_merged(model, str(tmp_path / "plain"), **options)
     _attach_cpu_state(proj.base_layer)
