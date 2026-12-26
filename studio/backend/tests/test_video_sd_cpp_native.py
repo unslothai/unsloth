@@ -50,6 +50,8 @@ opt = lambda name: args[args.index(name) + 1] if name in args else None
 mode = os.environ.get("FAKE_SD_CLI", "")
 if mode == "oom" and "--offload-to-cpu" not in args:
     print("ggml_metal: error: out of memory"); raise SystemExit(1)
+if mode == "slow decode" and "--temporal-tiling" not in args:
+    print("vk::Queue::submit: ErrorDeviceLost"); raise SystemExit(1)
 if opt("--preview-path"):
     with open(opt("--preview-path"), "wb") as f:
         f.write(b"RIFF" + (4).to_bytes(4, "little") + b"WEBP")
@@ -104,6 +106,9 @@ def run(req):
     job["preview"] = {{"pass": 0, "step": 1, "total_steps": steps, "b64_json": "UE5H"}}
     if mode == "die":
         time.sleep(0.2); os._exit(9)
+    if mode == "lost" or (mode == "slow decode" and not req.get("vae_tiling_params")):
+        print("ltx_video_vae graph execution failed on Vulkan0: vk::Queue::submit: ErrorDeviceLost", flush = True)
+        job.update(status = "failed", error = {{"code": "generation_failed", "message": "vk::Queue::submit: ErrorDeviceLost"}}); return
     until = time.time() + (30 if mode == "slow" else 0.3)
     while time.time() < until and not job.get("cancel"):
         time.sleep(0.02)
@@ -127,6 +132,8 @@ class H(BaseHTTPRequestHandler):
         self.out(job if "/jobs/" in self.path else {{"data": []}})
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if mode == "leaving" and sum('["start"' in line for line in open({log!r})) == 1:
+            self.close_connection = True; return
         if self.path.endswith("/cancel"):
             job["cancel"] = True; return self.out(job)
         req = json.loads(body); note("job", req); job.clear(); job.update(id = "j1", status = "generating")
@@ -733,6 +740,79 @@ def test_native_clips_carry_the_colours_players_expect(served, monkeypatch, off)
     assert (space == 1, right) == (not off, not off)
 
 
+def test_a_long_clip_is_decoded_in_pieces_on_a_radeon(served, monkeypatch):
+    def tiles(size):
+        served.backend.generate(prompt = "x", steps = 2, **size)
+        return served.seen("job")[-1][1].get("vae_tiling_params")
+
+    short = dict(width = 768, height = 512, num_frames = 25)
+    monkeypatch.setattr(
+        native, "ClipProgress", lambda *_a, **_k: SimpleNamespace(feed = lambda _l: False)
+    )
+    served.load(LTX25)
+    monkeypatch.setattr(native, "host_device", lambda: "vulkan")
+    served.load(LTX25)
+    assert tiles(short) is None
+    of = lambda model, size, device = "vulkan": native._decode_pieces(_fam(model), device, *size)
+    default = (1280, 704, 121)
+    assert of(LTX25, default) == {"decode_frames": 4} and of(LTX25, (1280, 704, 25)) == {}
+    assert of(LTX25, (960, 512, 49)) == {} and of(LTX25, (1920, 1088, 25)) == {"decode_frames": 2}
+    assert of(LTX25, default, "mps") == of(LTX25, default, "cuda") == {}
+    for system, pieces in (
+        ("linux", {"decode_frames": 4, "decode_picture_tiles": True}),
+        ("win32", {}),
+    ):
+        monkeypatch.setattr(native, "sys", SimpleNamespace(platform = system))
+        assert of(WAN5B, (1280, 704, 25)) == pieces and of(WAN5B, (480, 288, 25)) == {}
+
+
+def test_a_lost_graphics_device_is_tried_once_more_with_a_smaller_decode(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "slow decode")
+    served.load(LTX25)
+    size = dict(width = 128, height = 128, num_frames = 9)
+    assert _clip(served, **size)["num_frames"] == 9
+    assert [e[1].get("vae_tiling_params") for e in served.seen("job")] == [
+        None,
+        {"temporal_tiling": True, "extra_tiling_args": "temporal_tile_frames=4"},
+    ]
+    assert [_running(e[2]) for e in served.seen("start")] == [False, True] and not served.cli_runs()
+    monkeypatch.setenv("FAKE_SD_SERVER", "lost")
+    served.backend.unload()
+    served.load(LTX25)
+    with pytest.raises(native.NativeClipError, match = "driver stopped the engine twice") as failed:
+        _clip(served, **size)
+    assert len(served.seen("job")) == 4 and served.cli_runs() == 0
+    assert "driver stopped" in v.video_failure_detail(failed.value)
+
+
+def test_wan_is_tried_once_more_in_picture_tiles(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "slow decode")
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5
+    assert [e[1].get("vae_tiling_params") for e in served.seen("job")] == [
+        None,
+        {
+            "temporal_tiling": True,
+            "extra_tiling_args": "temporal_tile_frames=4",
+            "enabled": True,
+        },
+    ]
+
+
+def test_the_command_line_also_tries_a_smaller_decode_after_a_lost_device(engine, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_CLI", "slow decode")
+    engine.load(LTX25)
+    assert _clip(engine, width = 128, height = 128, num_frames = 9)["num_frames"] == 9
+    assert ["temporal_tile_frames=4" in a for a in engine.argv()] == [False, True]
+
+
+def test_an_engine_on_its_way_out_is_replaced_and_the_clip_still_made(served, monkeypatch):
+    monkeypatch.setenv("FAKE_SD_SERVER", "leaving")
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5
+    assert [_running(e[2]) for e in served.seen("start")] == [False, True] and not served.cli_runs()
+
+
 NVIDIA = {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070"}
 RADEON = {"vendor": "amd", "name": "AMD Radeon RX 7800 XT"}
 ARC = {"vendor": "intel", "name": "Intel(R) Arc(TM) B580 Graphics"}
@@ -796,6 +876,10 @@ def h3_on(served, monkeypatch):
         ("linux", [NVIDIA], "cuda", "cuda"),
         ("win32", [NVIDIA], "cuda", "cuda"),
         ("linux", [NVIDIA, RADEON], "cuda", "cuda"),
+        ("linux", [RADEON], "vulkan", "vulkan"),
+        ("win32", [RADEON], "vulkan", "vulkan"),
+        ("linux", [ARC, UHD], "vulkan", "vulkan"),
+        ("win32", [ARC], "vulkan", "vulkan"),
         ("darwin", [], "mps", "auto"),
         ("linux", [UHD], "cpu", "auto"),
         ("win32", [], "cpu", "auto"),
@@ -803,6 +887,15 @@ def h3_on(served, monkeypatch):
 )
 def test_minimax_h3_renders_on_the_card_without_pytorch(h3_on, system, cards, device, build):
     assert h3_on(system, *cards) == (device, [build])
+
+
+def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    device, asked = h3_on("win32", RADEON)
+    assert device == "cpu" and set(asked) == {"vulkan"}
+    flags = served.backend._state.pipe.offload_flags
+    assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
 
 
 def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):

@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -280,6 +281,37 @@ def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
     assert said[9].startswith("Generated") and not said[-1].startswith("Error")
     assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
     assert "in their next message" in said[-1]
+
+
+def test_tool_calls_at_the_same_time_share_the_order_limit(chat):
+    from contextvars import copy_context
+
+    from core.inference import chat_media_swap
+
+    class SlowlyRead(list):
+        def __len__(self):
+            count = super().__len__()
+            time.sleep(0.02)
+            return count
+
+    run, calls, _workdir = chat
+    orders, said = SlowlyRead(), []
+    token = chat_media_swap.connected_orders.set(orders)
+    try:
+        threads = [
+            threading.Thread(
+                target = copy_context().run, args = (lambda: said.append(run({"prompt": "a fox"})),)
+            )
+            for _ in range(14)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+    assert len(said) == 14 and len(calls) == 10
+    assert list(orders) == [True] * 10
 
 
 def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
