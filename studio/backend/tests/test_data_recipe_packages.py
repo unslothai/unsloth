@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Data Recipes installs its packages on first use, with progress, cancel, retry and a clear message."""
-
 import sys
 import time
 import types
@@ -25,7 +23,6 @@ for line in ("preparing|", "downloading|duckdb", "downloading|ruff", "downloaded
 
 @pytest.fixture
 def studio(monkeypatch, tmp_path):
-    """A new installation: nothing is there until the fake installer writes the file."""
     there = tmp_path / "there"
     manifest = types.ModuleType("studio.install_manifest")
     manifest.data_recipes_missing = lambda: [] if there.exists() else ["duckdb"]
@@ -97,7 +94,6 @@ def test_the_install_reports_what_it_downloads_and_needs_no_restart(studio):
     assert packages.start()["state"] == "running"
     seen = until(lambda status: status.get("done") == 1)
     assert (seen["phase"], seen["packages"], seen["total"]) == ("downloading", ["duckdb"], 2)
-    # A second page or process asks again: still one install.
     assert packages.start()["state"] == "running"
     studio.there.with_name("there.go").touch()
     assert until(lambda status: status["state"] != "running")["state"] == "done"

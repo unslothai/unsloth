@@ -531,7 +531,6 @@ def test_missing_plugin_is_probed_once(monkeypatch, tmp_path):
 def test_an_upload_before_the_first_use_does_not_hide_the_plugin_installed_after_it(
     monkeypatch, tmp_path
 ):
-    """The page uploads a document, then its preview installs the packages; no restart is needed."""
     seed_route = _load_seed_route(monkeypatch, tmp_path)
     _without_plugin(monkeypatch, seed_route)
     monkeypatch.setattr(seed_route.packages, "installed", lambda: False)

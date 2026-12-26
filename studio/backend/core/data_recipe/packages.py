@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A new Studio has no Data Recipes packages: the first recipe that needs them installs them, through
-studio/install_python_stack.py --install-data-recipes, so with the versions and rules of every install."""
-
 from __future__ import annotations
 
 import importlib
@@ -47,7 +44,6 @@ _job: dict = {"state": "idle"}
 
 
 def installed() -> bool:
-    """Asks the environment, not a setting. Once true it stays true for this process."""
     global _ready
     if not _ready:
         try:
@@ -114,7 +110,6 @@ def _read(proc: subprocess.Popen, tail: deque[str]) -> None:
 
 
 def _run() -> tuple[int | None, str]:
-    """(exit code, last output); None when cancelled or out of time."""
     from utils.process_lifetime import (
         adopt_pid,
         child_popen_kwargs,
@@ -187,7 +182,6 @@ def start() -> dict:
             if _job["state"] != "running":
                 _cancel.clear()
                 _job = {"state": "running", "phase": "preparing"}
-                # Its own thread: a closed page must not stop an install halfway.
                 threading.Thread(target = _install, name = "data-recipes-packages", daemon = True).start()
     return status()
 
@@ -198,7 +192,6 @@ def cancel() -> dict:
 
 
 def require() -> None:
-    """Called where a recipe needs the packages: starts the install and says so when they are not there."""
     if installed():
         return
     problem = REASONS.get(status().get("reason") or "")

@@ -10460,7 +10460,6 @@ def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     return f"unsloth=={available}", f"unsloth-zoo=={zoo}"
 
 
-# Replaced while the backend waits for the Data Recipes packages.
 _RUN_UV = None
 
 
@@ -12465,7 +12464,6 @@ _DATA_RECIPES_STEPS = (
     ("single-env/data-designer.txt", "data designer"),
     ("plugins", "local plugin"),
 )
-# Set in the Docker images, which may run offline.
 _DATA_RECIPES_PREFETCH_ENV = "UNSLOTH_DATA_RECIPES_PREFETCH"
 
 
@@ -12477,8 +12475,6 @@ def _data_recipes_wanted() -> bool:
 
 
 def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
-    """Steps 9 to 11: whether a requirements step ran, and the digests of the local plugins."""
-    # 9. Data-designer dependencies
     deps_ran = not _skip_step(
         SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
     )
@@ -12489,7 +12485,6 @@ def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
             req = SINGLE_ENV / "data-designer-deps.txt",
         )
 
-    # 10. Data-designer packages (no-deps to avoid conflicts)
     dd_ran = not _skip_step(SINGLE_ENV / "data-designer.txt", "data designer", no_deps = True)
     if dd_ran:
         pip_install(
@@ -12499,7 +12494,6 @@ def _data_recipes_steps() -> "tuple[bool, dict[str, str]]":
             req = SINGLE_ENV / "data-designer.txt",
         )
 
-    # 11. Local Data Designer seed plugins
     # Digested, not version-compared: a path-installed plugin's version never moves.
     digests: dict[str, str] = {}
     work: list[Path] = []
@@ -12542,7 +12536,6 @@ def _data_recipes_progress(phase: str, detail: str = "") -> None:
 
 
 def _run_with_download_lines(cmd: "list[str]", **kwargs) -> "subprocess.CompletedProcess[bytes]":
-    """subprocess.run that also passes on what uv downloads, while it does."""
     kept: list[bytes] = []
     with subprocess.Popen(cmd, **kwargs) as proc:
         for line in proc.stdout:
@@ -12559,7 +12552,6 @@ def _site_dist_infos() -> "list[Path]":
 
 
 def _drop_half_installed(before: "set[str]") -> None:
-    """After a killed install, uv and pip would keep a package whose files are not all there."""
     for path in _site_dist_infos():
         name = path.name.split("-", 1)[0]
         if path.name not in before and (
@@ -12569,8 +12561,7 @@ def _drop_half_installed(before: "set[str]") -> None:
 
 
 def _keep_what_is_installed() -> None:
-    """The running Studio has it loaded, and a cancelled swap would leave a hole: sqlfluff asks for an
-    old click (for its command line only), which huggingface-hub refuses. pip has no overrides."""
+    """Pins what is installed as a uv override (pip has none): sqlfluff's old click would break huggingface-hub."""
     lines = [
         f"{dist.metadata['Name']}=={dist.version}\n"
         for dist in importlib.metadata.distributions()
@@ -12587,7 +12578,6 @@ def _keep_what_is_installed() -> None:
 
 
 def _install_data_recipes() -> int:
-    """Steps 9 to 12 alone, for the backend on first use: 0 installed, 2 failed."""
     global USE_UV, _STEP, _TOTAL, _RUN_UV
     pending = install_manifest.data_recipes_pending_path()
     told = False
@@ -13090,7 +13080,6 @@ def install_python_stack() -> int:
     # 8d. After the pins above, which bring the versions that work with the raised packages.
     _ensure_security_floors()
 
-    # 9 to 11. Data Recipes: on first use, see _data_recipes_wanted.
     _dd_ran, _plugin_digests = False, {}
     if _data_recipes_wanted():
         for _plugin_dir in _DATA_RECIPES_PLUGINS:

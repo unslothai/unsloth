@@ -75,7 +75,6 @@ function PackagesDialogBody({
   );
 }
 
-/** Its own dialog, over the run, source and tool dialogs that can start the install. */
 export function RecipePackagesDialog(): ReactElement {
   const status = usePackagesStatus();
   return (

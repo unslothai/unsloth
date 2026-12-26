@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Setup leaves the Data Recipes packages out; the backend adds them with --install-data-recipes."""
-
 from __future__ import annotations
 
 import importlib.metadata
@@ -64,7 +62,6 @@ def test_the_full_pass_installs_them_only_when_wanted():
 
 @pytest.fixture
 def first_use(monkeypatch, tmp_path):
-    """The steps alone, on a folder that stands for site-packages."""
     site = tmp_path / "site-packages"
     site.mkdir()
     monkeypatch.setattr(stack.sysconfig, "get_path", lambda name: str(site))
@@ -114,7 +111,6 @@ def test_a_killed_install_is_repaired_by_the_next_one(first_use):
 
     def again():
         left = sorted(path.name for path in before.parent.glob("*.dist-info"))
-        # uv would skip duckdb if its half-written record were still there; numpy is not ours.
         assert left == ["faker-1.0.dist-info", "numpy-1.0.dist-info"]
         first_use.done.touch()
 
@@ -130,7 +126,7 @@ def test_two_installs_at_once_wait_and_do_it_once(first_use, monkeypatch, capsys
     def lock():
         free = next(turns)
         if free:
-            first_use.done.touch()  # the other one finished
+            first_use.done.touch()
         yield free
 
     monkeypatch.setattr(manifest, "pass_lock", lock)
@@ -177,7 +173,6 @@ def test_missing_is_read_from_the_environment(monkeypatch, tmp_path):
 
 
 def test_windows_on_arm_does_not_wait_for_what_its_installer_leaves_out(monkeypatch, tmp_path):
-    """Else Data Recipes would install again on every use, and never open."""
     monkeypatch.setattr(manifest, "venv_root", lambda: tmp_path)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: None)
     everywhere = set(manifest.data_recipes_missing())

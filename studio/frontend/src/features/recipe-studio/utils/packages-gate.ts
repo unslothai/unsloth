@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A new Studio installs the Data Recipes packages with the first request that needs them. The server
- * answers 503 with this code; the request waits here for the install and is then sent again. */
 const PACKAGES_PROBLEM = "data_recipes_installing";
 const POLL_MS = 1000;
 
@@ -40,7 +38,6 @@ async function needsPackages(response: Response): Promise<boolean> {
 
 export function createPackagesGate(deps: {
   ask: (action: PackagesAction) => Promise<PackagesStatus>;
-  /** null closes the dialog. */
   show: (status: PackagesStatus | null) => void;
   refusal: () => string;
   sleep?: (ms: number) => Promise<void>;
@@ -76,7 +73,6 @@ export function createPackagesGate(deps: {
         await sleep(POLL_MS);
         continue;
       }
-      // Failed, or stopped from another page.
       deps.show({ ...status, state: "failed" });
       const again = await new Promise<boolean>((resolve) => {
         answer = resolve;

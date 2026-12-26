@@ -46,7 +46,6 @@ function setup(answers: (PackagesStatus | Error)[]) {
     refusal: () => "not installed",
     sleep: () => new Promise((resolve) => setTimeout(resolve, 0)),
   });
-  // The server has them once the last answer was read.
   const request = async () => {
     sent += 1;
     return sent === 1 ? missing() : Response.json({ valid: true });

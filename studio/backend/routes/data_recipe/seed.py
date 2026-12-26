@@ -69,7 +69,6 @@ _CHUNKING: Any = None
 def _chunking() -> Any:
     global _CHUNKING
     if _CHUNKING is None:
-        # Asked first: an upload can come before the first use installs the plugin.
         final = packages.installed()
         try:
             from data_designer_unstructured_seed import chunking
