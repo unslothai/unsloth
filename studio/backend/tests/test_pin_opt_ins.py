@@ -24,6 +24,8 @@ except ImportError:
 ALL = (
     "LLAMA_GRAMMAR_INDEX",
     "LLAMA_GRAMMAR_TILES",
+    "LLAMA_GRAMMAR_INDEX",
+    "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
@@ -237,6 +239,26 @@ def test_qwen4_gets_the_grammar_rows_only(tmp_path):
     done, env = _run(_build(tmp_path), [*MTP, *CACHE], arch = "qwen4exp")
     assert done == ["LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"]
     assert env == {"LLAMA_GRAMMAR_INDEX": "1", "LLAMA_GRAMMAR_TILES": "1"}
+
+
+def test_small_qwen35_on_the_gpu_gets_the_grammar_switches(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    args = ["--fit", "off", "-ngl", "-1", "--spec-default"]
+    shape = {"qwen35.embedding_length": 4096, "qwen35.block_count": 32}
+    monkeypatch.setattr(lc, "_argv_gguf_ints_match", lambda _c, _e, want: want == shape)
+
+    def enabled(extra = (), **kw):
+        return _run(binary, [*args, *extra], arch = "qwen35", **kw)[0]
+
+    for n_embd, want in ((4096, GRAMMAR), (2560, GRAMMAR), (5120, [])):
+        monkeypatch.setitem(shape, "qwen35.embedding_length", n_embd)
+        assert enabled() == want, n_embd
+    monkeypatch.setitem(shape, "qwen35.embedding_length", 4096)
+    assert enabled(weights_on_cpu = True) == enabled(["-ngl", "12"]) == enabled(MTP) == []
+    assert enabled(env = {GRAMMAR[0]: "0"}) == []
+    assert enabled(env = {GRAMMAR[1]: "0"}) == GRAMMAR[:1]
+    monkeypatch.setenv("UNSLOTH_GRAMMAR_INDEX", "off")
+    assert enabled() == []
 
 
 def test_inkling_gets_nothing_on_gpu_launches(tmp_path):

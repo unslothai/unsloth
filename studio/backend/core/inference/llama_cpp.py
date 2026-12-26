@@ -17049,6 +17049,28 @@ _PIN_OPT_INS = (
         single_gpu = False,
         requires = ("LLAMA_GRAMMAR_INDEX",),
     ),
+    # The same two for JSON answers of the small Qwen3.5 models: timed on 9B, 4B has the same vocabulary.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_INDEX",
+        "UNSLOTH_GRAMMAR_INDEX",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "LLAMA_GRAMMAR_TILES",
+        "UNSLOTH_GRAMMAR_TILES",
+        _LLAMA_COMMON_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("LLAMA_GRAMMAR_INDEX",),
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
     # llama.cpp#661: Gemma D512 target FA converts its KV heads one at a time; --fit gives the MoE cache more room.
     _PinOptIn(
         "GGML_CUDA_FA_SERIAL_KV",
