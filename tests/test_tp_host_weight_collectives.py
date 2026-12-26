@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trainable weight the loader keeps in host RAM (Qwen4's n-gram table in full finetuning) under tensor parallel:
-NCCL carries no CPU tensors, so its broadcast, its gradient average and the clip go through the GPU."""
+"""NCCL carries no CPU tensors, so host-RAM trainable weights go through the GPU."""
 
 import pytest
 import torch

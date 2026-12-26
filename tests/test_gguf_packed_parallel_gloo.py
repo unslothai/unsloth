@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`gguf_packed = True` models under DDP, native FSDP2, pipeline parallel and (MoE) expert parallel, gloo world
-of 2 on the CPU: the
-packed weights (UnslothGGUFLinear uint8 blocks, GgufExpertParam expert stacks) stay packed and run, and the loss
-and LoRA gradients of one step match the same model in one process.
-
-Two models: a GGUF file written here and loaded through Unsloth's packed loader (transformers' llama), and a
-Qwen3-MoE built in memory whose attention Linears are UnslothGGUFLinear and whose expert stacks are
-GgufExpertParam (the expert hook runs them packed, LoRA on the stacks included)."""
+"""gguf_packed loads under DDP, native FSDP2, pipeline parallel and expert parallel."""
 
 import multiprocessing
 import os
@@ -586,8 +579,7 @@ def _run_tp(
     model = None,
     swapped = False,
 ):
-    """Tensor parallel: every rank reads all rows and runs its own blocks (whole rows of q / k / v / gate / up,
-    whole blocks of each row of o / down) in a stand-in UnslothGGUFLinear."""
+    """Every rank reads all rows and runs its own blocks in a stand-in UnslothGGUFLinear."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import tp_native as tpn
 

@@ -3917,6 +3917,7 @@ export const he = {
             matplotlib: "מטמון הגופנים של Matplotlib",
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
+            mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",

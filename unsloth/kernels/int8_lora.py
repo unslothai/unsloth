@@ -2161,8 +2161,7 @@ def _int8_nf4_base_forward(self, x):
 
 
 def _int8_nf4_lora_add(self, x):
-    """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-    once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+    """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
         return None

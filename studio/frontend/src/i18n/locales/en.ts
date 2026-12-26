@@ -3878,6 +3878,7 @@ export const en = {
             matplotlib: "Matplotlib font cache",
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
+            mlxDiffusion: "Image models converted for Mac",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
