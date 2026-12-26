@@ -6,7 +6,7 @@ import test from "node:test";
 import { createMathPlugin } from "@streamdown/math";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Streamdown } from "streamdown";
+import { defaultRemarkPlugins, Streamdown } from "streamdown";
 
 import { REPLY_REMARK_PLUGINS } from "../src/lib/remark-line-breaks.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -46,6 +46,7 @@ test("each line of a reply starts a new line", () => {
 test("a line that already ends is not broken twice", () => {
   assert.equal(breaks("one  \ntwo\\\nthree"), 2);
   assert.equal(breaks("one<br>\ntwo<BR />\nthree"), 2);
+  assert.equal(breaks("**one<br>**\n*two **three<br/>***\nfour"), 2);
   assert.equal(
     breaks('Tower\n<search-image token="a"></search-image>\nBuilt in 1889'),
     1,
@@ -63,7 +64,8 @@ test("code, tables, formulas and separate paragraphs stay as they were", () => {
     "- one\n- two\n  - three",
     "<div>\none\ntwo\n</div>",
   ]) {
-    assert.equal(render(markdown), render(markdown, undefined), markdown);
+    const before = render(markdown, Object.values(defaultRemarkPlugins));
+    assert.equal(render(markdown), before, markdown);
   }
 });
 

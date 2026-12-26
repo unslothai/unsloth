@@ -7,9 +7,13 @@ import { defaultRemarkPlugins } from "streamdown";
 // These already end their line on the page.
 const ENDS_LINE = /^<(?:br\s*\/?|\/search-image)>$/i;
 
+function endsLine(node?: RootContent): boolean {
+  if (node && "children" in node) return endsLine(node.children.at(-1));
+  return node?.type === "html" && ENDS_LINE.test(node.value);
+}
+
 function lines(text: string, before?: RootContent): RootContent[] {
-  const ended = before?.type === "html" && ENDS_LINE.test(before.value);
-  return (ended ? text.replace(/^\r?\n/, "") : text)
+  return (endsLine(before) ? text.replace(/^\r?\n/, "") : text)
     .split(/\r?\n/)
     .flatMap((line, index): RootContent[] => [
       ...(index > 0 ? [{ type: "break" } as const] : []),
