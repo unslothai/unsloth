@@ -73,6 +73,7 @@ IMAGE_EXTRAS = {
     "dimension_multiple": None,
     "max_condition_images": None,
     "reference_resolutions": [],
+    "loras": [],
     "prompt_hint": None,
 }
 VIDEO_EXTRAS = {

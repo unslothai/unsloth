@@ -227,6 +227,7 @@ async def _start_load(
     hf_token: Optional[str] = None,
     transformer_quant: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
+    loras: Optional[list[dict]] = None,
 ) -> None:
     from core.inference.diffusion_families import retired_copy_loads_from_disk
     from core.inference.media_locality import seeded_family_override, snapshot_load_repo
@@ -255,6 +256,7 @@ async def _start_load(
                 transformer_quant = transformer_quant,
                 text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
+                loras = loras,
             ),
             current_subject,
             user_initiated = False,

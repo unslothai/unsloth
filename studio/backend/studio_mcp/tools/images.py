@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal, Optional
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from studio_mcp import loading
 from studio_mcp.caller import Caller, current_caller
@@ -28,6 +28,7 @@ from studio_mcp.media import (
 )
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
+from studio_mcp.tools.status import LORAS_ROUTE, loaded_loras
 
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
@@ -150,6 +151,27 @@ async def _image_fields(
     return fields
 
 
+class LoraPick(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    id: str
+    weight: Annotated[Optional[float], Field(ge = 0, le = 2)] = None
+
+
+async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[str, Any]]:
+    """Installed adapters only: the generate route would download a Hub repo id."""
+    installed = {l.id: l for l in loaded_loras(await route_json("GET", LORAS_ROUTE, caller = caller))}
+    unknown = [pick.id for pick in picks if pick.id not in installed]
+    if unknown:
+        available = ", ".join(list(installed)[:24]) or "none for the loaded image model"
+        raise ToolError(f"Unknown LoRA {', '.join(unknown)}. Available: {available}.")
+    specs = []
+    for pick in picks:
+        weight = installed[pick.id].weight if pick.weight is None else pick.weight
+        specs.append({"id": pick.id, "weight": 1.0 if weight is None else min(2.0, weight)})
+    return specs
+
+
 async def generate_image(
     prompt: str,
     negative_prompt: Optional[str] = None,
@@ -189,6 +211,14 @@ async def generate_image(
     ] = None,
     strength: Optional[float] = None,
     upscale: Optional[float] = None,
+    loras: Annotated[
+        Optional[list[LoraPick]],
+        Field(
+            max_length = 8,
+            description = "LoRA adapters for this image, by an id in studio_status image.loras; weight 0 to 2, "
+            "default the adapter's own. Left out, the adapters the model was loaded with stay on.",
+        ),
+    ] = None,
     allow_oversized: bool = False,
     return_media: Annotated[
         ReturnMedia,
@@ -244,6 +274,8 @@ async def generate_image(
             upscale = upscale,
         )
     )
+    if loras:
+        body["loras"] = await _installed_loras(caller, loras)
     if allow_oversized:
         body["allow_oversized"] = True
     return await run_generation(caller, ctx, body, return_media, preview_px)
