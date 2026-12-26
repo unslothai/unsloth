@@ -157,6 +157,140 @@ test("a temperature edited before the first message stays marked once sent, save
   assert.ok(marked());
 });
 
+const RESEARCH_KEY = "unsloth_chat_deep_research_enabled";
+
+async function launchTemporary(scenario: string, saved: Record<string, unknown>) {
+  settingsHttp.settings = saved;
+  settingsHttp.puts.length = 0;
+  threadRows.reset();
+  browser.store.set(RESEARCH_KEY, String(saved.deepResearchEnabled));
+  const mod = await import(`${STORE}?scenario=${scenario}`);
+  mod.useChatRuntimeStore.getState().setIncognito(true);
+  return { mod, state: () => mod.useChatRuntimeStore.getState() };
+}
+
+test("launching into a temporary chat saves nothing, before or after the settings load", async () => {
+  const { state } = await launchTemporary("temporary-launch", { deepResearchEnabled: true });
+  browser.fireWindowEvent("pagehide", {});
+  await settle();
+  assert.deepEqual(settingsHttp.puts, [], "a save went out before the server was read");
+  await state().hydratePersistedSettings();
+  await settle();
+  assert.deepEqual(settingsHttp.puts.filter((put) => "deepResearchEnabled" in put), []);
+  assert.equal(state().deepResearchEnabled, false, "Research came on in a temporary chat");
+  assert.equal(browser.store.get(RESEARCH_KEY), "true");
+});
+
+test("Deep Research goes back to its saved choice once the chat is no longer temporary", async () => {
+  for (const saved of [true, false]) {
+    const { state } = await launchTemporary(`temporary-research-${saved}`, { deepResearchEnabled: saved });
+    await state().hydratePersistedSettings();
+    state().setIncognito(false);
+    assert.equal(state().deepResearchEnabled, saved);
+  }
+  const { state } = await launchTemporary("temporary-research-full", { deepResearchEnabled: true });
+  await state().hydratePersistedSettings();
+  state().setPermissionMode("full");
+  state().setIncognito(false);
+  assert.equal(state().deepResearchEnabled, false, "not on under Full access");
+  state().setPermissionMode("auto");
+});
+
+test("Deep Research stays off after a temporary chat while Create image is on", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    for (const edited of [false, true]) {
+      const { mod, state } = await launchTemporary(`temporary-research-image-${edited}`, { deepResearchEnabled: true });
+      await state().hydratePersistedSettings();
+      useCreateImageStore.getState().setEnabled(true);
+      if (edited) state().setParams({ ...state().params, systemPrompt: PRIVATE });
+      assert.equal(mod.ownsUnsentTemporaryChat(), edited);
+      state().setIncognito(false);
+      mod.forgetUnsentTemporaryChat();
+      state().applyThreadScopedSettings(null, null);
+      assert.equal(state().deepResearchEnabled, false);
+      assert.equal(useCreateImageStore.getState().enabled, true);
+      assert.equal(browser.store.get(RESEARCH_KEY), "true");
+    }
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+});
+
+test("loading a model does not turn Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const PILLS = "unsloth_chat_pills_by_model";
+  assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), new RegExp(`MODEL_PILLS_KEY\\s*=\\s*"${PILLS}"`));
+  try {
+    const { mod, state } = await launchTemporary("research-load-image", { deepResearchEnabled: true });
+    await state().hydratePersistedSettings();
+    useCreateImageStore.getState().setEnabled(true);
+    state().setIncognito(false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // The pills a model remembers are a default too.
+    state().setParams({ ...state().params, checkpoint: "org/remembers" });
+    browser.store.set(PILLS, JSON.stringify({ "org/remembers": { deepResearchEnabled: true } }));
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+    state().applyThreadScopedSettings(null, null);
+    assert.equal(state().deepResearchEnabled, false);
+
+    // A chat that has Research as its own keeps it.
+    state().setActiveThreadId("own-research");
+    state().applyThreadScopedSettings("own-research", { deepResearchEnabled: true });
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+
+    state().setActiveThreadId(null);
+    state().applyThreadScopedSettings(null, null);
+    useCreateImageStore.getState().setEnabled(false);
+    assert.equal(mod.resolveToolsEnabledOnLoad(true).deepResearchEnabled, true);
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+    browser.store.delete(PILLS);
+  }
+});
+
+test("no way back to the defaults turns Deep Research on over Create image", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  try {
+    // The settings answer after the chat has stopped being temporary.
+    const late = await launchTemporary("research-late-settings", { deepResearchEnabled: true });
+    useCreateImageStore.getState().setEnabled(true);
+    late.state().setIncognito(false);
+    await late.state().hydratePersistedSettings();
+    assert.equal(late.state().deepResearchEnabled, false, "settings load");
+    late.state().clearCheckpoint();
+    assert.equal(late.state().deepResearchEnabled, false, "unload");
+    assert.equal(browser.store.get(RESEARCH_KEY), "true", "the saved choice is kept");
+
+    // A page opened again with both saved.
+    const again = await import(`${STORE}?scenario=research-image-reload`);
+    assert.equal(again.useChatRuntimeStore.getState().deepResearchEnabled, false, "first paint");
+  } finally {
+    useCreateImageStore.getState().setEnabled(false);
+  }
+  const plain = await import(`${STORE}?scenario=research-plain-reload`);
+  assert.equal(plain.useChatRuntimeStore.getState().deepResearchEnabled, true);
+});
+
+test("a saved temporary chat keeps Deep Research off when the default has it on", async () => {
+  const { mod, state } = await launchTemporary("temporary-research-saved", { deepResearchEnabled: true });
+  await state().hydratePersistedSettings();
+  state().setActiveThreadId("t7", { draftMaterialized: true, fromDraft: true });
+  state().applyThreadScopedSettings("t7", null, { temporary: true });
+  assert.equal(mod.temporaryChatSettingsForRow("t7")?.deepResearchEnabled, false);
+  mod.saveTemporaryChatSettings("t7");
+  state().setIncognito(false);
+  await settle();
+  assert.equal(state().deepResearchEnabled, false);
+  assert.equal(threadRows.rows.get("t7")?.deepResearchEnabled, false);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().deepResearchEnabled, true, "new chats lost the default");
+});
+
 const provider = readSrc("features/chat/runtime-provider.tsx");
 const persistSource = stripTypeScriptTypes(
   provider

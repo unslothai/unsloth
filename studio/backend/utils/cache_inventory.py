@@ -440,6 +440,49 @@ def _purge_npu_models() -> PurgeOutcome:
     return PurgeOutcome(freed_bytes = max(0, before - after), removed_entries = deleted, errors = errors)
 
 
+def _mlx_diffusion_dirs() -> list[Path]:
+    from core.inference.mlx_diffusion_copies import copies_root
+    return [copies_root()]
+
+
+def _mlx_diffusion_refusal() -> Optional[str]:
+    try:
+        for root in _mlx_diffusion_dirs():
+            assert_purgeable_root(root, keep = sheltered_roots("mlx_diffusion"))
+    except CachePurgeRefused as exc:
+        return str(exc)
+    return None
+
+
+def _measure_mlx_diffusion() -> tuple[int, int]:
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies
+    copies = [copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)]
+    return copy_bytes(copies), len(copies)
+
+
+def _purge_mlx_diffusion() -> PurgeOutcome:
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies, remove_copy
+
+    refusal = _mlx_diffusion_refusal()
+    if refusal is not None:
+        return PurgeOutcome(errors = [refusal])
+    outcome = PurgeOutcome()
+    for copy in (copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)):
+        before = copy_bytes([copy])
+        try:
+            if remove_copy(copy):
+                outcome.removed_entries += 1
+            else:
+                outcome.errors.append(
+                    "A loaded image model is using its converted copy, so it was left in place."
+                )
+        except OSError as exc:
+            outcome.errors.append(f"Could not remove {copy}: {exc}")
+        outcome.freed_bytes += max(0, before - copy_bytes([copy]))
+    outcome.errors = list(dict.fromkeys(outcome.errors))
+    return outcome
+
+
 CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
     CacheDefinition("uv", GROUP_PACKAGES, False, _uv_dirs),
     CacheDefinition("pip", GROUP_PACKAGES, False, _pip_dirs),
@@ -461,6 +504,15 @@ CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
         custom_purge = _purge_unsloth_compiled,
         custom_measure = _measure_unsloth_compiled,
         custom_block = _compiled_cache_refusal,
+    ),
+    CacheDefinition(
+        "mlx_diffusion",
+        GROUP_MODELS,
+        False,
+        _mlx_diffusion_dirs,
+        custom_purge = _purge_mlx_diffusion,
+        custom_measure = _measure_mlx_diffusion,
+        custom_block = _mlx_diffusion_refusal,
     ),
     CacheDefinition("hf_xet", GROUP_MODELS, False, _hf_xet_dirs),
     CacheDefinition("hf_assets", GROUP_MODELS, False, _hf_assets_dirs),
