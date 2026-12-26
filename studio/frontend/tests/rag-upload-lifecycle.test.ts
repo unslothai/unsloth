@@ -941,7 +941,6 @@ const row = (doc: Partial<RagDocument>) => ({ filename: "scan.pdf", managed: fal
 test("files that failed earlier are listed where files are managed, and only there", async () => {
   const list = async () => [
     row({ id: "bad", status: "failed", error: "No text could be extracted" }),
-    // Its linked folder reports it.
     row({ id: "synced", status: "failed", linkedFolderId: "folder" }),
     row({ id: "good", status: "completed" }),
   ];
