@@ -34,7 +34,6 @@ GPT_OSS = {
     "metal/model.bin": 13_750,
 }
 
-# bigscience/bloom: underscore safetensors shards plus the same 72 shards as .bin.
 BLOOM = {
     "config.json": 2,
     "tokenizer.json": 14,
@@ -137,7 +136,7 @@ def test_a_bin_only_dtype_variant_survives():
 
 
 def test_an_indexless_variant_does_not_authorise_dropping_its_bins():
-    # Sharded fp16 safetensors without an fp16 index are unloadable, so the fp16 bins stay.
+    # Sharded fp16 safetensors without an fp16 index are unloadable.
     indexless_variant = {
         "config.json": 2,
         "model.safetensors": 500,
@@ -159,7 +158,6 @@ def test_an_indexless_variant_does_not_authorise_dropping_its_bins():
 
 
 def test_both_variant_shard_layouts_are_recognised():
-    # transformers writes the counter first; both orders are accepted.
     counter_first = {
         "config.json": 2,
         "model.safetensors": 500,
@@ -176,7 +174,6 @@ def test_both_variant_shard_layouts_are_recognised():
 
 
 def test_a_variant_index_never_outlives_its_shards():
-    # openai/whisper-large-v3 shape: bin shards go, and their index must go too.
     whisper = {
         "config.json": 2,
         "model.safetensors": 3_090,
@@ -195,7 +192,6 @@ def test_a_variant_index_never_outlives_its_shards():
 
 
 def test_indexless_shards_do_not_open_the_gate():
-    # Numbered shards need the index; without it the .bin checkpoint is the only loadable one.
     indexless = {
         "config.json": 2,
         "model-00001-of-00002.safetensors": 500,

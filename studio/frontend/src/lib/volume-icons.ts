@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Hugeicons volume-02 (MIT), missing from the pinned @hugeicons/core-free-icons.
+// Hugeicons volume-02 (MIT), missing from the pinned free icons.
 export const Volume02Icon: IconSvgElement = [
   [
     "path",

@@ -541,8 +541,6 @@ function record(
 }
 
 test("the selection fallback hands the caret back to the field", async () => {
-  // On WebKit and Blink the caret goes with the selection, so the field stays active
-  // but swallows every keystroke.
   const fallback = FIND_DOM.slice(
     FIND_DOM.indexOf("export function selectRangeFallback"),
   );
@@ -1460,8 +1458,7 @@ test("dark mode sits above the cards it floats over", async () => {
 });
 
 test("the bar stays out of a backgrounded scope, and off the document origin", async () => {
-  // Read from the backdrop: Radix never sets aria-hidden on the searched region, which holds
-  // live regions (see find-backgrounded.ts).
+  // Radix never sets aria-hidden on the searched region.
   assert.match(FIND_BAR, /if \(isFindScopeBackgrounded\(\)\) return;/);
   const backgrounded = await readSrcAsync(
     "features/find-in-page/lib/find-backgrounded.ts",
@@ -2467,8 +2464,7 @@ test("the rows progressive completion adds are re-anchored, not renumbered", asy
 });
 
 test("Escape closes the bar from the walk buttons, not just the field", async () => {
-  // Window capture phase: a bar-local handler misses presses that started elsewhere, and an
-  // unprevented Escape would reach `declineToolRequest`.
+  // Window capture: an unprevented Escape would reach `declineToolRequest`.
   const effect = FIND_BAR.slice(FIND_BAR.indexOf("const onEscape ="));
   const body = effect.slice(0, effect.indexOf("window.addEventListener"));
   assert.match(body, /event\.key !== "Escape"/);

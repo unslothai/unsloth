@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The periodic linked-folder rescan waits out a saturated disk instead of stalling the server.
-
-Under a model download the rescan's first touch of a cold page waits behind the writeback for tens
-of seconds, and /api/health waited with it. A timer tick is now held while the disk is saturated;
-an explicit wake is never held, and a held tick runs later, so no folder change is skipped.
-"""
-
 from __future__ import annotations
 
 import threading
@@ -20,8 +13,6 @@ ALICE = AccountContext("alice-disk-account", "alice")
 
 
 class _ScriptedWake:
-    """Stands in for the worker's wake event: each wait returns the next scripted result."""
-
     def __init__(self, events: list, results: list[bool]):
         self.events = events
         self.results = list(results)
@@ -94,7 +85,6 @@ def test_timer_tick_waits_until_the_disk_is_no_longer_saturated(worker):
     tail = _after_first_wait(events)
     periodic = tail.index(("init", False))
     held = tail[:periodic]
-    # No SQLite touch (queue poll or rescan) while saturated; the rescan runs once the disk is free.
     assert ("poll",) not in held
     assert [e for e in held if e[0] == "saturated"] == [
         ("saturated", True),
@@ -112,7 +102,6 @@ def test_idle_disk_runs_the_rescan_on_the_first_tick(worker):
 
 
 def test_explicit_wake_is_never_held(worker):
-    # A sync request sets the wake event: it runs at once even on a saturated disk.
     events = worker(saturated = [True, True, True], wakes = [True])
     tail = _after_first_wait(events)
     assert tail[1] == ("init", False)

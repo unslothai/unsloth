@@ -166,7 +166,6 @@ class Flux3Transformer2DModel(torch.nn.Module):
 
 
 def test_flux3_block_inputs_are_armed():
-    """Both repeated blocks see the prompt length: the per-mode block's text call and the joint block's text stream."""
     m = Flux3Transformer2DModel()
     assert dt.install(m) is True
     m(torch.zeros(1))
@@ -180,9 +179,9 @@ def test_flux3_block_inputs_are_armed():
         "L['image_rotary_emb'][1]",
     ):
         assert name in seen
-    # No slice bound among them, so the slice identity patch is not needed for this family.
+    # No slice bound is armed, so this family needs no slice identity patch.
     assert not dt._arms_slice_bound(dt.sources_for(m))
-    # Automatic dynamic only: a blanket dynamic=True compile arms nothing, a static one nothing either.
+    # Only automatic dynamic arms; blanket True or static compiles do not.
     assert (
         dt.fingerprint(m, None)
         and dt.fingerprint(m, True) is None
@@ -284,7 +283,7 @@ def test_minimax_h3_packed_length_is_armed():
         "L['rotary_emb'][1]",
     ):
         assert name in seen
-    # temb is unbacked where torch has the knob, else dynamic: never both, never neither
+    # temb is unbacked where torch supports it, else dynamic: never both or neither.
     unbacked = [s for s in (m.seen_unbacked or "").split(",") if s]
     assert ("L['temb']" in seen) != ("L['temb']" in unbacked)
     assert ("L['temb']" in unbacked) == dt.unbacked_supported()
@@ -320,7 +319,7 @@ def test_minimax_h3_new_caption_and_i2v_reuse_the_first_graphs():
     not dt.unbacked_supported(), reason = "torch lacks compiler.config.unbacked_sources"
 )
 def test_minimax_h3_first_render_compiles_the_block_once():
-    """temb has 1 row on the first step and 2 after it: a backed symbol specialises the 1 and compiles twice."""
+    """temb has 1 row on the first step, 2 after: a backed symbol specialises 1 and compiles twice."""
     from torch._dynamo.utils import counters
 
     torch._dynamo.reset()
@@ -365,7 +364,7 @@ def test_fingerprint_keys_on_the_unbacked_list(monkeypatch):
 
 
 def test_dense_h3_dynamic_true_arms_only_the_unbacked_temb():
-    """A dense (non-torchao) H3 compiles with dynamic=True: every dim is already dynamic, only temb must go unbacked."""
+    """A dense H3 compiles with dynamic=True, so only temb must go unbacked."""
     m = MiniMaxH3Transformer3DModel(dynamic = True)
     before = _cfg().dynamic_sources
     installed = dt.install(m, dynamic = True)
@@ -406,7 +405,7 @@ def test_fingerprint_for_dynamic_true_keys_only_on_unbacked():
     not dt.unbacked_supported(), reason = "torch lacks compiler.config.unbacked_sources"
 )
 def test_dense_h3_first_render_compiles_the_block_once():
-    """dynamic=True specialises size 1; without the unbacked temb, first render compiles twice."""
+    """dynamic=True specialises size 1; without unbacked temb, first render compiles twice."""
     from torch._dynamo.utils import counters
 
     def graphs(install):
@@ -428,11 +427,10 @@ def test_dense_h3_first_render_compiles_the_block_once():
 
 
 def test_regional_compile_of_a_dense_h3_arms_the_unbacked_temb(monkeypatch):
-    """Studio's own regional compile: a dense H3 resolves to dynamic=True and must still arm temb."""
     from core.inference import diffusion_speed as ds
 
     monkeypatch.setattr(ds, "_install_inductor_backports", lambda logger: False)
-    # _compile_repeated_blocks sets these process-wide; monkeypatch restores them after the test.
+    # _compile_repeated_blocks sets these process-wide; monkeypatch restores them.
     import torch._dynamo.config as dynamo_cfg
     import torch._inductor.config as inductor_cfg
 
@@ -461,7 +459,7 @@ def test_regional_compile_of_a_dense_h3_arms_the_unbacked_temb(monkeypatch):
 
 
 class _Q21Block(torch.nn.Module):
-    """The shape of diffusers' QwenImage21 prefill: ``cache_write_slice is not None`` guards the prefix KV write."""
+    """Shaped like diffusers' QwenImage21 prefill, where `is not None` guards the prefix KV write."""
 
     def forward(
         self,
@@ -488,8 +486,7 @@ class _Q21Transformer(torch.nn.Module):
 
 @pytest.mark.parametrize("dynamic", [None, True])
 def test_new_prompt_length_does_not_recompile_the_prefix_kv_write(dynamic):
-    """torch 2.13+ guarded ``cache_write_slice.stop`` via ``is not None``: each new prompt length recompiled the block.
-    dynamic=True is an unquantized DiT's default tier once the divisibility backport is in."""
+    """torch 2.13+ guarded cache_write_slice.stop via `is not None`, recompiling per prompt length."""
     from torch._dynamo.utils import counters
 
     Transformer = type("QwenImage21Transformer2DModel", (_Q21Transformer,), {})
@@ -508,7 +505,6 @@ def test_new_prompt_length_does_not_recompile_the_prefix_kv_write(dynamic):
 
 
 def test_slice_identity_fix_keeps_identity_answers():
-    """Patched or not, a slice is never None and constant slices still fold."""
     dt.install_slice_identity_fix()
     try:
 
@@ -537,7 +533,7 @@ def test_slice_identity_fix_is_probe_gated_and_reversible(monkeypatch):
     monkeypatch.delenv(dt.SLICE_IDENTITY_ENV)
     active = dt.install_slice_identity_fix()
     try:
-        # Only a torch whose stock identity test reads the slice's bounds (2.13+) is patched.
+        # Only a torch whose stock identity test reads slice bounds (2.13+) is patched.
         assert active == (
             stock is None
             and callable(getattr(SliceVariable, "get_real_python_backed_value", None))
@@ -549,7 +545,7 @@ def test_slice_identity_fix_is_probe_gated_and_reversible(monkeypatch):
 
 
 class Float8Tensor(torch.Tensor):
-    """Stands in for torchao's float8 weight subclass (its module and class name are read)."""
+    """Its module and class name are read to detect torchao float8."""
 
 
 Float8Tensor.__module__ = "torchao.quantization.quantize_.workflows.float8.float8_tensor"
@@ -566,7 +562,7 @@ def _h3_with_float8_weight():
 
 
 def test_minimax_h3_float8_weights_keep_temb_backed_dynamic():
-    """torchao float8 activation quantisation guards on the row count, so an unbacked temb failed the compile."""
+    """torchao float8 activation quantisation guards on row count; unbacked temb fails to compile."""
     if not dt.unbacked_supported():
         pytest.skip("torch lacks compiler.config.unbacked_sources")
     m = _h3_with_float8_weight()
@@ -577,7 +573,6 @@ def test_minimax_h3_float8_weights_keep_temb_backed_dynamic():
     assert "L['temb']" in m.seen.split(",")
     assert "L['temb']" not in (m.seen_unbacked or "").split(",")
     dt.uninstall(m)
-    # a plain (bf16 / int8) H3 keeps the unbacked temb
     assert dt.unbacked_sources_for(MiniMaxH3Transformer3DModel())[0] == "L['temb']"
     assert not set(dt.unbacked_sources_for(MiniMaxH3Transformer3DModel())) & set(
         dt.sources_for(MiniMaxH3Transformer3DModel())
@@ -585,7 +580,7 @@ def test_minimax_h3_float8_weights_keep_temb_backed_dynamic():
 
 
 def test_minimax_h3_float8_inside_a_plain_parameter_keeps_temb_backed_dynamic():
-    """Some torchao builds keep ``Linear.weight`` a plain Parameter whose ``.data`` is the float8 subclass."""
+    """Some torchao builds keep a plain Parameter whose .data is the float8 subclass."""
     if not dt.unbacked_supported():
         pytest.skip("torch lacks compiler.config.unbacked_sources")
     m = MiniMaxH3Transformer3DModel()
@@ -596,8 +591,7 @@ def test_minimax_h3_float8_inside_a_plain_parameter_keeps_temb_backed_dynamic():
 
 
 class ZImageTransformer2DModel(torch.nn.Module):
-    """Z-Image's one block class runs the caption refiner (caption tokens), the noise refiner (image tokens) and the
-    main layers (caption + image), positionally as (x, attn_mask, freqs_cis); the caption is padded to 32-token buckets."""
+    """Z-Image reuses one block class for caption, image and both; captions pad to 32-token buckets."""
 
     def __init__(self):
         super().__init__()
@@ -618,8 +612,6 @@ class ZImageTransformer2DModel(torch.nn.Module):
 
 
 def test_zimage_new_caption_bucket_reuses_the_first_graphs():
-    """An automatic-dynamic Z-Image recompiled its block for each new length (caption, image, unified) inside the
-    first render, then again on the first longer prompt; armed, the first compile covers every length."""
     from torch._dynamo.utils import counters
 
     def graphs_per_render(install):
@@ -642,9 +634,6 @@ def test_zimage_new_caption_bucket_reuses_the_first_graphs():
 
 
 class FluxTransformer2DModel(torch.nn.Module):
-    """FLUX.1's two compiled blocks: the double block sees the text stream beside the image tokens, the single block
-    concatenates them, and the rotary tables span text + image."""
-
     def __init__(self):
         super().__init__()
         self.seen = None
@@ -679,8 +668,7 @@ class FluxTransformer2DModel(torch.nn.Module):
 
 
 def test_flux1_new_prompt_length_and_resolution_reuse_the_first_graphs():
-    """T5 pads to 256 or 512 tokens; a torchao FLUX.1 compiles with automatic dynamic, which recompiled both blocks on
-    the first 512-token prompt and again on the first new resolution."""
+    """T5 pads to 256 or 512 tokens; torchao FLUX.1 compiles with automatic dynamic."""
     from torch._dynamo.utils import counters
 
     def graphs_per_render(install):
@@ -761,7 +749,6 @@ class _Q21HookedTransformer(torch.nn.Module):
 
 
 def test_qwen_image_21_under_group_offload_hooks_keeps_one_graph_per_block():
-    """An edit request at 16 GB hooks the resident transformer; a new prompt length then recompiled every block."""
     hooks = pytest.importorskip("diffusers.hooks")
     from torch._dynamo.utils import counters
 
@@ -1009,7 +996,7 @@ def _hooked_graphs_per_render(name):
 
 @pytest.mark.parametrize("name", sorted(_HOOKED_FAMILIES))
 def test_new_prompt_length_under_group_offload_hooks_reuses_the_first_graphs(name):
-    """Group offload hooks wrap block inputs as ``L['args'][i]`` / ``L['kwargs'][...]`` / ``L['___stack0'][...]``."""
+    """Group offload hooks wrap block inputs as L['args'][i], L['kwargs'] or L['___stack0']."""
     seen = _hooked_graphs_per_render(name)
     assert seen[0] > 0 and seen[1:] == [0, 0, 0, 0], seen
     if name == "ZImageTransformer2DModel" or (

@@ -671,9 +671,7 @@ def test_a_failed_publish_keeps_the_export_of_the_same_weights(
 
 @pytest.fixture
 def default_sigterm():
-    """The SIGTERM disposition is per process, and a pytest worker has run other suites first. A skip
-    read at collection cannot see a handler a later test leaves behind, and the export rightly defers
-    to one, so the SIGTERM sent below then reaches that handler and can take the worker with it."""
+    """SIGTERM disposition is per process; a leftover handler could take down the pytest worker."""
     previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
     yield
     signal.signal(signal.SIGTERM, previous)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC whose card only works through Vulkan (PyTorch sees none): Studio asks the engine's own Vulkan library how much
-memory the card has free, so the picture is decoded on the card, not on the processor."""
-
 from __future__ import annotations
 
 import sys
@@ -44,7 +41,6 @@ def _row(
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A Windows PC with CPU PyTorch and the Vulkan build; returns a loader that takes the card list."""
     from core.inference import diffusion_memory, video_minimax_h3
 
     for name in (
@@ -152,7 +148,7 @@ def test_an_integrated_gpu_gets_what_the_weights_leave_in_ram(pc):
 
 @pytest.mark.parametrize("torch_device", ["cuda", "xpu"])
 def test_a_card_torch_drives_is_not_read(pc, torch_device):
-    # Such a load may pin another Vulkan card than the first one, so the first one's reading says nothing about it.
+    # Such a load may pin a Vulkan card other than the first, whose reading says nothing about it.
     flags, asked = pc([_row(0, 7800)], torch_device = torch_device, memory_mode = "low_vram")
     assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
     assert asked == []
