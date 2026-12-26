@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""A training row has to teach the model to stop. Apertus, Reka Flash 3 and LLaVA wrote nothing (or a mistyped token)
+after the last answer, and Qwen3 Instruct 2507 opened every answer with an empty think block."""
+
 import pytest
 
 pytest.importorskip("transformers")

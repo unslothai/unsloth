@@ -2563,6 +2563,7 @@ _ENDS_THE_LAST_ANSWER = (
 
 @functools.lru_cache(maxsize = 64)
 def _repaired_chat_template(template):
+    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
     template = _mistral_system_in_last_user_turn(template)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
