@@ -132,6 +132,7 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
+from core.inference.port_owner import listener_is_ours
 from core.inference.stream_errors import (
     DEGENERATE_OUTPUT_MESSAGE,
     DEGENERATE_OUTPUT_MESSAGE_NO_RESET,
@@ -1395,9 +1396,6 @@ _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANS
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
 _STDOUT_HEAD_MAX = 5000
-_LOOPBACK_REACHABLE_BIND_IPS = frozenset(
-    {"127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"}
-)
 
 
 def _socket_owner_is_always_named() -> bool:
@@ -36547,92 +36545,12 @@ class LlamaCppBackend:
         bind_host = None,
     ) -> bool:
         """False when the /health port is demonstrably foreign: another local user could take it and receive prompts."""
-        pid = getattr(process, "pid", None)
-        if not isinstance(pid, int) or not isinstance(port, int):
-            return True
-        # A child that already exited cannot be the server that answered.
-        poll = getattr(process, "poll", None)
-        if callable(poll) and poll() is not None:
-            return False
-        try:
-            import psutil
-            from core.inference.sd_cpp_server import _has_ancestor
-        except Exception:  # noqa: BLE001 -- optional dependency
-            return True
-        try:
-            root = psutil.Process(pid)
-            tree = [root, *root.children(recursive = True)]
-        except psutil.NoSuchProcess:
-            return False
-        except Exception:  # noqa: BLE001 -- access denied / platform quirk
-            return True
-
-        windows = _socket_owner_is_always_named()
-        bind_ips = set(_LOOPBACK_REACHABLE_BIND_IPS)
-        if bind_host:
-            try:
-                bind_ips.update(a[4][0] for a in socket.getaddrinfo(bind_host, port))
-            except OSError:
-                pass
-
-        def _listens(conn) -> bool:
-            laddr = getattr(conn, "laddr", None)
-            if not (
-                bool(laddr)
-                and getattr(laddr, "port", None) == port
-                and getattr(laddr, "ip", None) in bind_ips
-            ):
-                return False
-            if conn.status == psutil.CONN_LISTEN:
-                return True
-            # Windows can report the live listener as NONE: a TCP socket with no peer still is one.
-            return (
-                windows
-                and conn.status == psutil.CONN_NONE
-                and not getattr(conn, "raddr", None)
-                and getattr(conn, "type", socket.SOCK_STREAM) == socket.SOCK_STREAM
-            )
-
-        tree_readable = True
-        for member in tree:
-            try:
-                read = getattr(member, "net_connections", None) or member.connections
-                if any(_listens(c) for c in read(kind = "inet")):
-                    return True
-            except psutil.NoSuchProcess:
-                continue
-            except Exception:  # noqa: BLE001 -- access denied / platform quirk
-                tree_readable = False
-        tree_pids = {m.pid for m in tree}
-        foreign = None
-        try:
-            # Scan every listener: a foreign one listed before ours must not refuse our start.
-            for conn in psutil.net_connections(kind = "inet"):
-                # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
-                if not _listens(conn) or conn.pid is None or (windows and conn.pid == 0):
-                    continue
-                if conn.pid in tree_pids or _has_ancestor(conn.pid, pid):
-                    return True
-                foreign = conn.pid
-        except Exception as exc:  # noqa: BLE001 -- permissions / platform quirks
-            logger.debug("llama-server port ownership check unavailable: %s", exc)
-        if foreign is not None:
-            logger.error(
-                "llama-server port %s is held by pid %s, not our child %s; refusing to use it",
-                port,
-                foreign,
-                pid,
-            )
-            return False
-        if tree_readable and not windows:
-            logger.error(
-                "llama-server port %s answered /health but our child %s is not listening on it; "
-                "refusing to use it",
-                port,
-                pid,
-            )
-            return False
-        return True
+        ours, why = listener_is_ours(
+            process, port, bind_host, windows = _socket_owner_is_always_named()
+        )
+        if why:
+            logger.error("llama-server %s; refusing to use it", why)
+        return ours
 
     def _note_load_stage(self, pid: int, line: str) -> bool:
         """Tracks "fit", "placed", then "weights"; a weight-load line inside the fit search is a probe's."""

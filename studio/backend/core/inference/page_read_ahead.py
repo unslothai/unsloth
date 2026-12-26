@@ -44,6 +44,7 @@ class _Load:
         self.files: list[str] = []
         self.loaded = False
         self.speed_off = False
+        self.no_checks = False
 
 
 _lock = threading.Lock()
@@ -89,6 +90,26 @@ def speed_chosen(mode: Optional[str]) -> None:
     load = _mine.get()
     if load is not None:
         load.speed_off = str(mode or "").strip().lower() == "off"
+
+
+def needed_no_checks() -> None:
+    load = _mine.get()
+    if load is not None:
+        load.no_checks = True
+
+
+def last_needed_no_checks(account: Optional[str] = None) -> bool:
+    account = _account_here() if account is None else account
+    said = []
+    for kind in ("images", "video"):
+        try:
+            record = json.loads(_record_path(kind, account).read_text(encoding = "utf-8"))
+            said.append(record.get("no_checks") is True)
+        except FileNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001
+            said.append(False)
+    return bool(said) and all(said)
 
 
 def last_speed_off(account: Optional[str] = None) -> bool:
@@ -151,7 +172,15 @@ def _save(load: _Load) -> None:
         handle, name = tempfile.mkstemp(dir = target.parent, suffix = ".tmp")
         try:
             with os.fdopen(handle, "w", encoding = "utf-8") as out:
-                json.dump({"format": _FORMAT, "files": rows, "speed_off": load.speed_off}, out)
+                json.dump(
+                    {
+                        "format": _FORMAT,
+                        "files": rows,
+                        "speed_off": load.speed_off,
+                        "no_checks": load.no_checks,
+                    },
+                    out,
+                )
             os.replace(name, target)
         except BaseException:
             with contextlib.suppress(OSError):
