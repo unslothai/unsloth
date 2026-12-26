@@ -307,9 +307,6 @@ def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
 
 # Qwen4 UD-Q4_K_XL without a drafter on an RTX 2080 Ti, or on a 12 GB card with as little free memory.
 Q11 = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
-LEND = {"LLAMA_KV_LEND": "20480"}
-
-
 KV8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
 
 
