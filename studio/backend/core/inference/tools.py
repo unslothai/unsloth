@@ -26270,7 +26270,6 @@ def _created_file_sentinels(
     for name in changed:
         if name.startswith(_ATTACHMENTS_DIR + "/"):
             digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
-            # Checked after the read: a call that started before it may have written those bytes.
             if token is not None and not token.get("shared"):
                 _note_attachment_edit(name, digest)
 

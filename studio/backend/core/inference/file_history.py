@@ -595,7 +595,6 @@ class FileHistory:
                         running.remove(token)
                     if not running:
                         self._active.pop(token.workdir, None)
-            # edit_file writes only the file it names, whoever else runs in the folder.
             for rel in (paths or ()) if wrote else ():
                 entry = self._load_state(token.workdir).get(rel)
                 if entry is not None:
@@ -697,8 +696,6 @@ class FileHistory:
                 return False
             now = self._load_state(workdir).get(rel)
             known = (now.kind, now.blob) if now else ("absent", None)
-            # Back through the user's changes. A gap is a write whose record is gone, with its chat or by age.
-            # Versions too large to keep look alike, so a gap between them would not show.
             for chat, *before, kind, blob in self._db.execute(
                 "SELECT c.chat_id, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
                 " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"

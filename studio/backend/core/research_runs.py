@@ -478,8 +478,6 @@ def _chat_file(
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
         history = file_history.store()
-        # The chats of a project share its folder, and one copy of a file they all attach.
-        # Moving out of it can take along what another one wrote.
         shared = session != thread_id or name in history.others_texts(thread_id, session)
         own = history.last_wrote if shared else history.no_other_chat_wrote
         if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
@@ -496,9 +494,7 @@ def _chat_file(
 
 
 def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
-    """The name of its copy here, for a file the chat had in *session*."""
     from core.inference.moved_chats import _history
-
     own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
     return copies.get(own or name, "")
 
@@ -544,7 +540,6 @@ def _read_chat_files(
     until = time.monotonic() + _CHAT_FILES_SECONDS
     project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
     session = project_session_id(project["id"]) if project else thread_id
-    # A moved chat works on a copy, which can have another name.
     moved = _history("moved_files", thread_id, session).items()
     copies = {name: copy for copy, (_digest, name) in moved}
     by_id = {message["id"]: message for message in list_chat_messages(thread_id)}
@@ -559,7 +554,6 @@ def _read_chat_files(
         if original is None:
             continue
         path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
-        # The chat is told to change a file picked from the project where it is, not its copy.
         place = attachment.get("projectPlace")
         there, own = (
             (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
@@ -572,7 +566,6 @@ def _read_chat_files(
                 changed[content_to_text(attachment.get("content")).strip()] = text
                 read.add(name)
                 break
-    # A photo at the question comes first, and can need the room.
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
     for name in _saved_names(thread_id, copies, branch[1], session, project):
@@ -3606,9 +3599,7 @@ class ResearchSupervisor:
             system, user = messages
             prompt = "" if attachments else _ATTACHMENTS_PROMPT
             used = "".join((system["content"], prompt, user["content"]))
-            # Chinese and the like take a token a character, where the budget has three to a token.
             chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
-            # Last, into room that is free anyway: neither sources nor attached files get shorter.
             room = max(
                 min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
                 _trimmable_budget(total_budget, chars, _MAX_ATTACHMENT_CHARS),
