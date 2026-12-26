@@ -488,7 +488,6 @@ def _zoo_auto_sizer_forks() -> bool:
 
 
 def _serial_for_the_zoo(value: Optional[int]) -> Optional[int]:
-    """Pass 1 when train_on_responses_only would auto-size None; otherwise keep the value."""
     if value is not None or not _zoo_auto_sizer_forks():
         return value
     _warn_once(

@@ -902,7 +902,6 @@ def adam_8bit_blockwise_step(
     v_floor = False,
     decay_before = None,
 ):
-    """v_floor: a positive second moment keeps a nonzero code."""
     v_floor = bool(v_floor)
     scale_ptr = torch.is_tensor(gnorm_scale)
     first = decay_first() if decay_before is None else bool(decay_before)
@@ -981,7 +980,7 @@ def adam_32bit_step(
     gnorm_scale = 1.0,
     decay_before = None,
 ):
-    """gnorm_scale: a number, or a float32 device tensor [gnorm_scale, update_scale], read with no host sync."""
+    """gnorm_scale: number, or float32 device tensor [gnorm_scale, update_scale] read with no host sync."""
     scale_ptr = torch.is_tensor(gnorm_scale)
     first = decay_first() if decay_before is None else bool(decay_before)
     planned = type(step) is int and type(lr) is float and not scale_ptr
@@ -1243,7 +1242,7 @@ def _register_ops():
 
 try:
     _register_ops()
-except Exception:  # an older torch without custom_op support: compiled callers graph-break
+except Exception:  # Older torch without custom_op support: compiled callers graph-break.
     pass
 
 

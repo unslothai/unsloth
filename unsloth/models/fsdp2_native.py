@@ -114,8 +114,7 @@ class FSDP2Config:
     split_large_root_embeddings: float = 0.05
     # Keep frozen untied embed / head whole per rank; True = always, float = min device fraction, False = never.
     replicate_io_tables: Union[bool, float] = True
-    # Run `generate` inside native_fsdp2_unsharded: decode reads layer weights without calling the blocks, and
-    # PeftModel.generate skips the root's hooks. Collective: every rank must generate.
+    # Run generate unsharded: decode and PeftModel.generate bypass FSDP2 hooks. Collective: all ranks generate.
     wrap_generate: bool = True
     # args.optim after the bnb switch; only sizes the cpu_offload_units="auto" plan.
     optim: Optional[str] = None
@@ -943,10 +942,7 @@ def _restore_offloaded_replicated(
     device,
     mesh = None,
 ):
-    """Call before _place_replicated; pass the returned layers to _retag_replicated after placement.
-
-    Blocks go straight to the shard device: through home (cuda:0) every rank would allocate the whole weight there.
-    If codes or blocks change device on any rank, every rank drops its int8 codes and decision, or ranks diverge."""
+    """Call before _place_replicated, then pass the result to _retag_replicated; ranks drop int8 codes together."""
     # Not an import: gguf_packed pulls in the device probe, which raises on CPU-only ranks.
     gguf_packed = sys.modules.get(__name__.rpartition(".")[0] + ".gguf_packed")
     if gguf_packed is None:
@@ -1996,8 +1992,7 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
-# Params used on only some ranks would hang the reduce-scatter, so unused ones are zero-filled on every rank.
-# Not torch 2.14's set_reduce_scatter_unused_params: it leaves zero grads, which AdamW moves.
+# Zero-fill unused grads or reduce-scatter hangs; torch 2.14's option lets AdamW move them.
 FSDP2_UNUSED_ZERO_FILLS = [0]
 FSDP2_UNUSED_SKIPPED = [0]
 FSDP2_UNUSED_VOTES = [0]
@@ -4088,8 +4083,7 @@ def _generate_request_bytes(model, args, kwargs):
 
 
 def _generate_gather_plan(model, request_bytes = None):
-    """(stream, resident block count). Collective on CUDA; a whole gather can run out of memory.
-    A prefix of blocks fits only if every shorter one does, so the minimum over the ranks fits on each."""
+    """(stream, resident blocks), min over ranks; collective on CUDA. A whole gather can run out of memory."""
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not is_native_fsdp2(model):
         return False, 0
@@ -4948,8 +4942,7 @@ def native_save_optimizer(
     path = None,
     should_save = None,
 ):
-    """Collective: every rank must call. The writer rank writes the full FQN-keyed optimizer state to `path`;
-    a plain optimizer.state_dict() on rank 0 holds only rank 0's shards."""
+    """Collective: all ranks must call. Writer saves full optimizer state; rank 0's state_dict() has only its shards."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
 
     model = _native_root(model)
@@ -6669,8 +6662,7 @@ def _clean_fqn(name):
 
 
 def _match_hf_state(root, state, metadata):
-    """Restricts `state` to what the checkpoint holds; None on any mismatch except a buffer the checkpoint lacks.
-    Tied parameters are read once, under a name the checkpoint has."""
+    """Restricts `state` to checkpoint keys; None on any mismatch except a buffer the checkpoint lacks."""
     groups = {}
     for name, param in root.named_parameters(remove_duplicate = False):
         groups.setdefault(id(param), []).append(_clean_fqn(name))
@@ -6936,8 +6928,7 @@ def _repack_legacy_lora_b(root, configs):
 
 
 def _repack_legacy_lora_b_optimizer(optimizer):
-    """Permute restored optimizer state to match repacked lora_B: the native hook bypasses Zoo's Trainer resume wrapper.
-    Consumes the marker, so a second call is a no-op."""
+    """Permute restored optimizer state to repacked lora_B; native hook skips Zoo's resume wrapper. Runs once."""
     if not any(
         getattr(p, "_unsloth_lora_b_repacked", None) is not None
         for group in getattr(optimizer, "param_groups", ())
@@ -7307,8 +7298,7 @@ def _install_trainer_hooks():
         model = getattr(self, "model", None)
         if not is_native_fsdp2(model) or getattr(self, "is_fsdp_enabled", False):
             return original_save_optimizer(self, output_dir)
-        # The original saves rank 0's shards only.
-        # Ranks must agree on the format, or collectives mismatch; the stale format is removed after the write.
+        # The original saves only rank 0's shards. Ranks must agree on the format, or collectives mismatch.
         should_save, writer_rank = _trainer_save_writer(self, _native_root(model))
         group, usable = _dcp_group(_native_root(model))
         sharded = usable and _all_ranks_agree(_env_on("UNSLOTH_FSDP2_DCP_OPTIM", False), group)
@@ -7634,8 +7624,7 @@ def _scaler_for_native(trainer):
 
 
 def _loss_scale_ranks(trainer):
-    """Factor the Trainer puts on each rank's loss: the world size over tp size, not the FSDP2 mesh size.
-    Not over cp size: CP already divides the gathered token count by cp."""
+    """Trainer's per-rank loss factor: world size over tp size, not mesh size; CP already divides tokens by cp."""
     accelerator = getattr(trainer, "accelerator", None)
     model = getattr(trainer, "model", None)
     ranks = getattr(accelerator, "num_processes", None)
@@ -7687,8 +7676,7 @@ def _native_optimizer(optimizer):
     )
 
 
-# bitsandbytes ops have no DTensor sharding strategy; these step local shards where possible
-# (never with UNSLOTH_FSDP2_BNB_LOCAL=0).
+# bitsandbytes has no DTensor rules; these step local shards if possible (never with UNSLOTH_FSDP2_BNB_LOCAL=0).
 _BNB_LOCAL_SHARD_OPTIMS = (
     "adamw_8bit",
     "adamw_bnb_8bit",
@@ -8558,8 +8546,7 @@ def _checkpoint_synced_reference(trainer, reference):
 
             _agree_write(write)
             return result
-        # A sub-mesh without rank 0 writes from its own first rank; the wait outlasts the collective timeout.
-        # Store keys are per writer, so independent sub-meshes never block each other.
+        # Sub-mesh without rank 0 writes from its first rank; wait outlasts collective timeout; store keys per writer.
         should_save, writer_rank = _trainer_save_writer(trainer, root)
         dist = _dist()
         failure = None
@@ -8746,8 +8733,7 @@ def _native_causal_label_smoothing(trainer):
     from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
     from transformers.trainer_pt_utils import LabelSmoother
 
-    # Trainer shifts labels only if _get_name() is a causal LM, and fully_shard renames the class to FSDP<Original>.
-    # Rename the instance: wrapping the smoother would hide its type from fused CE.
+    # Rename the FSDP instance so Trainer still shifts labels; wrapping the smoother would hide it from fused CE.
     root = _native_root(trainer.model)
     if (
         type(smoother) is not LabelSmoother

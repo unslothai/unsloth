@@ -4165,8 +4165,7 @@ def _gguf_tokenizer_mapping():
 
 
 def _with_raw_special_tokens(add_gguf_special_tokens):
-    """Keep whole the byte-level special tokens transformers skips when written outside the byte alphabet: each gets its
-    raw spelling back at its own id, no id is added."""
+    """Restore raw spelling, at the same id, of byte-level special tokens transformers skips; adds no ids."""
 
     @functools.wraps(add_gguf_special_tokens)
     def wrapper(tokenizer, tokenizer_dict):
@@ -4721,8 +4720,7 @@ def fuse_hf_lora_gguf_halves(
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
-    """Merge LoRA halves of fused tensors (llama.cpp refuses unknown names): A stacked, B block-diagonal times
-    (r1 + r2) / r_i for the same scaling."""
+    """Merge fused LoRA halves (llama.cpp refuses unknown names): stack A; B block-diagonal times (r1 + r2) / r_i."""
     import numpy as np
 
     out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
@@ -6467,8 +6465,7 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
-            # Record file identities before the first byte is read: the streamed export checks its source files against them.
-            # Unreadable: [], which matches no file, not None, which would skip the check.
+            # Record file identities before reading, for the export's source check; [] matches none, None would skip it.
             self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config

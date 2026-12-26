@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token attention: the kernel reads the cached length on the GPU, so one CUDA graph fits every length."""
-
 import torch
 
 from ..rocm_build import is_rocm_torch
@@ -17,7 +15,6 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows per step; programs that share the rows of one K / V head; warps of each.
 BLOCK = 32
 PARTS = 4
 WARPS = 2
@@ -44,7 +41,7 @@ if triton is not None:
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
         PRECISION: tl.constexpr,  # of the float32 products
     ):
-        """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
+        """Every PARTS-th block of one K / V head: sums of exp(score - top) V and exp(score - top), then top."""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
@@ -106,7 +103,7 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
 
 
 def _precision(dtype):
-    """Exact for float32 unless torch allows TF32 (10-bit factors); 16 bit keeps TF32, Triton's faster default."""
+    """16 bit keeps TF32, Triton's faster default; float32 is exact unless torch allows TF32."""
     if dtype != torch.float32:
         return None
     flags = torch.backends.cuda.matmul
@@ -118,7 +115,7 @@ def _precision(dtype):
 
 
 def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, the cache row this step wrote."""
+    """keep: bool [bsz, rows], False for padding; slot: device tensor, the row this step wrote."""
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()

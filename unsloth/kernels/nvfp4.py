@@ -1248,8 +1248,7 @@ def _nvfp4_matmul_add_fwd(
     scale: torch.Tensor,
     global_scale: torch.Tensor,
 ) -> torch.Tensor:
-    """delta + X @ W.t() for X [M, K], rounded once. Where UNSLOTH_NVFP4_FUSED_MAX_ROWS lets the packed kernel run for
-    that many rows it still does, and hands over its float32 sum."""
+    """delta + X @ W.t() for X [M, K], rounded once."""
     raw = not _fake_or_dispatched(delta, X, packed, scale, global_scale)
     if raw and _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         Y = _nvfp4_matmul_fwd_fused(
