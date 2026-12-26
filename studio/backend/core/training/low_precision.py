@@ -130,13 +130,17 @@ def base_precision_for_chat(config: Any, load_in_4bit: bool) -> Optional[str]:
     reason = None
     if device not in (hardware.DeviceType.CUDA, hardware.DeviceType.XPU):
         reason = "it needs an NVIDIA or Intel GPU"
-    elif precision in _LOAD_IN_FP8_PRECISIONS and device == hardware.DeviceType.CUDA:
-        from utils.hardware.nvidia import _min_compute_capability
-        capability = None if hardware.IS_ROCM else _min_compute_capability()
-        if hardware.IS_ROCM or (capability is not None and capability < (8, 9)):
+    elif precision in _LOAD_IN_FP8_PRECISIONS:
+        on_cuda = device == hardware.DeviceType.CUDA
+        capability = None
+        if on_cuda and not hardware.IS_ROCM:
+            from utils.hardware.nvidia import _min_compute_capability
+            capability = _min_compute_capability()
+        torchao = (0, 15) if on_cuda else (0, 18)
+        if on_cuda and (hardware.IS_ROCM or (capability is not None and capability < (8, 9))):
             reason = "FP8 needs an RTX 40 or newer NVIDIA GPU"
-        elif not (_installed("torch", (2, 9)) and _installed("torchao", (0, 15))):
-            reason = "FP8 needs torch 2.9 and torchao 0.15 or newer"
+        elif not (_installed("torch", (2, 9)) and _installed("torchao", torchao)):
+            reason = f"FP8 needs torch 2.9 and torchao 0.{torchao[1]} or newer"
     if reason:
         logger.warning(_not_applied(precision, reason))
         return None

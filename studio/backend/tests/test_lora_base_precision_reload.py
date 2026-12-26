@@ -43,12 +43,14 @@ def card(monkeypatch):
         device = CUDA,
         capability = (8, 9),
         rocm = False,
-        torchao = True,
+        torchao = (0, 18),
     ):
         monkeypatch.setattr(hardware, "get_device", lambda: device)
         monkeypatch.setattr(hardware, "IS_ROCM", rocm)
         monkeypatch.setattr(nvidia, "_min_compute_capability", lambda: capability)
-        monkeypatch.setattr(low_precision, "_installed", lambda *_args: torchao)
+        monkeypatch.setattr(
+            low_precision, "_installed", lambda name, needed: name == "torch" or torchao >= needed
+        )
 
     use()
     return use
@@ -154,8 +156,11 @@ def test_a_lora_without_the_note_loads_as_before(tmp_path, card, notes):
         ("fp8", dict(capability = (8, 6)), False),
         ("nvfp4", dict(capability = (8, 6)), True),
         ("fp8", dict(rocm = True), False),
-        ("fp8", dict(torchao = False), False),
-        ("nvfp4", dict(torchao = False), True),
+        ("fp8", dict(torchao = (0, 14)), False),
+        ("nvfp4", dict(torchao = (0, 14)), True),
+        ("fp8", dict(torchao = (0, 15)), True),
+        ("fp8", dict(device = hardware.DeviceType.XPU), True),
+        ("fp8", dict(device = hardware.DeviceType.XPU, torchao = (0, 17)), False),
         ("fp8", dict(capability = None), True),  # unreadable: Core's own check decides at the load
         ("nvfp4", dict(device = hardware.DeviceType.MLX), False),
         ("fp8", dict(device = hardware.DeviceType.CPU), False),
