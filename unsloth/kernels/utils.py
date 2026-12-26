@@ -852,6 +852,7 @@ elif torch.version.cuda is not None:
             nf4_lora_linear as _nf4_lora_linear,
             takes as _nf4_lora_takes,
         )
+        from .gguf_lora_rows_cuda import gguf_lora_linear as _gguf_lora_linear
     except Exception:
         pass
 # On a T4, LoRA runs first, then the base is added onto it (_nf4_onto_lora); counts those calls.
@@ -2693,7 +2694,8 @@ def fast_linear_forward(
         and (
             getattr(type(W_quant), "_unsloth_gguf_blocks", False)
             or (
-                bsz <= 16  # FP8 with more rows is not measured
+                _fp8_lora_linear is not None
+                and bsz <= 16  # FP8 with more rows is not measured
                 and W.dtype is torch.float8_e4m3fn
                 and isinstance(W_quant, torch_Tensor)
             )
@@ -2708,7 +2710,7 @@ def fast_linear_forward(
             )
         )
     ):
-        # Radeon: one launch for a weight that stays packed as GGUF blocks or is FP8, with or without LoRA.
+        # One launch for a weight that stays packed as GGUF blocks or, on Radeon, is FP8, with or without LoRA.
         A = B = None
         if lora_A is not None:
             A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
