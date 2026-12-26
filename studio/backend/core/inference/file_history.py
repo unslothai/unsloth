@@ -1272,6 +1272,14 @@ class FileHistory:
             ("rewrites", "blob", "1"),
         ):
             self._db.execute(
+                "INSERT OR REPLACE INTO attachment_writes"
+                f" SELECT c.chat_id, c.workdir, v.rel_path, v.{blob}"
+                f" FROM {table} v JOIN checkpoints c ON c.id=v.checkpoint_id"
+                " JOIN workdir_state s ON s.workdir=c.workdir AND s.rel_path=v.rel_path"
+                f" WHERE c.id=? AND c.kind='tool' AND c.ambiguous=0 AND s.blob=v.{blob}",
+                (checkpoint,),
+            )
+            self._db.execute(
                 "INSERT OR REPLACE INTO trimmed_writes"
                 f" SELECT c.workdir, v.rel_path, COALESCE(c.chat_id, ''), c.id, v.{blob}"
                 f" FROM {table} v JOIN checkpoints c ON c.id=v.checkpoint_id WHERE c.id=? AND {wrote}",

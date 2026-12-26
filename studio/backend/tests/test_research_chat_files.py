@@ -750,12 +750,13 @@ def test_text_this_chat_puts_back_is_read_though_another_one_wrote_the_same(chat
     assert _files_in(prompts) == _block("report.md", ARTICLE)
 
 
-def test_a_report_saved_with_the_same_bytes_is_still_this_chats(chats, monkeypatch):
+@pytest.mark.parametrize("rewrite, prune", [(True, False), (False, True), (True, True)])
+def test_a_report_saved_by_python_survives_pruning(chats, monkeypatch, rewrite, prune):
     from core.inference import file_history, tools
 
     chats.project("p1")
     chats.move("thread-1", "p1")
-    _write(chats, "report.md", ARTICLE, "project-p1")
+    _write(chats, "report.md", ARTICLE if rewrite else "Earlier.", "project-p1")
     os.utime(chats.folder("project-p1") / "report.md", (1000000000, 1000000000))
     file_history.set_turn("thread-1", "turn-1")
     result = tools.execute_tool(
@@ -765,6 +766,14 @@ def test_a_report_saved_with_the_same_bytes_is_still_this_chats(chats, monkeypat
         thread_id = "thread-1",
     )
     assert "__FILES__:" in result and "report.md" in result
+    if prune:
+        monkeypatch.setattr(file_history, "CHAT_CAP_CHECKPOINTS", 1)
+        chats.edit("thread-1", "notes.md", "Later.")
+        assert (
+            file_history.store()
+            ._db.execute("SELECT 1 FROM trimmed_writes WHERE rel_path='report.md'")
+            .fetchone()
+        )
     prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
     assert _files_in(prompts) == _block("report.md", ARTICLE)
 
