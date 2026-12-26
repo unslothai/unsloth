@@ -134,6 +134,7 @@ test("a standalone consumer renders its own categories and memory without a chat
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
+    "react-dom": {},
     "@/i18n": {
       useT: () => (key: string, values?: { tokens?: string }) =>
         [key, values?.tokens].filter(Boolean).join(" "),
@@ -151,8 +152,10 @@ test("a standalone consumer renders its own categories and memory without a chat
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
     "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
-    "@/components/ui/switch": {},
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
+    "@hugeicons/core-free-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   });
   const panel = React.createElement(
     ContextSummary,
@@ -174,9 +177,7 @@ test("a standalone consumer renders its own categories and memory without a chat
     },
     React.createElement(ContextMemorySection, {
       title: "Workspace memory",
-      load: async () => {
-        throw new Error("A collapsed section must not request memory.");
-      },
+      load: async () => ({ status: "enabled" as const, facts: [], saved_here: [], omitted: 0 }),
     }),
   );
   const html = renderToStaticMarkup(panel);

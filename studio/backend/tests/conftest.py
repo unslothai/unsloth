@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Puts the backend root on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
+"""Puts the backend root and this folder on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
 
 # Must run before torch is imported; see tests/_shared/compile_cache_isolation.py.
 import importlib.util as _ilu  # noqa: E402
@@ -15,6 +15,13 @@ for _up in _iso.parents:
         _mod = _ilu.module_from_spec(_spec)
         _spec.loader.exec_module(_mod)
         break
+
+_amx = _iso.parents[3] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
 
 import collections
 import contextlib
@@ -30,9 +37,33 @@ from pathlib import Path
 
 import pytest
 
+_importorskip = pytest.importorskip
+
+
+@functools.wraps(_importorskip)
+def _importorskip_no_stand_in(modname, *args, **kwargs):
+    """On Apple Silicon unsloth_zoo puts a stand-in for Triton into this process; child processes have none."""
+    __tracebackhide__ = True
+    module = _importorskip(modname, *args, **kwargs)
+    held = sys.modules.get("triton") if modname.partition(".")[0] == "triton" else None
+    if getattr(held, "__name__", None) == "unsloth_zoo.stubs.triton_stub":
+        raise pytest.skip.Exception(
+            "needs triton, this is unsloth_zoo's stand-in", allow_module_level = True
+        )
+    return module
+
+
+pytest.importorskip = _importorskip_no_stand_in
+
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
+# Last, so no helper here hides a real module.
+if str(_backend_root / "tests") not in sys.path:
+    sys.path.append(str(_backend_root / "tests"))
+
+# Tests patch the PDF parser in this process; test_pdf_worker.py turns the reader processes on.
+os.environ.setdefault("UNSLOTH_STUDIO_PDF_WORKER", "0")
 
 # Import the real loggers package first: test stubs without __path__ break
 # 'from loggers.media_progress import' when pytest runs from the repo root.
@@ -251,6 +282,15 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
+        monkeypatch.setattr(module, "_UNREACHABLE", False, raising = False)
+
+
+@pytest.fixture(autouse = True)
+def _no_preview_owner_left_by_another_test(monkeypatch):
+    """A model switch marks the slot preview-owned for the whole process; later chat requests are then checked early."""
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_preview_resident_ident"):
+        monkeypatch.setattr(module, "_preview_resident_ident", None)
 
 
 @pytest.fixture(autouse = True)
@@ -983,6 +1023,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)

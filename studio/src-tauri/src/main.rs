@@ -2744,6 +2744,8 @@ fn main() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
             appimage_webkit::missing_media_codec_packages,
+            #[cfg(windows)]
+            window_visibility::main_window_covered,
             #[cfg(target_os = "linux")]
             linux_speech::linux_system_voice_available,
             #[cfg(target_os = "linux")]

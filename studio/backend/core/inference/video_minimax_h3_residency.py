@@ -48,6 +48,7 @@ def h3_phase_need_gb(
     height: int,
     num_frames: int,
     *,
+    reference_volume: float = 0.0,
     te_streamed_gb: float,
     fragmentation: bool = True,
     top_gb: float = 0.0,
@@ -66,6 +67,11 @@ def h3_phase_need_gb(
     activations = per * volume
     slack = H3_FRAGMENTATION_FRACTION if fragmentation else 0.0
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
+    if reference_volume > 0:
+        # Rows of the denoiser's sequence too (h3_reference_mpixel_frames); the decode does not carry them. The refusal
+        # floor asks only for their bare activations, so a clip that may just fit still runs.
+        carried = per * float(reference_volume) * (1.0 + slack)
+        denoise += carried if fragmentation else max(0.0, carried - H3_PHASE_OVERHEAD_GB)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
     decode = max(
@@ -77,6 +83,25 @@ def h3_phase_need_gb(
     # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
     decode = max(decode, sol_decode_need_gb(width, height, num_frames))
     return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
+
+
+def h3_references_set_floor(
+    width: int, height: int, num_frames: int, reference_volume: float
+) -> bool:
+    """True when the references raise the refusal floor above the decode, so fewer of them would lower it."""
+
+    def floor(volume: float) -> float:
+        return h3_phase_need_gb(
+            width,
+            height,
+            num_frames,
+            reference_volume = volume,
+            te_streamed_gb = 0.0,
+            fragmentation = False,
+            top_gb = H3_TOP_LEVEL_GB,
+        )
+
+    return floor(reference_volume) > floor(0.0)
 
 
 def _tensor_bytes(tensor: Any) -> int:
@@ -490,7 +515,7 @@ def h3_defer_resident_pin_enabled() -> bool:
 # Partial fits too (24 GB cards): only the blocks that stay streamed are pinned. Pinning all 20.4 GB first and releasing
 # the resident 12.5 GB after made the load the host-RAM peak of the whole run. "0" = pin every block up front.
 H3_DEFER_PARTIAL_PIN_ENV = "UNSLOTH_H3_DEFER_PARTIAL_PIN"
-# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip.
+# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip, unless the PC is short of RAM.
 H3_DEFER_PARTIAL_MIN_BYTES = 8_000_000_000
 # Pin-deferred blocks upload through diffusion_fast_load's bounded pinned ring (8 readers, exact bytes) instead of one
 # pageable copy per tensor. "0" = per-tensor copies.
@@ -510,11 +535,23 @@ def _on_rocm() -> bool:
     return is_rocm_torch(torch)
 
 
+def _defer_partial_min_bytes() -> int:
+    """On a small PC the up-front pin stops at its budget before the last blocks, which then stream unpinned."""
+    from .video_minimax_h3 import H3_RELEASED_SET_MIN_GB, h3_small_host
+
+    try:
+        small = h3_small_host()
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the up-front pin
+        small = False
+    least = H3_DEFER_PARTIAL_MIN_BYTES
+    return min(least, int(H3_RELEASED_SET_MIN_GB * 1e9)) if small else least
+
+
 def h3_deferred_prefix(
     top_bytes: int, block_bytes: list, budget_bytes: int
 ) -> Optional[tuple[int, int]]:
     """(blocks, bytes with the top-level group) a pin deferral covers within ``budget_bytes``: every block, or a
-    resident prefix of at least ``H3_DEFER_PARTIAL_MIN_BYTES``; None keeps the up-front pin."""
+    resident prefix of at least ``_defer_partial_min_bytes``; None keeps the up-front pin."""
     left = int(budget_bytes) - int(top_bytes)
     if left < 0 or not block_bytes:
         return None
@@ -524,7 +561,7 @@ def h3_deferred_prefix(
         n += 1
     held = sum(block_bytes[:n])
     if n < len(block_bytes) and (
-        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES or _on_rocm()
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < _defer_partial_min_bytes() or _on_rocm()
     ):
         return None
     return n, int(top_bytes) + held

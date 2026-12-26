@@ -16,6 +16,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from method_to_wrap_by_path import method_to_wrap
+
 torch = pytest.importorskip("torch")
 
 RL_PY = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
@@ -31,6 +33,7 @@ def _lift(
     if parent is not None:
         scope = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == parent)
     node = next(n for n in ast.walk(scope) if isinstance(n, ast.FunctionDef) and n.name == name)
+    namespace.setdefault("method_to_wrap", method_to_wrap)
     exec(compile(ast.Module(body = [node], type_ignores = []), str(RL_PY), "exec"), namespace)
     return namespace[name]
 

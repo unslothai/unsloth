@@ -8,7 +8,13 @@ from __future__ import annotations
 import os
 import re
 
-from core.inference.context_window import estimate_messages_tokens_dense, group_turns
+from core.inference.context_window import (
+    _without_named_lines,
+    estimate_messages_tokens_dense,
+    goes_on_from_notes,
+    newest_users_group,
+    window_groups,
+)
 from core.inference.mcp_images import _is_image_turn_note
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
@@ -79,8 +85,8 @@ LATIN = "A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02c1\u1e00-\u1eff"
 
 
 def _text_of(message: dict) -> str:
-    # without Studio's date note: it pads a short first turn past the bar and is no instruction.
-    content = message.get("content")
+    # without Studio's date note and named lines: they pad a short turn past the bar and are no instruction.
+    content = _without_named_lines(message.get("content"))
     if isinstance(content, str):
         return strip_current_date_update_note(content)
     if isinstance(content, list):
@@ -106,7 +112,7 @@ def _has_non_text_part(message: dict) -> bool:
 
 def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
     """Whether a user message is an instruction rather than a nudge to keep going."""
-    if message.get("role") != "user":
+    if message.get("role") != "user" or goes_on_from_notes(message):
         return False
     if _has_non_text_part(message):
         return True
@@ -174,16 +180,9 @@ def pinned_instruction_ids(
     if ceiling <= 0:
         return set()
 
-    turns = group_turns(messages)
+    turns = window_groups(messages)
     # The window already protects the newest user group, and recall replaces that dict anyway.
-    newest_user = next(
-        (
-            index
-            for index in range(len(turns) - 1, -1, -1)
-            if any(m.get("role") == "user" for m in turns[index])
-        ),
-        None,
-    )
+    newest_user = newest_users_group(turns)
 
     pinned: set[int] = set()
     spent = 0

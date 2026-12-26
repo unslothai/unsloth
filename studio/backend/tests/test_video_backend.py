@@ -2120,18 +2120,19 @@ def test_load_installs_the_vae_sync_on_mps(fake_runtime, monkeypatch, device, ho
         raising = False,
     )
     monkeypatch.setattr("core.inference.diffusion_device.mps_synchronize", lambda: syncs.append(1))
-    monkeypatch.setattr(
-        "core.inference.video.resolve_diffusion_device_target",
-        lambda: DiffusionDeviceTarget(
-            device = device,
-            dtype = torch.bfloat16,
-            backend = device,
-            vendor = None,
-            supports_model_cpu_offload = False,
-            supports_default_torch_compile = False,
-            supports_pinned_transfer = False,
-        ),
+    target = DiffusionDeviceTarget(
+        device = device,
+        dtype = torch.bfloat16,
+        backend = device,
+        vendor = None,
+        supports_model_cpu_offload = False,
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
     )
+    for module in ("video", "diffusion_device"):
+        monkeypatch.setattr(
+            f"core.inference.{module}.resolve_diffusion_device_target", lambda: target
+        )
     # device="mps" reads host free RAM; pin a roomy pool so the result is load-independent.
     monkeypatch.setattr(
         "core.inference.video.settled_snapshot_device_memory",
@@ -2451,6 +2452,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
 
 
 def test_video_status_family_capabilities_are_probed_once(monkeypatch):
+    from core.inference import diffusion_device, video_families
     from utils.hardware import hardware as hw
 
     detection = threading.Event()
@@ -2463,13 +2465,13 @@ def test_video_status_family_capabilities_are_probed_once(monkeypatch):
         types.SimpleNamespace(name = "minimax-h3", modular_workflow = True),
     )
     monkeypatch.setattr(
-        video_module,
+        video_families,
         "pipeline_available_video_families",
         lambda *, device: calls.append(device) or available,
     )
     resolves = []
     monkeypatch.setattr(
-        video_module,
+        diffusion_device,
         "resolve_diffusion_device_target",
         lambda: resolves.append(1) or types.SimpleNamespace(device = "cpu"),
     )
@@ -8869,9 +8871,8 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
             return self.inner.seek(*args, **kwargs)
 
         def decode(self, *args, **kwargs):
-            media_type = "video" if "video" in kwargs else "audio"
             for frame in self.inner.decode(*args, **kwargs):
-                self.decoded[media_type] += 1
+                self.decoded["video" if isinstance(frame, av.VideoFrame) else "audio"] += 1
                 yield frame
 
         def __enter__(self):
@@ -8881,6 +8882,7 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
         def __exit__(self, *args):
             return self.inner.__exit__(*args)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in counts decode()
     monkeypatch.setattr(av, "open", _CountingContainer)
     frames, waveform, sample_rate = decode_h3_reference_video(
         blob,
@@ -9263,6 +9265,7 @@ def test_h3_reference_video_falls_back_when_timestamps_are_missing(monkeypatch):
         def __exit__(self, *exc):
             return self._container.__exit__(*exc)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in replaces decode()
     monkeypatch.setattr(av, "open", lambda *a, **k: _PtsLess(real_open(*a, **k)))
 
     frames, _, _ = h3.decode_h3_reference_video(
@@ -15802,8 +15805,18 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
     # Like the image backend: inside the load an unknown name only aborted the speed layer and ran it unoptimised.
     import threading
 
-    started = []
-    monkeypatch.setattr(threading, "Thread", lambda *a, **k: started.append(1))
+    started, caller, real_thread = [], threading.get_ident(), threading.Thread
+
+    def thread(*args, **kwargs):
+        # Background work left by an earlier test may start its own threads meanwhile.
+        if threading.get_ident() != caller:
+            return real_thread(*args, **kwargs)
+        started.append(kwargs.get("name") or kwargs.get("target"))
+        return types.SimpleNamespace(start = lambda: None)
+
+    # Every begin_load ends with this; it starts a thread when an earlier test still owes an idle collection.
+    monkeypatch.setattr(video_module.diffusion_gc_settle, "schedule_settle", lambda: None)
+    monkeypatch.setattr(threading, "Thread", thread)
     with pytest.raises(ValueError, match = "Unsupported attention_backend"):
         VideoBackend().begin_load(
             "Wan-AI/Wan2.2-TI2V-5B-Diffusers", attention_backend = "_native_bogus"
@@ -16021,3 +16034,47 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     assert seen == ([("ltx-2.5", None)] if offered else [])
     assert early == ([None] if prebuilt else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
+
+
+@pytest.mark.parametrize(
+    "name, weights_say, offered",
+    [
+        ("ltx-2.3-22b-distilled-Q4_K_M.gguf", None, True),
+        ("ltx-2.3-22b-dev-Q4_K_M.gguf", None, False),
+        ("my-ltx.gguf", None, False),
+        ("my-ltx.gguf", "distilled", True),
+        ("distilled/my-ltx.gguf", "dev", False),
+    ],
+)
+def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, name, weights_say, offered
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8, video_ltx2
+
+    monkeypatch.setattr(video_ltx2, "ltx23_checkpoint_variant", lambda _path: weights_say)
+
+    seen: list = []
+    early: list = []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "install", lambda _dit, fam, *_a, **_kw: seen.append(fam.name) or 480
+    )
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "early_build_spec", lambda fam, *_a: early.append(fam.name)
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    (tmp_path / name).parent.mkdir(exist_ok = True)
+    (tmp_path / name).write_bytes(b"weights")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = name,
+        base_repo = "Lightricks/LTX-2",
+        family_override = "ltx-2",
+        _load_token = backend._load_token,
+    )
+    assert status["loaded"] is True
+    assert seen == early == (["ltx-2"] if offered else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
+    assert diffusion_gguf_w8a8.FAMILIES >= {"ltx-2", "ltx-2.5"}

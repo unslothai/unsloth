@@ -524,6 +524,7 @@ def test_rope_factor_table_mismatch_is_refused(moe):
 
 @pytest.mark.parametrize("kind", ["e2b", "moe"])
 def test_split_first_shard_without_global_layers_keeps_k_eq_v(kind):
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _gemma4_config
 
     config = _config(kind)

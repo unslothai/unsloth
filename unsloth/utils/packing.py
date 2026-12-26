@@ -689,6 +689,11 @@ def per_document_packing_blocker(config) -> Optional[str]:
     return None
 
 
+def relayout_shares_graphs() -> bool:
+    """Lay rows out so that batches of other lengths reuse the compiled graphs (UNSLOTH_RELAYOUT_SHARE_GRAPHS=0: off)."""
+    return os.environ.get("UNSLOTH_RELAYOUT_SHARE_GRAPHS", "1") != "0"
+
+
 def relayout_groups(
     lengths,
     budget,
@@ -712,7 +717,21 @@ def relayout_groups(
         group.append(k)
     if group:
         groups.append(group)
+    # torch.compile builds a second set of graphs for one-row batches: let a leftover single document take a row
+    # from the groups before it (3 + 1 -> 2 + 2). None of them grows past the budget.
+    if len(groups) > 1 and len(groups[-1]) == 1 and len(groups[0]) > 1 and relayout_shares_graphs():
+        donor = next((k for k in range(len(groups) - 2, -1, -1) if len(groups[k]) > 2), None)
+        if donor is not None:
+            for k in range(donor, len(groups) - 1):
+                groups[k + 1].insert(0, groups[k].pop())
     return [sorted(g) for g in groups]
+
+
+def report_relayout(model, lengths, groups):
+    """Tell the gradient checkpointing planner how many padded tokens this forward's document groups hold."""
+    hook = getattr(model, "_unsloth_on_relayout", None)
+    if hook is not None:
+        hook(sum(len(group) * max(lengths[k] for k in group) for group in groups))
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:

@@ -112,6 +112,7 @@ def applies(
     memory_mode: Optional[str] = None,
 ) -> bool:
     from .diffusion_memory import keeps_denoiser_streamed
+    from .host_pinning import rocm_is_integrated
     return (
         residency_enabled()
         and not keeps_denoiser_streamed(memory_mode)
@@ -123,6 +124,8 @@ def applies(
         )
         and offload_policy in RESIDENT_POLICIES
         and str(device or "").startswith("cuda")
+        # its GPU copy and the one kept in RAM would be the same memory twice
+        and not rocm_is_integrated(device)
     )
 
 
@@ -487,6 +490,7 @@ def _open_window(module: Any, dev: Any) -> Any:
     stale = getattr(module, "_unsloth_video_window", None)
     if stale is not None:
         close_window(stale[0], stale[1])
+    module._unsloth_video_skipped_peak = None
     module._unsloth_video_window = (dev, open_window(dev))
     before = _capture_generation(dev)
     graphs = _live_graphs(dev)
@@ -537,6 +541,7 @@ def discard_request(pipe: Any) -> None:
         return
     try:
         module._unsloth_video_pending = None
+        module._unsloth_video_skipped_peak = None
         module._unsloth_video_pre_extra = None
         module._unsloth_video_pre_pad = None
         module._unsloth_video_decode_room = None
@@ -701,6 +706,37 @@ def _stream_window_pad(pipe: Any) -> Optional[int]:
         return None
 
 
+# Set by a request that skipped LTX's text connectors (``diffusion_prompt_cache``): MiB its peak would have reached.
+_SKIPPED_PEAK_ATTR = "_unsloth_video_skipped_peak"
+
+
+def peak_so_far_mib(pipe: Any) -> Optional[int]:
+    """The armed request's peak above its start until now; None when nothing is measured."""
+    pending = getattr(getattr(pipe, "transformer", None), "_unsloth_video_pending", None)
+    if pending is None:
+        return None
+    try:
+        import torch
+        _work, start, dev = pending
+        return max(0, (int(torch.cuda.max_memory_allocated(dev)) - int(start)) >> 20)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def carry_skipped_peak(pipe: Any, mib: Optional[int]) -> None:
+    """This request skips a phase that peaked at ``mib`` when it ran: its recorded peak must still cover a request that
+    runs it. Unknown: nothing is recorded."""
+    module = getattr(pipe, "transformer", None)
+    if getattr(module, "_unsloth_video_pending", None) is None:
+        return
+    if mib is None:
+        discard_request(pipe)
+        return
+    module._unsloth_video_skipped_peak = max(
+        int(mib), int(getattr(module, _SKIPPED_PEAK_ATTR, None) or 0)
+    )
+
+
 def prepare_decode(pipe: Any, *, logger: Any = None) -> int:
     """Record the denoise peak, then stream lent groups again so the decode sees the whole-request fit. Never raises."""
     module = getattr(pipe, "transformer", None)
@@ -714,6 +750,7 @@ def prepare_decode(pipe: Any, *, logger: Any = None) -> int:
         if getattr(module, "_unsloth_video_pre_extra", None) is not None:
             return 0  # this request's decode already started (a second decoder)
         pre = (int(torch.cuda.max_memory_allocated(dev)) - int(start)) >> 20
+        pre = max(pre, int(getattr(module, _SKIPPED_PEAK_ATTR, None) or 0))
         # published by record_request_peak once the window is known not to overlap another render
         module._unsloth_video_pre_extra = max(0, pre)
         # on the streamed baseline, as the whole-request peak: sized at the denoise's placement, before the return
@@ -763,6 +800,8 @@ def record_request_peak(pipe: Any, *, logger: Any = None) -> Optional[int]:
         module._unsloth_video_pending = None
         work, start, dev = pending
         extra = (int(torch.cuda.max_memory_allocated(dev)) - int(start)) >> 20
+        extra = max(extra, int(getattr(module, _SKIPPED_PEAK_ATTR, None) or 0))
+        module._unsloth_video_skipped_peak = None
         pre = getattr(module, "_unsloth_video_pre_extra", None)
         pre_pad = getattr(module, "_unsloth_video_pre_pad", None)
         module._unsloth_video_pre_extra = None

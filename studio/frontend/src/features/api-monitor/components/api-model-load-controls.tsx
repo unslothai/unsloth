@@ -1,3 +1,4 @@
+import { steady } from "@/lib/steady";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -195,7 +196,7 @@ function toModelOptions(
   }));
 }
 
-export function ApiModelLoadControls({
+export const ApiModelLoadControls = steady(function ApiModelLoadControls({
   runtime,
   activeModel,
   residencyKey,
@@ -373,6 +374,7 @@ export function ApiModelLoadControls({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels: NO_EXTERNAL_MODELS,
       onPick: (value, meta) => {
         handlePick(value, meta);
@@ -456,4 +458,4 @@ export function ApiModelLoadControls({
       ) : null}
     </div>
   );
-}
+}, ["onSettled", "onUnloadActive", "onConfigRequestAdopted", "onEjectAll"]);
