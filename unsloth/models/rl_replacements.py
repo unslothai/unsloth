@@ -2466,7 +2466,6 @@ def _unsloth_seq_packing_shape_noise(model, result, ref, cmask):
 
 
 def _unsloth_seq_packing_rows_agree(result, ref, cmask):
-    """True when no whole row moved: a leak, wrong positions or a missing window move most tokens of a row."""
     live = cmask > 0
     if int(live.sum()) < 64:
         return False
@@ -2489,10 +2488,7 @@ def _unsloth_seq_packing_rounding(
     cmask,
     autocast = None,
 ):
-    """True when a failed packing self-verify is rounding: no row moved as a whole, and the texts of the packed row
-    do not see each other, which the gradients show exactly. A deep bf16 mixture of experts puts single tokens
-    several nats apart: gpt-oss-20b on an RTX 3090 up to 4.1 for one row scored twice, 6.9 packed against alone.
-    UNSLOTH_GRPO_PACKING_ROUNDING=0 disables."""
+    """Rounding, not a leak: bf16 MoE moves single tokens several nats (gpt-oss-20b: 6.9 packed against alone)."""
     import os
 
     if os.environ.get("UNSLOTH_GRPO_PACKING_ROUNDING", "1").strip().lower() in (
@@ -2508,7 +2504,6 @@ def _unsloth_seq_packing_rounding(
 
         if not _unsloth_seq_packing_rows_agree(result, ref, cmask):
             return False
-        # The fullest bin: every bin runs through the same attention.
         lo, hi = max(
             bins or [(0, len(lengths))], key = lambda b: sum(1 for n in lengths[b[0] : b[1]] if n > 0)
         )

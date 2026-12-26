@@ -740,7 +740,6 @@ _UNCOMPILED_ROW_MAX_TOKENS = 2048
 
 
 def _uncompiled_scores_are_dense(model) -> bool:
-    """Whether this model's attention, run uncompiled, holds tokens x tokens scores per head."""
     config = getattr(model, "config", None)
     return (
         getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES
@@ -768,8 +767,6 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
         return None  # nothing compiles
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
-        # The two shortest rows with something to score, and more while the noise rules below lack their 64 tokens: a
-        # leak shows there too, and the compiled check that follows scores the whole batch.
         scored_first = sorted(keep, key = lambda i: (targets[i] < 1, len(rows[i])))
         taken = 2
         while taken < len(keep) and sum(targets[i] for i in scored_first[:taken]) < 64:
@@ -833,9 +830,7 @@ def packed_texts_stay_apart(
     lengths,
     autocast = None,
 ) -> bool:
-    """Whether the scores of a packed row's texts depend on their own tokens only. A gradient of exactly 0 at another
-    text's tokens says so without rounding: comparing scores cannot, because the experts of a mixture of experts round
-    a text differently when their other tokens change."""
+    """Whether texts see only their own tokens, read from exact-zero gradients, since MoE rounding moves scores."""
     if len(lengths) < 2 or (
         torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
     ):
@@ -844,7 +839,6 @@ def packed_texts_stay_apart(
     sizes = torch.tensor(lengths, device = device)
     text = torch.arange(len(lengths), device = device).repeat_interleave(sizes)
     positions = torch.cat([torch.arange(n, device = device) for n in lengths])[None]
-    # The last text and every second one before it are scored, so each of them has an unscored neighbour.
     scored = torch.arange(len(lengths), device = device) % 2 == (len(lengths) - 1) % 2
     embedded = []
 
@@ -920,7 +914,6 @@ def _last_token_of_every_layer(model, layers, **inputs):
 
 
 def _input_device(model):
-    """The device of the token ids. An embedding kept in RAM (offload_embedding) hands its output to the GPU itself."""
     device = model.get_input_embeddings().weight.device
     if device.type != "cpu":
         return device
@@ -977,7 +970,7 @@ def packed_rows_keep_window(model) -> bool:
             alone = last_token(0, 0)
             before = last_token(first, first + outside)
             inside = last_token(first + outside, first + outside + edge)
-            # The probe before this one runs in evaluation only, where such a model may keep documents apart by itself.
+            # Own attention may mix documents, so the first document must not move the last token.
             other = last_token(0, first) if own_attention else alone
         before, inside, other = (
             (x - alone).abs().amax(-1).tolist() for x in (before, inside, other)
@@ -1010,8 +1003,7 @@ def _flash_takes_window(config, device, dtype) -> bool:
     if not torch.backends.cuda.flash_sdp_enabled():
         return False
     if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
-        # gpt-oss was measured faster over flex attention too, but only in bfloat16 on NVIDIA cards that have flash
-        # attention. ROCm would compile again for every new length.
+        # Measured faster only in bfloat16 on NVIDIA cards with flash attention; ROCm recompiles for each length.
         return (
             device.type == "cuda"
             and torch.version.hip is None

@@ -305,7 +305,6 @@ def test_rloo_packing_kill_holds_for_later_chunks(monkeypatch):
 
 
 def test_rloo_check_for_rounding_asks_for_hidden_states(monkeypatch):
-    """Logits of the whole vocabulary could run out of memory, which reads as a leak."""
     seen = []
 
     def rounding(*args):

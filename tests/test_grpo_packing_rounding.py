@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed batch that fails its check on single tokens stays packed only if its texts provably do not see each other."""
-
 import inspect
 import sys
 from pathlib import Path
@@ -44,7 +42,6 @@ def test_gradients_tell_whether_texts_see_each_other(name, mixes, packing_module
     random = torch.get_rng_state()
     ids = torch.randint(3, 200, (1, sum(LENGTHS)), generator = torch.Generator().manual_seed(1))
     assert window._packing().packed_texts_stay_apart(model, ids, LENGTHS) is not mixes
-    # The check leaves no trace: gradients, hooks and the random state are as before.
     assert all(p.grad is kept[n] and bool((p.grad == 2).all()) for n, p in model.named_parameters())
     assert not model.get_input_embeddings()._forward_hooks
     assert torch.equal(torch.get_rng_state(), random)

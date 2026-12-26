@@ -169,7 +169,7 @@ def test_models_that_stay_padded(packing_module):
     assert keeps(_tiny("gemma3")) is True
     assert keeps(_tiny("gemma3", impl = "eager")) is False
     model = _tiny("gemma3")
-    model.config.model_type = "gemma2"  # its own attention
+    model.config.model_type = "gemma2"
     assert keeps(model) is False
     model = _tiny("gemma3")
     model.config.sliding_window = None
@@ -298,7 +298,6 @@ def test_the_first_packed_batch_is_compared_before_anything_compiles(packing_mod
 def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
     fault, packing_module, monkeypatch
 ):
-    """Its attention takes another path in training than in evaluation, and GRPO runs both."""
     monkeypatch.setattr(_packing(), "_flash_takes_window", lambda *args: True, raising = False)
     model = _tiny("gpt_oss", impl = "eager")
     attention = model.model.layers[0].self_attn
@@ -326,7 +325,6 @@ def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
 
 
 def _mixes_documents(attention, when):
-    """The attention of an unsloth_zoo that knows no document borders."""
     forward = attention.forward
 
     def mixing(
@@ -394,7 +392,6 @@ def test_gpt_oss_packs_long_rows_only_on_cards_where_it_was_measured(
     packing, model = _packing(), _tiny("gpt_oss", impl = "eager")
     dtype = card.get("dtype", torch.bfloat16)
     assert packing._flash_takes_window(model.config, torch.device("cuda:0"), dtype) is packs
-    # The whole way: only the card is pretended, the check of the window runs on the CPU.
     takes = packing._flash_takes_window
     monkeypatch.setattr(
         packing,
@@ -409,14 +406,13 @@ def test_gpt_oss_packs_long_rows_only_on_cards_where_it_was_measured(
     "impl, targets, longest",
     [
         ("flex_attention", [40, 33, 30, 34], 79),
-        ("flex_attention", [40, 9, 30, 8], 222),  # two rows have too few tokens to tell noise
+        ("flex_attention", [40, 9, 30, 8], 222),
         ("sdpa", [40, 33, 30, 34], 222),
     ],
 )
 def test_the_uncompiled_check_packs_few_rows_when_its_scores_are_dense(
     impl, targets, longest, packing_module, monkeypatch
 ):
-    """Uncompiled flex attention holds tokens x tokens scores: four long rows in one took more memory than training."""
     monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     packing, model = _packing(), _tiny("mistral")
     model.config._attn_implementation = impl
@@ -434,7 +430,7 @@ def test_the_uncompiled_check_packs_few_rows_when_its_scores_are_dense(
         asked.append(input_ids.shape[1])
         logits = torch.zeros(1, input_ids.shape[1], 4)
         if packed_seq_lengths is not None:
-            logits[0, -3] = 2.0  # one rounded token must not refuse the batch
+            logits[0, -3] = 2.0
         return types.SimpleNamespace(logits = logits)
 
     rows = [torch.arange(n) for n in (90, 41, 53, 38)]
