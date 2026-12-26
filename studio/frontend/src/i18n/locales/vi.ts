@@ -9442,6 +9442,13 @@ export const vi = {
       videoGen: "Tạo video",
       multilingual: "Đa ngôn ngữ",
     },
+    rename: {
+      title: "Đổi tên mô hình",
+      description: "Thay đổi tên hiển thị trong bộ chọn mô hình và ô tin nhắn. ID và tệp của mô hình vẫn giữ nguyên.",
+      field: "Tên hiển thị",
+      reset: "Dùng tên gốc",
+      failed: "Không thể lưu tên",
+    },
     row: {
       actions: "Thao tác cho {name}",
       moreOptions: "Tùy chọn khác cho {name}",
@@ -9454,6 +9461,7 @@ export const vi = {
       removeFavoriteNamed: "Xóa {name} khỏi yêu thích",
       eject: "Gỡ",
       runSettings: "Cài đặt chạy",
+      rename: "Đổi tên",
       openModelCard: "Mở thẻ mô hình",
       modelSettings: "Cài đặt mô hình",
       modelInfo: "Thông tin mô hình",

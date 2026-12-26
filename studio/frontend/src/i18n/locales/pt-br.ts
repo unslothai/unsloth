@@ -9081,6 +9081,13 @@ export const ptBR = {
       videoGen: "Geração de vídeo",
       multilingual: "Multilíngue",
     },
+    rename: {
+      title: "Renomear modelo",
+      description: "Muda o nome mostrado no seletor de modelos e na caixa de mensagem. O ID e os arquivos do modelo continuam os mesmos.",
+      field: "Nome de exibição",
+      reset: "Usar o nome original",
+      failed: "Não foi possível salvar o nome",
+    },
     row: {
       actions: "Ações de {name}",
       moreOptions: "Mais opções para {name}",
@@ -9093,6 +9100,7 @@ export const ptBR = {
       removeFavoriteNamed: "Remover {name} dos favoritos",
       eject: "Ejetar",
       runSettings: "Configurações de execução",
+      rename: "Renomear",
       openModelCard: "Abrir o card do modelo",
       modelSettings: "Configurações do modelo",
       modelInfo: "Informações do modelo",

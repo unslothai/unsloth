@@ -9463,6 +9463,13 @@ export const cs = {
       videoGen: "Generování videa",
       multilingual: "Vícejazyčný",
     },
+    rename: {
+      title: "Přejmenovat model",
+      description: "Změní název zobrazený ve výběru modelu a v poli zprávy. ID a soubory modelu zůstanou stejné.",
+      field: "Zobrazovaný název",
+      reset: "Použít původní název",
+      failed: "Název se nepodařilo uložit",
+    },
     row: {
       actions: "Akce pro {name}",
       moreOptions: "Další možnosti pro {name}",
@@ -9475,6 +9482,7 @@ export const cs = {
       removeFavoriteNamed: "Odebrat {name} z oblíbených",
       eject: "Uvolnit",
       runSettings: "Nastavení spuštění",
+      rename: "Přejmenovat",
       openModelCard: "Otevřít kartu modelu",
       modelSettings: "Nastavení modelu",
       modelInfo: "Informace o modelu",

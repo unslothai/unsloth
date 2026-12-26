@@ -9111,6 +9111,13 @@ export const he = {
       videoGen: "יצירת וידאו",
       multilingual: "רב-לשוני",
     },
+    rename: {
+      title: "שינוי שם המודל",
+      description: "משנה את השם שמוצג בבורר המודלים ובתיבת ההודעה. המזהה והקבצים של המודל לא משתנים.",
+      field: "שם תצוגה",
+      reset: "שימוש בשם המקורי",
+      failed: "לא ניתן היה לשמור את השם",
+    },
     row: {
       actions: "פעולות עבור {name}",
       moreOptions: "אפשרויות נוספות עבור {name}",
@@ -9123,6 +9130,7 @@ export const he = {
       removeFavoriteNamed: "הסר את {name} מהמועדפים",
       eject: "הוצא",
       runSettings: "הגדרות ההרצה",
+      rename: "שינוי שם",
       openModelCard: "פתח את כרטיס המודל",
       modelSettings: "הגדרות המודל",
       modelInfo: "מידע על המודל",

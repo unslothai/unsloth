@@ -146,6 +146,13 @@ export {
 } from "./components/model-selector/fit-verdict";
 export type { PickerFitStatus } from "./components/model-selector/media-picker-fit";
 export { pinDropAnchor } from "./components/model-selector/pinned-models";
+export {
+  hydrateModelDisplayNames,
+  MODEL_DISPLAY_NAME_MAX,
+  modelDisplayNameOf,
+  normalizeModelDisplayName,
+  useModelDisplayNamesStore,
+} from "./components/model-selector/model-display-names";
 export { usePinnedRowDrag } from "./components/model-selector/use-pinned-row-drag";
 export { describeVariantListingError } from "./components/model-selector/variant-listing-error";
 export { pickerOrderedGgufVariants } from "./components/model-selector/variant-order";

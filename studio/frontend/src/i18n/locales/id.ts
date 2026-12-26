@@ -9449,6 +9449,13 @@ export const id = {
       videoGen: "Pembuatan video",
       multilingual: "Multibahasa",
     },
+    rename: {
+      title: "Ganti nama model",
+      description: "Mengubah nama yang ditampilkan di pemilih model dan kotak pesan. ID dan file model tetap sama.",
+      field: "Nama tampilan",
+      reset: "Gunakan nama asli",
+      failed: "Nama tidak dapat disimpan",
+    },
     row: {
       actions: "Tindakan {name}",
       moreOptions: "Opsi lainnya untuk {name}",
@@ -9461,6 +9468,7 @@ export const id = {
       removeFavoriteNamed: "Hapus {name} dari favorit",
       eject: "Lepas",
       runSettings: "Pengaturan jalankan",
+      rename: "Ganti nama",
       openModelCard: "Buka kartu model",
       modelSettings: "Pengaturan model",
       modelInfo: "Info model",

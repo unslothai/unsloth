@@ -9051,6 +9051,13 @@ export const hi = {
       videoGen: "वीडियो जनरेशन",
       multilingual: "बहुभाषी",
     },
+    rename: {
+      title: "मॉडल का नाम बदलें",
+      description: "मॉडल पिकर और संदेश बॉक्स में दिखने वाला नाम बदलता है। मॉडल की ID और फ़ाइलें वही रहती हैं।",
+      field: "दिखने वाला नाम",
+      reset: "मूल नाम इस्तेमाल करें",
+      failed: "नाम सहेजा नहीं जा सका",
+    },
     row: {
       actions: "{name} की कार्रवाइयाँ",
       moreOptions: "{name} के और विकल्प",
@@ -9063,6 +9070,7 @@ export const hi = {
       removeFavoriteNamed: "{name} को पसंदीदा से हटाएँ",
       eject: "इजेक्ट करें",
       runSettings: "रन सेटिंग्स",
+      rename: "नाम बदलें",
       openModelCard: "मॉडल कार्ड खोलें",
       modelSettings: "मॉडल सेटिंग्स",
       modelInfo: "मॉडल जानकारी",

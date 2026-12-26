@@ -9028,6 +9028,13 @@ export const ar = {
       videoGen: "توليد الفيديو",
       multilingual: "متعدد اللغات",
     },
+    rename: {
+      title: "إعادة تسمية النموذج",
+      description: "يغيّر الاسم المعروض في منتقي النماذج ومربع الرسالة. يبقى معرّف النموذج وملفاته كما هي.",
+      field: "الاسم المعروض",
+      reset: "استخدام الاسم الأصلي",
+      failed: "تعذّر حفظ الاسم",
+    },
     row: {
       actions: "إجراءات {name}",
       moreOptions: "خيارات إضافية لـ {name}",
@@ -9040,6 +9047,7 @@ export const ar = {
       removeFavoriteNamed: "إزالة {name} من المفضلة",
       eject: "إخراج",
       runSettings: "إعدادات التشغيل",
+      rename: "إعادة تسمية",
       openModelCard: "فتح بطاقة النموذج",
       modelSettings: "إعدادات النموذج",
       modelInfo: "معلومات النموذج",

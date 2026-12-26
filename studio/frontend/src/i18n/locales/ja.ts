@@ -8936,6 +8936,13 @@ export const ja = {
       videoGen: "動画生成",
       multilingual: "多言語",
     },
+    rename: {
+      title: "モデル名を変更",
+      description: "モデル選択とメッセージ欄に表示される名前を変更します。モデルの ID とファイルは変わりません。",
+      field: "表示名",
+      reset: "元の名前を使う",
+      failed: "名前を保存できませんでした",
+    },
     row: {
       actions: "{name} の操作",
       moreOptions: "{name} のその他のオプション",
@@ -8948,6 +8955,7 @@ export const ja = {
       removeFavoriteNamed: "{name} をお気に入りから削除",
       eject: "取り出す",
       runSettings: "実行設定",
+      rename: "名前を変更",
       openModelCard: "モデルカードを開く",
       modelSettings: "モデル設定",
       modelInfo: "モデル情報",

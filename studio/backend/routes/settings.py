@@ -2619,6 +2619,60 @@ def update_pinned_models(
     return _pinned_models_response()
 
 
+MODEL_DISPLAY_NAMES_SETTING_KEY = "model_picker_display_names"
+MAX_MODEL_DISPLAY_NAMES = 512
+_ModelDisplayName = Annotated[
+    str, StringConstraints(strip_whitespace = True, min_length = 1, max_length = 80)
+]
+
+
+class ModelDisplayNamesPayload(BaseModel):
+    """Only the models sent change; null brings back the original name."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    names: dict[_PinKey, Optional[_ModelDisplayName]] = Field(max_length = MAX_MODEL_DISPLAY_NAMES)
+
+
+class ModelDisplayNamesResponse(BaseModel):
+    names: dict[str, str] = {}
+
+
+def _clean_model_display_names(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(v, str) and v}
+
+
+@_account_settings_router.get("/model-display-names", response_model = ModelDisplayNamesResponse)
+def get_model_display_names(
+    current_subject: str = Depends(get_current_subject),
+) -> ModelDisplayNamesResponse:
+    """Per-account names the model picker shows instead of a model's own. Never an identifier."""
+    from storage.studio_db import get_app_setting
+    return ModelDisplayNamesResponse(
+        names = _clean_model_display_names(get_app_setting(MODEL_DISPLAY_NAMES_SETTING_KEY, None))
+    )
+
+
+@_account_settings_router.put("/model-display-names", response_model = ModelDisplayNamesResponse)
+def update_model_display_names(
+    payload: ModelDisplayNamesPayload, current_subject: str = Depends(get_current_subject)
+) -> ModelDisplayNamesResponse:
+    from storage.studio_db import compare_and_set_app_setting, get_app_setting
+
+    # Two tabs naming different models at once must both land.
+    for _ in range(20):
+        stored = get_app_setting(MODEL_DISPLAY_NAMES_SETTING_KEY, None)
+        names = {**_clean_model_display_names(stored), **payload.names}
+        names = {model: name for model, name in names.items() if name is not None}
+        if len(names) > MAX_MODEL_DISPLAY_NAMES:
+            raise HTTPException(status_code = 400, detail = "Too many renamed models.")
+        if compare_and_set_app_setting(MODEL_DISPLAY_NAMES_SETTING_KEY, stored, names):
+            return ModelDisplayNamesResponse(names = names)
+    raise HTTPException(status_code = 409, detail = "The names changed while saving. Try again.")
+
+
 def _diffusion_accelerator_fallback_response() -> DiffusionAcceleratorFallbackResponse:
     from core.inference.sd_cpp_backend import accelerator_runtime_failure_state
     return DiffusionAcceleratorFallbackResponse(**accelerator_runtime_failure_state())

@@ -9517,6 +9517,13 @@ export const nl = {
       videoGen: "Videogeneratie",
       multilingual: "Meertalig",
     },
+    rename: {
+      title: "Modelnaam wijzigen",
+      description: "Wijzigt de naam in de modelkiezer en het berichtvak. De ID en bestanden van het model blijven hetzelfde.",
+      field: "Weergavenaam",
+      reset: "Oorspronkelijke naam gebruiken",
+      failed: "De naam kon niet worden opgeslagen",
+    },
     row: {
       actions: "Acties voor {name}",
       moreOptions: "Meer opties voor {name}",
@@ -9529,6 +9536,7 @@ export const nl = {
       removeFavoriteNamed: "{name} uit favorieten verwijderen",
       eject: "Uitwerpen",
       runSettings: "Uitvoerinstellingen",
+      rename: "Naam wijzigen",
       openModelCard: "Modelkaart openen",
       modelSettings: "Modelinstellingen",
       modelInfo: "Modelinformatie",

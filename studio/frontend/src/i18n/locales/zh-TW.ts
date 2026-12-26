@@ -9045,6 +9045,13 @@ export const zhTW = {
       videoGen: "影片生成",
       multilingual: "多語言",
     },
+    rename: {
+      title: "重新命名模型",
+      description: "變更模型選擇器和輸入框中顯示的名稱。模型的 ID 和檔案維持不變。",
+      field: "顯示名稱",
+      reset: "使用原始名稱",
+      failed: "無法儲存名稱",
+    },
     row: {
       actions: "{name} 的動作",
       moreOptions: "{name} 的更多選項",
@@ -9057,6 +9064,7 @@ export const zhTW = {
       removeFavoriteNamed: "從我的最愛移除 {name}",
       eject: "退出",
       runSettings: "執行設定",
+      rename: "重新命名",
       openModelCard: "開啟模型資訊卡",
       modelSettings: "模型設定",
       modelInfo: "模型資訊",

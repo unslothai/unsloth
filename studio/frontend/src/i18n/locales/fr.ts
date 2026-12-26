@@ -9152,6 +9152,13 @@ export const fr = {
       videoGen: "Génération de vidéos",
       multilingual: "Multilingue",
     },
+    rename: {
+      title: "Renommer le modèle",
+      description: "Change le nom affiché dans le sélecteur de modèles et la zone de message. L'identifiant et les fichiers du modèle ne changent pas.",
+      field: "Nom affiché",
+      reset: "Utiliser le nom d'origine",
+      failed: "Impossible d'enregistrer le nom",
+    },
     row: {
       actions: "Actions pour {name}",
       moreOptions: "Plus d'options pour {name}",
@@ -9164,6 +9171,7 @@ export const fr = {
       removeFavoriteNamed: "Retirer {name} des favoris",
       eject: "Éjecter",
       runSettings: "Paramètres d'exécution",
+      rename: "Renommer",
       openModelCard: "Ouvrir la fiche du modèle",
       modelSettings: "Paramètres du modèle",
       modelInfo: "Infos du modèle",

@@ -9144,6 +9144,13 @@ export const th = {
       videoGen: "สร้างวิดีโอ",
       multilingual: "หลายภาษา",
     },
+    rename: {
+      title: "เปลี่ยนชื่อโมเดล",
+      description: "เปลี่ยนชื่อที่แสดงในตัวเลือกโมเดลและช่องข้อความ ID และไฟล์ของโมเดลยังคงเดิม",
+      field: "ชื่อที่แสดง",
+      reset: "ใช้ชื่อเดิม",
+      failed: "บันทึกชื่อไม่สำเร็จ",
+    },
     row: {
       actions: "การดำเนินการของ {name}",
       moreOptions: "ตัวเลือกเพิ่มเติมสำหรับ {name}",
@@ -9156,6 +9163,7 @@ export const th = {
       removeFavoriteNamed: "นำ {name} ออกจากรายการโปรด",
       eject: "นำออกจากหน่วยความจำ",
       runSettings: "การตั้งค่าการรัน",
+      rename: "เปลี่ยนชื่อ",
       openModelCard: "เปิดการ์ดโมเดล",
       modelSettings: "การตั้งค่าโมเดล",
       modelInfo: "ข้อมูลโมเดล",

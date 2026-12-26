@@ -2099,7 +2099,7 @@ test("hiding the star on small screens never strands Favorite", () => {
   );
   const menus =
     picker.match(
-      /<ModelRowMenu\s+ariaLabel=\{t\("composerModelPicker\.row\.moreOptions", \{ name: row\.label \}\)\}[\s\S]*?items=\{\[/g,
+      /<ModelRowMenu\s+ariaLabel=\{t\("composerModelPicker\.row\.moreOptions", \{ name: shownName\(row\) \}\)\}[\s\S]*?items=\{\[/g,
     ) ?? [];
   assert.equal(menus.length, 2);
   for (const menu of menus) {

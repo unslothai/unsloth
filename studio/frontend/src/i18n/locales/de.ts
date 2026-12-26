@@ -9143,6 +9143,13 @@ export const de = {
       videoGen: "Videogenerierung",
       multilingual: "Mehrsprachig",
     },
+    rename: {
+      title: "Modell umbenennen",
+      description: "Ändert den Namen in der Modellauswahl und im Eingabefeld. ID und Dateien des Modells bleiben gleich.",
+      field: "Anzeigename",
+      reset: "Ursprünglichen Namen verwenden",
+      failed: "Der Name konnte nicht gespeichert werden",
+    },
     row: {
       actions: "Aktionen für {name}",
       moreOptions: "Weitere Optionen für {name}",
@@ -9155,6 +9162,7 @@ export const de = {
       removeFavoriteNamed: "{name} aus Favoriten entfernen",
       eject: "Auswerfen",
       runSettings: "Ausführungseinstellungen",
+      rename: "Umbenennen",
       openModelCard: "Modellkarte öffnen",
       modelSettings: "Modelleinstellungen",
       modelInfo: "Modellinfo",
