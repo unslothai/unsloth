@@ -190,6 +190,8 @@ async function runHere(body: DiffusionGenerateRequest, stop: { asked: boolean })
 
 async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }): Promise<GalleryImage> {
   patch({ phase: "running" });
+  // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   let done = false;
   void (async () => {
     let told = false;
@@ -198,14 +200,14 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
       if (done) return;
       if (stop.asked && !told) {
         told = true;
-        await cancelConnectionImageGeneration().catch(() => undefined);
+        await cancelConnectionImageGeneration(undefined, id).catch(() => undefined);
       }
       const progress = await getGenerateProgress().catch(() => null);
       if (!done && progress?.active) patch({ progress });
     }
   })();
   try {
-    return (await generateDiffusionImage(body)).images[0];
+    return (await generateDiffusionImage(body, { id, more: false })).images[0];
   } catch (error) {
     throw stop.asked ? new Stopped() : error;
   } finally {
