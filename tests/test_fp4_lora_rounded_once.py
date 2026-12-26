@@ -141,3 +141,17 @@ def test_compiled_nvfp4_short_input_never_builds_the_16bit_weight(rows, monkeypa
     else:
         want = torch.addmm(torch.addmm(x[:1, :1], xa, B.t(), beta = 0, alpha = 0.5), x, dense.t())
     assert torch.equal(got, want)
+
+
+def test_mxfp4_direct_gradient_does_not_keep_the_16bit_weight(monkeypatch):
+    W, state, dense = _mxfp4(monkeypatch)
+    x, dy, A, B = _tensors(dense)
+    x.requires_grad_(True)
+    saved = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+        y = U.matmul_lora(x, W, state, A, B, 1.0)
+    assert not any(t.is_floating_point() and t.numel() == N * K for t in saved)
+    got = torch.autograd.grad(y, (x, A, B), dy)
+    want = torch.autograd.grad(U.matmul_lora(x, dense, None, A, B, 1.0), (x, A, B), dy)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol = 0.02, atol = 1e-4)

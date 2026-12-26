@@ -573,7 +573,10 @@ class Mxfp4PackedState:
 
     def _add(self, delta, X, forward):
         from ..kernels.utils import addmm_
-        if not (X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
+
+        # A direct gradient through X would keep the 16-bit weight until backward.
+        direct_grad = torch.is_grad_enabled() and X.requires_grad
+        if not direct_grad and not (X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
             try:
                 weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
                 return addmm_(delta, X, weight.t() if forward else weight)
