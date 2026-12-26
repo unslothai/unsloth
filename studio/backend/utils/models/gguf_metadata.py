@@ -42,6 +42,7 @@ _WANTED_GENERAL_KEYS: frozenset[str] = frozenset(
 
 
 _CacheKey = Tuple[str, int, int, int, int, int]
+# Failed parses are kept too, so a broken file is not retried each scan.
 _CACHE: Dict[tuple, Any] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX_ENTRIES = 1 << 15
@@ -83,6 +84,7 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
 
 
 def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
+    """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
     return _cached(_parse_gguf_header, path)
 
 
@@ -455,6 +457,7 @@ def _unpack(f, fmt: str) -> tuple:
 
 
 def read_gguf_counts(f) -> Tuple[int, int]:
+    """(tensors, key/value pairs). This and the readers below raise ValueError on a damaged or cut-off file."""
     magic, _version, tensor_count, kv_count = _unpack(f, "<IIQQ")
     if magic != _GGUF_MAGIC:
         raise ValueError("not a GGUF file")
