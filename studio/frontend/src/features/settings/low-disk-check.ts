@@ -54,7 +54,7 @@ function runCheck(): Promise<void> {
     try {
       notifier(level, disk);
     } catch {
-      // The crossing is already spent; swallow so a throwing notifier is not an unhandled rejection.
+      // Crossing already spent: swallow notifier throws to avoid an unhandled rejection.
     }
   })().finally(() => {
     inFlight = null;

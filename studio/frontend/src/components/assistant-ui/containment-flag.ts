@@ -30,7 +30,7 @@ export type ContainmentFlag = {
   ) => boolean;
 };
 
-/** Unset is the ship default; an unrecognised value deliberately is "off". */
+/** Unset means ship default; unknown values are deliberately "off". */
 export function defineContainmentFlag({
   attribute,
   global,
@@ -82,13 +82,14 @@ export function defineContainmentFlag({
         return true;
       } catch {
         // A hostile global must not fail startup: this runs before the first render.
+        // Runs before first render: hostile globals must not fail startup.
         return false;
       }
     },
   };
 }
 
-/** `readBuildFlag` must name its VITE_ variable literally for Vite. */
+/** `readBuildFlag` must spell out its VITE_ variable for Vite. */
 export function bindContainmentFlag(
   flag: ContainmentFlag,
   readBuildFlag: () => string | undefined,
