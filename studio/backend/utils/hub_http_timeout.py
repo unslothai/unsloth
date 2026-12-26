@@ -32,7 +32,6 @@ def _bound_read(request) -> None:
 
 
 def install() -> bool:
-    """False on the requests-based huggingface_hub 0.x, which has no client factory."""
     try:
         from huggingface_hub import set_client_factory
         from huggingface_hub.utils._http import default_client_factory

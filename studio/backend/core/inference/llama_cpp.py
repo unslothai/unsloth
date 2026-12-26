@@ -19726,7 +19726,7 @@ def _load_probe_memo_scope():
         ) = prev
 
 
-# In all, for one lookup, as long as a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
+# Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
 _COMPANION_LISTING_DEADLINE_S = 60.0
 _COMPANION_SIZE_TIMEOUT_S = 15.0
 
@@ -19747,7 +19747,7 @@ def _hub_read_with_deadline(
     def run() -> None:
         try:
             box["value"] = read()
-        except BaseException as exc:  # noqa: BLE001 - raised again in the caller
+        except BaseException as exc:  # noqa: BLE001
             box["error"] = exc
         finally:
             done.set()

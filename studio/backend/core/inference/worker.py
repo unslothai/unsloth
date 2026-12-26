@@ -2386,7 +2386,7 @@ def run_inference_process(
                 exc,
             )
 
-    # Imports huggingface_hub, which must come from the activated sidecar.
+    # install() imports huggingface_hub, which must come from the activated sidecar.
     from utils.hub_http_timeout import install as bound_hub_reads
 
     _hub_bounded = is_apple_silicon() and not _native_audio_worker

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Hub that takes a request and never answers must not hold a GGUF load, and a method without a drafter is named."""
-
 from __future__ import annotations
 
 import asyncio
@@ -194,7 +192,6 @@ def test_a_hub_that_let_the_first_listing_time_out_is_not_asked_again(monkeypatc
     assert model_config.list_gguf_variants(MUSE) == ([], True)
     assert model_config.detect_gguf_model_remote(MUSE) == MUSE_FILES[0]
     assert len(asked) == tries
-    # Without a cached copy the Hub decides, so it is asked.
     monkeypatch.setattr(model_config, "_list_gguf_variants_from_hf_cache", lambda repo: None)
     with pytest.raises(TimeoutError):
         model_config.list_gguf_variants(MUSE)
@@ -310,7 +307,6 @@ def test_an_unanswered_mtp_lookup_does_not_claim_there_is_no_mtp(silent_hub):
     ("files", "reason"),
     [
         (["Plain-30B-Q4_K_M.gguf"], "mtp_not_in_model"),
-        # Published, but its download fails.
         (["Plain-30B-Q4_K_M.gguf", "mtp-Plain-30B-Q8_0.gguf"], None),
     ],
 )
