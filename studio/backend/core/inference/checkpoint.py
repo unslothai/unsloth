@@ -342,7 +342,8 @@ def _select_items(
         if not text:
             return None
         # Judged on the bullet only: attachments do not reach the block.
-        if not is_substantive({"role": "user", "content": text}, min_chars = min_chars):
+        whole = not attachment and isinstance(head.get("content"), str)
+        if not whole and not is_substantive({"role": "user", "content": text}, min_chars = min_chars):
             return None
         item = _neutralise(text)
         return item, estimate_message({"role": "user", "content": item})
