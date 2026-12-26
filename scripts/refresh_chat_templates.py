@@ -57,7 +57,7 @@ def _template(names):
         for token in ("bos_token", "eos_token"):
             value = config.get(token)
             tokens[token] = value.get("content") if isinstance(value, dict) else value
-        return {"template": template, **tokens}
+        return {"template": template and _lines(template), **tokens}
     return None
 
 
@@ -75,14 +75,20 @@ def main():
         models = _models()
         with ThreadPoolExecutor(8) as pool:
             found = list(pool.map(lambda m: _template([m, *models[m]]), sorted(models)))
+        stored = {}
+        if FIXTURE.exists():
+            for entry in json.loads(FIXTURE.read_text(encoding = "utf-8")):
+                stored.update(dict.fromkeys(entry.pop("models"), entry))
         entries = {}
         for model, entry in zip(sorted(models), found):
+            name = model.split("/")[1]
+            if entry is None and name in stored:
+                print(f"{model} is not on the Hub or needs a login: kept its stored template")
+                entry = stored[name]
             if entry and entry["template"]:
-                entries.setdefault(json.dumps(entry, sort_keys = True), []).append(model.split("/")[1])
+                entries.setdefault(json.dumps(entry, sort_keys = True), []).append(name)
         data = [{"models": names, **json.loads(entry)} for entry, names in entries.items()]
         FIXTURE.parent.mkdir(exist_ok = True)
-        for entry in data:
-            entry["template"] = _lines(entry["template"])
         text = json.dumps(data, indent = 1, ensure_ascii = False) + "\n"
         FIXTURE.write_text(text, encoding = "utf-8", newline = "\n")
         print(f"{len(data)} templates of {sum(len(e['models']) for e in data)} models, {len(text):,} characters")
