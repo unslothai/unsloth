@@ -245,6 +245,8 @@ def test_amd_cards_keep_the_faster_path(tmp_path, names, argv, env, off):
     assert llama_cpp_module._vulkan_qsa_view_off(cmd, env, "qwen4exp", devices) is off
 
 
+# Counts the hand-overs of one plan.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_launch_hands_over_the_devices_it_already_read(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(

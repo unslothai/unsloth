@@ -227,6 +227,8 @@ def test_windows_fit_keeps_a_larger_slider_under_pressure(tmp_path, monkeypatch,
     assert _fit_target(cmd) == str(int(1024 + 0.17 * 16303))
 
 
+# Counts what one plan asks.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_windows_fit_skips_a_commit_capped_row(tmp_path, monkeypatch, windows_cuda):
     reads = []
     monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: reads.append(1) or [15037])

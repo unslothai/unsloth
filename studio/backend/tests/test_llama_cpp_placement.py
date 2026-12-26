@@ -8860,7 +8860,6 @@ def _six_card_launch(
 
 @pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
 def test_auto_keeps_the_fewest_cards_by_default_and_says_so(tmp_path, monkeypatch, auto_ctx):
-    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
     _b, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = None, auto_ctx = auto_ctx)
     pin = result["env"]["CUDA_VISIBLE_DEVICES"].split(",")
     assert pin == ["0", "1", "2"] if not auto_ctx else 1 < len(pin) < 6

@@ -38,6 +38,7 @@ PROFILES = {
     "both": {"ctx": 32768, "kv": "q8_0"},
     "f16": {"ctx": 32768, "kv": "f16"},
     "half": {"ctx": 16384},
+    "half_f16": {"ctx": 16384, "kv": "f16"},
     "half_kv": {"ctx": 16384, "kv": "q8_0"},
     "half_long": {"ctx": 65536},
     "double": {"ctx": 65536},
@@ -54,20 +55,23 @@ PROFILES = {
     "runs_half": {"server_runs": 1, "ctx": 16384},
 }
 SAME = (
-    (QWEN38, "ctx"),
     (QWEN38, "kv"),
-    (QWEN38, "both"),
+    (IQ3, "ctx"),
     (IQ3_12, "kv_f16"),
     (GEMMA_24, "one_slot"),
     (QWEN38_24, "two_slots"),
     (R9700, "ub"),
 )
 WANT = {
-    QWEN38 + "ctx": (1, 32768, 1, "q8_0"),
+    # Auto pays for its drafter with three slots there: today's launch stays.
+    QWEN38 + "ctx": (0, 32768, 4, "f16"),
     QWEN38 + "kv": (1, 32768, 1, "q8_0"),
-    QWEN38 + "both": (1, 32768, 1, "q8_0"),
+    QWEN38 + "both": (0, 32768, 4, "q8_0"),
+    # Auto's drafter needs an 8 bit K/V cache there: F16 set by hand stays, without a drafter.
+    QWEN38 + "f16": (0, 32768, 4, "f16"),
     QWEN38 + "half": (1, 16384, 4, "q8_0"),
-    QWEN38_AMD + "ctx": (1, 32768, 1, "q8_0"),
+    QWEN38 + "half_f16": (0, 16384, 4, "f16"),
+    QWEN38_AMD + "ctx": (0, 32768, 4, "f16"),
     IQ3 + "ctx": (2, 32768, 1, "q8_0"),
     IQ3 + "f16": (2, 32768, 1, "f16"),
     IQ3 + "half_kv": (2, 16384, 1, "q8_0"),
@@ -79,7 +83,7 @@ WANT = {
 def plans(tmp_path_factory):
     H.needs_fork()
     auto = [
-        p + "auto" for p in (QWEN38, QWEN38_AMD, IQ3, QWEN4_12, MUSE, *{c for c, _ in SAME[3:]})
+        p + "auto" for p in (QWEN38, QWEN38_AMD, IQ3, QWEN4_12, MUSE, *{c for c, _ in SAME[2:]})
     ] + [GEMMA_AMD + "gemma"]
     own = [
         *dict.fromkeys([*WANT, *(c + o for c, o in SAME)]),
@@ -128,6 +132,19 @@ def test_the_drafter_stays_and_the_values_are_kept(plans, cell):
     assert _facts(off[cell])[0] == 0, "without the repair the drafter is lost here"
 
 
+def test_a_kv_type_set_by_hand_never_changes(plans):
+    on, off = plans
+    checked = 0
+    for cell in off:
+        kv = PROFILES.get(cell.rsplit("|", 1)[1], {}).get("kv")
+        if kv is None:
+            continue
+        for row in (on[cell], off[cell]):
+            assert L._effective_main_cache_types(row[2], {}) == (kv, kv), cell
+        checked += 1
+    assert checked >= 8
+
+
 @pytest.mark.parametrize("cell, own", SAME)
 def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     on, off = plans
@@ -138,11 +155,12 @@ def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     assert off[cell + own][1] != auto[1], "without the repair the launch differs here"
 
 
-def test_a_chosen_kv_type_keeps_the_context(plans):
+def test_more_context_is_not_worth_slots(plans):
     on, off = plans
-    auto = _facts(on[MUSE + "auto"])
-    assert _facts(on[MUSE + "kv"]) == auto
-    assert _facts(off[MUSE + "kv"])[1] < auto[1] // 2
+    # Auto has more context there, but one slot for it: today's four slots stay.
+    assert _facts(on[MUSE + "auto"])[1:3] == (55040, 1)
+    assert on[MUSE + "kv"][2] == off[MUSE + "kv"][2]
+    assert _facts(on[MUSE + "kv"])[2] == 4
 
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
@@ -176,7 +194,7 @@ def test_a_started_server_records_what_the_user_set(plans):
     assert half["max_context_length"] == auto["max_context_length"], "a longer one is still offered"
 
 
-OWN = L._LaunchFacts(False, False, True, 32768, 4, 0, 2.0, False, 0, 512, launch = (("own",),))
+OWN = L._LaunchFacts(False, False, True, 32768, 1, 0, 2.0, False, 0, 512, launch = (("own",),))
 AUTO_FACTS = L._LaunchFacts(True, False, True, 32768, 1, 2, 1.0, False, 0, 1024, ("q8_0", "q8_0"))
 
 
@@ -200,9 +218,9 @@ def _verdict(
         ({}, 32768, "q8_0", "auto"),
         ({}, 0, "q8_0", "auto"),
         ({}, 0, "f16", "own"),
-        ({}, 32768, "f16", [(32768, True, 4), (32768, True, 0)]),
-        ({}, 16384, None, [(16384, False, 4), (16384, False, 0)]),
-        ({"slots": 4}, 16384, "f16", [(16384, False, 0), (16384, True, 0)]),
+        ({}, 32768, "f16", [(32768, True, 0)]),
+        ({}, 16384, None, [(16384, False, 0)]),
+        ({}, 16384, "f16", [(16384, False, 0), (16384, True, 0)]),
         ({}, 65536, None, "own"),
     ],
 )
@@ -210,23 +228,37 @@ def test_which_plan_starts(changes, ctx, kv, want):
     assert _verdict(L._AsAutoPlan(OWN), AUTO_FACTS._replace(**changes), ctx, kv) == want
 
 
+def test_slots_context_and_a_drafter_are_never_the_price():
+    four = OWN._replace(slots = 4)
+    # Auto pays for its drafter with three slots.
+    assert _verdict(L._AsAutoPlan(four), AUTO_FACTS) == "own"
+    assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 32768, "q8_0") == "own"
+    assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 16384) == [(16384, False, 4)]
+    assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 0, "q8_0") == "own"
+    # Dropped by choice for more experts on the GPU: Auto's drafter is no gain then.
+    declined = L._AsAutoPlan(OWN._replace(drafter_declined = True))
+    assert _verdict(declined, AUTO_FACTS) == "own"
+    # Fully on the GPU with an eighth of the context and half of the slots.
+    long = four._replace(ctx = 262144, kv_bytes = 1.0, kv_types = ("q8_0", "q8_0"))
+    short = AUTO_FACTS._replace(ctx = 33024, slots = 2, resident = True)
+    assert _verdict(L._AsAutoPlan(long), short, 0, "q8_0") == "own"
+
+
 def test_slots_and_batch_set_by_hand():
     tries = (L._AsAutoTry(auto_slots = True), L._AsAutoTry())
-    one = OWN._replace(slots = 1)
-    assert _verdict(L._AsAutoPlan(one, tries), AUTO_FACTS) == "auto"
+    four = OWN._replace(slots = 4)
+    assert _verdict(L._AsAutoPlan(OWN, tries), AUTO_FACTS) == "auto"
     batch = (L._AsAutoTry(auto_batch = True),)
     assert _verdict(L._AsAutoPlan(OWN._replace(ubatch = 1024), batch), AUTO_FACTS, 0) == "auto"
     assert _verdict(L._AsAutoPlan(OWN, batch), AUTO_FACTS, 0) == "own"
-    assert _verdict(L._AsAutoPlan(OWN, tries), AUTO_FACTS) == [(0, False, 0)]
-    assert _verdict(L._AsAutoPlan(OWN, tries[:1]), AUTO_FACTS, 0) == "own"
+    assert _verdict(L._AsAutoPlan(four, tries), AUTO_FACTS) == [(0, False, 0)]
+    assert _verdict(L._AsAutoPlan(four, tries[:1]), AUTO_FACTS, 0) == "own"
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
     auto = AUTO_FACTS._replace(experts = 0.40)
     exact = dict(kv_bytes = 2.0, kv_types = ("f16", "f16"))
-    own = auto._replace(
-        slots = 4, draft_depth = 3, ubatch = 2048, experts = 0.39, launch = (("own",),), **exact
-    )
+    own = auto._replace(draft_depth = 3, ubatch = 2048, experts = 0.39, launch = (("own",),), **exact)
     assert _verdict(L._AsAutoPlan(own), auto) == "own"
     for lost in (
         {"drafter": False},
@@ -240,6 +272,9 @@ def test_todays_launch_stays_unless_autos_gives_something_back():
     longer = auto._replace(ctx = 65536)
     assert _verdict(L._AsAutoPlan(own._replace(kv_types = auto.kv_types)), longer, 0) == "auto"
     assert _verdict(L._AsAutoPlan(auto._replace(draft_depth = 1, launch = (1,))), auto) == "auto"
+    smaller = auto._replace(draft_depth = 3, prompt_cache_mib = 4096)
+    full = auto._replace(launch = (1,), prompt_cache_mib = 8192)
+    assert _verdict(L._AsAutoPlan(full), smaller) == "own", "nothing for a smaller prompt cache"
     same = AUTO_FACTS._replace(launch = (("llama-server",), frozenset()))
     assert _verdict(L._AsAutoPlan(same), same) == "own"
 
@@ -249,23 +284,24 @@ def test_the_launch_key_leaves_out_what_changes_with_every_start():
     assert L._argv_without_run_values(argv) == ("llama-server", "-c", "8192", "--jinja")
 
 
-def test_the_users_drafter_is_never_dropped():
+def test_the_drafter_that_runs_is_never_dropped():
     drafts = OWN._replace(drafter = True, draft_depth = 2)
     off = AUTO_FACTS._replace(drafter = False, draft_depth = 0)
     assert _verdict(L._AsAutoPlan(drafts), off) == "own"
 
 
 def test_a_shorter_context_takes_autos_plan_only_if_it_is_better():
-    tries = (L._AsAutoTry(16384, False, 4), L._AsAutoTry(16384))
+    tries = (L._AsAutoTry(16384), L._AsAutoTry(16384, True))
     short = AUTO_FACTS._replace(ctx = 16384)
-    assert _verdict(L._AsAutoPlan(OWN, tries), short, 16384) == "auto"
-    assert _verdict(L._AsAutoPlan(OWN, tries), short._replace(ctx = 8192), 16384) == [
-        (16384, False, 0)
-    ]
     own = OWN._replace(ctx = 16384)
+    assert _verdict(L._AsAutoPlan(own, tries), short, 16384) == "auto"
+    assert _verdict(L._AsAutoPlan(own, tries), short._replace(ctx = 8192), 16384) == [
+        (16384, True, 0)
+    ]
     assert _verdict(L._AsAutoPlan(own, tries[1:]), own, 16384) == "own"
     cached = L._AsAutoPlan(own._replace(expert_cache = False), tries[1:])
-    assert _verdict(cached, own._replace(slots = 1), 16384) == "own"
+    four = L._AsAutoPlan(own._replace(expert_cache = False, slots = 4), tries[1:])
+    assert _verdict(four, own, 16384) == "own"
     assert _verdict(cached, own, 16384) == "auto"
     nothing_lost = L._AsAutoPlan(OWN, lacks = False)
     assert _verdict(nothing_lost, AUTO_FACTS, 16384) == "own"
@@ -277,6 +313,7 @@ def _load(
     n_ctx = 32768,
     **intent,
 ):
+    """``outcomes``: what each pass gives. Facts end a pass where its server would start."""
     seen = []
 
     def load(
@@ -284,24 +321,44 @@ def _load(
         intent,
         load_cancel_event = None,
     ):
-        plan = getattr(L._AS_AUTO_PLAN, "plan", None)
-        seen.append("own" if plan is None or plan.now is None else "auto")
+        plan = L._AS_AUTO_PLAN.plan
+        silent = L._AS_AUTO_PLAN.silent
+        seen.append("own" if plan is None or plan.now is None else "trial" if silent else "auto")
+        self.passes = seen[-1]
         out = outcomes[len(seen) - 1]
+        L.logger.info("pass %s", seen[-1])
         if out == "cancel":
             self._cancel_event.set()
-            out = L._AsAutoPlan(OWN)
+            return False
+        if isinstance(out, L._LaunchFacts):
+            if silent:
+                raise L._AsAutoFacts(out)
+            L._AS_AUTO_PLAN.held = []
+            L.logger.info("planned %s", seen[-1])
+            winner = L._AS_AUTO_PLAN.compare(L._AsAutoPlan(out))
+            L._say_held_lines(drop = winner is not None)
+            if winner is not None:
+                raise winner
+            seen.append("started")
+            return True
         if isinstance(out, Exception):
             raise out
         return out
 
-    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
     intent = L.GgufLoadIntent(
         model_identifier = "m", n_ctx = n_ctx, n_parallel_from_default = True, **intent
     )
     try:
         return L._plan_again_as_auto(load)(backend, intent), seen
     finally:
-        assert getattr(L._AS_AUTO_PLAN, "plan", None) is None
+        state = L._AS_AUTO_PLAN
+        assert (state.plan, state.compare, state.held) == (None, None, None)
+        assert getattr(backend, "passes", None) != "trial", "a trial works on a copy"
 
 
 @pytest.fixture(autouse = True)
@@ -309,22 +366,39 @@ def _default_switch(monkeypatch):
     monkeypatch.delenv(SWITCH, raising = False)
 
 
+def test_the_own_plan_runs_once_unless_autos_wins():
+    assert _load([OWN, OWN]) == (True, ["own", "trial", "started"])
+    assert _load([OWN, RuntimeError("no plan")]) == (True, ["own", "trial", "started"])
+    assert _load([OWN, False]) == (True, ["own", "trial", "started"])
+    assert _load([OWN, AUTO_FACTS, True]) == (True, ["own", "trial", "auto"])
+
+
+def test_only_the_plan_that_starts_speaks(monkeypatch):
+    lines = []
+    monkeypatch.setattr(L.logger, "info", lambda text, *args: lines.append(text % args))
+    _load([OWN, OWN])
+    assert lines == ["pass own", "planned own"]
+    lines.clear()
+    _load([OWN, AUTO_FACTS, True])
+    assert lines == ["pass own", "pass auto"]
+
+
 def test_a_failed_auto_launch_falls_back_to_the_users_own_plan():
-    again = L._AsAutoPlan(OWN)
-    assert _load([again, True]) == (True, ["own", "auto"])
-    assert _load([again, False, True]) == (True, ["own", "auto", "own"])
-    assert _load([again, RuntimeError("no memory"), True]) == (True, ["own", "auto", "own"])
-    assert _load([again, again.again(tries = ()), False]) == (False, ["own", "auto", "own"])
+    won = [OWN, AUTO_FACTS]
+    tried = ["own", "trial", "auto", "own"]
+    assert _load([*won, False, True]) == (True, tried)
+    assert _load([*won, RuntimeError("no memory"), True]) == (True, tried)
+    assert _load([*won, L._AsAutoPlan(OWN), False]) == (False, tried)
     with pytest.raises(RuntimeError, match = "too large"):
-        _load([again, RuntimeError("x"), RuntimeError("too large")])
+        _load([*won, RuntimeError("x"), RuntimeError("too large")])
     with pytest.raises(RuntimeError, match = "first"):
         _load([RuntimeError("first")])
     with pytest.raises(L._AssumedLimitPlan):
-        _load([again, L._AssumedLimitPlan()])
+        _load([*won, L._AssumedLimitPlan()])
 
 
 def test_a_cancelled_load_stops():
-    assert _load(["cancel"]) == (False, ["own"])
+    assert _load([OWN, AUTO_FACTS, "cancel"]) == (False, ["own", "trial", "auto"])
 
 
 def test_when_it_does_not_apply(monkeypatch):

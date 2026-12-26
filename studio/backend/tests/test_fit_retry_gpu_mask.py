@@ -304,6 +304,7 @@ def one_card(monkeypatch):
         planned.append(ask(self, *args, **kwargs))
         return planned[-1]
 
+    # Records the searches of one plan.
     monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
     monkeypatch.setattr(LlamaCppBackend, "_one_card_for_whole_model", record)
     monkeypatch.setattr(

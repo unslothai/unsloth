@@ -134,6 +134,12 @@ _skills_home_counter = itertools.count()
 
 
 @pytest.fixture
+def one_plan_per_load(monkeypatch):
+    """For tests that count what one plan asks or logs: values set by hand are not compared with Auto's."""
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
+
+
+@pytest.fixture
 def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
     from hub.storage import scan_folders
 
