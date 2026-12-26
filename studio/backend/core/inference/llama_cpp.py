@@ -7147,6 +7147,34 @@ def _spec_disk_spill_drop(
     return host_need > max(0.0, float(host_avail_mib) - headroom_mib) * mib
 
 
+# Op offload uploads every host expert per prompt micro-batch, re-reading the whole spill from disk
+# each time; the CPU's MUL_MAT_ID reads only the routed experts.
+_DISK_SPILL_OP_OFFLOAD_ENV = "UNSLOTH_DISK_SPILL_OP_OFFLOAD"
+_NO_OP_OFFLOAD_FLAG = "--no-op-offload"
+_OP_OFFLOAD_FLAGS = frozenset({"--op-offload", _NO_OP_OFFLOAD_FLAG})
+
+
+def _disk_spill_op_offload_flags(
+    argv: Sequence[str],
+    caps: Mapping[str, object],
+    *,
+    experts_page_from_disk: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--no-op-offload`` for a discrete-GPU MoE load that pages from disk; an explicit op-offload
+    flag, the expert cache (which places experts itself) or UNSLOTH_DISK_SPILL_OP_OFFLOAD=1 keeps the default."""
+    env = os.environ if env is None else env
+    if str(env.get(_DISK_SPILL_OP_OFFLOAD_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
+        return []
+    if not experts_page_from_disk:
+        return []
+    if _extra_args_set_any_flag(argv, _OP_OFFLOAD_FLAGS) or _moe_cache_on(argv, env):
+        return []
+    if _NO_OP_OFFLOAD_FLAG not in (caps.get("flags") or {}):
+        return []
+    return [_NO_OP_OFFLOAD_FLAG]
+
+
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # ROCm: q8_0 KV decodes slower than f16 at depth (MTP, R9700 / gfx1151, no HIP quantized-KV kernel), so a resident f16 plan keeps f16 from 64K.
@@ -59888,6 +59916,19 @@ class LlamaCppBackend:
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
 
+                # The opt-out hides the warning, not the paging.
+                _experts_page_from_disk = (
+                    self.n_moe_layers > 0
+                    and not _child_has_no_gpu
+                    and (
+                        bool(_offload_msg)
+                        or (self._host_offload_warning_opted_out() and _launch_is_oversized())
+                    )
+                    and self._discrete_gpu_for_expert_spill(
+                        [row[0] for row in _reachable_gpus], _reachable_gpus, _shared_gpu_ids
+                    )
+                )
+
                 if server_caps.get("supports_no_repack") and (
                     _child_has_no_gpu
                     or (
@@ -60307,6 +60348,21 @@ class LlamaCppBackend:
                             and _child_gpu_physical_ids is not _parent_view_gpu_ids
                             and not _child_gpu_physical_ids
                         )
+                        # Per spawn: a launch that drops the expert cache pages through op offload.
+                        _spill_op_flags = _disk_spill_op_offload_flags(
+                            run_cmd,
+                            server_caps,
+                            experts_page_from_disk = _experts_page_from_disk and not _spawn_cpu_only,
+                            env = env,
+                        )
+                        if _spill_op_flags:
+                            run_cmd = [*run_cmd, *_spill_op_flags]
+                            logger.info(
+                                "MoE experts page from disk: %s, so prompt processing reads only the "
+                                "routed experts instead of uploading every one per batch (%s=1 keeps op offload).",
+                                " ".join(_spill_op_flags),
+                                _DISK_SPILL_OP_OFFLOAD_ENV,
+                            )
                         if _spawn_cpu_only:
                             _spawn_shares = None
                         elif (
@@ -62736,6 +62792,13 @@ class LlamaCppBackend:
                                 )
                             )
 
+                        _experts_page_from_disk = (
+                            self.n_moe_layers > 0
+                            and _retry_is_oversized()
+                            and self._discrete_gpu_for_expert_spill(
+                                _remaining, _retry_rows, _shared_gpu_ids
+                            )
+                        )
                         _retry_auto_unmapped = self._auto_load_mode_unmapped(
                             server_caps,
                             gpu_indices = [row[0] for row in _retry_rows] or None,
