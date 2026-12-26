@@ -1125,7 +1125,8 @@ def _rtl_glyphs(line: dict) -> list[_Glyph]:
     for mark, place in strays:
         word = list(itertools.takewhile(lambda g: g.rtl, glyphs[place:]))
         if word:
-            min(word, key = lambda g: abs(g.middle - mark.left)).text += mark.text
+            nearest = min(word, key = lambda g: abs(g.middle - mark.left))
+            nearest.text += mark.text
     for number in re.finditer(_ARABIC_NUMBER, "".join(g.text[0] for g in glyphs)):
         if glyphs[number.start()].left > glyphs[number.end() - 1].left:
             glyphs[slice(*number.span())] = glyphs[slice(*number.span())][::-1]

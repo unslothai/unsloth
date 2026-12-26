@@ -13,7 +13,7 @@ from xml.sax.saxutils import quoteattr
 from storage import rag_db
 
 from . import config, embeddings, reranker, retrieval, store
-from .document_query import picked_kb_ids, requested_document_set_size
+from .document_query import requested_document_set_size
 from .sheet_rows import with_column_names
 from .store import (
     all_chunks_for_scope,

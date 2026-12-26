@@ -7,7 +7,7 @@ import json
 
 from core.inference import tools
 from core.inference.tool_loop_controller import RagSearchProgress
-from core.rag import tool
+from core.rag import document_query, tool
 from core.rag.citation_numbers import last_citation, renumber
 
 
@@ -70,4 +70,4 @@ def test_another_tools_output_never_sets_the_numbers():
 
 def test_a_chat_searches_a_limited_number_of_knowledge_bases():
     ids = [f"kb{i}" for i in range(80)]
-    assert tool.picked_kb_ids({"kb_id": "kb0", "kb_ids": [*ids, None, 3]}) == ids[:50]
+    assert document_query.picked_kb_ids({"kb_id": "kb0", "kb_ids": [*ids, None, 3]}) == ids[:50]

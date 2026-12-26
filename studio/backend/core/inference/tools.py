@@ -16742,9 +16742,11 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
-        from core.rag.tool import picked_kb_ids, search_knowledge_base_with_sources
+        from core.rag.document_query import picked_kb_ids
+        from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
         return "Knowledge base search is unavailable on this server."
@@ -17473,9 +17475,9 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
-            picked_kb_ids,
             render_sources,
             search_for_autoinject,
             whole_document_context,

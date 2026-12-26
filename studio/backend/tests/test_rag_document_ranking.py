@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.inference import tools
-from core.rag import embeddings, ingestion, reranker, retrieval, store, tool
+from core.rag import document_query, embeddings, ingestion, reranker, retrieval, store, tool
 from core.rag.chunking import Chunk
 from routes import rag as rag_routes
 from utils.paths import ensure_dir, rag_uploads_root
@@ -129,7 +129,7 @@ def test_a_new_topic_or_thanks_is_not_pulled_back_to_the_old_one(add, asked, fou
 def test_several_bases_are_searched_together(add):
     add("kb_A", "a.md", "falcon")
     add("kb_B", "b.md", "falcon")
-    picked = tool.picked_kb_ids({"kb_id": "A", "kb_ids": ["A", "B", None]})
+    picked = document_query.picked_kb_ids({"kb_id": "A", "kb_ids": ["A", "B", None]})
     assert picked == ["A", "B"]
     assert set(_names(tool.search_for_autoinject(query = "falcon", scope_kb_id = picked))) == {
         "a.md",
