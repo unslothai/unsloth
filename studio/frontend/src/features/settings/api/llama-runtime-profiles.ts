@@ -7,6 +7,8 @@ import {
   parseRuntimeCatalog,
   parseRuntimeJob,
   parseRuntimeOptions,
+  parseRuntimeDeviceInventory,
+  type RuntimeDeviceInventory,
   parseRuntimeProfiles,
   isRuntimeId,
 } from "./llama-runtime-payload";
@@ -224,4 +226,20 @@ export async function loadRuntimeInfo(id: string): Promise<RuntimeInfo> {
     throw new Error("Selected runtime changed or is unavailable");
   }
   return {id,revision:p.llama_runtime_revision,availability:p.availability,build:Number.isSafeInteger(p.build)&&p.build>0?p.build:null,deviceCount:Number.isSafeInteger(p.device_count)&&p.device_count>=0&&p.device_count<=256?p.device_count:null};
+}
+
+/** Explicit capability check, not a background inventory poll. */
+export async function loadRuntimeDevices(id: string): Promise<RuntimeDeviceInventory> {
+  if (!isRuntimeId(id) || id === "default") throw new Error("Invalid named runtime");
+  const epoch = getAuthSessionEpoch();
+  const info = await loadRuntimeInfo(id);
+  if (getAuthSessionEpoch() !== epoch || info.availability !== "registered") {
+    throw new Error("Selected runtime changed or is unavailable");
+  }
+  const query = new URLSearchParams({llama_runtime_id: id, expected_llama_runtime_revision: info.revision});
+  const response = await authFetch(`/api/inference/llama-runtime-devices?${query}`);
+  if (!response.ok) throw new Error(await readFastApiError(response, "Selected runtime device inventory unavailable"));
+  const body: unknown = await response.json();
+  if (getAuthSessionEpoch() !== epoch) throw new Error("Runtime settings session changed");
+  return parseRuntimeDeviceInventory(body, id, info.revision);
 }

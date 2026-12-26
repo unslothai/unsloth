@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parseRuntimeOptions,
+  parseRuntimeDeviceInventory,
   runtimeChoicesForSelection,
   catalogRowCanInstall,
   runtimeJobCanApprove,
@@ -121,4 +122,18 @@ test("activation requires the second exact review and session reference", () => 
   );
   assert.equal(runtimeJobCanApprove({ ...job, cancel_requested: true }), false);
   assert.equal(runtimeJobCanApprove({ ...job, review: undefined }), false);
+});
+
+test("selected inventory accepts only exact revision and bounded selected ordinals", () => {
+  const revision = "a".repeat(64);
+  const valid = { llama_runtime_id: alternate, llama_runtime_revision: revision, index_kind: "vulkan", ordinals: [0, 2], availability: "verified", path: "private" };
+  assert.deepEqual(parseRuntimeDeviceInventory(valid, alternate, revision),
+    {id: alternate, revision, indexKind: "vulkan", ordinals: [0, 2], availability: "verified"});
+  for (const change of [
+    {llama_runtime_id: unavailable}, {llama_runtime_revision: "b".repeat(64)},
+    {ordinals: [0, 0]}, {ordinals: [-1]}, {ordinals: [65536]}, {ordinals: ["0"]},
+    {index_kind: "physical"}, {availability: "mapping_unverified"},
+  ]) assert.throws(() => parseRuntimeDeviceInventory({...valid, ...change}, alternate, revision));
+  assert.deepEqual(parseRuntimeDeviceInventory({...valid, availability: "mapping_unverified", index_kind: null, ordinals: []}, alternate, revision),
+    {id: alternate, revision, indexKind: null, ordinals: [], availability: "mapping_unverified"});
 });

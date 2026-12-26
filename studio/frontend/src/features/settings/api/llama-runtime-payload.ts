@@ -332,3 +332,36 @@ export function parseRuntimeCatalog(value: unknown): RuntimeCatalog {
     jobs: array(v.jobs).map(parseRuntimeJob),
   };
 }
+
+/** Only selected-runtime ordinals, never physical GPU capacity or child output. */
+export interface RuntimeDeviceInventory {
+  id: string;
+  revision: string;
+  indexKind: "vulkan" | null;
+  ordinals: number[];
+  availability: "verified" | "mapping_unverified" | "probe_unavailable";
+}
+export function parseRuntimeDeviceInventory(
+  value: unknown, expectedId: string, expectedRevision: string,
+): RuntimeDeviceInventory {
+  const v = record(value);
+  if (!isRuntimeId(expectedId) || expectedId === "default" ||
+      !/^[a-f0-9]{64}$/.test(expectedRevision) ||
+      v.llama_runtime_id !== expectedId || v.llama_runtime_revision !== expectedRevision) {
+    throw new Error("Selected runtime changed");
+  }
+  const ordinals = array(v.ordinals).map(number);
+  if (ordinals.length > 256 || new Set(ordinals).size !== ordinals.length ||
+      ordinals.some((ordinal) => ordinal > 65535)) {
+    throw new Error("Invalid selected runtime device inventory");
+  }
+  const availability = v.availability;
+  if (availability === "verified" && v.index_kind === "vulkan") {
+    return {id: expectedId, revision: expectedRevision, indexKind: "vulkan", ordinals, availability};
+  }
+  if ((availability === "mapping_unverified" || availability === "probe_unavailable") &&
+      v.index_kind === null && ordinals.length === 0) {
+    return {id: expectedId, revision: expectedRevision, indexKind: null, ordinals, availability};
+  }
+  throw new Error("Invalid selected runtime device inventory");
+}
