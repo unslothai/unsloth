@@ -18,7 +18,6 @@ Object.assign(document, {
   createTextNode: () => ({}),
 });
 const later = globalThis.setTimeout;
-// Open channels and leftover timeouts would keep the test process alive.
 Object.assign(globalThis, {
   BroadcastChannel: undefined,
   MessageChannel: undefined,
@@ -185,7 +184,6 @@ test("everything else that is sent takes its room from the files", async () => {
     "a clip in the running main chat": { chat: [say("user", "Listen", attached(audio)), ...withFile("lease.pdf", lease)], state: main },
   } as Record<string, Question>))
     assert.ok((await ask(question)).asUsual, name);
-  // Some models take 16,000 tokens for one photo.
   assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: sees })).text.length < 20_000);
   assert.ok((await ask({ carried: { partial: "It is" } })).text.includes(lease));
   assert.ok((await ask({ question: { content: photos.slice(0, 1) }, state: { ...sees, loadedContextLength: 65_536 } })).text.includes(lease));

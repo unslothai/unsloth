@@ -98,7 +98,6 @@ function typedLeft(message: MessageLike, usual: string): string {
   const typed = typedText(message);
   if (usual.endsWith(typed)) return typed;
   if (usual.startsWith(files)) return usual.slice(files.length).trimStart();
-  // The user's own cut marks may follow the one inserted by cutMiddle.
   for (let at = usual.indexOf(CUT); at !== -1; at = usual.indexOf(CUT, at + CUT.length)) {
     const suffix = usual.slice(at + CUT.length);
     if (typed.endsWith(suffix)) return suffix;
@@ -131,10 +130,8 @@ export function tokensAtMost(text: string): number {
   return tokens;
 }
 
-// A 12-megapixel photo at 28 x 28 pixels a token. Most models take far less, but which one does is not known here.
 const PICTURE_TOKENS = 16_512;
 
-/** Audio, video and files cannot be sized, so they count as Infinity. */
 export function sentTokens(value: unknown): number {
   if (typeof value === "string") return tokensAtMost(value);
   if (!value || typeof value !== "object") return 0;
@@ -166,7 +163,6 @@ export function withLongerFiles(
   return best;
 }
 
-/** With `fileChars`, a message whose files are cut gets that many characters of each, whatever the budget. */
 export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
@@ -174,7 +170,6 @@ export function sideChatHistory(
 ): SideChatMessage[] {
   const kept: SideChatMessage[] = [];
   const lengthened = (message: MessageLike, usual: string) =>
-    // Shorter than that, a cut could lose text that is there now.
     fileChars && fileChars >= Math.min(usual.length, MAX_ATTACHMENT_CHARS) && message.attachments?.some((file) => !usual.includes(fileText(file)))
       ? joined([filesText(message, fileChars), typedLeft(message, usual)])
       : usual;

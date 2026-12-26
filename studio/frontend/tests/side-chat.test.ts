@@ -73,7 +73,6 @@ test("only a file that was cut gets longer, nothing else changes, and the room i
 });
 
 test("tables, sequences and codes never cost over half more than the room they are given", () => {
-  // The most tokens a common tokenizer (Qwen, Gemma, gpt-oss, Mistral, GLM and others) needs for each.
   const counted: [string, number][] = [
     ["p,x,s,n,t,p,f,c,n,k\n", 20],
     ["y\tn\ty\tn\tn\ty\n", 12],
