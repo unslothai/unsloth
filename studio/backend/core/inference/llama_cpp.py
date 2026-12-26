@@ -3382,7 +3382,7 @@ def _finalize_reasoning_only_cumulative(
     return cumulative + "</think>" + visible_fallback
 
 
-# 22104: client replays drop model-only messages, busting the prompt cache; replay turns as last sent.
+# #22104: client replays drop model-only messages, busting the prompt cache; replay turns as last sent.
 _LIVE_TOOL_TURNS_LOCK = threading.Lock()
 _LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
 _LIVE_TOOL_TURN_THREADS = 32
@@ -13803,13 +13803,13 @@ def _qwen4_cpu_mmid_local_env(
     return {**env, _CPU_MMID_LOCAL_ENV: "1"}
 
 
-# 642 (one CUDA device and sequence, >16384 cells) decodes on the Q8_0 cache; #657 shrinks its compute reserve.
+# #642 (one CUDA device and sequence, >16384 cells) decodes on the Q8_0 cache; #657 shrinks its compute reserve.
 _GEMMA_Q8_SPLIT_D_ENV = "UNSLOTH_GEMMA_Q8_SPLIT_D"
 _CUDA_FA_Q8_SPLIT_D_ENVS = ("GGML_CUDA_FA_Q8_SPLIT_D", "GGML_CUDA_FA_Q8_COMPACT_RESERVE")
 # unslothai/llama.cpp#708: Gemma Q8_0 D=512 MMA decode window.
 _GEMMA_FA_Q8_INLINE_ENV = "UNSLOTH_GEMMA_FA_Q8_INLINE"
 _CUDA_FA_Q8_INLINE_ENV = "GGML_CUDA_FA_Q8_INLINE"
-# 658 (one CUDA device, Qwen4 bank shapes) copies missed experts' down bank on a side stream during gate/up.
+# #658 (one CUDA device, Qwen4 bank shapes) copies missed experts' down bank on a side stream during gate/up.
 _MOE_DOWN_OVERLAP_ENV = "UNSLOTH_MOE_DOWN_OVERLAP"
 _CUDA_MOE_DOWN_OVERLAP_ENV = "GGML_CUDA_MOE_DOWN_OVERLAP"
 # qwen35moe uses the Qwen4 expert bank shapes, so #658 engages there too.
@@ -14939,7 +14939,8 @@ def _kv_resident_flags(
     return ["--kv-resident", str(_KV_RESIDENT_CELLS)]
 
 
-# Vulkan Qwen4 pins, measured on one R9700; UD-IQ3_XXS gets the five measured switches on MTP2 only.
+# Vulkan Qwen4 pins (unslothai/llama.cpp#647, #653, #664, #665, #681; MTP2 adds #663, #673), measured on one R9700.
+# UD-IQ3_XXS gets the five measured switches on MTP2 only: no #681, no #673.
 _QWEN4_VK_FUSIONS_ENV = "UNSLOTH_QWEN4_VK_FUSIONS"
 _QWEN4_VK_IQ3_ENV = "UNSLOTH_QWEN4_VK_IQ3"
 _QWEN4_VK_QUANTS = {"qwen4-35b-a3b-ud-q4_k_xl": "q4", "qwen4-35b-a3b-ud-iq3_xxs": "iq3"}
@@ -34567,7 +34568,7 @@ class LlamaCppBackend:
     _INKLING2_REL_BIAS_BYTES_PER_HEAD = 8
     _INKLING2_REL_INDEX_BYTES = 4
     _INKLING2_BANDED_MIN_UBATCH = 33
-    # 399: iq4_nl has no f16 converter; Turing+ CUDA dequantizes q8_0/q4_0 in-tile, else f16 copy.
+    # #399: iq4_nl has no f16 converter; Turing+ CUDA dequantizes q8_0/q4_0 in-tile, else f16 copy.
     _INKLING2_BANDED_QUANT_TYPES = frozenset({"q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
     _INKLING2_BANDED_TILE_TYPES = frozenset({"q8_0", "q4_0"})
     # Prompt graphs regrow the banded buffer past the reserve; fitted to Inkling-2-Mini on a B200.
@@ -40311,7 +40312,7 @@ class LlamaCppBackend:
         text = (output or "").lower()
         return any(marker in text for marker in cls._KERNEL_IMAGE_INVALID_MARKERS)
 
-    # All kernels fail, so no retry helps.
+    # HIP prints ROCm error, which #7624 misses (#12842); all kernels fail, so no retry helps.
     _CUDA_KERNEL_IMAGE_RE = re.compile(
         r"\bCUDA error: (device kernel image is invalid|no kernel image is available for execution)",
         re.IGNORECASE,
@@ -44083,7 +44084,7 @@ class LlamaCppBackend:
                     if any(_commit_fit_by_idx.values()):
                         _commit_gap_mib = max(_commit_fit_by_idx.values())
                         _windows_commit_gap_mib = _commit_gap_mib
-                        # 489 caps only a load whose devices are all integrated; a discrete card's commit gap stays as is.
+                        # #489 caps only a load whose devices are all integrated; a discrete card's commit gap stays as is.
                         _igpu_ids = LlamaCppBackend._integrated_cuda_gpu_ids() or set()
                         if all(int(_idx) in _igpu_ids for _idx in _commit_fit_by_idx):
                             self._windows_commit_gap_plan = {
@@ -48170,7 +48171,7 @@ class LlamaCppBackend:
                                 _kv_step_chosen is None
                                 and "q8_0" in _kv_step_types
                                 and _weak_link_met.get("f16") is False
-                                # 501 covers one KV stream only.
+                                # #501 covers one KV stream only.
                                 and (
                                     planned_kv_unified
                                     or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
@@ -48199,7 +48200,7 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and _spill_cache_floor_kv.get("f16")
                                 and "q8_0" in _kv_step_types
-                                # 501 covers one KV stream only.
+                                # #501 covers one KV stream only.
                                 and (
                                     planned_kv_unified
                                     or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
@@ -60241,7 +60242,7 @@ class LlamaCppBackend:
                         )
                         healthy = _spawn_and_wait(cmd, label = "-archfallback")
 
-                # 12842: every rung below keeps the same kernels, so fail here.
+                # #12842: every rung below keeps the same kernels, so fail here.
                 if not healthy and not _load_cancelled():
                     # Whole buffer: a Linux abort appends a debugger backtrace.
                     _cuda_image_out = "\n".join(self._stdout_lines)

@@ -1371,6 +1371,7 @@ def _installed_torch_is_windows_rocm() -> bool:
     return bool(_hip) or "rocm" in _ver or "rocmsdk" in _ver
 
 
+# constraints.txt caps anyio <4.14 (#6483), but a pre-cap install stuck at 4.14+ is untouched.
 _ANYIO_BAD_FLOOR = (4, 14)
 
 
@@ -2260,6 +2261,7 @@ def _warn_query_index_unusable(base: str) -> None:
 
 
 def _index_url_join(base: str, leaf: str) -> str:
+    """Insert the leaf before any query or fragment; plain concat would bury it in a token."""
     _warn_query_index_unusable(base)
     _cuts = [base.index(_c) for _c in "?#" if _c in base]
     _head, _sep, _tail = (
@@ -2311,6 +2313,7 @@ def _miscomputing_arch_host() -> bool:
 
 
 def _rocm_miscomputing_host() -> bool:
+    """A venv that already holds ROCm wheels is never demoted elsewhere, so an update would keep the wrong build."""
     if IS_WINDOWS or IS_MACOS:
         return False
     # An unusable pin installed nothing: only a ROCm one may still overrule the demotion.
@@ -3064,7 +3067,9 @@ def _kfd_gfx_targets() -> list[str]:
 def _hsa_spoofed_physical_gfx(
     inferred_gfx: "str | None", gfx_devices: "list[str] | None" = None
 ) -> "str | None":
-    """Override a probe only when KFD or an unspoofed re-probe corroborates the spoof (#7331)."""
+    """Override a probe only when KFD or an unspoofed re-probe corroborates the spoof (#7331).
+
+    Without that, a real gfx1100 dGPU in a Strix chassis with the override set looks the same."""
     global _LAST_AMD_GFX_PROBE
 
     raw = os.environ.get("HSA_OVERRIDE_GFX_VERSION")
@@ -4574,7 +4579,7 @@ def _install_torchao_for_torch(torch_version: "str | None", default_index: bool 
 
 
 def _resync_torch_coupled_packages(label_before: str) -> bool:
-    """False means the caller must re-verify the venv."""
+    """False means the caller must re-verify the venv. torchao needs --no-deps, or PyPI's CPU torch comes back."""
     _label_after = str(_probe_installed_torch_version() or "")
     if not _label_after or _label_after == label_before:
         return True
@@ -5371,6 +5376,7 @@ def _ensure_rocm_torch() -> "bool | None":
                         f"keeping it.\n"
                     )
                     if _physical_gfx is not None:
+                        # Kept wheels still carry only the physical arch.
                         _clear_confirmed_hsa_spoof(_runtime_gfx)
                 elif _leaf is not None:
                     _arch_index_url = _amd_arch_index_url(_runtime_gfx)
@@ -6371,6 +6377,7 @@ def _evict_xformers_built_for_another_torch(
 
 
 def _evict_xformers_requiring_another_torch() -> bool:
+    """--overrides can leave an unmet torch requirement even if torch is unchanged (#11545)."""
     mismatch = xformers_torch_requirement_unmet()
     if mismatch is None:
         return False
@@ -6420,6 +6427,7 @@ def _mslk_matches(mslk_url: "str | None") -> bool:
 
 
 def _ensure_xformers_mslk() -> None:
+    """PyPI can leave Linux CUDA xFormers 0.0.36+ with no usable mslk (#24761)."""
     # install.ps1 pins xFormers on Windows.
     if NO_TORCH or IS_WINDOWS or IS_MACOS or not xformers_requires_mslk():
         return
@@ -6780,7 +6788,8 @@ NO_TORCH_SKIP_PACKAGES = {
     "librosa",
 }
 
-# Keep in sync with .github/scripts clean-machine/nobuild asserts.
+# No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
+# Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
 SDIST_ONLY_PACKAGES = (
     "openai-whisper",
     "argbind",
@@ -7277,10 +7286,10 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
-# Nothing else raises these in an old install.
+# Nothing else raises these in an old install. The last three fix denial of service.
 _SECURITY_FLOORS = (
-    "pillow>=13.0.0",
-    "brotli>=1.2.1",
+    "pillow>=13.0.0",  # GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782
+    "brotli>=1.2.1",  # GHSA-9v8h-qqgm-4m35
     "aiohttp>=3.14.4",
     "starlette>=1.3.1",
     "python-multipart>=0.0.30",
@@ -8345,6 +8354,7 @@ def _strip_userinfo(url: str) -> str:
 
 
 def _credentialed_index(origin: str, emitted: "list[str]") -> str:
+    """uv strips userinfo from its `# from` annotation; pip needs the emitted URL or a private index answers 401."""
     if origin:
         target = _strip_userinfo(origin).rstrip("/")
         matches = [url for url in emitted if _strip_userinfo(url).rstrip("/") == target]

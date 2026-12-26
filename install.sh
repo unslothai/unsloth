@@ -5806,7 +5806,8 @@ get_torch_index_url() {
             echo "[WARN] For GPU PyTorch, install or repair rocminfo/amd-smi (e.g. sudo pacman -S rocm-hip-sdk) and re-run this installer." >&2
             echo "$_base/cpu"; return
         fi
-        # Archs measured to compute INCORRECTLY under ROCm go to CPU, not everything AMD does not list.
+        # Only archs measured to compute INCORRECTLY under ROCm go to CPU; gfx906 and gfx1031-gfx1036 are served on purpose (#7277), except gfx1033.
+        # Presence, not selection: a mixed host takes the cpu index and keeps UNSLOTH_TORCH_INDEX_URL as the way out.
         _amd_gfx_gate_probe=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
         [ -n "$_amd_gfx_gate_probe" ] || _amd_gfx_gate_probe=$(_kfd_gfx_targets 2>/dev/null || true)
         if [ -z "$_amd_gfx_gate_probe" ] && [ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]; then
@@ -7440,7 +7441,6 @@ elif [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ]; then
 elif _has_amd_rocm_gpu; then
     # The arch read fine and get_torch_index_url sent it to CPU for having no wheels (#8529),
     # so "no usable ROCm" would blame a working install. Same filter as that function.
-    # The arch read fine and get_torch_index_url sent it to CPU for lacking wheels (#8529).
     _amd_unsup_read=""
     if [ "$_torch_index_pinned" != true ]; then
         _amd_unsup_read=$(_probe_amd_gfx_arch 2>/dev/null) || _amd_unsup_read=""

@@ -5998,6 +5998,7 @@ def _cancel_by_keys(keys) -> int:
 
 
 def _cancel_by_cancel_id_or_stash(cancel_id: str) -> int:
+    """Atomic lookup-or-stash; pairs with _TrackedCancel.__enter__ to close the TOCTOU race."""
     cancel_id = _account_cancel_key(cancel_id)
     now = time.monotonic()
     events: set[threading.Event] = set()

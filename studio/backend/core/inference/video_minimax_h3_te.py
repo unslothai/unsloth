@@ -206,6 +206,7 @@ def _int8_convrot_linear_class() -> Any:
 
 
 def scale_int8_weights_first(encoder: Any, dtype: Any) -> int:
+    """In fp16 the unscaled int8 sum overflows 65504 and the conditioning reads inf / NaN."""
     import torch
 
     if dtype is not torch.float16:
