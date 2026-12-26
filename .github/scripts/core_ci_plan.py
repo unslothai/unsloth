@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On any error everything runs. --plan runs before any install, so packaging may be missing."""
+"""Core CI leg selection and the unsloth_zoo gate; on any error everything runs.
+
+--plan runs before any install, so packaging may be missing and pip's vendored copy stands in.
+"""
 
 from __future__ import annotations
 

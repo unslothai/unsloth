@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
+//
+// "About Unsloth Docker Studio": the AGPLv3 license, copyright and source links.
 
 import {
   JupyterFrontEnd,
@@ -25,7 +27,10 @@ import {
 
 const COMMAND_ID = 'unsloth:about';
 
-/** Trusted branding.ts constants only, so innerHTML has no injection surface. */
+/**
+ * Trusted branding.ts constants only, so innerHTML has no injection surface, and
+ * PHRASE is stamped as a data attribute so it is bundled verbatim for the guard.
+ */
 function aboutBody(): Widget {
   const body = new Widget();
   const el = body.node;

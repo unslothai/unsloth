@@ -20,6 +20,7 @@ import os
 import shutil
 import sys
 
+# in display order -> NN.png; mirrors Studio's SLOTH_AVATARS, synced by hand
 CURATED = [
     "large sloth yay.png",
     "large sloth heart.png",

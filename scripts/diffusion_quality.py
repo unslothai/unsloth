@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Imports torch lazily so --help and --selftest work without it"""
+"""Ranks quants by PSNR and SSIM drift from a BF16 reference, recommends the smallest within budget;
+torch and diffusers are imported lazily so --help and --selftest work without them"""
 
 from __future__ import annotations
 

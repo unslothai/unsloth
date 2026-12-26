@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
+"""execute notebooks headlessly with one transformers version active per kernel."""
+
 import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,7 +15,7 @@ except Exception:
 _MODEL_RE = re.compile(r"""from_pretrained\(\s*['"]([^'"]+)['"]""")
 _MODEL_NAME_RE = re.compile(r"""model_name\s*=\s*['"]([^'"]+)['"]""")
 
-# compat's scanner is shared so this path and the IPython hook select the same sidecar.
+# share the site-packages scanner so this path and the IPython hook select the same sidecar.
 if compat is not None:
     _PIN_RE = compat._PIN_RE
     _INSTALL_RE = compat._INSTALL_RE
@@ -31,7 +33,8 @@ DEFAULT_FETCH_TIMEOUT = int(os.environ.get("UNSLOTH_NOTEBOOK_FETCH_TIMEOUT", "60
 
 
 def _load(path_or_url, fetch_timeout = None):
-    """The timeout is per socket operation; total transfer time is not bounded."""
+    """Returns the parsed notebook; URLs use a socket timeout because --timeout only reached
+    nbconvert and a host that went quiet hung the run; total transfer time is not bounded."""
     if path_or_url.startswith(("http://", "https://")):
         if fetch_timeout is None:
             fetch_timeout = DEFAULT_FETCH_TIMEOUT
@@ -45,6 +48,7 @@ def _load(path_or_url, fetch_timeout = None):
 
 
 def _scan(nb):
+    """(pinned_transformers, first_model_name); dead code must not count, as above."""
     pin = model = None
     if compat is None:
         return pin, model
@@ -53,6 +57,7 @@ def _scan(nb):
             continue
         src = _live_source("".join(cell.get("source", [])))
         if pin is None:
+            # The shared helper: it also does the PEP 503 name comparison.
             pin = _pin_from(src)
         if model is None:
             m = _MODEL_RE.search(src) or _MODEL_NAME_RE.search(src)
@@ -62,7 +67,9 @@ def _scan(nb):
 
 
 def _makedirs_as_host(path, owner_ids = None):
-    """Create `path` owned by the nearest existing ancestor; mkdir would use the caller's uid/gid."""
+    """Create `path` owned by the nearest existing ancestor. mkdir(2) uses the CALLER's
+    uid/gid and only setgid carries down, so a new `--out sub/dir/` would be root-owned
+    and _stage_metadata would then give the OUTPUT that owner too."""
     path = os.path.abspath(path)
     missing = []
     probe = path
@@ -93,7 +100,8 @@ def _stage_metadata(
     dest,
     owner_ids = None,
 ):
-    """Give the staged output the destination's metadata: mkstemp() creates 0600 and os.replace keeps it."""
+    """Gives the staged output the destination's metadata: mkstemp() creates 0600, nbconvert
+    truncates that same inode, and os.replace carries it onto the destination; best effort."""
     try:
         st = os.stat(dest)
     except OSError:

@@ -37,15 +37,23 @@ from pathlib import Path
 
 
 def _atomic_write_text(path: Path, data: str, encoding: str) -> None:
+    """Write ``data`` to ``path`` atomically via same-dir tmp + fsync + os.replace, so a crash mid-write leaves either the old or the full new content, never a truncation."""
     dirpath = str(path.parent) or "."
-    # mkstemp creates 0600 and os.replace keeps it, so carry the original mode across.
+    # mkstemp creates 0600 and os.replace keeps it, so carry the original mode across
+    # (else run_ruff_format.py loses its executable bit).
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
         mode = None
     fd, tmp_path = tempfile.mkstemp(prefix = ".kwargs_fix.", dir = dirpath)
     try:
-        # The default newline writes CRLF on Windows, against .gitattributes' `*.py text eol=lf`.
+        # newline = "\n", not the default None. Default translates every "\n" to os.linesep,
+        # which on Windows is "\r\n", and the read side (tokenize.open, below) has already
+        # normalised CRLF to LF in memory -- so on Windows this rewrote EVERY file it touched to
+        # CRLF, against .gitattributes' own `*.py text eol=lf`. A Windows contributor running the
+        # pre-commit hook got a whole-file diff on everything they edited. "\n" rather than ""
+        # because it states the intended ending rather than "do not translate", and it holds even
+        # if the read side stops normalising.
         with os.fdopen(fd, "w", encoding = encoding, newline = "\n") as handle:
             handle.write(data)
             handle.flush()
@@ -61,8 +69,15 @@ def _atomic_write_text(path: Path, data: str, encoding: str) -> None:
         raise
 
 
+# Entry points use stage-local analysis, no persistent cache; _reference_* handles edge cases.
+
+
 def _without_gc(fn):
-    """TokenInfo and AST objects have no cycles, so GC is paused during this call."""
+    """TokenInfo/AST objects have no cycles; do not scan them during this call.
+
+    Restore the caller's GC setting, including on exceptions. No import-time
+    global GC change (in particular, no effect on a differential reference).
+    """
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
@@ -79,7 +94,7 @@ def _without_gc(fn):
 
 
 _ODD_LINES = re.compile(r"[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
-# Matches any 3.14 t-string prefix anywhere in text; the lexer knows none of them.
+# Any 3.14 t-string prefix (t, tr, rt) anywhere in text: the lexer below knows none of them.
 _TSTRING_PREFIX = re.compile(r"(?<![\w])(?:[tT][rR]?|[rR][tT])['\"]")
 
 
@@ -90,13 +105,18 @@ def _ordinary(text):
     return sys.version_info < (3, 14) or not _TSTRING_PREFIX.search(text)
 
 
+# match_case is 3.10+; on 3.9 there is no match statement to reach.
 _SUITE_NODES = (ast.stmt, ast.ExceptHandler) + (
     (ast.match_case,) if hasattr(ast, "match_case") else ()
 )
 
 
 def _statements(tree):
-    """No expression can contain a statement; statement order agrees with ast.walk."""
+    """Breadth-first statement/suite traversal, without visiting expressions.
+
+    No expression can contain a statement. The order of statement ancestors and
+    siblings agrees with ast.walk, including except handlers and match cases.
+    """
     todo = deque([tree])
     while todo:
         node = todo.popleft()
@@ -121,7 +141,7 @@ def _def_edits(lines, nodes):
             continue
         count, has_default = _def_spec(node)
         force = count >= _DEF_MIN_PARAMS_FOR_MULTILINE and has_default
-        # Include the first body line so one-line suites work.
+        # Read only the header; include the first body line so one-line suites work.
         lo = node.lineno - 1
         source = "".join(lines[lo : node.body[0].lineno])
         depth = 0
@@ -164,6 +184,7 @@ def _def_edits(lines, nodes):
 
 
 def _fits_one_line(segment):
+    """The over-estimate the reference uses: lines joined with one space, plus the indent."""
     indent = len(segment[0]) - len(segment[0].lstrip())
     return indent + len(" ".join(s.strip() for s in segment)) <= _LINE_LENGTH
 
@@ -188,7 +209,8 @@ def _assert_edits(lines, nodes):
         if node.col_offset != len(first) - len(first.lstrip()) or (
             lo > 1 and lines[lo - 2].rstrip("\r\n").endswith("\\")
         ):
-            # A shared first row or a line continued from above can parse differently alone.
+            # Shared first row or a line continued from above can parse differently; whole-file
+            # check decides.
             return None
         # Shared physical rows defer to the reference's whole-file checks, as they are rare.
         if occupied.intersection(range(lo, hi + 1)):
@@ -270,7 +292,9 @@ def _reference_pre(text, definitions, assertions):
     return text, changed
 
 
-# Unrolled, not (?:a|b)*: alternation costs a backtrack frame per character.
+# Unrolled, not (?:a|b)*: the alternation cost a backtrack frame per char, so 10 MB took 1.2 GB;
+# f-strings use the running interpreter tokenizer up to their matching END, keeping the 3.10/3.11 vs
+# 3.12+ distinction.
 _QUOTE = (
     r'''(?:"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*"""'''
     r"""|\'\'\'[^\'\\]*(?:(?:\\[\s\S]|\'(?!\'\'))[^\'\\]*)*\'\'\'"""
@@ -297,6 +321,7 @@ def _literal_start(text, quote):
 
 
 def _lex(text):
+    """Return absolute '=' offsets and (kind, start, end) literal pieces."""
     equals, strings = [], []
     position = 0
     while True:
@@ -449,7 +474,8 @@ def _merge_edits(text, lines, starts, strings, insertions, nodes):
         previous_end, previous_row = end, lastrow
     if len(current) > 1:
         runs.append(current)
-    # A u prefix anywhere in the concatenation sets the constant's kind, even outside the run.
+    # A u prefix anywhere in the concatenation sets the folded constants' kind, even outside the
+    # run.
     has_u = any(text[start] in "uU" for _kind, start, _end in strings)
     edits = []
     for run in runs:
@@ -471,7 +497,8 @@ def _merge_edits(text, lines, starts, strings, insertions, nodes):
                     continue
         original = lines[row - 1][c0:c1]
         try:
-            # Equal local ASTs prove the merge safe; unequal ones prove nothing, so defer to the reference.
+            # Local AST equality proves the merge safe, given u prefixes are ruled out above; local
+            # inequality is not proof and defers to the reference global guard.
             before = ast.parse("(" + original + ")", mode = "eval")
             after = ast.parse("(" + merged + ")", mode = "eval")
             if ast.dump(before) != ast.dump(after):
@@ -479,7 +506,8 @@ def _merge_edits(text, lines, starts, strings, insertions, nodes):
         except SyntaxError:
             return None
         if merged[:1] != original[:1] and c0 and ("_" + lines[row - 1][c0 - 1]).isidentifier():
-            # An added prefix would glue to a preceding name: `return"a"` would read `returnf"..."`.
+            # The fold adds a prefix, and the run is glued to a name or keyword
+            # (`return"a" f"{x}"`): the result would read `returnf"..."`.
             return None
         edits.append((row, c0, c1, merged))
     return edits
@@ -611,6 +639,7 @@ _PASS_ROW = re.compile(r"^([ \t]*)pass[ \t]*(?:#.*)?$", re.MULTILINE)
 
 
 def _may_merge(text):
+    """Whether a same-line run of adjacent literals is one _merge_string_run would fold."""
     if not _ADJACENT_QUOTES.search(text):
         return False
     try:
@@ -618,6 +647,7 @@ def _may_merge(text):
     except Exception:
         # The lexer assumes valid source; anything it cannot read gets the full pass.
         return True
+    # Runs built as _merge_edits builds them: single-row pieces, blanks between.
     run = []
     for piece in strings + [None]:
         if (
@@ -635,7 +665,14 @@ def _may_merge(text):
 
 
 def _may_have_redundant_pass(text):
-    """Over-approximates on formatted source; a backslash continuation forces the full pass."""
+    """Whether some `pass` can share its suite with another statement.
+
+    Over-approximates on formatted source. A sibling before the `pass` ends on a row
+    indented at least as deep (its last line, a closing bracket, a compound body) or on
+    the row that closes a triple-quoted string; a sibling after it starts at the same
+    indent. Comment and blank rows are skipped, and a backslash continuation anywhere
+    sends the file to the full pass.
+    """
     if "pass" not in text:
         return False
     if "\\\n" in text:
@@ -666,6 +703,7 @@ def _may_have_redundant_pass(text):
 
 @_without_gc
 def residual(text: str) -> tuple[str, bool]:
+    """The two passes ruff-unsloth leaves to Python, run only where they could apply."""
     if not _ordinary(text):
         return _post(text, spacing = False, blanks = False)
     merging = _may_merge(text)
@@ -697,10 +735,11 @@ def process_file(
     return changed
 
 
-# Reference compatibility paths deliberately keep bugs, for exceptional source.
+# Reference compatibility paths kept deliberately, including bugs, for exceptional source.
 
 
 def _reference_enforce_spacing(text: str) -> tuple[str, bool]:
+    """Return updated text with keyword '=' padded by spaces, plus change flag."""
     lines = text.splitlines(keepends = True)
     if not lines:
         return text, False
@@ -749,6 +788,8 @@ def _reference_enforce_spacing(text: str) -> tuple[str, bool]:
 
 
 def _reference_remove_redundant_passes(text: str) -> tuple[str, bool]:
+    """Drop pass statements that share a block with other executable code."""
+
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -814,6 +855,7 @@ def _reference_remove_redundant_passes(text: str) -> tuple[str, bool]:
 
 
 def _reference_remove_blank_after_short_import(text: str) -> tuple[str, bool]:
+    """Drop blank line(s) after an import block in a small nested suite. In an indented suite of <= 3 statements (never module level), when consecutive imports are followed across blank lines (nothing else) by another statement, remove those blanks. A comment in the gap blocks the rule. Removing blank lines never changes the AST."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -866,7 +908,7 @@ _DEF_MIN_PARAMS_FOR_MULTILINE = 3
 
 
 def _def_spec(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, bool]:
-    """None in kw_defaults means a required keyword-only argument."""
+    """(param count, has-any-default). ``*`` and ``/`` markers are not counted. A default exists if any positional default is present or any keyword-only default is not ``None`` (``None`` in ``kw_defaults`` means a required keyword-only arg)."""
     a = node.args
     count = (
         len(a.posonlyargs)
@@ -879,6 +921,7 @@ def _def_spec(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, bool]:
 
 
 def _def_specs_by_line(tree: ast.AST) -> dict[int, tuple[int, bool]]:
+    """Map each def keyword line to ``_def_spec`` of that def."""
     out: dict[int, tuple[int, bool]] = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -887,7 +930,7 @@ def _def_specs_by_line(tree: ast.AST) -> dict[int, tuple[int, bool]]:
 
 
 def _reference_normalize_def_trailing_comma(text: str) -> tuple[str, bool]:
-    """Run before ruff format. Defs with >= 3 params and a default get a trailing comma; other defs lose theirs."""
+    """Force a def signature one-per-line iff >= 3 params AND a default, else collapsible. A qualifying signature gets a magic trailing comma added (ruff wraps it one-per-line); every other signature has its trailing comma stripped so ruff collapses it when it fits. Def parameter lists only, never call sites or collection literals. Run BEFORE ruff format. Never changes the AST (re-checked)."""
     try:
         tree = ast.parse(text)
         toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
@@ -955,6 +998,7 @@ def _reference_normalize_def_trailing_comma(text: str) -> tuple[str, bool]:
 
 
 def _split_string_token(s: str) -> tuple[str, str, str] | None:
+    """Split a string literal source into (prefix, quote, body): the letters before the opening quote, the delimiter, and everything between. ``None`` if not a recognizable string literal."""
     i = 0
     while i < len(s) and s[i] not in ("'", '"'):
         i += 1
@@ -1011,6 +1055,7 @@ def _string_pieces(
 
 
 def _merge_string_run(pieces: list[tuple[str, str]]) -> str | None:
+    """Merge a run of adjacent string pieces into one literal's source text. ``pieces`` is ``(kind, raw_source)`` with kind ``"str"`` or ``"f"``. Bytes are left side-by-side (``None``); a run with no f-string merges plain/raw/unicode sharing one prefix+quote by body concatenation; a run mixing an f-string with a plain string (no bytes, no raw) folds into one f-string with plain braces escaped. Runs of only f-strings are left alone. The caller re-checks the AST and drops a differing change."""
     parsed = []
     for kind, raw in pieces:
         pqb = _split_string_token(raw)
@@ -1027,7 +1072,7 @@ def _merge_string_run(pieces: list[tuple[str, str]]) -> str | None:
         if len({p[1].lower() for p in parsed}) != 1:
             return None
         return f"{parsed[0][1]}{quote}{''.join(p[3] for p in parsed)}{quote}"
-    # Fold only plain strings into f-strings; long f-string runs would force ruff to re-wrap.
+    # Fold only a plain string glued onto an f-string; long f-string runs would force ruff to re-wrap.
     if all(p[0] == "f" for p in parsed):
         return None
     if any("r" in p[1].lower() for p in parsed):
@@ -1043,6 +1088,7 @@ _LINE_LENGTH = 100  # ruff line-length; an f-fold must not push a statement past
 
 
 def _enclosing_stmt(tree: ast.AST, row: int) -> ast.stmt | None:
+    """The innermost statement whose physical-line span contains ``row``."""
     best: tuple[ast.stmt, int] | None = None
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
@@ -1056,7 +1102,7 @@ def _enclosing_stmt(tree: ast.AST, row: int) -> ast.stmt | None:
 def _fold_collapses(
     tree: ast.AST, lines: list[str], row: int, c0: int, c1: int, merged: str
 ) -> bool:
-    """Only `assert` wraps awkwardly when folded past the line length."""
+    """Whether an f-string fold at ``row[c0:c1]`` -> ``merged`` is safe to apply. Only ``assert`` wraps awkwardly when a message folds (ruff parenthesizes the condition once it no longer fits one line), so an ``assert`` fold is allowed only if already one line or its estimated folded length fits; every other construct wraps acceptably."""
     stmt = _enclosing_stmt(tree, row)
     if not isinstance(stmt, ast.Assert):
         return True
@@ -1070,11 +1116,13 @@ def _fold_collapses(
             ln = ln[:c0] + merged + ln[c1:]
         seg.append(ln)
     indent = len(seg[0]) - len(seg[0].lstrip())
+    # Over-estimate by joining with a space so borderline cases skip the fold.
     joined = " ".join(s.strip() for s in seg)
     return indent + len(joined) <= _LINE_LENGTH
 
 
 def _reference_merge_adjacent_string_literals(text: str) -> tuple[str, bool]:
+    """Merge adjacent string literals on ONE physical line into a single literal. Plain/raw/unicode runs merge by concatenation; an f-string + plain string folds into one f-string (plain braces escaped) only while the statement still fits one line. Runs of only f-strings, and bytes, are left side-by-side. The file AST is re-checked and a differing change dropped."""
     try:
         toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
         tree = ast.parse(text)
@@ -1129,7 +1177,7 @@ def _reference_merge_adjacent_string_literals(text: str) -> tuple[str, bool]:
 
 
 def _reference_collapse_short_asserts(text: str) -> tuple[str, bool]:
-    """Run before ruff format; skips asserts with a comment, which would oscillate."""
+    """Collapse a multi-line ``assert`` onto one line when the estimated one-line length fits, by stripping the magic trailing commas (a comma before a closer) holding it open so ruff rejoins it. Run BEFORE ruff format. Skips asserts with a comment (would oscillate). Stripping is non-semantic except for a one-element tuple; the AST is re-checked and changing asserts left alone."""
     try:
         tree = ast.parse(text)
         toks = list(tokenize.generate_tokens(io.StringIO(text).readline))

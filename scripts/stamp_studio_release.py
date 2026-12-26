@@ -22,7 +22,8 @@ def _atomic_write_text(
     data: str,
     encoding: str = "utf-8",
 ) -> None:
-    """A crash mid-write keeps the prior file."""
+    """Atomic ``Path.write_text``: a crash mid-write leaves the prior file
+    intact, so the build never reads a partial ``_studio_release_build.py``."""
     dirpath = str(path.parent) or "."
     path.parent.mkdir(parents = True, exist_ok = True)
     fd, tmp_path = tempfile.mkstemp(prefix = ".stamp_studio.", dir = dirpath)

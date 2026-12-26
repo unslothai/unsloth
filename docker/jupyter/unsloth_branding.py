@@ -46,6 +46,7 @@ def resolve_paths(
     jupyter_server_dir = None,
     config_dirs = None,
 ):
+    """Installed locations of every checked branding asset; tests pass explicit roots."""
     if venv_share is None:
         venv_share = os.path.join(sys.prefix, "share", "jupyter")
     if jupyter_server_dir is None:
@@ -91,7 +92,8 @@ def _nonempty_file(path):
 
 
 def _bundle_text(static_dir):
-    """The production build minifies only identifiers, so the attribution literals survive verbatim."""
+    """Every built .js chunk: the production build minifies only identifiers, so the
+    attribution literals survive verbatim in one of them."""
     if not os.path.isdir(static_dir):
         return ""
     parts = []

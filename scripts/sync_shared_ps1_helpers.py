@@ -19,6 +19,7 @@ SHARED_END = "# -- END SHARED WITH studio/setup.ps1 --"
 
 
 def function_span(text: str, name: str) -> tuple[int, int]:
+    """Half-open character span of a PowerShell function, by balanced braces."""
     match = re.search(rf"(?im)^[ \t]*function[ \t]+{re.escape(name)}\b", text)
     if not match:
         raise SystemExit(f"{name} is not defined")
@@ -35,7 +36,7 @@ def function_span(text: str, name: str) -> tuple[int, int]:
 
 
 def dedented(source: str) -> str:
-    """Indentation is the only difference allowed."""
+    """Drop the common indentation, which is the only difference allowed."""
     lines = source.splitlines()
     body = [line for line in lines if line.strip()]
     indent = min((len(line) - len(line.lstrip(" ")) for line in body), default = 0)
@@ -43,11 +44,13 @@ def dedented(source: str) -> str:
 
 
 def shared_names(install_text: str) -> list[str]:
+    """The functions declared inside the shared block, in file order."""
     block = install_text.split(SHARED_BEGIN, 1)[1].split(SHARED_END, 1)[0]
     return re.findall(r"(?m)^[ \t]*function[ \t]+([A-Za-z-]+)", block)
 
 
 def leading_comment_start(text: str, start: int) -> int:
+    """Index of the contiguous comment block directly above a function."""
     lines = text[:start].splitlines(keepends = True)
     cut = len(lines)
     while cut > 0 and lines[cut - 1].lstrip().startswith("#"):
@@ -77,6 +80,7 @@ def main() -> int:
             setup_text = setup_text[:setup_start] + wanted + setup_text[setup_end:]
             previous = name
             continue
+        # New helper: insert it after the one before it in install.ps1, with its comment block.
         if previous is None:
             raise SystemExit(f"{name} is new and has nothing to follow in setup.ps1")
         # dedented() drops the trailing newline, which would glue the comment to the function keyword.

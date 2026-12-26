@@ -19,7 +19,8 @@ on:
   schedule:
     - cron: '17 6 * * 1'
   pull_request:
-    # Jobs skip drafts, so marking ready must start the run.
+    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
+    # one ready has to start the run that tests it.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/windows-llama-signature-audit.yml'

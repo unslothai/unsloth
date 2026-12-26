@@ -284,7 +284,8 @@ def studio_identity_error(
     home: Path,
     timeout: float = 10,
 ) -> Optional[str]:
-    """None if base_url proves it holds this home's secret, else why not; public /api/liveness is no proof."""
+    """None when `base_url` signs our nonce with this home's secret (storage.compute_identity_proof), else why not.
+    /api/liveness is public, so anything holding the port can claim to be Studio."""
     nonce = secrets.token_bytes(32)
     url = f"{base_url}/api/auth/identity?nonce={base64.urlsafe_b64encode(nonce).decode()}"
     start = time.monotonic()

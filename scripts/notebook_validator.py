@@ -2,6 +2,7 @@
 # coding: utf-8
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
+"""CPU-only notebook validator CLI; never imports torch or unsloth at module load."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from typing import Any, Iterable, Iterator
 
 
 def _atomic_write_bytes(path: pathlib.Path, data: bytes) -> None:
+    """Atomic write (see scripts/scan_packages.py::update_req_file). A crash between mkstemp and os.replace leaves the prior file intact, so a half-downloaded cache file cannot poison later runs."""
     path.parent.mkdir(parents = True, exist_ok = True)
     dirpath = str(path.parent) or "."
     fd, tmp_path = tempfile.mkstemp(prefix = ".nb_val.", dir = dirpath)
@@ -53,6 +55,7 @@ COLAB_PIP_FREEZE_URL = (
 )
 COLAB_FALLBACK_FILE = DATA_DIR / "colab_pip_freeze.gpu.txt"
 
+# The image's Python, from the os-info oracle; an unreadable snapshot replays every requirement.
 _COLAB_OS_INFO_FILE = DATA_DIR / "colab_os_info.gpu.txt"
 # Keep the prerelease suffix: pip skips `python_full_version >= "3.13.0"` on 3.13.0rc1.
 _COLAB_PYTHON_RE = re.compile(
@@ -62,7 +65,7 @@ _COLAB_PYTHON_RE = re.compile(
 _PYTHON_RELEASE_RE = re.compile(r"\d+(?:\.\d+)*")
 
 
-# Follows `lint --colab-pin` so Python version and package snapshot come from one capture.
+# Follows `lint --colab-pin` so Python version and package snapshot come from the same capture.
 _COLAB_ORACLE_DIR: pathlib.Path = DATA_DIR
 
 
@@ -83,14 +86,14 @@ def _colab_python_version() -> str | None:
 
 
 def _marker_environment(colab: dict[str, str]) -> dict[str, str] | None:
-    """None skips marker evaluation, so every requirement is replayed."""
+    """The environment PEP 508 markers are evaluated against, or None to skip them: only the Colab image, the one environment this can name, since anything else replays every requirement."""
     if not colab:
         return None
     full = _colab_python_version()
     if not full:
         return None
     release = _PYTHON_RELEASE_RE.match(full).group(0)
-    suffix = full[len(release) :]
+    suffix = full[len(release) :]  # `rc1`, `.dev3`; `python_version` never carries one
     parts = release.split(".")
     return {
         "python_version": ".".join(parts[:2]),
@@ -99,12 +102,12 @@ def _marker_environment(colab: dict[str, str]) -> dict[str, str] | None:
         "platform_system": "Linux",
         "platform_machine": "x86_64",
         "os_name": "posix",
-        # A top-level requirement selects no extra.
+        # A top-level requirement selects no extra, so `extra == "..."` markers are false.
         "extra": "",
     }
 
 
-# Marker.evaluate fills omitted fields from the running process, so pin them all.
+# Marker.evaluate fills omitted fields from the running process, so pin them all here.
 _MARKER_VARIABLES = frozenset(
     {
         "os_name",
@@ -124,7 +127,7 @@ _MARKER_VARIABLES = frozenset(
 
 
 def _requirement_applies(raw: str, environment: dict[str, str] | None) -> bool:
-    """False only when the marker is false for `environment`; anything unjudgeable is replayed."""
+    """False only when the requirement carries a marker that is false for `environment`. pip skips such a requirement, so replaying its bounds moves a version the cell never touches; anything unjudgeable (unparseable marker, no `packaging`, no environment) is replayed."""
     if environment is None or ";" not in raw:
         return True
     marker_text = raw.split(";", 1)[1].strip()
@@ -137,11 +140,14 @@ def _requirement_applies(raw: str, environment: dict[str, str] | None) -> bool:
 
 
 def _marker_variables(text: str) -> set[str]:
+    """The marker fields a term references, string literals excluded: `sys_platform ==
+    'platform_release'` references one variable, not two."""
     bare = re.sub(r"\"[^\"]*\"|'[^']*'", " ", text)
     return set(re.findall(r"[A-Za-z_]\w*", bare)) & _MARKER_VARIABLES
 
 
 def _split_marker(text: str) -> tuple[list[str], list[str]]:
+    """A marker's top-level terms and the `and`/`or` between them, quotes and parens intact."""
     terms: list[str] = []
     operators: list[str] = []
     buf: list[str] = []
@@ -179,7 +185,7 @@ def _split_marker(text: str) -> tuple[list[str], list[str]]:
 
 
 def _marker_truth(text: str, environment: dict[str, str]) -> bool | None:
-    """Unknown is per term: `python_version < '3.0' and implementation_name == 'cpython'` is false on 3.13."""
+    """Three-valued marker evaluation: True, False, or unknown. An unanswerable field makes its own TERM unknown, not the whole marker: a decisive `python_version < '3.0' and implementation_name == 'cpython'` stays false on a 3.13 image."""
     text = text.strip()
     if not text:
         return None
@@ -206,7 +212,7 @@ def _marker_truth(text: str, environment: dict[str, str]) -> bool | None:
         return _marker_truth(term[1:-1], environment)
     named = _marker_variables(term)
     if not named or named - environment.keys():
-        return None
+        return None  # nothing to judge on, or a field the oracle cannot answer for
     from packaging.markers import Marker
 
     return bool(Marker(term).evaluate(environment))
@@ -223,8 +229,9 @@ COLAB_STRICT_ORACLE_KEYS: dict[str, frozenset[str]] = {
     "os-info-gpu.txt": frozenset({"python"}),
 }
 COLAB_ORACLE_BASE_URL = "https://raw.githubusercontent.com/googlecolab/backend-info/main/"
+# ----- Compat tables. PRs add rows as new releases land. ----- #
 
-# torchcodec 0.12+ is ABI-stable on torch>=2.11.
+# Lockstep only; torchcodec 0.12+ ABI-stable on torch>=2.11, see rule_inst_004_torchcodec_torch
 TORCHCODEC_ABI_STABLE_TORCH = "2.11"
 TORCHCODEC_ABI_STABLE_CODEC = "0.12"
 
@@ -250,6 +257,7 @@ GIT_PLUS_ALLOWLIST = (
     "github.com/unslothai/unsloth-zoo",
     "github.com/unslothai/unsloth",
 )
+# ----- Findings ----- #
 
 
 @dataclasses.dataclass
@@ -258,7 +266,7 @@ class Finding:
     file: str
     cell: int | None = None
     line: int | None = None
-    severity: str = "error"
+    severity: str = "error"  # error | warning
     message: str = ""
     hint: str = ""
 
@@ -266,9 +274,13 @@ class Finding:
         return dataclasses.asdict(self)
 
 
+# ----- Notebook walking ----- #
+
+
 def iter_notebooks(
     notebooks_dir: pathlib.Path, include_templates: bool = False
 ) -> Iterator[pathlib.Path]:
+    """Yield user-facing .ipynb files under nb/ and kaggle/. include_templates=True also walks original_template/ (for convert)."""
     subs = ("nb", "kaggle")
     if include_templates:
         subs = ("nb", "kaggle", "original_template")
@@ -313,6 +325,7 @@ _PIP_CELL_RE = re.compile(
 
 
 def install_cells(nb: dict[str, Any]) -> list[tuple[int, str]]:
+    """Heuristic: any code cell that contains a `pip install`, `pip uninstall` or `uv pip install` shell command, or a top-line `%%capture` magic."""
     out = []
     for i, src in code_cells(nb):
         first = src.lstrip().splitlines()[:1]
@@ -325,6 +338,7 @@ def install_cells(nb: dict[str, Any]) -> list[tuple[int, str]]:
     return out
 
 
+# The Colab oracle applies only to notebooks that run on Colab.
 def target_environment(notebook_name: str) -> str:
     parts = pathlib.PurePath(notebook_name).parts
     base = parts[-1] if parts else notebook_name
@@ -334,16 +348,19 @@ def target_environment(notebook_name: str) -> str:
     if base.startswith("AMD-") or "_AMD_" in base:
         return "amd"
     if base.startswith("HuggingFace Course-") or base.startswith("HuggingFace_Course-"):
-        return "colab"
+        return "colab"  # HF Course notebooks still run on Colab.
     if "DGX_Spark" in base:
         return "dgx_spark"
     return "colab"
 
 
+# ----- Pip-freeze parsing ----- #
+
 PINNED_RE = re.compile(r"^\s*([A-Za-z0-9._-]+)\s*==\s*([^\s;#]+)")
 
 
 def parse_pip_freeze(path: pathlib.Path) -> dict[str, str]:
+    """Return {name_lower: version_str_with_local_version}."""
     out: dict[str, str] = {}
     if not path.is_file():
         return out
@@ -357,6 +374,7 @@ def parse_pip_freeze(path: pathlib.Path) -> dict[str, str]:
 
 
 def normalise_version(v: str) -> str:
+    """Strip +cu128 / +cpu / -dev local-version metadata."""
     return re.split(r"[+\-]", v, maxsplit = 1)[0]
 
 
@@ -365,10 +383,15 @@ def version_minor(v: str) -> str:
     return ".".join(parts[:2]) if len(parts) >= 2 else parts[0]
 
 
+# PEP 440 orders every one of these below the plain release.
 _PRERELEASE_RE = re.compile(r"(?:a|b|c|rc|alpha|beta|pre|preview|dev)\d*$", re.IGNORECASE)
 
 
 def _split_prerelease(version: str) -> tuple[str, bool]:
+    """`(release core, is a prerelease)`, hyphenated PEP 440 spellings included.
+
+    PEP 440 spells one prerelease `2.11.0rc1`, `2.11.0-rc1` and `2.11.0.rc1`, and cutting at the
+    hyphen read the last two as a plain `2.11.0` above the ABI floor they sit below."""
     text = str(version).split("+", 1)[0].strip().lower()
     text = re.sub(r"[-_.]?(a|b|c|rc|alpha|beta|pre|preview|dev)[-_.]?(\d*)$", r"\1\2", text)
     match = _PRERELEASE_RE.search(text)
@@ -378,10 +401,15 @@ def _split_prerelease(version: str) -> tuple[str, bool]:
 
 
 def _is_prerelease(version: str) -> bool:
+    """Does this version sort below the release with the same numbers?"""
     return _split_prerelease(version)[1]
 
 
 def at_least(version: str, floor: str) -> bool:
+    """`version >= floor` with PEP 440's prerelease ordering.
+
+    Dotted digits alone read `2.11.0rc1` as 2.11.0.1, above `2.11`, which approved a pairing
+    outside the ABI-stable contract."""
     # Split the suffix first, or 2.11.0rc1 compares as 2.11.0.1.
     core, prerelease = _split_prerelease(version)
     order = cmp_versions(core, floor)
@@ -404,6 +432,7 @@ _PRERELEASE_ORDER = {
 
 
 def _prerelease_key(version: str) -> tuple[int, int]:
+    """Prerelease sorts below its release; its suffix digits must not count as an extra component."""
     core, is_pre = _split_prerelease(version)
     if not is_pre:
         return (len(_PRERELEASE_ORDER) + 1, 0)
@@ -417,6 +446,8 @@ def _prerelease_key(version: str) -> tuple[int, int]:
 
 
 def cmp_versions(a: str, b: str) -> int:
+    """Return -1/0/+1, PEP 440 order over the release core and its prerelease suffix."""
+
     def to_tuple(v: str) -> tuple[int, ...]:
         return tuple(int(x) for x in re.findall(r"\d+", normalise_version(_split_prerelease(v)[0])))
 
@@ -425,6 +456,7 @@ def cmp_versions(a: str, b: str) -> int:
     width = max(len(ta), len(tb))
     ta = ta + (0,) * (width - len(ta))
     tb = tb + (0,) * (width - len(tb))
+    # The suffix only breaks a tie on the release core.
     ka, kb = ta + _prerelease_key(a), tb + _prerelease_key(b)
     if ka < kb:
         return -1
@@ -433,14 +465,17 @@ def cmp_versions(a: str, b: str) -> int:
     return 0
 
 
+# ----- Install-cell parsing ----- #
+
+
 @dataclasses.dataclass
 class PipInvocation:
     tool: str  # "pip" | "uv-pip"
-    flags: set[str]
-    packages: list[str]
+    flags: set[str]  # {'--no-deps', '--upgrade', '--force-reinstall', ...}
+    packages: list[str]  # raw package specifiers (e.g. 'transformers==5.5.0')
     raw: str
     line_no: int = 0
-    action: str = "install"
+    action: str = "install"  # "install" | "uninstall"
     conditional: bool = False  # the fallback side of an `||`: runs only if the left failed
 
 
@@ -454,11 +489,12 @@ _INTERPRETER_RE = r"""(?:
     )"""
 # `-m uv pip` too: unsloth_nb_pip_magic rewrites `(pip|uv)` after the module flag.
 PIP_LINE_RE = re.compile(
-    # `!\s*!` covers bash negation and IPython `!!`.
+    # Interpreter options may precede -m. `!\s*!` covers bash negation and IPython `!!`.
     r"^\s*!(?:\s*!)*\s*(?P<tool>(?:uv\s+)?pip|"
     + _INTERPRETER_RE
-    # -W/-X take an operand; -h, -V, -? and -c end option parsing.
+    # -W/-X take an operand; -h, -V, -? and -c end option parsing, so nothing after is an option.
     + r"(?:\s+-[WX]\s*\S+|\s+--check-hash-based-pycs\s+\S+|\s+-(?![hVc?])[A-Za-z]\w*)*"
+    # `-m` may be attached: `python -mpip`.
     + r"\s+-m\s*(?:uv\s+)?pip)\s+"
     r"(?P<action>install|uninstall)\b(?P<rest>.*)$",
     re.IGNORECASE | re.VERBOSE,
@@ -483,7 +519,7 @@ def parse_pip_line(line: str, line_no: int = 0) -> PipInvocation | None:
     m = PIP_LINE_RE.match(line)
     if not m:
         return None
-    # "uv" in an interpreter path must not make `python3 -m pip` count as uv.
+    # Do not read a plain `python3 -m pip` as uv because "uv" appears in the interpreter path.
     tool = "uv-pip" if re.search(r"(?:^|\s)uv\s+pip\b", m.group("tool"), re.IGNORECASE) else "pip"
     rest = m.group("rest")
     rest = re.split(r"(?<!\S)#", rest, maxsplit = 1)[0]
@@ -523,6 +559,7 @@ def parse_pip_line(line: str, line_no: int = 0) -> PipInvocation | None:
 
 
 def _glue_line_continuations(text: str) -> list[tuple[int, str]]:
+    """Return (logical_line_no, joined_text) for each logical line, treating a trailing backslash as a continuation. Logical line numbers point at the first physical line of each logical line."""
     out: list[tuple[int, str]] = []
     buf = ""
     start = 0
@@ -540,7 +577,8 @@ def _glue_line_continuations(text: str) -> list[tuple[int, str]]:
     return out
 
 
-# Bare `time` is bash's reserved word; only an explicit path reaches GNU time.
+# Exec prefixes run the command after them (`env FOO=1 pip ...`). Bare `time` is bash's reserved
+# word; only an explicit path reaches GNU time.
 _GNU_TIME = "/usr/bin/time"
 _SHELL_EXEC_PREFIXES = frozenset({"command", "env", "exec", "nohup", "time", "sudo", _GNU_TIME})
 # Resolved in-process by bash; after any other prefix, `exec` is just an argument.
@@ -548,11 +586,14 @@ _SHELL_RESOLVED_PREFIXES = frozenset({"command", "exec", "time"})
 # External programs, so an absolute path names the same one.
 _PATH_QUALIFIED_PREFIXES = frozenset({"env", "nohup", "sudo"})
 _PREFIX_TERMINAL_FLAGS = frozenset({"--help", "--version"})
+# Options that turn a prefix into a lookup rather than an execution (validate, list).
 _PREFIX_LOOKUP_FLAGS: dict[str, frozenset[str]] = {
     "command": frozenset({"-v", "-V"}),
     "sudo": frozenset({"-v", "--validate", "-l", "--list", "-V", "-h"}),
 }
+# `PATH+=:/opt/bin cmd` is an assignment prefix too.
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*\+?=")
+# Options taking a separate operand; env's split-string operand is the command it runs.
 _ENV_SPLIT_STRING_FLAGS = frozenset({"-S", "--split-string"})
 
 
@@ -605,13 +646,18 @@ _PREFIX_OPERAND_FLAGS: dict[str, frozenset[str]] = {
 
 
 def _split_first_word(text: str) -> tuple[str, str]:
-    """The remainder stays raw because callers re-parse it."""
+    """One shell word off the front, plus the RAW remainder.
+
+    A shell word may contain whitespace, so `str.split` cut `env TOKEN="a b" pip install ...` into
+    `env` / `TOKEN="a` / `b" pip ...` and read the fragment as the executable. The word comes back
+    unquoted, for comparing against prefix names; the remainder verbatim, since everything
+    downstream re-parses the original text."""
     index, length = 0, len(text)
     while index < length and text[index].isspace():
         index += 1
     word: list[str] = []
     quote = ""
-    depth = 0
+    depth = 0  # open `$(` nesting
     # Track `${ }` too: bash keeps `TOKEN=${TOKEN:-a b}` as one word.
     brace = 0
     # Inside an open case an unbalanced `)` ends the arm pattern, not the substitution.
@@ -641,13 +687,14 @@ def _split_first_word(text: str) -> tuple[str, str]:
                 brace -= 1
             word.append(ch)
         elif depth:
+            # A substitution's whitespace and quotes belong to the word.
             if ch in "'\"":
                 quote = ch
             elif ch == "(":
                 depth += 1
             elif ch == ")":
                 if not (case_depth and depth == 1):
-                    depth -= 1
+                    depth -= 1  # otherwise it is an arm pattern and the word continues
             elif ch.isalpha() and not text[index - 1 : index].isalnum():
                 keyword = _LEADING_WORD_RE.match(text, index)
                 if keyword is not None:
@@ -680,7 +727,12 @@ def _split_first_word(text: str) -> tuple[str, str]:
 
 
 def _strip_exec_prefixes(text: str, seen: list[str] | None = None) -> tuple[str, bool]:
-    """Consumes options and operands positionally, since an operand may itself be spelled `pip`."""
+    """Drop `env -u VAR`, `sudo -u root`, `nohup`, `A=1` ... and return the command they run.
+
+    Positional, not pattern-matched: each prefix's options and operands are consumed in order, so
+    the executable is whatever word is left, even when an operand is spelled `pip`. `seen` collects
+    the prefix names in order, for the caller that has to know which ran: `command exec pip ...`
+    hands the shell over exactly as `exec pip` does."""
     prefixed = False
     while True:
         word, rest = _split_first_word(text)
@@ -691,6 +743,7 @@ def _strip_exec_prefixes(text: str, seen: list[str] | None = None) -> tuple[str,
             text = rest
             continue
         if _REDIRECTION_RE.match(word):
+            # A redirection may precede the command name.
             prefixed = True
             text = _split_first_word(rest)[1] if _REDIRECTION_RE.fullmatch(word) else rest
             continue
@@ -709,7 +762,7 @@ def _strip_exec_prefixes(text: str, seen: list[str] | None = None) -> tuple[str,
         while rest:
             token, tail = _split_first_word(rest)
             if token == "--":
-                rest = tail
+                rest = tail  # end of options; what follows is the command
                 break
             if token == "-" or not token.startswith("-"):
                 break
@@ -728,7 +781,7 @@ def _strip_exec_prefixes(text: str, seen: list[str] | None = None) -> tuple[str,
                 # `env --help` and `command -v` do not run their operands.
                 return text, prefixed
             if "=" in token and token.startswith("--"):
-                rest = tail
+                rest = tail  # `--unset=NAME` carries its operand inline
                 continue
             if name == "env" and token in _ENV_SPLIT_STRING_FLAGS:
                 # env -S's operand is the command; following ARGs are appended to it.
@@ -751,7 +804,10 @@ _SHELL_KEYWORDS = _SHELL_TEST_KEYWORDS | _SHELL_BODY_KEYWORDS | {"fi", "done", "
 
 
 def _unquoted_arm_close(text: str) -> int | None:
-    """A quoted `)`, as in `pip install "a)b"`, or one closing `$( )` ends no arm pattern."""
+    """Index of the `)` that closes a case-arm pattern, or None when there is none.
+
+    Shell quoting decides: `"x")` is a pattern, while the `)` in `pip install "a)b"` and in a `$(
+    )` substitution belongs to the command."""
     quote = ""
     depth = 0
     opened = False
@@ -762,7 +818,7 @@ def _unquoted_arm_close(text: str) -> int | None:
             escaped = False
             continue
         if ch == "\\" and quote != "'":
-            escaped = True
+            escaped = True  # `x\\)y)` matches a literal `)`, so only the second one closes
             continue
         if quote:
             if ch == quote:
@@ -776,6 +832,7 @@ def _unquoted_arm_close(text: str) -> int | None:
             if depth:
                 depth -= 1
             elif opened:
+                # A `(` closed before this bracket means a substitution, not an arm label.
                 return None
             elif index:
                 return index
@@ -785,6 +842,10 @@ def _unquoted_arm_close(text: str) -> int | None:
 
 
 def _final_bracket_closes_substitution(text: str) -> bool:
+    """True when the last character closes a `$( )`, `<( )` or `>( )` opened in `text`.
+
+    That `)` is part of the command and must survive the grouping-bracket strip; a `)` or `}` that
+    closes a plain group, or one left over from a group that spanned a separator, is not."""
     if not text.endswith(")"):
         return False
     quote = ""
@@ -809,7 +870,7 @@ def _final_bracket_closes_substitution(text: str) -> bool:
             i += 2
             continue
         if ch == "(" and depth:
-            depth += 1
+            depth += 1  # a nested plain group inside a substitution
         elif ch == ")" and depth:
             depth -= 1
             if depth == 0 and i == len(text) - 1:
@@ -826,14 +887,19 @@ _FUNCTION_DEF_RE = re.compile(
 
 
 def _unwrap_shell_group(command: str) -> tuple[str, bool]:
-    """`( pip install x )` is unconditional; `then pip install x` is conditional."""
+    """`( pip install x )` -> `("pip install x", False)`, `then pip install x` -> `(..., True)`.
+
+    A grouped or compound command still runs, so leaving the bracket or keyword on hides it from
+    PIP_LINE_RE. The flag says the keyword made it conditional, which only a body word does: `if
+    pip install ...` is the test and is reached whenever the line is."""
     stripped = command.strip()
     bang = stripped.startswith("!")
     # `! false` negates while `!false` names a command.
     spaced = bang and stripped[1:2].isspace()
     if bang:
         stripped = stripped[1:].lstrip()
-    # `{` opens a group only as its own token: `{sys.executable}` is one word.
+    # Keep the `)` that closes a `$( )`; `{` opens a group only as its own token ({sys.executable}
+    # is one word). Strip a function header so the body is read.
     definition = _FUNCTION_DEF_RE.match(stripped)
     if definition is not None:
         stripped = stripped[definition.end() :].lstrip()
@@ -851,13 +917,16 @@ def _unwrap_shell_group(command: str) -> tuple[str, bool]:
     stripped = _open_groups(stripped)
     while stripped[-1:] in (")", "}") and not _final_bracket_closes_substitution(stripped):
         stripped = stripped[:-1].rstrip()
-    conditional = definition is not None
+    conditional = definition is not None  # the body runs only when the function is called
     while True:
+        # Any whitespace: `then\tpip` is the same command to the shell.
         parts = stripped.split(maxsplit = 1)
         if not parts or parts[0].lower() not in _SHELL_KEYWORDS:
             break
         conditional = conditional or parts[0].lower() in _SHELL_BODY_KEYWORDS
+        # A keyword can precede a group: `if (pip install ...); then`.
         stripped = _open_groups(parts[1].strip()) if len(parts) > 1 else ""
+        # Or a definition: `then f(){ pip install ...; }`.
         behind = _FUNCTION_DEF_RE.match(stripped)
         if behind is not None:
             definition = behind
@@ -879,6 +948,7 @@ _CONDITIONAL_EXPANSION_RE = re.compile(r"\$\{[A-Za-z_]\w*(?:\[[^\]]*\])?:?[-+=?]
 
 
 def _conditional_expansion_spans(command: str) -> list[tuple[int, int]]:
+    """Half-open ranges covering the word of every branching `${ }` expansion."""
     spans: list[tuple[int, int]] = []
     for match in _CONDITIONAL_EXPANSION_RE.finditer(command):
         depth, j = 1, match.end()
@@ -904,7 +974,12 @@ def _conditional_expansion_spans(command: str) -> list[tuple[int, int]]:
 
 
 def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
-    """`conditional` selects only bodies inside a branching `${name:-word}`, which bash may skip."""
+    """The insides of every substitution in `command`, in the order the shell runs them.
+
+    `$( )`, backticks and `<( )` / `>( )` all run when the command runs, so a pip call in one is an
+    install like any other; single quotes and an escaped `$` make the text literal. `conditional`
+    selects only the bodies bash may SKIP, inside a branching `${name:-word}`, so the two calls
+    together cover every body exactly once."""
     spans = _conditional_expansion_spans(command)
 
     def in_branch(index: int) -> bool:
@@ -916,11 +991,11 @@ def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
     while i < len(command):
         ch = command[i]
         if ch == "\\" and quote != "'":
-            i += 2
+            i += 2  # escaped: `\\$(` is a literal dollar
             continue
         if quote == "'":
             if ch == "'":
-                quote = ""
+                quote = ""  # single quotes make the text literal, so nothing runs in there
             i += 1
             continue
         if ch in "\"'":
@@ -934,6 +1009,7 @@ def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
         if opens:
             depth, j = 1, i + 2
             inner_quote = ""
+            # Inside an open case the `)` delimits the arm rather than closing the substitution.
             case_depth = 0
             while j < len(command) and depth:
                 inner = command[j]
@@ -949,7 +1025,7 @@ def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
                     depth += 1
                 elif inner == ")":
                     if not (case_depth and depth == 1):
-                        depth -= 1
+                        depth -= 1  # otherwise it is an arm pattern; the body stays open
                 elif inner.isalpha() and not command[j - 1 : j].isalnum():
                     word = _LEADING_WORD_RE.match(command, j)
                     if word is not None:
@@ -973,6 +1049,7 @@ def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
                 j += 1
             if j >= len(command):
                 break
+            # Unescape one level, as the shell does inside backticks.
             if in_branch(i) == conditional:
                 bodies.append(command[i + 1 : j].replace("\\`", "`").replace("\\\\", "\\"))
             i = j + 1
@@ -982,6 +1059,7 @@ def _substitution_bodies(command: str, conditional: bool = False) -> list[str]:
 
 
 def _piece_is_pip(piece: str) -> bool:
+    """`!` only leads the first piece and is re-added to the rest, so normalise it first."""
     # Strip the bang first so `!env X=1 pip ...` matches the env prefix.
     stripped = _strip_exec_prefixes(piece.strip().lstrip("!").strip())[0].strip()
     return bool(stripped) and bool(PIP_LINE_RE.match("!" + stripped))
@@ -992,7 +1070,11 @@ _EXEC_LONE_FLAGS = frozenset({"-c", "-l"})
 
 
 def _command_execs(command: str) -> bool:
-    """`exec NAME` replaces the shell: in `exec pip install a; pip install b` the second never runs."""
+    """Does this command hand the shell over to `exec`?
+
+    `exec NAME` replaces the shell, so no later command in the list can run; treating it as an
+    ordinary prefix replayed both installs in `exec pip install a; pip install b`. With NO utility,
+    `exec >/tmp/log` only makes the redirections permanent and hands nothing over."""
     seen: list[str] = []
     rest = _strip_exec_prefixes(command.lstrip("!").strip(), seen)[0]
     if "exec" not in seen:
@@ -1013,13 +1095,16 @@ def _command_execs(command: str) -> bool:
         if _REDIRECTION_RE.match(word):
             rest = _split_first_word(tail)[1] if _REDIRECTION_RE.fullmatch(word) else tail
             continue
-        return True
+        return True  # a utility to hand the shell over to
     return False
 
 
 def _command_ends_shell(command: str) -> bool:
-    """`exit` ends the shell too: in `exit 0; pip install git+...` the install is unreachable."""
-    # `{ exit; }` runs in the same shell and ends the line; `( exit )` is a subshell.
+    """Does this command end the shell, so that nothing after it in the list can run?
+
+    `exec NAME` replaces it and `exit` terminates it; recognising only the first reported `exit 0;
+    pip install git+...` as a reachable install."""
+    # `{ exit; }` runs in the same shell and ends the line; `( exit )` is a subshell and does not.
     opened = command.lstrip("!").strip()
     while True:
         if opened.startswith("{") and (len(opened) == 1 or opened[1].isspace()):
@@ -1034,7 +1119,7 @@ def _command_ends_shell(command: str) -> bool:
         return True
     seen: list[str] = []
     rest = _strip_exec_prefixes(opened, seen)[0]
-    # `env exit 0` looks for a program called exit.
+    # Same rule as exec: `env exit 0` looks for a program called exit.
     if any(name not in _SHELL_RESOLVED_PREFIXES for name in seen):
         return False
     return _split_first_word(rest)[0] == "exit"
@@ -1045,6 +1130,7 @@ _ALWAYS_SUCCEEDS = frozenset({"true", ":"})
 
 
 def _piece_always_succeeds(piece: str) -> bool:
+    """Is this piece a command whose exit status is documented as always zero?"""
     return _piece_success_model(piece) is True
 
 
@@ -1053,8 +1139,11 @@ def _piece_success_model(
     functions: "dict[str, bool | None] | None" = None,
     notebook_bang: bool = True,
 ) -> bool | None:
-    """None means unknown; `! pip install x` fails because the replay assumes pip succeeds."""
-    text = _unwrap_shell_group(piece)[0]
+    """True when the piece certainly succeeds, False when it certainly fails, else None.
+
+    `!` inverts the pipeline's status, so `! false` succeeds and the `&&` behind it always runs,
+    while `! pip install x` fails under the replay's model of pip succeeding."""
+    text = _unwrap_shell_group(piece)[0]  # `( ... )` exits with its last command's status
     # Only the first command carries the notebook bang; elsewhere `!` is bash negation.
     if notebook_bang and text.startswith("!"):
         text = text[1:].lstrip()
@@ -1066,9 +1155,10 @@ def _piece_success_model(
     elif word == "false":
         model = False
     elif word in ("return", "exit") and _split_first_word(stripped)[1].strip().isdigit():
-        # A bare return carries an unknown previous status.
+        # `return 0` makes the call succeed; a bare return carries an unknown previous status.
         model = _split_first_word(stripped)[1].strip() == "0"
     elif functions is not None and word in functions:
+        # A call exits with its body's status.
         model = functions[word]
     else:
         model = None
@@ -1078,6 +1168,7 @@ def _piece_success_model(
 
 
 def _strip_negations(text: str) -> tuple[str, int]:
+    """The command behind bash's `!` reserved words, and how many there were."""
     negations = 0
     while True:
         word, rest = _split_first_word(text)
@@ -1089,7 +1180,10 @@ def _strip_negations(text: str) -> tuple[str, int]:
 
 
 def _pipeline_negations(piece: str, notebook_bang: bool = True) -> int:
-    """Bash's `!` negates the whole pipeline's status."""
+    """How many `!` lead this pipeline. Bash negates the WHOLE pipeline's status.
+
+    `! true | false` succeeds: the pipeline exits with `false` and the `!` turns that around.
+    Reading the negation as the first command's alone discarded it at the pipe."""
     text = _unwrap_shell_group(piece)[0]
     if notebook_bang and text.startswith("!"):
         text = text[1:].lstrip()
@@ -1097,7 +1191,10 @@ def _pipeline_negations(piece: str, notebook_bang: bool = True) -> int:
 
 
 def _piece_assumes_pip(piece: str) -> bool:
-    """Pip may fail, so `if pip install x; then :; else pip install git+...; fi` can reach its else."""
+    """Is this piece's success the REPLAY's assumption about pip, not a documented outcome?
+
+    `true` cannot fail; a pip install can. Modelling both as certain success removed the reachable
+    `else` of `if pip install x; then :; else pip install git+...; fi`."""
     text = _unwrap_shell_group(piece)[0]
     if text.startswith("!"):
         text = text[1:].lstrip()
@@ -1118,9 +1215,13 @@ def _close_group(
     pending: str,
     notebook_bang: bool = True,
 ) -> None:
-    """`(pip install x) && pip install y` reaches y: a group exits with its last status."""
+    """Fold a closing group's success into the list that contains it.
+
+    A group exits with its LAST command's status, so `(pip install x) && pip install y` reaches y
+    as the ungrouped form does; discarding the inner state marked y conditional. The pending text
+    is the command still in hand, which no separator has flushed."""
     if _unwrap_shell_group(pending)[0].strip():
-        # Fold through the group's list: `(false && pip install x)` short-circuits.
+        # Fold through the group's own list: `(false && pip install x)` short-circuits.
         last_ok[-1] = _left_hand_status(models, prev_ops, pending, None, notebook_bang)
     inner_model = last_ok.pop()
     inner = inner_model is True
@@ -1145,20 +1246,33 @@ def _fold_pending(
     spoken_for: bool = False,
     negations: int = 0,
 ) -> None:
-    """After `(pip install x)` closes, the level already carries the group's status."""
+    """Fold the command in hand into the list, unless a group already spoke for it.
+
+    After `(pip install x)` closes, the level ALREADY carries the group's status and the text in
+    hand is the bare bracket, which folded as an unknown command. `spoken_for` is the same case
+    with the brackets still around a body: `_close_group` has folded `(false && true)` as the
+    failure it is, and reprocessing read its last lexical `true`."""
     if spoken_for or not _unwrap_shell_group(pending)[0].strip():
         return
+    # `!` negates the whole pipeline's status.
     piece = _negated(_piece_success_model(pending, None, notebook_bang), negations)
     _fold_and_or(assured, prev_ops, piece is True)
 
 
 def _negated(status: bool | None, negations: int) -> bool | None:
+    """Turn a status around once per `!`. An unknown one stays unknown."""
     if status is None or not negations % 2:
         return status
     return not status
 
 
 def _fold_and_or(assured: list[bool], prev_ops: list[str], piece_is_pip: bool) -> None:
+    """Fold the piece just read into "is this and-or list assumed to have succeeded?".
+
+    `A || B` succeeds when EITHER side did, so a pip install on the left carries the list. `A && B`
+    needs both, so an intervening command not modelled as succeeding breaks the chain: a failing
+    probe in `pip install torch && probe && pip install torchcodec` leaves the last install
+    unreachable."""
     if prev_ops[-1] == "||":
         assured[-1] = assured[-1] or piece_is_pip
     elif prev_ops[-1] == "&&":
@@ -1168,13 +1282,14 @@ def _fold_and_or(assured: list[bool], prev_ops: list[str], piece_is_pip: bool) -
 
 
 def _fold_status(left: bool | None, op: str, right: bool | None) -> bool | None:
+    """Exit status of left OP right; operators are left-associative, so the folded left list decides."""
     if op == "&&":
         if left is None:
             return False if right is False else None  # `? && false` fails either way
-        return right if left else False
+        return right if left else False  # a failed left skips right and keeps the failure
     if left is None:
         return True if right is True else None  # `? || true` succeeds either way
-    return True if left else right
+    return True if left else right  # a succeeded left skips right and keeps the success
 
 
 def _left_hand_status(
@@ -1185,6 +1300,7 @@ def _left_hand_status(
     notebook_bang: bool = True,
     spoken_for: bool = False,
 ) -> bool | None:
+    """Folds the piece into the level's running status, so each operator sees everything to its left."""
     if spoken_for or not _unwrap_shell_group(pending)[0].strip():
         # A group just closed; the level already carries its status.
         return models[-1]
@@ -1194,22 +1310,29 @@ def _left_hand_status(
 
 
 def _function_name(header: str) -> str:
+    """`setup() {` / `function setup {` -> `setup`."""
     words = header.replace("(", " ").replace(")", " ").split()
     return words[1] if words[:1] == ["function"] else words[0]
 
 
 def _for_list_is_nonempty(text: str) -> bool:
-    """Only a literal list answers: `$LIST` and a glob may expand to nothing."""
+    """Does `for NAME in WORDS` iterate at least once, readably?
+
+    Only a LITERAL list answers: `$LIST` and a glob may both expand to nothing, while `for x in a
+    b` runs, so its body is reached as surely as a bare command."""
+    # Shell whitespace: `for x\tin\ta` is the same loop.
     match = re.search(r"\sin\s", text)
     if match is None:
         return False
     words = text[match.end() :].split()
     if not words or not any(words):
         return False
+    # Quoting decides meaning: '*' is one literal, a bare * is a glob that may match nothing.
     return not any(_word_may_vanish(word) for word in words)
 
 
 def _word_may_vanish(word: str) -> bool:
+    """Can this word expand, given quotes? Only unquoted text can glob; double quotes still expand $."""
     i = 0
     while i < len(word):
         ch = word[i]
@@ -1229,7 +1352,7 @@ def _word_may_vanish(word: str) -> bool:
 
 
 def _invoked_name(piece: str) -> str:
-    """env/nohup/command prefixes stay: they look up executables, not functions."""
+    """Word a piece runs, keeping env/nohup/command prefixes: they look up executables, not functions."""
     text = piece.lstrip("!").strip()
     while text[:1] in ("(", "{"):
         text = text[1:].lstrip()
@@ -1238,6 +1361,7 @@ def _invoked_name(piece: str) -> str:
         text = text[header.end() :].lstrip().lstrip("({").lstrip()
     while True:
         word, rest = _split_first_word(text)
+        # Assignments, redirections and reserved `time` still call the function; exec wrappers do not.
         if (
             word.lower() in _SHELL_BODY_KEYWORDS
             or word == "time"
@@ -1250,6 +1374,7 @@ def _invoked_name(piece: str) -> str:
 
 
 def _behind_keywords(text: str) -> str:
+    """Strip compound-statement keywords like then so a function definition behind them is still seen."""
     text = text.lstrip("!").strip().lstrip("({").lstrip()
     while True:
         parts = text.split(maxsplit = 1)
@@ -1259,11 +1384,15 @@ def _behind_keywords(text: str) -> str:
 
 
 def _leading_shell_keywords(piece: str) -> list[str]:
-    """Read off the raw piece: `_unwrap_shell_group` strips these words."""
+    """The compound-statement words this piece opens with, in order.
+
+    `_unwrap_shell_group` strips them, so their state is read off the RAW piece first, or a body
+    spanning a separator keeps only its first command."""
     text = piece.strip()
     if text.startswith("!"):
         text = text[1:].lstrip()
     text = text.lstrip("({").lstrip()
+    # A compound may open inside a definition header line.
     definition = _FUNCTION_DEF_RE.match(text)
     if definition is not None:
         text = text[definition.end() :].lstrip().lstrip("({").lstrip()
@@ -1277,29 +1406,46 @@ def _leading_shell_keywords(piece: str) -> list[str]:
 
 
 def _split_chained(line: str) -> list[tuple[str, bool]]:
-    """In `a && pip install x` they are two commands; a `||` fallback is conditional, not dropped."""
+    """One shell line -> `(command, conditional)` per command. Only the first keeps the `!`.
+
+    `pip uninstall -y x && pip install x==1` is two commands with two actions; read as one, the
+    reinstall lands in the uninstall's package list. Scanned rather than split on a pattern, since
+    a PEP 508 marker puts a quoted `;` inside one argument and a backslash escapes the next
+    character outside single quotes.
+
+    A `||` fallback is flagged conditional rather than dropped: it can still run, and the rules
+    that must see every install path have to keep seeing it. The tail ends at an `&&` or a `;`, the
+    lists being left-associative, and each group keeps its own, so a command is conditional when
+    any level above it is in one. A single `&` or `|` runs both sides and opens no tail, while `>&`
+    and `&>` are redirections. An unquoted `#` starting a word ends the scan."""
     out: list[tuple[str, bool]] = []
     buf: list[str] = []
     quote = ""
     # One flag per open group; an inner list cannot clear an outer fallback tail.
     tails = [False]
+    # Per open group: does it hold a function body? Survives separators inside the body.
     def_levels = [False]
-    # A body is conditional until its function is called later in the line.
+    # A body is conditional until its function is called later in the line, so keep ownership.
     def_names: list[str | None] = [None]
     owners: list[str | None] = []
     nodef: list[bool] = []
     assumed: list[bool] = []
+    # Bash requires definition before call, so one left-to-right pass has the status in hand.
     func_status: dict[str, bool | None] = {}
     instances: dict[str, list[str]] = {}
     definitions = 0
+    # Per level: is the last flushed command modelled as succeeding (the group's exit status).
     last_ok: list[bool | None] = [None]
+    # Per level: has this and-or list already run pip (`A && B` is unconditional only then).
     list_has_pip = [False]
+    # Per level: the operator joining the piece in hand to the list before it.
     prev_ops = [""]
-    # Per level: folded status of the list to the left; None is unknown.
+    # Per level: folded status of the list to the left; three-valued, only certain failure counts.
     list_models: list[bool | None] = [None]
     buf_conditional = False
     # True when a `(`/`{` opened a grouping; a `$( )` close is inside a word.
     groupings: list[bool] = []
+    # Per level: open case statements, whose arm patterns end in an unbalanced `)`.
     case_depths: list[int] = [0]
     grouping_closed = False
     # A group closed with nothing flushed since: do not fold the text in hand again.
@@ -1308,8 +1454,9 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
     pipe_negations = 0
     in_pipeline = False
     func_parens = False
-    # Per level: tail is unconditional only by the pip-succeeds assumption.
+    # Per level: tail made unconditional only by the pip-succeeds assumption (report, never cut).
     assumed_tail = [False]
+    # Operators inside a legacy backtick substitution belong to the inner command.
     in_backtick = False
     i = 0
 
@@ -1326,7 +1473,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
         out.append((text, buf_conditional))
         seps.append(separator)
         owners.append(next((name for name in reversed(def_names) if name), None))
-        # Excludes definitions: calling a function makes its body reachable, not unguarded.
+        # Without the definition: calling a function makes its body reachable, not unguarded.
         nodef.append(any(tails))
         assumed.append(any(assumed_tail))
         buf = []
@@ -1373,6 +1520,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                     def_levels.pop()
                     closing = def_names.pop()
                     if closing:
+                        # Record the group's status before the pop loses it.
                         func_status[closing.split("#")[0]] = last_ok[-1]
                 _close_group(list_has_pip, prev_ops, last_ok, list_models, "".join(buf), not out)
                 closed_pending = True
@@ -1384,12 +1532,12 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             or line[i - 1] in ";&|"
             or (line[i - 1] in ")}" and grouping_closed)
         ):
-            break
+            break  # an operator, or a bracket that closed a grouping, ends a word
         elif in_substitution:
-            buf.append(ch)
+            buf.append(ch)  # its separators are its own; the body is split on its own later
             i += 1
         elif line.startswith("||", i):
-            # Only an unknown left side opens a `||` tail; the left side is the whole list.
+            # Only an unknown left side opens a `||` tail, and the left side is the whole list.
             left_model = _left_hand_status(
                 list_models, prev_ops, "".join(buf), func_status, not out, closed_pending
             )
@@ -1406,6 +1554,8 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             buf_conditional = any(tails) or any(def_levels)
             i += 2
         elif line.startswith("&&", i):
+            # `A && B` runs B only if A succeeded; B is unconditional only if a pip command is to its left
+            # (modelled as succeeding), so `nvidia-smi && pip install ...` stays conditional.
             left_and = _left_hand_status(
                 list_models, prev_ops, "".join(buf), func_status, not out, closed_pending
             )
@@ -1417,9 +1567,10 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             )
             pipe_negations, in_pipeline = 0, False
             prev_ops[-1] = "&&"
-            # Assumes pip succeeds: fine for reporting an install, never for cutting later commands.
+            # Relies on pip-succeeds: fine for reporting an install, never for making anything unreachable.
             assumed_tail[-1] = assumed_tail[-1] or _piece_assumes_pip("".join(buf))
             flush("&&")
+            # A certain-success left side reaches the tail too (`true && ...`).
             tails[-1] = not (list_has_pip[-1] or left_and is True)
             buf_conditional = any(tails) or any(def_levels)
             i += 2
@@ -1453,10 +1604,11 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             list_has_pip[-1] = False
             list_models[-1] = None
             assumed_tail[-1] = False
-            prev_ops[-1] = ""
+            prev_ops[-1] = ""  # a new and-or list starts here
             buf_conditional = any(tails) or any(def_levels)
             i += 1
         else:
+            # `f()` is a function header, not a group.
             if (
                 ch == "("
                 and _FUNCTION_NAME_RE.fullmatch(_behind_keywords("".join(buf)))
@@ -1464,7 +1616,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             ):
                 func_parens = True
             if ch == ")" and func_parens:
-                func_parens = False
+                func_parens = False  # the header's own bracket, matching the skip above
             elif ch in "({":
                 # `$(`, `<(`, `>(` run commands; `${ }` expands a word and runs nothing.
                 groupings.append(
@@ -1473,6 +1625,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                         or (ch == "{" and buf and buf[-1] == "$")
                     )
                 )
+                # An uncalled function body stays conditional through every later command in it.
                 tails.append(False)
                 assumed_tail.append(False)
                 header = _FUNCTION_DEF_RE.fullmatch(_behind_keywords("".join(buf)))
@@ -1492,12 +1645,15 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 last_ok.append(None)
                 case_depths.append(0)
                 if not "".join(buf).strip():
-                    buf_conditional = any(tails) or any(def_levels)
+                    buf_conditional = any(tails) or any(
+                        def_levels
+                    )  # the group opens before the command
             elif ch in ")}" and not (ch == ")" and case_depths[-1]):
                 grouping_closed = groupings.pop() if groupings else True
                 if len(case_depths) > 1:
                     case_depths.pop()
                 if len(tails) > 1:
+                    # The command in hand belongs to the closing level; the pop affects only what follows.
                     tails.pop()
                     if len(assumed_tail) > 1:
                         assumed_tail.pop()
@@ -1519,7 +1675,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
     head_text, head_keyword = _unwrap_shell_group(head)
     # Keep empty pieces until after the zip, or later pairs slide by one.
     commands = [(head_text, head_conditional or head_keyword)]
-    # Keyword flag only: the piece's own flag would double-count a called definition.
+    # The keyword flag alone; the piece's own flag would double-count a called definition.
     kw_flags = [head_keyword]
     for piece, flag in rest:
         text, keyword = _unwrap_shell_group(piece.strip())
@@ -1530,26 +1686,33 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
         kw_flags.append(keyword)
     # `echo $(pip install x)` runs the install, so inner substitutions are commands too.
     ordered: list[tuple[str, bool]] = []
+    # An unconditional exec or exit makes every later outer command unreachable.
     handed_over = False
     seps = seps + [""] * (len(out) - len(seps))
+    # One flag per open compound: True once its body has started.
     body_levels: list[bool] = []
+    # Per open compound: its test's modelled result; a never-true test makes the body unreachable.
     test_models: list[bool | None] = []
-    # Per open compound: did every arm so far certainly fail, and was each arm known (for elif/else).
+    # Per open compound: did every arm so far certainly fail, and was each known (for elif/else).
     arms_failed: list[bool] = []
     arms_known: list[bool] = []
+    # Per open compound: opener word, whether the arm is reached, and whether pip-success was assumed.
     openers: list[str] = []
     arm_reached: list[bool] = []
     cond_assumed: list[bool] = []
-    # The condition folded with pip's status unknown.
+    # The condition folded with pip's status unknown, to tell whether the assumption decided it.
     cond_models: list[bool | None] = []
     body_entries: dict[str, list[tuple[int, bool]]] = {}
+    # Per body, names it invokes unconditionally; reached only once the body is, so transitive.
     body_invokes: dict[str, set[tuple[str, int]]] = {}
     called: set[tuple[str, int]] = set()
     maybe_called: set[tuple[str, int]] = set()
-    # Open-compound depth at an unconditional break/continue.
+    # Open-compound depth at an unconditional break/continue; loop-local, unlike exit.
     broke_at: int | None = None
+    # `return` ends the body, not the shell; a call resolves against the definition in force then.
     returned: set[str] = set()
     def_last_index: dict[str, int] = {}
+    # Functions whose body ends the shell; applied when the call is resolved.
     ends_shell: set[str] = set()
     call_at: dict[str, int] = {}
     for index, ((piece, flag), (text, command_flag), separator) in enumerate(
@@ -1562,6 +1725,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
         opens_case = "case" in keywords
         for keyword in keywords:
             if keyword == "case":
+                # Everything until esac sits in some arm, so the level is active from the word itself.
                 body_levels.append(True)
                 test_models.append(None)
                 arms_failed.append(False)
@@ -1571,9 +1735,9 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 cond_assumed.append(False)
                 cond_models.append(None)
             elif keyword in _SHELL_TEST_KEYWORDS:
-                body_levels.append(False)
+                body_levels.append(False)  # the test itself runs whenever the line does
                 test_models.append(None)
-                arms_failed.append(True)
+                arms_failed.append(True)  # no arm has run yet
                 arms_known.append(True)
                 openers.append(keyword)
                 arm_reached.append(True)
@@ -1589,7 +1753,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                         if not arm_reached[-1]:
                             model = None
                         elif model is False and cond_assumed[-1]:
-                            # False only by assuming pip succeeds; `if ! pip install x` can run its body.
+                            # False only via the pip-succeeds assumption; `if ! pip install x` can run its body.
                             model = None
                         if openers[-1] in ("if", "until", "while"):
                             arms_known[-1] = (
@@ -1599,11 +1763,13 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                         test_models[-1] = model
                         cond_models[-1] = model
                     elif keyword == "else":
+                        # `else` runs exactly when every arm failed.
                         test_models[-1] = (
                             True if arms_failed[-1] else (False if arms_known[-1] else None)
                         )
                         cond_models[-1] = test_models[-1]
                     elif keyword == "elif":
+                        # An elif test is reached only when every earlier arm failed.
                         arm_reached[-1] = arms_failed[-1]
                         body_levels[-1] = False
                         openers[-1] = "if"
@@ -1621,7 +1787,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                     cond_assumed.append(False)
                     cond_models.append(None)
             elif body_levels:
-                body_levels.pop()
+                body_levels.pop()  # fi / done / esac
                 test_models.pop()
                 arms_failed.pop()
                 arms_known.pop()
@@ -1629,15 +1795,17 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 arm_reached.pop()
                 cond_assumed.pop()
                 cond_models.pop()
+        # Once body starts: if true runs, if false never runs, others may; else inverts false.
         active = [model for level, model in zip(body_levels, test_models) if level]
         if any(model is False for model in active):
-            continue
+            continue  # this branch can never be taken, so nothing in it runs
         if broke_at is not None:
             if len(body_levels) < broke_at:
-                broke_at = None
+                broke_at = None  # the loop closed; what follows `done` runs again
             else:
-                continue
+                continue  # still inside the loop the `break` jumped out of
         # A then/else/arm flag means conditional only if the branch is not known to be taken.
+        # An elif after certain failures is a test, which runs whenever the statement does.
         reached_test = bool(body_levels) and not body_levels[-1] and arm_reached[-1]
         certain_branch = reached_test or (bool(active) and all(model is True for model in active))
         piece_conditional = (
@@ -1654,6 +1822,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
         )
         for inner in _substitution_bodies(piece):
             for inner_text, inner_flag in _split_chained(f"!{inner}"):
+                # A substitution inherits the parent's functions; record the call for the reachability walk.
                 if sub_conditional or inner_flag:
                     maybe_called.add((_invoked_name(inner_text), index))
                 else:
@@ -1665,6 +1834,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 maybe_called.add((_invoked_name(inner_text), index))
                 ordered.append((inner_text, True))
         if text:
+            # Never-true test: body unreachable, not conditional; fold pieces until then/do.
             if body_levels and not body_levels[-1]:
                 model = (
                     _for_list_is_nonempty(text) or None
@@ -1678,6 +1848,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                     if joiner not in ("&&", "||")
                     else _fold_status(test_models[-1], joiner, model)
                 )
+                # Only while the pip-success assumption still decides the condition.
                 unassumed = None if _piece_assumes_pip(text) else model
                 cond_models[-1] = (
                     unassumed
@@ -1685,7 +1856,9 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                     else _fold_status(cond_models[-1], joiner, unassumed)
                 )
                 cond_assumed[-1] = cond_models[-1] is not test_models[-1]
+            # Only the raw first word calls a function; env/nohup/command look for an executable.
             invoked = _invoked_name(piece)
+            # The flag with the definition entered; on a header piece command_flag is the definition.
             header_match = _FUNCTION_DEF_RE.match(piece.lstrip("!").strip())
             header_piece = header_match is not None
             header_span = (
@@ -1700,10 +1873,10 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
             )
             owner = owners[index]
             if owner is not None:
-                # Keyed by definition: a call uses the definition in force at that point.
+                # Keyed by definition, not name: a call uses the definition in force at that point.
                 def_last_index[owner] = index
                 if owner in returned:
-                    continue
+                    continue  # the body already returned; nothing after it in this function runs
                 body_entries.setdefault(owner, []).append((len(ordered), entered))
                 if not entered:
                     body_invokes.setdefault(owner, set()).add((invoked, index))
@@ -1713,7 +1886,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                         not assumed[index]
                         and separator not in ("|", "&")
                         and _command_ends_shell(
-                            # Raw body, since unwrapping strips exec.
+                            # Strip the header to see the terminator; raw body, since unwrapping strips exec.
                             piece[header_span:] if header_piece else piece
                         )
                     ):
@@ -1724,11 +1897,11 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                     # `f | cat` runs f in a subshell, so its terminator does not end the parent.
                     call_at.setdefault(invoked, len(ordered))
             ordered.append((text, piece_conditional))
-            # Use the raw piece: unwrapping strips exec.
+            # Use the raw piece: unwrapping strips exec. An unreached exec hands nothing over.
             handed_over = (
                 not piece_conditional
                 and not assumed[index]  # only certainly-reached terminators cut the list
-                and separator not in ("|", "&")
+                and separator not in ("|", "&")  # a subshell; the parent shell carries on
                 and _command_ends_shell(piece)
             )
             if (
@@ -1737,17 +1910,19 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 and _split_first_word(_strip_exec_prefixes(text.lstrip("!").strip())[0].strip())[0]
                 in ("break", "continue")
             ):
+                # break leaves the innermost loop, not the enclosing if; outside a loop bash ignores it.
                 loop = [n for n, word in enumerate(openers) if word in ("while", "until", "for")]
                 if loop:
-                    # `break n` past the nesting leaves all loops.
+                    # `break n` leaves n enclosing loops; a count past the nesting leaves all.
                     _, _, level = (
                         _strip_exec_prefixes(text.lstrip("!").strip())[0].strip().partition(" ")
                     )
                     depth = int(level.strip()) if level.strip().isdigit() else 1
                     broke_at = loop[max(len(loop) - depth, 0)] + 1
 
-    # A body is conditional until called; walk calls to a fixpoint.
+    # A body is conditional until called; walk calls to a fixpoint, reaching only prior defs.
     def _definition_in_force(name: str, at: int) -> str | None:
+        """The definition of `name` complete before position `at`, or None."""
         best = None
         for key in instances.get(name, ()):
             end = def_last_index.get(key)
@@ -1781,6 +1956,7 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
                 reached.add(key)
                 soft.add(key)
                 soft_pending.append(key)
+    # An uncalled body is unreachable, not conditional.
     unreached: set[int] = set()
     for name, entries in body_entries.items():
         for position, entered in entries:
@@ -1807,7 +1983,10 @@ def _split_chained(line: str) -> list[tuple[str, bool]]:
 
 
 def unconditional_pip_invocations(install_cell: str) -> Iterator[PipInvocation]:
-    """The commands that certainly run; `iter_pip_invocations` also yields `||` fallbacks."""
+    """The commands that certainly run.
+
+    Anything asking what the cell leaves installed wants this one. `iter_pip_invocations` yields
+    the `||` fallbacks too, for the rules that must see every path a notebook could take."""
     for inv in iter_pip_invocations(install_cell):
         if not inv.conditional:
             yield inv
@@ -1829,7 +2008,7 @@ OP_VERSION_RE = re.compile(r"(==|>=|<=|!=|~=|>|<)\s*([0-9][^,;\s]*)")
 @dataclasses.dataclass
 class SpecParts:
     name: str
-    pins: list[tuple[str, str]]  # (op, version)
+    pins: list[tuple[str, str]]  # list of (op, version)
     raw: str
 
 
@@ -1847,6 +2026,10 @@ def parse_spec(spec: str) -> SpecParts | None:
 
 
 def _canonical_project(name: str) -> str:
+    """PEP 503 name normalization: any run of `-`, `_` or `.` is one `-`, lowercased.
+
+    `huggingface.hub`, `huggingface_hub` and `huggingface-hub` are one project to pip, and the
+    snapshot is keyed the last way, so folding only `_` judged a version the cell had removed."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
@@ -1857,6 +2040,7 @@ def explicit_pin(spec: SpecParts) -> str | None:
     return None
 
 
+# ----- PyPI metadata cache ----- #
 def pypi_metadata(name: str, version: str) -> dict[str, Any] | None:
     PYPI_CACHE_DIR.mkdir(parents = True, exist_ok = True)
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name.lower()}__{version}")
@@ -1877,6 +2061,7 @@ def pypi_metadata(name: str, version: str) -> dict[str, Any] | None:
 
 
 def transitive_constraint(name: str, version: str, target: str) -> tuple[str | None, list[str]]:
+    """Return (raw_specifier_string_or_None, list_of_(op,version) tuples) for the constraint that `name==version` places on `target`."""
     md = pypi_metadata(name, version)
     if not md:
         return None, []
@@ -1921,8 +2106,9 @@ def constraint_satisfied(version: str, ops: list[tuple[str, str]]) -> bool:
     return True
 
 
+# ----- Resolved set ----- #
 def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
-    """Cell pins override Colab versions; `>=V` is not reflected here (R-INST-003 uses `_install_cell_lower_bound`)."""
+    """Merge install-cell constraints with Colab pip-freeze (cell wins). Resolution order per package: (1) exact `==V` pin, (2) upper-bound `<=V` (pip picks the highest allowed = V), (3) Colab fallback. Lower-bound `>=V` is intentionally NOT reflected (it does not lower an already-higher Colab version); R-INST-003 models that via `_install_cell_lower_bound`."""
     out = dict(colab)
     pinned: set[str] = set()
     upper_bounds: dict[str, str] = {}
@@ -1931,11 +2117,12 @@ def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
         if _is_dry_run(inv):
             continue
         if inv.action == "uninstall":
-            # An uninstall clears the accumulated bound, or a reinstall inherits it.
+            # Uninstall removes the package and its accumulated bound, or a reinstall inherits it.
             for raw in inv.packages:
                 sp = parse_spec(raw)
                 if sp is None:
                     continue
+                # PEP 503: pop both the written and canonical spellings.
                 for key in {sp.name, _canonical_project(sp.name)}:
                     out.pop(key, None)
                     pinned.discard(key)
@@ -1961,20 +2148,26 @@ def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
     return out
 
 
+# ----- Rules ----- #
 # Case-insensitive: pip normalises `Git+https://`.
 _GIT_SOURCE_RE = re.compile(r"""git\+[^\s'"]+""", re.IGNORECASE)
 
 
 def _git_source_repository(source: str) -> str:
-    """Matched as a path, not a substring: a repository path can contain an allowlisted name."""
+    """`git+https://user@github.com/Org/Repo.git@ref` -> `github.com/org/repo`.
+
+    Matched as a path, not a substring: an arbitrary repository can carry
+    `github.com/unslothai/unsloth` inside its own path, which a substring test reads as permission."""
+    # Quotes and brackets are shell syntax, never part of a repository path.
     source = source.strip().rstrip(")}`\"'")
     remainder = source.split("+", 1)[1] if "+" in source else source
     remainder = remainder.split("://", 1)[-1]
     host, _, path = remainder.partition("/")
-    host = host.rsplit("@", 1)[-1]
+    host = host.rsplit("@", 1)[-1]  # drop any credentials
     path = path.split("#", 1)[0].split("?", 1)[0]
     # The last `@` is the revision delimiter, so `repo@fake/../../x@main` cannot pass.
     path = path.rsplit("@", 1)[0].rstrip("/")
+    # Case-insensitive `.git` strip, since host and path are lowered below.
     if path.lower().endswith(".git"):
         path = path[: -len(".git")]
     # Resolve `.` and `..` as a URL client does, or traversal reads as an allowlisted prefix.
@@ -1991,12 +2184,20 @@ def _git_source_repository(source: str) -> str:
 
 
 def _git_source_is_allowed(source: str) -> bool:
+    """Exact host/org/repo match; pip's subdirectory lives in the URL fragment, so no prefix."""
     repository = _git_source_repository(source)
     return any(repository == allowed.lower() for allowed in GIT_PLUS_ALLOWLIST)
 
 
 def rule_inst_001_git_plus(install_cell: str, file: str, cell_idx: int) -> list[Finding]:
-    """Includes conditional pip commands, which `unconditional_pip_invocations` would drop."""
+    """Every pip command on the line, conditional ones included.
+
+    The question is whether the cell can reach a `git+` source at all, so a fallback, a `(...)`
+    group and an `if ...; then` body all count, which `unconditional_pip_invocations` would drop.
+    The command still has to be pip: a `git+` in an `echo` installs nothing.
+
+    Each source is read twice, from the command text and from the arguments shlex made of it:
+    `"git+"https://...` is one argument to pip and two words to a text scan."""
     findings: list[Finding] = []
     for line_no, line in _glue_line_continuations(install_cell):
         sources: list[str] = []
@@ -2028,7 +2229,10 @@ def _removed_by_cell(
     name: str,
     environment: dict[str, str] | None = None,
 ) -> bool:
-    """`resolved_set` drops uninstalled packages, which rules would otherwise read as missing data."""
+    """Did this cell uninstall `name`, rather than simply never mention it?
+
+    `resolved_set` drops an uninstalled package and the rules read that as "no resolution data, say
+    nothing", but removing what a `--no-deps` install needs is the state they exist to catch."""
     wanted = _canonical_project(name)
     removed = False
     for inv in unconditional_pip_invocations(install_cell):
@@ -2037,9 +2241,9 @@ def _removed_by_cell(
             if sp is None or _canonical_project(sp.name) != wanted:
                 continue
             if _is_dry_run(inv):
-                continue
+                continue  # `--dry-run` reports what pip WOULD do and changes nothing
             if inv.action == "install" and not _requirement_applies(raw, environment):
-                continue
+                continue  # pip skips a requirement its marker excludes, so nothing is put back
             # Replayed in order: `pip uninstall x; pip install x` leaves x installed.
             removed = inv.action == "uninstall"
     return removed
@@ -2108,12 +2312,13 @@ def _install_cell_lower_bound(
     target: str,
     environment: dict[str, str] | None = None,
 ) -> str | None:
-    """Highest lower bound any install line places on `target`, with `==V` counted as one."""
+    """Return the highest lower bound any install line places on `target` (treating `==V` as both bounds), or None. Used by R-INST-003 so a `torchao>=0.16.0` line satisfies the floor without a `==` pin."""
     best: str | None = None
     for inv in unconditional_pip_invocations(install_cell):
         if _is_dry_run(inv):
-            continue
+            continue  # pip makes no environment changes, so it places no floor on anything
         if inv.action == "uninstall":
+            # The cell removed it, so no earlier line still floors it.
             if any(
                 (sp := parse_spec(raw)) is not None and sp.name == target for raw in inv.packages
             ):
@@ -2124,7 +2329,7 @@ def _install_cell_lower_bound(
             if sp is None or sp.name != target:
                 continue
             if not _requirement_applies(raw, environment):
-                continue
+                continue  # pip skips it, so it satisfies no floor
             for op, ver in sp.pins:
                 if op in ("==", ">="):
                     if best is None or cmp_versions(ver, best) > 0:
@@ -2133,6 +2338,7 @@ def _install_cell_lower_bound(
 
 
 def _compatible_release_ceiling(version: str) -> str | None:
+    """Upper bound of ~=version: drop the last component and increment what remains (PEP 440)."""
     parts = normalise_version(version).split(".")
     if len(parts) < 2:
         return None
@@ -2152,7 +2358,10 @@ _ARCHIVE_RE = re.compile(
 
 
 def _archive_requirement(argument: str) -> tuple[str, str | None] | None:
-    """The version is None when a named target's archive does not encode one."""
+    """`(project, version)` for a direct archive install, or None when it is not one.
+
+    The version is None when the target is named but its archive does not encode one, as in
+    `torchcodec @ https://.../v0.13.0.zip`: the package is replaced, by something this cannot name."""
     named, sep, reference = argument.partition("@")
     if sep and "://" in reference:
         # Strip a PEP 508 marker from a delimited URL; `;` is legal in a bare path.
@@ -2193,6 +2402,7 @@ def _exclusion_covers_minor(version: str, exclusion: str) -> bool:
 
 
 def _version_is_excluded(version: str, exclusion: str) -> bool:
+    """True when `!=exclusion` rules `version` out. A trailing `.*` is a prefix match."""
     wanted = normalise_version(exclusion).split(".")
     if wanted and wanted[-1] == "*":
         wanted = wanted[:-1]
@@ -2205,7 +2415,10 @@ def _window_names_one_minor(
     ceiling: str | None,
     cap: str | None = None,
 ) -> bool:
-    """True when the window above `floor` cannot leave the minor `floor` is in."""
+    """True when the window above `floor` cannot leave the minor `floor` is in.
+
+    A window lands on the newest release it admits, which it names only when there is one minor to
+    land in: `>=0.10,<0.11` qualifies, `>=0.10,<0.12` does not."""
     if floor is None:
         return False
     if cap is not None and version_minor(cap) == version_minor(floor):
@@ -2219,7 +2432,11 @@ def _window_names_one_minor(
 def _spec_window(
     pins: list[tuple[str, str]],
 ) -> tuple[str | None, str | None, str | None, str | None, list[str], bool]:
-    """`cap` is an inclusive `<=`, which names the landing version; `ceiling` is exclusive, which does not."""
+    """`(exact, floor, cap, ceiling, exclusions, floor_excludes_itself)` for one requirement.
+
+    `cap` is an inclusive `<=`, which names the version pip lands on; `ceiling` is an exclusive `<`
+    or the one `~=` implies, which does not. A `>` floor comes back with the flag set, since the
+    endpoint it names is the one version pip will not install."""
     exact = floor = cap = ceiling = None
     floor_excludes_itself = False
     exclusions: list[str] = []
@@ -2253,11 +2470,16 @@ _RESOLVE_ANYWAY_SHORT = frozenset({"U", "I"})
 
 
 def _is_dry_run(inv: "PipInvocation") -> bool:
+    """`--dry-run` means pip changes nothing: "Don't actually install anything, just print what would
+    be" (https://pip.pypa.io/en/stable/cli/pip_install/).
+
+    Both readers have to honour it: `_effective_version` alone was not enough, since `resolved_set`
+    had already seeded the version from the same command's pins."""
     return "--dry-run" in inv.flags
 
 
 def _forces_resolution(flags: set[str]) -> bool:
-    """Short options bundle (-Uq), so compare letters."""
+    """Any flag that forces pip to re-resolve; short options bundle (-Uq), so compare letters."""
     if flags & _RESOLVE_ANYWAY_LONG:
         return True
     return any(
@@ -2267,7 +2489,12 @@ def _forces_resolution(flags: set[str]) -> bool:
 
 
 def _highest_minor_below(ceiling: str) -> str:
-    """Only a ceiling on a minor boundary excludes that minor: `<0.10.5` still lands on 0.10."""
+    """The newest minor an exclusive `<ceiling` can still land on: `<0.11` -> `0.10`.
+
+    pip resolves a bounded window to the newest candidate it admits; which patch is not derivable
+    offline, and the rules only compare minors. Only a ceiling ON a minor boundary excludes that
+    whole minor, so `<0.10.5` still lands on 0.10. The major is carried rather than assumed to be
+    0, or torch's `2.N` windows read as `0.N`."""
     parts = [p for p in re.split(r"[.]", ceiling.strip()) if p.isdigit()]
     if len(parts) < 2:
         return ""
@@ -2285,11 +2512,28 @@ def _effective_version(
     resolved: str | None,
     environment: dict[str, str] | None = None,
 ) -> tuple[str | None, bool]:
-    """An inexact version is a floor, usable only where all versions above it agree."""
+    """`resolved` walked forward through the cell's own requirements, in invocation order.
+
+    resolved_set() keeps only `==` and `<=` and applies them at once, but order decides between
+    them: without this, R-INST-004's own `torchcodec>=0.12.0` remedy could not clear the error it
+    offers.
+
+    Each requirement is a window. An install moves the version into it when it falls outside and
+    leaves it alone when it does not, as pip does. It moves to the window's floor, or to an
+    inclusive `<=` when the move is downwards, and moving down names a version only when the window
+    holds one minor, the granularity the callers compare on. A `>` floor names the one version pip
+    will not install, so it too needs a ceiling pinning the minor. Anything that cannot say where
+    the install lands clears the version rather than keeping a stale one, and a bound on an absent
+    package leaves it absent unless it carries a floor.
+
+    Returns `(version, exact)`. An open floor moves the version up without naming it, since pip
+    takes the newest release above it, so it comes back inexact and may only be used where every
+    version at or above it gives the same answer."""
     current = resolved
     exact_known = True
     for inv in unconditional_pip_invocations(install_cell):
         if "--dry-run" in inv.flags:
+            # A resolution probe leaves the environment unchanged.
             continue
         # pip intersects repeated arguments into one requirement, so treat them as one window.
         pins: list[tuple[str, str]] = []
@@ -2297,14 +2541,14 @@ def _effective_version(
         replaced_unnamed = False
         for raw in inv.packages:
             if not _requirement_applies(raw, environment):
-                continue
+                continue  # pip skips it, so its bounds never move anything
             # Before parse_spec, which reads `./x-1.0.whl` as a project called `.`.
             archive = _archive_requirement(raw)
             if archive is not None:
                 if archive[0] == target:
                     named = True
                     if archive[1] is None:
-                        replaced_unnamed = True
+                        replaced_unnamed = True  # installed, by something with no version here
                     else:
                         pins.append(("==", archive[1]))
                 continue
@@ -2316,7 +2560,7 @@ def _effective_version(
         if not named:
             continue
         if inv.action == "uninstall":
-            current = None
+            current = None  # removed; a later install can put it back
             continue
         if not pins and not replaced_unnamed and _forces_resolution(inv.flags):
             current, exact_known = None, True
@@ -2344,13 +2588,16 @@ def _effective_version(
         if exact is not None:
             current, exact_known = exact, True
         elif current is None or _forces_resolution(inv.flags):
-            forced_off = current is not None
-            # `--upgrade` takes the newest admitted version, not the installed one.
+            forced_off = current is not None  # got here by --upgrade over an installed one
+            # `--upgrade` takes the newest admitted version, not the installed one. Absent: `<=V` names it,
+            # a floor bounds it, and an exclusive ceiling names nothing.
             if cap is not None:
                 current, exact_known = cap, cap_exact
             elif landing is not None and floor is not None:
+                # pip takes the newest release a bounded window admits.
                 current, exact_known = landing, True
             elif floor is not None:
+                # A >V bound does not admit V itself; an inexact floor is read only by checks that hold above it.
                 current, exact_known = floor, False
             elif (
                 forced_off
@@ -2366,13 +2613,13 @@ def _effective_version(
             or (exclusive_floor and cmp_versions(floor, current) == 0)
         ):
             if cap is not None:
-                current, exact_known = cap, cap_exact
+                current, exact_known = cap, cap_exact  # `<=V` allows V, so V is what pip picks
             elif landing is not None:
-                current, exact_known = landing, True
+                current, exact_known = landing, True  # the window pins the minor
             else:
                 current, exact_known = floor, False
         elif cap is not None and cmp_versions(current, cap) > 0:
-            current, exact_known = cap, cap_exact
+            current, exact_known = cap, cap_exact  # `<=V` allows V, so V is what pip picks
         elif ceiling is not None and cmp_versions(current, ceiling) >= 0:
             current, exact_known = landing, True
         if current is not None and any(_version_is_excluded(current, ver) for ver in exclusions):
@@ -2427,6 +2674,11 @@ def rule_inst_003_peft_torchao(
 
 
 def _codec_works_above(torch_floor: str, codec_minor: str) -> bool:
+    """Is there ANY torch minor at or above `torch_floor` this codec minor can pair with?
+
+    A floor is normally too weak to judge, since the row that applies depends on where pip lands,
+    but not when every candidate is excluded: `torch>=2.11` with `torchcodec==0.10` fails on 2.11
+    and on everything past it, whichever release pip picks."""
     if at_least(codec_minor, TORCHCODEC_ABI_STABLE_CODEC):
         return True
     return any(
@@ -2452,13 +2704,13 @@ def rule_inst_004_torchcodec_torch(
         not codec_exact and cmp_versions(version_minor(codec_v), TORCHCODEC_ABI_STABLE_CODEC) >= 0
     )
     if at_least(torch_v, TORCHCODEC_ABI_STABLE_TORCH) and codec_clears_abi:
-        return findings
+        return findings  # ABI-stable pairing, not locked to one torch minor
     t_minor = version_minor(torch_v)
     c_minor = version_minor(codec_v)
     allowed = TORCH_TORCHCODEC.get(t_minor)
     if allowed is None:
         if not at_least(torch_v, TORCHCODEC_ABI_STABLE_TORCH):
-            return findings
+            return findings  # torch older than the table — don't flag
         if not codec_exact and not at_least(c_minor, TORCHCODEC_ABI_STABLE_CODEC):
             return findings  # a newer codec above this floor would be ABI-stable and fine
         findings.append(
@@ -2505,6 +2757,7 @@ def rule_inst_004_torchcodec_torch(
 def rule_inst_005_transformers_tokenizers(
     install_cell: str, colab: dict[str, str], file: str, cell_idx: int
 ) -> list[Finding]:
+    """Fires only when transformers is installed with `--no-deps` (otherwise pip resolves tokenizers transitively and flagging would be a false positive). Targets the PR #261b/#264 pattern: `--no-deps transformers==X` next to a Colab `tokenizers` outside transformers's window."""
     findings: list[Finding] = []
     res = resolved_set(install_cell, colab)
     tf = res.get("transformers")
@@ -2582,8 +2835,9 @@ def rule_inst_006_double_bang(install_cell: str, file: str, cell_idx: int) -> li
     return findings
 
 
+# ----- AST-level rules over user-facing cells ----- #
 class _APIScanner(ast.NodeVisitor):
-    """R-API-001 is absent on purpose: `for_training`/`for_inference` are still live, not deprecated."""
+    """Scan user-facing code cells for known deprecated patterns. R-API-001 (`for_training`/`for_inference`) is intentionally absent: those helpers are still live as of 2026-05 (PR #221 removed them cosmetically, not as a deprecation). R-API-004 catches actual removals dynamically."""
 
     def __init__(self, file: str, cell_idx: int):
         self.file = file
@@ -2628,6 +2882,7 @@ def scan_user_cells(nb: dict[str, Any], file: str) -> list[Finding]:
     return findings
 
 
+# ----- DONT_UPDATE_EXCEPTIONS coverage ----- #
 POLICY_CLAUSES_DEFAULT = [
     (
         "torchao-floor",
@@ -2643,7 +2898,7 @@ POLICY_CLAUSES_DEFAULT = [
 
 
 def extract_policy_clauses(update_script: pathlib.Path) -> list[tuple[str, re.Pattern[str], Any]]:
-    """`update_script` is not read; POLICY_CLAUSES_DEFAULT is always returned."""
+    """Best-effort scan of update_all_notebooks.py for canonical phrases; falls back to POLICY_CLAUSES_DEFAULT (which we use directly today). The permissive regexes avoid false positives on template rewords."""
     return list(POLICY_CLAUSES_DEFAULT)
 
 
@@ -2693,6 +2948,7 @@ def _extract_dont_update_exceptions(update_script: pathlib.Path) -> list[str]:
     return out
 
 
+# ----- Drift ----- #
 def cmd_drift(args: argparse.Namespace) -> int:
     nbdir = pathlib.Path(args.notebooks_dir).resolve()
     update_script = nbdir / "update_all_notebooks.py"
@@ -2764,6 +3020,7 @@ def cmd_drift(args: argparse.Namespace) -> int:
     return rc
 
 
+# ----- Convert ----- #
 def cmd_convert(args: argparse.Namespace) -> int:
     nbdir = pathlib.Path(args.notebooks_dir).resolve()
     out = pathlib.Path(args.out).resolve()
@@ -2798,6 +3055,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
     return 0 if not failed else 1
 
 
+# ----- Lint (combined) ----- #
 def cmd_lint(args: argparse.Namespace) -> int:
     nbdir = pathlib.Path(args.notebooks_dir).resolve()
     colab_path = pathlib.Path(args.colab_pin).resolve() if args.colab_pin else COLAB_FALLBACK_FILE
@@ -2831,6 +3089,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
         for idx, cell in cells:
             findings += rule_inst_001_git_plus(cell, rel, idx)
             findings += rule_inst_006_double_bang(cell, rel, idx)
+        # Install steps may span cells, so merge before resolving.
         merged = "\n".join(c for _, c in cells)
         # Compat rules replay only unconditional invocations; R-INST-001 already saw conditional ones.
         if not any(True for _ in unconditional_pip_invocations(merged)):
@@ -2847,10 +3106,14 @@ def cmd_lint(args: argparse.Namespace) -> int:
     return 0 if not any(f.severity == "error" for f in findings) else 1
 
 
+# ----- Exceptions coverage ----- #
 def cmd_exceptions(args: argparse.Namespace) -> int:
     findings = rule_l12_exceptions_coverage(pathlib.Path(args.notebooks_dir).resolve())
     _emit(findings)
     return 0 if not findings else 1
+
+
+# ----- API surface scan ----- #
 
 
 def cmd_api(args: argparse.Namespace) -> int:
@@ -2898,6 +3161,7 @@ def cmd_api(args: argparse.Namespace) -> int:
     return 0 if not findings else 1
 
 
+# ----- Orchestrator ----- #
 def cmd_all(args: argparse.Namespace) -> int:
     rcs: list[int] = []
     rcs.append(cmd_drift(argparse.Namespace(notebooks_dir = args.notebooks_dir)))
@@ -2930,6 +3194,7 @@ _COLAB_PIP_REQUIRED = frozenset(
 
 
 def _oracle_payload_is_usable(upstream_name: str, data: bytes) -> bool:
+    """Does a freshly fetched oracle still carry what a rule reads out of it?"""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -2944,6 +3209,7 @@ def _oracle_payload_is_usable(upstream_name: str, data: bytes) -> bool:
 
 
 def cmd_refresh_colab(args: argparse.Namespace) -> int:
+    """Pull the latest Colab pip-freeze.gpu.txt and write to disk. --all refreshes every oracle file into --snapshot-dir instead, which is how a colab-diff drift report is acknowledged in one command."""
     if args.all:
         snapshot_dir = pathlib.Path(args.snapshot_dir).resolve()
         # Fetch all before writing, so a transient failure cannot leave mixed generations.
@@ -2970,6 +3236,7 @@ def cmd_refresh_colab(args: argparse.Namespace) -> int:
                     file = sys.stderr,
                 )
                 return 2
+            # Advisory oracle: keep the stale snapshot on a transient upstream failure.
             print(f"::notice::skipping {upstream_name}: {reason}")
             skipped.append(upstream_name)
         snapshot_dir.mkdir(parents = True, exist_ok = True)
@@ -3031,6 +3298,7 @@ def _parse_pip_lines(text: str) -> dict[str, str]:
 
 
 def _parse_apt_lines(text: str) -> dict[str, str]:
+    """`pkg/release,now ver arch [installed[,automatic]]` -> {pkg: ver}."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -3043,6 +3311,7 @@ def _parse_apt_lines(text: str) -> dict[str, str]:
 
 
 def _parse_os_lines(text: str) -> dict[str, str]:
+    """Free-form `<tool> <version>` lines -> {tool_lower: rest}."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -3066,6 +3335,7 @@ _COLAB_ORACLE_PARSERS = {
 def _diff_oracle(
     upstream: dict[str, str], snapshot: dict[str, str]
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str, str]]]:
+    """Return (new, removed, changed). new/removed are (key, value); changed is (key, old, new)."""
     new = sorted((k, upstream[k]) for k in upstream.keys() - snapshot.keys())
     removed = sorted((k, snapshot[k]) for k in snapshot.keys() - upstream.keys())
     changed = sorted(
@@ -3086,6 +3356,7 @@ _STRICT_KEY_VALUE_RE: dict[tuple[str, str], "re.Pattern[str]"] = {
 
 
 def _strict_key_usable(oracle: str, key: str, parsed: dict[str, str]) -> bool:
+    """Is the key present AND holding a value its consumer can actually read?"""
     if key not in parsed:
         return False
     pattern = _STRICT_KEY_VALUE_RE.get((oracle, key))
@@ -3093,6 +3364,7 @@ def _strict_key_usable(oracle: str, key: str, parsed: dict[str, str]) -> bool:
 
 
 def cmd_colab_diff(args: argparse.Namespace) -> int:
+    """Diff each Colab oracle file against its committed snapshot and print NEW/REMOVED/CHANGED. Advisory (rc=0) by default; --strict makes drift in the rule-bearing oracle (COLAB_STRICT_ORACLE) rc=1 so the daily cron fails loudly on upstream rotation."""
     snapshot_dir = pathlib.Path(args.snapshot_dir).resolve()
     any_diff = False
     strict_diff = False
@@ -3136,6 +3408,7 @@ def cmd_colab_diff(args: argparse.Namespace) -> int:
             f"diff={n} (new={len(new)} removed={len(removed)} changed={len(changed)}) ==="
         )
         strict_keys = COLAB_STRICT_ORACLE_KEYS.get(upstream_name, frozenset())
+        # Strict keys must be present in both, not merely equal.
         missing_keys = sorted(
             k
             for k in strict_keys
@@ -3164,6 +3437,7 @@ def cmd_colab_diff(args: argparse.Namespace) -> int:
         elif drifted_strict_keys:
             strict_diff = True
             print(f"  (rule-bearing key drifted: {', '.join(drifted_strict_keys)})")
+        # Every pip-oracle package is rule-bearing, so name --full in the elision.
         cap_new = len(new) if args.full else 50
         cap_removed = len(removed) if args.full else 50
         cap_changed = len(changed) if args.full else 80
@@ -3197,6 +3471,9 @@ def cmd_colab_diff(args: argparse.Namespace) -> int:
             "refresh-colab --all --snapshot-dir scripts/data` at your convenience."
         )
     return 0
+
+
+# ----- Helpers ----- #
 
 
 def _emit(findings: list[Finding]) -> None:

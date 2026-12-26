@@ -15,8 +15,9 @@
     color: hsl(60, 30%, 96%);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   }
-  /* Force it: jupyter_server's index.css uses a higher-specificity selector. */
+  /* jupyter_server's index.css uses a higher-specificity selector, so force it. */
   #header, .header-bar { display: none !important; }
+  /* Column: #site holds the card and the attribution footer. */
   #site { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; }
   .unsloth-login-card {
     margin-top: 11vh;
@@ -55,7 +56,9 @@
   .unsloth-login-card button:hover { background: hsl(160, 55%, 36%); }
   .unsloth-login-card .message { margin-top: 16px; font-size: 13px; }
   .unsloth-login-card .message.error { color: hsl(0, 75%, 68%); }
-  /* The image's integrity guard verifies this license attribution footer. */
+  /* License attribution footer. Part of the Unsloth attribution set the image's
+     integrity guard verifies (Built by the Unsloth team + AGPLv3 + copyright +
+     source link). */
   .unsloth-attrib {
     margin-top: 18px; text-align: center; font-size: 12px; line-height: 1.6;
     color: hsl(60, 8%, 58%); width: 360px; max-width: 90vw;

@@ -1,7 +1,43 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Run --no-delete, post the statuses, then --delete-collected: deleting first could lose a verdict."""
+"""Collect the kernels an earlier job dispatched and left running.
+
+``launch.py --dispatch`` pushes a kernel and exits within minutes instead of
+holding a runner for the forty Kaggle takes. That trade is only sound if
+something else finishes the job, and this is that something.
+
+THE ACCOUNT IS THE QUEUE. No database, artifact or branch sits between the
+dispatching job and this one, because each is a second place for the truth to
+go stale. ``kernels list --mine`` enumerates the kernels and the SLUG carries
+the commit and workflow (``launch.slug_name``), so this script rediscovers
+everything from the account and can run from any job, in any order, any number
+of times.
+
+Three outcomes per kernel, and they are not symmetric:
+
+* **terminal** -- download the evidence, judge the reports, DELETE, and emit a
+  commit status for the sha in the slug. The only path that produces a verdict.
+* **still running, within its age ceiling** -- left completely alone; a kernel
+  doing its job is not a problem to report.
+* **still running, past the ceiling** -- deleted, and reported as a failure to
+  collect rather than of the code. This is the reaper, and why the script runs
+  on a SCHEDULE: a dispatched kernel bills accelerator quota to its ceiling and
+  a quiet repo would leave it there.
+
+This script never talks to GitHub. It emits the statuses it wants posted into
+``collect_result.json`` and the workflow posts them (``post_statuses.py``): a
+process holding both a Kaggle and a GitHub credential is one bug away from
+sending one to the other.
+
+DELETION COMES LAST, after the status is delivered: ``--no-delete``, post, then
+``--delete-collected``. Deleting first would turn a transient API failure into
+the permanent loss of a verdict.
+
+SAFETY above all. This enumerates a whole ACCOUNT shared with a human and
+DELETES what it collects, so nothing is touched unless ``launch.parse_slug``
+recognises its name. An unrecognised kernel is invisible, not warned about.
+"""
 
 from __future__ import annotations
 
@@ -25,7 +61,7 @@ DEFAULT_MAX_AGE_HOURS = 3.0
 # The account is shared and human kernels persist, so a fixed page cap could miss ours forever.
 PAGE_SIZE = 100
 MAX_PAGES = 50
-# Kaggle kills sessions at 12h, so a kernel last run before this horizon cannot still be running.
+# Kaggle kills sessions at 12h, so a kernel last run before this horizon is neither running nor owed a status.
 LISTING_HORIZON_HOURS = 24.0 * 7
 
 # Without the driver's expected count, a kernel that lost payloads could read as a pass.
@@ -60,7 +96,7 @@ def _out(key: str, value: str) -> None:
 
 
 def kernel_age_hours(kernel, now: datetime) -> float | None:
-    """None means unknown age, treated as too young to reap."""
+    """Hours since last_run_time; None if unknown, and too young to reap so live sessions stay."""
     last_run = _as_naive_utc(getattr(kernel, "last_run_time", None))
     if last_run is None:
         return None
@@ -76,7 +112,15 @@ def find_ours(
     horizon_hours: float = LISTING_HORIZON_HOURS,
     deadline: float | None = None,
 ) -> list[dict]:
-    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours is applied later, not here."""
+    """Every kernel on this account that WE pushed, newest first.
+
+    The filter is ``launch.parse_slug`` and nothing else: an unrecognised kernel
+    is not ours to read, let alone delete. ``max_age_hours`` is the reap ceiling
+    the caller applies later, not a listing cutoff, because the kernel that most
+    needs collecting is the one a delayed pass finds hours past it. The walk
+    ends at the first page entirely older than ``horizon_hours`` carrying none
+    of ours, at ``deadline``, or at ``max_pages``.
+    """
     now = now or datetime.now(timezone.utc).replace(tzinfo = None)
     found: list[dict] = []
     for page in range(1, max_pages + 1):
@@ -117,7 +161,7 @@ def find_ours(
 
 
 def _status_of(api, slug: str) -> str:
-    """Only a 404 means gone; treating unreadable as gone would make outages look idle."""
+    """A 404 means the kernel is gone; conflating it with unreadable makes outages look idle."""
     try:
         raw = str(getattr(api.kernels_status(slug), "status", ""))
     except Exception as exc:  # noqa: BLE001
@@ -153,12 +197,13 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
 
 
 def _gone(exc: BaseException) -> bool:
-    """True when the kernel is gone, perhaps deleted by another collector; that is not an infra failure."""
+    """True when the kernel is gone, maybe deleted by another collector; not an infra failure."""
     text = f"{exc}".lower()
     return any(m in text for m in GONE_MARKERS)
 
 
 def _evidence_lines(dest: Path):
+    """Every line of driver output in the collected evidence, notebooks first."""
     for nb_path in sorted(dest.rglob(f"*{launch.OUTPUT_SUFFIX}")):
         try:
             nb = json.loads(nb_path.read_text(encoding = "utf-8", errors = "replace"))
@@ -188,7 +233,8 @@ def expected_reports(
     default: int,
     kind: str = "",
 ) -> int | None:
-    """Returns default for kernels without the expected-count sentinel: older ones and Studio's (always one report)."""
+    """Payload report count read from the kernel's own evidence, the only record surviving dispatch;
+    kernels predating the sentinel and Studio kernels (always one) answer default."""
     for line in _evidence_lines(dest):
         if not line.startswith(EXPECT_SENTINEL):
             continue
@@ -224,6 +270,7 @@ def collect_one(
     delete: bool = True,
     deadline: float | None = None,
 ) -> dict:
+    """Returns the result; deadline covers the pass, evidence download gets what is left."""
     slug = entry["slug"]
     state = _status_of(api, slug)
     record = {
@@ -347,7 +394,13 @@ def collect_one(
 
 
 def statuses_from(records: list[dict], target_url: str = "") -> list[dict]:
-    """Branch protection must require these statuses: the dispatch job succeeds once Kaggle accepts a push."""
+    """The commit statuses to post, one per collected kernel that names a commit.
+
+    THIS is the check that means "the GPU tests passed": the dispatching job
+    succeeds by dispatching, so branch protection pointing at it would require
+    only that Kaggle accepted a push. A legacy slug carries no sha to attribute
+    to and yields nothing.
+    """
     out: dict[tuple[str, str], dict] = {}
     for record in records:
         if record.get("verdict") in (None, "pending", "gone"):
@@ -388,7 +441,8 @@ RELEASE_BUDGET_SEC = 600
 
 
 def delete_collected(result_path: Path, posted_path: Path | None) -> int:
-    """A kernel whose status post was refused is kept for retry."""
+    """Releases kernels a --no-delete pass judged once posted.json marks delivered, refused or gone;
+    a refused kernel is the only retry, a gone one is freed since holding it only bills."""
     data = json.loads(result_path.read_text(encoding = "utf-8"))
     posted = (
         json.loads(posted_path.read_text(encoding = "utf-8"))

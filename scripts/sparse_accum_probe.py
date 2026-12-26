@@ -63,7 +63,8 @@ def _big_linears(transformer, min_feat = 512):
 
 
 def _prune_24_(transformer, min_feat = 512):
-    """Zeroes the 2 smallest of every 4 along in_features."""
+    """In-place 2:4 magnitude prune (zero the 2 smallest of every 4 along in_features)
+    of the FLOP-heavy linears. Dense format -> measures the QUALITY of 2:4 with no kernel."""
     import torch
 
     n = 0
