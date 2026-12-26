@@ -263,29 +263,38 @@ def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_r
 
 
 @pytest.mark.parametrize(
-    "visible_gib, shares_ram, answer",
+    "visible_gib, driver_gib, shares_ram, answer",
     [
-        ((16,), True, "refused"),
-        ((16,), False, "from disk"),
-        ((48,), False, None),  # Auto renders resident
-        ((16, 16), False, None),
-        ((), False, None),
+        ((16,), 16, True, "refused"),
+        ((16,), 48, True, None),  # the chip's GPU may also use RAM: Auto renders resident
+        ((16,), 16, False, "from disk"),
+        ((48,), 48, False, None),  # Auto renders resident
+        ((16, 16), 16, False, None),
+        ((), 0, False, None),
     ],
 )
 def test_a_radeon_only_torch_can_read_is_judged_too(
-    host, monkeypatch, visible_gib, shares_ram, answer
+    host, monkeypatch, visible_gib, driver_gib, shares_ram, answer
 ):
     """Windows, or a visibility mask on Linux: no reading without torch."""
     import torch
+    from utils.hardware import hardware as hw
 
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (torch.cuda, "cuda"))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda i: (0, driver_gib * GIB))
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(visible_gib))
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
-        lambda i: types.SimpleNamespace(total_memory = visible_gib[i] * GIB),
+        lambda i: types.SimpleNamespace(
+            name = "Radeon",
+            total_memory = visible_gib[i] * GIB,
+            gcnArchName = "gfx1151" if shares_ram else "gfx1200",
+        ),
     )
     host(backend = "rocm", total = 31.2, available = 27.0, cards = ())
     fit = v.h3_gguf_host_fit(REPO, Q3)

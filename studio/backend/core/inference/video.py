@@ -1726,7 +1726,10 @@ def _sole_radeon_bytes() -> list[int]:
 
     if torch.cuda.device_count() != 1:
         return []
-    return [int(torch.cuda.get_device_properties(0).total_memory)]
+    from utils.hardware.hardware import _torch_get_device_inventory
+
+    # torch's own total can leave out the RAM that a Ryzen chip's GPU may use.
+    return [int(d["total_gb"] * 1024**3) for d in _torch_get_device_inventory([0])]
 
 
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
