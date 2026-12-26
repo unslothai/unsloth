@@ -320,7 +320,8 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _ROOT_OR_PI = _re.compile(
     rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
-    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*(?:\{{(-?{_DECIMAL})\}}|\((-?{_DECIMAL})\)|(-?{_DECIMAL})))"
+    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
+    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
 )
 
 
@@ -330,8 +331,10 @@ def _root_or_pi_number(text: str):
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
-    lines = reversed(_without_unit_exponents(text.replace("\N{MINUS SIGN}", "-")).splitlines())
-    answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    line = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    answer = _without_unit_exponents(line)
+    removed_unit = answer != line
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
@@ -358,6 +361,8 @@ def _root_or_pi_number(text: str):
         sign = ""
         if not slash:
             bottom = "1"
+    if removed_unit and not bottom.strip():
+        bottom = "1"
 
     def factor(part):
         part = part.strip()
