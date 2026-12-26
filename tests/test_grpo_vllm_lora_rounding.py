@@ -119,3 +119,28 @@ def test_grpo_train_restores_after_failure(fused_state):
     with pytest.raises(ValueError):
         cls(True, fail = True).train()
     assert fused_state.LORA_FUSED_PASSES is True
+
+
+@pytest.mark.parametrize("keeps", [True, False])
+def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
+    # Merged rollouts with chance rounding sample from the whole update: the trainer then keeps it too.
+    asked = []
+
+    def keeps_lora(model):
+        asked.append(model)
+        return keeps
+
+    vllm_utils = pytest.importorskip("unsloth_zoo.vllm_utils")
+    monkeypatch.setattr(vllm_utils, "merged_rollout_keeps_lora", keeps_lora, raising = False)
+    cls = type("T", (_Trainer,), {})
+    _wrap_grpo_vllm_lora_rounding(cls)
+    trainer = cls(True)
+    trainer.model = type("Model", (), {"vllm_engine": object()})()
+    trainer.train()
+    assert trainer.seen == [("train", keeps), ("evaluate", keeps)] and asked[0] is trainer.model
+    # A vLLM server or an older rollout samples as before.
+    del type(trainer.model).vllm_engine
+    trainer.seen.clear()
+    trainer.train()
+    assert trainer.seen[0] == ("train", False)
+    assert fused_state.LORA_FUSED_PASSES is True
