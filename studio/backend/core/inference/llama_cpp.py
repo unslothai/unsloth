@@ -5692,7 +5692,7 @@ def _retry_failed_auto_tensor_split(load: Callable):
 
 
 class _AssumedLimitPlan(Exception):
-    """Plan again within the assumed share of the RAM: the first start aborted the way it does past the measured one."""
+    """Plan again within the assumed share of the RAM after an abort that logged no cause."""
 
 
 _ASSUMED_LIMIT_PLAN = threading.local()
@@ -19247,12 +19247,10 @@ _WINDOWS_AMD_SHARED_SHARE = 0.81
 # Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
 _WINDOWS_AMD_SHARED_OF_RAM = 0.66
 _WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
-# The abort past the limit: this exit code, and no line of the log names a cause.
 _WINDOWS_AMD_LIMIT_ABORT = 0xC0000409
 _LOGGED_CAUSE_RE = re.compile(
     r"^\d+\.\d+\.\d+\.\d+ E |GGML_ASSERT|GGML_ABORT|terminate called|what\(\)", re.MULTILINE
 )
-# Models that needed the assumed limit, so that their next first start has it: {model and PC: [MiB, what it held for]}.
 _WINDOWS_AMD_LIMITS_FILE = "windows_gpu_limits.json"
 _WINDOWS_AMD_LIMITS_LOCK = threading.Lock()
 
@@ -30712,9 +30710,7 @@ class LlamaCppBackend:
         is_vulkan_backend: bool,
         model: Optional[tuple[str, int]] = None,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see.
-
-        Where the share of the RAM is assumed, not measured, a model alone gets it only after an abort."""
+        """Free memory less other programs' share, which llama.cpp's fitter cannot see; an assumed RAM share counts only after an abort."""
         self._windows_amd_assumed = None
         if (
             sys.platform != "win32"
@@ -30809,7 +30805,6 @@ class LlamaCppBackend:
     def _aborted_past_assumed_limit(
         self, returncode: Optional[int], output: str, need_mib: float
     ) -> bool:
-        """The first start of a model of about that size or more aborted as past the measured limit, which this plan lacks."""
         assumed = getattr(self, "_windows_amd_assumed", None)
         return (
             assumed is not None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD graphics that share the RAM, on a PC size where Windows' limit is assumed, not measured: the first start stays as
-it is, and only an abort like the one past the measured limit brings the assumed one. The crash is simulated."""
-
 import json
 import os
 import subprocess
@@ -24,7 +21,7 @@ import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend as B  # noqa: E402
 
 MIB = 1024 * 1024
-OWN, SHARED, RAM = 512, 51_200, 64_000  # 64 GB PC that lends 80%
+OWN, SHARED, RAM = 512, 51_200, 64_000
 FREE = int((OWN + SHARED) * 0.95) - 1024
 LIMIT = OWN + int(RAM * lc._WINDOWS_AMD_SHARED_OF_RAM)
 ABORT = 0xC0000409
@@ -34,7 +31,6 @@ PINNED = "0.11.782.326 W ggml_vulkan: Failed to allocate pinned memory\n"
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
-    """load(outcomes) -> the argv of every start; an outcome is (exit code, log), none left = it comes up."""
     import utils.hardware.hardware as hw
 
     monkeypatch.setattr(lc, "studio_root", lambda: tmp_path / "home")
@@ -56,7 +52,6 @@ def pc(tmp_path, monkeypatch):
     real_net = B._net_of_windows_amd_others
 
     def net(self, *args, **kwargs):
-        # Windows for this rule alone: the rest of the load runs as on the test host.
         with patch.object(lc.sys, "platform", "win32"):
             return real_net(self, *args, **kwargs)
 
@@ -139,7 +134,6 @@ def test_the_start_after_a_silent_abort_has_the_assumed_limit_and_is_remembered(
     spawned, loaded, _ = pc([(ABORT, SILENT)])
     assert loaded and len(spawned) == 2
     assert _fit(spawned[0]) == "off"
-    # 40000 MiB and their buffers do not fit within the limit: llama.cpp fills the GPU no further than that.
     assert _fit(spawned[1]) == "on" and FREE + 1024 - _target(spawned[1]) <= LIMIT - 500
     again, loaded, _ = pc()
     assert loaded and [_target(c) for c in again] == [_target(spawned[1])]
