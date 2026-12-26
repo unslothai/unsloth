@@ -109,7 +109,7 @@ def test_gates(monkeypatch):
     big = [torch.zeros(1024, 1024, device = "cuda")]
     small = [torch.zeros(64, 64, device = "cuda")]
     monkeypatch.setenv("UNSLOTH_MUON_FUSED_APPLY", "1")
-    assert M._fused_apply_ok(big[0].device, big) == (torch.version.hip is None)
+    assert M._fused_apply_ok(big[0].device, big) == (not M._is_rocm_torch(torch))
     assert not M._fused_apply_ok(big[0].device, big + small)
     monkeypatch.setenv("UNSLOTH_MUON_FUSED_APPLY", "0")
     assert not M._fused_apply_ok(big[0].device, big)
