@@ -48,14 +48,14 @@ def _lemonade_assets(version: str) -> dict[str, str]:
 
 
 def _fastflowlm_assets(version: str) -> dict[str, str]:
-    # The names lemond builds for its /v1/install download.
+    # Names lemond builds for its /v1/install download.
     return {
         "linux-x64": f"fastflowlm_{version}_linux.tar.gz",
         "windows-x64": f"fastflowlm_{version}_windows_amd64.zip",
     }
 
 
-# section -> (asset names, pin keeps the tag's "v", pin records sizes)
+# section -> (asset names, pin keeps tag's "v", pin records sizes)
 _SECTIONS: dict[str, tuple[Callable[[str], dict[str, str]], bool, bool]] = {
     "lemonade": (_lemonade_assets, False, True),
     "fastflowlm": (_fastflowlm_assets, True, False),
@@ -71,7 +71,7 @@ def _request(url: str) -> urllib.request.Request:
 
 
 def fetch_stable_releases(repo: str) -> list[dict]:
-    # Every page: prerelease candidates can push a compatible stable release past the first one.
+    # All pages: prereleases can push a compatible stable release off page one.
     releases, url = [], f"{_API}/repos/{repo}/releases?per_page=100"
     while url:
         with urllib.request.urlopen(_request(url), timeout = _TIMEOUT_S) as r:
@@ -110,7 +110,7 @@ def hash_asset(url: str) -> tuple[str, int, Optional[Needs]]:
 
 
 class AbiTooNew(RuntimeError):
-    """A release whose Linux build cannot start within LINUX_ABI_LIMITS."""
+    """A release whose Linux build can't start within LINUX_ABI_LIMITS."""
 
 
 def _dotted(version: tuple[int, ...]) -> str:
@@ -144,7 +144,7 @@ def updated_section(
             raise RuntimeError(f"{section['repo']} {tag} has no {asset_name}.")
         sha256, size, needs = hasher(asset["browser_download_url"])
         github_digest = asset.get("digest")
-        # Fail closed: without GitHub's digest the hash proves only what this runner downloaded.
+        # Fail closed: with no GitHub digest, the hash only proves what this runner got.
         if not github_digest:
             raise RuntimeError(f"{asset_name}: GitHub publishes no digest; refusing to pin it.")
         if github_digest != f"sha256:{sha256}":
@@ -194,7 +194,7 @@ def update_pins(
             try:
                 moved = updated_section(name, section, release, hasher)
             except AbiTooNew as exc:
-                # stderr: the workflow builds the PR title from stdout.
+                # stderr: the workflow's PR title uses stdout.
                 print(f"skipped: {exc}", file = sys.stderr)
                 continue
             changes.append(f"{name}: {section['version']} -> {moved['version']}")

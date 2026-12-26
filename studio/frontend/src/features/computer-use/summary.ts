@@ -34,14 +34,14 @@ function dragSaid(raw: Raw): string {
 
 const MODIFIER = /^([lr]?(ctrl|control|shift|alt)|(control|shift|alt|super)_[lr]|ctl|opt|option|cmd|command|super|win|windows|meta|os)$/i;
 
-// Modifiers in a click's `text` are held keys; the server ignores other text.
+// Modifiers in a click's `text` are held keys; server ignores other text.
 function holding(raw: Raw): string {
   const held = text(raw.text).trim();
   const holds = given(raw.coordinate) && held !== "" && held.split("+").every((name) => MODIFIER.test(name));
   return holds ? ` holding ${held}` : "";
 }
 
-// Server rule: a list holding any "a+b" is one shortcut per item.
+// Server rule: a list with any "a+b" is one shortcut per item.
 function keysText(keys: unknown): string {
   if (Array.isArray(keys)) {
     const names = keys.filter((key) => key !== null && key !== undefined && String(key) !== "").map(String);
@@ -54,7 +54,7 @@ function keysText(keys: unknown): string {
       const listed: unknown = JSON.parse(written);
       if (Array.isArray(listed)) return keysText(listed);
     } catch {
-      // Shown as written.
+      // Show as written.
     }
   }
   const words = written.trim().split(/\s+/);
@@ -133,7 +133,7 @@ function parseCall(argsText: string | undefined): Raw | null {
 
 const WHY_CHARS = 80;
 
-/** The why is the model's claim; a card awaiting Allow shows steps instead. */
+/** The why is the model's claim; cards awaiting Allow show steps instead. */
 export function computerCallWhy(argsText: string | undefined): string {
   const why = text(parseCall(argsText)?.why).replace(/\s+/g, " ").trim();
   return why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS - 1)}…` : why;

@@ -13,7 +13,7 @@ import {
 } from "./compositor-steps.ts";
 import { holidayHeld, holidayTime, onHolidayHold } from "./hold.ts";
 
-// Software painting redraws the window: half rate (#24446).
+// Software paint redraws window: half rate (#24446).
 function softwarePaint(): boolean {
   const c = typeof document === "undefined" ? undefined : document.documentElement?.classList;
   if (!c) return false;
@@ -54,7 +54,7 @@ function stepLocked(now: number): void {
     }
   }
   for (const [a, offset] of locked) {
-    // A style change cancelled this animation; setting its time would revive it.
+    // A style change cancelled this animation; setting its time revives it.
     if (a.playState !== "paused") {
       locked.delete(a);
       continue;
@@ -82,7 +82,7 @@ let last = 0;
 // A rAF stamped before the last timer wake wasn't vsync-held; draw from timer.
 let timerAt = Number.NEGATIVE_INFINITY;
 let stale = false;
-// Timer pre-stepped: stepping in rAF costs Blink a frame.
+// Timer pre-stepped: rAF stepping costs Blink a frame.
 let stepped = false;
 
 function stepSafely(now: number): void {

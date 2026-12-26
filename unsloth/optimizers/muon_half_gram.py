@@ -212,12 +212,12 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
     return Y
 
 
-# Keeps small float16 entries out of the subnormal range.
+# Keeps small float16 entries from being subnormal.
 _GRAM_SCALE = 512.0
-# The headroom caps the scaled iterate's norm so float16 cannot overflow.
+# Headroom caps the scaled iterate's norm so float16 cannot overflow.
 _KAPPA_LOG2_MAX = 100
 _KAPPA_HEADROOM = 64.0
-_KAPPA_SATURATION = 1.25  # spectral norm bound once a singular value has saturated
+_KAPPA_SATURATION = 1.25  # spectral norm bound once a singular value saturates
 
 
 def _unscale(Y, kappa, dtype):

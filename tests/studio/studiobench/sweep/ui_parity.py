@@ -64,7 +64,7 @@ from tests.studio.studiobench.scoring.from_payload import (  # noqa: E402
 
 UNSTABLE_ACTIONS = frozenset(P.UNSTABLE_ACTIONS)
 
-# Literal strings, not imports: payloads may come from other checkouts.
+# Literals, not imports: payloads may be from other checkouts.
 WINDOWED_GATE = "windowed_readiness:"
 MODE_WINDOWED = "windowed"
 
@@ -157,7 +157,7 @@ def arm_of(cell_id: str) -> str:
 
 
 def rung_of(cell_id: str) -> str:
-    """A null control is its own output directory, so floors are scoped by rung."""
+    """A null control is its own output directory: floors are per rung."""
     return cell_id.split(".", 1)[0]
 
 
@@ -206,7 +206,7 @@ def collect(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> dict:
-    # Rung and session stay in the key, or rungs overwrite and sessions mix.
+    # Key keeps rung and session, else rungs overwrite and sessions mix.
     out: dict[tuple, dict] = collections.defaultdict(dict)
     attempted = missing = 0
     dropped_incomplete = 0
@@ -954,7 +954,7 @@ def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
     checks = P.cross_check(
         P.derive_unstable([(a, r) for a, _s, _c, r in results]), UNSTABLE_ACTIONS
     )
-    # Union: an unreachable action must not flip from unstable to stable.
+    # Union: unreachable actions must not flip unstable to stable.
     return frozenset(measured) | frozenset(UNSTABLE_ACTIONS), derived, checks
 
 
@@ -1689,7 +1689,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{len(select) + len(entry['windowed'])})"
             )
         scored_structural += len(select) if select is not None else 0
-        # No `min_compared` here: a per-report floor would split the coverage count.
+        # No `min_compared`: per-report floors would split the coverage count.
         struct = report(
             paths,
             label,

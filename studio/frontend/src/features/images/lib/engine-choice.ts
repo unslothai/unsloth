@@ -49,7 +49,7 @@ export function withEngineChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // storage can be unavailable in private browsing
+    // private browsing can block storage
   }
   return next;
 }
@@ -77,7 +77,7 @@ interface EngineStatus {
   resolved?: Record<string, { source: string; requested?: string | boolean | null }> | null;
 }
 
-/** An older backend that omits the flag keeps Diffusers. */
+/** Older backends omitting the flag keep Diffusers. */
 export function diffusersEngineOffered(status: EngineStatus | null | undefined): boolean {
   return status?.gguf_diffusers_allowed !== false;
 }
@@ -158,7 +158,7 @@ interface EngineAdvanced {
   vae_file?: string;
 }
 
-/** An sd.cpp pick drops the precision and TE/VAE files it refuses; a server pin ignores the pick, so keeps them. */
+/** An sd.cpp pick drops refused precision and TE/VAE files; server pins ignore it, so keep them. */
 export function nativeLoadAdvanced<T extends EngineAdvanced>(
   advanced: T,
   engine: EngineChoice | undefined,
@@ -191,7 +191,7 @@ interface ResidentStatus extends ReloadStatus {
   component_files?: Record<string, string> | null;
 }
 
-/** None for a GGUF with component files: a reload would drop them. */
+/** None for GGUF with component files: reload would drop them. */
 export function residentReloadTarget(
   status: ResidentStatus | null | undefined,
 ):
@@ -227,7 +227,7 @@ export function reapplyTarget<T extends { repoId: string; kind?: string | null; 
   return residentReloadTarget(status);
 }
 
-/** Engines read different companion files, so switching needs the download plan. */
+/** Engines read different companion files: switching needs the download plan. */
 export function reapplyChangesEngine(choice: EngineChoice, status: EngineStatus & { model_kind?: string | null } | null | undefined): boolean {
   if (!status?.loaded || status.model_kind !== "gguf" || status.engine_forced) return false;
   return choice !== loadedEngineChoice(status);

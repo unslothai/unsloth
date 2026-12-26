@@ -7,7 +7,7 @@ import type { Plugin } from "unified";
 const elements = (nodes: (RootContent | ElementContent)[]): Element[] =>
   nodes.filter((node): node is Element => node.type === "element");
 
-// Streamdown redraws only on source position changes; the notes section and list have none, so set one.
+// Streamdown redraws only on source position changes; notes section and list have none: set one.
 export const rehypeFootnotePosition: Plugin<[], Root> =
   function rehypeFootnotePosition() {
     return (tree) => {

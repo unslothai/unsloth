@@ -410,7 +410,7 @@ async def load_llm(
         body["gguf_variant"] = variant
     if is_lora:
         body["is_lora"] = True
-    # The load routes read the Hub token from the body, not the header.
+    # Load routes read the Hub token from the body, not the header.
     token = hf_token or caller.hf_token
     if token:
         body["hf_token"] = token
@@ -565,7 +565,7 @@ async def unload_llm(
 ) -> UnloadResult:
     status = await _chat_status(caller)
     was_loading = _loading_name(status, model) is not None
-    # An export loads under a ref: handle, which the status lists by file name.
+    # An export loads under a ref: handle; status lists it by file name.
     own = [
         job
         for job in LOADS.running(caller.account_id)
@@ -585,7 +585,7 @@ async def unload_llm(
     else:
         # The route unloads by checkpoint id, listed in serving order.
         target = dict(zip(serving, checkpoints)).get(model, model)
-        # Two loaded quants share a repo id: send it, and the route unloads the one it reaches.
+        # Two loaded quants share a repo id: send it; the route unloads the one it reaches.
         copies = [
             c for s, c in zip(serving, checkpoints) if s == model and c.startswith(f"{model}:")
         ]
@@ -594,11 +594,11 @@ async def unload_llm(
     await route_json(
         "POST", "/api/inference/unload", caller = caller, json_body = {"model_path": target}
     )
-    # An unmatched id still answers success, so compare what is resident.
+    # An unmatched id still answers success: compare what is resident.
     status = await _chat_status(caller)
     _serving, _checkpoints, after = _resident_names(status)
     was_loaded = bool({model, target} & before)
-    # Another quant keeps the repo id resident, so check the copy's own name.
+    # Another quant keeps the repo id resident: check the copy's own name.
     named = [c for c in checkpoints if model is not None and c.startswith(f"{model}:")]
     if target in named:
         named = [target]
@@ -827,7 +827,7 @@ async def _unload_media(caller: Caller, kind: str) -> UnloadResult:
     # Unloading by load_token never waits on a POST or ends a newer load.
     tokens = list(_MEDIA_TOKENS.get(_media_key(caller, kind), ()))
     tokens += [job.load_token for job in stopped if job.load_token and job.load_token not in tokens]
-    # The unload names the load read here, so a later admission is untouched.
+    # The unload names the load read here, sparing a later admission.
     status_read = asyncio.ensure_future(
         asyncio.wait_for(route_json("GET", routes["status"], caller = caller), READ_S)
     )
@@ -907,7 +907,7 @@ async def _post_media_load(caller: Caller, kind: str, token: str, body: dict) ->
 
 
 def _media_token_ready(caller: Caller, kind: str, token: Optional[str]) -> None:
-    # Studio admits one load at a time, so one answered before this POST is over.
+    # Studio admits one load at a time: one answered before this POST is over.
     tokens = _MEDIA_TOKENS.get(_media_key(caller, kind), {})
     newer = tokens.get(token) if token else None
     if newer is None:
@@ -1005,7 +1005,7 @@ async def catalog_stt_engine(caller: Caller, status: dict, model: str) -> str:
     )
     if known:
         return engine
-    # The audio.cpp catalog has ASR models no status list names until downloaded.
+    # The audio.cpp catalog has ASR models no status list names before download.
     rows = as_dict(await try_json(caller, "/api/inference/audio/catalog")).get("models")
     for row in rows if isinstance(rows, list) else []:
         if (
@@ -1199,14 +1199,14 @@ async def unload_all(caller: Caller) -> UnloadAllResult:
     try:
         serving, checkpoints, _before = await resident()
         pairs = list(zip(serving, checkpoints))
-        # Unload kept models first, so unloading the primary never promotes one.
+        # Unload kept models first so unloading the primary never promotes one.
         for name, target in reversed(pairs):
             await unload(name, target)
         now_serving, now_checkpoints, after = await resident()
         promoted = [pair for pair in zip(now_serving, now_checkpoints) if pair not in pairs]
         for name, target in promoted:
             await unload(name, target)
-        # Models held in memory behind the active one are listed only under loaded.
+        # Models in memory behind the active one appear only under loaded.
         known = {*serving, *checkpoints, *now_serving, *now_checkpoints}
         held = [name for name in after if name not in known]
         for name in held:

@@ -32,14 +32,14 @@ export function useAnimatedThemeToggle(duration = 400) {
 
     const applyTheme = () => {
       flushSync(() => {
-        // React state can lag the DOM during a transition.
+        // React state can lag the DOM mid-transition.
         const nextDark = !document.documentElement.classList.contains("dark")
         setIsDark(nextDark)
         setTheme(nextDark ? "dark" : "light")
       })
     }
 
-    // startViewTransition can crash WebKitGTK; respect reduced motion.
+    // startViewTransition can crash WebKitGTK; honor reduced motion.
     if (
       !document.startViewTransition ||
       prefersReducedMotion() ||
@@ -78,7 +78,7 @@ export function useAnimatedThemeToggle(duration = 400) {
       }
       await transition.finished
     } catch {
-      // A skipped transition still applied the theme.
+      // Skipped transitions still apply the theme.
     } finally {
       inFlightRef.current = false
     }

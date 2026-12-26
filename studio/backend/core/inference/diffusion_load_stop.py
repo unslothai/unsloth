@@ -40,7 +40,7 @@ def load_stop_scope(check: Callable[[], None]) -> Iterator[None]:
 
 
 def raise_if_load_stopped() -> None:
-    """Raises the load's cancel error on every call, so a fallback after a stopped copy stops as well."""
+    """Raises the load's cancel error on every call, so a fallback after a stopped copy stops too."""
     scope = _SCOPE.get()
     check = scope.check if scope is not None else None
     if check is not None:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batches waiting image requests from any account; a shared outcome reaches only the leader's account."""
+"""Batches waiting image requests from any account; shared outcomes reach only the leader's account."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class _RunAlone(Exception):
     """Retry this request individually."""
 
 
-# A member a fired batch could not take: it may coalesce again, behind that batch.
+# A member a fired batch could not take may coalesce again, behind that batch.
 _LEFT_OUT_MSG = "left out"
 _LEFT_OUT = object()
 REJOIN_ROUNDS = 3
@@ -37,7 +37,7 @@ PAIR_WAIT_S = 2.0
 
 
 class Pair:
-    """Two queued jobs started together; the first waits until the second joins or can no longer join."""
+    """Two queued jobs started together; the first waits until the second joins or no longer can."""
 
     def __init__(self, first: Any) -> None:
         self._first = first
@@ -60,7 +60,7 @@ class Pair:
         self.arrive(job)
 
     async def turn_to_save(self, job: Any) -> None:
-        """The gallery lists pictures by write time, so the first job's picture is written first."""
+        """The gallery lists pictures by write time, so the first job's is written first."""
         if job is not self._first:
             await self._first_ended.wait()
 
@@ -90,9 +90,9 @@ class _Member:
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
     seeded: bool = False
-    # The member's own stop check, read again just before the call so a stopped member is not rendered.
+    # The member's own stop check, reread just before the call so no stopped member is rendered.
     check: Optional[Callable[[], None]] = None
-    # Until this is True the member counts as a holder of the slot its call runs under.
+    # Until True, the member counts as holding the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
     # A queued job's Stop is not shared with its account's other requests.
     own_stop: bool = False
@@ -422,7 +422,7 @@ async def _generate_once(
     left_out: set = set()
     try:
         try:
-            # Reserve the slot turn now so later arrivals cannot overtake the leader.
+            # Reserve the slot turn now so later arrivals cannot pass the leader.
             if on_lead is not None:
                 on_lead()
             while busy():
@@ -460,7 +460,7 @@ async def _generate_once(
             for member in batch.members[1:]
             if id(member) not in taken and member.prompt.strip()
         }
-        # Told now, not after the call: they coalesce again behind it while it runs.
+        # Told now, not after the call, to coalesce again behind it as it runs.
         for member in batch.members[1:]:
             if id(member) in left_out and not member.future.done():
                 member.future.set_exception(_RunAlone(_LEFT_OUT_MSG))
