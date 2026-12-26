@@ -60,7 +60,7 @@ _REEXPORTED = (
 )
 
 
-# normalize_path reads these at call time and tests set them, so they stay attributes of this module.
+# normalize_path reads these at call time and tests set them, so keep them module attributes.
 _IS_WSL = _path_utils._IS_WSL
 _WSL_AUTOMOUNT_ROOT = _path_utils._WSL_AUTOMOUNT_ROOT
 
@@ -103,7 +103,6 @@ _MAX_REPO_ID_LENGTH = 96
 
 
 def is_valid_repo_id(repo_id: str) -> bool:
-    """Validate Hugging Face ``repo_name`` or ``namespace/repo_name`` IDs."""
     if not repo_id or repo_id != repo_id.strip():
         return False
     if repo_id.endswith(".git"):
@@ -138,7 +137,6 @@ def is_valid_gguf_variant(variant: str) -> bool:
     return all(segment not in ("", ".", "..") for segment in normalized.split("/"))
 
 
-# Bounded LRU memo for resolve_cached_repo_id_case so long-lived processes cannot grow it unbounded.
 _CACHE_CASE_RESOLUTION_MEMO_MAX = 512
 _CACHE_CASE_RESOLUTION_MEMO: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 _CACHE_CASE_RESOLUTION_LOCK = threading.Lock()
@@ -210,7 +208,6 @@ def _assert_contained(resolved: Path, root: Path) -> None:
 
 
 def path_is_same_or_child(path: Path, root: Path) -> bool:
-    """Compares normcased realpaths so symlinks and case-only matches count; any error returns False."""
     try:
         path_real = os.path.normcase(os.path.realpath(str(path)))
         root_real = os.path.normcase(os.path.realpath(str(root)))
@@ -219,10 +216,21 @@ def path_is_same_or_child(path: Path, root: Path) -> bool:
         return False
 
 
+def _refuse_network_share_dataset(raw: str) -> None:
+    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    from utils.datasets.remote_images import is_network_share
+    if is_network_share(raw) and not any(
+        is_network_share(str(root))
+        for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root())
+    ):
+        raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
+
+
 def resolve_dataset_path(path_value: str) -> Path:
     raw = str(path_value or "").strip()
     if "\x00" in raw:
         raise ValueError("dataset path may not contain null bytes")
+    _refuse_network_share_dataset(raw)
     # Normalize first so a backslashed ".." is caught by the traversal guard below.
     normalized = normalize_path(raw)
     path = Path(normalized).expanduser()
@@ -266,7 +274,6 @@ def resolve_cached_repo_id_case(
     use_memo: bool = True,
     repo_type: str = "model",
 ) -> str:
-    """Reuses the cached spelling when a case-variant exists, to avoid a duplicate download."""
     if not model_name or "/" not in model_name:
         return model_name
 
@@ -304,7 +311,7 @@ def resolve_cached_repo_id_case(
                     continue
                 if entry.name.lower() != expected_lower:
                     continue
-                # Lowercased full-name match proves the prefix; case-sensitive startswith rejects Models--Org--Repo.
+                # Case-sensitive startswith would reject Models--Org--Repo; the lowercased match covers the prefix.
                 repo_part = entry.name[len(prefix) :]
                 if not repo_part:
                     continue

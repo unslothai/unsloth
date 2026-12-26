@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control / WDAC refusing lemond.exe or flm.exe surfaces as a clear NPU error, not a 500."""
-
 from __future__ import annotations
 
 import asyncio
@@ -96,7 +94,8 @@ def test_a_refused_lemond_names_the_policy_and_is_not_retried(backend, popen, wi
 
 def test_the_policy_text_alone_is_recognised(backend, popen):
     popen(_refusal(None, text = "An Application Control policy has blocked this file"))
-    with pytest.raises(nb.NpuError, match = "administers this device"):
+    # Smart App Control raises this wording too (#20702), so both remedies are named.
+    with pytest.raises(nb.NpuError, match = "If Smart App Control is on"):
         backend._ensure_running()
 
 

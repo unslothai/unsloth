@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
     Extracts a single `function NAME { ... }` block from a PowerShell script by

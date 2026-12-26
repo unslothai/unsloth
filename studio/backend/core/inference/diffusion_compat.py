@@ -46,12 +46,8 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
 )
 
-# FLUX.2 tensor table sits in the first ~15 KiB; this is only a buffer ceiling.
 _GGUF_HEADER_BYTES = 256 * 1024
-# One short read. A pick is blocked on this in the UI, and a slow Hub must not stall the picker;
-# a timeout is just another fail-open.
 _HEADER_TIMEOUT_SECONDS = 15
-# How long to wait for an interrupted read to notice before leaving it to the GC.
 _ABANDON_GRACE_SECONDS = 0.5
 
 # Memoises misses too; token fingerprint and file identity keep a stale None from sticking.
@@ -61,7 +57,6 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _token_fingerprint(token: HfTokenArg) -> str:
-    """Non-reversible tag for a token, never the token itself; anonymous and ambient tokens differ."""
     if is_anonymous(token):
         return ANONYMOUS_CACHE_IDENTITY
     if not token:
@@ -72,7 +67,6 @@ def _token_fingerprint(token: HfTokenArg) -> str:
 
 
 def _file_identity(path: Optional[str]) -> Optional[tuple]:
-    """Path, size and mtime_ns, so a replaced file is a new checkpoint; an unreadable stat never matches."""
     if path is None:
         return None
     try:
@@ -83,14 +77,12 @@ def _file_identity(path: Optional[str]) -> Optional[tuple]:
 
 
 def _local_gguf_path(repo_id: str, gguf_filename: str) -> Optional[str]:
-    """On-disk GGUF path for a local or cached pick; a file-valued repo_id is used as-is."""
     try:
         local_root = Path(repo_id).expanduser()
         if local_root.is_file():
             return str(local_root)
         if local_root.exists():
             return str(resolve_local_gguf_child(local_root, gguf_filename))
-    # OSError/RuntimeError: invalid path characters, or an unresolvable '~' -> a remote id.
     except (OSError, RuntimeError, ValueError):
         return None
     try:
@@ -108,7 +100,6 @@ def _local_gguf_path(repo_id: str, gguf_filename: str) -> Optional[str]:
 
 
 def _snapshot_revision(path: Optional[str]) -> Optional[str]:
-    """Commit read from a cached file's snapshots/sha parent; None outside the HF cache."""
     if not path:
         return None
     parts = Path(path).parts
@@ -119,13 +110,82 @@ def _snapshot_revision(path: Optional[str]) -> Optional[str]:
     return parts[idx + 1] if idx + 1 < len(parts) - 1 else None
 
 
+def _cached_hub_snapshot_file(
+    repo_id: str,
+    filename: Optional[str],
+    root: Optional[str],
+    *,
+    allow_older_snapshots: bool = False,
+) -> Optional[str]:
+    """Older snapshots only if opted in and ``refs/main`` has neither file nor tombstone."""
+    if not repo_id or not filename:
+        return None
+    from huggingface_hub import constants, try_to_load_from_cache
+
+    hit = try_to_load_from_cache(repo_id, filename, cache_dir = root)
+    if isinstance(hit, str):
+        return hit if os.path.isfile(hit) else None
+    if hit is not None or not allow_older_snapshots:
+        return None
+    cache_root = root or getattr(constants, "HF_HUB_CACHE", None)
+    if not cache_root:
+        return None
+    repo_dir = Path(cache_root) / f"models--{repo_id.replace('/', '--')}"
+    ref_file = repo_dir / "refs" / "main"
+    snapshots_dir = repo_dir / "snapshots"
+    try:
+        main_rev = ref_file.read_text(encoding = "utf-8").strip() if ref_file.is_file() else ""
+    except OSError:
+        return None
+    if not main_rev or not snapshots_dir.is_dir():
+        return None
+    main_entry = snapshots_dir / main_rev / filename
+    if (
+        (repo_dir / ".no_exist" / main_rev / filename).exists()
+        or main_entry.exists()
+        or main_entry.is_symlink()
+    ):
+        return None
+    candidates: list[tuple[int, str, bool]] = []
+    no_exist_dir = repo_dir / ".no_exist"
+    try:
+        # EntryNotFound writes only .no_exist/<rev>, with no snapshots/<rev>: scan both.
+        revs = {p.name for p in snapshots_dir.iterdir() if p.is_dir()}
+        if no_exist_dir.is_dir():
+            revs.update(p.name for p in no_exist_dir.iterdir() if p.is_dir())
+        revs.discard(main_rev)
+        for rev in revs:
+            snap = snapshots_dir / rev
+            tombstone = no_exist_dir / rev / filename
+            entry = snap / filename
+            has_tombstone = tombstone.exists()
+            has_entry = entry.exists() or entry.is_symlink()
+            if not has_tombstone and not has_entry:
+                continue
+            try:
+                stamp = (tombstone if has_tombstone else entry).lstat().st_mtime_ns
+                if snap.is_dir():
+                    stamp = max(stamp, snap.stat().st_mtime_ns)
+            except OSError:
+                continue
+            candidates.append((stamp, rev, has_tombstone))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key = lambda item: (item[0], item[1]), reverse = True)
+    _stamp, rev, has_tombstone = candidates[0]
+    if has_tombstone:
+        return None
+    older = try_to_load_from_cache(repo_id, filename, cache_dir = root, revision = rev)
+    return older if isinstance(older, str) and os.path.isfile(older) else None
+
+
 def _hub_revision(repo_id: str, gguf_filename: str, hf_token: Optional[str]) -> Optional[str]:
-    """The commit the Hub currently serves this file at, or None when it cannot be asked; one HEAD
-    request with no body, and an offline or erroring host leaves the verdict alone."""
     from core.inference import hub_reachability
 
     if hub_reachability.hub_unreachable():
-        return None  # the Hub failed to connect moments ago: unanswerable, without another timeout
+        return None
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         meta = get_hf_file_metadata(
@@ -141,19 +201,17 @@ def _hub_revision(repo_id: str, gguf_filename: str, hf_token: Optional[str]) -> 
 
 
 def _read_local_header(path: str) -> bytes:
-    """The first ``_GGUF_HEADER_BYTES`` of a file on disk, or b"" when it cannot be read."""
     try:
         with open(path, "rb") as handle:
             return handle.read(_GGUF_HEADER_BYTES)
-    # ValueError: open() rejects an embedded NUL rather than raising OSError.
+    # open() raises ValueError on an embedded NUL.
     except (OSError, ValueError):
         return b""
 
 
 def _ranged_stream(session: Any, url: str, headers: dict) -> Any:
-    """Ranged GET on either httpx or requests; branch on callable stream, since the two APIs differ."""
     if callable(getattr(session, "stream", None)):
-        # The Hub answers resolve URLs with a 302 to the CDN; httpx does not follow by default.
+        # The Hub redirects resolve URLs to the CDN; httpx does not follow by default.
         return session.stream(
             "GET",
             url,
@@ -170,13 +228,11 @@ def _ranged_stream(session: Any, url: str, headers: dict) -> Any:
 
 
 def _iter_body(response: Any, chunk_size: int):
-    """The response body in chunks, from httpx's reader or requests'."""
     reader = getattr(response, "iter_bytes", None) or response.iter_content
     return reader(chunk_size)
 
 
 def _interrupt_read(response: Any) -> None:
-    """Half-closes the socket to wake a blocked read; best effort, as the caller abandons its worker."""
     if response is None:
         return
     try:
@@ -206,8 +262,6 @@ def _read_gguf_header(
     max_bytes = _GGUF_HEADER_BYTES if max_bytes is None else max_bytes
     timeout_seconds = _HEADER_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     buffer = bytearray()
-    # Published by the worker as soon as it has something interruptible; read by this thread on
-    # timeout. A one-element list rather than a nonlocal, so the worker's assignment is visible.
     holder: list[Any] = [None]
 
     def _fetch() -> None:
@@ -223,11 +277,9 @@ def _read_gguf_header(
                     return
                 deadline = time.monotonic() + timeout_seconds
                 for chunk in _iter_body(response, 65536):
-                    # extend, not +=: augmented assignment would rebind a local.
                     buffer.extend(chunk)
                     if len(buffer) >= max_bytes or time.monotonic() > deadline:
                         break
-        # Keep partial bytes: the parser is truncation-safe.
         except Exception:  # noqa: BLE001 — offline, deadline fired, or the peer went away
             pass
 
@@ -242,7 +294,6 @@ def _read_gguf_header(
         _interrupt_read(holder[0])
         worker.join(_ABANDON_GRACE_SECONDS)
     watchdog.cancel()
-    # Same prefix parse as remote; the full loader memory-maps every tensor, so use it only when the prefix says nothing, e.g. a header past the cap
     return bytes(buffer[:max_bytes])
 
 
@@ -253,11 +304,9 @@ def flux2_inner_dim_for_pick(
     *,
     allow_network: bool = True,
 ) -> Optional[int]:
-    """inner_dim from disk or a header range read, memoised; allow_network=False never waits on the Hub."""
     if not repo_id or not gguf_filename or not gguf_filename.lower().endswith(".gguf"):
         return None
     token = normalize_token(hf_token)
-    # File identity is part of the memo key.
     local = _local_gguf_path(repo_id, gguf_filename)
     key = (repo_id, gguf_filename, _token_fingerprint(token), _file_identity(local))
     # Memo before the offline bail, so begin_load reuses a plan-time answer.
@@ -267,9 +316,7 @@ def flux2_inner_dim_for_pick(
     if local is None and not allow_network:
         return None
     if local is not None:
-        # Same prefix parse as the remote path; the loader backstop memory-maps the whole multi-GB
-        # checkpoint, so it runs only when the prefix says nothing, and a header past the cap is
-        # still answered.
+        # The full loader memory-maps the checkpoint, so it runs only when the prefix says nothing.
         inner_dim = gguf_flux2_inner_dim_from_header(_read_local_header(local))
         if inner_dim is None:
             inner_dim = gguf_flux2_inner_dim(local)
@@ -278,8 +325,6 @@ def flux2_inner_dim_for_pick(
             _shared_gguf_header(repo_id, gguf_filename, token, local)
         )
     with _CACHE_LOCK:
-        # Plain FIFO-ish eviction: this only bounds a session's worth of picks, and a re-probe
-        # after an eviction costs one range request.
         if len(_INNER_DIM_CACHE) >= _INNER_DIM_CACHE_MAX:
             _INNER_DIM_CACHE.clear()
         _INNER_DIM_CACHE[key] = inner_dim
@@ -289,7 +334,6 @@ def flux2_inner_dim_for_pick(
 def _revalidated_inner_dim(
     repo_id: str, gguf_filename: str, hf_token: Optional[str], got: int
 ) -> Optional[int]:
-    """Re-checks a stale cached copy on the Hub, only on a would-be refusal; unknown revisions keep got."""
     cached = _snapshot_revision(_local_gguf_path(repo_id, gguf_filename))
     if cached is None:
         return got
@@ -311,8 +355,6 @@ def flux2_pick_mismatch(
     if not gguf_filename or not str(getattr(fam, "name", "")).startswith("flux.2"):
         return None
     want = flux2_base_inner_dim(base_repo)
-    # Cheapest order: a base outside the size table (a local path, a repo we do not ship) leaves
-    # nothing to compare against, so it must not cost a round trip either.
     if want is None:
         return None
     got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token)
@@ -326,7 +368,6 @@ def flux2_pick_mismatch(
     )
 
 
-# Shared with the chat gate and listing classifier so they cannot drift.
 from utils.gguf_archs import (  # noqa: E402 -- beside the cache it keys
     SPEECH_GGUF_ARCHS as _SPEECH_GGUF_ARCHS,
     is_speech_gguf_architecture,
@@ -336,10 +377,8 @@ _SPEECH_ARCH_CACHE: dict[
     tuple[str, str, str, Optional[tuple]], tuple[Optional[str], Optional[float]]
 ] = {}
 _SPEECH_ARCH_CACHE_MAX = 256
-# Only a true On Device checkpoint is permanent; Hub-backed verdicts age out.
 _SPEECH_REMOTE_TTL_SECONDS = 60.0
 
-# Shared header read for the inner-dim and speech probes; revalidation bypasses it.
 _HEADER_PREFIX_CACHE: dict[tuple[str, str, str, Optional[tuple]], tuple[bytes, float]] = {}
 _HEADER_PREFIX_CACHE_MAX = 32
 
@@ -347,7 +386,6 @@ _HEADER_PREFIX_CACHE_MAX = 32
 def _shared_gguf_header(
     repo_id: str, gguf_filename: str, token: Optional[str], local: Optional[str]
 ) -> bytes:
-    """``_read_gguf_header``, read once for the probes that run back to back on one pick."""
     key = (repo_id, gguf_filename, _token_fingerprint(token), _file_identity(local))
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -358,8 +396,6 @@ def _shared_gguf_header(
                 return prefix
             del _HEADER_PREFIX_CACHE[key]
     prefix = _read_gguf_header(repo_id, gguf_filename, token)
-    # An empty prefix is a failed read, and the two probes disagreeing about that is not worth a
-    # sticky miss: each still memoises its own "no verdict" on its own terms.
     if not prefix:
         return prefix
     with _CACHE_LOCK:
@@ -370,7 +406,6 @@ def _shared_gguf_header(
 
 
 def _arch_from_prefix(prefix: bytes, gguf_filename: str) -> Optional[str]:
-    """Magic, version and the two counts: anything shorter is not a GGUF at all."""
     if len(prefix) < 24:
         return None
     try:
@@ -395,19 +430,16 @@ def _revalidated_speech_arch(
     arch: Optional[str],
     allow_network: bool = True,
 ) -> Optional[str]:
-    """Re-checks arch on the Hub both ways; a stale allow would admit speech bytes. Offline keeps arch."""
+    """Re-checks arch on the Hub both ways: a stale allow would admit speech bytes."""
     cached = _snapshot_revision(local)
     if cached is None:
         return arch
     if not allow_network:
-        # A cache-only caller cannot wear the HEAD; the caller declines to memoise this answer,
-        # so the next one that CAN reach the Hub still revalidates it.
         return arch
     live = _hub_revision(repo_id, gguf_filename, token)
     if live is None or live == cached:
         return arch
     refreshed = _arch_from_prefix(_read_gguf_header(repo_id, gguf_filename, token), gguf_filename)
-    # Keep the old verdict on a failed re-read; failing open is only for unknown picks.
     return refreshed if refreshed is not None else arch
 
 
@@ -417,9 +449,7 @@ def _speech_probe_architecture(
     hf_token: Optional[str],
     allow_network: bool = True,
 ) -> Optional[str]:
-    """Memo keyed on token fingerprint and file identity, so a failed probe is not reused across tokens."""
     token = normalize_token(hf_token)
-    # Resolved BEFORE the memo is consulted, because the file's identity is part of the key.
     local = _local_gguf_path(repo_id, gguf_filename)
     key = (repo_id, gguf_filename, _token_fingerprint(token), _file_identity(local))
     with _CACHE_LOCK:
@@ -430,8 +460,6 @@ def _speech_probe_architecture(
                 return arch
             del _SPEECH_ARCH_CACHE[key]
     if local is None and not allow_network:
-        # Memo or local header only, as the size pairing does. Nothing is memoised, so the next
-        # caller that CAN wait still gets a real answer instead of this one's silence.
         return None
     prefix = (
         _read_local_header(local)
@@ -439,7 +467,6 @@ def _speech_probe_architecture(
         else _shared_gguf_header(repo_id, gguf_filename, token, local)
     )
     arch = _arch_from_prefix(prefix, gguf_filename)
-    # Permanent only for a true on-device file (no revision to fall behind); a cached Hub snapshot must age out or it asks the Hub once per file per process
     arch = _revalidated_speech_arch(repo_id, gguf_filename, token, local, arch, allow_network)
     # Skipped revision check is half an answer: do not memoise.
     if not allow_network and _snapshot_revision(local) is not None:
@@ -447,7 +474,7 @@ def _speech_probe_architecture(
     with _CACHE_LOCK:
         if len(_SPEECH_ARCH_CACHE) >= _SPEECH_ARCH_CACHE_MAX:
             _SPEECH_ARCH_CACHE.clear()
-        # auto saves by default (without a saved bundle no user gets a warm restart); the SAVE env var overrides: "0" load-only, "1" on
+        # A cached Hub snapshot must age out; only a file with no revision is permanent.
         permanent = local is not None and _snapshot_revision(local) is None
         _SPEECH_ARCH_CACHE[key] = (
             arch,
@@ -462,19 +489,6 @@ def speech_pick_refusal(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> Optional[str]:
-    """Why this diffusion pick cannot load, when it names a speech or text-encoder GGUF, else None.
-
-    A media pick names its file, and ``detect_family_for_pick`` resolves the family from the FOLDER
-    rather than that name, so a csm quant sitting beside a FLUX denoiser answers flux.1: the pick
-    pulls the checkpoint and tears the resident pipeline down before the loader finds out.
-
-    Metadata only, like the FLUX.2 pairing above: a cached copy answers with no request, else one
-    range request. Fails open on everything -- no filename, an unreadable header, an offline host,
-    a server that ignores Range -- because refusing a pick that works is worse than the download
-    this saves.
-    """
-    # A ".gguf" name only, as the size pairing does: a single_file pick names a .safetensors,
-    # which has no GGUF header, and a range request to learn that on every such load is waste.
     if not repo_id or not gguf_filename or not gguf_filename.lower().endswith(".gguf"):
         return None
     arch = _speech_probe_architecture(repo_id, gguf_filename, hf_token, allow_network)
@@ -485,8 +499,7 @@ def speech_pick_refusal(
             f"'{os.path.basename(gguf_filename)}' is a {named}speech checkpoint, which no image "
             "or video backend can decode. Pick one of this folder's media GGUFs instead."
         )
-    # A text-encoder GGUF (a FLUX.2-klein Qwen3 encoder repo tagged text-to-image, #9875) matches a family by name, then
-    # loads as the denoiser with every tensor unmapped and dies in .to() with "Cannot copy out of meta tensor".
+    # A text-encoder GGUF can match a family by name, then die in .to() on meta tensors (#9875).
     from core.inference.diffusion_content import _TE_GGUF_ARCHS
 
     if arch in _TE_GGUF_ARCHS:
@@ -504,7 +517,7 @@ def assert_pick_is_not_speech(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Raises ValueError, not RuntimeError, so the route returns 400 rather than a bare 500."""
+    """Raises ValueError, not RuntimeError, so the route returns 400."""
     reason = speech_pick_refusal(repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
@@ -517,7 +530,6 @@ def assert_flux2_pick_compatible(
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
 ) -> None:
-    """Raises ValueError, not RuntimeError, so the route returns 400 rather than a bare 500."""
     reason = flux2_pick_mismatch(fam, repo_id, gguf_filename, base_repo, hf_token)
     if reason is not None:
         raise ValueError(reason)
@@ -526,8 +538,6 @@ def assert_flux2_pick_compatible(
 def _flux3_pipeline_index(
     repo_id: str, token: Optional[str], allow_network: bool
 ) -> Optional[dict]:
-    """A FLUX.3 pipeline's ``modular_model_index.json``: the local folder's, the cached copy, or (when allowed) a
-    fetch of that one small file. None on anything unreadable."""
     import json
 
     from .diffusion_flux3 import FLUX3_INDEX
@@ -539,8 +549,7 @@ def _flux3_pipeline_index(
     except (OSError, RuntimeError, ValueError):
         return None
     try:
-        # The gated vendor repo's manifest is read from its byte-identical unsloth mirror (pure table lookup), so a
-        # load that fetches everything from the mirror does not also probe, and 401 on, the vendor repo.
+        # The gated manifest comes from its byte-identical unsloth mirror, avoiding a 401.
         from core.inference.diffusion_families import prefer_ungated_mirror
 
         source = prefer_ungated_mirror(repo_id, token, files = (FLUX3_INDEX,))
@@ -564,8 +573,6 @@ def _flux3_pipeline_index(
 def _flux3_pick_tensor_names(
     repo_id: str, filename: str, token: Optional[str], allow_network: bool
 ) -> tuple[Optional[list[str]], bool]:
-    """Tensor names and ComfyUI-quantization flag of a FLUX.3 pick, read from headers only (local
-    file, else a GGUF range read or safetensors header from the Hub); names None if unreadable."""
     from .diffusion_families import (
         _checkpoint_comfy_declared,
         _checkpoint_tensor_names,
@@ -599,9 +606,6 @@ def flux3_pick_mismatch(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> Optional[str]:
-    """Why a FLUX.3 pick cannot load under ``fam``, or None when nothing is known to be wrong: a single file /
-    GGUF of the other variant (or a BFL quantized package) from its tensor names, a full pipeline of the other
-    variant from its manifest. Headers and the manifest only; None on anything unreadable."""
     name = str(getattr(fam, "name", ""))
     if not name.startswith("flux.3"):
         return None
@@ -628,15 +632,13 @@ def assert_flux3_pick_compatible(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Refuse a FLUX.3 pick of the other variant before anything is downloaded or unloaded
-    (``flux3_pick_mismatch``). The loader's own checks run after the resident pipeline is gone."""
+    """Call before unloading: the loader's own checks run after the resident pipeline is gone."""
     reason = flux3_pick_mismatch(fam, repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
 
 
 def _reset_inner_dim_cache() -> None:
-    """Drop the memoised header probes. Tests only."""
     with _CACHE_LOCK:
         _INNER_DIM_CACHE.clear()
         _SPEECH_ARCH_CACHE.clear()

@@ -5,6 +5,7 @@ import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
 import { type TranslationKey, translate } from "@/i18n";
 import { apiUrl } from "@/lib/api-base";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
 import { itemVersion, libraryFileName, libraryFileType } from "./file-name";
 import { type DecodedNote, type NoteEncoding, decodeNote } from "./note-text";
 
@@ -12,12 +13,14 @@ export type LibrarySource = "uploaded" | "generated";
 
 export interface LibraryItem {
   id: string;
+  versions?: string[];
   name: string;
   fileName?: string;
   source: LibrarySource;
   contentType: string;
   sizeBytes: number | null;
   storageBytes?: number;
+  sandboxBytes?: number;
   fingerprint?: string;
   createdAt: number;
   updatedAt: number;
@@ -194,10 +197,12 @@ export async function moveLibraryLocation(
   return { locations: body.locations, leftBehind: body.leftBehind ?? null };
 }
 
-export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<void> {
-  await ensureOk(
+export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<string[]> {
+  const response = await ensureOk(
     await sendWrite("/api/library/items/delete", jsonInit("POST", { id, fingerprint })),
   );
+  // A desktop app can be newer than the backend it opens.
+  return ((await response.json()) as { versions?: string[] }).versions ?? [id];
 }
 
 export interface LibraryUploadBatch {
@@ -317,29 +322,11 @@ export async function fetchLibraryBlob(
   maxBytes = Infinity,
 ): Promise<Blob> {
   const response = await ensureOk(await authFetch(item.fileUrl));
-  if (Number(response.headers.get("content-length")) > maxBytes) {
-    void response.body?.cancel();
+  const blob = await readLimitedBlob(response, maxBytes);
+  if (!blob) {
     throw new LibraryFileTooLarge(item.name);
   }
-  const reader = maxBytes === Infinity ? undefined : response.body?.getReader();
-  if (!reader) {
-    const blob = await response.blob();
-    if (blob.size > maxBytes) throw new LibraryFileTooLarge(item.name);
-    return blob.type === type ? blob : new Blob([blob], { type });
-  }
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let read = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    read += value.length;
-    if (read > maxBytes) {
-      void reader.cancel();
-      throw new LibraryFileTooLarge(item.name);
-    }
-    chunks.push(value);
-  }
-  return new Blob(chunks, { type });
+  return blob.type === type ? blob : new Blob([blob], { type });
 }
 
 export async function fetchLibraryStreamUrl(item: LibraryItem): Promise<string> {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The registry follows the measured composition evidence. CPU only."""
-
 import dataclasses
 import types
 
@@ -62,9 +60,6 @@ def _packed(**kw):
     return caps.Query(**base)
 
 
-# Hybrid (Gated DeltaNet + attention) cp x native FSDP2.
-
-
 def _hybrid(**kw):
     base = dict(
         trainer = "sft",
@@ -108,9 +103,6 @@ def test_hybrid_cp_x_native_fsdp2_outside_the_measured_cell_stays_unverified(kw,
     clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
     with pytest.raises(NotImplementedError, match = "no numeric parity"):
         caps.check(_hybrid(**kw))
-
-
-# Packed / padding-free rows x cp Ulysses.
 
 
 @pytest.mark.parametrize(
@@ -200,9 +192,6 @@ def test_kept_refusals_flex_and_ring_with_packing_or_window():
         caps.check(_packed(cp_backend = "ring", packing = False, windowed = True, sm = 9))
 
 
-# Memory: Unsloth's checkpoint and tiling.
-
-
 @pytest.mark.parametrize(
     "fn_name, offloads, want",
     [
@@ -254,7 +243,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         (dict(family = "llama", fsdp2 = True), "cp x native FSDP2 (dp_shard x cp), eager"),
         (
             dict(family = "qwen3_moe", moe = True, expert_lora = True),
-            "MoE qwen3_moe x lora+experts x aux off x cp",
+            "cp on MoE models, sft/dpo/grpo, eager",
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),
@@ -276,8 +265,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
     ids = ["full", "lora", "lora+experts"],
 )
 def test_kimi_linear_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
-    # tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process: sdpa / eager, none / HF
-    # checkpointing, cp 2 and dp 2 x cp 2. Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process
     kw = dict(
         trainer = "sft",
         family = "kimi_linear",
@@ -310,8 +298,7 @@ def test_kimi_linear_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     ids = ["full", "lora", "lora+experts"],
 )
 def test_minimax_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lora):
-    # tests/test_ulysses_minimax_parity.py::test_minimax_model_matches_upstream: sdpa / eager, none / HF
-    # checkpointing, cp 2 and dp 2 x cp 2. Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_minimax_parity.py::test_minimax_model_matches_upstream
     kw = dict(
         trainer = "sft",
         family = family,
@@ -342,8 +329,7 @@ def test_minimax_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lor
 
 
 def test_minimax_evidence_ids_are_real_parity_cases():
-    # Every case a MiniMax cell names exists in the parity test, so a renamed case cannot leave a cell
-    # pointing at nothing.
+    # A renamed parity case must not leave a MiniMax cell pointing at nothing.
     import re
 
     from tests import test_ulysses_minimax_parity as parity
@@ -360,8 +346,7 @@ def test_minimax_evidence_ids_are_real_parity_cases():
     ids = ["full", "lora", "lora+experts"],
 )
 def test_deepseek_moe_under_cp_follows_its_gloo_evidence(family, mode, expert_lora):
-    # tests/test_ulysses_deepseek_reference.py::test_deepseek_cp_matches_fp64_reference: cp 2 / 4, dp 2 x cp 2,
-    # HF checkpointing, sdpa and eager (V4: eager). Unsloth's checkpoint, FSDP2 x cp and the router loss stay refused.
+    # Evidence: tests/test_ulysses_deepseek_reference.py::test_deepseek_cp_matches_fp64_reference
     kw = dict(
         trainer = "sft",
         family = family,
@@ -431,20 +416,19 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra in ({}, {"memory": "gc"}, {"attention": "eager"}, {"dp": 2}, {"cp": 4}):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        assert status == "supported" and "test_gemma4_cp_matches_fp64_reference" in cell.parity, (
-            extra,
-            cell,
-        )
+        # LoRA on two ranks: the rows of FastModel's defaults come first.
+        own = mode == "full" or extra in ({"cp": 4}, {"dp": 2})
+        ran = "test_gemma4_cp_matches_fp64_reference" if own else "vision_language_and_moe_models"
+        assert status == "supported" and ran in cell.parity, (extra, cell)
         caps.check(query)
-    for extra, match in (
-        ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
-        ({"fsdp2": True}, "fsdp2_cp"),
-        ({"router_aux_loss": True}, "router auxiliary loss"),
-        ({"compile": "block"}, "no numeric parity"),
-        ({"mode": "qlora"}, "4-bit experts"),
-        ({"multimodal": True}, "bidirectional"),
-        ({"multimodal": True, "memory": "gc"}, "bidirectional"),
-    ):
+    refused = [({"fsdp2": True}, "fsdp2_cp"), ({"router_aux_loss": True}, "router auxiliary loss")]
+    if mode == "full":
+        refused += [
+            ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
+            ({"compile": "block"}, "no numeric parity|nearest"),
+            ({"multimodal": True}, "bidirectional"),
+        ]
+    for extra, match in refused:
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
 
@@ -493,7 +477,6 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra, match in (
         ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
         ({"fsdp2": True}, "fsdp2_cp"),
-        ({"router_aux_loss": True}, "router auxiliary loss"),
         ({"compile": "block"}, "no numeric parity"),
         ({"attention": "sdpa"}, "no numeric parity"),
         ({"mode": "qlora"}, "4-bit experts"),
@@ -501,6 +484,19 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     ):
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
+    # Router aux loss under cp has gloo parity for full and lora, not for expert LoRA.
+    aux = caps.Query(**{**kw, "router_aux_loss": True})
+    status, cell = caps.cell_status(aux)
+    if expert_lora:
+        assert status != "supported", cell
+        with pytest.raises(NotImplementedError, match = "no numeric parity"):
+            caps.check(aux)
+    else:
+        assert status == "supported" and (
+            "test_cp_router_aux_gloo.py::test_family_router_aux_loss_under_cp_matches_one_process"
+            f"[gpt_oss-{mode}-plain" in cell.parity
+        ), cell
+        caps.check(aux)
 
 
 def test_gpt_oss_evidence_ids_are_real_parity_cases():
@@ -580,9 +576,6 @@ def test_every_feature_module_path_exists():
             assert os.path.exists(os.path.join(root, path)), (feature.name, path)
 
 
-# Block swap.
-
-
 def _swap(model, variant):
     layers = model.model.layers
     if variant == "count":
@@ -612,16 +605,15 @@ def test_block_swap_flag_agrees_with_the_fsdp2_shard_refusal(variant):
 
 
 @pytest.mark.parametrize("variant", ["count", "auto"])
-def test_block_swap_under_fsdp2_is_refused_by_check_layout_before_weights_move(variant):
+def test_layers_swapped_before_the_layout_are_refused_before_weights_move(variant):
     model = _swap(_tiny(), variant)
     before = {n: (p.data_ptr(), p.detach().clone()) for n, p in model.named_parameters()}
     layout = ParallelLayout(tp = 2, dp = 2, world = 4, fsdp2 = True)
-    with pytest.raises(NotImplementedError, match = "block swap"):
+    with pytest.raises(NotImplementedError, match = "offload_layers installed before the layout"):
         caps.check_layout(layout, None, model, None)
     for name, param in model.named_parameters():
         assert param.data_ptr() == before[name][0] and torch.equal(param.detach(), before[name][1])
     assert "block_swap" in caps.markdown_table("features")
-    assert "block swap (offload_layers) under native FSDP2" in caps.markdown_table("rules")
 
 
 def test_block_swap_without_fsdp2_passes_the_rule():
@@ -630,51 +622,67 @@ def test_block_swap_without_fsdp2_passes_the_rule():
     caps.check(query)
 
 
-@pytest.mark.parametrize("size", [2, 3, 16])
-@pytest.mark.parametrize("axis", ["tp", "pp"])
-def test_block_swap_under_tp_or_pp_is_unverified(clean_env, axis, size):
-    query = caps.Query(trainer = "sft", block_swap = True, **{axis: size})
-    status, detail = caps.cell_status(query)
-    assert status == "unverified" and f"block swap x {axis}" in detail
-    caps.check(query)  # a single axis: runs outside strict mode
-    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
-    with pytest.raises(NotImplementedError, match = "block swap check"):
-        caps.check(query)
-
-
 @pytest.mark.parametrize(
     "layout",
     [
+        dict(tp = 2),
+        dict(pp = 2),
+        dict(dp = 2, ep = 2, moe = True),
+        dict(dp = 2, fsdp2 = True),
         dict(family = "llama", cp = 2, tp = 2, cp_backend = "ulysses"),
         dict(family = "qwen3_moe", moe = True, expert_lora = True, pp = 2, pp_schedule = "gpipe"),
+        dict(family = "llama", moe = True, cp = 2, pp = 2),
     ],
 )
-def test_block_swap_refusal_on_a_gated_layout_names_offload_layers(clean_env, layout):
+def test_block_swap_has_the_status_of_its_layout(clean_env, layout):
     query = caps.Query(trainer = "sft", torch = (2, 13), **layout)
-    assert caps.cell_status(query)[0] == "supported"
-    query = dataclasses.replace(query, block_swap = True)
-    with pytest.raises(NotImplementedError) as e:
-        caps.check(query)
-    assert "block swap x" in str(e.value) and "offload_layers = 0" in str(e.value)
+    swapped = dataclasses.replace(query, block_swap = True)
+    assert caps.cell_status(swapped) == caps.cell_status(query)
+    clean_env.setattr(caps, "SWAP_AXES", {})
+    status, why = caps.cell_status(swapped)
+    assert status == "unverified" and "offload_layers = 0" in why
 
 
-# MoE qwen3_moe x qlora x pp: measured with one micro-batch only, which the registry cannot see.
-
-
-def test_qwen3_moe_qlora_pp_keeps_its_refusal_with_the_micro_batch_evidence():
-    query = caps.Query(
+def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
+    kw = dict(
         trainer = "sft",
         family = "qwen3_moe",
         moe = True,
         router_aux_loss = True,
         mode = "qlora",
-        pp = 2,
         pp_schedule = "gpipe",
         torch = (2, 13),
     )
-    with pytest.raises(NotImplementedError, match = "UNSLOTH_PP_MICROBATCHES=1") as e:
-        caps.check(query)
-    assert "qwen3_moe x qlora x aux on x pp" in str(e.value)
+    caps.check(caps.Query(**kw, pp = 2))
+    with pytest.raises(NotImplementedError, match = "proven over two stages only"):
+        caps.check(caps.Query(**kw, pp = 4))
+
+
+@pytest.mark.parametrize("memory", ["none", "gc", "unsloth_offload"])
+@pytest.mark.parametrize("compiled", ["eager", "block"])
+@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp", "qwen4_moe", "gemma4", "nemochonk"])
+def test_moe_families_train_over_two_stages_with_default_settings(family, compiled, memory):
+    for kw in ({}, {"expert_lora": True}, {"mode": "qlora"}, {"router_aux_loss": True}):
+        query = caps.Query(
+            trainer = "sft",
+            family = family,
+            moe = True,
+            **{"mode": "lora", **kw},
+            pp = 2,
+            pp_schedule = "1f1b",
+            memory = memory,
+            compile = compiled,
+            torch = (2, 14),
+        )
+        status, cell = caps.cell_status(query)
+        if kw.get("router_aux_loss") and not family.startswith("qwen"):
+            assert status != "supported", cell
+            continue
+        assert status == "supported" and not cell.missing(), (family, kw, cell)
+        assert f"[{family}-" in cell.parity, cell
+        if compiled == "eager" and memory != "none":
+            packed = caps.cell_status(dataclasses.replace(query, packing = True))[0]
+            assert (packed == "supported") == (family != "nemochonk"), (family, kw)
 
 
 def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
@@ -685,10 +693,10 @@ def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
     ):  # the Trainer path trains a multimodal checkpoint on text
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        assert status == "supported" and "gemma4_moe" in cell.parity, (extra, cell)
+        assert status == "supported" and "gemma4" in cell.parity, (extra, cell)
         caps.check(query)
-    for extra in ({"expert_lora": True}, {"router_aux_loss": True}):
-        assert caps.cell_status(caps.Query(**{**kw, **extra}))[0] != "supported", extra
+    query = caps.Query(**kw, router_aux_loss = True)
+    assert caps.cell_status(query)[0] != "supported"
 
 
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_offload"])
@@ -735,3 +743,182 @@ def test_native_port_attention_is_not_the_fast_kernels():
     fast.forward.__module__ = "unsloth.models.llama"
     assert not caps._kernels(torch.nn.Sequential(native()))
     assert caps._kernels(torch.nn.Sequential(fast()))
+
+
+_LEGACY_LAYOUTS = {
+    "pp2_x_tp2": (dict(pp = 2, tp = 2, pp_schedule = "1f1b"), "pp x tp"),
+    "pp2_x_ddp2": (dict(pp = 2, dp = 2, pp_schedule = "1f1b"), "pp x dp (DDP)"),
+    "pp2_x_fsdp2_dp2": (dict(pp = 2, dp = 2, fsdp2 = True, pp_schedule = "1f1b"), "pp x dp (native FSDP2)"),
+    "ddp2_x_tp2": (dict(dp = 2, tp = 2), "dp x tp (DDP)"),
+    "fsdp2_dp2_x_tp2": (dict(dp = 2, tp = 2, fsdp2 = True), "dp (native FSDP2) x tp"),
+}
+
+
+def _legacy(layout, **kw):
+    base = dict(trainer = "trainer", family = "llama", mode = "lora", attention = "eager", torch = (2, 14))
+    base.update(_LEGACY_LAYOUTS[layout][0])
+    base.update(kw)
+    return caps.Query(**base)
+
+
+def _cited(text):
+    import re
+    return re.findall(r"(tests/[\w/]+\.py)::(\w+)(?:\[([^\]]*)\])?", text)
+
+
+@pytest.mark.parametrize("layout", sorted(_LEGACY_LAYOUTS))
+def test_legacy_layout_cell_is_supported_under_strict(layout, clean_env):
+    status, cell = caps.cell_status(_legacy(layout))
+    assert status == "supported", cell
+    assert cell.name.startswith(_LEGACY_LAYOUTS[layout][1]) and not cell.missing(), cell.name
+    assert cell.compile == "eager: no compiled region"
+    assert _cited(cell.parity) and _cited(cell.engagement)
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    caps.check(_legacy(layout))
+
+
+@pytest.mark.parametrize("layout", sorted(_LEGACY_LAYOUTS))
+def test_legacy_layout_cell_cites_real_test_ids(layout):
+    import os
+    import re
+
+    _, cell = caps.cell_status(_legacy(layout))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cited = _cited(" ".join((cell.parity, cell.engagement, cell.note)))
+    assert len(cited) >= 2, cited
+    for path, name, params in cited:
+        source = open(os.path.join(root, path), encoding = "utf-8").read()
+        assert re.search(rf"^def {name}\(", source, re.M), (path, name)
+        for param in filter(None, (params or "").split("|")):
+            assert f'"{param}"' in source, (path, name, param)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"moe": True},
+        {"packing": True},
+        {"compile": "block"},
+        {"cp": 2, "cp_backend": "ulysses"},
+        {"trainer": "sft"},
+        {"family": "qwen3"},
+        {"attention": "sdpa"},
+        {"memory": "gc"},
+        {"mode": "qlora"},
+        {"kernels": True},
+        {"vllm": True},
+    ],
+    ids = lambda kw: "-".join(f"{k}={v}" for k, v in kw.items()),
+)
+@pytest.mark.parametrize("layout", sorted(_LEGACY_LAYOUTS))
+def test_legacy_layout_just_outside_its_cell_is_refused_under_strict(layout, kw, clean_env):
+    assert caps.cell_status(_legacy(layout, **kw))[0] != "supported"
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    with pytest.raises(NotImplementedError):
+        caps.check(_legacy(layout, **kw))
+
+
+@pytest.mark.parametrize(
+    "layout, kw",
+    [
+        ("pp2_x_tp2", {"tp": 4}),
+        ("pp2_x_ddp2", {"pp": 4}),
+        ("pp2_x_fsdp2_dp2", {"pp_schedule": "gpipe"}),
+        ("ddp2_x_tp2", {"dp": 4}),
+        ("fsdp2_dp2_x_tp2", {"pp": 2, "pp_schedule": "1f1b"}),
+    ],
+)
+def test_legacy_layout_sizes_outside_the_measured_ones_are_refused_under_strict(
+    layout, kw, clean_env
+):
+    assert caps.cell_status(_legacy(layout, **kw))[0] != "supported"
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    with pytest.raises(NotImplementedError):
+        caps.check(_legacy(layout, **kw))
+
+
+@pytest.mark.parametrize("layout", sorted(_LEGACY_LAYOUTS))
+def test_legacy_layout_through_query_from_reaches_its_cell(layout, clean_env):
+    import transformers
+    from peft import LoraConfig, get_peft_model
+
+    config = transformers.LlamaConfig(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        vocab_size = 64,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    model = get_peft_model(
+        transformers.LlamaForCausalLM(config), LoraConfig(r = 4, target_modules = "all-linear")
+    )
+    kw = _LEGACY_LAYOUTS[layout][0]
+    layout_ns = types.SimpleNamespace(
+        dp = kw.get("dp", 1),
+        tp = kw.get("tp", 1),
+        pp = kw.get("pp", 1),
+        cp = 1,
+        fsdp2 = kw.get("fsdp2", False),
+        cp_backend = None,
+        schedule = "1f1b",
+    )
+    args = types.SimpleNamespace(gradient_checkpointing = False, optim = "adamw_torch")
+    query = caps.query_from(layout_ns, transformers.Trainer, model, args)
+    status, cell = caps.cell_status(query)
+    assert status == "supported", (cell, query)
+    assert cell.name.startswith(_LEGACY_LAYOUTS[layout][1])
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    caps.check_layout(layout_ns, transformers.Trainer, model, args)
+
+
+def _qwen4_exp_pp(**kw):
+    base = dict(
+        trainer = "sft",
+        family = "qwen4_exp",
+        moe = True,
+        hybrid = True,
+        multimodal = True,
+        mode = "lora",
+        expert_lora = True,
+        pp = 2,
+        pp_schedule = "1f1b",
+        compile = "block",
+        torch = (2, 13),
+    )
+    base.update(kw)
+    return caps.Query(**base)
+
+
+@pytest.mark.parametrize("schedule", ["1f1b", "gpipe"])
+def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, clean_env):
+    query = _qwen4_exp_pp(pp_schedule = schedule)
+    status, cell = caps.cell_status(query)
+    assert (
+        status == "supported" and cell.name.endswith(", block compile") and not cell.missing()
+    ), cell
+    assert "tests/test_pp_moe_families_gloo.py" in cell.parity
+    assert cell.compile.startswith("tests/test_pp_block_compile_qwen4exp_nccl.py::"), cell.compile
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    caps.check(query)
+    status, eager = caps.cell_status(_qwen4_exp_pp(pp_schedule = schedule, compile = "eager"))
+    assert status == "supported" and eager.compile.startswith("eager:"), eager
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"torch": (2, 12)},
+        {"pp": 4},
+        {"packing": True},
+        {"mode": "full"},
+        {"family": "deepseek_v41", "attention": "eager"},
+    ],
+)
+def test_qwen4_exp_pp_under_block_compile_outside_the_measured_cell_stays_refused(kw, clean_env):
+    query = _qwen4_exp_pp(**kw)
+    assert caps.cell_status(query)[0] != "supported", kw
+    with pytest.raises(NotImplementedError):
+        caps.check(query)

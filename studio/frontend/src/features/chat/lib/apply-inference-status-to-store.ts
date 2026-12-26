@@ -4,6 +4,7 @@
 import { loadedPlacementFrom } from "./partial-offload";
 // eslint-disable-next-line no-restricted-imports -- The model-picker index would put the pickers in the startup bundle.
 import {
+  type PerModelConfig,
   adoptCachedRepoConfig,
   loadedContextFields,
   normalizeMlxKvQuant,
@@ -12,11 +13,19 @@ import {
   savedContextPin,
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
-import { modelDisplayName } from "@/features/hub/lib/model-identity";
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  modelDisplayName,
+  withoutNamedQuant,
+} from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
+import { recommendedSampling } from "./sampling-memory";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
 import {
@@ -24,7 +33,7 @@ import {
   recommendedValuesForPick,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
   type ReasoningEffort,
@@ -34,6 +43,8 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
+  resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -41,17 +52,19 @@ import {
 } from "../stores/chat-runtime-store";
 import {
   type InferenceStatusResponse,
+  type LoadModelResponse,
   isMultimodalResponse,
 } from "../types/api";
-import type { ChatModelRow } from "../types/runtime";
+import { type ChatModelRow, DEFAULT_INFERENCE_PARAMS } from "../types/runtime";
 import { showLoadWarning } from "../utils/load-warning-toast";
+import { shownSpecFallbackReason } from "./spec-fallback-reason";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { sameGpuSelection } from "@/hooks/gpu-selection";
 import { resolveBatchSizeSeed } from "./resolve-batch-size-seed";
 import { resolveChatTemplateSeed } from "./resolve-chat-template-seed";
 import { resolveCtxPinSeed } from "./resolve-ctx-pin-seed";
 import { engineLaunchFieldsFrom } from "./engine-launch-fields";
-import { mlxOffloadStateFrom } from "./mlx-runtime-state";
+import { mlxOffloadStateFrom, mlxRuntimeStateFrom } from "./mlx-runtime-state";
 import { resolveLlamaExtraArgsSeed } from "./resolve-llama-extra-args-seed";
 import { shouldSeedVisionSwitch } from "./resolve-vision-switch-seed";
 
@@ -61,7 +74,6 @@ function sameArray<T>(a: T[] | null, b: T[] | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-// Re-exported from the store, which owns the vocabulary.
 export { normalizeSpeculativeType } from "../stores/chat-runtime-store";
 
 export function clampLocalReasoningEffort(
@@ -73,13 +85,14 @@ export function clampLocalReasoningEffort(
   return "low";
 }
 
-/** Shared so every load path keeps hybrid high|max|Off effort controls. */
 export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
+  reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
   const reasoningStyle: ReasoningStyle =
@@ -88,19 +101,84 @@ export function reasoningCapsFromLoad(resp: {
     resp.reasoning_effort_levels && resp.reasoning_effort_levels.length > 0
       ? (resp.reasoning_effort_levels as ReasoningEffort[])
       : (["low", "medium", "high"] as const);
-  // Only pure gpt-oss-style reasoning_effort is always-on.
   return {
     reasoningStyle,
     reasoningEffortLevels,
+    reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
   };
+}
+
+export function loadedModelState(resp: LoadModelResponse) {
+  const kvCacheDtype = resp.cache_type_kv ?? null;
+  const tensorParallel = resp.tensor_parallel ?? false;
+  const disableVision = resp.disable_vision ?? false;
+  return {
+    loadedSampling: recommendedSampling(resp.inference, DEFAULT_INFERENCE_PARAMS),
+    ...loadedContextFields(resp),
+    supportsReasoning: resp.supports_reasoning ?? false,
+    reasoningAlwaysOn: resp.reasoning_always_on ?? false,
+    ...reasoningCapsFromLoad(resp),
+    supportsPreserveThinking: resp.supports_preserve_thinking ?? false,
+    preserveThinking: resolvePreserveThinkingOnLoad(resp),
+    supportsTools: resp.supports_tools ?? false,
+    kvCacheDtype,
+    loadedKvCacheDtype: kvCacheDtype,
+    loadedEffectiveKvCacheDtype: resp.effective_cache_type_kv ?? kvCacheDtype,
+    ...mlxRuntimeStateFrom(resp),
+    tensorParallel,
+    loadedTensorParallel: tensorParallel,
+    loadedEngine: resp.engine ?? "auto",
+    loadedEnginePrecision: resp.engine_precision ?? "auto",
+    loadedEngineParallelism: resp.engine_parallelism ?? "tensor",
+    loadedEngineLaunch: engineLaunchFieldsFrom(resp),
+    // A stale true would hide Vision and be sent on next Apply.
+    disableVision,
+    loadedDisableVision: disableVision,
+    loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
+    ...loadedGpuMemoryFields(resp),
+    defaultChatTemplate: resp.chat_template ?? null,
+    loadedIsMultimodal: isMultimodalResponse(resp),
+    mmprojFallbackReason: resp.mmproj_fallback_reason ?? null,
+    loadedIsDiffusion: resp.is_diffusion ?? false,
+    activeModelIsLocal: resp.is_local_model ?? false,
+    ...resolveLoadedSpeculativeSettings(resp),
+  } satisfies Partial<ReturnType<typeof useChatRuntimeStore.getState>>;
+}
+
+export function committedReasoningBudget(
+  resp: LoadModelResponse,
+  requested: Pick<PerModelConfig, "reasoningBudget" | "reasoningBudgetMessage"> | null,
+) {
+  const sent = resp.is_diffusion ? null : requested;
+  const budget = sent ? (resp.reasoning_budget ?? sent.reasoningBudget) : -1;
+  const message = sent ? (resp.reasoning_budget_message ?? sent.reasoningBudgetMessage) : "";
+  return {
+    reasoningBudget: budget,
+    loadedReasoningBudget: budget,
+    loadedReasoningBudgetRequested: sent
+      ? (resp.requested_reasoning_budget ?? sent.reasoningBudget)
+      : -1,
+    reasoningBudgetMessage: message,
+    loadedReasoningBudgetMessage: message,
+    loadedReasoningBudgetMessageRequested: sent
+      ? (resp.requested_reasoning_budget_message ?? sent.reasoningBudgetMessage)
+      : "",
+  };
+}
+
+export function servedInferenceCheckpointId(
+  status: InferenceStatusResponse,
+): string | null {
+  if (!status.active_model) return null;
+  return status.model_identifier ?? status.active_model;
 }
 
 export function resolveInferenceCheckpointId(
   status: InferenceStatusResponse,
 ): string | null {
-  if (!status.active_model) return null;
-  return status.model_identifier ?? status.active_model;
+  const served = servedInferenceCheckpointId(status);
+  return served && withoutNamedQuant(served, status.gguf_variant);
 }
 
 function ensureActiveModelInStoreList(
@@ -115,10 +193,10 @@ function ensureActiveModelInStoreList(
     hasAudioInput: status.has_audio_input ?? false,
     hasVideoInput: status.has_video_input ?? false,
     speaks: status.speaks ?? false,
+    chatAudio: status.chat_audio ?? false,
   };
   const existing = store.models.find((model) => model.id === checkpointId);
   if (existing) {
-    // Backend capability outranks catalog; adoption has no later sync call.
     if (Object.entries(caps).some(([k, v]) => existing[k as keyof typeof caps] !== v)) {
       store.setModels(
         store.models.map((m) => (m.id === checkpointId ? { ...m, ...caps } : m)),
@@ -141,30 +219,31 @@ function ensureActiveModelInStoreList(
 
 export type ApplyInferenceStatusOptions = {
   previousCheckpoint?: string;
-  /** Variant before setCheckpoint synced it, so a variant-only switch reseeds. */
   previousGgufVariant?: string | null;
   seedLoadParams?: boolean;
   adoptingExistingServerModel?: boolean;
 };
 
-/** The resident engine launch settings, in the store's params shape. */
-function residentEngineParams(status: InferenceStatusResponse) {
+/** loadIn4bit is the requested choice (only a status reports it): --no-load-in-4bit reloads in 16-bit too. */
+export function engineParamsFrom(
+  resp: LoadModelResponse | InferenceStatusResponse,
+  loadIn4bit: boolean,
+) {
+  const engine = resp.engine ?? "auto";
   return {
-    engine: status.engine ?? "auto",
-    enginePrecision: status.engine_precision ?? "auto",
-    engineParallelism: status.engine_parallelism ?? "tensor",
-    engineKvCacheDtype: status.engine_kv_cache_dtype ?? "auto",
-    engineSeed: status.engine_seed ?? null,
-    engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
-    // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
-    // record false because they take engine_precision instead, so they leave the choice alone.
-    ...((status.engine ?? "auto") === "auto"
-      ? { loadIn4bit: status.load_in_4bit !== false }
-      : {}),
+    engine,
+    enginePrecision: resp.engine_precision ?? "auto",
+    engineParallelism: resp.engine_parallelism ?? "tensor",
+    engineKvCacheDtype: resp.engine_kv_cache_dtype ?? "auto",
+    engineSeed: resp.engine_seed ?? null,
+    engineGpuMemoryUtilization: resp.engine_gpu_memory_utilization ?? null,
+    engineMtp: resp.engine_mtp ?? "auto",
+    engineParallelRequests: resp.engine_parallel_requests ?? null,
+    // vLLM / SGLang take engine_precision, so they leave loadIn4bit alone.
+    ...(engine === "auto" ? { loadIn4bit: resp.is_gguf === true || loadIn4bit } : {}),
   };
 }
 
-/** Mirror refresh() hydration so adopted CLI models get reasoning/tools flags. */
 export function applyActiveModelStatusToStore(
   status: InferenceStatusResponse,
   options: ApplyInferenceStatusOptions = {},
@@ -172,7 +251,7 @@ export function applyActiveModelStatusToStore(
   const checkpointId = resolveInferenceCheckpointId(status);
   if (!checkpointId) return;
 
-  // Publish residency here, or a load looks unloaded for up to 10s.
+  // Publish residency here, or a load looks unloaded.
   useChatRuntimeStore.setState({
     residentCheckpoint: checkpointId,
     loadedEngine: status.engine ?? "auto",
@@ -183,7 +262,7 @@ export function applyActiveModelStatusToStore(
   adoptCachedRepoConfig(checkpointId, status.gguf_variant ?? null);
 
   const store = useChatRuntimeStore.getState();
-  const residentEngine = residentEngineParams(status);
+  const residentEngine = engineParamsFrom(status, status.load_in_4bit !== false);
   if (
     (Object.keys(residentEngine) as (keyof typeof residentEngine)[]).some(
       (key) => (store.params[key] ?? null) !== residentEngine[key],
@@ -204,7 +283,6 @@ export function applyActiveModelStatusToStore(
         presetEditedKeys: store.presetEditedKeys,
         loadedContextLength: loadedContextFields(status).loadedContextLength,
       }),
-      // Remembered settings outrank the recommendation, capped at the loaded context.
       {
         fromModelDefaults: true,
         maxTokensCap: replayMaxTokensCap(status.context_length),
@@ -235,7 +313,7 @@ export function applyActiveModelStatusToStore(
   const preserveThinkingOnLoad = resolvePreserveThinkingOnLoad(status);
   const supportsTools = status.supports_tools ?? false;
   const storedReasoningEnabled = loadOptionalBool(CHAT_REASONING_ENABLED_KEY);
-  // Page-start adoption keeps the restored chat / installation value; the pin seeds loads only.
+  // Adoption keeps the restored thinking value; the pin seeds loads only.
   const pinnedThinking = options.adoptingExistingServerModel
     ? null
     : pinnedReasoningEnabled(checkpointId);
@@ -244,25 +322,31 @@ export function applyActiveModelStatusToStore(
   const incomingMlxInt8Prefill = status.mlx_int8_prefill_requested === true;
   const incomingMlxAnePrefill = status.mlx_ane_prefill_requested === true;
   const incomingMlxFastVerify = status.mlx_fast_verify_requested === true;
+  const incomingMlxPreserveDtype = status.mlx_preserve_dtype === true;
   const incomingMlxOffload = mlxOffloadStateFrom(status);
   const prevState = useChatRuntimeStore.getState();
-  // A pin is one model's; clamp the chat's own level once the model is actually resident.
+  // A pin is one model's, so clamp the chat's own level.
   const effortToClamp =
     (pinHoldsLiveEffort() ? takeEffortDisplacedByPin() : null) ??
     prevState.reasoningEffort;
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? clampReasoningEffortToLevels(effortToClamp, reasoningEffortLevels)
+      ? reasoningEffortOnLoad(
+          effortToClamp,
+          reasoningEffortLevels,
+          status.reasoning_effort_default,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
+        )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
       ? prevState.defaultChatTemplate
       : status.chat_template;
-  // During a load performLoad owns the params; a stale poll must not clobber them.
+  // performLoad owns the params during a load; a stale poll must not clobber them.
   const seedLoadParams = options.seedLoadParams ?? !prevState.modelLoading;
   const slotsModelChanged = hydratingExistingModel;
-  // Read the override only on a fresh store or model change, via the resident resolver.
   const slotsUnseeded =
     prevState.loadedNParallel === null && prevState.nParallel === null;
   const batchesUnseeded =
@@ -309,7 +393,6 @@ export function applyActiveModelStatusToStore(
     seedLoadParams,
     modelChanged: slotsModelChanged,
   });
-  // The echo is the table the load runs with; null is the quant's own.
   const engramPrecisionSeed = resolveBatchSizeSeed<string>({
     incoming: status.engram_precision,
     isGguf: (status.is_gguf ?? true) && status.is_diffusion !== true,
@@ -342,13 +425,11 @@ export function applyActiveModelStatusToStore(
   });
   const cacheRamSeed = resolveBatchSizeSeed({
     incoming: status.requested_cache_ram,
-    // MLX sizes its prompt cache from it.
     isGguf: batchesEchoed,
     previous: { value: prevState.cacheRam, loaded: prevState.loadedCacheRam },
     seedLoadParams,
     modelChanged: slotsModelChanged,
   });
-  // A positive requested n_ctx does not mean a user pin; see resolveCtxPinSeed.
   const ctxPinFields = resolveCtxPinSeed({
     incoming: status.requested_context_length,
     isGguf:
@@ -356,9 +437,9 @@ export function applyActiveModelStatusToStore(
       (status.is_mlx ?? false) ||
       (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
-    // Both fields: older records still carry the MLX pin in maxSeqLength.
     remembered: remembered?.remembered ? savedContextPin(remembered.config) : null,
     // Raw values: normalisation would turn Manual with AUTO layers into null.
     gpuMemoryMode: status.gpu_memory_mode ?? null,
@@ -439,7 +520,6 @@ export function applyActiveModelStatusToStore(
       indexKind: prevState.loadedGpuIndexKind,
     },
   );
-  // Preserve editable groups only when this tab has an unapplied change.
   const preserveSameModelEdits = placementOrContextChanged && !hydratingExistingModel;
   const placementAndContextFields = {
     ...incomingGpuFields,
@@ -465,6 +545,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
@@ -479,6 +560,9 @@ export function applyActiveModelStatusToStore(
           ? pinnedThinking
           : useChatRuntimeStore.getState().reasoningEnabled
       : true,
+    ...(status.inference && {
+      loadedSampling: recommendedSampling(status.inference, DEFAULT_INFERENCE_PARAMS),
+    }),
     ...loadedContextFields(status),
     ...(status.is_gguf
       ? {}
@@ -488,12 +572,11 @@ export function applyActiveModelStatusToStore(
     loadedIsMultimodal: isMultimodalResponse(status),
     loadedIsDiffusion: status.is_diffusion ?? false,
     activeModelIsLocal: status.is_local_model ?? false,
-    specFallbackReason: status.spec_fallback_reason ?? null,
+    specFallbackReason: shownSpecFallbackReason(status),
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     loadedPlacement: loadedPlacementFrom(status),
     specDrafterKind: status.spec_drafter_kind ?? null,
-    // Controls follow the server while clean; loaded baselines always describe
-    // the settled resident, including same-model reloads from another client.
+    // Controls follow the server while clean; baselines always describe the resident.
     ...(seedLoadParams &&
       (status.speculative_type !== undefined ||
         prevState.loadedSpeculativeType === null ||
@@ -524,6 +607,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -539,10 +623,7 @@ export function applyActiveModelStatusToStore(
           tensorParallel: status.tensor_parallel,
         }),
       }),
-    // A load knob like tensorParallel above. Without a reseed a tab that never performed the
-    // load shows Vision ON over a projector-off server and the next Reload puts it back.
-    // Seeded from disable_vision, the request the load ran with, not vision_disabled_by_user,
-    // which cannot round-trip a text-only GGUF. See shouldSeedVisionSwitch.
+    // A load knob like tensorParallel above. Reseed, or Reload restores Vision.
     ...(seedLoadParams &&
       status.disable_vision !== undefined &&
       shouldSeedVisionSwitch({
@@ -552,7 +633,7 @@ export function applyActiveModelStatusToStore(
       }) && {
         disableVision: status.disable_vision,
       }),
-    // Unguarded: the rollback baseline must track the running server.
+    // The rollback baseline must track the running server.
     ...(seedLoadParams &&
       status.disable_vision !== undefined && {
         loadedDisableVision: status.disable_vision,
@@ -561,7 +642,6 @@ export function applyActiveModelStatusToStore(
       status.vision_disabled_by_user !== undefined && {
         loadedVisionDisabledByUser: status.vision_disabled_by_user,
       }),
-    // Like kvCacheDtype: baselines and verdict follow a same-model reload, each control only while clean.
     ...(seedLoadParams &&
       status.mlx_kv_quant_requested !== undefined &&
       (status.is_mlx === true
@@ -574,6 +654,7 @@ export function applyActiveModelStatusToStore(
             loadedMlxInt8PrefillRequested: incomingMlxInt8Prefill,
             loadedMlxAnePrefillRequested: incomingMlxAnePrefill,
             loadedMlxFastVerifyRequested: incomingMlxFastVerify,
+            loadedMlxPreserveDtype: incomingMlxPreserveDtype,
             ...incomingMlxOffload,
             ...((hydratingExistingModel ||
               (prevState.mlxPleOffload ?? null) ===
@@ -605,6 +686,10 @@ export function applyActiveModelStatusToStore(
                 prevState.loadedMlxFastVerifyRequested) && {
               mlxFastVerify: incomingMlxFastVerify,
             }),
+            ...((hydratingExistingModel ||
+              prevState.mlxPreserveDtype === prevState.loadedMlxPreserveDtype) && {
+              mlxPreserveDtype: incomingMlxPreserveDtype,
+            }),
           }
         : {
             loadedMlxKvQuantRequested: null,
@@ -614,6 +699,7 @@ export function applyActiveModelStatusToStore(
             loadedMlxInt8PrefillRequested: false,
             loadedMlxAnePrefillRequested: false,
             loadedMlxFastVerifyRequested: false,
+            loadedMlxPreserveDtype: false,
             ...incomingMlxOffload,
           })),
     ...(seedLoadParams && {
@@ -624,18 +710,17 @@ export function applyActiveModelStatusToStore(
       npuImgPreResize:
         status.is_npu === true ? (status.npu_img_pre_resize ?? null) : null,
     }),
-    // Baseline only, never the control: the echo is the RESOLVED count and would pin a blank
+    // Baseline only, never the control: the echo is the RESOLVED count and would pin a blank control.
     ...(seedLoadParams &&
       status.requested_parallel_slots != null && {
         loadedNParallel: status.requested_parallel_slots,
       }),
-    // A slotless load must not keep the previous baseline, since rollback re-sends it.
+    // A slotless load clears the baseline, since rollback re-sends it.
     ...(seedLoadParams &&
       status.requested_parallel_slots === null && {
         loadedNParallel: null,
       }),
-    // Per-model: a change underneath this tab blanks the control like performLoad's cross-model
-    // reset, or the old count follows onto the new model. The baseline still has the rollback.
+    // Per-model: a change underneath this tab blanks the control.
     ...(seedLoadParams && slotsModelChanged && { nParallel: null }),
     ...(seedLoadParams &&
       (prevState.loadedReasoningBudget === null ||
@@ -643,7 +728,7 @@ export function applyActiveModelStatusToStore(
         reasoningBudgetStatusChanged) &&
       reasoningBudgetStatusFields),
     // Rollback needs the request, not the effective environment-resolved value.
-    // Refresh on every settled echo: a same-model reload can change only the request.
+    // Rollback needs the requested budget, not the environment-resolved one.
     ...(seedLoadParams && {
       ...(!reasoningBudgetApplicable ||
       status.requested_reasoning_budget !== undefined
@@ -662,14 +747,14 @@ export function applyActiveModelStatusToStore(
           }
         : {}),
     }),
-    // AFTER that clear, or the next Apply would save a blank over a remembered override.
+    // AFTER that clear, or Apply saves a blank over a remembered override.
     ...(seedLoadParams &&
       (slotsUnseeded || slotsModelChanged) &&
       rememberedNParallel != null &&
       rememberedNParallel === status.requested_parallel_slots && {
         nParallel: rememberedNParallel,
       }),
-    // Adopt the running server's extra args every settle, so rollbacks restore what ran.
+    // Adopt running extra args each settle, so rollbacks restore them.
     ...resolveLlamaExtraArgsSeed({
       incoming: status.requested_llama_extra_args,
       isGguf: status.is_gguf ?? true,
@@ -708,7 +793,7 @@ export function applyActiveModelStatusToStore(
       loadedCacheRam: cacheRamSeed.loaded ?? null,
     }),
     ...("value" in cacheRamSeed && { cacheRam: cacheRamSeed.value ?? null }),
-    // The model-change clear lives inside resolveBatchSizeSeed; nulling here drops adopted sizes.
+    // Nulling here on model change would drop adopted sizes.
     ...(seedLoadParams &&
       (batchesUnseeded || slotsModelChanged) &&
       rememberedNBatch != null &&
@@ -726,7 +811,7 @@ export function applyActiveModelStatusToStore(
         hydratingExistingModel ||
         placementOrContextChanged) &&
       placementAndContextFields),
-    // Follow status like the GPU group, or Apply saves model A's template under B.
+    // Follow status, or Apply saves model A's template under B.
     ...resolveChatTemplateSeed({
       incoming: status.chat_template_override,
       previous: {
@@ -746,26 +831,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
+    });
   }
 
   noteLoadedModelReasoningMode(
@@ -773,13 +841,14 @@ export function applyActiveModelStatusToStore(
     reasoningAlwaysOn || useChatRuntimeStore.getState().reasoningEnabled,
   );
 
-  // Layer the active Qwen mode over the family defaults so a refresh cannot undo performLoad.
+  // Reapply the active Qwen mode so a refresh cannot undo performLoad.
   if (status.inference && supportsReasoning) {
     const current = useChatRuntimeStore.getState();
     const qwenParams = recommendedValuesForPick(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,
@@ -819,7 +888,6 @@ export async function tryAdoptServerActiveModel(options?: {
       return false;
     }
   }
-  // Not chat-adoptable; the sweep picks a real chat model, which evicts it.
   if (
     !status.active_model ||
     (status.loading?.length ?? 0) > 0 ||

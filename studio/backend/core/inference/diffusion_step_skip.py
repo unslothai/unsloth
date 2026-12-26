@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in static step skip (transformer_cache=static): schedule fixed per generation outside the
-forward, keeps fullgraph compile and CUDA graph; GraphedForward installed later goes under it"""
+"""Static step skip scheduled outside the forward, so compile and CUDA graphs survive."""
 
 from __future__ import annotations
 
 import contextlib
 import inspect
 import os
+import sys
 from functools import update_wrapper
 from typing import Any, Optional
 
@@ -23,15 +23,15 @@ DEFAULT_HEAD = 0.2
 DEFAULT_TAIL = 0.1
 DEFAULT_EVERY = 2
 
-# Fewer steps leave no middle worth skipping, and a distilled few-step model has no step to spare.
 STATIC_MIN_STEPS = 12
-# Prefix-KV DiTs (Qwen-Image-2.1, FLUX.2 klein KV) return extra prompt rows on step 0, so reuse starts at step 1.
+# Prefix-KV DiTs return extra prompt rows on step 0, so step 0 cannot be reused.
 MIN_HEAD_STEPS = 2
 
 ENV_MODE = "UNSLOTH_STATIC_SKIP_MODE"
 ENV_HEAD = "UNSLOTH_STATIC_SKIP_HEAD"
 ENV_TAIL = "UNSLOTH_STATIC_SKIP_TAIL"
 ENV_EVERY = "UNSLOTH_STATIC_SKIP_EVERY"
+ENV_MASK = "UNSLOTH_STATIC_SKIP_MASK"
 
 _SLOT = "_unsloth_static_skip"
 
@@ -49,6 +49,33 @@ def _is_tensor(obj: Any) -> bool:
     return bool(callable(is_tensor) and is_tensor(obj))
 
 
+def parse_mask(mask: Any) -> tuple:
+    """A usable mask computes its first MIN_HEAD_STEPS and last step."""
+    if isinstance(mask, str):
+        text = mask.strip()
+        if not text or set(text) - {"0", "1"}:
+            return ()
+        out = tuple(c == "1" for c in text)
+    elif isinstance(mask, (tuple, list)) and all(isinstance(c, bool) for c in mask):
+        out = tuple(mask)
+    else:
+        return ()
+    if len(out) < STATIC_MIN_STEPS or not all(out[:MIN_HEAD_STEPS]) or not out[-1]:
+        return ()
+    return out
+
+
+def _mask_for(masks: Any, n: int) -> tuple:
+    if not masks:
+        return ()
+    try:
+        raw = masks.get(n)
+    except AttributeError:
+        return ()
+    out = parse_mask(raw) if raw is not None else ()
+    return out if len(out) == n else ()
+
+
 def static_schedule(
     steps: Optional[int],
     *,
@@ -56,16 +83,21 @@ def static_schedule(
     tail: float = DEFAULT_TAIL,
     every: int = DEFAULT_EVERY,
     min_steps: int = STATIC_MIN_STEPS,
+    masks: Optional[dict] = None,
 ) -> tuple:
-    """Per step, compute (True) or skip (False); empty (compute all) below ``min_steps`` (never below
-    ``STATIC_MIN_STEPS``)."""
+    """Per step True computes, False skips; empty below min_steps unless a measured mask fits the step count."""
     try:
         n = int(steps)  # type: ignore[arg-type]
         every = int(every)
         floor = max(STATIC_MIN_STEPS, int(min_steps))
     except (TypeError, ValueError):
         return ()
-    if n < floor or every < 2:
+    mask = _mask_for(masks, n)
+    if mask:
+        return mask
+    if n < floor:
+        return ()
+    if every < 2:
         return ()
     first = max(MIN_HEAD_STEPS, round(n * float(head)))
     last = max(1, round(n * float(tail)))
@@ -124,20 +156,24 @@ def auto_static_settings(
     env: Optional[dict] = None,
     logger: Any = None,
 ) -> dict:
-    """Knobs for an AUTO static skip: the family's measured ``every`` and ``min_steps`` over the defaults; an
-    explicit ``UNSLOTH_STATIC_SKIP_*`` value still wins (benchmarking)."""
     env = os.environ if env is None else env
     out = static_skip_settings(env, logger)
-    if out["every"] == DEFAULT_EVERY and plan.get("every") and not _every_override_valid(env):
+    every_override = _every_override_valid(env)
+    if out["every"] == DEFAULT_EVERY and plan.get("every") and not every_override:
         out["every"] = int(plan["every"])
     out["min_steps"] = int(plan.get("min_steps") or STATIC_MIN_STEPS)
+    masks = plan.get("masks")
+    mask_off = str(env.get(ENV_MASK, "") or "").strip().lower() in ("0", "false", "off", "no")
+    forced = every_override or out["head"] != DEFAULT_HEAD or out["tail"] != DEFAULT_TAIL
+    if masks and not forced and not mask_off:
+        out["masks"] = dict(masks)
     out["auto"] = True
     return out
 
 
 def _call_signature(args: tuple, kwargs: dict) -> tuple:
-    """Reuse key: latent shape, prefix-KV mode (an ``extract`` call returns a longer sequence), container."""
-    hidden = kwargs.get("hidden_states", args[0] if args else None)
+    """Reuse key; the prefix-KV extract mode returns a longer sequence."""
+    hidden = kwargs.get("hidden_states", kwargs.get("sample", args[0] if args else None))
     if _is_tensor(hidden):
         shape = tuple(hidden.shape)
     elif isinstance(hidden, (list, tuple)) and hidden and all(_is_tensor(h) for h in hidden):
@@ -159,7 +195,7 @@ def _same_shape_tensors(items: list) -> bool:
 
 
 def _split_output(out: Any) -> tuple:
-    """(noise prediction, rebuild) for a reproducible container, else (None, None) (FLUX.2 klein KV's extract step)."""
+    """(prediction, rebuild), or (None, None) when the container cannot be rebuilt."""
     if _is_tensor(out):
         return out, lambda v: v
     if type(out) is tuple:
@@ -167,7 +203,7 @@ def _split_output(out: Any) -> tuple:
             return out[0], lambda v: (v,)
         if len(out) == 1 and type(out[0]) is list and _same_shape_tensors(out[0]):
             return _torch().stack(out[0]), lambda v: (list(v.unbind(0)),)
-        # Joint (video, audio) predictions (MiniMax-H3), per stream; a non-tensor member (klein KV cache) declines.
+        # Joint (video, audio) predictions; a non-tensor member (klein KV cache) declines.
         if len(out) >= 2 and all(_is_tensor(v) for v in out):
             return _Joint(out), lambda v: tuple(v.parts)
         return None, None
@@ -184,7 +220,7 @@ def _split_output(out: Any) -> tuple:
         cls = type(out)
         if _is_tensor(value):
             return value, lambda v: cls(**{name: v})
-        # Z-Image img2img / inpaint omit return_dict=False: Transformer2DModelOutput(sample=list).
+        # Z-Image img2img / inpaint return Transformer2DModelOutput(sample=list).
         if type(value) is list and _same_shape_tensors(value):
             return _torch().stack(value), lambda v: cls(**{name: list(v.unbind(0))})
         return None, None
@@ -192,8 +228,6 @@ def _split_output(out: Any) -> tuple:
 
 
 class _Joint:
-    """Several predictions from one call, stored and extrapolated stream by stream."""
-
     __slots__ = ("parts",)
 
     def __init__(self, parts: Any) -> None:
@@ -214,7 +248,6 @@ _TIMESTEP_NAMES = ("timestep", "timesteps", "t")
 
 
 def _timestep_slot(signature: Any) -> tuple:
-    """(name, positional index or None) of the timestep parameter; Z-Image passes it positionally."""
     try:
         params = list(signature.parameters.values())
     except Exception:  # noqa: BLE001
@@ -235,9 +268,7 @@ def _timestep_of(
     kwargs: dict,
     slot: tuple = ("timestep", None),
 ) -> Any:
-    """The call's timestep as a one-element float32 tensor on its own device (no host sync).
-
-    The max: a per-token ``mask * t`` (Wan2.2 TI2V, LTX) is 0 on conditioned tokens; taylor1 would silently reuse."""
+    """Max over tokens: conditioned tokens have t = 0, and taylor1 would silently reuse."""
     name, index = slot
     t = kwargs.get(name)
     if t is None and index is not None and index < len(args):
@@ -252,12 +283,12 @@ def _timestep_of(
     return None
 
 
-# MiniMax-H3 token_tags of the (video, audio) output streams; each stream steps its own shifted schedule.
+# MiniMax-H3 token_tags of the (video, audio) output streams.
 _JOINT_STREAM_TAGS = (0, 2)
 
 
 def _stream_timesteps(kwargs: dict) -> Optional[tuple]:
-    """Per-stream target timestep: min over the stream's rows (conditioning rows sit at or above it); no host sync."""
+    """Min over each stream's rows: conditioning rows sit at or above the target timestep."""
     torch = _torch()
     ts, idx, tags = kwargs.get("timestep"), kwargs.get("timestep_indices"), kwargs.get("token_tags")
     if not (_is_tensor(ts) and _is_tensor(idx) and _is_tensor(tags)):
@@ -309,8 +340,6 @@ class _Stored:
 
 
 class StaticStepSkip:
-    """Outer forward layer skipping scheduled calls per CFG branch (``cache_context`` name, else call ordinal)."""
-
     _unsloth_outer_forward = True
 
     def __init__(
@@ -324,6 +353,7 @@ class StaticStepSkip:
         every: int = DEFAULT_EVERY,
         min_steps: int = STATIC_MIN_STEPS,
         auto: bool = False,
+        masks: Optional[dict] = None,
         logger: Any = None,
     ) -> None:
         # First, so nothing update_wrapper copies over can shadow the state set below.
@@ -345,16 +375,18 @@ class StaticStepSkip:
         self.head, self.tail, self.every = float(head), float(tail), int(every)
         self.min_steps = int(min_steps)
         self.auto = bool(auto)
+        self.masks = dict(masks) if masks else None
+        self.masked = False
         self.logger = logger
         self.armed = True
         self.context: Any = None
         self._warned_container = False
         self.stats = {"calls": 0, "computed": 0, "skipped": 0}
         self.last_stats = dict(self.stats)
-        # Account whose generation produced the counters; status shows them to that account only.
         self.owner: Optional[str] = None
-        # Of the last armed forward: the post-render reset empties the plan but status still reports it.
         self.planned_skips = 0
+        self.compiled_call: Any = None
+        self._inside = False
         self.reset(None)
 
     def reset(
@@ -366,9 +398,7 @@ class StaticStepSkip:
         owner: Optional[str] = None,
         compute_all: bool = False,
     ) -> "StaticStepSkip":
-        """Start a forward of ``steps`` denoise steps (None: compute all); ``keep_stats`` sums across chunks.
-        ``owner`` (arming only) rebinds the counters; a new owner never inherits the previous one's.
-        ``compute_all``: count this generation but skip nothing (an auto skip on an unmeasured workflow)."""
+        """compute_all counts calls but skips nothing; keep_stats sums across chunks."""
         self.plan = (
             static_schedule(
                 steps,
@@ -376,6 +406,7 @@ class StaticStepSkip:
                 tail = self.tail,
                 every = self.every,
                 min_steps = self.min_steps,
+                masks = self.masks,
             )
             if self.armed and not compute_all
             else ()
@@ -384,6 +415,7 @@ class StaticStepSkip:
         self.last_skip = skips[-1] if skips else -1
         if steps is not None:
             self.planned_skips = len(skips)
+            self.masked = bool(self.plan) and bool(_mask_for(self.masks, len(self.plan)))
         self.step_signal = bool(step_signal)
         # An empty schedule still counts, so status never reports the previous generation's skips.
         self.counting = steps is not None
@@ -394,7 +426,6 @@ class StaticStepSkip:
         if keep_stats:
             return self
         if self.stats["calls"] or self.counting:
-            # Kept for status past the per-call reset; arming a new generation clears it (no stale counts).
             self.last_stats = dict(self.stats)
         self.stats = {"calls": 0, "computed": 0, "skipped": 0}
         if steps is not None and owner != self.owner:
@@ -415,6 +446,8 @@ class StaticStepSkip:
             "every": self.every,
             "min_steps": self.min_steps,
             "auto": self.auto,
+            "mask_steps": sorted(self.masks) if self.masks else [],
+            "masked": self.masked,
             "armed": bool(self.armed),
             "planned_skips": self.planned_skips,
             "stats": dict(self.stats if self.stats["calls"] else self.last_stats),
@@ -427,11 +460,28 @@ class StaticStepSkip:
         return inner(*args, **kwargs)
 
     def __call__(self, *args, **kwargs):
+        if self._inside:
+            # The compiled call reads ``forward`` (this layer): run what it wraps.
+            return self._forward(args, kwargs)
+        return self._dispatch(args, kwargs)
+
+    def _compute(self, args: tuple, kwargs: dict) -> Any:
+        call = self.compiled_call
+        if call is None or _eager_forced():
+            # force_eager: compute eagerly; the graphed call must not be entered at a new size.
+            return self._forward(args, kwargs)
+        self._inside = True
+        try:
+            return call(*args, **kwargs)
+        finally:
+            self._inside = False
+
+    def _dispatch(self, args: tuple, kwargs: dict) -> Any:
         if not self.plan:
             if self.counting:
                 self.stats["calls"] += 1
                 self.stats["computed"] += 1
-            return self._forward(args, kwargs)
+            return self._compute(args, kwargs)
         if self.context is not None:
             key = self.context
         else:
@@ -460,7 +510,7 @@ class StaticStepSkip:
             if out is not None:
                 self.stats["skipped"] += 1
                 return out
-        out = self._forward(args, kwargs)
+        out = self._compute(args, kwargs)
         self.stats["computed"] += 1
         if step < self.last_skip:
             self._remember(key, sig, args, kwargs, out)
@@ -531,13 +581,83 @@ def _context_wrapper(skip: StaticStepSkip, module: Any, prior: Any) -> Any:
     return cache_context
 
 
-def _find(pipe: Any) -> Optional[StaticStepSkip]:
+def _denoiser(pipe: Any) -> Any:
     transformer = getattr(pipe, "transformer", None)
+    return transformer if transformer is not None else getattr(pipe, "unet", None)
+
+
+_OPAQUE = False
+
+
+def _opaque_to_dynamo() -> None:
+    """Keeps dynamo from guarding on the step counters, which would recompile every step."""
+    global _OPAQUE
+    if _OPAQUE:
+        return
+    try:
+        disable = getattr(getattr(_torch(), "compiler", None), "disable", None)
+        if not callable(disable):
+            return
+        _OPAQUE = True
+        for name in ("__call__", "_dispatch", "_compute"):
+            setattr(StaticStepSkip, name, disable(getattr(StaticStepSkip, name), recursive = False))
+        for name in ("_remember", "_skipped"):
+            setattr(StaticStepSkip, name, disable(getattr(StaticStepSkip, name)))
+        module = sys.modules[__name__]
+        for name in (
+            "_call_signature",
+            "_split_output",
+            "_timestep_of",
+            "_stream_timesteps",
+            "_eager_forced",
+        ):
+            setattr(module, name, disable(getattr(module, name)))
+    except Exception:  # noqa: BLE001 - an old torch keeps the plain call
+        pass
+
+
+def _find(pipe: Any) -> Optional[StaticStepSkip]:
+    transformer = _denoiser(pipe)
     try:
         skip = transformer.__dict__.get(_SLOT) if transformer is not None else None
     except Exception:  # noqa: BLE001 - no instance dict
         return None
     return skip if isinstance(skip, StaticStepSkip) else None
+
+
+def front_compiled_call(module: Any) -> bool:
+    """A CUDA graph around the compiled call would bake in one step, so the layer decides in front of it."""
+    skip = getattr(module, "__dict__", {}).get(_SLOT)
+    if not isinstance(skip, StaticStepSkip) or skip.module is not module:
+        return False
+    call = getattr(module, "_compiled_call_impl", None)
+    if call is None:
+        return False
+    if call is not skip:
+        skip.compiled_call = call
+        module._compiled_call_impl = skip
+    return True
+
+
+def fronting_skip(module: Any) -> Optional[StaticStepSkip]:
+    call = getattr(module, "_compiled_call_impl", None)
+    return call if isinstance(call, StaticStepSkip) and call.module is module else None
+
+
+def _eager_forced() -> bool:
+    try:
+        from .diffusion_bg_compile import eager_forced
+    except Exception:  # noqa: BLE001 - no background compile layer: never forced
+        return False
+    return bool(eager_forced())
+
+
+def unfront_compiled_call(module: Any, call: Any, restore: Any) -> None:
+    skip = getattr(module, "__dict__", {}).get(_SLOT)
+    if isinstance(skip, StaticStepSkip) and skip.compiled_call is call:
+        skip.compiled_call = restore
+        if restore is None and getattr(module, "_compiled_call_impl", None) is skip:
+            module._compiled_call_impl = None
 
 
 def install_static_step_skip(
@@ -546,10 +666,10 @@ def install_static_step_skip(
     settings: Optional[dict] = None,
     logger: Any = None,
 ) -> Optional[str]:
-    """``TC_STATIC`` or None (uncached). Never sets ``_unsloth_step_cache``, which runs the CUDA graph eager."""
-    transformer = getattr(pipe, "transformer", None)
+    """Never sets ``_unsloth_step_cache``, which runs the CUDA graph eager."""
+    transformer = _denoiser(pipe)
     if transformer is None:
-        _warn(logger, "pipeline has no transformer")
+        _warn(logger, "pipeline has no transformer or unet")
         return None
     # A second denoiser takes part of the CFG trajectory this layer would not see.
     for attr in ("transformer_2", "unconditional_transformer"):
@@ -561,6 +681,7 @@ def install_static_step_skip(
         _warn(logger, "transformer has no forward")
         return None
     knobs = settings if settings is not None else static_skip_settings(logger = logger)
+    _opaque_to_dynamo()
     existing = _find(pipe)
     if existing is not None:
         existing.armed = True
@@ -570,6 +691,8 @@ def install_static_step_skip(
         existing.every = int(knobs.get("every", existing.every))
         existing.min_steps = int(knobs.get("min_steps", STATIC_MIN_STEPS))
         existing.auto = bool(knobs.get("auto", False))
+        masks = knobs.get("masks")
+        existing.masks = dict(masks) if masks else None
         existing.reset(None)
         return TC_STATIC
     try:
@@ -583,6 +706,7 @@ def install_static_step_skip(
             every = knobs.get("every", DEFAULT_EVERY),
             min_steps = knobs.get("min_steps", STATIC_MIN_STEPS),
             auto = knobs.get("auto", False),
+            masks = knobs.get("masks"),
             logger = logger,
         )
         prior_ctx = slots.get("cache_context")
@@ -591,21 +715,23 @@ def install_static_step_skip(
         if prior_ctx is not None or callable(getattr(type(transformer), "cache_context", None)):
             skip._ctx = _context_wrapper(skip, transformer, prior_ctx)
             slots["cache_context"] = skip._ctx
-        # Written into the instance dict, like GraphedForward: nn.Module.__setattr__ would inspect it.
+        # Write to the instance dict: nn.Module.__setattr__ would inspect the value.
         slots["forward"] = skip
         slots[_SLOT] = skip
+        front_compiled_call(transformer)
     except Exception as exc:  # noqa: BLE001 - best-effort, the load proceeds uncached
         _warn(logger, str(exc))
         return None
     if logger is not None:
         logger.info(
-            "diffusion.step_skip: static engaged (mode=%s head=%s tail=%s every=%s min_steps=%s%s)",
+            "diffusion.step_skip: static engaged (mode=%s head=%s tail=%s every=%s min_steps=%s%s%s)",
             skip.mode,
             skip.head,
             skip.tail,
             skip.every,
             skip.min_steps,
             ", auto" if skip.auto else "",
+            f", masks for {sorted(skip.masks)} steps" if skip.masks else "",
         )
     return TC_STATIC
 
@@ -632,6 +758,18 @@ def reset_static_step_skip(
     return True
 
 
+def rewind_static_step_skip(pipe: Any) -> bool:
+    """Restarts the step count and drops cached residuals for a new trajectory."""
+    skip = _find(pipe)
+    if skip is None or not skip.counting:
+        return False
+    skip.steps_ended = 0
+    skip.ordinal = 0
+    skip.counters = {}
+    skip.history = {}
+    return True
+
+
 def mark_step_end(pipe: Any) -> None:
     skip = _find(pipe)
     if skip is not None:
@@ -639,7 +777,6 @@ def mark_step_end(pipe: Any) -> None:
 
 
 def static_skip_is_auto(pipe: Any) -> bool:
-    """Whether the installed layer came from the auto policy (measured per workflow) rather than an explicit ask."""
     skip = _find(pipe)
     return bool(skip is not None and skip.auto)
 
@@ -650,7 +787,7 @@ def static_skip_stats(pipe: Any) -> Optional[dict]:
 
 
 def static_skip_view(pipe: Any) -> tuple:
-    """(owner, stats) read in that order, so a new owner is never paired with the previous owner's counts."""
+    """Reads the owner first, so a new owner is never paired with the previous owner's counts."""
     skip = _find(pipe)
     if skip is None:
         return None, None
@@ -659,7 +796,7 @@ def static_skip_view(pipe: Any) -> tuple:
 
 
 def uninstall_static_step_skip(pipe: Any) -> bool:
-    """Restore what the layer wrapped; if something wrapped it later (an offload hook), disarm to a passthrough."""
+    """Disarms to a passthrough when something (an offload hook) wrapped the layer later."""
     skip = _find(pipe)
     if skip is None:
         return False
@@ -667,6 +804,9 @@ def uninstall_static_step_skip(pipe: Any) -> bool:
     skip.reset(None)
     try:
         slots = skip.module.__dict__
+        if getattr(skip.module, "_compiled_call_impl", None) is skip:
+            skip.module._compiled_call_impl = skip.compiled_call
+        skip.compiled_call = None
         if slots.get("forward") is skip:
             if skip.inner is None:
                 slots.pop("forward", None)

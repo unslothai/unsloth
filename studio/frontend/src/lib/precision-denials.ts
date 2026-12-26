@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import type { SelectOption } from "./nvfp4-options.ts";
+
+export type PrecisionOptions = Record<string, string | null | undefined> | null | undefined;
+
+function deniedReason(value: string, denials: PrecisionOptions): string | null {
+  const reason = denials?.[value.trim().toLowerCase()];
+  return typeof reason === "string" && reason.trim() ? reason.trim() : null;
+}
+
+export function withPrecisionDenials(options: readonly SelectOption[], denials: PrecisionOptions): SelectOption[] {
+  return options.map((option) => {
+    const reason = deniedReason(option[0], denials);
+    return reason ? [option[0], option[1], reason] : option;
+  });
+}
+
+export function deniedSelectionFallback<T extends string>(value: T, denials: PrecisionOptions): T | "auto" {
+  return deniedReason(value, denials) ? "auto" : value;
+}
+
+export type PlannedPrecision = {
+  gpu: string;
+  options: PrecisionOptions;
+  repos?: readonly (string | null | undefined)[];
+} | null;
+
+export function precisionResidentKey(
+  status:
+    | { loaded?: boolean | null; repo_id?: string | null; transformer_quant?: string | null; family?: string | null }
+    | null
+    | undefined,
+): string {
+  if (!status?.loaded) return "none";
+  return JSON.stringify([status.repo_id ?? null, status.family ?? null, status.transformer_quant ?? null]);
+}
+
+export function gpuSelectionKey(gpuIds: readonly number[] | null | undefined): string {
+  return gpuIds && gpuIds.length > 0 ? String(gpuIds[0]) : "auto";
+}
+
+/** Denials must not leak across cards (kernel probe) or models (family refusal). */
+export function activePrecisionDenials(
+  status:
+    | {
+        loaded?: boolean | null;
+        repo_id?: string | null;
+        display_repo_id?: string | null;
+        precision_options?: PrecisionOptions;
+        precision_options_card?: number | null;
+      }
+    | null
+    | undefined,
+  planned: PlannedPrecision,
+  targetGpu = "auto",
+): PrecisionOptions {
+  const resident = status?.loaded ? [status.repo_id, status.display_repo_id].filter(Boolean) : [];
+  const plannedForResident = (planned?.repos ?? []).some((repo) => repo && resident.includes(repo));
+  if (planned && planned.gpu === targetGpu && !plannedForResident) return planned.options ?? null;
+  const card = status?.precision_options_card;
+  const residentTarget = targetGpu === "auto" || (card != null && String(card) === targetGpu);
+  if (status?.loaded && status.precision_options && residentTarget) return status.precision_options;
+  if (planned && planned.gpu === targetGpu) return planned.options ?? null;
+  return null;
+}

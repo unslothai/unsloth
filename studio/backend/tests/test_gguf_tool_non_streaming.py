@@ -3,10 +3,14 @@
 
 """With stream:false, the GGUF tool path returns one JSON chat.completion, not an SSE body."""
 
+import json
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
+from core.inference.api_monitor import ApiMonitor
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
 
@@ -102,6 +106,52 @@ class _EventsBackend(_ToolGgufBackend):
         yield from self._events
 
 
+def _tool_round(call_id):
+    card = {"tool_name": "python", "tool_call_id": call_id}
+    return [
+        {"type": "tool_start", **card, "arguments": {}},
+        {"type": "tool_end", **card, "result": "391\n"},
+    ]
+
+
+def _streamed_text(response):
+    frames = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
+    return "".join(
+        choice["delta"].get("content") or ""
+        for frame in frames
+        for choice in frame.get("choices") or []
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({}, "First, 17*23.\n\nNow 391+9.\n\n- 391\n- 400"),
+        ({"X-Unsloth-Events": "1"}, "First, 17*23.Now 391+9.- 391\n- 400"),
+    ],
+    ids = ["api-client", "studio-ui"],
+)
+def test_streamed_text_of_each_tool_round_is_its_own_paragraph(monkeypatch, headers, expected):
+    events = [
+        *_tool_round("c0"),
+        {"type": "content", "text": "First,"},
+        {"type": "content", "text": "First, 17*23."},
+        *_tool_round("c1"),
+        *_tool_round("c2"),
+        {"type": "content", "text": "Now 391+9."},
+        *_tool_round("c3"),
+        {"type": "content", "text": "- 391"},
+        {"type": "content", "text": "- 391\n- 400"},
+    ]
+    response = _client(monkeypatch, _EventsBackend(events)).post(
+        "/chat/completions",
+        json = {**_payload(stream = True), "permission_mode": "off"},
+        headers = headers,
+    )
+
+    assert _streamed_text(response) == expected
+
+
 def test_non_streaming_missing_usage_defaults_to_zero(monkeypatch):
     events = [{"type": "content", "text": "hi"}]
     response = _client(monkeypatch, _EventsBackend(events)).post(
@@ -137,6 +187,8 @@ def test_non_streaming_preserves_length_finish_reason(monkeypatch):
 
 
 def test_non_streaming_preserves_cached_tokens(monkeypatch):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
     events = [
         {"type": "content", "text": "hi"},
         {
@@ -155,6 +207,9 @@ def test_non_streaming_preserves_cached_tokens(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["usage"]["prompt_tokens_details"]["cached_tokens"] == 16
+    [entry] = monitor.snapshot()
+    assert entry["cached_prompt_tokens"] == 16
+    assert entry["total_tokens"] == 24
 
 
 def test_non_streaming_preserves_accumulated_context_truncation(monkeypatch):

@@ -7,11 +7,7 @@ import { useHfTokenStore } from "@/features/hub";
 import { getDrafterCapability } from "../api/train-api";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 
-/** Keep `drafterCapability` current for the selected model while drafter training is on.
- * Mounted with the params section in both modes: the start payload only carries `drafter`
- * once the capability for this exact model says it can train one. */
-// The last probe, shared by every mounted copy of the hook: one request per (model, token), and a
-// failure is retried while the hook stays active, never cached as final.
+// Mount in both modes: start needs this to send `drafter`. Shared per (model, token); retries while active.
 let lastProbe: { key: string; failed: boolean; done: boolean } | null = null;
 const RETRY_MS = 15_000;
 
@@ -59,7 +55,7 @@ export function useDrafterCapability(active: boolean): void {
           failed: Boolean(capability.inconclusive),
           done: true,
         };
-        // The backend may echo a resolved path; key the answer on what was asked.
+        // Key on the asked name; the backend may echo a resolved path.
         setDrafterCapability({ ...capability, model_name: selectedModel });
       })
       .catch((error: unknown) => {
@@ -77,7 +73,6 @@ export function useDrafterCapability(active: boolean): void {
       });
     return () => {
       controller.abort();
-      // An answer still in flight was dropped: let the next run ask again.
       if (lastProbe?.key === key && !lastProbe.done) lastProbe = null;
     };
   }, [

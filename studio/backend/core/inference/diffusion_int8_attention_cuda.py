@@ -1,23 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention kernel's CUDA source and its loader.
-
-The kernel is compiled at first use with NVRTC, the runtime compiler the CUDA builds of torch already depend on, and
-launched through the CUDA driver on torch's context and current stream. Nothing is built at install time and no
-compiler toolchain is needed. ``diffusion_int8_attention`` owns everything around it (quantisers, configs, the
-dispatch).
-
-A compile is paid once per machine: NVRTC makes the machine code once per architecture and process (every card of
-that architecture loads the same image, so the driver compiles nothing at load), and the image is kept under
-Studio's cache root, keyed by the source, the defines, the register cap, the architecture, NVRTC and the driver's
-CUDA version, for the next process. Where NVRTC is older than the driver, its PTX is kept instead and the driver
-compiles it at load, as before.
-"""
+"""CUDA source of the INT8 attention kernel and its NVRTC loader with a disk cache."""
 
 from __future__ import annotations
 
 import ctypes
+import functools
 import glob
 import hashlib
 import json
@@ -45,6 +34,13 @@ KERNEL_SOURCE = r"""
 // (one fused multiply-add per element); the constant times the sum of the tile weights comes off every FLUSH tiles,
 // so the rounding it adds stays a few units of the last place of MAGIC_F per row whatever the key count, against
 // int8 rounding noise of hundreds of units.
+// NATIVE_P (per card) rounds and packs the probabilities with conversion instructions instead (cvt.rni + cvt.pack.sat,
+// one F2IP per two keys on sm89+, against a clamp, an add and the shift-add pack per key): the same bytes for every
+// fp32 input but NaN (round to nearest even, then saturate at 255 = clamp at 255, then round). The only NaN exponent
+// is an infinite score scale (a +-Inf in Q or K; amax ignores NaN and the scale is floored at 1e-30), and that key
+// group gets an offset of +inf: its keys saturate to the 255 the clamp gives NaN, its padded keys stay 0. The same
+// bits on every input, including +-Inf scales. The scores and the P.V sums keep MAGIC_F: reading the bits as a
+// float is free, and a converted score rounds differently.
 //
 // Method notes (ideas, not code): int8 Q/K with a softmax-invariant K shift and block scales follows SageAttention
 // (arXiv 2410.02367); K scales per accumulator lane group follow SageAttention2 (arXiv 2411.10958); integer
@@ -94,6 +90,9 @@ typedef long long i64;
 #define SM75 0
 #endif
 #endif
+#ifndef NATIVE_P
+#define NATIVE_P 0  // 1 / 2 = probabilities rounded and packed with conversion instructions instead of MAGIC_F (same bits)
+#endif
 #ifndef FLUSH
 #define FLUSH 16  // tiles between removals of MAGIC_F from the output accumulators (a power of two; 0 = only at the end)
 #endif
@@ -128,6 +127,8 @@ typedef long long i64;
 #define KROW (HD + 16)
 #define VROW (BN + 16)
 #define STAGE_BYTES (BN * KROW + HD * VROW)
+// clipped keys an RFOLD kernel stages at a time in the free tile buffers (int8 K row, fp32 residual row, K scale)
+#define RF ((STAGES * STAGE_BYTES) >= 32 * (5 * HD + 4) ? 32 : 16)
 // A tile is copied in 16-byte chunks, thread tid taking chunks tid, tid + NT, ...: with NT a multiple of the chunks
 // per row, its destinations are a fixed stride apart.
 #define TILE_CHUNKS (BN * HD / 16)
@@ -274,16 +275,47 @@ __device__ __forceinline__ u32 pack4(float a, float b, float c, float d) {
          (u32)MAGIC_I * 0x01010101u;
 }
 
+#if NATIVE_P == 1
+// 2^x rounded to the nearest integer, ties to even: what adding MAGIC_F rounds to
+__device__ __forceinline__ i32 prob_rn(float x) {
+  i32 y;
+  asm("cvt.rni.s32.f32 %0, %1;" : "=r"(y) : "f"(ex2(x)));
+  return y;
+}
+
+// Four rounded probabilities -> min(p, 255) packed low byte first (the clamp of prob: rounding then saturating
+// at 255 gives what clamping at 255 then rounding gives, ties included)
+__device__ __forceinline__ u32 pack4_sat(i32 a, i32 b, i32 c, i32 d) {
+  u32 hi, y;
+  asm("cvt.pack.sat.u8.s32.b32 %0, %1, %2, %3;" : "=r"(hi) : "r"(d), "r"(c), "r"(0u));
+  asm("cvt.pack.sat.u8.s32.b32 %0, %1, %2, %3;" : "=r"(y) : "r"(b), "r"(a), "r"(hi));
+  return y;
+}
+#elif NATIVE_P == 2
+// 2^x rounded to the nearest integer, ties to even, saturated to [0, 255]
+__device__ __forceinline__ u32 prob_rn(float x) {
+  unsigned short y;
+  asm("cvt.rni.sat.u8.f32 %0, %1;" : "=h"(y) : "f"(ex2(x)));
+  return (u32)y;
+}
+
+__device__ __forceinline__ u32 pack4_sat(u32 a, u32 b, u32 c, u32 d) {
+  return __byte_perm(__byte_perm(a, b, 0x0040), __byte_perm(c, d, 0x0040), 0x5410);
+}
+#endif
+
 __device__ __forceinline__ u32 bytesum(u32 w, u32 acc) {
   u32 y;
   asm("dp4a.u32.u32 %0, %1, %2, %3;" : "=r"(y) : "r"(w), "r"(0x01010101u), "r"(acc));
   return y;
 }
 
+// fp32 -> bf16, round to nearest even. NaN -> 0x7fff: the rounding bias can carry a NaN payload into Inf or wrap it to -0.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
   u += 0x7fffu + ((u >> 16) & 1u);
-  return u >> 16;
+  return nan ? 0x7fffu : u >> 16;
 }
 
 __device__ __forceinline__ u32 f2h(float x) {
@@ -398,7 +430,9 @@ __device__ __forceinline__ void pv_groups(
 // vs  [BH, n_kpad / BN] V scale of a tile; vg / vc [BH, HD] per-channel gain and centre of V
 // out [B, n_q, H, HD] (strides in elements); out_kind 0 = fp16, 1 = bf16, 2 = fp32
 // rcnt [BH] the keys whose V a head clipped (unsloth_i8quant_kv); rml [BH, n_qpad, 2] = (mref, l) of every row of
-// a head with rcnt > 0, for unsloth_i8resid to add those keys back
+// a head with rcnt > 0, for unsloth_i8resid to add those keys back. RFOLD (with SINKS): the kernel adds them back
+// itself before the store (ridx [BH, rstride] / rres [BH, rstride, HD] as unsloth_i8resid reads them) and writes no
+// rml: no second launch, no second pass over the output and the Q rows
 extern "C" __global__ void unsloth_i8attn(
     const s8* __restrict__ q, const s8* __restrict__ k, const s8* __restrict__ vt, const float* __restrict__ qs,
     const float* __restrict__ ks, const float* __restrict__ vs, const float* __restrict__ vg,
@@ -407,7 +441,11 @@ extern "C" __global__ void unsloth_i8attn(
     i64 o_stride_b, i64 o_stride_s, i64 o_stride_h, int out_kind) {
 #else
     i64 o_stride_b, i64 o_stride_s, i64 o_stride_h, int out_kind, const int* __restrict__ rcnt,
+#ifndef RFOLD
     float* __restrict__ rml) {
+#else
+    float* __restrict__ rml, const int* __restrict__ ridx, const float* __restrict__ rres, int rstride) {
+#endif
 #endif
   extern __shared__ __align__(16) s8 smem[];
   const u32 lane = threadIdx.x & 31u;
@@ -658,10 +696,29 @@ extern "C" __global__ void unsloth_i8attn(
 #pragma unroll
       for (int kb = 0; kb < KB32; ++kb) {
         const float fa = f0[kb], fb = f1[kb];
-        const float oa = -MAGIC_F * fa + (LOG2_255 - mt0), ob = -MAGIC_F * fb + (LOG2_255 - mt1);
+        float oa = -MAGIC_F * fa + (LOG2_255 - mt0), ob = -MAGIC_F * fb + (LOG2_255 - mt1);
+#if NATIVE_P
+        // An infinite score scale (a +-Inf in the Q row or the K group) makes every exponent of the group NaN, which
+        // the clamp of prob turns into 255 and a conversion into 0. An offset of +inf gives a key (bits as a float
+        // always above 2^22) an exponent of +inf, which saturates to 255, and a padded key (-3e38) NaN, which
+        // converts to the 0 its -inf gives the clamp: the bytes of the MAGIC_F path
+        const float inf = __int_as_float(0x7f800000);
+        if (fa == inf) oa = inf;
+        if (fb == inf) ob = inf;
+#endif
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
           const int na = 4 * kb + 2 * h, nb = na + 1;
+#if NATIVE_P
+          const u32 p0 = pack4_sat(prob_rn(fmaf(__int_as_float(c[na][0]), fa, oa)),
+                                   prob_rn(fmaf(__int_as_float(c[na][1]), fa, oa)),
+                                   prob_rn(fmaf(__int_as_float(c[nb][0]), fa, oa)),
+                                   prob_rn(fmaf(__int_as_float(c[nb][1]), fa, oa)));
+          const u32 p1 = pack4_sat(prob_rn(fmaf(__int_as_float(c[na][2]), fb, ob)),
+                                   prob_rn(fmaf(__int_as_float(c[na][3]), fb, ob)),
+                                   prob_rn(fmaf(__int_as_float(c[nb][2]), fb, ob)),
+                                   prob_rn(fmaf(__int_as_float(c[nb][3]), fb, ob)));
+#else
           const u32 p0 = pack4(prob(fmaf(__int_as_float(c[na][0]), fa, oa)) + MAGIC_F,
                                 prob(fmaf(__int_as_float(c[na][1]), fa, oa)) + MAGIC_F,
                                 prob(fmaf(__int_as_float(c[nb][0]), fa, oa)) + MAGIC_F,
@@ -670,6 +727,7 @@ extern "C" __global__ void unsloth_i8attn(
                                 prob(fmaf(__int_as_float(c[na][3]), fb, ob)) + MAGIC_F,
                                 prob(fmaf(__int_as_float(c[nb][2]), fb, ob)) + MAGIC_F,
                                 prob(fmaf(__int_as_float(c[nb][3]), fb, ob)) + MAGIC_F);
+#endif
           pa[qt][kb][2 * h] = p0;
           pa[qt][kb][2 * h + 1] = p1;
           sum0 = bytesum(p0, sum0);
@@ -734,6 +792,107 @@ extern "C" __global__ void unsloth_i8attn(
 #endif
   }
 
+#if defined(SINKS) && defined(RFOLD)
+  // A head that clipped V (attention sinks, v_range): each clipped key's exact P (the int8 score unsloth_i8resid
+  // takes, in the frame of this row's mref) times the part of its (v - centre) / gain clipped off, added to the
+  // accumulators before the normaliser and the gain, so the output is rounded once. Uniform per block.
+  // the head, row base and count read again after the tile loop (volatile): addresses shared with the setup above
+  // would otherwise be kept in registers through the loop
+  i64 hb;
+  u32 rb;
+  int nres;
+  asm volatile("cvt.s64.u32 %0, %%ctaid.y;" : "=l"(hb));
+  asm volatile("mov.u32 %0, %1;" : "=r"(rb) : "r"(rowbase));
+  asm volatile("ld.global.b32 %0, [%1];" : "=r"(nres) : "l"(rcnt + hb));
+  if (nres > 0) {
+    // MAGIC_F comes off first: the clipped parts are small next to it
+#pragma unroll
+    for (int qt = 0; qt < NQ; ++qt) {
+#pragma unroll
+      for (int nb = 0; nb < NBD; ++nb) {
+        acc[qt][nb][0] = fmaf(-MAGIC_F, wsum[qt][0], acc[qt][nb][0]);
+        acc[qt][nb][1] = fmaf(-MAGIC_F, wsum[qt][0], acc[qt][nb][1]);
+        acc[qt][nb][2] = fmaf(-MAGIC_F, wsum[qt][1], acc[qt][nb][2]);
+        acc[qt][nb][3] = fmaf(-MAGIC_F, wsum[qt][1], acc[qt][nb][3]);
+      }
+      wsum[qt][0] = wsum[qt][1] = 0.f;
+    }
+#if !QREG
+    // the warp's Q rows stay in shared memory past the tile loop: this thread's words of its rows (g, g + 8 of each
+    // tile) are read where the A fragments would hold them, bytes 32 kk + 4 t and 32 kk + 16 + 4 t
+    const s8* rqp = smem + STAGES * STAGE_BYTES + warp * (16u * NQ * KROW) + g * KROW + 4 * t;
+#endif
+    float rqs[NQ][2];
+#pragma unroll
+    for (int qt = 0; qt < NQ; ++qt) {
+      const float* p = qs + hb * n_qpad + rb + 16 * qt + g;
+      rqs[qt][0] = p[0];
+      rqs[qt][1] = p[8];
+    }
+    // every warp is past its last tile: the stages hold the clipped keys' int8 K rows, residuals and K scales, RF
+    // keys at a time
+    cp_async_wait_all();
+    __syncthreads();
+    i32* rk = reinterpret_cast<i32*>(smem);
+    float* rr = reinterpret_cast<float*>(smem + RF * HD);
+    float* rks = rr + RF * HD;
+    for (int c0 = 0; c0 < nres; c0 += RF) {
+      const int n = min(RF, nres - c0);
+      if (c0 > 0) __syncthreads();
+      for (int x = tid; x < n * (HD / 4); x += NT) {
+        const int i = x / (HD / 4), w = x % (HD / 4);
+        const int key = ridx[hb * rstride + c0 + i];
+        rk[x] = *reinterpret_cast<const i32*>(k + (hb * n_kpad + key) * HD + 4 * w);
+        if (w == 0) rks[i] = ks[(hb * (n_kpad / 32) + (key >> 5)) * 4 + ((key & 7) >> 1)];
+      }
+      for (int x = tid; x < n * HD; x += NT) rr[x] = rres[((i64)hb * rstride + c0) * HD + x];
+      __syncthreads();
+      for (int i = 0; i < n; ++i) {
+        const i32* kw = rk + i * (HD / 4);
+        const float ksc = rks[i];
+#pragma unroll
+        for (int qt = 0; qt < NQ; ++qt) {
+          i32 s0 = 0, s1 = 0;
+#pragma unroll
+          for (int kk = 0; kk < KK; ++kk) {
+            const i32 k0 = kw[8 * kk + t], k1 = kw[8 * kk + 4 + t];
+#if QREG
+            const u32* a = qa[qt][kk];
+#else
+            const s8* r = rqp + 16 * qt * KROW + 32 * kk;
+            const u32 a[4] = {*reinterpret_cast<const u32*>(r), *reinterpret_cast<const u32*>(r + 8 * KROW),
+                              *reinterpret_cast<const u32*>(r + 16), *reinterpret_cast<const u32*>(r + 8 * KROW + 16)};
+#endif
+            s0 = __dp4a((i32)a[0], k0, s0);
+            s0 = __dp4a((i32)a[2], k1, s0);
+            s1 = __dp4a((i32)a[1], k0, s1);
+            s1 = __dp4a((i32)a[3], k1, s1);
+          }
+          // the four threads of a row hold its four quarters
+          s0 += __shfl_xor_sync(0xffffffffu, s0, 1);
+          s1 += __shfl_xor_sync(0xffffffffu, s1, 1);
+          s0 += __shfl_xor_sync(0xffffffffu, s0, 2);
+          s1 += __shfl_xor_sync(0xffffffffu, s1, 2);
+          // |score| < 2^22: the int to float conversion by the magic addition, as unsloth_i8resid's; not rounded or
+          // packed: the exact P of the clipped key, as unsloth_i8resid takes it
+          const float f0 = __int_as_float(s0 + MAGIC_I) - MAGIC_F, f1 = __int_as_float(s1 + MAGIC_I) - MAGIC_F;
+          const float e0 = fmaf(f0, fmaxf(rqs[qt][0] * ksc, 1e-30f), -mref[qt][0]);
+          const float e1 = fmaf(f1, fmaxf(rqs[qt][1] * ksc, 1e-30f), -mref[qt][1]);
+          const float p0 = 255.f * ex2(e0), p1 = 255.f * ex2(e1);
+#pragma unroll
+          for (int nb = 0; nb < NBD; ++nb) {
+            const float2 r = *reinterpret_cast<const float2*>(rr + i * HD + 8 * nb + 2 * t);
+            acc[qt][nb][0] = fmaf(p0, r.x, acc[qt][nb][0]);
+            acc[qt][nb][1] = fmaf(p0, r.y, acc[qt][nb][1]);
+            acc[qt][nb][2] = fmaf(p1, r.x, acc[qt][nb][2]);
+            acc[qt][nb][3] = fmaf(p1, r.y, acc[qt][nb][3]);
+          }
+        }
+      }
+    }
+  }
+#endif
+
   const float* gp = vg + bh * HD + 2 * t;
   const float* cp = vc + bh * HD + 2 * t;
   const i64 base = (bh / n_heads) * o_stride_b + (bh % n_heads) * o_stride_h + 2 * t;
@@ -770,7 +929,7 @@ extern "C" __global__ void unsloth_i8attn(
       }
     }
   }
-#ifdef SINKS
+#if defined(SINKS) && !defined(RFOLD)
 
   // A head that clipped V (attention sinks, v_range): its row maxima and normalisers for unsloth_i8resid, which adds
   // the clipped-off parts back. Uniform per block.
@@ -1392,6 +1551,14 @@ extern "C" __global__ void unsloth_i8quant_kv(
 #define RMAGIC_I 0x4b400000
 #define RMAGIC_F 12582912.0f
 
+// Same as the attention kernel's f2bf16.
+__device__ __forceinline__ u32 f2bf16(float x) {
+  u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
+  u += 0x7fffu + ((u >> 16) & 1u);
+  return nan ? 0x7fffu : u >> 16;
+}
+
 // The keys a head clipped (attention sinks, v_range), added back after the attention kernel: each key's exact P,
 // 255 * 2^(score - mref) from the same int8 score as the kernel's (qi . ki, the q scale times the K scale of its
 // lane group) in the frame of the kernel's row maximum mref, times the part of its (v - centre) / gain clipped off,
@@ -1476,9 +1643,7 @@ extern "C" __global__ void unsloth_i8resid(
       } else {
         u16 h;
         if (out_kind == 1) {
-          u32 u = __float_as_uint(y);
-          u += 0x7fffu + ((u >> 16) & 1u);
-          h = (u16)(u >> 16);
+          h = (u16)f2bf16(y);
         } else {
           asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(y));
         }
@@ -1504,9 +1669,7 @@ _CU_FUNC_ATTRIBUTE_NUM_REGS = 4
 _CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8
 _KINDS = ("cubin", "ptx")  # the image kinds, in the order the disk is read
 
-# The compiled kernels are kept on disk, so a process (and every card after the first) loads them instead of running
-# NVRTC and the driver's PTX compiler again. ``UNSLOTH_DIFFUSION_INT8_ATTENTION_CACHE``: a directory, or ``0`` for no
-# disk cache; unset, ``int8-attention`` under Studio's cache root.
+# A directory, or 0 for no disk cache; unset, int8-attention under Studio's cache root.
 CACHE_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_CACHE"
 CACHE_DIR_NAME = "int8-attention"
 # Bumped whenever what goes into an image changes in a way the key below does not see (compile options, the loader).
@@ -1516,9 +1679,7 @@ CACHE_MAX_FILES = 64  # images per version directory
 _MAGIC = b"UI8ATTN1"
 _VERSION_DIR = re.compile(r"^v[0-9]+-[0-9a-f]{16}$")
 _OFF = ("0", "off", "false", "no")
-# cuModuleLoadData results (cuda.h CUresult) meaning the cubin can never load on this driver or GPU: INVALID_IMAGE
-# (200), NO_BINARY_FOR_GPU (209), INVALID_PTX (218), JIT_COMPILER_NOT_FOUND (221), UNSUPPORTED_PTX_VERSION (222).
-# The PTX is then used for that key (``_PTX_ONLY`` persists it). Other results say nothing about the image and are raised.
+# cuModuleLoadData results meaning this driver or GPU can never load the cubin; others are raised.
 _IMAGE_UNUSABLE = frozenset({200, 209, 218, 221, 222})
 _PTX_ONLY = ".ptx-only"  # suffix of the marker next to a key whose cubin this host cannot load
 # (root, version dir) -> whether images may be read from and written to it (``_usable_dir``), checked once per process
@@ -1598,6 +1759,32 @@ def nvrtc() -> Any:
     raise RuntimeError("NVRTC not found: " + "; ".join(errors[:3]))
 
 
+@functools.lru_cache(maxsize = 1)
+def _nvrtc_supported_archs() -> Optional[frozenset]:
+    """SM numbers (75, 80, ...) the installed NVRTC can target, or None when it cannot say."""
+    try:
+        lib = nvrtc()
+        count = ctypes.c_int()
+        if lib.nvrtcGetNumSupportedArchs(ctypes.byref(count)) != 0 or count.value <= 0:
+            return None
+        archs = (ctypes.c_int * count.value)()
+        if lib.nvrtcGetSupportedArchs(archs) != 0:
+            return None
+        return frozenset(int(a) for a in archs)
+    except Exception:  # noqa: BLE001 - no NVRTC, or one too old to list its targets
+        return None
+
+
+def nvrtc_arch_supported(capability: Any) -> bool:
+    """False when NVRTC cannot say: gate only the nearest-family fallback on it, never a card with its own config."""
+    archs = _nvrtc_supported_archs()
+    try:
+        sm = int(capability[0]) * 10 + int(capability[1])
+    except Exception:  # noqa: BLE001
+        return False
+    return archs is not None and sm in archs
+
+
 def nvrtc_version() -> tuple:
     lib = nvrtc()
     major, minor = ctypes.c_int(), ctypes.c_int()
@@ -1608,8 +1795,6 @@ def nvrtc_version() -> tuple:
 def _nvrtc_outputs(
     source: str, arch: str, defines: Optional[dict], extra: tuple, whats: tuple
 ) -> tuple:
-    """``whats`` ("PTX", "CUBIN") of ``source`` compiled once for ``arch``. Raises RuntimeError with the compiler
-    log."""
     lib = nvrtc()
     program = ctypes.c_void_p()
     rc = lib.nvrtcCreateProgram(
@@ -1658,8 +1843,7 @@ def compile_ptx(
     arch: str,
     defines: Optional[dict] = None,
 ) -> bytes:
-    """PTX (NUL-terminated) of ``source`` for ``arch`` such as "sm_89" or "compute_89" (the same PTX; the virtual
-    architecture skips the machine-code pass NVRTC runs for a real one). Raises RuntimeError with the compiler log."""
+    """NUL-terminated PTX; a "compute_89" arch skips the machine-code pass NVRTC runs for "sm_89"."""
     return _nvrtc_outputs(source, arch, defines, (), ("PTX",))[0]
 
 
@@ -1669,9 +1853,7 @@ def compile_cubin(
     defines: Optional[dict] = None,
     max_registers: Optional[int] = None,
 ) -> bytes:
-    """Machine code of ``source`` for a real ``arch`` ("sm_89") from NVRTC's PTX compiler, the same whole-program
-    compile the driver runs on a PTX load. The register cap goes to that compiler alone (``--ptxas-options``): the
-    PTX stays the uncapped PTX, as with ``cap_registers``."""
+    """The register cap goes to the PTX compiler alone, so the PTX stays uncapped."""
     extra = (f"--ptxas-options=--maxrregcount={int(max_registers)}",) if max_registers else ()
     return _nvrtc_outputs(source, arch, defines, extra, ("CUBIN",))[0]
 
@@ -1742,8 +1924,7 @@ def driver_version() -> Optional[tuple]:
 
 
 def toolchain_identity() -> dict:
-    """Image depends on NVRTC version and its library file (a patch release keeps the version
-    number) and the driver CUDA version (picks kind: binary); read once per process"""
+    """The library file is included because an NVRTC patch release keeps the version number."""
     found = _IDENTITY.get("value")
     if found is None:
         drv = driver_version()
@@ -1757,17 +1938,14 @@ def toolchain_identity() -> dict:
 
 
 def machine_code_matches_driver() -> bool:
-    """True if NVRTC is at least the driver version: same instructions bit for bit (checked on sm75
-    sm80 sm89 sm120); a newer driver may schedule them differently, so the driver compiles NVRTC
-    PTX itself"""
+    """A driver newer than NVRTC may schedule instructions differently, so it compiles the PTX itself."""
     identity = toolchain_identity()
     drv = identity.get("driver")
     return not drv or tuple(identity["nvrtc"]) >= tuple(drv)
 
 
 def cache_root() -> Optional[str]:
-    """Where compiled images are kept: ``CACHE_ENV``, else ``int8-attention`` under Studio's cache root; None = no
-    disk cache (switched off, or outside the Studio backend)."""
+    """None = no disk cache (switched off, or outside the Studio backend)."""
     raw = (os.environ.get(CACHE_ENV) or "").strip()
     if raw.lower() in _OFF:
         return None
@@ -1827,8 +2005,7 @@ def _private(info: os.stat_result) -> bool:
 
 
 def _usable_dir(root: str, version: str) -> bool:
-    """Images go to disk only in a user-owned dir, not group/world-writable (POSIX; on Windows the
-    dirs are made and used as is); else memory."""
+    """Images go to disk only in a user-owned dir that is not group/world-writable (POSIX)."""
     key = (root, version)
     found = _TRUSTED.get(key)
     if found is not None:
@@ -1852,8 +2029,7 @@ def _usable_dir(root: str, version: str) -> bool:
 
 
 def _cache_read(path: str) -> Optional[bytes]:
-    """The image at ``path``, or None when it is missing, unreadable, not this user's own private file (POSIX) or
-    does not match its checksum (a torn or corrupt file is then removed and rebuilt)."""
+    """None when missing, unreadable, not this user's private file (POSIX) or failing its checksum."""
     try:
         with open(path, "rb") as f:
             if os.name != "nt" and not _private(os.fstat(f.fileno())):
@@ -1883,8 +2059,7 @@ def _cache_read(path: str) -> Optional[bytes]:
 
 
 def _cache_write(path: str, image: bytes) -> None:
-    """Atomic: a temporary file in the same directory renamed over ``path``, so a reader in another process sees the
-    old file, the new one, or none. Any failure only costs the next process a compile."""
+    """Atomic rename, so a reader in another process never sees a partial file."""
     folder = os.path.dirname(path)
     tmp = None
     try:
@@ -1907,11 +2082,8 @@ def _cache_write(path: str, image: bytes) -> None:
 
 
 def _prune(root: str, current: str) -> None:
-    """Keeps ``CACHE_KEEP`` version directories (``current`` and the most recently used others) and
-    ``CACHE_MAX_FILES`` images in ``current``; drops temporary files left by a killed writer."""
     import shutil
     import time
-
     try:
         with os.scandir(root) as entries:
             # only names this module makes: a cache root pointed at a shared directory loses nothing else
@@ -1971,11 +2143,7 @@ def binary(
     defines: dict,
     max_registers: Optional[int] = None,
 ) -> tuple:
-    """(kind, image) to load ``source`` with ``defines`` from on a card of ``capability``: "cubin" (machine code,
-    ``compile_cubin``) or, where NVRTC cannot make machine code or is older than the driver
-    (``machine_code_matches_driver``), "ptx" (``cap_registers`` on ``compile_ptx``, as before the cache: the driver
-    compiles it at load, through its own cache). Made once per process per architecture, and kept on disk
-    (``cache_root``) for the next process. Needs no card: every card of that architecture loads the same image."""
+    """(kind, image): "cubin", or "ptx" where NVRTC cannot make machine code or is older than the driver."""
     memo = _memo(capability, source, defines, max_registers)
     found = _BINARIES.get(memo)
     if found is not None:
@@ -2017,9 +2185,7 @@ def _forget(
     max_registers: Optional[int],
     replacement: tuple,
 ) -> None:
-    """A cubin this driver or GPU cannot load (``_IMAGE_UNUSABLE``): ``replacement`` (the PTX) is used for the rest
-    of the process and kept on disk under its own key, with a marker that sends the next processes straight to it;
-    the cubin is dropped."""
+    """Use the PTX for an unloadable cubin; the marker sends later processes straight to it."""
     path = _image_path(kind, capability, source, defines, max_registers)
     if path:
         _cache_write(path + _PTX_ONLY, b"ptx")
@@ -2079,8 +2245,7 @@ class Function:
             self._shared_limit = int(nbytes)
 
     def launch(self, grid: tuple, block: int, values: tuple, shared: int, stream: int) -> None:
-        """Launch with arguments given as plain integers: one 8-byte slot each (a pointer, an int64, or the bits of
-        an int32 / fp32 in the low half), kept per thread so a launch builds no ctypes objects."""
+        """One 8-byte slot per argument: a pointer, an int64, or int32 / fp32 bits in the low half."""
         slots = getattr(self._local, "slots", None)
         if slots is None or len(slots) != len(values):
             slots = (ctypes.c_uint64 * len(values))()
@@ -2125,9 +2290,7 @@ def load_module(
     defines: dict,
     max_registers: Optional[int] = None,
 ) -> dict:
-    """``source`` compiled with ``defines`` and loaded on torch's context of ``device_index``: {name: Function},
-    cached per process (the compiled image per architecture, ``binary``; the module per card). Not to be called while
-    a CUDA graph is being captured (compiling and loading are not stream operations)."""
+    """Do not call while a CUDA graph is being captured: compiling and loading are not stream operations."""
     import torch
 
     key = (int(device_index), names, tuple(sorted(defines.items())), max_registers)
@@ -2183,8 +2346,7 @@ def load(
 
 
 def load_quantisers(device_index: int, capability: tuple, defines: dict) -> dict:
-    """The quantiser kernels compiled with ``defines`` (HD, BN, RGX; SINKS adds the attention-sink path and
-    unsloth_i8resid) for this device; cached per process."""
+    """Defines: HD, BN, RGX; SINKS adds the attention-sink path and unsloth_i8resid."""
     names = QUANT_KERNELS + (("unsloth_i8resid",) if "SINKS" in defines else ())
     return load_module(device_index, capability, QUANT_SOURCE, names, defines)
 

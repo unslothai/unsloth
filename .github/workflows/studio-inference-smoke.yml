@@ -13,6 +13,8 @@ on:
       # The backend's OpenAI/Anthropic surfaces, the installer and the CLI; the install is
       # --no-torch and the frontend is never served.
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
       - 'studio/node_prebuilt_pins.json'
@@ -39,6 +41,8 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/setup.sh'
       - 'studio/install_*.py'
       - 'studio/node_prebuilt_pins.json'
@@ -104,7 +108,7 @@ jobs:
             'apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev jq || { apt-get update && apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev jq; }'
 
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

@@ -42,7 +42,6 @@ SAMPLE_PATH_RE = re.compile(
 def validate_sample_settings(
     sample_every: Any, sample_prompts: Any, family: str
 ) -> tuple[int, tuple[str, ...]]:
-    """Normalise (sample_every, sample_prompts). Raises ValueError on a value that cannot run."""
     try:
         every = int(sample_every or 0)
     except (TypeError, ValueError) as exc:
@@ -69,11 +68,13 @@ _CFG_MODES = {"z-image": "cond", "krea-2": "cond", "qwen-image": "qwen"}
 @dataclass(frozen = True)
 class SampleSettings:
     steps: int
-    # The pipeline's own guidance_scale (true_cfg_scale for Qwen-Image / FLUX.1); 0 means one conditional pass.
+    # Pipeline guidance_scale (true_cfg_scale for Qwen-Image / FLUX.1); 0 means one conditional pass.
     guidance: float
     cfg_mode: str = "uncond"
     # A fixed schedule shift (Krea 2 Turbo pins mu = 1.15, pipeline_krea2.py:615); None derives it.
     mu: Optional[float] = None
+    # Inference static shift when it differs from training's (FLUX.3).
+    shift: Optional[float] = None
 
     @property
     def uses_cfg(self) -> bool:
@@ -81,7 +82,6 @@ class SampleSettings:
 
 
 def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
-    """Distilled setting for a distilled base, else a short schedule at the pipeline's default guidance."""
     name = (base_model or "").lower()
     mode = _CFG_MODES.get(family, "uncond")
     if family == "sdxl":
@@ -93,22 +93,25 @@ def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
     if family == "flux.2-klein":
         return SampleSettings(28, 4.0) if "base" in name else SampleSettings(4, 0.0)
     if family == "flux.3-klein-base":
-        # Klein Base runs CFG 3.5 (Studio's and the pipeline's default) over 50 steps; previews take a shorter schedule.
-        return SampleSettings(28, 3.5)
+        from core.inference.diffusion_families import named_generation_params
+        from core.inference.diffusion_flux3 import FLUX3_REFERENCE_SHIFT
+
+        _steps, guidance = named_generation_params(family)
+        return SampleSettings(28, guidance, shift = FLUX3_REFERENCE_SHIFT)
     if family == "flux.2-dev":
-        # Guidance-distilled: the forward feeds the guidance embedding (4.0, the pipeline default) instead of true CFG.
+        # Guidance-distilled: the forward feeds the guidance embedding instead of true CFG.
         return SampleSettings(28, 0.0)
     if family == "flux.1":
         return SampleSettings(20, 0.0)
     if family == "qwen-image":
         return SampleSettings(20, 4.0, mode)
     if family == "qwen-image-2.1":
-        # Sampled without guidance (pipeline default true_cfg_scale 1.0); Studio's 25-step default, 8 for Turbo.
+        # Pipeline default true_cfg_scale is 1.0, i.e. no guidance.
         return SampleSettings(8, 1.0) if "turbo" in name else SampleSettings(25, 1.0)
     if family == "moss-image":
         return SampleSettings(25, 2.5)
     if family == "minimax-h3-image":
-        # Distilled to 6 steps with one head each, guidance-distilled (no CFG); the trainer runs its own sampler.
+        # Distilled to 6 steps and guidance-distilled (no CFG); the trainer runs its own sampler.
         return SampleSettings(6, 0.0)
     if family == "krea-2":
         if "turbo" in name:
@@ -118,7 +121,6 @@ def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
 
 
 def combine_cfg(mode: str, guidance: float, cond, uncond):
-    """One guided prediction, exactly as the family's pipeline forms it (see _CFG_MODES)."""
     if mode == "cond":
         return cond + guidance * (cond - uncond)
     comb = uncond + guidance * (cond - uncond)
@@ -128,8 +130,7 @@ def combine_cfg(mode: str, guidance: float, cond, uncond):
 
 
 def _token_norm(v):
-    """Per-token norm of an unpacked Qwen latent [B,C,1,H,W]: the pipeline takes it over the last dim
-    of the packed [B, H/2*W/2, C*4] sequence, i.e. over the channels of each 2x2 patch."""
+    """The pipeline takes this norm over the channels of each packed 2x2 patch."""
     b, c, f, h, w = v.shape
     p = v.reshape(b, c, f, h // 2, 2, w // 2, 2)
     n = p.pow(2).sum(dim = (1, 4, 6), keepdim = True).sqrt()
@@ -154,6 +155,7 @@ class SamplePlan:
     written: list
     cfg_mode: str = "uncond"
     mu: Optional[float] = None
+    shift: Optional[float] = None
 
     @property
     def uses_cfg(self) -> bool:
@@ -161,7 +163,6 @@ class SamplePlan:
 
     @property
     def encode_texts(self) -> list[str]:
-        """Every text whose embedding a round needs: the prompts, plus the empty prompt under CFG."""
         texts = list(dict.fromkeys(self.prompts))
         if self.uses_cfg and "" not in texts:
             texts.append("")
@@ -201,6 +202,7 @@ def plan_samples(cfg: Any, family: str, captions: list[str]) -> Optional[SampleP
         guidance = settings.guidance,
         cfg_mode = settings.cfg_mode,
         mu = settings.mu,
+        shift = settings.shift,
         resolution = sample_resolution(getattr(cfg, "resolution", 1024), multiple),
         out_dir = Path(cfg.output_dir).expanduser(),
         tag = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}",
@@ -209,13 +211,12 @@ def plan_samples(cfg: Any, family: str, captions: list[str]) -> Optional[SampleP
 
 
 def sample_seed(plan: SamplePlan, index: int) -> int:
-    # Bounded to int64 so manual_seed accepts any configured seed.
     return (plan.seed + 1000003 * (index + 1)) % (2**63)
 
 
 @contextmanager
 def isolated_sampling(device: str, compiled: bool):
-    """No-grad, RNG-isolated (keeps runs bit-identical with sampling on or off), eager when compiled."""
+    """RNG-isolated so runs stay bit-identical with sampling on or off."""
     import torch
 
     devices: list = []
@@ -234,7 +235,7 @@ def isolated_sampling(device: str, compiled: bool):
 
 
 def initial_noise(plan: SamplePlan, index: int, shape, device):
-    """Fixed-seed fp32 noise from a private CPU generator; never draws from the training streams."""
+    """Private CPU generator: never draws from the training streams."""
     import torch
 
     gen = torch.Generator(device = "cpu").manual_seed(sample_seed(plan, index))
@@ -247,6 +248,7 @@ def flow_sigmas(
     steps: int,
     image_seq_len: int,
     mu: Optional[float] = None,
+    shift: Optional[float] = None,
 ):
     """Inference sigmas from a FRESH scheduler: set_timesteps on the training one rewrites its tables."""
     import numpy as np
@@ -254,14 +256,14 @@ def flow_sigmas(
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     if family == "moss-image":
-        # sgm_uniform steps at the training shift, terminal 0 appended.
         from core.inference.diffusion_moss_image import sgm_uniform_sigmas
 
         num_train = int(scheduler_config.get("num_train_timesteps", 1000))
         shift = float(scheduler_config.get("shift", 5.0))
         sigmas = sgm_uniform_sigmas(steps, shift, num_train) + [0.0]
         return torch.tensor(sigmas, dtype = torch.float32), float(num_train)
-    sched = FlowMatchEulerDiscreteScheduler.from_config(scheduler_config)
+    overrides = {} if shift is None else {"shift": float(shift)}
+    sched = FlowMatchEulerDiscreteScheduler.from_config(scheduler_config, **overrides)
     sc = sched.config
     kwargs: dict = {}
     if getattr(sc, "use_dynamic_shifting", False):
@@ -311,7 +313,6 @@ def save_round(plan: SamplePlan, step: int, images: list) -> list[dict]:
 
 
 def discard_samples(plan: Optional[SamplePlan]) -> None:
-    """Remove this run's previews (a stop-without-saving); never another run's."""
     if plan is None:
         return
     try:
@@ -323,7 +324,6 @@ def discard_samples(plan: Optional[SamplePlan]) -> None:
 
 
 def _run_dirs(base: Path, relpaths: list) -> set:
-    """The per-run tag folders (``samples/<tag>``) the reported paths name; never anything else."""
     root = base / SAMPLES_DIRNAME
     dirs = set()
     for rel in relpaths:
@@ -350,7 +350,6 @@ def discard_sample_paths(output_dir: Optional[str], relpaths: list) -> None:
 
 
 def delete_sample_files(output_dir: Optional[str], relpaths: list) -> None:
-    """Delete individual reported images (history thinning), so no file outlives its listing."""
     if not output_dir:
         return
     for rel in relpaths:
@@ -373,7 +372,6 @@ def run_sample_round(
     emit,
     stop_requested: Optional[Callable[[], bool]] = None,
 ) -> bool:
-    """Render, save and emit each prompt; a stop keeps finished images. True when cut short."""
     t0 = time.time()
     images = []
     stopped = False
@@ -407,11 +405,12 @@ def euler_flow_sample(
     weight_dtype,
     stop_requested: Optional[Callable[[], bool]] = None,
 ):
-    """Flow-matching Euler: x <- x + (sigma_next - sigma) * v, with v from the training forward
-    (target convention noise - latents) and the family pipeline's CFG combination."""
+    """x <- x + (sigma_next - sigma) * v, with v in the training target convention noise - latents."""
     import torch
 
-    sigmas, num_train = flow_sigmas(scheduler_config, family, plan.steps, image_seq_len, plan.mu)
+    sigmas, num_train = flow_sigmas(
+        scheduler_config, family, plan.steps, image_seq_len, plan.mu, plan.shift
+    )
     x = initial_noise(plan, index, latent_shape, device)
     for i in range(len(sigmas) - 1):
         if stop_requested is not None and stop_requested():

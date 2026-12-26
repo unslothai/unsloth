@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import shlex
 import subprocess
 import sys
@@ -70,9 +71,23 @@ def catalog_row(entry: dict[str, Any], models_dir: Optional[Path] = None) -> dic
     }
 
 
+def json_object(output: str, key: str) -> Optional[dict[str, Any]]:
+    """Flm.run joins stdout and stderr, so text around the JSON is skipped."""
+    decoder = json.JSONDecoder()
+    first = output.find("{")
+    starts = sorted({first, *(m.start() for m in re.finditer(r"^\{", output, re.M))} - {-1})
+    for start in starts:
+        try:
+            value, _end = decoder.raw_decode(output, start)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and key in value:
+            return value
+    return None
+
+
 def log(message: str, tag: str = "FlmHost") -> None:
-    """A line in lemond's format. Studio keeps (Process) lines only while a load is open, as
-    flm echoes prompts."""
+    """Studio keeps (Process) lines only while a load is open, as flm echoes prompts."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
     try:
         print(f"{stamp} [Info] ({tag}) {message}", flush = True)
@@ -81,16 +96,13 @@ def log(message: str, tag: str = "FlmHost") -> None:
 
 
 def _die_with_spawner() -> None:
-    """Linux: SIGKILL flm serve when its spawning thread's process (flm_host) dies."""
     import ctypes
     import signal
-
     ctypes.CDLL("libc.so.6", use_errno = True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
 class _Spawner:
-    """Starts flm serve from one thread that lives as long as flm_host. Linux delivers
-    PDEATHSIG when the spawning thread exits, so a request thread would kill it at once."""
+    """Linux delivers PDEATHSIG when the spawning thread exits, so a request thread would kill flm serve at once."""
 
     def __init__(self) -> None:
         self._jobs: queue.Queue = queue.Queue()
@@ -121,8 +133,6 @@ class _Spawner:
 
 
 class Flm:
-    """flm under ``cache_dir``, run with the FLM_* environment Studio set for lemond."""
-
     def __init__(self, cache_dir: Path) -> None:
         # Linux ships an `flm` wrapper that puts the bundled XRT libraries on the library path.
         binary = (
@@ -162,10 +172,10 @@ class Flm:
 
     def catalog(self) -> list[dict[str, Any]]:
         code, output = self.run("list", "--json", timeout = 120.0)
-        start = output.find("{")
-        if code or start < 0:
+        report = None if code else json_object(output, "models")
+        if report is None:
             raise RuntimeError(f"flm list failed: {output.strip()[-300:]}")
-        models = json.loads(output[start:]).get("models") or []
+        models = report.get("models") or []
         return [catalog_row(entry, self.models_dir) for entry in models if isinstance(entry, dict)]
 
 
@@ -203,8 +213,7 @@ def _free_port() -> int:
 
 
 def _relay(process: subprocess.Popen, tail: list[str]) -> None:
-    """flm's output on ours, where Studio reads the reason a load failed. Never stops reading:
-    a full pipe would block flm serve mid-reply."""
+    """Never stops reading: a full pipe would block flm serve mid-reply."""
     for line in process.stdout:  # type: ignore[union-attr]
         line = line.rstrip()
         tail.append(line)
@@ -219,8 +228,7 @@ def make_handler(
     spawner: Optional[_Spawner] = None,
 ):
     spawner = spawner or _Spawner()
-    # Pooled, not per request: a new client (SSL context, connect) delayed every first token.
-    # trust_env off keeps loopback calls away from HTTP_PROXY and the Windows system proxy.
+    # Pooled so first tokens skip connection setup; trust_env off keeps loopback calls off any system proxy.
     client = httpx.Client(trust_env = False, timeout = httpx.Timeout(600.0, connect = 10.0))
 
     def find(model_name: str) -> dict[str, Any]:
@@ -492,8 +500,7 @@ def make_handler(
 
 
 def exit_with_parent(parent_pid: int, serving: Serving) -> None:
-    """Stop flm serve and exit if Studio dies without stopping us. Linux needs no watcher:
-    Studio's PDEATHSIG kills flm_host, and _Spawner's kills flm serve."""
+    """Linux needs no watcher: PDEATHSIG kills flm_host when Studio dies, and flm serve when flm_host dies."""
     if sys.platform != "win32" or parent_pid <= 0:
         return
     import ctypes

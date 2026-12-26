@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
 # Container startup checks for Unsloth (AMD ROCm build).
-#
-# Fails fast with actionable messages when the host GPU is not reachable, in
-# the order the failures tend to bite:
-#   1. /dev/kfd missing or unreadable   (no --device flags, no --group-add,
-#                                        Docker Desktop, amdgpu not loaded)
-#   2. what rocm-smi sees, as a note    (it does not list every APU)
-#   3. torch is a HIP build and torch.cuda.is_available() is True: the gate
-#   4. the card's gfx arch against what this image's wheels carry
-#
-# Bypass for offline tooling / CI:
-#   docker run -e UNSLOTH_SKIP_GPU_CHECK=1 ...
 set -euo pipefail
 
 # Relink the Studio code into the home before anything reads the venv; fatal on failure.
@@ -21,8 +10,123 @@ if [[ -x /usr/local/bin/unsloth-studio-home ]]; then
     }
 fi
 
-# best-effort, gated by UNSLOTH_SKIP_NOTEBOOK_SYNC, never blocks the container;
-# no-op on the base image, which ships no notebooks
+# Studio's tool sandbox writes this cache, hence fd-relative no-follow updates only.
+hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
+hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
+if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
+    while :; do
+        python3 -I -S - "${HF_HOME}" "${hf_cache_uid}" <<'PY' || true
+import os, re, stat, sys
+
+top, uid = sys.argv[1], int(sys.argv[2])
+src, src_gid = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, 0)
+
+
+def has_acl(fd):
+    try:
+        return bool(os.getxattr(fd, "system.posix_acl_access"))
+    except OSError:
+        return False
+
+
+def still_here(name, dfd, st, is_dir):
+    """The name is still this inode, its only link: an unlinked cache name could leave it living outside the cache."""
+    try:
+        now = os.stat(name, dir_fd = dfd, follow_symlinks = False)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino) and (is_dir or now.st_nlink == 1)
+
+
+def hand_over(name, dfd, uid):
+    st = os.stat(name, dir_fd = dfd, follow_symlinks = False)
+    # Symlinks stay root's: removing one only needs the parent directory, and a path-based lchown can be redirected.
+    if (st.st_uid, st.st_gid) != (src, src_gid) or stat.S_ISLNK(st.st_mode) or (st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode)):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd = dfd)
+    try:
+        st = os.fstat(fd)
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if (st.st_uid, st.st_gid) != (src, src_gid) or not (is_dir or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1)):
+            return
+        if not still_here(name, dfd, st, is_dir):
+            return
+        # Under an ACL the group bits set the mask, not group root's entry, so the grant below would not hold.
+        if has_acl(fd):
+            return
+        mode = stat.S_IMODE(st.st_mode) | (0o070 if is_dir or st.st_mode & 0o111 else 0o060)
+        os.fchmod(fd, mode if is_dir else mode & ~0o6000)
+        os.fchown(fd, uid, -1)
+        if not still_here(name, dfd, st, is_dir):
+            os.fchown(fd, src, -1)
+            os.fchmod(fd, stat.S_IMODE(st.st_mode))
+    finally:
+        os.close(fd)
+
+
+def mount_points():
+    try:
+        with open("/proc/self/mountinfo", encoding = "utf-8", errors = "surrogateescape") as f:
+            return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in f}
+    except (OSError, IndexError):
+        return set()
+
+
+def open_root(fd):
+    """A hub run.sh just created gets the group root rwX a handed-over entry has, so the tool sandbox can fill it."""
+    try:
+        if not has_acl(fd):
+            os.fchown(fd, -1, 0)
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o070)
+    except OSError:
+        pass
+
+
+def sweep(walk, owner):
+    for _, dirs, files, dfd in walk:
+        # Studio resumes only partials it owns; they are handed over once published as blobs.
+        for name in dirs + [f for f in files if not f.endswith(".incomplete")]:
+            try:
+                hand_over(name, dfd, owner)
+            except OSError:
+                pass
+
+
+def pruned(walk, skip):
+    for step in walk:
+        if step[0] == top:
+            step[1][:] = [d for d in step[1] if d not in skip]
+        yield step
+
+
+# A mount directly in the cache (run.sh's HF_HUB_CACHE) keeps its own owner; opened no-follow from top, never via a symlink.
+nofollow_dir = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+real = os.path.realpath(top)
+nested = {os.path.basename(m) for m in mount_points() if os.path.dirname(m) == real}
+if uid != 0:
+    sweep(pruned(os.fwalk(top, follow_symlinks = False), nested), uid)
+try:
+    top_fd = os.open(top, nofollow_dir)
+except OSError:
+    nested = set()
+for name in sorted(nested):
+    try:
+        fd = os.open(name, nofollow_dir, dir_fd = top_fd)
+    except OSError:
+        continue
+    try:
+        owner = os.fstat(fd).st_uid
+        if owner != 0:
+            if name == "hub" and os.environ.get("UNSLOTH_HF_HUB_CREATED") == "1":
+                open_root(fd)
+            sweep(os.fwalk(".", dir_fd = fd, follow_symlinks = False), owner)
+    finally:
+        os.close(fd)
+PY
+        sleep 30
+    done </dev/null >/dev/null 2>&1 &
+fi
+
 sync_notebooks() {
     if [[ -x /usr/local/bin/unsloth-sync-notebooks ]]; then
         /usr/local/bin/unsloth-sync-notebooks || true
@@ -42,8 +146,7 @@ if [[ -r "$BUILD_INFO" ]]; then
     IMAGE_ROCM="$(sed -n 's/^ROCM_VERSION=//p' "$BUILD_INFO")"
     IMAGE_GFX="$(sed -n 's/^ROCM_GFX=//p' "$BUILD_INFO")"
 fi
-# A per-arch image has native kernels; a leftover HSA_OVERRIDE_GFX_VERSION would present
-# an arch the image lacks.
+# A leftover HSA_OVERRIDE_GFX_VERSION would present an arch that a per-arch image lacks.
 case "$IMAGE_GFX" in
     gfx1150|gfx1151|gfx1152|gfx1200|gfx1201)
         if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
@@ -58,8 +161,7 @@ if [[ "${UNSLOTH_SKIP_GPU_CHECK:-0}" == "1" ]]; then
     exec "$@"
 fi
 
-# Check 1: /dev/kfd (amdgpu), or /dev/dxg on WSL2 via librocdxg with
-# HSA_ENABLE_DXG_DETECTION=1. Check 3 (torch) is the real gate.
+# Check 1: /dev/kfd, or /dev/dxg on WSL2 via librocdxg. Check 3 (torch) is the real gate.
 UNSLOTH_ROCM_DEV_PATH=kfd
 if [[ ! -e "$DEV_ROOT/dev/kfd" && -e "$DEV_ROOT/dev/dxg" ]]; then
     _dxg_lib=""
@@ -151,9 +253,7 @@ else
     rocm-smi --showid 2>/dev/null | grep 'GPU\[' | head -4 >&2
 fi
 
-# RDNA 2 siblings of gfx1030 segfault unless run as gfx1030 (17147); KFD not torch, the override
-# cannot spoof it; never on a mixed host or for gfx1033 (check 4 refuses it); gfx1035/gfx1036 iGPU
-# counts only on an APU-only host.
+# RDNA 2 siblings of gfx1030 segfault unless run as gfx1030 (17147); never override on a mixed host.
 if [[ -z "$IMAGE_GFX" && -z "${HSA_OVERRIDE_GFX_VERSION:-}" && "$UNSLOTH_ROCM_DEV_PATH" == "kfd" ]]; then
     _gfx_all=()
     _gfx103x=()
@@ -180,8 +280,10 @@ if [[ -z "$IMAGE_GFX" && -z "${HSA_OVERRIDE_GFX_VERSION:-}" && "$UNSLOTH_ROCM_DE
         esac
     done
     if [[ ${#_gfx103x[@]} -gt 0 ]]; then
-        _gfx_other+=("${_gfx_igpu[@]}")
-    elif [[ ${#_gfx_igpu[@]} -eq ${#_gfx_all[@]} ]]; then
+        if [[ ${#_gfx_igpu[@]} -gt 0 ]]; then
+            _gfx_other+=("${_gfx_igpu[@]}")
+        fi
+    elif [[ ${#_gfx_igpu[@]} -gt 0 && ${#_gfx_igpu[@]} -eq ${#_gfx_all[@]} ]]; then
         _gfx103x=("${_gfx_igpu[@]}")
     fi
     if [[ ${#_gfx103x[@]} -gt 0 ]]; then
@@ -207,8 +309,8 @@ PY
     fi
 fi
 
-# Check 3: torch.cuda.is_available() on a HIP build; check torch.version.hip first.
-IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" python - >&2 <<'PY' || exit 1
+# Checks 3 and 4 share one interpreter: each `python -` re-imports torch.
+IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" python - >&2 <<'PY' || exit 1
 import os
 import sys
 
@@ -244,41 +346,35 @@ if os.environ.get("UNSLOTH_ROCM_DEV_PATH") == "dxg":
         print("UNSLOTH_SKIP_GPU_CHECK=1 reaches the abort itself rather than avoiding it.")
         sys.exit(1)
 
-if torch.cuda.is_available():
-    sys.exit(0)
-image_rocm = os.environ.get("IMAGE_ROCM") or ".".join(hip_ver.split(".")[:2])
-print("ERROR: torch is a ROCm build but torch.cuda.is_available() is False: HIP could")
-print("not open the device the container was given.")
-print()
-if os.environ.get("UNSLOTH_ROCM_DEV_PATH") == "dxg":
-    # WSL has no host amdgpu stack: the Linux driver advice below is wrong here.
-    print("This container is on the WSL2 DXG bridge, so the host amdgpu driver is not")
-    print("involved. Run rocminfo inside the container:")
-    print("  'Failed to load libdxcore.so': /usr/lib/wsl/lib is not mounted or not on")
-    print("    LD_LIBRARY_PATH (measured). Both come from")
-    print("      UNSLOTH_IMAGE=unsloth-rocm:latest bash docker/run.sh --rocm <cmd>")
-    print("  no GPU agent at all: update the Windows AMD driver (a current Adrenalin with")
-    print("    ROCm-on-WSL support, as scripts/install_rocm_wsl_strixhalo.sh documents).")
+if not torch.cuda.is_available():
+    image_rocm = os.environ.get("IMAGE_ROCM") or ".".join(hip_ver.split(".")[:2])
+    print("ERROR: torch is a ROCm build but torch.cuda.is_available() is False: HIP could")
+    print("not open the device the container was given.")
+    print()
+    if os.environ.get("UNSLOTH_ROCM_DEV_PATH") == "dxg":
+        # WSL has no host amdgpu stack: the Linux driver advice below is wrong here.
+        print("This container is on the WSL2 DXG bridge, so the host amdgpu driver is not")
+        print("involved. Run rocminfo inside the container:")
+        print("  'Failed to load libdxcore.so': /usr/lib/wsl/lib is not mounted or not on")
+        print("    LD_LIBRARY_PATH (measured). Both come from")
+        print("      UNSLOTH_IMAGE=unsloth-rocm:latest bash docker/run.sh --rocm <cmd>")
+        print("  no GPU agent at all: update the Windows AMD driver (a current Adrenalin with")
+        print("    ROCm-on-WSL support, as scripts/install_rocm_wsl_strixhalo.sh documents).")
+        print("If HSA_OVERRIDE_GFX_VERSION is set, a wrong value also produces this.")
+        sys.exit(1)
+    print(f"This image was built against ROCm {image_rocm} (HIP {hip_ver}). The host's")
+    print("amdgpu driver has to be at least as new. Check the host (NOT the container):")
+    print("  rocm-smi --version   or   cat /opt/rocm/.info/version   or   dkms status")
+    print()
+    print("If the host is older, upgrade its driver, or rebuild with the matching base:")
+    print("  ROCM_VERSION=<host version> TORCH_INDEX_URL=https://download.pytorch.org/whl/rocm<X.Y> \\")
+    print("    bash docker/build.sh --rocm")
     print("If HSA_OVERRIDE_GFX_VERSION is set, a wrong value also produces this.")
     sys.exit(1)
-print(f"This image was built against ROCm {image_rocm} (HIP {hip_ver}). The host's")
-print("amdgpu driver has to be at least as new. Check the host (NOT the container):")
-print("  rocm-smi --version   or   cat /opt/rocm/.info/version   or   dkms status")
-print()
-print("If the host is older, upgrade its driver, or rebuild with the matching base:")
-print("  ROCM_VERSION=<host version> TORCH_INDEX_URL=https://download.pytorch.org/whl/rocm<X.Y> \\")
-print("    bash docker/build.sh --rocm")
-print("If HSA_OVERRIDE_GFX_VERSION is set, a wrong value also produces this.")
-sys.exit(1)
-PY
+# Check 3's output must stay ahead of Check 4 warnings (stdout is block buffered).
+sys.stdout.flush()
 
 # Check 4 (not a gate): the card's gfx arch vs this image's wheels.
-IMAGE_ROCM="$IMAGE_ROCM" IMAGE_GFX="$IMAGE_GFX" python - >&2 <<'PY' || exit 1
-import os
-import sys
-
-import torch
-
 image_gfx = os.environ.get("IMAGE_GFX", "")
 image_rocm = os.environ.get("IMAGE_ROCM") or ".".join(torch.version.hip.split(".")[:2])
 

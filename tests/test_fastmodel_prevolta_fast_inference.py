@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel / FastLanguageModel pre-Volta fast_inference fallback; sliced with `ast` because importing the loader needs a GPU."""
-
 import ast
 import types
 from pathlib import Path
@@ -15,6 +13,32 @@ LOADER_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "load
 @pytest.fixture(params = ["FastModel", "FastLanguageModel"])
 def loader_class(request):
     return request.param
+
+
+def _is_fast_inference_fallback(node):
+    if not (
+        isinstance(node, ast.If)
+        and not node.orelse
+        and isinstance(node.test, ast.BoolOp)
+        and isinstance(node.test.op, ast.And)
+        and isinstance(node.test.values[0], ast.Name)
+        and node.test.values[0].id == "fast_inference"
+    ):
+        return False
+    for stmt in node.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            name = getattr(stmt.value.func, "id", None)
+            if name in ("print", "_drop_vllm_engine_kwargs"):
+                continue
+        if (
+            isinstance(stmt, ast.Assign)
+            and [getattr(t, "id", None) for t in stmt.targets] == ["fast_inference"]
+            and isinstance(stmt.value, ast.Constant)
+            and stmt.value.value is False
+        ):
+            continue
+        return False
+    return True
 
 
 def _fast_inference_blocks(cls_name):
@@ -32,16 +56,19 @@ def _fast_inference_blocks(cls_name):
                 and node.test.id == "fast_inference"
                 and "GB10" in ast.unparse(node)
             ):
-                gate = body[i - 1]
-                assert isinstance(gate, ast.If) and "get_device_capability" in ast.unparse(
-                    gate.test
+                # Skip later fallbacks (#20096); they only switch fast_inference off and must keep that shape.
+                j = i - 1
+                while j >= 0 and _is_fast_inference_fallback(body[j]):
+                    if "get_device_capability" in ast.unparse(body[j].test):
+                        return [body[j], node]
+                    j -= 1
+                raise AssertionError(
+                    f"{cls_name}.from_pretrained: no pre-Volta gate among the fallbacks before the GB10 block"
                 )
-                return [gate, node]
     raise AssertionError(f"{cls_name}.from_pretrained has no pre-Volta gate before the GB10 block")
 
 
 def _drop_helper():
-    # The real helper the fallbacks call, sliced the same way.
     tree = ast.parse(LOADER_PATH.read_text(encoding = "utf-8"))
     nodes = [
         n

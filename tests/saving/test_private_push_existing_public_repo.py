@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""create_repo(private=True) leaves an existing public repo public, so a private=True push must stop before
-any upload. Hub calls are mocked: nothing reaches the network."""
+"""create_repo(private=True) leaves an existing public repo public."""
 
 import os
 
@@ -19,7 +18,7 @@ UPLOADS = {"upload_file", "upload_folder", "create_commit", "card_push", "model_
 
 
 class _Hub:
-    """Fake HfApi + create_repo + ModelCard recording every call; `existing` = None means a new repo."""
+    """`existing` = None means a new repo."""
 
     def __init__(self, existing):
         self.existing = existing
@@ -228,3 +227,28 @@ def test_push_with_mtp_head(hub, monkeypatch, private, existing, refused):
     else:
         with pytest.raises(_Reached):
             save_mod._push_with_mtp_head(save_kwargs)
+
+
+@pytest.mark.parametrize("fn", ["upload_to_huggingface", "create_huggingface_repo"])
+@pytest.mark.parametrize("private, existing, refused", CASES)
+def test_dataset_names_not_written_to_public_repo(hub, monkeypatch, fn, private, existing, refused):
+    """The dataset-name metadata update must not reach a public repo when private=True."""
+    h = hub(existing)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "metadata_update",
+        lambda *a, **kw: h.calls.append("metadata_update"),
+        raising = False,
+    )
+    extra = ("finetuned",) if fn == "upload_to_huggingface" else ()
+    run = lambda: getattr(save_mod, fn)(
+        _model(h), "u/repo", "t", *extra, private = private, datasets = ["org/private-data"]
+    )
+    if refused:
+        with pytest.raises(RuntimeError, match = "already exists and is public"):
+            run()
+        assert "metadata_update" not in h.calls, h.calls
+    else:
+        run()
+        if existing in ("public", "private"):
+            assert "metadata_update" in h.calls

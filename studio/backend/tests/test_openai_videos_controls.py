@@ -53,6 +53,8 @@ _PLAIN_RESPONSE = {
     "seconds",
     "error",
     "remixed_from_video_id",
+    "queue_position",
+    "eta_seconds",
 }
 
 
@@ -130,7 +132,9 @@ def test_a_plain_openai_request_sends_the_old_kwargs_plus_a_seed(client, backend
     for resp, kwargs in zip((json_resp, form_resp), calls, strict = True):
         assert resp.status_code == 200, resp.json()
         # The readability check's decode rides along, so the render does not decode it again.
-        assert set(kwargs) - {"seed", "decoded_reference_images"} == _PLAIN_KWARGS
+        assert set(kwargs) - {"seed", "decoded_reference_images", "live_preview"} == _PLAIN_KWARGS
+        # Headless: no previewer for a clip nothing shows.
+        assert kwargs["live_preview"] is False
         ((source, _, _),) = kwargs["decoded_reference_images"].entries
         assert source is kwargs["input_reference"]
         assert isinstance(kwargs["seed"], int) and 0 <= kwargs["seed"] < 2**53
@@ -795,8 +799,6 @@ def test_seconds_auto_beside_num_frames_is_not_both(client, backend, monkeypatch
 
 
 def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monkeypatch):
-    # status() still reads LTX-2, but MiniMax-H3 committed before the reservation: the fps check
-    # must judge the state begin_generate is pinned to, not the earlier read.
     from core.inference.video_families import detect_video_family
 
     calls = _capture(monkeypatch, backend)
@@ -819,8 +821,7 @@ def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monke
 
 
 def test_resident_audio_the_decoder_cannot_open_is_a_400(client, backend):
-    # A WAV naming a codec FFmpeg has no decoder for fails with AttributeError, not ValueError,
-    # inside begin_generate. No switch runs the preflight here, so the route must.
+    # FFmpeg lacking a WAV's codec raises AttributeError, not ValueError; with no switch, the route must catch it.
     import struct
 
     from core.inference.video_families import detect_video_family

@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
 
-"""
-🦥 Starter Script for Fine-Tuning FastLanguageModel with Unsloth
-
-Configurable options for model loading, PEFT, training, and saving/pushing.
-Customize the dataset loading/preprocessing and the save/push config for your case.
-
-Usage (most options have sensible defaults; this is an extended example):
-    python unsloth-cli.py --model_name "unsloth/llama-3-8b" --max_seq_length 8192 --dtype None --load_in_4bit \
-    --r 64 --lora_alpha 32 --lora_dropout 0.1 --bias "none" --use_gradient_checkpointing "unsloth" \
-    --random_state 3407 --use_rslora --per_device_train_batch_size 4 --gradient_accumulation_steps 8 \
-    --warmup_steps 5 --max_steps 400 --learning_rate 2e-6 --logging_steps 1 --optim "adamw_8bit" \
-    --weight_decay 0.005 --lr_scheduler_type "linear" --seed 3407 --output_dir "outputs" \
-    --report_to "tensorboard" --save_model --save_path "model" --quantization "f16" \
-    --push_model --hub_path "hf/model" --hub_token "your_hf_token"
-
-Run `python unsloth-cli.py --help` for the full list of options.
-"""
-
 import argparse
 import os
 
@@ -50,7 +32,15 @@ def _prepare_device_map(is_mlx):
     if is_mlx:
         return None, False
 
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # Importing unsloth.models normally loads Triton kernels.
+        from unsloth._cpu_init import _import_without_triton
+        return _import_without_triton("models.loader_utils").prepare_device_map()
+
     from unsloth.models.loader_utils import prepare_device_map
+
     return prepare_device_map()
 
 
@@ -305,7 +295,15 @@ def run(args):
             dataset = _load_raw_text_file(
                 RawTextDataLoader, tokenizer, is_mlx, args, args.raw_text_file
             )
-        elif args.dataset.endswith((".txt", ".md", ".json", ".jsonl")):
+        elif (
+            RawTextDataLoader.supports_file(args.dataset)
+            and not os.path.isdir(args.dataset)
+            and (
+                os.path.isfile(args.dataset)
+                or os.path.isabs(args.dataset)
+                or args.dataset.startswith(("./", "../"))
+            )
+        ):
             dataset = _load_raw_text_file(RawTextDataLoader, tokenizer, is_mlx, args, args.dataset)
         else:
             use_modelscope = strtobool(os.environ.get("UNSLOTH_USE_MODELSCOPE", "False"))
@@ -615,7 +613,12 @@ if __name__ == "__main__":
         help = "Token for pushing the model to Hugging Face hub",
     )
 
-    parser.add_argument("--raw_text_file", type = str, help = "Path to raw text file for training")
+    parser.add_argument(
+        "--raw_text_file",
+        type = str,
+        help = "Path to raw text file for training. Each .json/.jsonl/.csv record is its own "
+        "document ending in EOS; add --packing for corpora of short records.",
+    )
     parser.add_argument(
         "--chunk_size", type = int, default = 2048, help = "Size of text chunks for training"
     )

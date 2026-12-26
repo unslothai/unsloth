@@ -1,4 +1,5 @@
-"""transformers 5.1 dropped warnings_issued but trl still writes it unguarded; trainer.py wraps it."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""transformers 5.1 dropped warnings_issued but trl still writes it unguarded."""
 
 import ast
 import dataclasses
@@ -16,7 +17,6 @@ SRC = SRC_PATH.read_text(encoding = "utf-8")
 
 
 def _load(*names):
-    """Exec the named top-level functions from trainer.py in a bare namespace."""
     tree = ast.parse(SRC)
     wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     missing = set(names) - {n.name for n in wanted}
@@ -34,8 +34,33 @@ def _load(*names):
         ns["trl"], ns["Version"] = trl, Version
     except Exception:  # pragma: no cover - only used by the integration tests
         pass
+    _bind_relative_imports(tree, wanted, ns)
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SRC_PATH), "exec"), ns)
     return ns
+
+
+def _bind_relative_imports(tree, wanted, ns):
+    import importlib.util
+    read = {
+        node.id
+        for function in wanted
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    for node in tree.body:
+        if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+            continue
+        names = [
+            a for a in node.names if (a.asname or a.name) in read and (a.asname or a.name) not in ns
+        ]
+        if not names:
+            continue
+        path = SRC_PATH.parent.joinpath(*node.module.split(".")).with_suffix(".py")
+        spec = importlib.util.spec_from_file_location(f"_trainer_guard_{node.module}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for alias in names:
+            ns[alias.asname or alias.name] = getattr(module, alias.name)
 
 
 GUARD = _load("_ensure_warnings_issued")["_ensure_warnings_issued"]
@@ -61,8 +86,6 @@ def test_the_dict_is_writable_the_way_trl_writes_it():
 
 
 def test_each_model_gets_its_own_dict():
-    """A shared class-level dict would suppress the warning globally, which is
-    a behaviour change rather than a compatibility fix."""
     a, b = _Bare(), _Bare()
     GUARD(a)
     GUARD(b)
@@ -71,8 +94,6 @@ def test_each_model_gets_its_own_dict():
 
 
 def test_an_existing_dict_is_left_exactly_as_it_was():
-    """On transformers 4.x and 5.0 the attribute is already a dict, so the guard must be a no-op:
-    same object, same contents, nothing rebound."""
     m = _Bare()
     original = {"estimate_tokens": True, "other": 1}
     m.warnings_issued = original
@@ -89,7 +110,6 @@ def test_a_non_dict_mapping_is_preserved_not_discarded():
 
 
 def test_an_uncoercible_value_becomes_an_empty_dict():
-    """Better a usable empty dict than a TypeError from dict(3)."""
     m = _Bare()
     m.warnings_issued = 3
     GUARD(m)
@@ -106,15 +126,11 @@ def test_running_twice_is_idempotent():
 
 @pytest.mark.parametrize("value", [None, "Qwen/Qwen2.5-1.5B", 7, object()])
 def test_non_modules_are_left_alone_without_raising(value):
-    """trl accepts a repo id string and builds the model itself, so the guard must leave non-modules
-    alone and never be the thing that raises."""
     GUARD(value)
     assert not hasattr(value, "warnings_issued")
 
 
 def test_a_model_that_refuses_the_assignment_does_not_raise():
-    """Whatever that model's problem is, trl should report it, not us."""
-
     class _Locked(torch.nn.Module):
         def __setattr__(self, name, value):
             if name == "warnings_issued":
@@ -130,8 +146,6 @@ class _FakeConfig:
 
 
 class _FakeTrainer:
-    """The first three lines of trl's GRPOTrainer.__init__, in effect."""
-
     def __init__(
         self,
         model = None,
@@ -168,8 +182,6 @@ def _wrapped():
 
 
 def test_the_unwrapped_trainer_reproduces_the_reported_failure():
-    """Without this, the tests below could pass against a bug that no longer
-    exists and nobody would notice."""
     with pytest.raises(AttributeError, match = "warnings_issued"):
         _FakeTrainer(_Bare())
 
@@ -185,14 +197,11 @@ def test_the_wrapper_fixes_it_for_a_keyword_model():
 
 
 def test_the_wrapper_fixes_it_on_the_args_rebuilding_path():
-    """`new_init` has a second branch that rebuilds the config when `args` is
-    passed. The guard must be reached from both, not just the short one."""
     t = _wrapped()(_Bare(), args = _FakeConfig())
     assert t.model.warnings_issued == {"estimate_tokens": True}
 
 
 def test_no_model_at_all_still_reaches_the_wrapped_init():
-    """The guard must not swallow, or pre-empt, trl's own argument errors."""
     with pytest.raises(AttributeError):
         _wrapped()()
 
@@ -215,14 +224,12 @@ def _new_init_body():
 
 
 def test_the_guard_runs_before_the_wrapped_init():
-    """After it, the AttributeError has already been raised."""
     body = _new_init_body()
     assert body.index("_ensure_warnings_issued(") < body.index("original_init(self")
 
 
 def test_the_guard_is_outside_the_version_branch():
-    """`new_init` only rebuilds the config when `args` is in kwargs. A guard
-    nested in that branch would miss every positional-args call."""
+    """Keep the guard outside the args-in-kwargs branch, or positional-args calls skip it."""
     ns = ast.parse(SRC)
     found = []
     for node in ast.walk(ns):
@@ -238,15 +245,13 @@ def test_the_guard_is_outside_the_version_branch():
 
 
 def test_the_generated_compiled_guard_is_still_there():
-    """This change adds a second guard on the eager path. It must not have been
-    made by moving the compiled one, which would regress the default path."""
     rl = (ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
     assert "warnings_issued_check" in rl
     assert "model.warnings_issued = {}" in rl
 
 
 def test_trl_still_writes_the_attribute_unconditionally():
-    """A signal, not a requirement: asserting trl still writes it would fail the file on trl >= 1.0."""
+    """A skip, not an assert: requiring trl to write it would fail on trl >= 1.0."""
     trl = pytest.importorskip("trl")
     grpo = Path(trl.__file__).parent / "trainer" / "grpo_trainer.py"
     if not grpo.exists():
@@ -257,8 +262,6 @@ def test_trl_still_writes_the_attribute_unconditionally():
 
 
 def test_the_installed_transformers_tells_us_which_side_of_5_1_we_are_on():
-    """Checks both possible worlds behave as claimed rather than which version is installed: 4.x/5.0
-    ship warnings_issued and 5.1+ do not, where the guard makes trl work."""
     transformers = pytest.importorskip("transformers")
     import transformers.modeling_utils as mu
 
@@ -271,7 +274,6 @@ def test_the_installed_transformers_tells_us_which_side_of_5_1_we_are_on():
 
 
 def test_every_trl_trainer_that_writes_it_goes_through_the_wrapper():
-    """Wrapper rule is XTrainer and XConfig in trl.trainer; a writer without a Config would slip through."""
     trl = pytest.importorskip("trl")
     import trl.trainer
 
@@ -291,13 +293,12 @@ def test_every_trl_trainer_that_writes_it_goes_through_the_wrapper():
             continue
         if 'model.warnings_issued["estimate_tokens"] = True' in text:
             if 'hasattr(model, "warnings_issued")' in text:
-                continue  # trl guards it itself here
+                continue
             writers.add(path.stem[: -len("_trainer")])
 
     if not writers:
         pytest.skip("no trl trainer writes the attribute any more")
 
-    # trl file stems are snake_case; the wrapped names are CamelCase.
     normalized = {w.replace("_", "").lower() for w in wrapped}
     unwrapped = sorted(w for w in writers if w.replace("_", "") not in normalized)
     assert unwrapped == [], f"trl trainers writing warnings_issued but unwrapped: {unwrapped}"
@@ -307,17 +308,14 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
 
 
-# A real trl config: new_init branches on isinstance(TrainingArguments).
 def _sft_config():
     pytest.importorskip("trl")
-    # Not `trl.SFTConfig`: on Apple Silicon `import unsloth` rebinds it to the MLX config.
+    # On Apple Silicon `import unsloth` rebinds `trl.SFTConfig` to the MLX config.
     from trl.trainer.sft_config import SFTConfig
     return SFTConfig
 
 
 class _RecordingTrainer:
-    """trl.SFTTrainer's signature, enough of it to see what arrives."""
-
     def __init__(
         self,
         model = None,
@@ -351,7 +349,6 @@ def _wrapped_recording(trainer_base = None, config_class = None):
     )
     if "trl" not in ns:
         pytest.skip("trl not installed")
-    # The relative import in the routed function cannot work in a bare namespace.
     for name in (
         "classify_config_kwarg",
         "rename_source",
@@ -368,8 +365,6 @@ def _wrapped_recording(trainer_base = None, config_class = None):
 
 
 def test_config_kwargs_reach_the_config_the_caller_passed(tmp_path):
-    """Settings that used to be trainer kwargs have to end up on the config.
-    They were computed and then dropped whenever `args` was given."""
     Trainer, config_class = _wrapped_recording()
     config = config_class(output_dir = str(tmp_path), report_to = [])
     assert not config.packing and config.max_length != 2048
@@ -389,8 +384,7 @@ def test_config_kwargs_reach_the_config_the_caller_passed(tmp_path):
 
 
 def test_the_callers_own_config_object_is_the_one_used(tmp_path):
-    """Reinitialising re-triggers trl's mutually exclusive checks, so the values
-    have to be set rather than a new config built."""
+    """Rebuilding re-runs trl's mutually exclusive checks, so set values on the given config."""
     Trainer, config_class = _wrapped_recording()
     config = config_class(output_dir = str(tmp_path), report_to = [])
 
@@ -420,7 +414,6 @@ def test_a_kwarg_neither_side_takes_is_reported_not_swallowed(tmp_path):
 
 
 def test_a_field_trl_retired_is_reported_and_dropped_not_raised(tmp_path, capsys):
-    """Must warn, not raise: scripts pinned to an older TRL still pass these."""
     Trainer, config_class = _wrapped_recording()
     config = config_class(output_dir = str(tmp_path), report_to = [])
     retired = "rpo_alpha"  # DPOConfig, removed in TRL 0.29.0
@@ -447,8 +440,6 @@ def test_a_field_trl_renamed_is_carried_across_to_the_new_name(tmp_path, capsys)
 
 
 def test_the_explicitly_supplied_new_name_beats_the_renamed_old_one(tmp_path, capsys):
-    """Migrating over an explicit new name would silently train with the opposite
-    setting. Covers both branches: the caller's config, and the rebuilt one."""
     Trainer, config_class = _wrapped_recording()
     fields = {f.name for f in dataclasses.fields(config_class)}
     if "use_liger_kernel" not in fields or "use_liger_loss" in fields:
@@ -472,7 +463,6 @@ def test_the_explicitly_supplied_new_name_beats_the_renamed_old_one(tmp_path, ca
 
 
 def test_a_name_trl_never_had_still_raises(tmp_path):
-    """The retirement table must not become a way to swallow typos."""
     Trainer, config_class = _wrapped_recording()
     config = config_class(output_dir = str(tmp_path), report_to = [])
 
@@ -481,8 +471,6 @@ def test_a_name_trl_never_had_still_raises(tmp_path):
 
 
 def test_a_variadic_trainer_receives_a_name_the_table_does_not_know(tmp_path):
-    """A trainer declaring `**kwargs` opted into arbitrary names, so deliver."""
-
     class _Variadic(_RecordingTrainer):
         def __init__(
             self,
@@ -504,8 +492,6 @@ def test_a_variadic_trainer_receives_a_name_the_table_does_not_know(tmp_path):
 
 
 def test_a_trainer_whose_config_parameter_is_not_called_args_does_not_KeyError(tmp_path):
-    """`discard`, not `remove`: this used to raise KeyError."""
-
     class _OddlyNamed:
         def __init__(
             self,
@@ -533,8 +519,7 @@ def test_trainer_kwargs_still_go_to_the_trainer(tmp_path):
 
 
 def test_auto_packing_wraps_inside_the_backwards_compatible_wrapper():
-    """Auto-packing reads packing off the config to block VLMs, collators and the blocklist, so it
-    must wrap first to see the moved value; wrapped last, the block is undone right after."""
+    """Auto-packing must wrap first to see packing moved onto the config."""
     for node in ast.walk(ast.parse(SRC)):
         if isinstance(node, ast.FunctionDef) and node.name == "_patch_trl_trainer":
             body = ast.get_source_segment(SRC, node)
@@ -548,8 +533,7 @@ def test_auto_packing_wraps_inside_the_backwards_compatible_wrapper():
 
 
 def test_auto_packing_failure_still_leaves_the_wrapper_installed():
-    """Going first, a raise here would skip the wrapping loop and drop pre-0.13
-    compatibility, so the call has to be guarded."""
+    """A raise here would skip the wrapping loop and drop pre-0.13 compatibility."""
     for node in ast.walk(ast.parse(SRC)):
         if isinstance(node, ast.FunctionDef) and node.name == "_patch_trl_trainer":
             guarded = any(
@@ -563,8 +547,6 @@ def test_auto_packing_failure_still_leaves_the_wrapper_installed():
 
 
 def test_a_plain_training_arguments_keeps_the_moved_kwargs(tmp_path):
-    """Plain TrainingArguments plus SFT kwargs: trl rebuilds via SFTConfig(**args.to_dict()), which
-    drops attributes set on args, so packing, text field and length must survive."""
     from transformers import TrainingArguments
 
     Trainer, config_class = _wrapped_recording()
@@ -580,7 +562,6 @@ def test_a_plain_training_arguments_keeps_the_moved_kwargs(tmp_path):
 
     seen = trainer.args
     if not isinstance(seen, config_class):
-        # What trl's SFTTrainer does with a plain TrainingArguments.
         rebuilt = seen.to_dict()
         rebuilt["hub_token"] = seen.hub_token
         seen = config_class(**rebuilt)
@@ -589,9 +570,32 @@ def test_a_plain_training_arguments_keeps_the_moved_kwargs(tmp_path):
     assert seen.output_dir == str(tmp_path)
 
 
+def test_a_positional_plain_training_arguments_is_rebuilt_like_a_keyword_one(tmp_path):
+    from transformers import TrainingArguments
+
+    Trainer, config_class = _wrapped_recording()
+    plain = TrainingArguments(
+        output_dir = str(tmp_path), report_to = [], learning_rate = 3e-4, hub_token = "t"
+    )
+    trainer = Trainer(_Bare(), plain, "DS", packing = True)
+
+    assert isinstance(trainer.args, config_class)
+    assert (trainer.args.learning_rate, trainer.args.hub_token, trainer.args.packing) == (
+        3e-4,
+        "t",
+        True,
+    )
+    assert trainer.train_dataset == "DS"
+    with pytest.raises(TypeError):
+        Trainer(_Bare(), plain, args = plain)
+
+    config = config_class(output_dir = str(tmp_path), report_to = [])
+    assert Trainer(_Bare(), config, "DS").args is config
+    assert Trainer(_Bare(), None, "DS").args is None
+
+
 def test_an_instance_of_the_displaced_trl_config_is_not_rebuilt(tmp_path):
-    """Unsloth swaps each trl config for a subclass; a config built from the pristine class before
-    that swap must keep the identity path. Rebuilding a GRPOConfig re-raises its post-init checks."""
+    """Displaced trl configs are not rebuilt; GRPOConfig rebuilds re-raise post-init checks."""
     pristine = _sft_config()
 
     class Patched(pristine):

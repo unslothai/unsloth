@@ -5,8 +5,7 @@ import { isTauri } from "@/lib/api-base";
 import { browserPanelAvailable } from "../panel-availability";
 import { useBrowserAgentStore } from "./agent-store";
 
-/** The browser tools (core/inference/browser_agent.py). This tab runs them, so a turn that offers
- *  them must keep its stream to this tab. */
+/** Turns offering these must stream in this tab. */
 export const BROWSER_AGENT_TOOLS = [
   "browser_navigate",
   "browser_snapshot",
@@ -23,14 +22,12 @@ export const BROWSER_AGENT_TOOLS = [
   "browser_edit_file",
 ] as const;
 
-/** Captured from the panel without a prompt only in the desktop app; the server keeps it for vision models. */
 export const BROWSER_SCREENSHOT_TOOL = "browser_screenshot";
 
 export const BROWSER_HISTORY_TOOL = "browser_history";
 
 export const BROWSER_SCRIPT_TOOL = "browser_evaluate";
 
-/** The browser tools to offer this turn: none unless the Browser tool is on and the panel can show. */
 export function browserAgentToolsForTurn(): string[] {
   const { enabled, historyAccess, scriptAccess } = useBrowserAgentStore.getState();
   if (!enabled || !browserPanelAvailable()) return [];

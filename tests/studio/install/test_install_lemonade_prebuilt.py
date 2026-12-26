@@ -1,17 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test archive integrity, atomic installation, reuse and FastFlowLM pins with a local server.
-
-Since #18554 the default install path downloads the pinned FastFlowLM directly, with no Lemonade;
-UNSLOTH_NPU_LEMONADE=1 keeps the lemond path. Both are covered here, each pinned explicitly, so a
-change of default can never leave one of them tested against the other's assets."""
-
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tarfile
 import threading
@@ -27,6 +22,20 @@ if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
 import install_lemonade_prebuilt as lp  # noqa: E402
+
+
+def test_installer_imports_without_the_studio_backend_on_sys_path():
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); import install_lemonade_prebuilt",
+            str(STUDIO_DIR),
+        ],
+        check = True,
+    )
 
 
 def _archive(directory: Path, key: str) -> Path:
@@ -69,16 +78,34 @@ def _flm_archive(directory: Path, key: str) -> Path:
     return path
 
 
+def test_custom_lemonade_uses_local_archive_and_preserves_backend_versions(tmp_path, monkeypatch):
+    key = lp.host_asset_key()
+    if key is None:
+        pytest.skip("no Lemonade build for this platform")
+    archive = _archive(tmp_path, key)
+    root = tmp_path / "runtime"
+    monkeypatch.setenv("UNSLOTH_LEMONADE_ARCHIVE", str(archive))
+    monkeypatch.setattr(lp, "_download", lambda *a, **kw: pytest.fail("unexpected download"))
+
+    binary = lp.install(root)
+    assert binary == lp.install(root) == lp.installed_lemond(root)
+    assert binary.parent.parent == root
+    versions = json.loads((binary.parent / "resources" / "backend_versions.json").read_text())
+    assert versions["flm"]["npu"] == "v0.0.1"
+
+    archive.write_bytes(archive.read_bytes() + b"\0")
+    assert lp.installed_lemond(root) is None
+    assert binary.is_file()
+
+
 @pytest.fixture
 def lemond_path(monkeypatch):
-    """Opt in to the lemond install path (the default runs FastFlowLM directly)."""
     monkeypatch.setenv("UNSLOTH_NPU_LEMONADE", "1")
     assert lp.direct_flm() is False
 
 
 @pytest.fixture
 def direct_path(monkeypatch):
-    """The default install path: the pinned FastFlowLM, no Lemonade."""
     monkeypatch.delenv("UNSLOTH_NPU_LEMONADE", raising = False)
     assert lp.direct_flm() is True
 

@@ -153,8 +153,14 @@ function generalTab(initialToken: string) {
       setSpellCheck: noop,
       useSpellCheck: () => true,
     },
+    "@/lib/temperature-unit": {
+      TEMPERATURE_UNIT_STORAGE_KEY: "unsloth_temperature_unit",
+      setTemperatureUnit: noop,
+      useTemperatureUnit: () => "C",
+    },
     "@/lib/time-format": {
       TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
+      TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",
       setTimeFormat: noop,
       useTimeFormat: () => "system",
     },
@@ -164,6 +170,9 @@ function generalTab(initialToken: string) {
     },
     "lucide-react": componentStub,
     "@/lib/tick-icon": { Tick02Icon: {} },
+    "@/lib/llama-cpp-name": {
+      UNSLOTH_LLAMA_CPP_NAME: "Unsloth optimized llama.cpp",
+    },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": new Proxy({}, { get: () => ({}) }),
     "@/lib/folder-icons": new Proxy({}, { get: () => ({}) }),
@@ -193,6 +202,10 @@ function generalTab(initialToken: string) {
       loadTrayIconVisible: noop,
       updateTrayIconVisible: noop,
     },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
+    },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,
@@ -209,10 +222,12 @@ function generalTab(initialToken: string) {
     },
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
+    "../components/desktop-port-row": componentStub,
     "../components/desktop-repair-control": componentStub,
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
     "../components/language-select": componentStub,
+    "../components/time-zone-select": componentStub,
     "../components/download-speed-limit-row": componentStub,
     "../components/download-transport-row": componentStub,
     "../components/developer-mode-section": componentStub,
@@ -222,7 +237,9 @@ function generalTab(initialToken: string) {
     "../components/notification-frequency-select": componentStub,
     "../components/settings-row": componentStub,
     "../components/settings-section": componentStub,
+    "../components/spellcheck-language-row": componentStub,
     "../components/studio-version-section": componentStub,
+    "../use-desktop-app-version": { useDesktopAppVersion: noop },
     "../hooks/use-desktop-boolean-setting": {
       useDesktopBooleanSetting: () => ({
         error: null,

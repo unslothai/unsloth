@@ -159,7 +159,7 @@ def test_a_gguf_export_with_q4nx_deeper_than_the_npu_scan_registers_its_save_fol
     save = exports_root().joinpath(*depth)
     calls = []
 
-    async def supported():
+    async def supported(*_args, **_kwargs):
         return None
 
     async def to_thread(fn, *args, **kwargs):

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2): `generate` after torchao's QATConfig(step = "convert").
-
-The QAT notebooks train a LoRA model with FakeQuantizedLinear layers, then call
-`quantize_(model, QATConfig(step = "convert"))`, which swaps each FakeQuantizedLinear for a new
-nn.Linear holding the same (sharded) Parameter, then `model.generate(...)`. FSDP2's FSDPParam still
-points at the dropped modules, so the gather wrote the full weights there and the live nn.Linear
-kept its DTensor shard: "aten.mm.default: got mixed torch.Tensor and DTensor". The unsharded
-context now rebinds FSDP2 to the swapped-in modules; greedy tokens must equal one process."""
+"""convert swaps in new nn.Linear modules, so FSDP2 must be rebound to them before generate."""
 
 import multiprocessing
 import os
@@ -100,7 +93,6 @@ def _case(native):
         res["tokens"] = _greedy(model)
     except Exception as exc:
         res["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-    # Resharded on exit: every swapped-in Linear holds its DTensor shard again.
     res["weights_sharded_after"] = all(
         isinstance(m.weight, DTensor)
         for name, m in model.named_modules()

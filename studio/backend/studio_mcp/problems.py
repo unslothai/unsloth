@@ -17,7 +17,6 @@ from core.inference.ensure_model import PAGES
 
 PROBLEM_HEADER = "x-unsloth-problem"
 _CODE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
-# Fields the tag repeats, per code: the rest stay in the message.
 TAG_FIELDS = {
     "not_loaded": ("kind",),
     "needs_user_load": ("kind", "page"),
@@ -32,9 +31,8 @@ WHAT = {
     "image": "image model",
     "video": "video model",
 }
-# load_model's kind for each not_loaded kind; a music model loads as tts.
 LOAD_KINDS = {"tts": "tts", "audio": "tts", "stt": "stt", "image": "image", "video": "video"}
-# multi_model_always names the slot as the arbiter does (chat); unload_model calls it llm.
+# unload_model's llm is chat in multi_model_always.
 UNLOAD_KINDS = {"chat": "llm", "audio": "audio", "image": "image", "video": "video"}
 
 _UPDATE_AUDIO_RUNTIME = (
@@ -78,9 +76,23 @@ def caller_tools() -> frozenset[str]:
         profile = current_caller().profile
     except RuntimeError:
         profile = AGENT
-    # A hint must not name a tool the access middleware refuses; cached, so cheap on the loop.
+    # A hint must not name a tool the access middleware refuses.
     disabled = mcp_access.disabled_tools()
     return frozenset() if disabled is None else surface(profile) - disabled
+
+
+def loads_kind(kind: Optional[str], tools: frozenset[str]) -> bool:
+    """Whether the caller's load_model takes ``kind`` (a chat loads only image, video and speech-to-text)."""
+    if "load_model" not in tools:
+        return False
+    from studio_mcp.caller import current_caller
+
+    try:
+        allowed = current_caller().profile.load_kinds
+    except RuntimeError:
+        return True
+    load_kind = "llm" if kind in (None, "llm", "chat") else LOAD_KINDS.get(kind, kind)
+    return allowed is None or load_kind in allowed
 
 
 def _ask_user_load(kind: str, model: Optional[str] = None) -> str:
@@ -99,18 +111,36 @@ def download_hint(kind: str, model: Optional[str], tools: frozenset[str]) -> str
 
 
 def load_hint(kind: str, tools: frozenset[str]) -> str:
-    if "load_model" not in tools:
+    if not loads_kind(kind, tools):
         return _ask_user_load(kind)
     if kind in ("llm", "chat"):
         return "Load a chat model with load_model first; list_models shows the downloaded ones."
     load_kind = LOAD_KINDS.get(kind, kind)
     article = "an" if WHAT.get(kind, "model")[0] in "aeiou" else "a"
+    if _catalog_only():
+        listed = (
+            "list_models(source='catalog')"
+            if "list_models" in tools
+            else "the Unsloth Studio catalog"
+        )
+        return (
+            f"Load {article} {WHAT.get(kind, 'model')} with load_model(model=<its id in {listed}>) "
+            "first."
+        )
     return f"Load {article} {WHAT.get(kind, 'model')} with load_model(kind='{load_kind}') first."
+
+
+def _catalog_only() -> bool:
+    from studio_mcp.caller import current_caller
+    try:
+        return current_caller().profile.catalog_only
+    except RuntimeError:
+        return False
 
 
 def unload_hint(kind: Optional[str], tools: frozenset[str]) -> str:
     unload = UNLOAD_KINDS.get(kind or "")
-    if "unload_model" in tools:
+    if "unload_model" in tools and (unload is None or loads_kind(unload, tools | {"load_model"})):
         if unload is None:
             return (
                 "Call unload_model(kind=…) for the model it names to free the GPU; "
@@ -137,7 +167,6 @@ def hint(problem: Problem, tools: frozenset[str]) -> Optional[str]:
     if problem.code == "not_loaded":
         return load_hint(kind or "llm", tools)
     if problem.code == "needs_user_load":
-        # The route's message already says what the user must do and why.
         return None
     if problem.code == "needs_download":
         return download_hint(kind or "llm", problem.fields.get("model"), tools)
@@ -154,7 +183,7 @@ def audio_hint(code: str, smaller_variants: list[str], tools: frozenset[str]) ->
         return _UPDATE_AUDIO_RUNTIME
     if code == "file_incomplete":
         return "Download the model again, or load another variant."
-    loads = "load_model" in tools
+    loads = loads_kind("tts", tools)
     if code == "runtime_stopped":
         if loads:
             return (

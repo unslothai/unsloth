@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frozen base linears in fp8 e4m3, quantized once; backward returns only grad_x, so x is not saved.
-
-grad_x needs the weight column-major (fp8 GEMMs take the reduction dim contiguous on both operands), which the
-row-major forward copy is not. ``Fp8BackwardWeights`` keeps those column-major copies while they fit its budget
-(planned from the room the checkpointing budget leaves after step 1); without room each backward makes it again, as
-before (with a tiled transpose). Same tensor either way, so grad_x is bit-identical. Only a trainer that plans the
-budget turns it on (``active``); ``UNSLOTH_DIFFUSION_FP8_BWD_CACHE=0`` keeps the inline copy."""
-
 import os
 import sys
 
@@ -71,8 +63,7 @@ def _transpose_kernel():
 
 
 def _column_major(q):
-    """``q`` [out, in] row-major as the same values column-major. aten's strided copy is several times slower than
-    a tiled transpose for 1-byte elements (the compiled graph used to get inductor's tiled one)."""
+    """aten's strided copy is several times slower than a tiled transpose for 1-byte elements."""
     if (
         q.is_cuda
         and q.dim() == 2
@@ -94,25 +85,22 @@ def _column_major(q):
 
 
 class Fp8BackwardWeights:
-    """Column-major copies of frozen fp8 weights for grad_x, kept while they fit in ``budget`` bytes."""
-
     def __init__(self):
-        # Set by the trainer before its first step: the backward then looks the copy up (traced in on step 1, so
-        # this is read once per compiled graph); off, it copies inline as before.
+        # The trainer must set this before its first step: it is read once per compiled graph.
         self.active = False
         self.budget = 0
         self.used = 0
-        # data_ptr -> (source weight, column-major copy); the entry holds the source, so its storage (and the key)
-        # cannot be freed and reused by another tensor while the entry lives.
+        # data_ptr -> (source, column-major copy); holding the source keeps its data_ptr from being reused.
         self.entries: dict = {}
         self.hits = 0
         self.misses = 0
 
-    @staticmethod
-    def enabled() -> bool:
-        return (
-            os.environ.get("UNSLOTH_DIFFUSION_FP8_BWD_CACHE", "") or "1"
-        ).strip().lower() not in (
+    ENV = "UNSLOTH_DIFFUSION_FP8_BWD_CACHE"
+    STAT_PREFIX = "fp8_bwd"
+
+    @classmethod
+    def enabled(cls) -> bool:
+        return (os.environ.get(cls.ENV, "") or "1").strip().lower() not in (
             "0",
             "false",
             "off",
@@ -144,12 +132,13 @@ class Fp8BackwardWeights:
         return qcm
 
     def stats(self) -> dict:
+        p = self.STAT_PREFIX
         return {
-            "fp8_bwd_cached_gib": round(self.used / (1 << 30), 3),
-            "fp8_bwd_budget_gib": round(self.budget / (1 << 30), 3),
-            "fp8_bwd_layers": len(self.entries),
-            "fp8_bwd_hits": self.hits,
-            "fp8_bwd_misses": self.misses,
+            f"{p}_cached_gib": round(self.used / (1 << 30), 3),
+            f"{p}_budget_gib": round(self.budget / (1 << 30), 3),
+            f"{p}_layers": len(self.entries),
+            f"{p}_hits": self.hits,
+            f"{p}_misses": self.misses,
         }
 
 
@@ -157,8 +146,7 @@ BACKWARD_WEIGHTS = Fp8BackwardWeights()
 
 
 def fp8_backward_vram_handler(cache: Fp8BackwardWeights = BACKWARD_WEIGHTS, room = None):
-    """lend_vram: give the copies back before another Studio load, keep making them per backward until returned.
-    ``room()`` caps the returned budget (a step-down or the new load since the lend leaves less)."""
+    """Gives the copies back while VRAM is lent; ``room()`` caps the budget restored on return."""
     lent = {"budget": 0}
 
     def handle(kind: str) -> dict:
@@ -183,11 +171,11 @@ def fp8_backward_vram_handler(cache: Fp8BackwardWeights = BACKWARD_WEIGHTS, room
     return handle
 
 
-def _define_grad_input_op():
-    # Opaque to the compiler, so the cache lookup runs on every backward and a cache change never recompiles.
-    name = "unsloth_studio::frozen_fp8_grad_input"
+def _define_grad_input_op(op = "frozen_fp8_grad_input", cached = True):
+    # Opaque to the compiler: the cache lookup runs every backward and cache changes never recompile.
+    name = f"unsloth_studio::{op}"
     try:
-        return getattr(torch.ops.unsloth_studio, "frozen_fp8_grad_input")
+        return getattr(torch.ops.unsloth_studio, op)
     except (AttributeError, RuntimeError):
         pass
 
@@ -197,7 +185,7 @@ def _define_grad_input_op():
     def grad_input(gq: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
         # Looked up per call, so a reloaded module still serves its own cache.
         m = sys.modules[module]
-        return m._unit_scaled_mm(gq, m.BACKWARD_WEIGHTS.get(q))
+        return m._unit_scaled_mm(gq, m.BACKWARD_WEIGHTS.get(q) if cached else m._column_major(q))
 
     @grad_input.register_fake
     def _(gq, q):
@@ -208,44 +196,54 @@ def _define_grad_input_op():
 
 try:
     _grad_input_mm = _define_grad_input_op()
+    # A block-swapped weight's ring slot is reused, so its data_ptr is no identity: never cache its copy.
+    _grad_input_mm_uncached = _define_grad_input_op("frozen_fp8_grad_input_uncached", cached = False)
 except Exception:  # noqa: BLE001 -- a torch without torch.library.custom_op keeps the inline copy
-    _grad_input_mm = None
+    _grad_input_mm = _grad_input_mm_uncached = None
 
 
 @torch._dynamo.allow_in_graph  # as torchao's float8 matmul: inlining the Function trips a dynamo freevar assert
 class _FrozenFp8MM(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x2d, q, s_row, out_dtype):
+    def forward(
+        ctx,
+        x2d,
+        q,
+        s_row,
+        out_dtype,
+        swapped = False,
+    ):
         xq, sx = _rowwise_quant(x2d)
         y = (_unit_scaled_mm(xq, q.t()).float() * (sx * s_row)).to(out_dtype)
         ctx.save_for_backward(q, s_row)
         ctx.x_dtype = x2d.dtype
+        ctx.swapped = swapped
         return y
 
     @staticmethod
     def backward(ctx, gy):
         if not ctx.needs_input_grad[0]:
-            return None, None, None, None
+            return None, None, None, None, None
         q, s_row = ctx.saved_tensors
-        # The weight scale sits on the reduction dim of grad_y @ W, so it folds into grad_y; mat2 must be column-major.
+        # _scaled_mm needs a row-major mat1; a transposed upstream op can hand back a column-major grad_y.
+        gy = gy.contiguous()
+        # The weight scale is on grad_y @ W's reduction dim, so it folds into grad_y; mat2 must be column-major.
         gq, sg = _rowwise_quant(gy.float() * s_row)
         if BACKWARD_WEIGHTS.active and _grad_input_mm is not None:
-            gx = _grad_input_mm(gq, q).float() * sg
+            op = _grad_input_mm_uncached if ctx.swapped else _grad_input_mm
+            gx = op(gq, q).float() * sg
         else:
             gx = _unit_scaled_mm(gq, q.t().contiguous().t()).float() * sg
-        return gx.to(ctx.x_dtype), None, None, None
+        return gx.to(ctx.x_dtype), None, None, None, None
 
 
 class FrozenFp8Linear(nn.Module):
-    """A frozen nn.Linear (a PEFT LoRA base_layer) with an fp8 weight; in / out features must be 16-aligned."""
-
     def __init__(self, linear: nn.Linear):
         super().__init__()
         out_f, in_f = linear.weight.shape
         if in_f % 16 or out_f % 16:
             raise ValueError(f"fp8 needs 16-aligned dims, got {out_f}x{in_f}")
         self.in_features, self.out_features = in_f, out_f
-        # A Linear loaded from a hosted fp8 checkpoint carries its per-row codes already (diffusion_fp8_prequant).
         pre = getattr(linear, "_studio_fp8_prequant", None)
         q, s = pre if pre is not None else _quantize_weight(linear.weight.detach())
         self.register_buffer("weight", q)
@@ -258,7 +256,14 @@ class FrozenFp8Linear(nn.Module):
         if torch.is_autocast_enabled(x.device.type):
             x = x.to(torch.get_autocast_dtype(x.device.type))
         shape = x.shape
-        y = _FrozenFp8MM.apply(x.reshape(-1, shape[-1]), self.weight, self.weight_scale, x.dtype)
+        y = _FrozenFp8MM.apply(
+            x.reshape(-1, shape[-1]).contiguous(),
+            self.weight,
+            self.weight_scale,
+            x.dtype,
+            # Set by diffusion_block_swap when the weight streams through a ring slot.
+            bool(getattr(self, "_studio_swapped_weight", False)),
+        )
         y = y.reshape(*shape[:-1], self.out_features)
         return y if self.bias is None else y + self.bias.to(y.dtype)
 
@@ -266,9 +271,12 @@ class FrozenFp8Linear(nn.Module):
         return f"in_features={self.in_features}, out_features={self.out_features}, fp8"
 
 
-def convert_frozen_fp8(model: nn.Module, names) -> tuple[int, int]:
-    """Swap each frozen nn.Linear in ``names`` for FrozenFp8Linear one at a time (bounds peak memory); a layer that
-    fails stays bf16 rather than raising mid-conversion. Returns (converted, failed)."""
+def convert_frozen_fp8(
+    model: nn.Module,
+    names,
+    device = None,
+) -> tuple[int, int]:
+    """Converts one at a time to bound peak memory; a failed layer stays bf16. Returns (converted, failed)."""
     done = failed = 0
     for fqn in sorted(names):
         parent_name, _, child = fqn.rpartition(".")
@@ -276,8 +284,13 @@ def convert_frozen_fp8(model: nn.Module, names) -> tuple[int, int]:
         old = getattr(parent, child)
         if type(old) is not nn.Linear or old.weight.requires_grad:
             continue
+        if device is not None and old.weight.device.type == "cpu":
+            old.to(device)
         try:
             new = FrozenFp8Linear(old)
+        except torch.cuda.OutOfMemoryError:
+            # The caller must see a base that ran out of memory partway.
+            raise
         except (RuntimeError, ValueError):
             failed += 1
             continue

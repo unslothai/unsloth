@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Desktop launches need the ROCm env: shell_path::fix_path keeps only PATH from the login shell."""
-
 from __future__ import annotations
 
 import os
@@ -17,12 +15,11 @@ from utils import desktop_shell_env as dse
 
 @pytest.fixture
 def linux(monkeypatch):
-    """Pin sys.platform to linux: off Linux the module returns early, so tests would assert nothing."""
+    """Off Linux the module returns early, so the tests would assert nothing."""
     monkeypatch.setattr(dse.sys, "platform", "linux")
 
 
 def desktop(**extra) -> dict:
-    """An environment as the desktop app hands it over: marked, and ROCm-empty."""
     return {dse.DESKTOP_MANAGED_ENV: "1", **extra}
 
 
@@ -185,7 +182,6 @@ def test_a_cpu_node_is_not_a_gpu():
 
 
 def _shim(tmp_path, rc_body: str):
-    """A stand-in login shell: sources an rc file, then runs the -c command."""
     rc = tmp_path / "rc.sh"
     rc.write_text(rc_body, encoding = "utf-8")
     shim = tmp_path / "shell.sh"
@@ -198,8 +194,7 @@ def _shim(tmp_path, rc_body: str):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "no POSIX shell on Windows")
 def test_a_background_job_in_the_rc_neither_stalls_nor_loses_the_environment(tmp_path):
-    """A background job in the rc must not cost the whole timeout; the child inherits stdout, so a
-    pipe capture waits for it, not for the shell."""
+    """The child inherits stdout, so a pipe capture waits for the background job."""
     shell = _shim(tmp_path, "sleep 45 &\nexport ROCM_PATH=/opt/rocm\n")
     started = time.monotonic()
     env = dse.read_login_shell_env(shell = shell, timeout = 15.0)
@@ -220,7 +215,6 @@ def _wait_for_exit(pid: int, seconds: float = 5.0) -> bool:
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "no POSIX shell on Windows")
 def test_a_successful_read_still_takes_the_shells_children_with_it(tmp_path):
-    """The shell exits cleanly, so nothing raises: its children still must go."""
     pidfile = tmp_path / "child.pid"
     shell = _shim(tmp_path, f"sleep 300 &\necho $! > {pidfile}\nexport ROCM_PATH=/opt/rocm\n")
     assert dse.read_login_shell_env(shell = shell).get("ROCM_PATH") == "/opt/rocm"
@@ -232,7 +226,6 @@ def test_a_successful_read_still_takes_the_shells_children_with_it(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "no POSIX shell on Windows")
 def test_the_timeout_takes_the_shells_children_with_it(tmp_path):
-    """A hung shell must not leave its children running, once per launch."""
     pidfile = tmp_path / "child.pid"
     shell = _shim(tmp_path, f"sleep 300 &\necho $! > {pidfile}\nsleep 300\n")
     assert dse.read_login_shell_env(shell = shell, timeout = 2.0) == {}
@@ -244,7 +237,6 @@ def test_the_timeout_takes_the_shells_children_with_it(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "no POSIX shell on Windows")
 def test_a_value_the_filesystem_allows_but_utf8_does_not_round_trips(tmp_path):
-    """A path carrying a non-UTF-8 byte must arrive as those bytes."""
     shell = _shim(tmp_path, "export ROCM_PATH=\"$(printf '/opt/rocm\\377')\"\n")
     env = dse.read_login_shell_env(shell = shell)
     assert os.fsencode(env["ROCM_PATH"]) == b"/opt/rocm\xff"
@@ -274,7 +266,6 @@ def test_an_override_the_install_can_serve_is_imported(linux, monkeypatch):
 
 
 def test_an_install_that_is_not_single_arch_arbitrates_nothing(linux, monkeypatch):
-    """No marker means generic or multi-arch wheels, which contradict no override."""
     _shell_with_the_reporters_override(monkeypatch)
     imported = dse.import_rocm_env_from_login_shell(environ = desktop())
     assert imported["HSA_OVERRIDE_GFX_VERSION"] == "11.0.0"
@@ -297,7 +288,7 @@ def test_an_install_that_is_not_single_arch_arbitrates_nothing(linux, monkeypatc
     ],
 )
 def test_the_override_parser_matches_the_cli(value, expected):
-    """One arbiter, two processes: a launch must not depend on which saw it first."""
+    """The CLI and the backend must parse the override identically."""
     import unsloth_cli.commands.studio as studio_cli
 
     assert dse.override_gfx_arch(value) == expected
@@ -305,12 +296,10 @@ def test_the_override_parser_matches_the_cli(value, expected):
 
 
 def test_an_unreadable_override_is_not_ours_to_drop():
-    """The CLI guard leaves a value it cannot parse alone, so this must too."""
     assert dse.override_contradicts_install("not-a-version", "gfx1151") is False
 
 
 def test_the_cli_and_this_module_name_the_same_marker():
-    """Two files, one contract: a rename on either side must fail here."""
     import unsloth_cli.commands.studio as studio_cli
     assert studio_cli.ROCM_INSTALLED_ARCH_ENV == dse.ROCM_INSTALLED_ARCH_ENV
 

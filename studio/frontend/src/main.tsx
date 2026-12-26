@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// First, so all modules read OS languages.
+import "./i18n/system-languages";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -22,6 +24,7 @@ import {
   applyReasoningRowContainment,
   watchReasoningRowContainmentOverride,
 } from "./components/assistant-ui/reasoning-row-containment";
+import { watchFormulaCopy } from "./components/assistant-ui/thread-fast-copy";
 import { fetchDeviceType } from "./config/env";
 import { refreshSession } from "./features/auth/api";
 import {
@@ -40,10 +43,12 @@ import {
   shortcutOwningBinding,
   useKeyboardShortcutsStore,
 } from "./features/settings/stores/keyboard-shortcuts-store";
+import { syncBrowserThemeColor } from "./features/settings/stores/theme-store";
 import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
 import { watchClosingDialogFocus } from "./lib/closing-dialog-focus";
+import { watchDesktopEditHistory } from "./lib/desktop-edit-history";
 import { watchDesktopFullscreen } from "./lib/desktop-fullscreen";
 import { setHubSessionRefresh } from "./lib/hf-endpoint";
 import { watchInputModality } from "./lib/input-modality";
@@ -56,6 +61,7 @@ import { trustSurfaceRegistry } from "./lib/surface-registry";
 import { watchTimeFormat } from "./lib/time-format";
 
 markAppSessionStart();
+syncBrowserThemeColor();
 setHubSessionRefresh(refreshSession);
 
 const startPath = window.location.pathname;
@@ -72,7 +78,6 @@ const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("Root element not found");
 }
-// Everything rendered into the root that a shortcut check looks for registers itself.
 trustSurfaceRegistry(rootElement);
 const root = createRoot(rootElement);
 
@@ -93,8 +98,19 @@ if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
 }
 
-// WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
-// Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  watchDesktopEditHistory(
+    window,
+    document,
+    (chord) =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        chord,
+      ) !== null,
+  );
+}
+
+// Explicit yes only: older shells don't answer and keep shadows.
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
   loadGpuRendering().then(
     (status) => {
@@ -104,6 +120,9 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
       if (status.legacyCompositor) {
         document.documentElement.classList.add("webkit-legacy-compositor");
       }
+      if (status.compositingOff) {
+        document.documentElement.classList.add("webkit-no-compositing");
+      }
     },
     () => undefined,
   );
@@ -111,9 +130,14 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 
 if (uaLower.includes("windows")) {
   document.documentElement.classList.add("client-windows");
+  if (isTauri) {
+    void import("./lib/elevated-file-picker")
+      .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
+      .catch(() => undefined);
+  }
 }
 
-// Must run before the first render: arming the containment rule late relayouts the first thread.
+// Arming containment after first render relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -125,15 +149,16 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before any panel group mounts: their document pointer listeners then never change WebKit's page-wide set.
+// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
 
 watchSpellCheck(window);
 watchTimeFormat(window);
+watchFormulaCopy(document);
 
-// The macOS app types a control character for a key the page leaves unhandled (#14764).
+// The macOS app types a control character for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -177,7 +202,6 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
 
 fetchDeviceType().catch(() => undefined);
 
-// Desktop signs in after its backend starts, so its gate owns reconciliation.
 if (
   !isTauri &&
   hasSettledAuthSession() &&

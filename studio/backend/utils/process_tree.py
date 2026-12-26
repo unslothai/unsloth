@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Descendants of one process from /proc/<pid>/task/<tid>/children, so /api/system polls skip
-psutil's recursive children(), which reads every process on the host (~180 ms at ~10k processes)."""
-
 import os
 import sys
 from typing import Optional
@@ -12,13 +9,11 @@ _PROC = "/proc"
 
 
 def linux_descendant_pids(pid: int) -> Optional[list[int]]:
-    """Every descendant of ``pid``, or None (not Linux, no CONFIG_PROC_CHILDREN, root gone, any error)
-    so the caller asks psutil. Exited descendants are skipped, as psutil skips them."""
+    """None means the caller must ask psutil."""
     if not sys.platform.startswith("linux"):
         return None
     try:
         root_tasks = os.listdir(f"{_PROC}/{pid}/task")
-        # Unsupported kernel: the file is absent for a live task.
         if not root_tasks or not os.path.exists(f"{_PROC}/{pid}/task/{root_tasks[0]}/children"):
             return None
         found: list[int] = []
@@ -35,8 +30,7 @@ def linux_descendant_pids(pid: int) -> Optional[list[int]]:
                     with open(f"{_PROC}/{parent}/task/{tid}/children", "rb") as handle:
                         listed = handle.read().split()
                 except (FileNotFoundError, ProcessLookupError):
-                    # A thread that exits mid-walk reparents its live children to a sibling task whose
-                    # file may already be read, so this walk could miss them: psutil answers instead.
+                    # Exiting threads reparent children, which a walk may miss.
                     return None
                 for raw in listed:
                     child = int(raw)

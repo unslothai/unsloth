@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors timings: each stamp syncs the accelerator so it times compute, not kernel dispatch."""
-
 import pytest
 import torch
 
@@ -18,6 +16,11 @@ try:
     from core.inference.inference import InferenceBackend
 except ImportError:
     InferenceBackend = None
+
+try:
+    from core.inference.orchestrator import _summed_tool_loop_stats
+except ImportError:
+    _summed_tool_loop_stats = None
 
 
 def test_windows_are_none_until_generation_is_measured():
@@ -47,7 +50,6 @@ def test_prefill_boundary_stamps_once_so_decode_steps_do_not_move_it():
 
 
 def test_both_stamps_wait_for_the_accelerator(monkeypatch):
-    """Stamps must sync the accelerator, or a still-queued forward pass times dispatch, not prefill."""
     synced = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: synced.append(device))
 
@@ -61,8 +63,6 @@ def test_both_stamps_wait_for_the_accelerator(monkeypatch):
 
 
 def test_a_faulting_device_wait_still_produces_timings(monkeypatch):
-    """An async CUDA fault raised in the stamp must not strand the streamer or kill the worker thread."""
-
     def _boom(device = None):
         raise RuntimeError("CUDA error: device-side assert triggered")
 
@@ -99,7 +99,7 @@ def test_a_run_that_never_reached_prefill_reports_no_prompt_window():
 def test_timings_carry_llama_server_field_names_and_rates():
     timings = build_generation_timings(
         prompt_n = 400,
-        predicted_n = 50,
+        predicted_n = 51,
         prompt_ms = 200.0,
         predicted_ms = 2000.0,
     )
@@ -107,11 +107,83 @@ def test_timings_carry_llama_server_field_names_and_rates():
     assert timings["prompt_ms"] == pytest.approx(200.0)
     assert timings["prompt_per_second"] == pytest.approx(2000.0)
     assert timings["prompt_per_token_ms"] == pytest.approx(0.5)
-    assert timings["predicted_n"] == 50
+    assert timings["predicted_n"] == 51
     assert timings["predicted_ms"] == pytest.approx(2000.0)
     assert timings["predicted_per_second"] == pytest.approx(25.0)
     assert timings["predicted_per_token_ms"] == pytest.approx(40.0)
     assert timings["cache_n"] == 0
+
+
+@pytest.mark.parametrize("tokens", [1, 2, 5, 100])
+def test_decode_rate_counts_the_tokens_after_the_first(tokens):
+    timings = build_generation_timings(
+        prompt_n = 10,
+        predicted_n = tokens,
+        prompt_ms = 30.0,
+        predicted_ms = (tokens - 1) * 10.0 or 0.02,
+    )
+    assert timings["predicted_n"] == tokens
+    if tokens == 1:
+        assert "predicted_per_second" not in timings
+        assert "predicted_per_token_ms" not in timings
+    else:
+        assert timings["predicted_per_second"] == pytest.approx(100.0)
+        assert timings["predicted_per_token_ms"] == pytest.approx(10.0)
+
+
+@pytest.mark.skipif(_summed_tool_loop_stats is None, reason = "backend stack not installed")
+def test_a_tool_loop_keeps_the_decode_rate_of_its_turns():
+    def turn(tokens, step_ms):
+        return {
+            "usage": {"prompt_tokens": 10, "completion_tokens": tokens},
+            "timings": build_generation_timings(
+                prompt_n = 10,
+                predicted_n = tokens,
+                prompt_ms = 30.0,
+                predicted_ms = (tokens - 1) * step_ms or 0.02,
+            ),
+        }
+
+    total = None
+    for tokens in (5, 1, 3):
+        total = _summed_tool_loop_stats(total, turn(tokens, 10.0))
+    assert total["timings"]["predicted_n"] == 9
+    assert total["timings"]["predicted_per_second"] == pytest.approx(100.0, rel = 0.001)
+    assert total["timings"]["predicted_per_token_ms"] == pytest.approx(10.0, rel = 0.001)
+
+    total = None
+    for tokens in (1, 1, 1):
+        total = _summed_tool_loop_stats(total, turn(tokens, 10.0))
+    assert (total["timings"]["predicted_n"], total["timings"]["predicted_per_second"]) == (3, 0.0)
+    total = _summed_tool_loop_stats(total, turn(5, 10.0))
+    assert total["timings"]["predicted_per_second"] == pytest.approx(100.0, rel = 0.001)
+
+    mixed = _summed_tool_loop_stats(turn(11, 10.0), turn(11, 40.0))
+    assert mixed["timings"]["predicted_per_second"] == pytest.approx(40.0)
+
+    counts = {"timings": {"predicted_n": 9, "predicted_ms": 80.0}}
+    rated = {"timings": {"predicted_n": 9, "predicted_ms": 80.0, "predicted_per_second": 50.0}}
+    assert _summed_tool_loop_stats(counts, counts)["timings"][
+        "predicted_per_second"
+    ] == pytest.approx(100.0)
+    assert _summed_tool_loop_stats(counts, rated)["timings"][
+        "predicted_per_second"
+    ] == pytest.approx(75.0)
+
+
+@pytest.mark.parametrize("tokens", [1, 2, 5, 100])
+def test_mlx_rates_the_tokens_after_the_first(tokens):
+    from core.inference.mlx_inference import _build_generation_stats
+
+    seconds = (tokens - 1) * 0.01 or 1e-5
+    timings = _build_generation_stats(10, 100.0, tokens, tokens / seconds)["timings"]
+    assert timings["predicted_n"] == tokens
+    assert timings["predicted_ms"] == pytest.approx(seconds * 1000.0)
+    assert timings["predicted_per_second"] == pytest.approx(100.0 if tokens > 1 else 0.0)
+    assert timings["predicted_per_token_ms"] == pytest.approx(10.0 if tokens > 1 else 0.0)
+
+    whole = _build_generation_stats(10, 100.0, tokens, 50.0, decode_steps = tokens)["timings"]
+    assert whole["predicted_per_second"] == pytest.approx(50.0)
 
 
 def test_unmeasured_split_reports_no_timings_at_all():
@@ -142,7 +214,7 @@ def test_unratable_prompt_window_omits_the_rate_instead_of_reporting_zero(prompt
     )
     assert "prompt_per_second" not in timings
     assert "prompt_per_token_ms" not in timings
-    assert timings["predicted_per_second"] == pytest.approx(50.0)
+    assert timings["predicted_per_second"] == pytest.approx(40.0)
 
 
 def test_processor_stamps_the_boundary_and_keeps_the_penalty_processor():
@@ -159,7 +231,7 @@ def test_processor_stamps_the_boundary_and_keeps_the_penalty_processor():
 
 
 def test_boundary_lands_after_the_prompt_forward_pass_in_a_real_generate():
-    """The split assumes transformers calls the processor once per step, first on the unextended prompt."""
+    """Assumes transformers calls the processor once per step, first on the unextended prompt."""
     from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(0)

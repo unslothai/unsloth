@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A1111 sampler names mapped to diffusers schedulers; no torch/diffusers imports at module level."""
+"""No torch/diffusers imports at module level."""
 
 from __future__ import annotations
 
@@ -34,9 +34,19 @@ SCHEDULE_TYPES: dict[str, tuple[str, Optional[str]]] = {
     "karras": ("Karras", "use_karras_sigmas"),
     "exponential": ("Exponential", "use_exponential_sigmas"),
 }
+# Quality-gated for FLOW_SOLVER_BASES by paired LPIPS.
+FLOW_SAMPLERS: dict[str, tuple[str, str]] = {
+    "unipc_2m": ("UniPC 2M", "unipc_2m"),
+}
+FLOW_SOLVER_BASES: frozenset[str] = frozenset(
+    {
+        "qwen/qwen-image-2.1",
+    }
+)
+
 _SIGMA_FLAGS = ("use_karras_sigmas", "use_exponential_sigmas", "use_beta_sigmas", "use_lu_lambdas")
 
-# AUTOMATIC1111's per-sampler default schedule (modules/sd_samplers_kdiffusion.py); absent = keep the config's.
+# A1111's per-sampler default schedule (modules/sd_samplers_kdiffusion.py); absent keeps the config's.
 _AUTOMATIC_FOR = {"dpmpp_2m": "karras", "dpmpp_2m_sde": "exponential"}
 
 
@@ -83,9 +93,36 @@ def _options_for(scheduler_cls: type) -> tuple[tuple[str, str, tuple[str, ...]],
     return tuple(options) if len(options) > 1 else ()
 
 
-def sampler_options(scheduler: Any) -> list[dict[str, Any]]:
-    """Empty for flow models with no compatible scheduler classes, hiding the control; cached per class."""
+def flow_solvers_allowed(*identifiers: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+    return any(
+        identifier and canonical_base(str(identifier)).strip().lower() in FLOW_SOLVER_BASES
+        for identifier in identifiers
+    )
+
+
+def _flow_options(scheduler: Any) -> list[dict[str, Any]]:
+    from .diffusion_flow_solvers import is_flow_euler
+    if not is_flow_euler(scheduler):
+        return []
+    return [
+        {
+            "id": DEFAULT_SAMPLER,
+            "label": SAMPLERS[DEFAULT_SAMPLER][0],
+            "schedule_types": [AUTOMATIC_SCHEDULE],
+        }
+    ] + [
+        {"id": sid, "label": label, "schedule_types": [AUTOMATIC_SCHEDULE]}
+        for sid, (label, _kind) in FLOW_SAMPLERS.items()
+    ]
+
+
+def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str, Any]]:
     config = getattr(scheduler, "config", None) or {}
+    if flow_solvers and scheduler is not None:
+        flow = _flow_options(scheduler)
+        if flow:
+            return flow
     # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible too.
     if (
         scheduler is None
@@ -104,42 +141,43 @@ def resolve_schedule(
     schedule_type: Optional[str],
     config: Any = None,
 ) -> Optional[str]:
-    """The schedule a request runs: ``automatic`` resolves to the sampler's A1111 default, None = config's."""
     schedule_type = schedule_type or AUTOMATIC_SCHEDULE
     if schedule_type != AUTOMATIC_SCHEDULE:
         return schedule_type
     resolved = _AUTOMATIC_FOR.get(sampler or DEFAULT_SAMPLER)
-    # Exponential spacing down from a zero-SNR sigma_max (~4096) washes out detail (NoobAI-XL V-Pred 1.0).
+    # Exponential spacing down from a zero-SNR sigma_max (~4096) washes out detail.
     if resolved == "exponential" and (config or {}).get("rescale_betas_zero_snr"):
         return "karras"
     return resolved
 
 
 def build_scheduler(
-    resident: Any, sampler: Optional[str], schedule_type: Optional[str]
+    resident: Any,
+    sampler: Optional[str],
+    schedule_type: Optional[str],
+    flow_solvers: bool = False,
 ) -> tuple[Optional[Any], Optional[str]]:
-    """``(scheduler, resolved schedule)`` for a request; scheduler None keeps ``resident`` as is.
-
-    Built from the resident config, so prediction type and zero-SNR settings carry over. Raises
-    ValueError for a choice this model does not offer."""
+    """A None scheduler keeps resident as is."""
     sampler = sampler or DEFAULT_SAMPLER
     schedule_type = schedule_type or AUTOMATIC_SCHEDULE
-    if sampler not in SAMPLERS:
+    if sampler not in SAMPLERS and sampler not in FLOW_SAMPLERS:
         raise ValueError(f"Unknown sampler '{sampler}'.")
     if schedule_type not in SCHEDULE_TYPES:
         raise ValueError(f"Unknown schedule type '{schedule_type}'.")
     if sampler == DEFAULT_SAMPLER and schedule_type == AUTOMATIC_SCHEDULE:
         return None, None
-    options = {o["id"]: o for o in sampler_options(resident)}
+    label = (SAMPLERS.get(sampler) or FLOW_SAMPLERS[sampler])[0]
+    options = {o["id"]: o for o in sampler_options(resident, flow_solvers)}
     if sampler not in options:
-        raise ValueError(
-            f"The {SAMPLERS[sampler][0]} sampler is not available for the loaded model."
-        )
+        raise ValueError(f"The {label} sampler is not available for the loaded model.")
     if schedule_type not in options[sampler]["schedule_types"]:
         raise ValueError(
             f"The {SCHEDULE_TYPES[schedule_type][0]} schedule type does not apply to the "
-            f"{SAMPLERS[sampler][0]} sampler."
+            f"{label} sampler."
         )
+    if sampler in FLOW_SAMPLERS:
+        from .diffusion_flow_solvers import flow_multistep
+        return flow_multistep(resident, FLOW_SAMPLERS[sampler][1]), None
     cls = _class_for(sampler, resident)
     params = _init_params(cls)
     overrides = {k: v for k, v in SAMPLERS[sampler][2].items() if k in params}
@@ -152,7 +190,7 @@ def build_scheduler(
     built = cls.from_config(resident.config, **overrides)
     set_begin_index = getattr(built, "set_begin_index", None)
     if callable(set_begin_index):
-        # Zero-SNR Karras grids repeat 999; without a begin index (SDXL ControlNet sets none) DPM++ overruns.
+        # Zero-SNR Karras grids repeat 999; without a begin index DPM++ overruns.
         set_timesteps = built.set_timesteps
 
         @wraps(set_timesteps)
@@ -166,7 +204,7 @@ def build_scheduler(
 
 
 def sampler_label(sampler: Optional[str]) -> Optional[str]:
-    entry = SAMPLERS.get(sampler or "")
+    entry = SAMPLERS.get(sampler or "") or FLOW_SAMPLERS.get(sampler or "")
     return entry[0] if entry and sampler != DEFAULT_SAMPLER else None
 
 
@@ -188,8 +226,6 @@ def _safetensors_top_level_keys(path: str) -> frozenset[str]:
 
 
 def checkpoint_prediction_overrides(path: Optional[str]) -> dict[str, Any]:
-    """Scheduler overrides a single-file checkpoint asks for through its ``v_pred`` / ``ztsnr`` marker
-    tensors (ComfyUI's detection, comfy/supported_models.py SDXL.model_type). Empty when unmarked."""
     if not path or not str(path).lower().endswith(".safetensors"):
         return {}
     try:
@@ -209,7 +245,7 @@ def _marker_overrides(keys: Any) -> dict[str, Any]:
     return overrides
 
 
-# Hub marker reads cached per (repo, snapshot commit) so later offline loads sample the same way.
+# Hub marker reads are cached per (repo, snapshot commit) so later offline loads sample the same way.
 _MARKS_FILE = "diffusion_prediction_markers.json"
 _MAX_RECORDED_MARKS = 512
 
@@ -223,9 +259,7 @@ def _marks_record_path() -> Any:
 
 
 def _snapshot_commit(root: Optional[str], repo_id: str, revision: Optional[str]) -> Optional[str]:
-    """Snapshot commit from a ``snapshots/<commit>`` path, else the cached ``model_index.json``."""
     from pathlib import Path
-
     try:
         if root:
             folder = Path(str(root))
@@ -255,7 +289,6 @@ def _recorded_marks(repo_id: str, commit: Optional[str]) -> list[dict[str, Any]]
 
 
 def _recorded_marks_or_none(repo_id: str, commit: Optional[str]) -> Optional[list[dict[str, Any]]]:
-    """The markers an earlier read recorded for this exact commit, or None when nothing is recorded."""
     import json
 
     path = _marks_record_path()
@@ -296,7 +329,7 @@ def _record_marks(repo_id: str, commit: Optional[str], markers: list[list[str]])
             lock: Any = FileLock(f"{path}.lock", timeout = 30)
         except ImportError:
             lock = contextlib.nullcontext()
-        # One read / evict / write under a cross-process lock, so concurrent probes never drop entries.
+        # Read, evict and write under one cross-process lock, so concurrent probes never drop entries.
         with lock:
             try:
                 record = json.loads(path.read_text(encoding = "utf-8"))
@@ -324,10 +357,7 @@ def _root_single_marks(
     hf_token: Any = None,
     allow_network: bool = False,
 ) -> list[dict[str, Any]]:
-    """Marker overrides of each root ``.safetensors`` of a pipeline: off disk when the folder holds them,
-    else off the Hub headers of ``repo_id``. A staged Hub pipeline snapshot keeps only
-    ``model_index.json`` at its root (the packaged single file is never downloaded), so the folder
-    alone would miss the markers. Header range reads only; empty on anything unreadable."""
+    """Markers are read off disk if the folder has root .safetensors, else from repo_id's Hub headers."""
     from pathlib import Path
 
     try:
@@ -356,10 +386,8 @@ def _root_single_marks(
     except Exception:  # noqa: BLE001 - odd id: the shipped scheduler config stands
         return []
     if not allow_network:
-        # A cache-only load of a snapshot an online load already read keeps that read's verdict.
         return _recorded_marks(rid, commit)
     if commit:
-        # A commit is immutable, so what an earlier read recorded for it is the answer: no Hub round trips.
         recorded = _recorded_marks_or_none(rid, commit)
         if recorded is not None:
             return recorded
@@ -370,7 +398,7 @@ def _root_single_marks(
 
         from hub.utils.hf_tokens import normalize_token
 
-        # One normalisation for every Hub call here: False (anonymous) never becomes None (ambient).
+        # False (anonymous) must never become None (ambient token).
         hf_token = normalize_token(hf_token)
         api = HfApi()
         names = sorted(
@@ -388,7 +416,6 @@ def _root_single_marks(
                 if k in ("v_pred", "ztsnr")
             )
 
-        # One header per root file, each two round trips: read them side by side, in name order.
         if len(names) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers = min(8, len(names))) as pool:
@@ -409,15 +436,7 @@ def pipeline_prediction_overrides(
     allow_network: bool = False,
     precomputed_marks: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Scheduler overrides a diffusers SDXL pipeline directory asks for. Empty when it asks for none.
-
-    Two sources. The repo's packaged root single file: NoobAI-XL V-Pred 1.0 ships an epsilon
-    ``scheduler_config.json`` beside a root ``.safetensors`` carrying ``v_pred`` / ``ztsnr``, which is
-    the file ComfyUI loads and samples as v-prediction with zero terminal SNR. Only when every root
-    single file agrees, so a repo shipping an eps and a v-pred variant side by side keeps its config.
-    And a config that declares v-prediction with ``rescale_betas_zero_snr`` but leading spacing,
-    which never samples the terminal timestep that zero-SNR training exists for (the marker path
-    sets ``trailing`` for the same reason)."""
+    """Markers apply only when every root single file agrees: a repo may ship eps and v-pred side by side."""
     overrides: dict[str, Any] = {}
     marks = (
         _root_single_marks(root, repo_id, hf_token, allow_network)
@@ -456,7 +475,6 @@ def apply_checkpoint_prediction_type(
     path: Optional[str],
     logger: Any = None,
 ) -> bool:
-    """Rebuild ``pipe.scheduler`` for a v-prediction checkpoint. True when it changed; idempotent."""
     return _apply_scheduler_overrides(
         pipe, checkpoint_prediction_overrides(path), logger, "checkpoint markers"
     )
@@ -472,9 +490,6 @@ def apply_pipeline_prediction_type(
     allow_network: bool = False,
     marks_future: Any = None,
 ) -> bool:
-    """``apply_checkpoint_prediction_type`` for a diffusers pipeline directory
-    (``pipeline_prediction_overrides``). True when it changed; idempotent. ``marks_future`` is a
-    ``start_root_single_marks`` read begun before the weights loaded; any failure of it reads again here."""
     config = getattr(getattr(pipe, "scheduler", None), "config", None)
     precomputed = None
     if marks_future is not None:
@@ -498,8 +513,7 @@ def start_root_single_marks(
     hf_token: Any = None,
     allow_network: bool = False,
 ) -> Any:
-    """``_root_single_marks`` on a daemon thread (the caller's context copied, so a pinned revision holds), so its Hub
-    header reads overlap the weight load. Returns a ``concurrent.futures.Future``."""
+    """The caller's context is copied so a pinned revision holds in the thread."""
     import contextvars
     import threading
     from concurrent.futures import Future

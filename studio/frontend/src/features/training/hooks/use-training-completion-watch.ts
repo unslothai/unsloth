@@ -11,6 +11,7 @@ import {
   isTrainingStatusRequestCurrent,
   trainingStatusRequestKey,
 } from "../lib/training-status-request";
+import { isTrainingStatusPolledElsewhere } from "../lib/training-status-poll-owner";
 import {
   isTrainingStartPending,
   useTrainingRuntimeStore,
@@ -18,8 +19,6 @@ import {
 
 const WATCH_INTERVAL_MS = 6000;
 
-/** The lifecycle poll only runs on the Train page; this keeps the sidebar fresh elsewhere.
- * Mount once in an always-rendered shell. */
 export function useTrainingCompletionWatch(): void {
   const active = useTrainingRuntimeStore(isTrainingStartPending);
 
@@ -43,12 +42,14 @@ export function useTrainingCompletionWatch(): void {
       }
     });
 
-    const id = window.setInterval(tick, WATCH_INTERVAL_MS);
+    const id = window.setInterval(() => {
+      if (isTrainingStatusPolledElsewhere()) return;
+      void tick();
+    }, WATCH_INTERVAL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      // Post-download disk check: the worker downloads after start, so look again when the run stops,
-      // finished or failed. Forced so the reading is taken after the writes.
+      // Force a fresh disk check on stop, since the worker downloads after start.
       void checkDiskSpace({ force: true });
     };
   }, [active]);

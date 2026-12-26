@@ -7,16 +7,12 @@ import type {
 } from "../types";
 
 export interface UpgradeDialogActions {
-  /** A released version, or transformers main, can be installed. */
   installable: boolean;
-  /** The install is transformers main: no release ships the architecture yet. */
   fromMain: boolean;
-  /** Only transformers main ships the architecture and its version is unknown. */
   devOnly: boolean;
   customCode: boolean;
 }
 
-/** The version an install sends: the PyPI release, else transformers main. */
 export function upgradeInstallVersion(
   upgrade: TransformersUpgradeInfo | null,
 ): string | null {
@@ -29,29 +25,37 @@ export function upgradeInstallVersion(
   return null;
 }
 
-/**
- * Derives the dialog actions from the check that raised it; the custom-code fallback is always
- * offered when it exists, as the only path loading bnb 4-bit (installing activates the 16-bit
- * sidecar).
- */
+/** A PyPI release auto-installs unless its scan needs consent; main and custom-code installs always ask. */
+export function canAutoInstallUpgrade(
+  upgrade: TransformersUpgradeInfo | null | undefined,
+  trustRemoteCodeFallback: boolean,
+): boolean {
+  return (
+    !trustRemoteCodeFallback &&
+    Boolean(upgrade?.supported_in_pypi && upgrade?.pypi_version)
+  );
+}
+
 export function upgradeDialogActions({
   upgrade,
   phase,
   trustRemoteCodeFallback,
+  installBlocked = false,
 }: {
   upgrade: TransformersUpgradeInfo | null;
   phase: TransformersUpgradePhase;
   trustRemoteCodeFallback: boolean;
+  installBlocked?: boolean;
 }): UpgradeDialogActions {
   const fromPypi = Boolean(upgrade?.supported_in_pypi && upgrade?.pypi_version);
   const fromMain =
     !fromPypi && Boolean(upgrade?.supported_in_main && upgrade?.main_version);
-  const installable = fromPypi || fromMain;
+  const installable = !installBlocked && (fromPypi || fromMain);
   return {
     installable,
     fromMain,
-    devOnly: !installable && Boolean(upgrade?.supported_in_main),
-    // Never mid-install: this button would abandon it.
+    devOnly: !installable && !installBlocked && Boolean(upgrade?.supported_in_main),
+    // Hide this button mid-install, since using it would abandon the install.
     customCode: trustRemoteCodeFallback && phase !== "installing",
   };
 }

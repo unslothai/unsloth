@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image VAE single-frame untiled path, non-off tiers only; UNSLOTH_DIFFUSION_VAE_SINGLE_FRAME=0"""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +27,6 @@ def _conv_forward(
     x: Any,
     cache_x: Any = None,
 ) -> Any:
-    """``QwenImageCausalConv3d.forward`` with the one-frame, no-cache case as a 2D conv."""
     import torch.nn.functional as F
 
     pad = self._padding
@@ -58,6 +55,10 @@ def _conv_forward(
             dilation = self.dilation[1:],
         )
         return out.unsqueeze(2)
+    # Keep a previously bound forward (MPS zero-buffer pad) for other calls.
+    inner = self.__dict__.get("_unsloth_sf_inner")
+    if inner is not None:
+        return inner(x, cache_x)
     return type(self).forward(self, x, cache_x)
 
 
@@ -68,13 +69,22 @@ def _single_frame(vae: Any, z: Any) -> bool:
         return False
 
 
-def _tiles(vae: Any, z: Any, sample_space: bool) -> bool:
+def _tiles(vae: Any, z: Any) -> bool:
     if not getattr(vae, "use_tiling", False):
         return False
-    ratio = 1 if sample_space else getattr(vae, "spatial_compression_ratio", 8)
+    ratio = getattr(vae, "spatial_compression_ratio", 8)
     h = getattr(vae, "tile_sample_min_height", 1 << 30) // ratio
     w = getattr(vae, "tile_sample_min_width", 1 << 30) // ratio
     return z.shape[-1] > w or z.shape[-2] > h
+
+
+def _coalesced_call() -> bool:
+    try:
+        from .diffusion_cuda_graph import current_batch_rows
+    except Exception:  # noqa: BLE001
+        return False
+    rows = current_batch_rows()
+    return rows is not None and rows[0] > 1
 
 
 def _fast_decode(
@@ -83,9 +93,18 @@ def _fast_decode(
     return_dict: bool = True,
 ) -> Any:
     stock = self._unsloth_stock_decode
-    if not _single_frame(self, z) or _tiles(self, z, False):
+    if not _single_frame(self, z) or _tiles(self, z):
         return stock(z, return_dict = return_dict)
     import torch
+
+    if getattr(z, "shape", (1,))[0] > 1 and _coalesced_call():
+        # One image at a time: the peak is one feature map and each image decodes as its own request would.
+        out = torch.cat([_fast_decode(self, part, return_dict = False)[0] for part in z.split(1)])
+        if not return_dict:
+            return (out,)
+        from diffusers.models.autoencoders.vae import DecoderOutput
+
+        return DecoderOutput(sample = out)
 
     gate = self._unsloth_sf_gate
     gate.on = True
@@ -101,20 +120,7 @@ def _fast_decode(
     return DecoderOutput(sample = out)
 
 
-def _fast_encode(self: Any, x: Any) -> Any:
-    stock = self._unsloth_stock_encode
-    if not _single_frame(self, x) or _tiles(self, x, True):
-        return stock(x)
-    gate = self._unsloth_sf_gate
-    gate.on = True
-    try:
-        return self.quant_conv(self.encoder(x))
-    finally:
-        gate.on = False
-
-
 def install(vae: Any, logger: Any = None) -> bool:
-    """Arm the single-frame path on one VAE instance. Idempotent; False when the class is not covered."""
     if vae is None or single_frame_disabled() or type(vae).__name__ not in _VAE_CLASSES:
         return False
     if getattr(vae, "_unsloth_single_frame", False):
@@ -128,17 +134,12 @@ def install(vae: Any, logger: Any = None) -> bool:
         gate = _Gate()
         for m in convs:
             m._unsloth_sf_gate = gate
+            m._unsloth_sf_inner = m.__dict__.get("forward")
             m.forward = types.MethodType(_conv_forward, m)
         vae._unsloth_sf_gate = gate
         vae._unsloth_stock_decode = vae._decode
         vae._decode = types.MethodType(_fast_decode, vae)
-        if (
-            callable(getattr(vae, "_encode", None))
-            and hasattr(vae, "encoder")
-            and hasattr(vae, "quant_conv")
-        ):
-            vae._unsloth_stock_encode = vae._encode
-            vae._encode = types.MethodType(_fast_encode, vae)
+        # Encoder stays 3D: the 2D form's rounding changed Qwen-Image-Edit renders.
         vae._unsloth_single_frame = True
     except Exception as exc:  # noqa: BLE001 - an optimisation: the stock VAE still decodes
         if logger is not None:

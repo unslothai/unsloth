@@ -51,7 +51,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { downloadTranscript } from "./transcript-download";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { archiveTranscript, deleteTranscript, listTranscripts } from "./api";
@@ -63,10 +63,12 @@ import { getTranscript } from "./transcribe-api";
 import {
   TRANSCRIPT_EXPORT_FORMATS,
   type TranscriptExportFormat,
+  needsSavedTimings,
+  toTxt,
+  transcriptExportFromRecord,
 } from "./transcript-export";
 import {
   type TranscriptSource,
-  detailsFrom,
   formatTimestamp,
 } from "./transcript-model";
 import type { TranscriptRecord } from "./transcript-stream";
@@ -99,13 +101,12 @@ export function TranscriptExportItems({
   });
 }
 
-// The list carries counts only, so timed formats fetch the full record.
 async function downloadRecord(
   record: TranscriptRecord,
   format: TranscriptExportFormat,
 ): Promise<void> {
   let full = record;
-  if ((record.segment_count ?? 0) > 0) {
+  if (needsSavedTimings(format, record)) {
     try {
       full = await getTranscript(record.id);
     } catch (error) {
@@ -115,13 +116,40 @@ async function downloadRecord(
       return;
     }
   }
-  await downloadTranscript(format, {
-    title: full.title,
-    text: full.text,
-    model: full.model,
-    details: detailsFrom(full),
-    names: full.speaker_names ?? {},
-  });
+  await downloadTranscript(format, transcriptExportFromRecord(full));
+}
+
+type CopyLoad = { id: string; text: Promise<string>; ready?: string };
+
+function preloadCopy(record: TranscriptRecord): CopyLoad | null {
+  if (!needsSavedTimings("txt", record)) return null;
+  const load: CopyLoad = {
+    id: record.id,
+    text: getTranscript(record.id).then((full) =>
+      toTxt(transcriptExportFromRecord(full)),
+    ),
+  };
+  load.text.then(
+    (text) => {
+      load.ready = text;
+    },
+    () => undefined,
+  );
+  return load;
+}
+
+// Loaded when the menu opens: Safari over plain HTTP can only copy inside the click.
+async function copyRecord(
+  record: TranscriptRecord,
+  load = preloadCopy(record),
+): Promise<void> {
+  const ok = !load
+    ? await copyToClipboard(toTxt(transcriptExportFromRecord(record)))
+    : load.ready !== undefined
+      ? await copyToClipboard(load.ready)
+      : await copyToClipboardFrom(() => load.text);
+  if (ok) toast.success("Transcript copied");
+  else toast.error("Could not copy transcript.");
 }
 
 function recordBadge(record: TranscriptRecord): string | null {
@@ -170,6 +198,7 @@ export function TranscriptGallery({
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
   const generation = useRef(0);
   const loadingRef = useRef(false);
   const currentIdRef = useRef(currentId);
@@ -267,7 +296,7 @@ export function TranscriptGallery({
     }
   };
   const recordMenu = (record: TranscriptRecord, triggerClassName: string) => (
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={(open) => open && setCopyLoad(preloadCopy(record))}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -293,10 +322,9 @@ export function TranscriptGallery({
           />
           <DropdownMenuItem
             onClick={() =>
-              void copyToClipboard(record.text).then((ok) =>
-                ok
-                  ? toast.success("Transcript copied")
-                  : toast.error("Could not copy transcript."),
+              void copyRecord(
+                record,
+                copyLoad?.id === record.id ? copyLoad : undefined,
               )
             }
           >

@@ -18,11 +18,11 @@
 # Strix APUs / RDNA4 cards (AMD per-arch wheels, see Dockerfile.rocm):
 #   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh
 #
-# All output is teed to $LOG_DIR (default /tmp/unsloth-rocm-test/).
+# All output is teed to $LOG_DIR (default ${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/).
 set -uo pipefail
 
 TAG="${TAG:-unsloth-rocm:test}"
-LOG_DIR="${LOG_DIR:-/tmp/unsloth-rocm-test}"
+LOG_DIR="${LOG_DIR:-${TMPDIR:-/tmp}/unsloth-rocm-test-$(id -u)}"
 SKIP_BUILD=0
 SKIP_NOTEBOOK=0
 ROCM_VERSION="${ROCM_VERSION:-7.2.4}"
@@ -41,6 +41,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$LOG_DIR"
+# The container runs $LOG_DIR/host/run_notebook.sh as root with the HF cache and HF_TOKEN: refuse a
+# directory another user owns or can write (a pre-created shared /tmp path), and keep ours go-w.
+if [[ -L "$LOG_DIR" || ! -O "$LOG_DIR" ]]; then
+    echo "ERROR: $LOG_DIR is a symlink or not owned by $(id -un); pass --log-dir to a directory you own." >&2
+    exit 1
+fi
+chmod go-w "$LOG_DIR" || exit 1
 
 GREEN='\033[1;32m'; RED='\033[1;31m'; YELLOW='\033[1;33m'; BLUE='\033[1;34m'; NC='\033[0m'
 banner() { printf "\n${BLUE}==== %s ====${NC}\n" "$*"; }
@@ -104,9 +111,6 @@ fi
 
 ok "pre-flight done"
 
-# ============================================================================
-# Block 2: build
-# ============================================================================
 if [[ $SKIP_BUILD -eq 1 ]]; then
     warn "skipping build (--skip-build); expecting $TAG to exist"
 else
@@ -125,7 +129,6 @@ else
     BUILD_LOG="$LOG_DIR/build.log"
     echo "  log:           $BUILD_LOG"
 
-    # Through build.sh: it freezes the git refs so a rerun cannot reuse a stale install layer.
     IMAGE_NAME="${TAG%%:*}" TAG="${TAG#*:}" ROCM_VERSION="$ROCM_VERSION" \
         TORCH_INDEX_URL="$TORCH_INDEX_URL" ROCM_GFX="$ROCM_GFX" \
         bash "$BUILD_SH" --rocm 2>&1 | tee "$BUILD_LOG"
@@ -142,9 +145,6 @@ else
     ok "built $TAG"
 fi
 
-# ============================================================================
-# Block 3a: smoke test
-# ============================================================================
 banner "Block 3a: smoke test (5-step LoRA on Llama-3.2-1B)"
 SMOKE_LOG="$LOG_DIR/smoke.log"
 echo "  log: $SMOKE_LOG"
@@ -160,9 +160,6 @@ if ! grep -q "all checks passed" "$SMOKE_LOG"; then
 fi
 ok "smoke test passed"
 
-# ============================================================================
-# Block 3b: gpt-oss-20B fine-tuning notebook
-# ============================================================================
 if [[ $SKIP_NOTEBOOK -eq 1 ]]; then
     warn "skipping gpt-oss-20B notebook (--skip-notebook)"
 else
@@ -241,7 +238,6 @@ INNER
         -v "$HOST_RUN_DIR:/workspace/host" \
         -v "$HOME/.cache/huggingface:/workspace/.cache/huggingface" \
         "${HF_ARGS[@]}" \
-        -e HF_HUB_ENABLE_HF_TRANSFER=1 \
         "$TAG" \
         bash /workspace/host/run_notebook.sh 2>&1 | tee "$GPT_LOG"
     rc=${PIPESTATUS[0]}
@@ -251,8 +247,6 @@ INNER
     ok "gpt-oss-20B notebook completed"
 fi
 
-# ============================================================================
-# ============================================================================
 banner "summary"
 echo "  image:    $TAG"
 echo "  log dir:  $LOG_DIR"

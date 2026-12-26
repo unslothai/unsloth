@@ -3,6 +3,7 @@
 
 
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -144,11 +145,12 @@ def test_a_relative_root_is_refused():
 
 
 def test_a_root_holding_studio_data_is_refused(tmp_path, monkeypatch):
+    from storage import studio_db
     from utils.paths.storage_roots import studio_root
 
     home = studio_root()
     home.mkdir(parents = True, exist_ok = True)
-    _write(home / "studio.db", "sqlite")
+    studio_db.get_connection().close()
     with pytest.raises(CachePurgeRefused) as excinfo:
         assert_purgeable_root(home)
     assert "protected" in str(excinfo.value)
@@ -161,6 +163,24 @@ def test_a_root_inside_the_projects_folder_is_refused(tmp_path, monkeypatch):
     with pytest.raises(CachePurgeRefused) as excinfo:
         assert_purgeable_root(projects / "my-run" / "cache")
     assert "protected folder" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("location", ["current", "previous"])
+def test_current_and_previous_project_homes_are_protected_from_cache_purge(
+    tmp_path, monkeypatch, location
+):
+    from utils.paths import storage_roots
+
+    homes = {name: tmp_path / name / "Projects" for name in ("current", "previous")}
+    root = homes[location]
+    project_file = _write(root / "example-1234" / "sandbox" / "notes.txt", "keep")
+    monkeypatch.setattr(storage_roots, "project_workspaces_roots", lambda: tuple(homes.values()))
+
+    # Neither a cache containing a project home nor one nested within it may be cleared.
+    for candidate in (root.parent, root / "example-1234" / "sandbox"):
+        with pytest.raises(CachePurgeRefused):
+            assert_purgeable_root(candidate)
+    assert project_file.read_text() == "keep"
 
 
 def test_a_symlinked_cache_root_is_refused(tmp_path):
@@ -222,11 +242,13 @@ def test_a_symlink_inside_the_cache_is_unlinked_and_never_followed(tmp_path, iso
 def test_a_purge_leaves_the_database_models_projects_and_token_alone(
     tmp_path, monkeypatch, isolated_caches
 ):
+    from storage import studio_db
     from utils.paths.storage_roots import studio_root
 
     home = studio_root()
     home.mkdir(parents = True, exist_ok = True)
-    database = _write(home / "studio.db", "sqlite")
+    studio_db.get_connection().close()
+    database = home / "studio.db"
     chat_history = _write(home / "chat" / "thread.json", "hello")
     token = _write(isolated_caches / "token", "hf_secret")
     model = _write(isolated_caches / "hub" / "models--unsloth--x" / "blobs" / "abc", "weights" * 10)
@@ -242,6 +264,17 @@ def test_a_purge_leaves_the_database_models_projects_and_token_alone(
     assert not cache_file.exists()
     for survivor in (database, chat_history, token, model, project_file, dataset):
         assert survivor.exists(), f"{survivor} was deleted by a cache purge"
+
+
+def test_a_purge_stops_when_retained_project_locations_cannot_be_read(tmp_path, isolated_caches):
+    from utils.paths.storage_roots import studio_root
+
+    database = _write(studio_root() / "studio.db", "not a database")
+    cache_file = _write(tmp_path / "uv" / "wheel.whl", "cached")
+    with pytest.raises(sqlite3.DatabaseError):
+        purge_caches(["uv"])
+    assert database.read_text() == "not a database"
+    assert cache_file.read_text() == "cached"
 
 
 def test_clearing_the_hub_cache_is_asked_for_by_itself(tmp_path, isolated_caches):
@@ -1427,6 +1460,29 @@ def test_moving_the_models_folder_forgets_the_old_roots_sizes(
     assert module._described(definition, refresh = False)["size_bytes"] == 7
 
 
+def test_moving_the_models_folder_into_a_cache_blocks_its_clear_at_once(
+    tmp_path, monkeypatch, isolated_caches
+):
+    from utils import cache_inventory as module
+    from utils import hf_cache_settings
+
+    uv = tmp_path / "uv-cache"
+    _write(uv / "wheel", "w" * 40)
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv))
+    monkeypatch.setattr(module, "_probed_cache_dirs", {"pip": None, "npm": None})
+    monkeypatch.setattr(module, "_size_cache", {})
+    homes = [tmp_path / "models"]
+    monkeypatch.setattr(module, "_hf_homes", lambda: list(homes))
+
+    def uv_row(**kwargs):
+        return next(row for row in module.cache_inventory(**kwargs)["caches"] if row["key"] == "uv")
+
+    assert uv_row()["purgeable"] is True
+    homes.append(uv / "models")
+    hf_cache_settings._invalidate_cache_views()
+    assert uv_row(refresh = True, group = "models")["purgeable"] is False
+
+
 def test_setting_the_cache_home_invalidates_the_inventory(monkeypatch):
     import hub.utils.hf_cache_state as hf_cache_state
     import hub.utils.inventory_scan as inventory_scan
@@ -1558,9 +1614,9 @@ def test_a_whole_hub_clear_waits_for_a_draining_image_load(monkeypatch):
         loading_repo_ids = tuple,
         draining_repo_ids = lambda: ("black-forest-labs/FLUX.2-klein-4B",),
     )
-    router = types.ModuleType("core.inference.diffusion_engine_router")
-    router.get_active_diffusion_engine = lambda: draining
-    monkeypatch.setitem(sys.modules, "core.inference.diffusion_engine_router", router)
+    from core.inference import media_keepwarm
+
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: draining)
 
     assert any_model_load_blocks_cache_clear() == (
         "An Images model load is still unwinding; wait for it to finish"

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel dropout masks round as one process's F.dropout: each tp rank's slice of the output and of
-the input gradient is bitwise the matching slice of F.dropout on the whole tensor under the same RNG state, for
-bf16 / fp16 / fp32 activations. On CUDA F.dropout is ATen's fused native_dropout, which applies 1 / (1 - p) in
-accumulator precision and rounds once; on CPU it multiplies by a noise tensor holding 1 / (1 - p) rounded to the
-activation dtype. Ranks are emulated in one process: a mask depends only on the RNG state and the shape."""
-
 import os
 import sys
 from types import SimpleNamespace
@@ -103,8 +97,24 @@ def test_tp_dropout_slices_round_as_one_process(device, dtype, p, path):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA native_dropout rounding")
 def test_bf16_p025_example_rounds_in_accumulator_precision():
-    # 1.015625 / 0.75 in fp32 rounds to 1.3515625 in bf16; with 1 / 0.75 first rounded to bf16 it is 1.359375.
+    # 1.015625 / 0.75 is 1.3515625 in bf16; with 1 / 0.75 rounded to bf16 first it is 1.359375.
     x = torch.full((1, 64), 1.015625, dtype = torch.bfloat16, device = "cuda")
     mask = torch.ones(1, 64, dtype = torch.bool, device = "cuda")
     y = tpn._apply_mask(x, mask, 0.25)
     assert y.unique().tolist() == [1.3515625]
+
+
+def test_tp_mode_refuses_sdpa_dropout_through_a_wrapped_sdpa(monkeypatch):
+    original = F.scaled_dot_product_attention
+
+    def wrapped(*args, **kwargs):
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", wrapped)
+    state = SimpleNamespace(path = "model.layers.0.self_attn")
+    q = torch.randn(1, 2, 4, 8)
+    with tpn._dropout_mode_class()(state):
+        with pytest.raises(RuntimeError, match = "dropout_p > 0"):
+            F.scaled_dot_product_attention(q, q, q, dropout_p = 0.1)
+        out = F.scaled_dot_product_attention(q, q, q)
+    assert out.shape == q.shape

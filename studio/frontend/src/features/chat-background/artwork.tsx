@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ImageSizing } from "./model";
 import { bakeScale, imageBox } from "./artwork-geometry";
+import type { BlurJob } from "./canvas-blur.worker";
 import { loadImage } from "./image";
 
 const BACKGROUND_SIZE: Record<ImageSizing, string> = {
@@ -13,27 +14,54 @@ const BACKGROUND_SIZE: Record<ImageSizing, string> = {
 	stretch: "100% 100%",
 	original: "auto",
 };
-// A resize or a slider drag keeps the live filter until the inputs hold this long.
 const SETTLE_MS = 160;
 
 const canvasFilter =
 	typeof CanvasRenderingContext2D !== "undefined" &&
 	"filter" in CanvasRenderingContext2D.prototype;
 
-/** The box exactly as CSS paints it (clipped to the box), then blurred the way `filter: blur()` blurs it. */
+function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
+	return new Promise<Blob | null>((resolve) => {
+		const worker = new Worker(new URL("./canvas-blur.worker.ts", import.meta.url), {
+			type: "module",
+		});
+		const finish = (blob: Blob | null) => {
+			worker.terminate();
+			signal.removeEventListener("abort", cancel);
+			resolve(blob);
+		};
+		const cancel = () => finish(null);
+		signal.addEventListener("abort", cancel);
+		worker.onerror = cancel;
+		worker.onmessage = ({ data }: MessageEvent<Blob | null>) => finish(data);
+		worker.postMessage(job, [job.image]);
+	});
+}
+
 async function bake(
 	url: string,
 	box: { w: number; h: number },
 	sizing: ImageSizing,
 	position: string,
 	blur: number,
+	signal: AbortSignal,
 ): Promise<Blob | null> {
 	const image = new Image();
 	await loadImage(image, url);
+	if (signal.aborted) return null;
 	const k = bakeScale(blur, window.devicePixelRatio || 1);
 	const cw = Math.max(1, Math.round(box.w * k)),
 		ch = Math.max(1, Math.round(box.h * k));
 	const at = imageBox(box.w, box.h, image.naturalWidth, image.naturalHeight, sizing, position);
+	if (!canvasFilter) {
+		const source = await createImageBitmap(image);
+		if (signal.aborted) {
+			source.close();
+			return null;
+		}
+		const to = [at.x * k, at.y * k, at.w * k, at.h * k] as const;
+		return bakeInWorker({ image: source, width: cw, height: ch, to, sigma: blur * k }, signal);
+	}
 	const plain = document.createElement("canvas");
 	plain.width = cw;
 	plain.height = ch;
@@ -47,22 +75,13 @@ async function bake(
 	const octx = out.getContext("2d");
 	if (!octx) return null;
 	octx.imageSmoothingQuality = "high";
-	if (canvasFilter) {
-		octx.filter = `blur(${blur * k}px)`;
-		octx.drawImage(plain, 0, 0);
-	} else {
-		// Engines without a canvas filter (older WebKit): a downscale and smooth upscale reads as the same blur.
-		const f = Math.min(1, 1.5 / (blur * k));
-		const small = document.createElement("canvas");
-		small.width = Math.max(1, Math.round(cw * f));
-		small.height = Math.max(1, Math.round(ch * f));
-		const sctx = small.getContext("2d");
-		if (!sctx) return null;
-		sctx.imageSmoothingQuality = "high";
-		sctx.drawImage(plain, 0, 0, small.width, small.height);
-		octx.drawImage(small, 0, 0, cw, ch);
-	}
-	return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+	octx.filter = `blur(${blur * k}px)`;
+	octx.drawImage(plain, 0, 0);
+	plain.width = 0;
+	return new Promise((resolve) => out.toBlob((blob) => {
+		out.width = 0;
+		resolve(blob);
+	}, "image/png"));
 }
 
 type Props = {
@@ -71,15 +90,11 @@ type Props = {
 	position: string;
 	zoom: number;
 	blur: number;
-	/** Departing frames only fade out: they keep the live filter rather than bake for 180 ms. */
+	/** Departing frames keep the live filter rather than bake. */
 	bakeable: boolean;
 };
 
-/**
- * The wallpaper artwork. A live `filter: blur()` behind a scrolling, see-through thread is re-run on
- * every scroll frame (about 4-6x the scroll cost of no wallpaper); a blurred bitmap baked once costs
- * nothing per frame. The live filter stays only while a bake for the current inputs is pending.
- */
+/** A baked blur costs nothing per scroll frame; the live filter stays only while a bake is pending. */
 export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }: Props) {
 	const el = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -91,7 +106,7 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 		if (!node || !want || typeof ResizeObserver === "undefined") return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const read = () => {
-			// The box before transform: scale(zoom), which CSS applies after the filter as well.
+			// The box before transform: scale(zoom), which CSS applies after the filter too.
 			const w = node.offsetWidth,
 				h = node.offsetHeight;
 			if (w > 0 && h > 0)
@@ -114,11 +129,11 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 			: null;
 	useEffect(() => {
 		if (!key || !size) return;
-		let cancelled = false;
+		const cancel = new AbortController();
 		const timer = setTimeout(() => {
-			bake(url, size, sizing, position, blur)
+			bake(url, size, sizing, position, blur, cancel.signal)
 				.then((blob) => {
-					if (cancelled || !blob) return;
+					if (cancel.signal.aborted || !blob) return;
 					const next = URL.createObjectURL(blob);
 					if (bakedUrl.current) URL.revokeObjectURL(bakedUrl.current);
 					bakedUrl.current = next;
@@ -127,7 +142,7 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 				.catch(() => undefined);
 		}, SETTLE_MS);
 		return () => {
-			cancelled = true;
+			cancel.abort();
 			clearTimeout(timer);
 		};
 	}, [key, size, url, sizing, position, blur]);

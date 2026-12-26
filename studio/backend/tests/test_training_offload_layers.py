@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offload layers in Unsloth Studio training: the request fields, the VRAM budget, the kwargs each
-load and LoRA path receives, and the live snapshot the training view polls."""
-
 from __future__ import annotations
 
 import sys
@@ -21,6 +18,8 @@ from core.training.worker import (
 )
 from models.training import TrainingStartRequest
 
+from ._stub_unsloth import stubbed_unsloth
+
 GIB = 1024**3
 
 
@@ -30,9 +29,9 @@ def _request(**kwargs) -> TrainingStartRequest:
     )
 
 
-def test_offload_fields_default_to_off():
+def test_offload_fields_default_to_unset():
     r = _request()
-    assert r.offload_layers == 0 and r.offload_vram_gb is None and r.prefetch_depth == 2
+    assert r.offload_layers is None and r.offload_vram_gb is None and r.prefetch_depth == 2
 
 
 @pytest.mark.parametrize("value", [0, 14, "auto"])
@@ -85,7 +84,13 @@ def test_worker_config_carries_the_offload_fields():
         "auto",
     )
     off = _build_training_worker_config({"model_name": "org/model"})
-    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (0, None, 2)
+    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (None, None, 2)
+    assert (
+        _build_training_worker_config({"model_name": "org/model", "offload_layers": 0})[
+            "offload_layers"
+        ]
+        == 0
+    )
     assert off["offload_vram_gb_per_device"] is None
     per = _build_training_worker_config(
         {"model_name": "org/model", "offload_vram_gb_per_device": [10.0, None]}
@@ -112,7 +117,7 @@ def test_device_budget_falls_back_to_the_single_budget():
 def test_device_budget_reads_each_cards_own_entry():
     per = [10.0, None, 6.0]
     assert [_device_budget_gb(99, per, i) for i in range(4)] == [10.0, None, 6.0, None]
-    # Training narrowed to physical GPUs 2 and 0: ordinal 0 is GPU 2.
+    # gpu_ids [2, 0]: ordinal 0 is physical GPU 2.
     assert _device_budget_gb(None, per, 0, [2, 0]) == 6.0
     assert _device_budget_gb(None, per, 1, [2, 0]) == 10.0
 
@@ -150,7 +155,7 @@ def _fake_torch(totals, current = None):
 
 def test_per_device_budget_sets_each_cards_own_fraction():
     torch_mod = _fake_torch([32 * GIB, 16 * GIB, 24 * GIB])
-    # The list replaces the single budget, and a null entry leaves that card uncapped.
+    # A null entry leaves that card uncapped.
     assert _apply_training_vram_budget(torch_mod, 99, [8, 12, None], None) == pytest.approx(
         {0: 0.25, 1: 0.75}
     )
@@ -171,7 +176,6 @@ def test_single_budget_still_caps_every_card_alike():
 
 def test_per_device_budget_follows_the_narrowed_gpu_ids():
     torch_mod = _fake_torch([32 * GIB, 32 * GIB])
-    # Physical GPUs 3 and 1 are visible as ordinals 0 and 1.
     assert _apply_training_vram_budget(
         torch_mod, None, [None, 16, None, 8], [3, 1]
     ) == pytest.approx({0: 0.25, 1: 0.5})
@@ -186,12 +190,27 @@ def test_worker_routes_both_budgets_through_the_helper():
     assert "_apply_training_vram_budget(" in src
 
 
+def test_worker_defers_the_s3_budget_until_the_manifest_modality_is_known():
+    import inspect
+    from core.training import worker
+
+    src = inspect.getsource(worker.run_training_process)
+    assert (
+        'if not config.get("s3_config") or config.get("batch_members"):\n        _configure_training_vram_budget()'
+        in src
+    )
+    detected = src.index('config["is_dataset_audio"] = trainer._is_dataset_audio')
+    budget = src.index("_configure_training_vram_budget()", detected)
+    assert detected < budget < src.index('"Loading model..."', detected)
+
+
 def _trainer(
     offload_layers = 0,
     prefetch_depth = 2,
     model = None,
 ):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     t = UnslothTrainer.__new__(UnslothTrainer)
     t._offload_layers, t._prefetch_depth, t.model = offload_layers, prefetch_depth, model
@@ -218,12 +237,22 @@ def test_a_fixed_count_on_several_gpus_waits_for_peft():
     assert _trainer(8, 2)._offload_load_kwargs("sequential")["offload_layers"] == 8
 
 
+def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
+    # Core pins balanced and sequential maps to the rank's own card under DDP.
+    from core.training import parallel_launch
+    monkeypatch.setattr(parallel_launch, "is_multi_process", lambda: True)
+    for device_map in ("unsloth_balanced", "balanced", "sequential"):
+        assert _trainer(8, 2)._offload_load_kwargs(device_map)["offload_layers"] == 8
+
+
 def test_every_offload_capable_load_path_passes_the_kwargs():
     import inspect
-    from core.training import trainer
+
+    with stubbed_unsloth():
+        from core.training import trainer
 
     src = inspect.getsource(trainer.UnslothTrainer.load_model)
-    # Text, Orpheus (snac), audio VLM and vision; the codec / Whisper paths have no decoder stack to stream.
+    # Text, Orpheus, audio VLM and vision; codec and Whisper have no decoder stack to stream.
     assert src.count("**self._offload_load_kwargs(device_map)") == 4
     peft = inspect.getsource(trainer.UnslothTrainer.prepare_model_for_training)
     assert peft.count("**self._offload_peft_kwargs()") == 3
@@ -232,13 +261,14 @@ def test_every_offload_capable_load_path_passes_the_kwargs():
 def test_snapshot_is_none_without_a_swapper():
     assert _trainer(model = SimpleNamespace())._offload_snapshot() is None
     assert _trainer(model = None)._offload_snapshot() is None
-    # An unsloth_zoo without stats() still trains, just without the panel.
+    # An unsloth_zoo without stats() still trains.
     swapper = SimpleNamespace(indices = [1])
     assert _trainer(model = SimpleNamespace(_unsloth_block_swap = swapper))._offload_snapshot() is None
 
 
 def test_snapshot_keys_layers_as_strings(monkeypatch):
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     monkeypatch.setattr(trainer.torch.cuda, "is_available", lambda: False)
     swapper = SimpleNamespace(
@@ -273,7 +303,8 @@ def _zoo_block_swap(monkeypatch):
 
 def test_snapshot_reports_every_card_and_each_layers_card(monkeypatch):
     zoo_block_swap = _zoo_block_swap(monkeypatch)
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     cuda = trainer.torch.cuda
     allocated, peak = {0: 5 * GIB, 1: 3 * GIB}, {0: 6 * GIB, 1: 4 * GIB}
@@ -334,7 +365,6 @@ def test_layer_device_map_survives_a_zoo_without_find_decoder_layers(monkeypatch
 
     monkeypatch.setattr(zoo_block_swap, "find_decoder_layers", boom, raising = False)
     swapper = SimpleNamespace(indices = [5], blocks = [_block("cuda:1")])
-    # Only the offloaded layer's home is known, which is enough to place it.
     assert _trainer(model = SimpleNamespace())._offload_layer_device_map(swapper) == {"5": 1}
 
 
@@ -368,12 +398,10 @@ def test_backend_keeps_the_last_offload_snapshot():
     backend = TrainingBackend()
     snap = {"swapped": [14, 15], "prefetch_depth": 2}
     backend._handle_event({"type": "progress", "step": 1, "loss": 1.0, "offload": snap})
-    # A later step without stats must not blank the panel.
     backend._handle_event({"type": "progress", "step": 2, "loss": 0.9})
     assert backend._progress.offload == snap
 
 
-# The planner's refusal for Qwen3-0.6B at a 1 GiB budget (unsloth_zoo DeviceMapInfeasible).
 _INFEASIBLE = (
     "Even with 27 of 28 decoder layers in host RAM the model does not fit while keeping 0.78 GiB "
     "free for training on cuda:0 (0.96 GiB free). Lower max_seq_length or the batch size, or add a GPU."
@@ -398,7 +426,7 @@ def test_every_worker_failure_path_carries_the_budget_hint():
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
         encoding = "utf-8"
     )
-    # Load, LoRA prepare (offload_layers = "auto" plans in get_peft_model) and training OOM.
+    # Load, LoRA prepare (get_peft_model plans "auto") and training OOM.
     assert src.count("_with_vram_budget_hint(") == 4
 
 
@@ -425,7 +453,7 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
         encoding = "utf-8"
     )
-    gate = src[src.index("# ── 2b. Training VRAM budget ──") :][:900]
+    gate = src[src.index("def _configure_training_vram_budget") :][:900]
     for needle in (
         'config.get("offload_layers") == "auto"',
         'config.get("is_decision")',
@@ -433,15 +461,14 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
         'config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")',
     ):
         assert needle in gate
-    # The budget lands before the decision / embedding branches return, so the gate has to.
-    assert src.index("# ── 2b. Training VRAM budget ──") < src.index(
+    # The budget precedes the decision / embedding early returns, so the gate must too.
+    assert src.index("def _configure_training_vram_budget") < src.index(
         'if config.get("is_decision", False):'
     )
 
 
 def test_multi_gpu_vision_and_audio_runs_skip_the_budget():
-    # Core cannot offload a vision / audio load spread over GPUs, and LoRA setup allocates before it swaps,
-    # so a cap there would OOM; the budget is skipped for those runs, and the OOM hint must not name it.
+    # Core can't offload multi-GPU vision/audio and LoRA allocates before swapping, so a cap would OOM.
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -515,3 +542,72 @@ def test_every_worker_load_passes_the_plan_shape():
         encoding = "utf-8"
     )
     assert src.count("offload_plan_shape = _offload_plan_shape(config),") == 2
+
+
+def _child_payload(monkeypatch, config) -> dict:
+    import io
+    import json
+    from core.training import diffusion_ddp, parallel_launch
+
+    sent = {}
+
+    class _Stdin:
+        def write(self, data):
+            sent.update(json.loads(data))
+
+        def close(self):
+            pass
+
+    class _Proc:
+        def __init__(self):
+            self.stdin, self.stdout = _Stdin(), io.BytesIO()
+
+        def poll(self):
+            return None
+
+    real_popen = parallel_launch.subprocess.Popen
+
+    def _popen(args, *rest, **kwargs):
+        if "rank_main" in " ".join(map(str, args)):
+            return _Proc()
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(parallel_launch.subprocess, "Popen", _popen)
+    monkeypatch.setattr(diffusion_ddp, "_loopback_store", lambda world: (None, 29500))
+    monkeypatch.setattr(parallel_launch, "_init_group", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.threading, "Thread", lambda *a, **k: SimpleNamespace(start = lambda: None)
+    )
+    monkeypatch.setattr(parallel_launch, "_PROCS", [])
+    import utils.cache_cleanup
+
+    monkeypatch.setattr(utils.cache_cleanup, "clear_unsloth_compiled_cache", lambda *a, **k: None)
+    monkeypatch.setattr(
+        parallel_launch.os, "environ", {k: v for k, v in parallel_launch.os.environ.items()}
+    )
+    parallel_launch.os.environ.pop(parallel_launch.CHILD_ENV, None)
+    assert parallel_launch.launch_ranks(config, None) == 2
+    return sent["config"]
+
+
+def test_ddp_ranks_on_gpus_2_and_3_keep_their_own_budgets(monkeypatch, tmp_path):
+    # Ranks 1..N-1 inherit rank 0's mask without gpu_ids: they must not read GPUs 0,1's budgets.
+    per = [4.0, 5.0, 8.0, 12.0]
+    config = {
+        "parallel": {"launcher": "multi_process", "world_size": 2, "spec": "dp=2", "mode": "ddp"},
+        "resolved_gpu_ids": [2, 3],
+        "offload_layers": "auto",
+        "offload_vram_gb_per_device": per,
+        "output_dir": str(tmp_path),
+        "model_name": "unsloth/Qwen3-0.6B",
+    }
+    child = _child_payload(monkeypatch, dict(config))
+    assert child["resolved_gpu_ids"] is None
+    rank0 = _fake_torch([16 * GIB, 16 * GIB])
+    rank1 = _fake_torch([16 * GIB, 16 * GIB])
+    _apply_training_vram_budget(rank0, None, per, config["resolved_gpu_ids"])
+    _apply_training_vram_budget(
+        rank1, None, child["offload_vram_gb_per_device"], child["resolved_gpu_ids"]
+    )
+    assert rank0.cuda.set == pytest.approx({0: 0.5, 1: 0.75})
+    assert rank1.cuda.set == rank0.cuda.set

@@ -89,7 +89,7 @@ def test_worker_rejects_vision_vlm_with_no_targets():
 
 
 def test_worker_rejects_audio_vlm_with_a_module_type_but_no_layer_family():
-    # get_peft_regex's first guard: mlp alone is not enough, some family must be on.
+    # get_peft_regex needs a layer family; mlp alone is not enough.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_mlp_modules": True})
 
@@ -104,7 +104,6 @@ def test_worker_allows_audio_vlm_with_a_family_and_a_module_type():
 
 
 def test_worker_rejects_vision_family_with_no_module_type():
-    # A family with neither attention nor mlp still raises.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_vision_layers": True})
 
@@ -121,7 +120,6 @@ def test_worker_allows_vision_family_with_a_module_type():
 
 
 def test_worker_defaults_count_as_selected():
-    # Omitted selectors default on for the three language-side flags.
     from core.training.worker import _check_finetune_targets_after_detect
     _check_finetune_targets_after_detect(_Trainer(is_audio_vlm = True), _config())
 
@@ -183,3 +181,69 @@ def test_cuda_rejects_empty_layer_family():
 
     with pytest.raises(ValueError, match = "Nothing to train"):
         _check_finetune_targets_after_detect(_Trainer(is_vlm = True), config)
+
+
+def _start_cpt(target_modules, **overrides):
+    import queue
+
+    from core.training.worker import _validate_training_worker_config
+
+    events = queue.Queue()
+    config = {
+        "model_name": "unsloth/SmolLM2-135M",
+        "training_type": "Continued Pretraining",
+        "target_modules": target_modules,
+        **overrides,
+    }
+    started = _validate_training_worker_config(config, events)
+    return started, [events.get_nowait() for _ in range(events.qsize())]
+
+
+@pytest.mark.parametrize(
+    "target_modules", [["embed_tokens", "lm_head"], ["model.embed_tokens"], ["lm_head"]]
+)
+def test_cpt_with_only_embedding_targets_stops_before_training(target_modules):
+    started, events = _start_cpt(target_modules)
+
+    assert started is False
+    assert [event["type"] for event in events] == ["error"]
+    assert "projection module" in events[0]["error"]
+
+
+@pytest.mark.parametrize(
+    "target_modules, overrides",
+    [
+        ([], {}),
+        (["q_proj", "embed_tokens", "lm_head"], {}),
+        (["embed_tokens", "lm_head", "q_proj"], {}),
+        (["all-linear", "embed_tokens"], {}),
+        (["embed_tokens", "lm_head"], {"resume_from_checkpoint": "/runs/cpt/checkpoint-10"}),
+        (["embed_tokens", "lm_head"], {"training_type": "LoRA/QLoRA"}),
+        (["embed_tokens", "lm_head"], {"is_embedding": True}),
+        (
+            ["embed_tokens", "lm_head"],
+            {"model_format": "adapter", "model_name": "/runs/cpt/adapter"},
+        ),
+    ],
+)
+def test_cpt_with_a_lora_target_or_no_target_list_still_starts(target_modules, overrides):
+    started, events = _start_cpt(target_modules, **overrides)
+
+    assert started is True
+    assert events == []
+
+
+def test_cpt_continuing_a_saved_adapter_without_model_format_still_starts(tmp_path):
+    import json
+
+    (tmp_path / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "unsloth/SmolLM2-135M"})
+    )
+    started, events = _start_cpt(
+        ["embed_tokens", "lm_head"],
+        model_name = str(tmp_path),
+        adapter_base_pin = "unsloth/SmolLM2-135M",
+    )
+
+    assert started is True
+    assert events == []

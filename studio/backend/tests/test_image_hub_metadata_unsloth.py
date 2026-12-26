@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every Hub METADATA call an image plan makes (listings, sizes, manifests, access probes) asks an ``unsloth/*`` repo.
-
-Walks the diffusers plan for every quantised catalog row and every mirrored base picked as a bf16 pipeline, and the
-sd.cpp plan for every GGUF row, with the Hub client replaced by a recorder that answers from a synthetic listing and
-refuses any HTTP that slips past it. A fresh install: nothing cached, so every byte and every listing comes from a
-mirror. (A base whose upstream copy is already cached keeps reading that copy's metadata, as released builds do: the
-cache probe pins the vendor commit, and the load itself revalidates against the vendor id.)
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +35,6 @@ _MODEL_INDEX = {
         for c in ("scheduler", "text_encoder", "tokenizer", "transformer", "vae")
     },
 }
-# What an artifact mirror ships beside the upstream folders: root checkpoints and sample renders.
 _ARTIFACT_EXTRAS = {"Model-FP8.safetensors": 7_000, "samples/fp8_1.png": 1_000}
 _GGUFS = {r: f"{r.split('/')[1].lower()}-Q4_K_M.gguf" for r in _CARD_BASES if r.endswith("-GGUF")}
 
@@ -117,6 +107,9 @@ def _record_hub(monkeypatch, tmp_path) -> list[tuple[str, str]]:
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
     monkeypatch.setattr(huggingface_hub.file_download, "hf_hub_download", hf_hub_download)
 
+    # huggingface_hub >= 1.33 agent telemetry would otherwise hit the recorder.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
+
     def _refuse(request):
         asked.append(("http", f"{request.url.host}{request.url.path}"))
         return httpx.Response(503)
@@ -138,7 +131,7 @@ def _vendor_calls(asked: list[tuple[str, str]], pick: str) -> list[tuple[str, st
             t = t.split("/", 2)[2]
         if t.startswith("unsloth/"):
             return True
-        # Bases deliberately fetched from upstream (no unsloth mirror is made), e.g. the H3-Image VAE.
+        # These bases have no unsloth mirror, so upstream is deliberate.
         if any(t == base or t.startswith(base + "/") for base in _UNMIRRORED):
             return True
         return pick.lower() in _PICK_ONLY_EXCEPTIONS and t.startswith(pick.lower())
@@ -180,7 +173,7 @@ def test_every_diffusers_plan_asks_only_unsloth_repos(hub):
             memory_verdict = False,
             discover_text_encoders = False,
         )
-        assert hub, repo  # the plan really asked the Hub something
+        assert hub, repo
         if calls := _vendor_calls(hub, repo):
             leaks[repo] = calls
     assert leaks == {}
@@ -200,8 +193,6 @@ def test_every_native_plan_asks_only_unsloth_repos(hub, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["pipeline", "gguf"])
 def test_an_artifact_mirror_listing_stages_only_the_upstream_folders(hub, kind):
-    """Listing unsloth/Qwen-Image-2.1-Turbo-FP8 for the Turbo base must not stage its root checkpoints or sample
-    renders: neither is part of the pipeline, and the vendor listing it replaces never had them."""
     base = "Qwen/Qwen-Image-2.1-Turbo"
     repo, gguf = (base, None) if kind == "pipeline" else ("unsloth/Qwen-Image-2.1-Turbo-GGUF", None)
     _total, files = DiffusionBackend._estimate_download_bytes(

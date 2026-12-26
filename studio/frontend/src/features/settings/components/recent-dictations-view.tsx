@@ -35,6 +35,7 @@ import {
 } from "@/features/chat";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import {
   Search01Icon,
@@ -114,9 +115,9 @@ export function RecentDictationsView({
   }
 
   const visible = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const filtered = query
-      ? recentDictations.filter((d) => d.text.toLowerCase().includes(query))
+    const terms = searchTerms(search);
+    const filtered = terms.length > 0
+      ? recentDictations.filter((d) => matchesSearch(terms, d.text))
       : recentDictations;
     const sorted = [...filtered];
     if (sortOrder === "oldest") {
@@ -339,8 +340,6 @@ export function RecentDictationsView({
                   {t("settings.voice.recents.dictationColumn")}
                 </span>
                 <span className="hidden w-40 shrink-0 items-center gap-1.5 sm:flex">
-                  {/* Spacer matching the row's chat-link icon slot so the
-                      header starts exactly where the dates start. */}
                   <span className="size-3.5 shrink-0" />
                   {t("settings.voice.recents.dateColumn")}
                 </span>
@@ -380,8 +379,7 @@ export function RecentDictationsView({
                       </span>
                     </span>
                     <span className="hidden w-40 shrink-0 items-center gap-1.5 text-left text-xs text-muted-foreground tabular-nums sm:flex">
-                      {/* Fixed icon slot keeps every date starting at the
-                          same column whether or not a chat is linked. */}
+                      {/* Fixed icon slot keeps dates aligned with or without a chat. */}
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
                         {dictation.chatId ? (
                           <HugeiconsIcon

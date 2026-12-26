@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Spark-TTS: the BiCodec codec must get the repo root when the dataset is formatted before load_model (#13458).
-
-The worker runs detect -> dataset -> model, so `_preprocess_bicodec_dataset` runs before `load_model` has set
-`_spark_tts_repo_dir`; the codec then read `<cwd>/None/config.yaml`. Source-level: the real methods are exec'd
-with the model, audio and Hub layers stubbed.
-"""
+"""Spark-TTS codec must get the repo root when the dataset is formatted before load_model (#13458)."""
 
 import ast
 import os
@@ -23,11 +18,42 @@ _NAMES = (
     "pre_detect_and_load_tokenizer",
     "resolve_spark_tts_repo",
     "_preprocess_bicodec_dataset",
+    "_remember_model_source",
+    "_audio_rows",
 )
 
 
 class _CodecReached(Exception):
     pass
+
+
+class _ArrowRows:
+    # The run stops at the BiCodec constructor, so no row is ever written.
+    def __init__(self, *args, **kwargs):
+        raise AssertionError("audio rows were built before the BiCodec codec was constructed")
+
+
+def _not_a_gguf_run():
+    raise AssertionError("pre_detect took the GGUF branch for a Spark-TTS repo")
+
+
+def _assert_self_calls_resolve(nodes, owner):
+    missing = sorted(
+        {
+            call.func.attr
+            for node in nodes
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "self"
+            and not hasattr(owner, call.func.attr)
+        }
+    )
+    assert not missing, (
+        f"the trainer methods under test call self.{missing} which the fake owner lacks: add each to _NAMES "
+        "(a real UnslothTrainer method) or stub it on the owner"
+    )
 
 
 def _run(
@@ -37,7 +63,6 @@ def _run(
     revision = None,
     repo_dir = None,
 ):
-    """pre_detect, then dataset preprocessing up to the BiCodec constructor, in the worker's order."""
     tree = ast.parse(_TRAINER.read_text(encoding = "utf-8"))
     trainer = next(
         n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer"
@@ -75,6 +100,7 @@ def _run(
         "_tokenizer_is_empty": lambda tokenizer: False,
         "ensure_spark_tts_source": lambda root: "<source>",
         "import_sparktts_module": import_module,
+        "ArrowRows": _ArrowRows,
         "resolve_audio_columns": lambda *args: {
             "audio_col": "audio",
             "text_col": "text",
@@ -86,11 +112,18 @@ def _run(
         _spark_tts_repo_dir = repo_dir,
         _spark_tts_repo_source = None,
         _update_progress = lambda **kwargs: None,
-        # pre_detect also classifies text-diffusion LMs; a Spark-TTS repo is never one.
+        # A Spark-TTS repo is never a text-diffusion LM.
         _detect_diffusion_lm = lambda *args: None,
         diffusion_lm_profile = None,
+        # A Spark-TTS repo is never a GGUF run, so that branch must not run.
+        gguf_file = None,
+        _load_gguf_tokenizer = _not_a_gguf_run,
     )
-    owner.resolve_spark_tts_repo = MethodType(ns["resolve_spark_tts_repo"], owner)
+    # Bind all extracted trainer methods so self calls reach the real helpers.
+    for node in nodes:
+        if node in trainer.body:
+            setattr(owner, node.name, MethodType(ns[node.name], owner))
+    _assert_self_calls_resolve(nodes, owner)
     dataset = SimpleNamespace(column_names = ["audio", "text"])
     dataset.cast_column = lambda *args: dataset
     audio = ModuleType("torchaudio")
@@ -111,7 +144,7 @@ def _run(
             local_files_only = local_files_only,
             model_revision = revision,
         )
-        # pre_detect stays config/tokenizer only: the codec weights are fetched when the dataset needs them.
+        # Codec weights are fetched when the dataset needs them, not in pre_detect.
         assert downloads == []
         with pytest.raises(_CodecReached):
             ns["_preprocess_bicodec_dataset"](owner, dataset)

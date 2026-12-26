@@ -16,9 +16,10 @@ registerBundlerResolver();
 // Installed before the import so the store hydrates from it.
 const { store: storageStore, fireWindowEvent } = installLocalStorageFake();
 
-const { pinKey, usePinnedModelsStore } = await import(
-  "../src/features/model-picker/components/model-selector/pinned-models.ts"
-);
+const { makeRepoPinRank, pinCoversId, pinKey, usePinnedModelsStore } =
+  await import(
+    "../src/features/model-picker/components/model-selector/pinned-models.ts"
+  );
 
 const MODELS_CATALOG_ROWS = readSrc("features/hub/catalog/models-catalog-rows.tsx");
 
@@ -77,9 +78,7 @@ test("movePinned ignores unknown keys and self-moves", () => {
 });
 
 test("movePinned keeps keys not shown in the current view in relative order", () => {
-  // The pinned list is one global order shared by the hub and the model selector; the hub shows
-  // only repo keys, so a hidden quant pin must survive a reorder by keeping its position relative
-  // to untouched pins, not its index.
+  // The hub shows only repo keys, so hidden quant pins must keep their place among untouched pins.
   setPinned(["m1", "hidden", "m2", "m3"]);
   usePinnedModelsStore.getState().movePinned("m3", "m1");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, [
@@ -193,8 +192,6 @@ test("a move persists the new order, and a no-op writes nothing", () => {
   assert.equal(storedPinned(), null, "a rejected move must not touch storage");
 });
 
-// Drags reorder live, so the store commits on drop or rolls back to the dragstart snapshot.
-
 test("a cancelled drag restores the order it started from", () => {
   setPinned(["a", "b", "c", "d"]);
   const store = usePinnedModelsStore.getState();
@@ -303,7 +300,6 @@ test("a pin removed in another window mid-drag stays removed after a cancel", ()
 });
 
 test("a reorder in another window mid-drag survives a cancel", () => {
-  // Same keys, different order: localStorage holds the other window's order, so the snapshot is stale.
   setPinned(["a", "b", "c"]);
   const store = usePinnedModelsStore.getState();
   store.beginPinnedDrag();
@@ -343,7 +339,6 @@ test("a drag cancelled after another window wrote drops its own preview too", ()
 });
 
 test("a drop after another window wrote mid-drag commits what is on screen", () => {
-  // A drop wins, but on top of the other window's list rather than the stale snapshot.
   setPinned(["a", "b", "c"]);
   const store = usePinnedModelsStore.getState();
   store.beginPinnedDrag();
@@ -424,16 +419,78 @@ test("the hub's pinned grid never makes a dataset row draggable", async () => {
   const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
   assert.match(
     lists,
-    /const itemPinKey =\s*!isDataset &&\s*item\.row\.repoId &&\s*pinnedSet\.has\(pinKey\(item\.row\.repoId\)\)/,
+    /const id = isDataset \? null : inventoryPinId\(item\.row\);\s*if \(id && pinnedSet\.has\(pinKey\(id\)\)\) \{\s*pinKeyByRow\.set\(/,
+  );
+  assert.match(
+    lists,
+    /\{\.\.\.\(pinKeyByRow\.has\(rowKey\) \? pinnedDrag\.rowProps\(rowKey\) : \{\}\)\}/,
   );
   assert.match(
     MODELS_CATALOG_ROWS,
-    /pin=\{\s*isDataset \|\| !deletableRepoId\s*\?\s*undefined/,
+    /const pinId = isDataset \? null : inventoryPinId\(row\);/,
+  );
+  assert.match(MODELS_CATALOG_ROWS, /const pinMenu = pinId\s*\?/);
+});
+
+test("favorites read the header picker's keys: a repo or any of its quants", () => {
+  const pinned = ["unsloth/gemma-4-E2B-it-GGUF::UD-Q4_K_XL", "org/plain-model"];
+  assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B-it-GGUF"), true);
+  assert.equal(pinCoversId(pinned, "org/plain-model"), true);
+  assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B"), false);
+});
+
+test("the hub's Pin menu reads and clears a repo pinned only per quant", () => {
+  const repo = "unsloth/Qwen3-8B-GGUF";
+  setPinned([`${repo}::Q4_K_M`, "org/other", `${repo}::Q8_0`]);
+  assert.match(
+    MODELS_CATALOG_ROWS,
+    /const rowPinned = pinId != null && pinCoversId\(pinnedKeys, pinId\);/,
+  );
+  assert.ok(
+    MODELS_CATALOG_ROWS.includes(
+      "onToggle: () => toggleRepoPinned(pinId),",
+    ),
+  );
+  assert.equal(pinCoversId(usePinnedModelsStore.getState().pinned, repo), true);
+
+  usePinnedModelsStore.getState().toggleRepoPinned(repo);
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, ["org/other"]);
+  assert.deepEqual(storedPinned(), ["org/other"]);
+
+  usePinnedModelsStore.getState().toggleRepoPinned(repo);
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [repo, "org/other"]);
+});
+
+test("the hub ranks a repo pinned only per quant under Pinned", async () => {
+  const rank = makeRepoPinRank(["org/a", "org/b::Q4_K_M", "org/b::Q8_0"]);
+  assert.equal(rank("org/b"), 1);
+  assert.equal(rank("org/a"), 0);
+  assert.equal(rank("org/c"), Number.MAX_SAFE_INTEGER);
+  const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
+  assert.match(
+    lists,
+    /const pinId = inventoryPinId\(item\.row\);\s*return pinId \? rank\(pinId\)/,
+  );
+  assert.match(
+    lists,
+    /const pinId = isDataset \? null : inventoryPinId\(item\.row\);\s*return pinId != null && pinCoversId\(pinnedIds, pinId\)/,
   );
 });
 
+test("dragging a repo with a repo pin and a quant pin changes its rank", () => {
+  setPinned(["org/a::Q4_K_M", "org/a", "org/b"]);
+  usePinnedModelsStore.getState().movePinned("org/a", "org/b");
+  const rank = makeRepoPinRank(usePinnedModelsStore.getState().pinned);
+  assert.ok(rank("org/b") < rank("org/a"));
+});
+
+test("the hub does not rank a dataset by a model pin", async () => {
+  const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
+  assert.ok(lists.includes("const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);"));
+});
+
 test("deleting a repo drops its quant pins, not just the repo's own", () => {
-  // Pins are keyed `repoId::quant`, so a whole-repo delete must clear every quant pin.
+  // Pins are keyed `repoId::quant`.
   setPinned([
     "unsloth/Qwen3-8B-GGUF::Q4_K_M",
     "unsloth/Qwen3-8B-GGUF",
@@ -465,7 +522,7 @@ test("unpinning a repo leaves a longer repo id that merely starts the same", () 
 });
 
 test("unpinning a repo that was never pinned writes nothing", () => {
-  // Called on every repo delete; writing on no change would wake every window's listener.
+  // Writing on no change would wake every window's listener.
   setPinned(["unsloth/Gemma-3-4B-GGUF"]);
   usePinnedModelsStore.getState().unpinRepo("unsloth/Nothing-Here");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, [
@@ -475,7 +532,6 @@ test("unpinning a repo that was never pinned writes nothing", () => {
 });
 
 test("both repo-level deletes clear pins through that one action", async () => {
-  // Picker and Hub cache deletes must agree on what a pin outlives.
   const pickers = await readSrcAsync("features/model-picker/components/model-selector/pickers.tsx");
   assert.equal(
     pickers.split("unpinRepo(c.repo_id);").length - 1,
@@ -512,4 +568,71 @@ test("replacePinned moves a pin to its new key in the same slot", () => {
   usePinnedModelsStore.getState().replacePinned("z", "y");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, ["a"]);
   assert.equal(storedPinned(), null);
+});
+
+test("the Hub's Unpin clears a Hub id's pins in any letter case, but a local path only in its own", () => {
+  setPinned(["unsloth/model-gguf::Q4_K_M", "org/other"]);
+  usePinnedModelsStore.getState().toggleRepoPinned("unsloth/Model-GGUF");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, ["org/other"]);
+  usePinnedModelsStore.getState().toggleRepoPinned("unsloth/Model-GGUF");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "unsloth/Model-GGUF",
+    "org/other",
+  ]);
+  setPinned(["/models/Llama", "/models/llama"]);
+  usePinnedModelsStore.getState().toggleRepoPinned("/models/llama");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, ["/models/Llama"]);
+});
+
+test("the Hub's pin rank matches pinCoversId for every pin, without rescanning the list", () => {
+  const pinned = [
+    "org/b::Q4_K_M",
+    "Org/A",
+    "/runs/x::v2/model.gguf::Q8_0",
+    "org/a::Q8_0",
+  ];
+  const rank = makeRepoPinRank(pinned);
+  for (const id of ["org/a", "ORG/B", "/runs/x::v2/model.gguf", "/runs/x", "org/c"]) {
+    const first = pinned.findIndex((key) => pinCoversId([key], id));
+    const own = pinned.indexOf(id);
+    const expected = own >= 0 ? own : first >= 0 ? first : Number.MAX_SAFE_INTEGER;
+    assert.equal(rank(id), expected, id);
+  }
+});
+
+test("local path pins keep their case; Hub ids still fold case", () => {
+  setPinned(["/models/Llama", "Org/Repo::Q4_K_M"]);
+  const pinned = usePinnedModelsStore.getState().pinned;
+  assert.equal(pinCoversId(pinned, "/models/Llama"), true);
+  assert.equal(pinCoversId(pinned, "/models/llama"), false);
+  assert.equal(pinCoversId(pinned, "org/repo"), true);
+  const rank = makeRepoPinRank(pinned);
+  assert.equal(rank("/models/llama"), Number.MAX_SAFE_INTEGER);
+  assert.equal(rank("org/repo"), 1);
+
+  usePinnedModelsStore.getState().toggleRepoPinned("/models/llama");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "/models/llama",
+    "/models/Llama",
+    "Org/Repo::Q4_K_M",
+  ]);
+  usePinnedModelsStore.getState().toggleRepoPinned("/models/llama");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, ["/models/Llama", "Org/Repo::Q4_K_M"]);
+});
+
+test("the hub's favorites reorder with the model picker's pointer drag, not HTML5 drag", async () => {
+  const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
+  assert.doesNotMatch(lists, /draggable=|onDragEnter=|onDrop=/);
+  assert.match(lists, /const pinnedDrag = usePinnedRowDrag\(\{/);
+  assert.match(
+    lists,
+    /const anchor = pinDropAnchor\(store\.pinned, from, target, drop\.edge\);/,
+  );
+  assert.match(lists, /<HugeiconsIcon icon=\{StarIcon\} className="size-3\.5" \/>\s*Favorites/);
+  const rows = await readSrcAsync("features/hub/catalog/models-catalog-rows.tsx");
+  assert.match(rows, /onClick=\{onClick\}\s*data-pinned-row-press=""/);
+  const hook = await readSrcAsync(
+    "features/model-picker/components/model-selector/use-pinned-row-drag.ts",
+  );
+  assert.match(hook, /button:not\(\[data-model-picker-option\]\):not\(\[data-pinned-row-press\]\)/);
 });

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Training-only: BERT/RoBERTa encoder runs on valid tokens, output re-padded before mean pooling;
-embeddings and pooling stay stock; checkpoints unchanged."""
-
 import os
 from types import MethodType
 
@@ -100,6 +97,7 @@ def _encoder_forward(
         or (hidden_states.dtype == torch.float32 and not torch.is_autocast_enabled())
         or kwargs.get("encoder_hidden_states") is not None
         or kwargs.get("past_key_values") is not None
+        or kwargs.get("cache") is not None
         or (backend := _unpadding_backend()) is None
     ):
         return original_forward(hidden_states, attention_mask = attention_mask, **kwargs)
@@ -183,9 +181,7 @@ def disable_sentence_transformer_unpadding(model):
 
 
 def enable_sentence_transformer_unpadding(model, auto = False):
-    """Packs valid tokens for FlashAttention varlen or xFormers in training; returns False (model
-    untouched) unless transformers 5, stock Bert or Roberta with absolute positions and SDPA,
-    mean-only pooling, bidirectional varlen backend"""
+    """Returns False with the model untouched when the model or backend is unsupported."""
     import transformers
 
     if getattr(model, "_unsloth_unpadding_installed", False):
@@ -226,11 +222,11 @@ def enable_sentence_transformer_unpadding(model, auto = False):
         return False
 
     from transformers import AttentionInterface, AttentionMaskInterface
-    from transformers.masking_utils import sdpa_mask
+    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
 
     AttentionInterface.register(_ATTENTION, _sentence_attention)
     # Without a registered mask builder the padded fallback would silently lose its padding mask.
-    AttentionMaskInterface.register(_ATTENTION, sdpa_mask)
+    AttentionMaskInterface.register(_ATTENTION, ALL_MASK_ATTENTION_FUNCTIONS["sdpa"])
     config._attn_implementation = _ATTENTION
     # None means ST forwards every feature key unfiltered.
     if transformer.model_forward_params is not None:

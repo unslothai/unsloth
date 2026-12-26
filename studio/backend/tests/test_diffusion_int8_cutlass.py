@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the prebuilt CUTLASS int8 GEMM (``diffusion_int8_cutlass``) and its dispatch in ``diffusion_int8_gemm``.
-The loader, gates, reference, plan dispatch and build generator run anywhere; the kernel tests need NVIDIA CUDA and
-the built library (``UNSLOTH_DIFFUSION_INT8_CUTLASS_LIB`` or the ``unsloth-studio-i8gemm`` wheel)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -20,7 +16,7 @@ from core.inference import diffusion_int8_gemm as g8
 torch = pytest.importorskip("torch")
 
 _BUILD = Path(__file__).resolve().parents[2] / "native_kernels" / "int8_gemm" / "build.py"
-# read before the autouse fixture clears it, for the GPU tests at the bottom
+# Read before the autouse fixture clears it; the GPU tests need it.
 _REAL_LIB = os.environ.get(cut.CUTLASS_LIB_ENV)
 
 
@@ -198,7 +194,6 @@ def test_op_body_runs_the_race_winner_then_falls_back(monkeypatch):
     monkeypatch.setattr(cut, "launch", fake_launch)
     y = g8._run(a, w, xs, ws, b)
     assert calls == [(80, 3, 1100)] and not y.any()
-    # small M lost its race: today's path
     small = a[:200]
     y = g8._run(small, w, xs[:200], ws, b)
     assert len(calls) == 1
@@ -211,7 +206,7 @@ def test_op_body_runs_the_race_winner_then_falls_back(monkeypatch):
 
     monkeypatch.setattr(cut, "launch", broken)
     y = g8._run(a, w, xs, ws, b)
-    assert None not in g8._CUT_PLAN  # dropped on this card
+    assert None not in g8._CUT_PLAN
     assert torch.equal(y.view(torch.int16), g8.reference(a, w, xs, ws, b).view(torch.int16))
 
 
@@ -221,10 +216,8 @@ def test_fused_needs_the_large_m_win():
     assert not g8._cutlass_fused(0, 64, 128, torch.bfloat16, torch.float32, True)
     g8._CUT_PLAN[0] = {key: {512: None, 4096: 1}}
     assert g8._cutlass_fused(0, 64, 128, torch.bfloat16, torch.float32, True)
-    assert not g8._cutlass_fused(
-        0, 64, 128, torch.bfloat16, torch.float32, False
-    )  # bias is part of the key
-    assert not g8._cutlass_fused(1, 64, 128, torch.bfloat16, torch.float32, True)  # per card
+    assert not g8._cutlass_fused(0, 64, 128, torch.bfloat16, torch.float32, False)
+    assert not g8._cutlass_fused(1, 64, 128, torch.bfloat16, torch.float32, True)
 
 
 def test_race_margin_keeps_todays_path_on_a_tie(monkeypatch):
@@ -248,15 +241,14 @@ def test_race_margin_keeps_todays_path_on_a_tie(monkeypatch):
     ws = torch.ones(64, dtype = torch.bfloat16)
     results.update({0: 100.0, 1: 99.0, "today": 100.0})
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 64)
-    assert r["tile"] is None  # 1% faster is inside the margin
+    assert r["tile"] is None
     results.update({0: 90.0, 1: 97.0, "today": 100.0})
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 64)
     assert r["tile"] == 0
 
 
 def _burst_vs_sustained(monkeypatch, today_sustained = 100.0):
-    """Short interleaved timings say tile 0 wins by 20%; run back to back it is 25% slower (L4 at its power cap).
-    ``today_sustained``: today's path back to back (100 = the clock it ran at in the short timings)."""
+    """Tile 0 wins short interleaved timings but loses back to back; today_sustained=100 means a steady clock."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 9))
     monkeypatch.setattr(cut, "probed_tiles", lambda i: (0, 1))
     monkeypatch.setattr(cut, "has_kernel", lambda *a: True)
@@ -288,7 +280,7 @@ def test_the_huge_race_is_decided_on_sustained_timings(monkeypatch):
 def test_smaller_races_and_the_kill_switch_keep_short_timings(monkeypatch):
     w, ws, sustained = _burst_vs_sustained(monkeypatch)
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 64)
-    assert r["tile"] == 0 and not sustained  # below _HUGE_M
+    assert r["tile"] == 0 and not sustained
     monkeypatch.setattr(cut, "_HUGE_M", 64)
     monkeypatch.setenv(cut.SUSTAINED_ENV, "0")
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 64)
@@ -296,8 +288,6 @@ def test_smaller_races_and_the_kill_switch_keep_short_timings(monkeypatch):
 
 
 def test_the_4096_row_race_is_decided_on_sustained_timings_when_the_clock_moves(monkeypatch):
-    """1024x1024 images run at about 4096 rows: on a card whose clock follows the load (today's own path 12% off its
-    short timing back to back), the race must not pick a tile whose short-burst win turns into a loss."""
     w, ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 88.0)
     monkeypatch.delenv(cut.SUSTAINED_ENV, raising = False)
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
@@ -307,8 +297,6 @@ def test_the_4096_row_race_is_decided_on_sustained_timings_when_the_clock_moves(
 
 
 def test_the_4096_row_race_keeps_short_timings_on_a_steady_clock(monkeypatch):
-    """A100: today's path runs back to back as fast as in the short timings, so the short ranking decides (the
-    sustained one dropped a tile that is faster in the denoiser)."""
     w, ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 102.0)
     monkeypatch.delenv(cut.SUSTAINED_ENV, raising = False)
     r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
@@ -346,14 +334,17 @@ def test_build_generator_instantiates_every_variant_per_tile():
         n_var = len(b.variants(fam))
         native = len(fam["out"]) if fam.get("native") else 0
         assert n_var == len(fam["out"]) * len(fam["xs"]) * len(fam["ws"]) * 2 + native
+        kernel = (
+            "return &ui8s::FusedGemm<" if fam.get("kind") == "sm100" else "return &ui8::FusedGemm<"
+        )
         for i in range(len(fam["tiles"])):
             src = b.tile_tu(name, fam, i)
-            assert src.count("return &ui8::FusedGemm<") == n_var
+            assert src.count(kernel) == n_var
             assert f"ui8_{name}_t{i}(" in src
     api = b.api_tu()
     for sym in ("ui8_abi_version", "ui8_num_tiles", "ui8_tile_info", "ui8_has_kernel", "ui8_gemm"):
         assert f"UI8_API int {sym}(" in api
-    assert f"return {cut.ABI_VERSION};" in api  # loader and library agree on the ABI
+    assert f"return {cut.ABI_VERSION};" in api
     assert "int epilogue" in api
     assert b.FAMILIES["sm75"].get("native") and not b.FAMILIES["sm80"].get("native")
     assert any(e == cut.EPI_NATIVE for *_, e in b.variants(b.FAMILIES["sm75"]))
@@ -364,8 +355,10 @@ def test_python_kinds_match_the_library_kinds():
     assert cut._kind(torch.float32) == b.KIND["float"]
     assert cut._kind(torch.bfloat16) == b.KIND["cutlass::bfloat16_t"]
     assert cut._kind(torch.float16) == b.KIND["cutlass::half_t"]
-    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80}
+    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80, 100}
     assert cut.family((7, 5)) == b.FAMILY_ID["sm75"] and cut.family((8, 9)) == b.FAMILY_ID["sm80"]
+    # sm_100 routes live in diffusion_int8_sm100.
+    assert cut.family((10, 0)) is None
 
 
 @pytest.mark.skipif(not _cpu_int_mm_ok(), reason = "torch._int_mm needs CPU support")
@@ -400,8 +393,6 @@ def test_native_plan_needs_fp16_no_bias_and_a_won_race(monkeypatch):
     )
     cut._NATIVE_PLAN.clear()
 
-
-# ------------------------------------------------------------------------------------------------- GPU (needs the lib)
 
 _GPU = pytest.mark.skipif(
     not (torch.cuda.is_available() and _REAL_LIB),
@@ -443,7 +434,7 @@ def test_library_probe_and_bit_exact_launch(real_lib):
                     ws_dt,
                     bias,
                 )
-    if fam == 75:  # the native W8A8 Linear's epilogue
+    if fam == 75:
         a, w, _x, _w, _ = _operands(1031, 528, 1040, torch.float32, torch.float32, False, out = out)
         a, w = a.cuda(), w.cuda()
         xs = (torch.rand(1031) * 1e-4 + 1e-6).cuda()
@@ -528,7 +519,6 @@ def _huge_plan(monkeypatch, entry, rows):
 
 
 def test_video_token_counts_take_the_huge_race_winner(monkeypatch):
-    # A100, H3 960x544x124 (19318 rows): the 4096-row winner (unswizzled) is 20-55% slower than today's path there
     (a, w, xs, ws, b), calls = _huge_plan(monkeypatch, {512: None, 4096: 3, 16384: 5}, 9000)
     g8._run(a, w, xs, ws, b)
     g8._run(a[:1100], w, xs[:1100], ws, b)
@@ -574,7 +564,6 @@ def _plan_env(monkeypatch, fits):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(cut, "probed_tiles", lambda index: (1, 2))
     monkeypatch.setattr(g8, "_cut_cache_key", lambda index: "ck")
-    # a cache from before the huge race point re-races
     key = g8._cut_key(64, 32, torch.float32, torch.bfloat16, False)
     monkeypatch.setattr(g8, "_cut_cache_read", lambda: {"ck": {repr(key): {"512": 1, "4096": 1}}})
     monkeypatch.setattr(g8, "_cut_cache_write", lambda t: None)
@@ -614,7 +603,6 @@ def test_no_room_for_the_huge_race_keeps_todays_path_there(monkeypatch):
 
 
 def test_a_huge_race_skipped_for_memory_is_raced_again_on_a_later_load(monkeypatch):
-    """No room for the 16384-row race is not a lost race: the next load (memory back) races that point alone."""
     rec, key, raced = _plan_env(monkeypatch, False)
     table = {"ck": {}}
     monkeypatch.setattr(g8, "_cut_cache_read", lambda: {k_: dict(v) for k_, v in table.items()})
@@ -622,7 +610,6 @@ def test_a_huge_race_skipped_for_memory_is_raced_again_on_a_later_load(monkeypat
     g8._cutlass_plan(0, [rec], True)
     assert raced == [512, 4096]
     assert g8._CUT_PLAN[0][key] == {512: None, 4096: 1, 16384: None}
-    # a fresh process with the room back
     g8._CUT_PLAN.clear()
     g8._CUT_DONE.clear()
     g8._CUT_RACES.clear()
@@ -631,7 +618,6 @@ def test_a_huge_race_skipped_for_memory_is_raced_again_on_a_later_load(monkeypat
     g8._cutlass_plan(0, [rec], True)
     assert raced == [16384]
     assert g8._CUT_PLAN[0][key] == {512: None, 4096: 1, 16384: 2}
-    # the completed race is what the next load reads
     g8._CUT_PLAN.clear()
     g8._CUT_DONE.clear()
     del raced[:]
@@ -648,13 +634,12 @@ def test_a_lost_huge_race_is_still_read_from_the_cache(monkeypatch):
 
 
 def test_the_kernel_sources_do_not_shadow_the_kernels_package():
-    # CI and Studio put studio/ on sys.path, where a studio/kernels folder imports as the HF ``kernels`` package.
+    # CI and Studio put studio/ on sys.path, so studio/kernels would import as the HF `kernels` package.
     studio = Path(__file__).resolve().parents[2]
     assert _BUILD.is_file() and not (studio / "kernels").exists()
 
 
 def test_race_cache_key_tracks_the_sustained_timing_mode(monkeypatch):
-    """A plan raced with sustained timing is not reused after it is switched off, and the other way round."""
     import torch
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (8, 9))
@@ -670,3 +655,226 @@ def test_race_cache_key_tracks_the_sustained_timing_mode(monkeypatch):
     monkeypatch.setenv(cut.SUSTAINED_ENV, "huge")
     huge = g8._cut_cache_key(0)
     assert huge and huge not in (default, off)
+
+
+def _paired_race_env(
+    monkeypatch,
+    sustained: dict,
+    pairs: dict,
+    short: dict | None = None,
+):
+    """`pairs` times each candidate followed by one call of today's path; returns the name sets timed."""
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = None: (8, 9))
+    monkeypatch.setattr(cut, "probed_tiles", lambda i: (0, 1))
+    monkeypatch.setattr(cut, "has_kernel", lambda *a: True)
+    monkeypatch.setattr(cut, "eligible", lambda *a: True)
+    monkeypatch.setattr(torch.cuda, "device", lambda d: __import__("contextlib").nullcontext())
+    short = short or {0: 80.0, 1: 95.0, "today": 100.0}
+    monkeypatch.setattr(cut, "time_us", lambda fns, **k: {n: short[n] for n in fns})
+    seen = {"sustained": [], "paired": []}
+    calls = []
+
+    def fake_sustained(fns, **k):
+        # A pair's lambda calls the candidate then today's path, so one call tells the two kinds apart.
+        calls.clear()
+        next(iter(fns.values()))()
+        kind = "paired" if len(calls) == 2 else "sustained"
+        seen[kind].append(sorted(map(str, fns)))
+        return {n: (pairs if kind == "paired" else sustained)[n] for n in fns}
+
+    monkeypatch.setattr(cut, "time_sustained_us", fake_sustained)
+    monkeypatch.setattr(cut, "launch", lambda *a, **k: calls.append("cut"))
+    w = torch.zeros(64, 64, dtype = torch.int8)
+    ws = torch.ones(64, dtype = torch.bfloat16)
+    return w, ws, seen, (lambda *a: calls.append("today"))
+
+
+def test_paired_cost_is_the_pair_minus_one_call_of_todays_path(monkeypatch):
+    monkeypatch.setattr(
+        cut, "time_sustained_us", lambda fns, **k: {"today": 200.0, 0: 230.0, 1: 180.0}
+    )
+    got = cut.paired_cost_us({"today": lambda: None, 0: lambda: None, 1: lambda: None}, "today")
+    assert got == {"today": 100.0, 0: 130.0, 1: 80.0}
+
+
+def test_paired_timing_frees_the_candidate_output_before_todays_path(monkeypatch):
+    import gc
+    import weakref
+
+    seen = {"live": []}
+    last = {}
+
+    def cand():
+        out = torch.empty(4)
+        last["ref"] = weakref.ref(out)
+        return out
+
+    def today():
+        gc.collect()
+        ref = last.pop("ref", None)
+        if ref is not None:
+            seen["live"].append(ref() is not None)
+        return torch.empty(4)
+
+    def run_each(fns, **_k):
+        for fn in fns.values():
+            fn()
+        return {name: 1.0 for name in fns}
+
+    monkeypatch.setattr(cut, "time_sustained_us", run_each)
+    cut.paired_cost_us({"today": today, 0: cand}, "today")
+    assert seen["live"] == [False]
+
+
+def test_a_sustained_winner_that_slows_the_shared_clock_keeps_todays_path(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 90.0, 1: 99.0, "today": 100.0},
+        pairs = {0: 215.0, "today": 200.0},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, cut._RACE_M_HUGE)
+    assert r["tile"] is None and r["paired_veto"] == 0
+    assert r["paired_us"] == {"today": 100.0, "0": 115.0}
+    assert seen["paired"] == [["0", "today"]]
+
+
+def test_a_winner_that_also_wins_paired_is_kept(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 92.0, 1: 95.0, "today": 100.0},
+        pairs = {0: 191.0, 1: 197.0, "today": 200.0},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, cut._RACE_M_HUGE)
+    assert r["tile"] == 0 and "paired_veto" not in r and seen["paired"] == [["0", "1", "today"]]
+
+
+def test_paired_timing_can_hand_the_slot_to_another_winner(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 90.0, 1: 95.0, "today": 100.0},
+        pairs = {0: 205.0, 1: 194.0, "today": 200.0},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, cut._RACE_M_HUGE)
+    assert r["tile"] == 1 and r["paired_veto"] == 0
+
+
+def test_no_sustained_winner_runs_no_paired_timing(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 125.0, 1: 110.0, "today": 100.0},
+        pairs = {},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, cut._RACE_M_HUGE)
+    assert r["tile"] is None and not seen["paired"] and "paired_us" not in r
+
+
+def test_a_race_decided_on_short_timings_is_not_paired(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 90.0, 1: 99.0, "today": 101.0},
+        pairs = {0: 230.0, 1: 240.0, "today": 200.0},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, max(cut._RACE_M))
+    assert r["tile"] == 0 and r["sustained"] is False and not seen["paired"]
+
+
+def test_a_4096_row_race_on_a_moving_clock_keeps_its_sustained_winner(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 80.0, 1: 85.0, "today": 88.0},
+        pairs = {0: 190.0, 1: 186.0, "today": 176.0},
+    )
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, max(cut._RACE_M))
+    assert r["sustained"] is True and r["tile"] == 0 and not seen["paired"]
+    assert not cut.paired_for(4608) and cut.paired_for(cut._RACE_M_HUGE)
+
+
+def test_paired_kill_switch_keeps_the_sustained_winner(monkeypatch):
+    w, ws, seen, today = _paired_race_env(
+        monkeypatch,
+        sustained = {0: 90.0, 1: 99.0, "today": 100.0},
+        pairs = {0: 215.0, "today": 200.0},
+    )
+    monkeypatch.setenv(cut.PAIRED_ENV, "0")
+    r = cut.race(0, w, ws, None, torch.bfloat16, today, cut._RACE_M_HUGE)
+    assert r["tile"] == 0 and not seen["paired"]
+
+
+def test_race_cache_key_tracks_the_paired_check(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (8, 9))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index: "NVIDIA L4")
+    monkeypatch.setattr(cut, "library_path", lambda: None)
+    monkeypatch.delenv(cut.PAIRED_ENV, raising = False)
+    default = g8._cut_cache_key(0)
+    monkeypatch.setenv(cut.PAIRED_ENV, "0")
+    off = g8._cut_cache_key(0)
+    assert default and off and default != off and "paired=True" in default
+
+
+def _clock_card(
+    monkeypatch,
+    table,
+    key = "ck",
+):
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: key)
+    monkeypatch.setattr(g8, "_cut_cache_read", lambda: {k_: v for k_, v in table.items()})
+    monkeypatch.setattr(g8, "_cut_cache_write", lambda t: table.clear() or table.update(t))
+
+
+def _large_weight():
+    n = k = 3072
+    return torch.zeros(n, k, dtype = torch.int8), torch.ones(n, dtype = torch.bfloat16)
+
+
+def test_a_clock_stable_card_times_sustained_once(monkeypatch):
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 101.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    first = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert first["tile"] == 0 and first["sustained"] is False and len(sustained) == 1
+    assert table["ck|clock"] == {"stable": True, "drift": 0.01, "m": 4096, "nk": 3072 * 3072}
+    second = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, 4224)
+    assert second["tile"] == 0 and second["clock"] == "stable" and len(sustained) == 1
+    huge = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, cut._RACE_M_HUGE)
+    assert huge["sustained"] is True and len(sustained) == 2
+    monkeypatch.setattr(cut, "_CLOCK_STABLE", {})
+    third = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert third["clock"] == "stable" and len(sustained) == 2
+
+
+@pytest.mark.parametrize("today_sustained", [88.0, 96.5])
+def test_a_moving_clock_keeps_sustained_timings_on_every_race(monkeypatch, today_sustained):
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = today_sustained)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    w, ws = _large_weight()
+    want = None if today_sustained == 88.0 else 0
+    for m in (4096, 4224, 4096):
+        r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, m)
+        assert r["tile"] == want and "clock" not in r
+    assert len(sustained) == 3 and table["ck|clock"]["stable"] is False
+
+
+def test_a_small_weight_never_decides_the_clock(monkeypatch):
+    w, ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 100.0)
+    table: dict = {}
+    _clock_card(monkeypatch, table)
+    for _ in range(2):
+        cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert len(sustained) == 2 and "ck|clock" not in table
+
+
+def test_the_clock_verdict_is_per_card_and_power_limit(monkeypatch):
+    _w, _ws, sustained = _burst_vs_sustained(monkeypatch, today_sustained = 88.0)
+    table = {"ck|clock": {"stable": True}}
+    _clock_card(monkeypatch, table, key = "other-card-or-power-limit")
+    w, ws = _large_weight()
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["tile"] is None and r["sustained"] is True and len(sustained) == 1
+    _clock_card(monkeypatch, table, key = "ck")
+    r = cut.race(0, w, ws, None, torch.bfloat16, lambda *a: None, max(cut._RACE_M))
+    assert r["clock"] == "stable" and len(sustained) == 1

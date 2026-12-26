@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth train --config` used to drop unrecognised keys, so `learning_rate` at the
-top level, or a CLI-style spelling inside a section, trained on defaults in silence."""
+"""Unknown config keys must not silently train on defaults."""
 
 from __future__ import annotations
 
@@ -101,6 +100,14 @@ def test_valid_config_still_loads(tmp_path):
     assert cfg.training.num_epochs == 9
     assert cfg.training.learning_rate == 5e-5
     assert cfg.lora.lora_r == 8
+
+
+def test_cli_periodic_saves_keep_every_checkpoint(tmp_path):
+    config = load_config(_write(tmp_path, "training:\n  save_steps: 30\n"))
+    kwargs = config.training_kwargs()
+
+    assert kwargs["save_steps"] == 30
+    assert kwargs["save_total_limit"] == 0
 
 
 @pytest.mark.parametrize("name", ["full_finetune.yaml", "lora_text.yaml", "vision_lora.yaml"])

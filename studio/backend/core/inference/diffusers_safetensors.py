@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When a diffusers load may pass ``use_safetensors``, and which repo files a pipeline download skips.
-
-``True`` turns the silent pickle fallback into an error, so it is passed only when every weight-bearing component of
-the folder ships ``.safetensors``; an uninspectable folder keeps the library default. ``False`` is passed only to
-reuse cached ``.bin`` weights whose sha256 matches the Hub (or offline, where the default would refuse the load).
-No torch, never raises."""
+"""use_safetensors=True errors on pickle fallback, so pass it only when all components ship safetensors."""
 
 from __future__ import annotations
 
@@ -17,6 +12,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Optional
 
+from .diffusion_component_sizes import manifest_entry_loaded
+
 _PICKLE_WEIGHT_SUFFIXES = (".pt", ".pth", ".ckpt", ".bin", ".pkl", ".pickle")
 
 
@@ -26,13 +23,11 @@ def is_pickle_weight(name: Optional[Any]) -> bool:
 
 _MANIFESTS = ("model_index.json", "modular_model_index.json")
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle")
-# Pickle containers no diffusers / transformers component load reads: always skipped in a pipeline download.
+# Pickle types no diffusers or transformers component load reads.
 _NEVER_READ_PICKLES = (".pt", ".pth", ".ckpt", ".pkl", ".pickle")
 
 
-# The weight names a component load resolves (diffusers ``diffusion_pytorch_model``, transformers ``model``), single or
-# sharded. dtype-variant twins (``model.fp16.safetensors``) never match, and any other ``.safetensors``
-# (``adapter_model.safetensors``, an aux file) is not the component's weights.
+# Only default weight names count; dtype variants and adapter or aux safetensors do not.
 _MODEL_SAFETENSORS = re.compile(
     r"^(diffusion_pytorch_model|model)(-\d+-of-\d+)?\.safetensors(\.index\.json)?$"
 )
@@ -42,7 +37,6 @@ def _is_model_safetensors(name: str) -> bool:
     return bool(_MODEL_SAFETENSORS.match(name.rsplit("/", 1)[-1]))
 
 
-# The pickle twins of those names (``diffusion_pytorch_model.bin``, ``pytorch_model-00001-of-00002.bin``).
 _MODEL_BIN = re.compile(r"^(diffusion_pytorch_model|pytorch_model)(-\d+-of-\d+)?\.bin$")
 
 
@@ -51,7 +45,6 @@ def _is_model_bin(name: str) -> bool:
 
 
 def _snapshot_identity(root: Path) -> Optional[tuple]:
-    """``(repo_id, commit)`` of a Hub cache snapshot folder (``.../models--a--b/snapshots/<commit>``), else None."""
     try:
         parts = Path(os.path.realpath(str(root))).parts
         if len(parts) < 3 or parts[-2] != "snapshots" or not parts[-3].startswith("models--"):
@@ -77,11 +70,7 @@ def verified_bin_components(
     offline: bool = False,
     revision: Optional[str] = None,
 ) -> set:
-    """The ``components`` of the cached snapshot ``root`` whose weights are on disk only as ``.bin`` (no
-        ``.safetensors`` weight cached) and every such ``.bin`` hashes to the sha256 the Hub records for it at the
-        revision the load will read (``revision``, or the Hub's current ``main`` when the load is unpinned, never the
-    cached snapshot's possibly stale commit). Empty for a folder that is not a Hub cache snapshot or on any doubt. ``offline`` (nothing can
-        be downloaded, so the alternative to the cached ``.bin`` is a failed load) accepts the cached ``.bin`` unhashed."""
+    """.bin-only components whose hashes match the Hub at the load's revision; offline skips hashing."""
     try:
         from .cached_weight_sha import cached_copy_matches_hub, hub_sha256s, reuse_enabled
 
@@ -123,8 +112,7 @@ def verified_bin_components(
 
 
 def component_weight_state(folder: Any) -> Optional[bool]:
-    """True: ``folder`` holds the component's own non-variant ``.safetensors`` weight (or its index); False: it holds
-    weights and none of them is that; None: no weight file at all (or unreadable)."""
+    """None means no weight file at all, or unreadable."""
     try:
         names = [p.name for p in Path(str(folder)).iterdir() if p.is_file()]
     except OSError:
@@ -134,7 +122,7 @@ def component_weight_state(folder: Any) -> Optional[bool]:
     ]
     if not weights:
         return None
-    # A lone shard without its index is not loadable (an interrupted download): only a whole file or an index counts.
+    # A lone shard without its index is an interrupted download and not loadable.
     if any(
         _is_model_safetensors(n) and not re.search(r"-\d+-of-\d+\.safetensors$", n) for n in weights
     ):
@@ -153,18 +141,10 @@ def _manifest_components(root: Path) -> Optional[list]:
             return None
         if not isinstance(data, dict):
             return None
-        out = []
-        for key, value in data.items():
-            if key.startswith("_"):
-                continue
-            # classic manifests: [library, class]; modular ones: [library, class, {spec}] or nested specs
-            if isinstance(value, (list, tuple)) and value and value[0] is not None:
-                out.append((key, value[1] if len(value) > 1 else None))
-        return out
+        return [(key, value[1]) for key, value in data.items() if manifest_entry_loaded(key, value)]
     return None
 
 
-# Manifest classes that never hold weights (a scheduler / tokenizer folder is config only).
 _WEIGHTLESS_CLASS_SUFFIXES = (
     "Scheduler",
     "Tokenizer",
@@ -179,9 +159,6 @@ def _weightless(class_name: Any) -> bool:
 
 
 def local_pipeline_safetensors_complete(root: Any, passed: Iterable[str] = ()) -> bool:
-    """True when ``root`` is a local diffusers pipeline folder whose every manifest component that holds weights
-    (and is not supplied pre-built in ``passed``) has a ``.safetensors`` weight. False when unknown (a weight-bearing
-    component missing or without weights, e.g. a partly cached snapshot) or any component is pickle-only."""
     try:
         base = Path(str(root)).expanduser()
         if not base.is_dir():
@@ -214,8 +191,7 @@ def _cached_snapshot_dir(
     cache_dir: Optional[str],
     revision: Optional[str] = None,
 ) -> Optional[Path]:
-    """The cached snapshot folder of ``revision`` (default: the cached ``main``) holding ``repo_id/probe``, or None.
-    Offline: reads the cache only."""
+    """Reads the local cache only."""
     try:
         from huggingface_hub import try_to_load_from_cache
     except Exception:  # noqa: BLE001
@@ -233,7 +209,6 @@ def _cached_snapshot_dir(
 
 
 def _takes_use_safetensors(cls: Any, base_name: str) -> bool:
-    """Only diffusers' own ``DiffusionPipeline`` / ``ModelMixin`` subclasses are known to accept the kwarg."""
     if cls is None:
         return True
     try:
@@ -251,9 +226,6 @@ def pipeline_safetensors_kwargs(
     cache_dir: Optional[str] = None,
     pipeline_cls: Any = None,
 ) -> dict:
-    """``{"use_safetensors": True}`` for a pipeline ``from_pretrained(source)`` whose folder (``source`` itself, or the
-    cached snapshot of a Hub id) ships safetensors for every weight-bearing component; ``{}`` otherwise (and for a
-    ``pipeline_cls`` that is not a diffusers ``DiffusionPipeline``)."""
     try:
         if not _takes_use_safetensors(pipeline_cls, "DiffusionPipeline"):
             return {}
@@ -262,12 +234,10 @@ def pipeline_safetensors_kwargs(
             return {}
         if os.path.isdir(os.path.expanduser(text)):
             root: Optional[Path] = Path(text).expanduser()
-            # A snapshot folder is read as is: its own commit is the revision the load reads.
+            # A snapshot folder's own commit is the revision the load reads.
             revision = (_snapshot_identity(root) or (None, None))[1]
         else:
             root = None
-            # The snapshot the load reads: a pinned ``revision`` among the load's kwargs, else the cached main (whose
-            # .bin files are then checked against the Hub's current main, what an unpinned load resolves to).
             revision = passed.get("revision") if isinstance(passed, dict) else None
             for manifest in _MANIFESTS:
                 root = _cached_snapshot_dir(text, manifest, cache_dir, revision)
@@ -276,9 +246,8 @@ def pipeline_safetensors_kwargs(
         if root is not None and local_pipeline_safetensors_complete(root, passed):
             return {"use_safetensors": True}
         variant = passed.get("variant") if isinstance(passed, dict) else None
-        # A variant load reads ``*.<variant>.*`` files, which the default-name .bin check says nothing about.
+        # Variant loads read *.<variant>.* files, which the default-name .bin check does not cover.
         if root is not None and not variant and _snapshot_identity(root) is not None:
-            # Every weight component already cached as a Hub-verified .bin: reuse it, download nothing new.
             components = _manifest_components(root) or []
             skip = set(passed or ())
             needed = [
@@ -306,9 +275,6 @@ def component_safetensors_kwargs(
     local_files_only: bool = False,
     revision: Optional[str] = None,
 ) -> dict:
-    """``{"use_safetensors": True}`` for ``from_pretrained(source, subfolder = subfolder)`` when that component folder
-    (local, or in the cached snapshot of a Hub id) holds a safetensors weight; ``{}`` otherwise (and for a
-    ``model_cls`` that is not a diffusers ``ModelMixin``)."""
     try:
         if not _takes_use_safetensors(model_cls, "ModelMixin"):
             return {}
@@ -333,8 +299,7 @@ def component_safetensors_kwargs(
 
 
 def pipeline_pickle_files(filenames: Iterable[str]) -> list:
-    """Pipeline repo files to skip: pickles in a component folder or beside a same-stem root ``.safetensors``, and
-    ``.bin`` beside the component's own safetensors. A pickle with no twin is the only copy and stays."""
+    """A lone pickle is the only copy and must not be skipped."""
     names = [n for n in filenames if isinstance(n, str)]
     if not any(n in _MANIFESTS for n in names):
         return []
@@ -355,5 +320,4 @@ def pipeline_pickle_files(filenames: Iterable[str]) -> list:
 
 
 def is_never_read_pickle(name: Optional[str]) -> bool:
-    """A pickle container (``.pt`` / ``.pth`` / ``.ckpt`` / ``.pkl``) no diffusers component load reads."""
     return bool(name) and is_pickle_weight(name) and str(name).lower().endswith(_NEVER_READ_PICKLES)

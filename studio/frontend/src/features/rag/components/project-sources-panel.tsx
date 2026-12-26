@@ -26,9 +26,9 @@ import {
 import { LinkedFoldersManager } from "./linked-folders-manager";
 import { ProjectSourceChip } from "./project-source-chip";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import {
   type RagUploadItem,
@@ -54,9 +54,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     canRetry,
   } = useRagDocuments({ type: "project", projectId }, lister);
 
-  // Invalidate the sources probe before each mutation so a mid-upload chat cannot cache no sources
-  // for its TTL; announce after, since other tabs listen and a refetch before would resurrect a
-  // dropped row.
+  // Invalidate before mutating, announce after.
   const uploadNow = useCallback(
     (items: RagUploadItem[]) => {
       if (items.length === 0) return;
@@ -87,7 +85,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     openFolderPicker(({ files: supported, truncated }) => {
       if (supported.length === 0) {
         toast.info("No supported files in that folder", {
-          description: SUPPORTED_SOURCES_HINT,
+          description: SUPPORTED_LIBRARY_SOURCES_HINT,
         });
         return;
       }
@@ -98,7 +96,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         });
       }
       handleItems(fileItems(supported));
-    }, isSupportedSourceName);
+    }, isSupportedLibrarySourceName);
   }, [handleItems]);
 
   const groups = useMemo(() => groupByLinkedFolder(documents), [documents]);
@@ -149,7 +147,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
   } = useNativeFileDrop({
     onFiles: handleFiles,
     onNativeIntents: handleNativeIntents,
-    accept: RAG_SOURCE_UPLOAD_ACCEPT,
+    accept: RAG_LIBRARY_UPLOAD_ACCEPT,
     folders: true,
   });
 
@@ -158,7 +156,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
       type="button"
       size="sm"
       variant="ghost"
-      className="text-muted-foreground"
+      className="text-muted-foreground hover:bg-wash-5 dark:hover:bg-muted/50"
       disabled={loading}
       onClick={pickFolder}
       title="Upload every supported file in a folder. Linking a folder that stays in sync needs the desktop app."
@@ -174,7 +172,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         ref={fileInputRef}
         type="file"
         multiple={true}
-        accept={RAG_SOURCE_UPLOAD_ACCEPT}
+        accept={RAG_LIBRARY_UPLOAD_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
@@ -182,7 +180,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
           void handleItems(fileItems(files));
         }}
       />
-      <div className="mb-4 rounded-2xl bg-muted/30 px-5 py-4">
+      <div className="mb-4 rounded-2xl bg-muted dark:bg-muted/30 px-5 py-4">
         <LinkedFoldersManager
           scope={{ type: "project", id: projectId }}
           compact={true}
@@ -192,7 +190,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
       {empty ? (
         <div
           className={cn(
-            "flex flex-col items-center justify-center gap-3 rounded-2xl border border-transparent bg-muted/30 px-6 py-16 text-center transition-colors",
+            "flex flex-col items-center justify-center gap-3 rounded-2xl border border-transparent bg-muted dark:bg-muted/30 px-6 py-16 text-center transition-colors",
             dragging &&
               "border-wash-30 bg-wash-3 dark:border-wash-60 dark:bg-wash-5",
           )}
@@ -202,7 +200,8 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
               Give this project context
             </p>
             <p className="max-w-sm text-sm text-muted-foreground">
-              Add documents, spreadsheets, slides, e-books, email, text or code.
+              Add documents, spreadsheets, slides, e-books, email, text, code,
+              images or videos.
               Every chat in this project can use them.
             </p>
           </div>
@@ -226,7 +225,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
       ) : (
         <div
           className={cn(
-            "flex flex-col gap-4 rounded-2xl border border-transparent bg-muted/30 px-6 py-5 transition-colors",
+            "flex flex-col gap-4 rounded-2xl border border-transparent bg-muted dark:bg-muted/30 px-6 py-5 transition-colors",
             dragging &&
               "border-wash-30 bg-wash-3 dark:border-wash-60 dark:bg-wash-5",
           )}

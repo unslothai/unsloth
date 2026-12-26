@@ -12,7 +12,7 @@ export type PreviewToken = [number, string, boolean];
 
 export type TokenPreviewSample = {
   tokens: PreviewToken[];
-  /** Every ID of the row, including the ones past the displayed tokens. */
+  /** Includes IDs past the shown tokens. */
   input_ids: number[];
   num_tokens: number;
   num_trained: number;
@@ -30,6 +30,7 @@ export type TokenPreviewResponse = {
     notes: string[];
   };
   final_format: string | null;
+  alpaca_serialization?: "legacy" | "native" | null;
   vocab_size: number;
   example_text: string | null;
 };
@@ -38,20 +39,20 @@ type TokenPreviewArgs = {
   config: TrainingConfigState;
   hfToken: string | null;
   text?: string;
-  /** The dataset's format from an earlier preview, so typed text is masked the way the run is. */
+  /** Earlier preview's dataset format, so typed text is masked alike. */
   finalFormat?: string | null;
+  alpacaSerialization?: TokenPreviewResponse["alpaca_serialization"];
   seed?: number;
   numSamples?: number;
   signal?: AbortSignal;
 };
 
-/** The dataset and masking fields come from the training start payload, so the preview reads
- * the rows and markers the run would. */
 export async function fetchTokenPreview({
   config,
   hfToken,
   text,
   finalFormat,
+  alpacaSerialization,
   seed = 0,
   numSamples = 3,
   signal,
@@ -71,6 +72,9 @@ export async function fetchTokenPreview({
     body: JSON.stringify({
       model_name: start.model_name,
       model_type: config.modelType,
+      model_format: start.model_format,
+      model_local_path: start.model_local_path,
+      model_known_cached: start.model_known_cached,
       load_in_4bit: start.load_in_4bit,
       dataset_name: datasetName || null,
       subset: start.subset,
@@ -86,6 +90,7 @@ export async function fetchTokenPreview({
       seed,
       text: text ?? null,
       final_format: finalFormat ?? null,
+      alpaca_serialization: alpacaSerialization ?? null,
     }),
   });
   if (!res.ok) {

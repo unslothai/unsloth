@@ -33,25 +33,20 @@ const ALL_SOURCES: LoadedModelSource[] = [
   "embedding",
 ];
 
-// A TTS load takes the chat slot and the chat unload releases it.
 function sourceForRuntime(runtime: ModelRuntime): LoadedModelSource {
-  return runtime === "tts" || runtime === "translate" ? "chat" : runtime;
+  return runtime === "tts" || runtime === "translate" || runtime === "character" ? "chat" : runtime;
 }
 
 export type UseLoadedModels = {
   entries: LoadedModelEntry[];
-  /** Polled rows even while the card is closed, so it can reopen on a load it was not told about. */
   polledEntries: LoadedModelEntry[];
   ejecting: ReadonlySet<string>;
   heldByOther: boolean;
+  statusUnavailable: boolean;
   eject: (entry: LoadedModelEntry) => Promise<void>;
   refresh: () => void;
 };
 
-/**
- * `enabled` controls showing; `track` controls recording announced loads. A closed card still
- * tracks; only the Settings toggle turns tracking off.
- */
 export function useLoadedModels(
   enabled: boolean,
   track: boolean = enabled,
@@ -59,15 +54,13 @@ export function useLoadedModels(
   const t = useT();
   const [polled, setEntries] = useState<LoadedModelEntry[]>([]);
   const [heldByOther, setHeldByOther] = useState(false);
-  // Mirrored for the read below, which needs the last rows without taking a
-  // dependency that would rebuild `refresh` on every poll.
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
   const polledRef = useRef<LoadedModelEntry[]>(NO_ENTRIES);
-  // Reported empty rather than cleared, avoiding a setState in an effect.
   const [pending, setPending] = useState<Map<LoadedModelSource, string | null>>(
     () => new Map(),
   );
   const npuName = useNpuDisplayNames(false);
-  // Labels only: eject and reload still route on the Lemonade id in `name`.
+  // Labels only: routing uses the Lemonade id in `name`.
   const named = useMemo(() => {
     let changed = false;
     const out = polled.map((entry) => {
@@ -85,9 +78,9 @@ export function useLoadedModels(
   );
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
-  // Bumped on eject so an older in-flight read cannot restore the ejected row.
+  // Bumped on eject so an older read cannot restore the row.
   const generationRef = useRef(0);
-  // Remember a refresh requested mid-read so an eject's trailing refresh is not swallowed.
+  // Keeps an eject's refresh from being swallowed mid-read.
   const pendingRef = useRef(false);
 
   useEffect(() => {
@@ -97,9 +90,7 @@ export function useLoadedModels(
     };
   }, []);
 
-  // Retired only after a read lands, so the row never blinks out in the gap.
   const settledRef = useRef<Set<LoadedModelSource>>(new Set());
-  /** Unreadable sources stay settled; a failed request must not drop a just-loaded row. */
   const retireSettled = useCallback((unreadable: LoadedModelSource[] = []) => {
     if (settledRef.current.size === 0) return;
     const done = [...settledRef.current].filter(
@@ -118,7 +109,7 @@ export function useLoadedModels(
 
   const refreshRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => {
-    // Keyed on recording, not showing: API loads raise no event, so a closed card keeps polling.
+    // Gated on recording, not on showing: API loads raise no event, so a closed card keeps polling.
     if (!track) return;
     if (inFlightRef.current) {
       pendingRef.current = true;
@@ -126,7 +117,6 @@ export function useLoadedModels(
     }
     inFlightRef.current = true;
     const generation = generationRef.current;
-    // A source that fails to answer keeps its rows rather than reading as empty.
     let unreadable: LoadedModelSource[] = [];
     void readLoadedModels(polledRef.current)
       .then((next) => {
@@ -136,10 +126,12 @@ export function useLoadedModels(
             sameLoadedModels(prev, next.entries) ? prev : next.entries,
           );
           setHeldByOther(next.heldByOther);
+          setStatusUnavailable(unreadable.includes("chat"));
         }
       })
       .catch(() => {
         unreadable = ALL_SOURCES;
+        if (mountedRef.current && generation === generationRef.current) setStatusUnavailable(true);
       })
       .finally(() => {
         inFlightRef.current = false;
@@ -158,8 +150,7 @@ export function useLoadedModels(
     refreshRef.current = refresh;
   }, [refresh]);
 
-  // Once recording stops, terminal events are missed and optimistic rows could never retire, so
-  // drop them. Adjusted during render so stale rows never reach the DOM.
+  // Untracked optimistic rows never retire; drop during render.
   const [wasTracking, setWasTracking] = useState(track);
   if (wasTracking !== track) {
     setWasTracking(track);
@@ -177,7 +168,6 @@ export function useLoadedModels(
         setPending((prev) => new Map(prev).set(source, model));
         return;
       }
-      // Kept until a read answers, or the row blinks out in the gap.
       settledRef.current.add(source);
       refresh();
     });
@@ -221,8 +211,6 @@ export function useLoadedModels(
             t("floatingPanels.loadedModels.toastUnverified", { model: label }),
           );
         } else if (outcome.status === "alreadyFree") {
-          // The row was stale and nothing was unloaded, so say that rather than
-          // report an eject. The row still goes: its memory is free either way.
           toast.info(
             t("floatingPanels.loadedModels.toastAlreadyFree", { model: label }),
           );
@@ -241,8 +229,6 @@ export function useLoadedModels(
           toast.success(
             t("floatingPanels.loadedModels.toastEjected", { model: label }),
           );
-          // Drop the row now, rather than offering to eject it again until the next poll. Any read
-          // already in flight predates this and would put the row back, so retire it.
           generationRef.current += 1;
           if (mountedRef.current) {
             setEntries((prev) => prev.filter((row) => row.id !== entry.id));
@@ -273,6 +259,7 @@ export function useLoadedModels(
     polledEntries: named,
     ejecting,
     heldByOther: enabled && heldByOther,
+    statusUnavailable,
     eject,
     refresh,
   };

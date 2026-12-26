@@ -16,7 +16,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Fixed, not growing: with no read armed this timer is what wakes an idle loop.
+# With no read armed, this timer is what wakes an idle loop.
 _REBUILD_BACKOFF_SECONDS = 1.0
 # Windows ephemeral loopback binds in socket.socketpair() can hit a dynamic Hyper-V/WinNAT
 # excluded port range or endpoint filter and fail with WinError 10013 / 10048 (#18637).
@@ -66,7 +66,7 @@ def _swap_failed(loop, exc) -> bool:
 
 
 def _swap_self_pipe(loop) -> bool:
-    """Replace the loop's self-pipe with a fresh pair. On failure the old pair stays, so close() still works."""
+    """On failure the old pair stays, so close() still works."""
     try:
         ssock, csock = _socketpair_with_retry()
     except OSError as exc:

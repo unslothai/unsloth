@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float32 base weights skip the fused LoRA kernels, and fp32 NF4 dequantizes with the fp32 kernel."""
-
 from __future__ import annotations
 
 import types
@@ -30,9 +28,11 @@ def test_base_weight_dtype_reads_quant_state():
     assert _base_weight_dtype(_proj(weight)) == torch.float32
 
 
-def test_float32_skip_reason():
+def test_float32_base_is_not_a_skip_reason():
+    # Fused kernels run float32 bases only under bfloat16 autocast.
     assert _fused_lora_skip_reason(0, "none") == ""
-    assert "float32" in _fused_lora_skip_reason(0, "none", float32_base = True)
+    with pytest.raises(TypeError):
+        _fused_lora_skip_reason(0, "none", float32_base = True)
 
 
 @pytest.mark.gpu
