@@ -244,8 +244,7 @@ pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> b
     )
 }
 
-/// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
-/// that, so its CLI is not started here.
+/// Never starts the managed install's CLI.
 pub async fn attached_backend_port() -> Option<u16> {
     match probe_existing_backends(&[]).await {
         BackendProbe::Ready { port } => Some(port),

@@ -3851,6 +3851,7 @@ export const ru = {
             matplotlib: "Кеш шрифтов Matplotlib",
             vllm: "Кеш vLLM",
             unslothCompiled: "Скомпилированные модули Unsloth",
+            mlxDiffusion: "Модели изображений, преобразованные для Mac",
             hfXet: "Кеш передачи Hugging Face",
             hfAssets: "Кеш ресурсов Hugging Face",
             hfDatasets: "Кеш наборов данных Hugging Face",

@@ -3797,6 +3797,7 @@ export const ja = {
             matplotlib: "Matplotlibフォントキャッシュ",
             vllm: "vLLMキャッシュ",
             unslothCompiled: "Unslothのコンパイル済みモジュール",
+            mlxDiffusion: "Mac向けに変換した画像モデル",
             hfXet: "Hugging Face転送キャッシュ",
             hfAssets: "Hugging Faceアセットキャッシュ",
             hfDatasets: "Hugging Faceデータセットキャッシュ",

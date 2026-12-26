@@ -145,6 +145,51 @@ def test_true_keeps_bitsandbytes_where_int8_cannot_replace_it(wrapped, int8_gpu,
     assert l8 is True and f8 == kwargs.get("float8_training")
 
 
+def _loads(model):
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        **kwargs,
+    ):
+        return model, "tokenizer"
+
+    outer = oq.onthefly_lowbit_load(from_pretrained)
+
+    @oq.onthefly_lowbit_load
+    def nested(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        **kwargs,
+    ):
+        return outer(model_name, load_in_4bit = load_in_4bit, load_in_8bit = load_in_8bit, **kwargs)
+
+    return nested
+
+
+@pytest.mark.parametrize("l8", [True, "int8", "bnb"])
+@pytest.mark.parametrize("auto", ["1", "0"])
+def test_a_moe_load_says_once_that_its_experts_stay_16bit(int8_gpu, monkeypatch, capsys, l8, auto):
+    from unsloth.models import packed_expert_loader
+
+    monkeypatch.setattr(packed_expert_loader, "_packed_by_4bit", lambda module: True)
+    monkeypatch.setenv(oq.AUTO_8BIT_ENV, auto)
+    model = torch.nn.Module()
+    model.experts = torch.nn.Module()
+    model.experts.down_proj = torch.nn.Parameter(torch.zeros(4, 512, 512, dtype = torch.bfloat16))
+    load = _loads(model)
+    assert load("m", load_in_8bit = l8)[0] is model
+    lines = [l for l in capsys.readouterr().out.splitlines() if "experts in 16 bit" in l]
+    assert len(lines) == 1 and f"load_in_8bit = {l8!r}" in lines[0]
+    assert "load_in_4bit = True" in lines[0]
+    load("m")  # 4-bit
+    load("m", load_in_4bit = False)
+    model.experts = torch.nn.Linear(4, 4)  # one Linear per expert is converted like every other
+    load("m", load_in_8bit = l8)
+    assert "experts in 16 bit" not in capsys.readouterr().out
+
+
 def test_auto_kill_switch(wrapped, int8_gpu, monkeypatch):
     monkeypatch.setenv(oq.AUTO_8BIT_ENV, "0")
     assert wrapped("m", load_in_8bit = True, load_in_4bit = False) == (False, True, False, None)

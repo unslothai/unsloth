@@ -214,6 +214,12 @@ class GgufVariantsResponse(BaseModel):
             "None when the repo publishes none or the build could not be probed"
         ),
     )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
+        ),
+    )
 
 
 class LocalGgufVariantsTarget(BaseModel):

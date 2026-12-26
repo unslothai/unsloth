@@ -4069,6 +4069,7 @@ export const fa = {
             matplotlib: "کش قلم Matplotlib",
             vllm: "کش vLLM",
             unslothCompiled: "ماژول‌های کامپایل‌شدهٔ Unsloth",
+            mlxDiffusion: "مدل‌های تصویر تبدیل‌شده برای Mac",
             hfXet: "کش انتقال Hugging Face",
             hfAssets: "کش دارایی‌های Hugging Face",
             hfDatasets: "کش مجموعه‌دادهٔ Hugging Face",
