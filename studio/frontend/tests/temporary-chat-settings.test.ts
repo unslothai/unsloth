@@ -227,6 +227,7 @@ function newChatSwitch(
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
       threads: () => ({
+        getState: () => threads,
         switchToNewThread: async () => undefined,
         switchToThread: async () => undefined,
         __internal_getAssistantRuntime: () => ({
