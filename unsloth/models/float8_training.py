@@ -1099,8 +1099,7 @@ def _card_min_tokens(device):
 
 
 def _whole_batch(inputs):
-    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
-    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    """Shape of the trainer's one batch: ORPO/CPO join chosen + rejected; KTO/BCO use completion_input_ids."""
     from collections.abc import Mapping
 
     if not isinstance(inputs, Mapping):
@@ -2625,8 +2624,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
     import inspect
     import os
     import types
-    from transformers.activations import ACT2FN
-    from ..kernels.fast_lora import apply_lora_mlp_swiglu
+    from ..kernels.fast_lora import apply_lora_mlp_swiglu, has_silu_activation
     from ..kernels.rms_layernorm import fast_rms_layernorm
     from unsloth_zoo.temporary_patches.common import unwrap_already_compiled
 
@@ -2711,13 +2709,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
                 if function.__code__.co_argcount != 2:
                     continue
                 if kernel is fused_mlp:
-                    activation = getattr(module, "act_fn", None)
-                    if type(activation) not in (type(ACT2FN["silu"]), torch.nn.SiLU):
-                        continue
-                    if (
-                        getattr(activation, "act", torch.nn.functional.silu)
-                        is not torch.nn.functional.silu
-                    ):
+                    if not has_silu_activation(module):
                         continue
                     projs = [
                         getattr(module, part, None)
@@ -3090,8 +3082,23 @@ def _masters_short_of_room(bases, drop_codes):
         return False
 
 
+_ANSWER_ROOM = 512 << 20
+
+
+def _leaves_answer_room(module) -> bool:
+    """Whether generate still has room for its cache once this layer's 16-bit weight is back."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not state.offloaded:
+        return True
+    try:
+        need = state.resident_bytes(module)["master_host"] + _ANSWER_ROOM
+        return _cuda_free_bytes(state.device) >= need
+    except Exception:
+        return True
+
+
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """`keep_if_short` (not in a rollout): a layer that does not fit stays int8 / fp8 for a later call, instead of raising."""
+    """keep_if_short (not in rollouts): if not all fit, stay int8/fp8 instead of raising; spare memory for generate."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes
@@ -3136,6 +3143,8 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         _free_training_only_gpu_memory()
     left = list(bases)
     while left:
+        if freed and keep_if_short and not _leaves_answer_room(left[0]):
+            break
         try:
             kernels.detach_fp8_lora_base(left[0], **how)
             left.pop(0)
@@ -3209,12 +3218,29 @@ def _reattach_fp8_lora(model):
         failure = f"reattaching ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"reattaching failed: {type(error).__name__}: {error}"
+    _int8_lora_off(model, owner, nf4, failure)
+
+
+def _int8_lora_off(model, owner, nf4, failure):
     _undo_int8_lora_conversion(model, owner, failure)
     if nf4:
         _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
     print(
         f"Unsloth: the LoRA base stays off the int8 / fp8 kernels for the rest of training ({failure})."
     )
+
+
+def enable_fp8_lora_for_training(model):
+    """for_training's attach. The int8 base of a 4-bit model is optional: out of memory it must not end the run."""
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_ON:
+        enable_fp8_lora(model)
+        return
+    try:
+        enable_fp8_lora(model)
+        return
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"attaching ran out of GPU memory: {error}"
+    _int8_lora_off(model, _fp8_lora_owner(model), True, failure)
 
 
 def reattach_fp8_lora_on_train(model):
@@ -3409,6 +3435,22 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
     return converted
 
 
+_NO_ROOM_FOR_INT8 = "_unsloth_int8_lora_no_room"
+
+
+def _room_beside_fp8(model, bases) -> bool:
+    """Whether the largest FP8 layer of `bases` fits on its GPU a second time in 16 bit, the most a conversion holds."""
+    need = {}
+    for module in model.modules():
+        if id(module) in bases:
+            device = module.weight.device
+            need[device] = max(need.get(device, 0), module.weight.numel() * 2)
+    try:
+        return all(_cuda_free_bytes(device) >= nbytes for device, nbytes in need.items())
+    except Exception:
+        return True
+
+
 def enable_fp8_lora(
     model,
     recipe = None,
@@ -3442,6 +3484,8 @@ def _enable_fp8_lora(
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
+    if int8 and _fp8_lora_owner(model).__dict__.get(_NO_ROOM_FOR_INT8):
+        return []
     if int8 and small_batch is not None:
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
@@ -3486,6 +3530,16 @@ def _enable_fp8_lora(
     if int8 and from_fp8 is None:
         # Not every FP8 layer converts: a checkpoint kept for the int8 base goes 16 bit like the copy it replaced.
         _fp8_checkpoint_to_16bit(model)
+    if from_fp8 and not _room_beside_fp8(model, from_fp8):
+        # Decided once: the bases train in FP8 as loaded.
+        _fp8_lora_owner(model).__dict__[_NO_ROOM_FOR_INT8] = True
+        print(
+            "Unsloth: no GPU memory left to turn this model's FP8 layers into int8, so they train in FP8."
+        )
+        _record_engagement(model, recipe, 0, detail = {"skipped": "GPU memory"})
+        if _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
+            _require_engagement(recipe, 0, "no GPU memory left for the conversion")
+        return []
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1

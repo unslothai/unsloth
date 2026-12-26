@@ -22,7 +22,7 @@ import {
   toApiOverride,
 } from "./model-overrides";
 
-// Bump when the filter admits more, so a completed pass reruns.
+// Bump if the filter admits more, to rerun done passes.
 const DONE_FLAG = "unsloth_model_overrides_backfilled_v3";
 
 function alreadyRan(): boolean {
@@ -37,7 +37,7 @@ function markRan(): void {
   try {
     window.localStorage.setItem(DONE_FLAG, "1");
   } catch {
-    // Nothing to do; the backfill is idempotent anyway.
+    // Ignore: backfill is idempotent.
   }
 }
 

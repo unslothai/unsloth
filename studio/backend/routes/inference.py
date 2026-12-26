@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from stat import S_ISREG
 import hashlib as _hashlib
 import hmac as _hmac
 import secrets as _secrets
@@ -143,6 +144,7 @@ from core.inference.audio_errors import (
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
+from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
     estimate_message_tokens as _estimate_message_tokens,
@@ -193,6 +195,7 @@ from core.inference.tool_stream_exec import TOOL_APPROVAL_FLUSH_DELAY_S
 from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
+from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
@@ -206,6 +209,8 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_live_llama_timings,
     _report_stopping_word,
+    _switch_for_thoughts_that_fit,
+    _with_thoughts_that_fit,
     register_serving_backend,
     reasoning_effort_is_off,
     requested_video_fps,
@@ -2651,13 +2656,6 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
-def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
-    rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
-    if rule is None or payload.preserve_thinking is not None:
-        return body
-    return rule(body)
-
-
 def _without_promoted_thought_echo(llama_backend, payload, messages):
     """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
     strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
@@ -2700,15 +2698,9 @@ def _count_gguf_admission_prompt(
                 and trailing_assistant_resume_kind(messages) is not None
             )
             if _rolling_context_policy(payload) is None:
-                template_kwargs = _with_thoughts_that_fit(
-                    llama_backend,
-                    payload,
-                    {
-                        "messages": text_messages,
-                        "tools": tools,
-                        "chat_template_kwargs": template_kwargs,
-                    },
-                )["chat_template_kwargs"]
+                template_kwargs = _switch_for_thoughts_that_fit(
+                    llama_backend, text_messages, tools, template_kwargs
+                )
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -4826,48 +4818,35 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
-def _fill_preserve_thinking(payload, flags) -> None:
-    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
-        payload.preserve_thinking = True
-
-
-async def _fill_preserve_thinking_that_fits(
+async def _fill_preserve_thinking(
     backend, payload, info, flags, messages, system_prompt, *, counts: bool
 ) -> None:
-    if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
-        if info.get("chat_template_override_requested") and not info.get(
-            "chat_template_override_reason"
+    """A request without the field renders with the default that load and status report; thoughts only
+    Studio adds need a fit, or half of the window."""
+    if payload.preserve_thinking is not None or not flags.get("preserve_thinking_default"):
+        return
+    added, window = flags.get("adds_earlier_thoughts"), info.get("context_length")
+    overridden = info.get("chat_template_override_requested")
+    if added and overridden and not info.get("chat_template_override_reason"):
+        return
+    thoughts = any(message.get("reasoning_content") for message in messages)
+    if added and window and thoughts and _rolling_context_policy(payload) is None:
+        count = lambda: backend.count_chat_tokens(
+            messages,
+            system_prompt,
+            tools = payload.tools,
+            enable_thinking = payload.enable_thinking,
+            reasoning_effort = payload.reasoning_effort,
+            preserve_thinking = True,
+        )[0]
+        prompt = [messages, system_prompt, payload.tools]
+        # An engine refuses a prompt over its window, and not every one can count.
+        counts = counts and not is_managed_engine(info.get("engine"))
+        if not counts or not await asyncio.to_thread(
+            earlier_thoughts_fit, window // 2, prompt, count
         ):
             return
-        window = info.get("context_length")
-        if (
-            _rolling_context_policy(payload) is None
-            and window
-            and any(message.get("reasoning_content") for message in messages)
-        ):
-            # An engine refuses a prompt over its window, and not every one can count.
-            if not counts or is_managed_engine(info.get("engine")):
-                return
-            # No token is shorter than a character of this, so a short request is not counted.
-            size = len(json.dumps([messages, system_prompt, payload.tools], default = str))
-            if size > window // 2:
-                try:
-                    size, _ = await asyncio.to_thread(
-                        backend.count_chat_tokens,
-                        messages,
-                        system_prompt,
-                        tools = payload.tools,
-                        enable_thinking = payload.enable_thinking,
-                        reasoning_effort = payload.reasoning_effort,
-                        preserve_thinking = True,
-                    )
-                except Exception:
-                    logger.debug(
-                        "Counting a prompt with its earlier thoughts failed", exc_info = True
-                    )
-            if size > window // 2:
-                return
-    _fill_preserve_thinking(payload, flags)
+    payload.preserve_thinking = True
 
 
 def _detect_safetensors_features(
@@ -5344,13 +5323,15 @@ def _folds_studio_tool_history(payload, llama_backend) -> bool:
 
 
 def _folded_studio_tool_messages(messages) -> list:
+    from core.inference.earlier_recalls import without_later_recalls
+
     # Keep chain order in step with _sanitize_anthropic_openai_messages; Gemma 400s on role parity.
     return [
         ChatMessage.model_validate(_revalidatable(message))
         for message in _coalesce_consecutive_user_turns(
             fold_tool_results_into_user(
                 _strip_provider_synthetic_tool_history(
-                    [m.model_dump(exclude_none = True) for m in messages]
+                    without_later_recalls([m.model_dump(exclude_none = True) for m in messages])
                 )
             )
         )
@@ -5700,12 +5681,8 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
-# Stores counts, lengths and digests of requests, never their text.
-_anthropic_counts: collections.deque[tuple[int, int, str]] = collections.deque(maxlen = 8)
-
-
-def _digest_of(text: str) -> str:
-    return _hashlib.sha256(text.encode()).hexdigest()
+# Stores counts, lengths and hashes of requests, never their text.
+_anthropic_counts: collections.deque[tuple[int, int, int]] = collections.deque(maxlen = 8)
 
 
 async def _anthropic_messages_that_fit(
@@ -5729,33 +5706,25 @@ async def _anthropic_messages_that_fit(
         prompt, tools = await _anthropic_studio_prompt(
             llama_backend, payload, request, messages, server_tools
         )
-    images = _anthropic_image_allowance(llama_backend, messages)
-    # Skip counting when safe, assuming no token is shorter than a character.
-    model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
-    text = json.dumps([*model, tools, prompt])[:-2]
-    spare = room - images - 2 - len(text)
-    if spare >= 0 or any(
-        length <= len(text) and counted - length <= spare and _digest_of(text[:length]) == digest
-        for counted, length, digest in list(_anthropic_counts)
-    ):
-        return messages
-    try:
-        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
-        count = await asyncio.to_thread(
-            lambda: llama_backend.count_chat_tokens(
-                prompt,
-                None,
-                tools or None,
-                strict = True,
-                chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
-            )
+    room -= _anthropic_image_allowance(llama_backend, messages)
+    model = getattr(llama_backend, "model_identifier", None)
+    text = json.dumps([model, _anthropic_reasoning_args(payload), tools, prompt])
+
+    def count() -> int:
+        # One that adds little to a counted request, or to an empty one, is not counted.
+        for tokens, length, start in [(0, 0, hash("")), *_anthropic_counts]:
+            if tokens + len(text) - length <= room and hash(text[:length]) == start:
+                return room
+        args = _resolved_anthropic_reasoning_args(llama_backend, payload, prompt)
+        kwargs = _anthropic_count_template_kwargs(llama_backend, args)
+        tokens = llama_backend.count_chat_tokens(
+            prompt, None, tools or None, strict = True, chat_template_kwargs = kwargs
         )
-        _anthropic_counts.append((count, len(text), _digest_of(text)))
-        if count + images <= room:
-            return messages
-    except Exception:
-        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
-    return await translate(False)
+        _anthropic_counts.append((tokens, len(text) - 2, hash(text[:-2])))
+        return tokens
+
+    fits = await asyncio.to_thread(earlier_thoughts_fit, room, None, count)
+    return messages if fits else await translate(False)
 
 
 def _anthropic_image_allowance(llama_backend, messages) -> int:
@@ -6875,10 +6844,11 @@ def _build_tool_action_nudge(
 
 _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
-    "passages are retrieved and provided to you automatically; base "
-    "your answer on them and cite them. You can also call "
-    "search_knowledge_base to look for more. Do not answer from "
-    "memory when the attached documents are relevant."
+    "passages are retrieved and provided to you automatically when there "
+    "are any; base your answer on them. Right after each sentence that "
+    "uses a passage, write that passage's chunk id in square brackets, "
+    "like [3]. You can also call search_knowledge_base to look for more. "
+    "Do not answer from memory when the attached documents are relevant."
 )
 
 _RAG_ROSTER_MAX_NAMES = 40
@@ -6937,7 +6907,7 @@ _ROSTER_NAMES_SQL = (
     f"SELECT roster_name(d.filename) AS name FROM documents d "
     f"WHERE d.scope = ? AND {_ROSTER_PREDICATE} "
     "GROUP BY name HAVING name <> '' "
-    "ORDER BY MAX(d.created_at) DESC, MIN(d.id) LIMIT ?"
+    "ORDER BY MAX(d.created_at) DESC, MAX(d.rowid) DESC LIMIT ?"
 )
 _ROSTER_COUNT_SQL = (
     "SELECT COUNT(DISTINCT roster_name(d.filename)) FROM documents d "
@@ -6948,10 +6918,11 @@ _ROSTER_COUNT_SQL = (
 def _roster_scopes(rag_scope: dict) -> list[str]:
     """The picked scope precedes project so a just-attached file survives truncation."""
     from core.rag.store import kb_scope, project_scope, thread_scope
+    from core.rag.document_query import picked_kb_ids
 
     scopes = []
-    if rag_scope.get("kb_id"):
-        scopes.append(kb_scope(rag_scope["kb_id"]))
+    if kb_ids := picked_kb_ids(rag_scope):
+        scopes.extend(kb_scope(kb_id) for kb_id in kb_ids)
     elif rag_scope.get("thread_id"):
         scopes.append(thread_scope(rag_scope["thread_id"]))
     if rag_scope.get("project_id"):
@@ -19058,10 +19029,9 @@ def _visible_gpu_memory_gb() -> dict[int, tuple[float, float]]:
         try:
             index = int(device["index"])
             total = float(device["vram_total_gb"])
-            used = float(device["vram_used_gb"])
+            live[index] = (float(hardware.device_free_vram_gb(device)), total)
         except (KeyError, TypeError, ValueError):
             continue
-        live[index] = (max(total - used, 0.0), total)
     return live
 
 
@@ -19226,7 +19196,7 @@ def _wait_for_native_audio_gpu_free_gb(
     max_wait: float = 5.0,
     interval: float = 0.25,
 ) -> bool:
-    from utils.hardware import get_visible_gpu_utilization
+    from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
     deadline = time.monotonic() + max(max_wait, 0.0)
     while True:
         try:
@@ -19236,9 +19206,7 @@ def _wait_for_native_audio_gpu_free_gb(
             for device in devices:
                 if int(device["index"]) != int(gpu_index):
                     continue
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                if max(total - used, 0.0) >= required_gb:
+                if float(device_free_vram_gb(device)) >= required_gb:
                     return True
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
@@ -33219,6 +33187,10 @@ def _build_external_messages(
                 if emit_message_extra_content and msg.role == "assistant" and msg.extra_content:
                     entry["extra_content"] = msg.extra_content
                 result.append(entry)
+    from core.inference.earlier_recalls import without_later_recalls
+
+    # Before a provider's own ids replace the ones it goes by.
+    result = without_later_recalls(result)
     originals = {
         tc["id"]
         for entry in result
@@ -35663,40 +35635,36 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
-    _earlier_thoughts = set()
     # The page and a rolling chat; another caller who asks for them gets them as asked.
-    if (
-        payload.preserve_thinking
+    _earlier_thoughts = {
+        m["reasoning_content"]
+        for m in chat_messages
+        if m.get("reasoning_content")
+        and payload.preserve_thinking
         and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
         and (_rolling or _ui_events)
-    ):
-        _earlier_thoughts = {
-            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
-        }
+    }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = None,
+        default = 0,
     )
 
-    def _drop_earlier_thoughts(messages):
-        nonlocal _request_branch
-        client.earlier_thoughts_left = True
-        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
-        return _without_thoughts(messages, _earlier_thoughts)
-
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
-        """Earlier thoughts drop for the rest of the request once the prompt passes half the window, or less if compacting."""
+        """Earlier thoughts drop for the rest of the request once it is refused or passes half the window, or less if compacting."""
+        nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
         if not client.earlier_thoughts_left:
             size = _external_token_counter(payload, tools, _usage_anchor)(messages)
-            line = (_thought_window or 0) // 2
+            line = _thought_window // 2
             if payload.compaction_threshold:
                 from core.inference.context_window import prompt_budget
                 line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
             if size <= line:
                 return messages
-        return _drop_earlier_thoughts(messages)
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
 
     chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
     if _earlier_thoughts and not client.earlier_thoughts_left:
@@ -35708,7 +35676,8 @@ async def _proxy_to_external_provider(
             async def drop_thoughts():
                 if client.earlier_thoughts_left:
                     return None
-                bare = _drop_earlier_thoughts(messages)
+                client.earlier_thoughts_left = True
+                bare = _with_earlier_thoughts_that_fit(messages)
                 return lambda: _stream_chat(messages = bare, **options)
 
             return stream_with_overflow_retry(
@@ -41517,7 +41486,7 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             _sf_model_info,
@@ -41708,7 +41677,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
-    await _fill_preserve_thinking_that_fits(
+    await _fill_preserve_thinking(
         backend,
         payload,
         _sf_model_info,
@@ -42831,6 +42800,9 @@ async def produce_openai_chat_completions(
         # On the generation thread, once: every choice and retry starts from this prompt.
         if "kwargs" in _sf_fit_cache:
             return _sf_fit_cache["kwargs"], ()
+        if gen_kwargs.get("messages"):
+            from core.inference.earlier_recalls import without_later_recalls
+            gen_kwargs["messages"] = without_later_recalls(gen_kwargs["messages"])
         fitted_kwargs, events = gen_kwargs, ()
         # The count cannot price video, or an attachment beside replayed pictures.
         if _sf_fit_overflow and all(gen_kwargs.get(key) is None for key in ("images", "videos")):
@@ -43606,6 +43578,10 @@ from core.inference.tools import (
     _MAX_SANDBOX_PATH_SEGMENTS,
     _MAX_SNAPSHOT_DIRS,
     _MAX_SNAPSHOT_FILES,
+    _NEAR_PATH_SEGMENTS,
+    _SNAPSHOT_SKIP_DIRS,
+    _deeper_walk_skips_dir,
+    _is_compiled,
     _servable_segment,
     _user_path_parts,
     recorded_workdir,
@@ -43639,39 +43615,63 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
 
 
 def _sandbox_listing_names(sandbox_dir: str) -> "list[str]":
+    names, complete = _listing_walk(sandbox_dir, _MAX_SNAPSHOT_FILES)
+    if complete:
+        room = _MAX_SNAPSHOT_FILES - len(names)
+        names += _listing_walk(sandbox_dir, room, deeper = True)[0]
+    return names
+
+
+def _listing_walk(
+    sandbox_dir: str,
+    room: int,
+    deeper: bool = False,
+) -> "tuple[list[str], bool]":
     """Bounded so an unpacked archive cannot turn a listing into a crawl."""
     names: "list[str]" = []
     visited = 0
+    limit = _MAX_SANDBOX_PATH_SEGMENTS if deeper else _NEAR_PATH_SEGMENTS
     for base, dirs, entries in os.walk(sandbox_dir):
         visited += 1
         if visited > _MAX_SNAPSHOT_DIRS:
-            return names
+            return names, False
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
-        # Depth 0 files are one segment, hence minus one; unservable segments are dropped.
+        parent = f"{relative}/".replace(os.sep, "/") if relative else ""
         dirs[:] = (
             []
-            if depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1
-            else [d for d in sorted(dirs) if not d.startswith(".") and _servable_segment(d)]
+            if depth >= limit - 1
+            else [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".")
+                and _servable_segment(d)
+                and not (
+                    deeper
+                    and (d in _SNAPSHOT_SKIP_DIRS or _deeper_walk_skips_dir(parent, d, entries))
+                )
+            ]
         )
+        if deeper and depth < _NEAR_PATH_SEGMENTS:
+            continue
         for entry in sorted(entries):
             # Mirrors the snapshot, dotfiles included; bookkeeping is hidden only in the sandbox root.
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(entry):
+            if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
                 continue
             path = os.path.join(base, entry)
             try:
-                if not os.path.isfile(path) or os.path.islink(path):
+                if not S_ISREG(os.lstat(path).st_mode):
                     continue
             except OSError:
                 continue
             if is_appledouble_metadata(Path(path)):
                 continue
             names.append(os.path.relpath(path, sandbox_dir).replace(os.sep, "/"))
-            if len(names) >= _MAX_SNAPSHOT_FILES:
-                return names
-    return names
+            if len(names) >= room:
+                return names, False
+    return names, True
 
 
 def _sandbox_listing(sandbox_dir: str) -> "list[dict]":
@@ -44450,9 +44450,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ranker,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -44473,7 +44473,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 owner = _media_owner(task)
                 planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
                 try:
-                    local = missing_download_bytes(owner, pick) == 0
+                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("media locality unavailable for %s: %s", model_id, exc)
                     local = False
@@ -50529,7 +50529,7 @@ async def _mlx_count_chat_tokens(
     managed = is_managed_engine(entry.get("engine"))
     # A managed engine declines to count with preserve_thinking, so set it only if it changes the prompt.
     if managed and any(m.reasoning_content for m in payload.messages):
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -50814,7 +50814,7 @@ async def _mlx_count_chat_tokens(
         payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
             payload.enable_thinking, payload.reasoning_effort, _features, _template
         )
-        await _fill_preserve_thinking_that_fits(
+        await _fill_preserve_thinking(
             backend,
             payload,
             entry,
@@ -51020,6 +51020,7 @@ def _count_chat_context_tokens(
     memory_text = None,
     skill_sections = (),
     inventory = None,
+    branch_states = None,
 ):
     """Returns (total, parts, rendered prompt); the last two only for a breakdown."""
     from core.inference.llama_cpp import (
@@ -51071,6 +51072,7 @@ def _count_chat_context_tokens(
             context_policy = policy,
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
+            branch_states = branch_states,
         )
         if sticky > 0 or recap.get("sticky_thoughts"):
             fitted, truncation = _fit_with_instruction_pins(
@@ -51244,11 +51246,15 @@ async def chat_count_tokens(
     if _folds_studio_tool_history(payload, llama_backend):
         _count_messages = _folded_studio_tool_messages(_count_messages)
     _count_dumped = [m.model_dump(exclude_none = True) for m in _count_messages]
+    _count_states = None
     if not _takes_passthrough:
+        from core.inference.earlier_recalls import branch_states, without_left_recalls
         from core.inference.tool_loop_controller import restore_replayed_tool_results
 
         # Off the loop: restoring may parse an envelope.
         _count_dumped = await asyncio.to_thread(restore_replayed_tool_results, _count_dumped)
+        _count_states = await asyncio.to_thread(branch_states, payload.thread_id, _count_dumped)
+        _count_dumped = without_left_recalls(_count_dumped, _count_states)
     _count_kept = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels(_count_dumped)
     )
@@ -51431,13 +51437,13 @@ async def chat_count_tokens(
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
     if _takes_passthrough or _rolling_context_policy(payload) is None:
-        _priced = {
-            "messages": openai_messages,
-            "tools": openai_tools,
-            "chat_template_kwargs": _template_kwargs,
-        }
-        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, payload, _priced)
-        _template_kwargs = _priced["chat_template_kwargs"]
+        _template_kwargs = await asyncio.to_thread(
+            _switch_for_thoughts_that_fit,
+            llama_backend,
+            openai_messages,
+            openai_tools,
+            _template_kwargs,
+        )
 
     # Another tab's load can swap the tokenizer unseen, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -51462,6 +51468,7 @@ async def chat_count_tokens(
             memory_text,
             skill_sections,
             inventory,
+            _count_states,
         )
     except CountAborted:
         raise HTTPException(
@@ -55819,7 +55826,7 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-    return _with_thoughts_that_fit(llama_backend, payload, body)
+    return _with_thoughts_that_fit(llama_backend, body)
 
 
 def _thought_budget_applies(body: dict, llama_backend) -> bool:
@@ -57411,16 +57418,17 @@ def _has_active_loras(loras: Any) -> bool:
     return has_active_loras(loras)
 
 
-async def _outgrows_mac_kwarg(
+async def _outgrows_torch_kwarg(
     request: DiffusionLoadRequest,
     fam: Any,
     kind: Optional[str],
     *,
     allow_network: bool = True,
+    gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_mac
+    from core.inference.mac_native_route import gguf_outgrows_torch
     outgrows = await asyncio.to_thread(
-        gguf_outgrows_mac,
+        gguf_outgrows_torch,
         fam,
         request.model_path,
         request.gguf_filename,
@@ -57431,8 +57439,9 @@ async def _outgrows_mac_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        gpu_ordinal = gpu_ordinal,
     )
-    return {"outgrows_mac": True} if outgrows else {}
+    return {"outgrows_torch": True} if outgrows else {}
 
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
@@ -57511,7 +57520,11 @@ async def diffusion_download_plan(
         resolve_model_kind,
     )
     from core.inference.diffusion_local_files import resolve_local_single_file
-    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.diffusion_engine_router import (
+        NO_ENGINE_PACKAGE_CODE,
+        NativePackageMissing,
+        predict_engine,
+    )
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
     from utils.native_path_leases import redact_native_paths
@@ -57562,7 +57575,11 @@ async def diffusion_download_plan(
                 request.gpu_ids, allow_ranking = not training, request = request, fam = fam
             )
         # Plan for the engine /images/load will pick; card-scoped, since failure records are per card.
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        outgrows_torch = (
+            await _outgrows_torch_kwarg(request, fam, kind, gpu_ordinal = gpu_ordinal)
+            if fam is not None
+            else {}
+        )
         # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
             await asyncio.to_thread(
@@ -57574,7 +57591,7 @@ async def diffusion_download_plan(
                     engine = request.engine,
                     with_loras = _has_active_loras(request.loras),
                     mlx_blocker = _mlx_load_blocker(request),
-                    **outgrows_mac,
+                    **outgrows_torch,
                 )
             )
             if fam is not None
@@ -57644,6 +57661,24 @@ async def diffusion_download_plan(
             memory_verdict = not training,
         )
         if fam is not None and planner is backend:
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training:
+                hosted_int8 = kind == "pipeline" and any(
+                    name.endswith("-INT8-ConvRot.safetensors") and "-text_encoder-" not in name
+                    for entry in plan["entries"]
+                    for name in entry["files"]
+                )
+                warm_media_imports_on_page_open(
+                    to_download = plan["total_bytes"],
+                    then = functools.partial(
+                        backend.prepare_beside_download,
+                        fam,
+                        int8 = hosted_int8,
+                        speed_mode = request.speed_mode,
+                        gpu_ordinal = gpu_ordinal,
+                    ),
+                )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
@@ -57672,6 +57707,14 @@ async def diffusion_download_plan(
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
+    except NativePackageMissing as exc:
+        # Reported, not raised: the page answers a failed plan with the load itself.
+        return DiffusionDownloadPlanResponse(
+            entries = [],
+            total_bytes = 0,
+            incompatible_reason = str(exc),
+            incompatible_code = NO_ENGINE_PACKAGE_CODE,
+        )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except RuntimeError as exc:
@@ -57950,7 +57993,9 @@ async def load_diffusion_model_gated(
                 allow_network = allow_network,
             )
 
-        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind, allow_network = allow_network)
+        outgrows_torch = await _outgrows_torch_kwarg(
+            request, fam, kind, allow_network = allow_network, gpu_ordinal = gpu_ordinal
+        )
 
         # Refuse a gated companion repo before selection unloads the current engine; fails open on offline/transient errors.
         try:
@@ -57965,7 +58010,7 @@ async def load_diffusion_model_gated(
                         engine = request.engine,
                         with_loras = _has_active_loras(request.loras),
                         mlx_blocker = _mlx_load_blocker(request),
-                        **outgrows_mac,
+                        **outgrows_torch,
                     )
                 )
                 if fam is not None
@@ -58132,7 +58177,7 @@ async def load_diffusion_model_gated(
                 engine = request.engine,
                 with_loras = _has_active_loras(request.loras),
                 mlx_blocker = _mlx_load_blocker(request),
-                **outgrows_mac,
+                **outgrows_torch,
             ),
         )
         # A failed sd-cli install lands on an engine predict_engine didn't name: re-preflight.
@@ -58559,6 +58604,7 @@ _GENERATE_OOM_NEEDLES = (
 # Fixed text only: the engine's message can embed local paths and argv.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
     (CARD_LOST_NEEDLES, CARD_LOST_DETAIL),
+    ((LOW_VRAM_BUDGET_HINT.lower(),), LOW_VRAM_BUDGET_HINT),
     (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
         # MiniMax-H3-Image with part of the model in system memory: input images or a larger size move more of it there.

@@ -152,7 +152,7 @@ def _token_is_preserved(token, preserved_tokens) -> bool:
         return False
     if token in NATIVE_TOOL_CONTROL_TOKENS or token in preserved_tokens:
         return True
-    # A marker may combine a special token with text (``<|channel>thought``): keep that token.
+    # A marker may combine a special token with text (``<|channel>thought``).
     return any(token in marker or marker in token for marker in preserved_tokens)
 
 
@@ -214,7 +214,7 @@ def decode_with_native_tool_tokens(
 
 
 def stop_token_text(tokenizer, token_id) -> "str | None":
-    """Some adapters cannot name an id via convert_ids_to_tokens, so decoding is the fallback."""
+    """Some adapters cannot name an id via convert_ids_to_tokens, so decode it."""
     for lookup in (
         lambda: tokenizer.convert_ids_to_tokens(int(token_id)),
         lambda: _decode_without_special_spacing(

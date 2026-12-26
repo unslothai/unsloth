@@ -3056,6 +3056,7 @@ export const zhCN = {
         moreModels: "更多模型",
         pinMoreModels: "固定更多模型",
         defaultTag: "默认",
+        multilingualTag: "多语言 · 更准确",
         localModel: "本地模型",
         switched: "嵌入模型已设为 {model}",
         switchedNeedsDownload: "{model} 尚未下载",
@@ -3073,6 +3074,18 @@ export const zhCN = {
         deviceGpu: "GPU",
         deviceLocked: "由 {name} 设置。",
         deviceSaveError: "无法更改嵌入设备",
+        rerank: {
+          label: "对结果重新排序",
+          description: "第二个小模型会在聊天读取之前，把最匹配的结果排在最前面。",
+          hint:
+            "当文件不是英文，或许多段落内容几乎相同时，帮助最大。每个问题在 GPU 上约增加 1 秒，在 CPU 上约增加 10 秒。它会在搜索文档时加载，闲置几分钟后卸载。",
+          downloadSize: "开启时会下载 {size}",
+          downloading: "正在下载：{done} / {total}",
+          unfinished: "下载未完成。",
+          retry: "重试",
+          loadError: "无法加载重新排序设置",
+          saveError: "无法保存重新排序设置",
+        },
       },
       storage: {
         sectionTitle: "存储",
@@ -3781,6 +3794,7 @@ export const zhCN = {
             vllm: "vLLM 缓存",
             unslothCompiled: "Unsloth 编译模块",
             mlxDiffusion: "为 Mac 转换的图像模型",
+            unslothFp8: "转换为 FP8 的模型",
             hfXet: "Hugging Face 传输缓存",
             hfAssets: "Hugging Face 资源缓存",
             hfDatasets: "Hugging Face 数据集缓存",
@@ -9589,6 +9603,13 @@ export const zhCN = {
     failed: "安装未完成。详细信息请查看服务器日志。",
     retry: "重试",
     notInstalled: "Data Recipes 的软件包尚未安装。",
+  },
+  recipeCommand: {
+    title: "运行此配方中的命令？",
+    body: "此配方是导入的，会启动本地 MCP 服务器：下面的命令会在运行 Unsloth 的计算机上、沙盒之外运行。仅当你信任配方来源时才运行。",
+    env: "环境变量：{names}",
+    run: "运行",
+    refused: "导入配方中的命令未获批准。",
   },
   projectDialog: {
     removeItem: "移除 {name}",

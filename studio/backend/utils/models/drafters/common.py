@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-# Imported per call: model_config imports this module.
+# Lazy imports: model_config imports us.
 def is_published_drafter_filename(
     name: str,
     *,
@@ -40,7 +40,6 @@ def _drafter_pairing_stem(name: str, *, kind: str) -> str:
         stem,
         flags = re.IGNORECASE,
     )
-    # MTP only: -shared marks a borrowed head's form, not the family.
     if kind == "mtp":
         stem = re.sub(r"-shared$", "", stem)
     return stem
@@ -63,7 +62,7 @@ def _drafter_stem_rank(candidate_name: str, *, kind: str) -> int:
 
 
 def _drafter_launch_path(candidate: Path) -> str:
-    """Split copies keep the snapshot path: the blob target lacks sibling shard names."""
+    """Split copies keep snapshot path: the blob target lacks sibling shard names."""
     from utils.models.model_config import _GGUF_SPLIT_FILE_RE, _local_gguf_load_path
 
     loadable = _local_gguf_load_path(candidate)
@@ -82,7 +81,6 @@ def _drafter_split_is_complete(candidate: Path) -> bool:
 
 
 def _drafter_total_size(candidate: Path) -> int:
-    """Sum all shards, or a split copy outranks a smaller single file."""
     from utils.models.model_config import colocated_split_shards
     try:
         shards, _ = colocated_split_shards(candidate)
@@ -98,7 +96,6 @@ def _drafter_names_other_weight(
     *,
     kind: str = "dflash",
 ) -> bool:
-    """A sidecar naming no family stays eligible."""
     if weight_name is None:
         return False
     if _drafter_matches_weight(candidate_name, weight_name, kind = kind):
@@ -121,7 +118,6 @@ def split_listing_is_complete(names: Iterable[str], name: str) -> bool:
         r"^" + re.escape(stem) + r"-(\d{5})-of-" + re.escape(match.group(3)) + r"\.gguf$",
         re.IGNORECASE,
     )
-    # A stray 00003-of-00002 must not complete a split set.
     seen = set()
     for other in names:
         if Path(other).parent != parent:
@@ -136,7 +132,7 @@ def split_listing_is_complete(names: Iterable[str], name: str) -> bool:
 
 
 def is_qwen4_dflash_target(*names: Optional[str]) -> bool:
-    """Never match by architecture: Flash-Next shares qwen4exp."""
+    """Not by arch: Flash-Next shares qwen4exp."""
     try:
         from core.inference.llama_cpp import _is_qwen4_family
     except Exception:

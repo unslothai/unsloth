@@ -18,6 +18,7 @@ from loggers import get_logger
 from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,7 @@ LTX23_EXTRAS_REPO = "unsloth/LTX-2.3-GGUF"
 
 
 def _live_cache_dir() -> str:
-    """Read from utils: importing diffusion.hub_cache_dir would be circular."""
+    """Importing diffusion.hub_cache_dir would be circular."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -1079,6 +1080,7 @@ def load_ltx23_prequant_transformer(
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
@@ -1508,7 +1510,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _module_devices(module: Any) -> set:
-    """All devices the submodules are on; a move that failed partway leaves more than one."""
+    """Submodule devices; a move that failed partway leaves more than one."""
     devices = set()
     for sub in module.modules():
         own = next(iter(sub.parameters(recurse = False)), None)

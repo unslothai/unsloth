@@ -14,7 +14,7 @@ type AvatarCacheEntry =
 
 const URL_TTL_MS = 24 * 60 * 60 * 1000;
 
-// The failure count lives in the cache entry so backoff survives remounts.
+// Cache entries hold the failure count so backoff survives remounts.
 const TRANSIENT_MISS_BASE_TTL_MS = 60_000;
 const TRANSIENT_MISS_MAX_TTL_MS = 30 * 60_000;
 
@@ -30,7 +30,7 @@ const persisted = new Map<string, PersistedAvatarEntry>();
 const STORAGE_KEY = "unsloth:hf-owner-avatars:v1";
 const MAX_PERSISTED_AVATARS = 256;
 
-// 404s are persisted too, or every launch re-asks HF for them.
+// Persist 404s too, or each launch re-asks HF.
 const MISS_PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // url null = both profile endpoints 404'd.
@@ -93,7 +93,7 @@ function hydratePersistedAvatars(): void {
       }
     }
   } catch {
-    // Ignore corrupt or inaccessible storage.
+    // Ignore corrupt/inaccessible storage.
   }
 }
 
@@ -116,7 +116,7 @@ function writePersisted(): void {
   try {
     readStorage()?.setItem(STORAGE_KEY, JSON.stringify([...persisted.values()]));
   } catch {
-    // Ignore quota or private-mode storage errors.
+    // Ignore quota/private-mode storage errors.
   }
 }
 
@@ -129,7 +129,7 @@ export function resetAvatarCacheForTests(): void {
   hydratePersistedAvatars();
 }
 
-// Mirrors the modelInfo limiter in hf-cache.ts.
+// Mirrors hf-cache.ts modelInfo limiter.
 const MAX_AVATAR_CONCURRENT = 6;
 let activeFetches = 0;
 const waiting: Array<() => void> = [];
@@ -156,7 +156,7 @@ function avatarKey(name: string): string {
   return `${getHfEndpoint()}::${name.trim().toLowerCase()}`;
 }
 
-// Expired transient misses stay cached to escalate the next backoff.
+// Expired transient misses stay cached to escalate backoff.
 function readCache(name: string): AvatarCacheEntry | null {
   const entry = cache.get(avatarKey(name));
   if (!entry) return null;
@@ -173,7 +173,7 @@ export function readCachedHfOwnerAvatar(name: string): string | null {
 }
 
 export function expireHfOwnerAvatarUrl(url: string): void {
-  // The cache and persisted list evict in different orders, so walk both.
+  // Cache and persisted list evict in different orders: walk both.
   const keys = [...cache.entries()]
     .filter(([, entry]) => entry.kind === "url" && entry.url === url)
     .map(([key]) => key);
@@ -284,7 +284,7 @@ export function useHfOwnerAvatar(
 
   useEffect(() => {
     if (!key) return;
-    // Subscribes even when disabled, to pick up logos other views fetch.
+    // Subscribes even if disabled, for logos other views fetch.
     const syncFromCache = () => {
       const next = readCachedHfOwnerAvatar(key);
       setState((prev) =>
@@ -294,7 +294,7 @@ export function useHfOwnerAvatar(
     syncFromCache();
     const unsubscribe = subscribeAvatarKey(avatarKey(key), syncFromCache);
 
-    // Disabled rows never fetch, to avoid a per-row lookup storm.
+    // Disabled rows never fetch: avoids per-row lookup storms.
     if (!online || !enabled) {
       return unsubscribe;
     }

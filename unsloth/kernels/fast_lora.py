@@ -18,6 +18,7 @@ from .utils import (
     get_lora_parameters,
     get_lora_parameters_bias,
     get_lora_master_parameters_bias,
+    Float8Tensor,
     _lora_fused_ok,
     matmul_lora,
     torch_amp_custom_fwd,
@@ -132,6 +133,16 @@ def _lora_dropout_p(
     if p == 0:
         return 0.0
     return p if p < 1 else None
+
+
+def has_silu_activation(mlp):
+    """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
+    from transformers.activations import ACT2FN
+
+    activation = getattr(mlp, "act_fn", None)
+    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
+        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
+    )
 
 
 def lora_bias_blocks_fused(proj):
@@ -596,12 +607,13 @@ def _mlp_fused_ok(
     downW_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     # All or none: the forward and backward of one module use one order.
     return (
-        _lora_fused_ok(gateW, gateW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(upW, upW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(downW, downW_quant, dtype, allow_fp16)
+        _lora_fused_ok(gateW, gateW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(upW, upW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(downW, downW_quant, dtype, allow_fp16, fp8)
     )
 
 
@@ -614,12 +626,17 @@ def _qkv_fused_ok(
     VW_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     return (
-        _lora_fused_ok(QW, QW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(KW, KW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(VW, VW_quant, dtype, allow_fp16)
+        _lora_fused_ok(QW, QW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(KW, KW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(VW, VW_quant, dtype, allow_fp16, fp8)
     )
+
+
+def _has_fp8_weight(*weights):
+    return any(isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn for W in weights)
 
 
 def _record_fused(ctx, fused_dtype):
@@ -1027,7 +1044,7 @@ class LoRA_MLP(torch.autograd.Function):
         plain = dropout_p is None and gateBias is None and upBias is None and downBias is None
         if plain:
             fused = _mlp_fused_ok(
-                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16
+                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16, fp8 = True
             ) and _lora_traced_ok(gateA, gateB, upA, upB, downA, downB, X = X)
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
@@ -1116,7 +1133,8 @@ class LoRA_MLP(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (gateBias is not None, upBias is not None, downBias is not None)
-        ctx.fused = fused
+        # FP8 keeps its backward: fused, it would pass torchao's FP8 weight to addmm_, which refuses it.
+        ctx.fused = fused = fused and not _has_fp8_weight(gateW, upW, downW)
         _record_fused(ctx, dtype if fused else None)
         ctx.global_buffer = plain
         ctx.dora_glu = dora_glu
@@ -1771,7 +1789,7 @@ class LoRA_QKV(torch.autograd.Function):
             X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
-                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
+                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16, fp8 = True
             ) and _lora_traced_ok(QA, QB, KA, KB, VA, VB, X = X)
             QXA = KXA = VXA = None
             # Eager only, as in LoRA_MLP.
@@ -1837,7 +1855,7 @@ class LoRA_QKV(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (QBias is not None, KBias is not None, VBias is not None)
-        ctx.fused = fused
+        ctx.fused = fused = fused and not _has_fp8_weight(QW, KW, VW)
         _record_fused(ctx, dtype if fused else None)
         return Q, K, V
 
@@ -2113,7 +2131,7 @@ class LoRA_W(torch.autograd.Function):
         fused = fused_w = False
         if dropout_p is None and bias is None:
             fused = _lora_traced_ok(A, B, X = X)
-            fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16)
+            fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16, fp8 = True)
             XW = matmul_lora(
                 X, W, W_quant, A, B, S, fused = fused_w, fused_checked = dtype if fused_w else None
             )
@@ -2130,8 +2148,8 @@ class LoRA_W(torch.autograd.Function):
         ctx.save_for_backward(A, B, X, mask)
         ctx.dropout_p = dropout_p
         ctx.has_bias = bias is not None
-        ctx.fused = fused
-        _record_fused(ctx, dtype if fused_w else None)
+        ctx.fused = fused = fused and not _has_fp8_weight(W)
+        _record_fused(ctx, dtype if fused and fused_w else None)
         return XW
 
     @staticmethod

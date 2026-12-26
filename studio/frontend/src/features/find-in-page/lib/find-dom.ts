@@ -16,7 +16,7 @@ import {
 export const FIND_HIGHLIGHT = "unsloth-find";
 export const FIND_HIGHLIGHT_ACTIVE = "unsloth-find-active";
 
-/** The paint window travels with the active match. */
+/** Paint window follows the active match. */
 export const MAX_PAINTED_RANGES = 400;
 
 const REVEAL_INSET_PX = 24;
@@ -129,7 +129,7 @@ export function mutatesSearchableText(record: {
       ? (target as unknown as Element)
       : (target.parentElement ?? null);
   if (!element) return true;
-  // Check attribute changes from the parent so parked regions reindex.
+  // Check attribute changes from parent so parked regions reindex.
   const from = record.type === "attributes" ? element.parentElement : element;
   if (!from) return true;
   return from.closest(SKIPPED_REGION_SELECTOR) === null;
@@ -213,7 +213,6 @@ export function paintHighlights(
   }
   removeRegisteredHighlight(registry, FIND_HIGHLIGHT_ACTIVE);
   const active = new Highlight(activeRange);
-  // Registration order may not decide priority.
   active.priority = 1;
   registry.set(FIND_HIGHLIGHT_ACTIVE, active);
 }
@@ -273,7 +272,7 @@ function releaseCaret(held: CaretHold | null): void {
   }
 }
 
-/** Without a highlight registry, select the active match. */
+/** No highlight registry: select the active match. */
 export function selectRangeFallback(range: Range | null): void {
   if (typeof window === "undefined") return;
   const selection = window.getSelection();
@@ -428,7 +427,7 @@ export function revealRangeWhenPainted(range: Range, tries = 8): void {
 
 let revealGeneration = 0;
 
-/** The workspace stays mounted after close, so isConnected alone can't stop reveal passes. */
+/** isConnected alone can't stop reveals: workspace stays mounted after close. */
 export function cancelRevealPasses(): void {
   revealGeneration += 1;
 }

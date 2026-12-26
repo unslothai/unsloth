@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* The potency probe forces layout, so a probe run is never scored. */
+/* Potency probe forces layout: probe runs are never scored. */
 (function () {
 	"use strict";
 
@@ -110,7 +110,7 @@
 		}
 	}
 
-	/* KNOWN FALSE NEGATIVE: getClientRects() renders locked subtrees in Chromium; use ev_skip. */
+	/* KNOWN FALSE NEGATIVE: Chromium boxes locked subtrees; use ev_skip. */
 	function descendantBoxes(el, cap) {
 		var kids;
 		try {
@@ -126,13 +126,13 @@
 					n += 1;
 				}
 			} catch (e2) {
-				/* an element that cannot be measured is counted as having no box */
+				/* unmeasurable elements count as boxless */
 			}
 		}
 		return n;
 	}
 
-	/* `null` means no transition seen, which is not "rendered". */
+	/* `null` is no transition seen, not "rendered". */
 	function skippedState(el) {
 		var rec = null;
 		try {
@@ -293,7 +293,7 @@
 				out.vp_clientHeight = vp.clientHeight;
 				out.vp_scrollTop = Math.round(vp.scrollTop);
 			} catch (e) {
-				/* leave the keys absent rather than reporting a zero that looks like a collapse */
+				/* Keys stay absent: zero would look like collapse. */
 			}
 		}
 
@@ -306,13 +306,13 @@
 		try {
 			window.console.log(PREFIX + JSON.stringify(out));
 		} catch (e) {
-			/* nothing to do: the console is the only way out */
+			/* no remedy: console is the only output */
 		}
 	}
 
 	window.__cvPotSample = sample;
 
-	/* Watch roots at insertion: an off-screen root fires its only event once. */
+	/* Watch roots at insertion: off-screen roots fire their only event once. */
 	function adoptAll() {
 		var roots = all(MESSAGE_SELECTOR);
 		for (var i = 0; i < roots.length; i++) {
@@ -360,6 +360,6 @@
 	try {
 		window.setInterval(sample, SAMPLE_MS);
 	} catch (e) {
-		/* a probe that cannot schedule itself reports nothing, which is the honest failure */
+		/* an unschedulable probe honestly reports nothing */
 	}
 })();

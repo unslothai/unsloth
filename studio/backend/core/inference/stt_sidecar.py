@@ -711,6 +711,8 @@ def _is_missing_local_model_error(exc: BaseException) -> bool:
 
 def _snapshot_is_complete(snapshot: Path) -> bool:
     """An aborted download leaves metadata only; a cached pytorch_model.bin never counts as usable."""
+    from utils.paths.path_utils import is_network_or_device_path
+
     index = snapshot / _STT_SAFETENSORS_INDEX
     if index.is_file():
         weight_map = _read_json_object(index).get("weight_map")
@@ -718,6 +720,8 @@ def _snapshot_is_complete(snapshot: Path) -> bool:
             return False
         shards = set(weight_map.values())
         if not all(isinstance(shard, str) and shard.endswith(".safetensors") for shard in shards):
+            return False
+        if any(is_network_or_device_path(shard) for shard in shards):
             return False
         has_weights = all((snapshot / shard).is_file() for shard in shards)
     else:

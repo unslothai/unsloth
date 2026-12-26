@@ -7,6 +7,7 @@ import functools
 import hashlib
 import io
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -535,13 +536,292 @@ def test_the_walk_is_bounded(tmp_path, monkeypatch):
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_deep111"))
     deep = workdir
-    for level in range(8):
+    for level in range(tools._MAX_SANDBOX_PATH_SEGMENTS + 4):
         deep = deep / f"level{level}"
         deep.mkdir()
         (deep / "f.txt").write_text("x")
     found = tools._snapshot_workdir_files(str(workdir))
     assert found, "nothing was found at all"
-    assert max(name.count("/") + 1 for name in found) <= tools._MAX_SANDBOX_PATH_SEGMENTS
+    assert max(name.count("/") + 1 for name in found) == tools._MAX_SANDBOX_PATH_SEGMENTS
+
+
+def _folders(count):
+    return "/".join(f"d{number}" for number in range(count))
+
+
+def _write(
+    workdir,
+    *names,
+    at = None,
+):
+    for name in names:
+        (workdir / name).parent.mkdir(parents = True, exist_ok = True)
+        (workdir / name).write_text("x")
+        if at is not None:
+            os.utime(workdir / name, (at, at))
+
+
+def _offered(
+    tools,
+    workdir,
+    before,
+    marker = "__FILES__:",
+):
+    sentinels = tools._created_file_sentinels(str(workdir), before)
+    rows = json.loads(sentinels.partition(marker)[2].partition("\n")[0] or "[]")
+    return [row if isinstance(row, str) else row["name"] for row in rows]
+
+
+def test_a_file_in_a_deep_folder_is_offered_listed_and_served(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    session = "__LOCALID_deepapp"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    before = tools._snapshot_workdir_files(str(workdir))
+    made = [
+        "todo-app/package.json",
+        "todo-app/src/app/api/todos/route.ts",
+        "todo-app/src/app/page.tsx",
+    ]
+    _write(workdir, *made)
+
+    assert _offered(tools, workdir, before) == made
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == made
+    assert tools._edit_file_downloadable_name(str(workdir / made[1]), str(workdir)) == made[1]
+    assert Path(inference._contained_sandbox_path(session, made[1])[1]) == workdir / made[1]
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_a_new_file_at_the_top_is_offered_beside_thousands_of_deep_ones(
+    tmp_path, monkeypatch, together
+):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir(f"__LOCALID_archive{together:d}"))
+    empty = tools._snapshot_workdir_files(str(workdir))
+    count = tools._MAX_SNAPSHOT_FILES + 1000
+    _write(workdir, *(f"archive/a/b/c/{number % 50}/f{number}.py" for number in range(count)))
+    before = empty if together else tools._snapshot_workdir_files(str(workdir))
+    _write(workdir, "zz/plan.md")
+
+    offered = _offered(tools, workdir, before)
+    assert offered[0] == "zz/plan.md"
+    assert len(offered) == (tools._MAX_REPORTED_FILES if together else 1)
+    listed = inference._sandbox_listing_names(str(workdir))
+    assert "zz/plan.md" in listed and len(listed) == tools._MAX_SNAPSHOT_FILES
+
+
+@pytest.mark.parametrize("marker, end", [("__FILES__:", ".txt"), ("__IMAGES__:", ".png")])
+def test_more_files_than_rows_are_offered_near_first_then_as_they_were_written(
+    tmp_path, monkeypatch, marker, end
+):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_build1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    near = [f"shop/a{end}", f"shop/z{end}"]
+    sources = [f"shop/src/main/java/com/shop/{name}{end}" for name in ("Order", "Basket")]
+    _write(workdir, *near, at = 5000)
+    _write(workdir, sources[0], at = 1000)
+    _write(workdir, sources[1], at = 2000)
+    _write(workdir, *(f"shop/build/com/shop/x/C{n:02}{end}" for n in range(40)), at = 3000)
+
+    offered = _offered(tools, workdir, before, marker)
+    assert offered[:4] == near + sources
+    assert len(offered) == tools._MAX_REPORTED_FILES
+
+
+def test_deeper_files_take_no_row_from_nearer_ones(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_rows1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    near = [f"{folder}/page{n:02}.md" for folder in ("app", "app/docs/b") for n in range(20)]
+    _write(workdir, "a/b/c/d/first.md", at = 1000)
+    _write(workdir, *near)
+    assert _offered(tools, workdir, before) == sorted(near)[: tools._MAX_REPORTED_FILES]
+
+
+@pytest.mark.parametrize("cap", ["_MAX_SNAPSHOT_FILES", "_MAX_SNAPSHOT_DIRS"])
+def test_old_deep_files_a_capped_walk_reaches_later_are_not_offered(tmp_path, monkeypatch, cap):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_capped1"))
+    _write(workdir, *(f"src/a/b/c/{number}/{name}.ts" for number in range(12) for name in "xyz"))
+    monkeypatch.setattr(tools, cap, 14 if cap == "_MAX_SNAPSHOT_FILES" else 9)
+    before = tools._snapshot_workdir_files(str(workdir))
+
+    for parent in {(workdir / name).parent for name in list(before)[:6]}:
+        shutil.rmtree(parent)
+    _write(workdir, "n.txt")
+    assert _offered(tools, workdir, before) == ["n.txt"]
+
+
+def test_a_file_just_written_is_offered_where_the_first_walk_had_no_room(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_capped2"))
+    old = [f"{top}/a/b/c/{number}.csv" for top in ("data", "more") for number in range(20)]
+    _write(workdir, *old, at = 1000)
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 5)
+    before = tools._snapshot_workdir_files(str(workdir))
+
+    for name in old:
+        (workdir / name).unlink()
+    written = ["data/a/b/c/clean.py", "more/a/b/c/clean.py"]
+    _write(workdir, *written, at = time.time() + 60)
+    assert _offered(tools, workdir, before) == written
+
+
+def test_capped_walk_keeps_bounded_metadata_and_detects_copied_files(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 5)
+    old = [f"{folder}/a/b/c/{n}.csv" for folder in ("one", "two") for n in range(50)]
+    _write(tmp_path, *old, at = 1000)
+    before = tools._snapshot_workdir_files(str(tmp_path))
+    assert not before.scanned
+    for name in old:
+        (tmp_path / name).unlink()
+    time.sleep(0.02)  # Cross a filesystem clock tick before copying.
+    copied = ["one/a/b/c/copy.csv", "two/a/b/c/copy.csv"]
+    _write(tmp_path, *copied, at = 1000)
+    assert _offered(tools, tmp_path, before) == copied
+
+
+def test_nearer_files_and_deeper_ones_have_room_of_their_own(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_room1"))
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 10)
+    names = [f"n{number}.txt" for number in range(8)]
+    names += [f"a/b/c/d/{number}.txt" for number in range(8)]
+    _write(workdir, *names)
+    assert sorted(tools._snapshot_workdir_files(str(workdir))) == sorted(names)
+
+
+def test_a_full_walk_of_deeper_files_hides_no_nearer_one(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_room2"))
+    _write(workdir, *(f"{top}/a/b/c/{number}.txt" for top in "xy" for number in range(20)))
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 10)
+    before = tools._snapshot_workdir_files(str(workdir))
+    unpacked = ["x/old.txt", "y/old.txt"]
+    _write(workdir, *unpacked, at = 1000)
+    assert _offered(tools, workdir, before) == unpacked
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "symlinks need privileges on Windows")
+@pytest.mark.parametrize(
+    "path, status",
+    [
+        ("ok.txt", 200),
+        ("%2e%2e/" * 7 + "secret.txt", 404),
+        ("..%2f" * 7 + "secret.txt", 404),
+        ("..%5c" * 7 + "secret.txt", 404),
+        ("link.txt", 403),
+        ("folder/secret.txt", 403),
+        (_folders(16) + "/ok.txt", 404),
+    ],
+)
+def test_a_deep_download_stays_inside_the_chat_folder(tmp_path, monkeypatch, path, status):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+
+    async def signed_in(*_args):
+        return "unsloth"
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", signed_in)
+    session = "__LOCALID_deeproute"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    secret = workdir.parent / "secret.txt"
+    secret.write_text("TOPSECRET")
+    deep = "a/b/c/d/e/f"
+    _write(workdir, f"{deep}/ok.txt", f"{deep}/{_folders(16)}/ok.txt")
+    (workdir / deep / "link.txt").symlink_to(secret)
+    (workdir / deep / "folder").symlink_to(secret.parent, target_is_directory = True)
+
+    app = FastAPI()
+    app.include_router(inference.router)
+    response = TestClient(app).get(f"/sandbox/{session}/{deep}/{path}")
+    assert response.status_code == status
+    assert "TOPSECRET" not in response.text
+
+
+def test_the_users_own_files_stay_whatever_their_folder_is_called(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_names1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    own = [
+        "Library/Caches/notes.md",
+        "app/bin/Main.class",
+        "go/pkg/mod/mod.go",
+        "npm-cache/readme.md",
+        "pip/cache/store.py",
+        "site-packages/mine.py",
+    ]
+    _write(workdir, *own)
+    assert _offered(tools, workdir, before) == own
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == own
+
+
+@pytest.mark.parametrize("project", ["", "mysite/"])
+def test_a_project_in_its_own_virtual_environment_is_listed(tmp_path, monkeypatch, project):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_venv1"))
+    own = [f"{project}{name}" for name in ("manage.py", "shop/templates/shop/item/list.html")]
+    packages = [
+        f"{project}Lib/site-packages/django/db/models.py",
+        f"{project}lib64/python3.13/site-packages/django/db/models.py",
+        f"{project}share/jupyter/lab/static/main.js",
+    ]
+    _write(workdir, f"{project}pyvenv.cfg", *own, *packages)
+    listed = inference._sandbox_listing_names(str(workdir))
+    assert sorted(listed) == sorted([f"{project}pyvenv.cfg", *own])
+    assert own[1] in _offered(tools, workdir, {})
+
+
+def test_the_listing_leaves_caches_out_with_windows_paths_too(tmp_path, monkeypatch):
+    from routes import inference
+
+    _write(tmp_path, "app/src/a/b/c/ok.ts", "go/pkg/mod/example.com/x/y.go", "go/pkg/main.go")
+    here = lambda path: str(tmp_path) + path[len("C:\\w") :].replace("\\", "/")  # noqa: E731
+    real = os
+
+    class Windows:
+        sep, path = "\\", ntpath
+
+        def walk(top):
+            for base, dirs, names in real.walk(here(top)):
+                yield "C:\\w" + base[len(str(tmp_path)) :].replace("/", "\\"), dirs, names
+
+        def lstat(path):
+            return real.lstat(here(path))
+
+    monkeypatch.setattr(inference, "os", Windows)
+    listed = inference._sandbox_listing_names("C:\\w")
+    assert listed == ["go/pkg/main.go", "app/src/a/b/c/ok.ts"]
+
+
+def test_what_tools_fill_is_neither_listed_nor_offered(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_junk1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    _write(
+        workdir,
+        "app/main.py",
+        "app/node_modules/react/index.js",
+        "app/__pycache__/main.pyc",
+        "app/.git/HEAD",
+        "app/web/node_modules/react/cjs/react.js",
+        "app/python/lib/site-packages/x/y.py",
+        "app/target/classes/com/shop/App.class",
+        "Library/Caches/pip/http-v2/a/body",
+        "go/pkg/mod/example.com/x@v1.0.0/x.go",
+        "go/pkg/sumdb/sum.golang.org/latest",
+        "npm-cache/_cacache/index-v5/00/60/6a22",
+        "pip/cache/http-v2/a/b/body",
+    )
+    assert _offered(tools, workdir, before) == ["app/main.py"]
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == [
+        "app/__pycache__/main.pyc",
+        "app/main.py",
+        "app/node_modules/react/index.js",
+    ]
 
 
 def test_files_written_before_a_timeout_are_still_reported(tmp_path, monkeypatch):
@@ -1316,13 +1596,16 @@ def test_the_download_route_serves_the_full_depth_under_the_scratch_dir(tmp_path
     session = "__LOCALID_depth1"
     workdir = Path(tools.get_sandbox_workdir(session))
     scratch = Path(tools._sandbox_temp_dir(str(workdir)))
-    (scratch / "a/b/c").mkdir(parents = True)
-    (scratch / "a/b/c/result.csv").write_bytes(b"x")
+    deepest = _folders(tools._MAX_SANDBOX_PATH_SEGMENTS - 1)
+    (scratch / deepest).mkdir(parents = True)
+    (scratch / deepest / "result.csv").write_bytes(b"x")
 
-    _, path = _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/a/b/c/result.csv")
-    assert Path(path) == scratch / "a/b/c/result.csv"
+    _, path = _contained_sandbox_path(
+        session, f"{tools._SANDBOX_TEMP_DIRNAME}/{deepest}/result.csv"
+    )
+    assert Path(path) == scratch / deepest / "result.csv"
     with pytest.raises(HTTPException):
-        _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/a/b/c/d/toodeep.csv")
+        _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/{deepest}/d/toodeep.csv")
 
 
 def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
@@ -1333,9 +1616,10 @@ def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
     tools._workdirs.clear()
     session = "__LOCALID_depth2"
     workdir = Path(tools.get_sandbox_workdir(session))
-    (workdir / "out/a/b/c").mkdir(parents = True)
-    (workdir / "out/a/b/c/deep.csv").write_bytes(b"x")
-    (workdir / "out/a/b/shallow.csv").write_bytes(b"x")
+    folders = _folders(tools._MAX_SANDBOX_PATH_SEGMENTS - 2)
+    (workdir / "out" / folders / "c").mkdir(parents = True)
+    (workdir / "out" / folders / "c/deep.csv").write_bytes(b"x")
+    (workdir / "out" / folders / "shallow.csv").write_bytes(b"x")
     try:
         (workdir / tools._SANDBOX_TEMP_DIRNAME).symlink_to(
             workdir / "out", target_is_directory = True
@@ -1344,10 +1628,10 @@ def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
         pytest.skip("symlinks unavailable (Windows without developer mode)")
 
     name = tools._SANDBOX_TEMP_DIRNAME
-    assert f"{name}/a/b/c/deep.csv" not in inference._sandbox_listing_names(str(workdir))
+    assert f"{name}/{folders}/c/deep.csv" not in inference._sandbox_listing_names(str(workdir))
     with pytest.raises(HTTPException):
-        inference._contained_sandbox_path(session, f"{name}/a/b/c/deep.csv")
-    inference._contained_sandbox_path(session, f"{name}/a/b/shallow.csv")
+        inference._contained_sandbox_path(session, f"{name}/{folders}/c/deep.csv")
+    inference._contained_sandbox_path(session, f"{name}/{folders}/shallow.csv")
 
 
 def test_the_listing_drops_a_directory_the_route_would_refuse(tmp_path, monkeypatch):
@@ -4494,7 +4778,7 @@ def test_the_listing_route_hides_the_same_names_as_the_snapshot():
 
     from routes import inference
 
-    source = inspect.getsource(inference._sandbox_listing_names)
+    source = inspect.getsource(inference._listing_walk)
     assert "base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES" in source
 
 

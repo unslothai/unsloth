@@ -17,7 +17,7 @@ export const buttonVariants = cva(
         default: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
         dark: "bg-action text-background hover:bg-action/85",
         primary: "bg-primary text-primary-foreground hover:bg-primary/80",
-        // A border is reserved for fields and `picker`.
+        // Only fields and `picker` get borders.
         outline:
           "btn-fill hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
         picker:
@@ -27,7 +27,7 @@ export const buttonVariants = cva(
         ghost:
           "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 aria-expanded:bg-muted aria-expanded:text-foreground",
         muted: "bg-muted text-foreground hover:bg-muted/80",
-        // Rebinds --destructive so callers' destructive classes share the button's shade.
+        // Rebinds --destructive so callers' destructive classes match the button shade.
         destructive:
           "[--destructive:var(--destructive-button)] bg-destructive/10 hover:bg-destructive/15 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 text-destructive focus-visible:border-destructive/40",
         link: "text-foreground underline-offset-4 hover:underline",
@@ -87,7 +87,7 @@ export function Button({
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
-      // After Radix's capture handlers, so a wrapping trigger stays shut.
+      // After Radix capture handlers, so wrapping triggers stay shut.
       onPointerDown={
         props.disabled
           ? (event: React.PointerEvent<HTMLButtonElement>) => {

@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import ast
+import contextlib
 import os
 import pathlib
 import warnings
@@ -36,12 +37,18 @@ def _post_init_code():
     raise AssertionError("routing replay post-init code not found in rl.py")
 
 
-def _run_post_init(model, trainer_model = None):
+def _run_post_init(
+    model,
+    trainer_model = None,
+    evaluation_loop = None,
+):
     trainer = SimpleNamespace(
         model = trainer_model if trainer_model is not None else model,
         processing_class = SimpleNamespace(pad_token_id = PAD),
+        evaluation_loop = evaluation_loop or (lambda **kwargs: model.generate(**kwargs)),
     )
     exec(_post_init_code(), {"os": os, "self": trainer, "model": model})
+    return trainer
 
 
 @pytest.fixture
@@ -424,7 +431,44 @@ def test_named_reference_adapter_routes_naturally(replay):
     assert tables() == hooks_before
 
 
-def test_old_policy_replay_installs_without_vllm(monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_evaluation_keeps_the_vllm_rollout_routes(replay, fails):
+    model = _moe()
+    ids = [5, 6, 7, 8, 9, 10]
+    forced = (_natural(model, ids)[1] + 3) % EXPERTS
+
+    def generate(tokens):
+        completion = SimpleNamespace(token_ids = tokens[2:], routed_experts = forced[:-1].numpy())
+        return [SimpleNamespace(prompt_token_ids = tokens[:2], outputs = [completion])]
+
+    model.vllm_engine = SimpleNamespace(generate = generate)
+    replayed = lambda: rr.routing_replay_stats()["replayed_tokens"]
+
+    def step(tokens):
+        before = replayed()
+        with torch.no_grad():
+            model(input_ids = torch.tensor([tokens]))
+        return replayed() - before
+
+    def evaluation_loop():
+        for batch in range(3):  # the zoo keeps two rollouts
+            tokens = [20 + batch] + ids[1:]
+            model.vllm_engine.generate(tokens)
+            assert step(tokens) > 0
+        if fails:
+            raise RuntimeError("evaluation failed")
+
+    trainer = _run_post_init(model, evaluation_loop = evaluation_loop)
+    model.vllm_engine.generate(ids)
+    first = step(ids)
+    assert first > 0
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        trainer.evaluation_loop()
+    assert step(ids) == first
+
+
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_old_policy_replay_installs_without_vllm(monkeypatch, evaluate):
     if not hasattr(rr, "old_policy_replay_requested"):
         pytest.skip("needs an unsloth_zoo with R2 routing replay")
     monkeypatch.delenv(rr.ROUTING_REPLAY_ENV, raising = False)
@@ -432,7 +476,7 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
     rr.reset_routing_replay()
     model = _moe()
     del model.vllm_engine
-    _run_post_init(model)
+    trainer = _run_post_init(model)
     routers = [layer.mlp.gate for layer in model.model.layers]
     assert all(r._forward_hooks for r in routers), "R2 hooks were not installed"
     seen = {}
@@ -446,6 +490,10 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
         model.generate(input_ids = ids[:, :2], max_new_tokens = 2, do_sample = False, pad_token_id = PAD)
         model(input_ids = ids, attention_mask = torch.ones_like(ids))
     old = dict(seen)
+    if evaluate:
+        trainer.evaluation_loop(
+            input_ids = ids[:, -2:], max_new_tokens = 2, do_sample = False, pad_token_id = PAD
+        )
     with torch.no_grad():
         for r in routers:
             r.weight.add_(

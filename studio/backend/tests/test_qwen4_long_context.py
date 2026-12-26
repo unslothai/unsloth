@@ -137,7 +137,12 @@ def test_a_card_other_programs_fill_keeps_its_plan():
 def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
-        "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
+        # Its own plan alone: a failed start of Auto's launch goes back to it, not to a retry.
+        "lend_picked": {
+            "pin_oi_lib": True,
+            "ctx": 131072,
+            "env": {"UNSLOTH_OWN_VALUES_AS_AUTO": "0"},
+        },
         "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
     }
     cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"

@@ -7,6 +7,7 @@ import contextlib
 import math
 import os
 import threading
+import traceback
 import weakref
 from typing import Optional
 
@@ -1389,10 +1390,19 @@ def int8_lora_dgrad(
 QUANTIZE_ROWS = 4096
 
 
-def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = QUANTIZE_ROWS):
-    """W [N, K] -> (int8 codes of W @ H / sqrt(128) per row [N, K], fp32 row scales [N]), in row chunks."""
+def quantize_weight(
+    weight: torch.Tensor,
+    rows_per_chunk: Optional[int] = None,
+    device = None,
+):
+    """W [N, K] -> (int8 codes of W @ H / sqrt(128) per row [N, K], fp32 row scales [N]) on `device`, in row chunks."""
     N, K = weight.shape
-    return _quantize_weight_rows(N, K, weight.device, lambda r0, r1: weight[r0:r1], rows_per_chunk)
+    if device is None or device == weight.device:
+        rows = rows_per_chunk or QUANTIZE_ROWS
+        return _quantize_weight_rows(N, K, weight.device, lambda r0, r1: weight[r0:r1], rows)
+    # From host RAM in small tiles: the codes may have only the room their 16-bit weight left.
+    rows = rows_per_chunk or max(16, min(512, N // 16))
+    return _quantize_weight_rows(N, K, device, lambda r0, r1: weight[r0:r1].to(device), rows)
 
 
 def _quantize_weight_rows(
@@ -1468,9 +1478,13 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     _unsloth_fp8_dgrad = True  # the fused LoRA kernels call dgrad / dgrad_accum
     _unsloth_int8_lora = True
 
-    def __init__(self, weight: torch.Tensor):
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        device = None,
+    ):
         self.wq = self.ws = self.wqt = None
-        super().__init__(weight)
+        super().__init__(weight, device)
 
     def refresh(self, weight: torch.Tensor):
         if _compiling():
@@ -1480,13 +1494,12 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             return self
         with torch.inference_mode(False), torch.no_grad():
             w = weight.detach()
-            if self.offloaded:
-                w = w.to(self.device)
-            else:
+            if not self.offloaded:
                 self.device = w.device
-            self.wq, self.ws = quantize_weight(w)
+            self.wq, self.ws = quantize_weight(w, device = self.device)
             self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
-            self._codes_source = _fp8.codes_source_digest(w)
+            source = _fp8.codes_source_digest(w)
+            self._codes_source = source and tuple(digest.to(self.device) for digest in source)
         self.scaling = "int8_rotated"
         self.dtype = weight.dtype
         self._key = key
@@ -1713,6 +1726,19 @@ def eligible_base(module) -> Optional[str]:
     return None
 
 
+def _codes_in_place_of_the_master(weight) -> Int8LoRABaseState:
+    """The codes when the GPU has no room beside the 16-bit weight: that goes to host RAM first."""
+    device = weight.device
+    weight.data = _fp8.host_copy(weight)
+    torch.cuda.empty_cache()
+    try:
+        return Int8LoRABaseState(weight, device)
+    except BaseException as error:
+        traceback.clear_frames(error.__traceback__)  # they hold the half-made codes
+        weight.data = weight.data.to(device)
+        raise
+
+
 def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABaseState:
     """Quantize the frozen nn.Linear `module` once and route its GEMMs through the rotated int8 kernels."""
     import types
@@ -1723,11 +1749,17 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         if why is not None:
             module.__dict__.pop(_fp8._PARKED, None)
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
-        state = _fp8.unpark_fp8_lora_base(
-            module, offload_supported() if offload is None else offload, Int8LoRABaseState
-        )
+        to_host = offload_supported() if offload is None else offload
+        try:
+            state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
+            if state is None:
+                state = Int8LoRABaseState(module.weight)
+        except torch.cuda.OutOfMemoryError:
+            if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
+                raise
+            state = None
         if state is None:
-            state = Int8LoRABaseState(module.weight)
+            state = _codes_in_place_of_the_master(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

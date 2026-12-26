@@ -148,8 +148,15 @@ def run(browser):
     expect(page.get_by_role("button", name = "Pasted text:", exact = False)).to_have_count(0)
     composer(page).fill("temporary edit")
     page.wait_for_timeout(400)
-    assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") == "message typed before the query"
+    expect(page.get_by_role("button", name = "Turn off temporary chat", exact = True)).to_be_visible()
     assert page.evaluate(QUERY_KEYS) == []
+    assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") is None
+    page.go_back()
+    expect(composer(page)).to_have_value("message typed before the query", timeout = 20000)
+    page.get_by_role("button", name = "Turn off temporary chat", exact = True).click()
+    page.wait_for_function(
+        f"localStorage.getItem('{NEW_DRAFT}') === 'message typed before the query'"
+    )
     assert_unsent(posts)
     context.close()
     print("PASS temporary query is visible and memory-only", flush = True)

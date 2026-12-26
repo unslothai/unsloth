@@ -41,6 +41,7 @@ import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { ArrowUpRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -131,7 +132,7 @@ function DownloadSiteRows() {
                   size="icon"
                   className="size-8"
                   aria-label={t("browser.downloadSitesRemove", { host: origin })}
-                  onClick={() => setDownloadSite(origin, null)}
+                  onClick={onceOnDoubleClick(() => setDownloadSite(origin, null))}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
                 </Button>
