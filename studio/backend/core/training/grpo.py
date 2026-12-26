@@ -254,11 +254,14 @@ def _inside_expression(
     return pattern.search(text, 0, digits) is not None
 
 
-def _fraction_value(match) -> tuple[int, Fraction]:
+def _fraction_value(match) -> tuple[int, Optional[Fraction]]:
     whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
     start = match.start(2 if top is not None else 4)
     top, bottom = top or latex_top, bottom or latex_bottom
-    value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
+    try:
+        value = Fraction(int(top.replace(",", "")), int(bottom.replace(",", "")))
+    except (ValueError, ZeroDivisionError):
+        return start, None
     if (
         whole
         and not sign
@@ -281,12 +284,14 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
             mantissa = match["mantissa"] or f"{match['sign']}1"
             return start, float(f"{mantissa.replace(',', '')}e{exponent}")
         start, value = _fraction_value(fraction)
+        if value is None:
+            return start, None
         power = int(exponent)
         # int() reads at most 4300 digits, so |power| > 5000 is out of float range for any mantissa.
         if abs(power) > 5000:
             return start, 0.0 if power < 0 or not value else None
         return start, float(value * Fraction(10) ** power)
-    except (ValueError, OverflowError, ZeroDivisionError):
+    except (ValueError, OverflowError):
         return start, None
 
 
@@ -311,8 +316,8 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
             continue
         try:
             start, value = _fraction_value(match)
-            return start, float(value)
-        except (ValueError, OverflowError, ZeroDivisionError):
+            return start, None if value is None else float(value)
+        except (ValueError, OverflowError):
             return match.start(), None
     return None
 

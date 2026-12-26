@@ -246,6 +246,8 @@ def test_numeric_match_scientific_notation_fraction_limits():
     parse_number = _grpo_module().parse_number
     assert parse_number(r"1/0 \times 10^3") is None
     assert parse_number(r"\frac{0}{0} \times 10^3") is None
+    assert parse_number("4 - 3 1/0 ×10^3") is None
+    assert parse_number(r"4 - 3 \frac{1}{0} \times10^3") is None
     assert parse_number(r"1/2 \times 10^{1000000000}") is None
     assert parse_number(r"1/2 \times 10^{-1000000000}") == 0.0
     assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
