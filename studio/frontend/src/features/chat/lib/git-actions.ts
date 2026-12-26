@@ -4,7 +4,11 @@
 import "../../../i18n/en/surfaces.ts";
 import type { TranslationKey, useT } from "@/i18n";
 import type { ProjectChangeScope, ProjectChanges } from "../api/chat-api";
-import type { GitState, PullRequest } from "../api/project-git-api";
+import type {
+  GitState,
+  GithubAccount,
+  PullRequest,
+} from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -116,6 +120,30 @@ export function stillUnticked(
   };
 }
 
+export type SignInStep = "code" | "install" | "signIn" | "refused";
+
+export function signInStep(
+  account: GithubAccount | null,
+  refused: boolean,
+): SignInStep | null {
+  if (!account?.github) return null;
+  if (account.code) return "code";
+  if (account.signedIn && !refused) return null;
+  if (!account.tool) return "install";
+  return account.signedIn ? "refused" : "signIn";
+}
+
+export const signInDone = ({ completed, signedIn, error }: GithubAccount): boolean =>
+  Boolean(completed && signedIn && !error);
+
+export function signInErrorText(said: string, t: Translate): string {
+  if (said === "access_denied")
+    return t("chatExtras.git.signInCancelled");
+  if (said === "expired_token")
+    return t("chatExtras.git.signInExpired");
+  return t("chatExtras.git.signInFailed");
+}
+
 export function commitChoice<File extends { path: string; oldPath?: string }>(
   state: GitState,
   files: readonly File[],
@@ -188,6 +216,7 @@ const ERRORS: Record<string, TranslationKey> = {
   replying: "chatExtras.git.waitForReply",
   rewritten: "chatExtras.git.rewritten",
   shared: "chatExtras.git.errors.shared",
+  sign_in: "chatExtras.git.errors.signIn",
   taken: "chatExtras.git.errors.taken",
   tools_busy: "chatExtras.git.errors.toolsBusy",
   too_large: "chatExtras.git.errors.tooLarge",

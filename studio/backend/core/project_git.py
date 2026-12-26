@@ -365,6 +365,8 @@ def _refusal(text: str) -> GitRefused:
             elif code == "remote_rules":
                 said = re.findall(r"^remote:[ \t]*(\S.*?)\s*$", text, re.MULTILINE)
                 text = "\n".join(said[:4]) or text[text.index("[remote rejected]") :]
+            elif code == "auth" and re.search(r"'https://github\.com['/]", text, re.I):
+                code = "sign_in"
             return GitRefused(code, text[-2000:], paths)
     return GitRefused("failed", text[-2000:])
 

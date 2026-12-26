@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { type FolderRead, afterFailedRead, branchNameFor, canCreatePull, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import type { GithubAccount, GitState } from "../src/features/chat/api/project-git-api.ts";
+import { type FolderRead, afterFailedRead, branchNameFor, canCreatePull, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInDone, signInErrorText, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { onRemote, useSignInRefused } from "../src/features/chat/lib/sign-in-refused.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -40,6 +41,49 @@ test("a pushed branch links to GitHub's new pull request page, and nothing else 
     [{ mainBranch: true }, null],
     [{ ahead: 1 }, null],
   ]));
+
+test("the panel asks for a GitHub sign-in only when Git needs one", () => {
+  for (const [account, refused, step] of [
+    [{ github: false }, true, null],
+    [{ tool: true }, false, "signIn"],
+    [{}, false, "install"],
+    [{ signedIn: true }, false, null],
+    [{ signedIn: true, tool: true }, true, "refused"],
+    [{ code: "AB12-CD34" }, true, "code"],
+  ] as [Partial<GithubAccount>, boolean, unknown][])
+    assert.equal(signInStep({ github: true, ...account }, refused), step, JSON.stringify(account));
+});
+
+test("a sign-in that didn't finish says why in plain words", () => {
+  for (const [said, text] of [
+    ["access_denied", "signInCancelled"],
+    ["expired_token", "signInExpired"],
+    ["unknown diagnostic", "signInFailed"],
+  ])
+    assert.equal(signInErrorText(said, t), text);
+  assert.equal(signInDone({ github: true, signedIn: true }), false);
+  assert.equal(signInDone({ github: true, signedIn: true, completed: true }), true);
+  assert.equal(signInDone({ github: true, signedIn: true, error: "access_denied" }), false);
+});
+
+test("a refused sign-in stands until the same kind of command gets through", async () => {
+  const run = (kind: "push" | "read", code?: string) =>
+    onRemote("p", kind, async () => {
+      if (code) throw { code };
+    }).catch(() => undefined);
+  for (const [kind, code, left] of [
+    ["push", "sign_in", "push"],
+    ["read", undefined, "push"],
+    ["read", "sign_in", "push"],
+    ["push", "network", "push"],
+    ["push", undefined, undefined],
+    ["read", "sign_in", "read"],
+    ["read", undefined, undefined],
+  ] as ["push" | "read", string | undefined, string | undefined][]) {
+    await run(kind, code);
+    assert.equal(useSignInRefused.getState().p, left);
+  }
+});
 
 test("a commit says what it waits for", () => {
   each((git) => commitBlock(git, false, t), [
