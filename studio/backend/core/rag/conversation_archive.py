@@ -915,7 +915,7 @@ def _evicted_groups(
     branch: Optional[list[dict]],
     superseded: Optional[list] = None,
 ):
-    from core.inference.checkpoint import _RESTATED_RESULT
+    from core.inference.checkpoint import _ELIDED
     from core.inference.context_window import group_turns
 
     branch = list(branch or ())
@@ -936,7 +936,7 @@ def _evicted_groups(
     for group in group_turns(evicted):
         # A recap's elided exchange: the reset that wrote it already archived the original turn.
         if any(
-            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            message.get("role") == "tool" and str(message.get("content")).startswith(_ELIDED)
             for message in group
         ):
             continue
