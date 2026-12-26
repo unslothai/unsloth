@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt encodes reading few hidden states keep only those: encoder runs with
-output_hidden_states=False and hooks record requested layers; other index raises SelectionError
-so caller re-runs stock; UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables"""
+"""Records only the hidden states a prompt encode reads; UNSLOTH_DIFFUSION_TE_SELECT_HIDDEN=0 disables."""
 
 from __future__ import annotations
 
@@ -28,8 +26,7 @@ def call_count() -> int:
 
 
 class SelectedHiddenStates:
-    """The requested entries of the stock ``hidden_states`` tuple (length ``n + 1``: embeddings, then one per
-    decoder layer, the last per the caller's contract); reading any other entry raises ``SelectionError``."""
+    """Holds only requested hidden_states entries (embeddings, then one per layer); others raise SelectionError."""
 
     __slots__ = ("_length", "_states")
 
@@ -83,9 +80,7 @@ def plan(
     *,
     last_pre_norm: bool = False,
 ) -> Optional[dict]:
-    """Returns {length, layers: {k: stack slot}, norm} or None (run stock); entry k is decoder layer
-    k-1 output (1 <= k < n); entry n or -1 only with last_pre_norm, caller guaranteeing
-    final-norm input; entry 0 unhandled"""
+    """Entry k is the output of decoder layer k-1; entry n needs last_pre_norm, where the final norm's input is read."""
     import torch
 
     if not enabled() or not isinstance(encoder, torch.nn.Module):
@@ -122,7 +117,6 @@ def plan(
 
 
 def _output_device(output: Any) -> Any:
-    """The device of the encoder output's first tensor (None when it holds none)."""
     import torch
 
     values = (
@@ -143,8 +137,7 @@ def selected_hidden_states(
     *,
     last_pre_norm: bool = False,
 ) -> Iterator[bool]:
-    """Yields True when armed (the next ``output_hidden_states=True`` forward of ``encoder`` records only
-    ``indices``), False when the caller runs stock. Hooks are removed on exit."""
+    """Yields False when the caller must run stock."""
     p = plan(encoder, indices, last_pre_norm = last_pre_norm)
     if p is None:
         yield False
@@ -179,7 +172,7 @@ def selected_hidden_states(
         states, state["states"] = state["states"], {}
         want = set(p["layers"]) | ({p["n"]} if p["norm"] is not None else set())
         if set(states) != want or getattr(output, "hidden_states", None) is not None:
-            # a recorder that did not fire, or a forward that still built the full tuple: refuse the result
+            # A recorder did not fire, or the forward still built the full tuple.
             raise SelectionError("the selective encode did not record exactly the requested states")
         # install_boundary already moved the output home; the recorded states are still on the encoder's card
         home = _output_device(output)
@@ -230,7 +223,6 @@ def run_selected(
     *,
     last_pre_norm: bool = False,
 ) -> Any:
-    """``call()`` under ``selected_hidden_states``; a ``SelectionError`` re-runs ``call()`` stock."""
     try:
         with selected_hidden_states(encoder, indices, last_pre_norm = last_pre_norm) as armed:
             if armed:

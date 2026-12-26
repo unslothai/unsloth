@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inbound SSE framing: transport pieces may split a line or a UTF-8 character anywhere."""
+"""Transport pieces may split a line or a UTF-8 character anywhere."""
 
 from __future__ import annotations
 
@@ -12,10 +12,7 @@ from core.inference.http_stream import SSE_LINE_END
 
 
 class SSELineDecoder:
-    """Complete lines from split text/byte pieces; a trailing "\\r" waits one piece for its "\\n".
-
-    The pending line is kept as fragments so a long unterminated line is not a quadratic copy.
-    """
+    """Keeps the pending line as fragments to avoid quadratic copies."""
 
     def __init__(self) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors = "replace")
@@ -48,7 +45,6 @@ class SSELineDecoder:
         return lines
 
     def flush(self) -> list[str]:
-        """The unterminated last line at end-of-stream; a held "\\r" counts as a line ending."""
         lines = self.feed(self._decoder.decode(b"", final = True))
         if self._parts and (tail := "".join(self._parts)):
             lines.append(tail[:-1] if tail.endswith("\r") else tail)
@@ -57,8 +53,6 @@ class SSELineDecoder:
 
 
 class SSEDecoder:
-    """Each complete event's joined `data:` payload; other fields are ignored (chat wire is data-only)."""
-
     def __init__(self) -> None:
         self._lines = SSELineDecoder()
         self._data: list[str] = []
@@ -69,7 +63,7 @@ class SSEDecoder:
                 return None
             data = "\n".join(self._data)
             self._data = []
-            # The spec aborts dispatch on an empty data buffer: "data:" alone emits nothing.
+            # The SSE spec aborts dispatch on an empty data buffer.
             return data if data else None
         if line.startswith("data:"):
             value = line[5:]
@@ -98,7 +92,7 @@ class SSEDecoder:
 
 
 async def iter_sse_lines(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
-    """Complete lines from an async str/bytes chunk stream. Does not close ``chunks``."""
+    """Does not close ``chunks``."""
     decoder = SSELineDecoder()
     async for chunk in chunks:
         for line in decoder.feed(chunk):

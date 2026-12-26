@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux RDNA 1 / Polaris with a READABLE arch and ROCm version (#8529).
-
-With ROCm installed, rocminfo reports gfx1010 and every installer used to pick the generic
-pytorch.org ROCm tag for it, a multi-GB torch with no gfx1010 kernels. Only the unreadable-arch
-path reached the "no ROCm PyTorch wheels" message.
-"""
+"""Linux RDNA 1 / Polaris with a readable arch must not get ROCm torch (#8529)."""
 
 from __future__ import annotations
 
@@ -42,15 +37,12 @@ _POSIX = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _reset_probe(monkeypatch):
-    # The shell harnesses inherit os.environ; a test sets these itself.
+    # The shell harnesses inherit os.environ.
     for name in ("HSA_OVERRIDE_GFX_VERSION", "ROCR_VISIBLE_DEVICES", "UNSLOTH_ROCM_GFX_ARCH"):
         monkeypatch.delenv(name, raising = False)
     stack_mod._invalidate_torch_runtime_probe()
     yield
     stack_mod._invalidate_torch_runtime_probe()
-
-
-# ── the list ────────────────────────────────────────────────────────────────
 
 
 def test_no_uncovered_arch_has_a_wheel_route():
@@ -88,9 +80,6 @@ def test_only_an_all_uncovered_host_answers(lists, expected):
     assert stack_mod._linux_host_only_uncovered_amd(*lists) == expected
 
 
-# ── install_python_stack._ensure_rocm_torch ─────────────────────────────────
-
-
 @pytest.mark.parametrize("gfx", _UNCOVERED)
 @pytest.mark.parametrize("ver", [(6, 4), (7, 1)])
 def test_a_lone_uncovered_card_gets_no_rocm_torch(gfx, ver):
@@ -117,7 +106,7 @@ def test_a_covered_card_alone_is_unchanged():
         # amd-smi / KFD read the physical gfx1010; the runtime runs the spoofed arch.
         (("gfx1010",), "10.3.0", True),
         (("gfx1030",), "10.3.0", True),
-        # A spoof onto another uncovered arch still has no wheels (RX 5500 posing as gfx1010).
+        # A spoof onto another uncovered arch still has no wheels.
         (("gfx1012",), "10.1.0", False),
         # Unreadable: ROCr ignores it and runs the physical arch.
         (("gfx1010",), "ten", False),
@@ -162,9 +151,6 @@ def test_an_explicit_rocm_pin_still_installs():
     assert pin in calls, calls
 
 
-# ── install_python_stack._amd_torch_needs_dependency_pass ────────────────────
-
-
 @pytest.mark.parametrize("gfx", _UNCOVERED)
 def test_the_update_preflight_stops_forcing_a_pass(monkeypatch, gfx):
     fastpath._host(monkeypatch, torch = ("2.10.0+cpu", ""), gfx = (gfx,))
@@ -179,9 +165,6 @@ def test_the_update_preflight_still_forces_a_covered_card(monkeypatch):
 def test_the_update_preflight_still_forces_a_mixed_host(monkeypatch):
     fastpath._host(monkeypatch, torch = ("2.10.0+cpu", ""), gfx = ("gfx1010", "gfx1100"))
     assert fastpath._needs_pass() is True
-
-
-# ── install.sh get_torch_index_url ──────────────────────────────────────────
 
 
 @_POSIX
@@ -201,9 +184,6 @@ def test_install_sh_keeps_the_generic_tag_with_a_covered_card(arch):
     url, err = guards._run_sh_get_torch_index_url(arch, rocm_tag = "rocm6.4")
     assert url.endswith("/rocm6.4"), (url, err)
     assert "no ROCm PyTorch wheels" not in err, err
-
-
-# ── setup.sh GPU report ─────────────────────────────────────────────────────
 
 
 def _setup_report(
@@ -291,9 +271,6 @@ def test_setup_sh_a_declared_covered_arch_is_unchanged(monkeypatch):
     monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx1030")
     out = _setup_report("gfx1030", "gfx1010", "")
     assert "STEP: AMD ROCm (gfx1030)" in out, out
-
-
-# ── install.sh final GPU summary ────────────────────────────────────────────
 
 
 def _install_summary_gpu_step(probe: str, pinned: bool = False) -> str:

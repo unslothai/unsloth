@@ -11,8 +11,6 @@ import {
   type SttCapabilities,
 } from "../transcribe-capabilities";
 
-/** Fetches the timing aligner through the Downloads panel before a timestamped run, instead of
- *  letting the run download it with no progress or cancel. */
 export function useAlignerDownload(
   caps: SttCapabilities | null,
   refreshCaps: () => void,
@@ -20,7 +18,7 @@ export function useAlignerDownload(
 ) {
   const pendingRun = useRef<(() => void) | null>(null);
   useEffect(() => {
-    // Turning Timestamps off drops the waiting run; the download itself carries on.
+    // Turning Timestamps off drops the waiting run, not the download.
     if (!timestamps) pendingRun.current = null;
   }, [timestamps]);
   const { stage, staging } = useStagedDownload({

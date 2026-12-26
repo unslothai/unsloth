@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 loads (T4, sm75) keep the H3-Image strided attention processors, the fused q/k norm + RoPE and an explicit
-INT8 attention On. CPU only: the card capability is faked, the model is the tiny H3-Image DiT."""
-
 from __future__ import annotations
 
 import logging
@@ -86,7 +83,7 @@ def test_fp16_auto_takes_the_strided_layout_and_fused_qk_rope(monkeypatch, place
     model = pipe.transformer
     assert not any(lv.startswith("attention=") for lv in levers)
     assert "h3_strided_attn" in levers and "h3_qk_rope" in levers
-    # the fp16 load keeps its int8 Linears' own forwards: no shared quant, no fused QKV / int8 GEMM
+    # The fp16 int8 Linears keep their own forwards: no shared quant, no fused QKV / int8 GEMM.
     assert not {
         "h3_shared_qkv_quant",
         "h3_fused_qkv",
@@ -139,7 +136,6 @@ def test_fp16_explicit_kernel_that_cannot_run_keeps_the_automatic_strided_layout
 
 
 def test_bf16_card_without_a_kernel_keeps_the_stock_processors(monkeypatch):
-    """Only the fp16 contract takes the unpinned strided layout; a bf16 load without a pick is unchanged."""
     base._fake_card(monkeypatch, T4)
     pipe = type("P", (), {})()
     pipe.transformer = base._model()

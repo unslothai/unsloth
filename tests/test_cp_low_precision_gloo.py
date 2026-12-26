@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallel on low precision and packed bases, through SFTTrainer on gloo CPU ranks.
-
-Formats with one activation scale per token (or none) must match one process. Formats with one scale per tensor
-scale each rank's tokens on their own, as DDP does, so there the distance to the 16-bit run must not grow."""
-
 import multiprocessing
 import os
 
@@ -34,7 +29,7 @@ def _decoder_linears(model):
 
 
 def convert_base(model, base):
-    """Every decoder Linear -> the packed layer `base` names (before get_peft_model), same codes on every rank."""
+    """Run before get_peft_model; codes must match on every rank."""
     if base not in PACKED:
         return model
     g = torch.Generator().manual_seed(1234)
@@ -46,7 +41,7 @@ def convert_base(model, base):
         from test_gguf_packed_lora import _blocks, ref
         from unsloth.models import gguf_packed as gp
 
-        # Larger scales saturate the attention, and rounding alone then moves the first gradients by 0.5%.
+        # Larger scales saturate attention, and rounding alone then shifts first gradients.
         kind, scale = {"gguf_q4k": ("Q4_K", 1e-5), "gguf_q8": ("Q8_0", 1e-3)}[base]
         gp.patch_peft_for_gguf_packed_linears()
         for i, (parent, name, child) in enumerate(_decoder_linears(model)):
@@ -69,7 +64,6 @@ def convert_base(model, base):
 
 
 def attach_base(model, base):
-    """The low precision training state on the finished model; returns a callable with what ran."""
     if base in PACKED:
         kept = [type(m).__name__ for m in model.modules() if type(m).__name__ in _PACKED_CLASSES]
         assert kept, base
@@ -128,7 +122,6 @@ def _pair(
 
 
 def _distance(res, want):
-    """Relative distance of the first step's gradients, all of them as one vector."""
     assert set(res["grads"]) == set(want["grads"])
     a = torch.cat([res["grads"][k].double().flatten() for k in sorted(want["grads"])])
     b = torch.cat([want["grads"][k].double().flatten() for k in sorted(want["grads"])])
@@ -148,7 +141,7 @@ def test_fp8_lora_with_per_token_scales_matches_one_process(dp):
     for rank, res in enumerate(two):
         assert res["base_calls"]["fwd"] > 0 and res["base_calls"]["dgrad"] > 0, res["base_calls"]
         assert not res["base_calls"]["fwd_16bit"] and not res["base_calls"]["dgrad_16bit"]
-        # Rounding alone moves the first gradients by 2%, depending on the CPU; a lost share of tokens, by half.
+        # Tolerances absorb CPU-dependent rounding; a lost share of tokens moves far more.
         assert res["losses"][0] == pytest.approx(one["losses"][0], rel = 1e-5), rank
         assert res["losses"][1] == pytest.approx(one["losses"][1], rel = 5e-3), rank
         assert _distance(res, one) < 5e-2, (rank, _distance(res, one))
@@ -170,7 +163,6 @@ def test_fp8_with_one_scale_per_tensor_is_no_further_from_16_bit(base, mode):
 @pytest.mark.parametrize("base", ["gguf_q8", "mxfp4", "fp8_lora_row"])
 @pytest.mark.parametrize("layout", ["dp=2,cp=2", "dp=2,tp=2"])
 def test_low_precision_bases_with_data_parallel_match_one_process(base, layout):
-    """Two replicas of a split model on four ranks, each replica on its half of the rows."""
     kw = dict(arch = "llama_wide", base = base, fp32 = True)
     if base == "fp8_lora_row":
         kw["dtype"] = "bfloat16"

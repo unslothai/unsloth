@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Eager RMSNorm / LayerNorm launches go through triton_launch (no Triton dispatch once warm), keep
-kernel[grid] under torch.compile, and stay correct under CUDA graph capture, on a side stream and on a
-device that is not the current one."""
-
 import pathlib
 import sys
 
@@ -124,8 +120,7 @@ def test_compiled_calls_never_use_fast_launch(monkeypatch, kind, width, gemma):
         fn = lambda x: rms_layernorm.fast_rms_layernorm(norm, x, gemma = gemma)
     else:
         fn = lambda x: layernorm.fast_layernorm(norm, x)
-    # The narrow-row self-check runs real eager kernels once per shape; on torch <= 2.12 Dynamo's
-    # fake-tensor pass reaches it with is_compiling() False. Run it first: only the graph is measured.
+    # On torch <= 2.12, Dynamo can run the eager narrow-row self-check, so run it first.
     with torch.no_grad():
         fn(torch.randn(4, 64, width, device = "cuda"))
     calls.clear()
@@ -159,7 +154,7 @@ def test_launcher_off_calls_triton_directly(monkeypatch, kind, gemma, train):
 def test_cuda_graph_capture_replays(kind, width, gemma, train):
     weight, bias = _module(kind, width, train)
     x, dy = _inputs(width, seed = 1)
-    for _ in range(2):  # warm: multi-row self-check, compile, fast-launch entries
+    for _ in range(2):
         _step(kind, gemma, x, weight, bias, dy)
         _clear(weight, bias)
     static_x, static_dy = x.clone(), dy.clone()
@@ -216,7 +211,7 @@ def test_second_device_with_first_current(kind, width, gemma, train):
     with torch.cuda.device(1):
         ref = [t.clone() for t in _step(kind, gemma, x, weight, bias, dy)]
     _clear(weight, bias)
-    for _ in range(2):  # the second call is the warm fast-launch one
+    for _ in range(2):
         with torch.cuda.device(0):
             got = _step(kind, gemma, x, weight, bias, dy)
         _clear(weight, bias)
@@ -227,7 +222,7 @@ def test_second_device_with_first_current(kind, width, gemma, train):
 
 @pytest.mark.parametrize("kind", ["rms", "ln"])
 def test_flipping_the_launcher_flag_does_not_recompile(monkeypatch, kind):
-    # launch() disables the launcher on a failed launch; compiled graphs must not guard on that flag.
+    # launch() may disable the launcher; compiled graphs must not guard on that flag.
     compiles = []
 
     def backend(gm, example_inputs):

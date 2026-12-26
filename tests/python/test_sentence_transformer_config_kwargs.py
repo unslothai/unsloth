@@ -1,5 +1,4 @@
-"""FastSentenceTransformer: config_kwargs reach the config on the training path, and the
-FORCE_FLOAT32 family check used by for_inference on GPUs without bfloat16, and float16 pooling."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import json
 
@@ -99,7 +98,6 @@ def test_hub_keys_inside_config_kwargs_do_not_collide(tmp_path, monkeypatch):
 
 
 def test_force_float32_family_entries_are_normalised(monkeypatch):
-    # An entry spelled with "-" or "_" must still match the normalised model type.
     import unsloth.models.loader as loader_mod
     from transformers import PretrainedConfig
 
@@ -120,13 +118,12 @@ def test_float16_mean_pooling_does_not_overflow():
     from sentence_transformers.models import Pooling
 
     pooling = Pooling(word_embedding_dimension = 8, pooling_mode = "mean")
-    # 2000 tokens at 4000: the float16 sum is 8e6, far past float16's 65504.
+    # The float16 sum of 2000 tokens at 4000 overflows 65504.
     tokens = torch.full((1, 2000, 8), 4000.0, dtype = torch.float16)
     features = {"token_embeddings": tokens, "attention_mask": torch.ones(1, 2000, dtype = torch.long)}
     out = pooling(features)
     assert torch.isfinite(out["sentence_embedding"]).all()
     assert torch.allclose(out["sentence_embedding"].float(), torch.full((1, 8), 4000.0))
-    # The caller's token embeddings are handed back untouched.
     assert out["token_embeddings"] is tokens
 
 
@@ -146,7 +143,7 @@ def test_float16_pooling_with_batch_encoding_features():
 
 
 def test_float16_dense_head_after_float32_pooling():
-    # EmbeddingGemma on T4: float16 Dense head after the float32 pooled vector, autocast off.
+    # EmbeddingGemma on T4: float16 Dense after float32 pooling, autocast off.
     import torch
     from sentence_transformers.models import Dense, Normalize, Pooling
 
@@ -186,6 +183,6 @@ def test_embedding_gemma2_text_only_is_force_float32():
         from transformers import EmbeddingGemma2Config
     except ImportError:
         pytest.skip("transformers has no EmbeddingGemma2")
-    # Dropping the towers removes the gemma4 sub-configs that used to match by accident.
+    # Without towers, no gemma4 sub-config can match the family by accident.
     config = EmbeddingGemma2Config(vision_config = None, audio_config = None)
     assert _is_force_float32_config(config)

@@ -1,19 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""Standalone llm-compressor runner for Unsloth's FP8/FP4 export.
-
-Launched as a subprocess by file path (not `python -m`) so the Unsloth package, which patches
-transformers attention, is not imported here; llm-compressor needs an unpatched forward for
-calibration (e.g. NVFP4). Reads a merged 16bit checkpoint, writes a compressed-tensors one.
-"""
+"""Run by file path: importing unsloth patches attention, and llm-compressor needs an unpatched forward."""
 
 import argparse
 import glob
@@ -63,8 +50,7 @@ def _has_mtp(config):
 
 
 def compressed_ignore_patterns(config):
-    """Unquantized modules; stdlib-only, run by file path so save.py shares them. A re: prefix is
-    re.match on qualified name, else exact or parent class (compressed-tensors is_match)."""
+    """A re: prefix is re.match on the qualified name, else an exact name or parent class."""
     ignore = ["lm_head"]
     # Skip what RedHatAI/NVIDIA skip for Qwen3.5 / Qwen3-Next: shapes not divisible by group_size.
     ignore += ["re:.*\\.linear_attn\\..*", "re:.*\\.visual\\..*", "re:.*mtp.*"]
@@ -198,8 +184,7 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
 
 
 def _use_the_cpu_without_a_card():
-    """llm-compressor asks compressed-tensors for the memory of every device. Without an accelerator some versions find no
-    device at all, and the others read the RAM in a way Windows does not have. True if the CPU was filled in."""
+    """Without an accelerator, some compressed-tensors versions find no device or cannot read RAM on Windows."""
     import torch
 
     try:
@@ -323,8 +308,7 @@ def _use_plain_fp4_helpers():
 
 
 def _card_bytes_needed(folder, scheme):
-    """Card memory the export of the 16-bit checkpoint in `folder` takes: its weights stay there, and the largest layer is
-    rounded and packed on top. Measured: 10 bytes per weight of that layer for FP8, 54 for NVFP4."""
+    """10 (FP8) and 54 (NVFP4) are measured bytes per weight of the largest layer."""
     total = largest = 0
     try:
         with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
@@ -429,8 +413,6 @@ def _pack_when_saving():
 
 
 def _keep_lora(model, path):
-    """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
-    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
     import torch
     from compressed_tensors.utils import update_offload_parameter
     from safetensors import safe_open

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thinking-off chat replays each earlier answer with the empty think block it was generated
-behind, so the next turn's prompt keeps llama-server's cached prefix."""
-
 from __future__ import annotations
 
 import sys
@@ -49,21 +46,21 @@ def test_the_users_choice_stands_wherever_there_is_reasoning_or_no_proof(monkeyp
     backend = _backend()
     monkeypatch.setattr(LlamaCppBackend, "_empty_think_replays_with_preserve", lambda self: True)
     assert backend._replay_preserve_thinking(False, _history("thought about it"), False) is False
-    # Omitted (every API client that never sends it) resolves the same way as an explicit off.
+    # Omitted resolves like an explicit off.
     assert backend._replay_preserve_thinking(None, _history(), False) is True
     assert backend._replay_preserve_thinking(None, _history("thought about it"), False) is None
     assert backend._replay_preserve_thinking(True, _history(), False) is True
     assert _backend(supports = False)._replay_preserve_thinking(False, _history(), False) is False
-    # Thinking on: its reasoning is real, so the caller's choice to drop it stands.
+    # Thinking on: reasoning is real, so the caller may drop it.
     assert backend._replay_preserve_thinking(False, _history(), True) is False
     assert backend._replay_preserve_thinking(False, _history(), None) is False
-    # Reasoning carried inline in the answer is still reasoning.
+    # Inline reasoning still counts.
     inline = _history()
     inline[1]["content"] = "<think>\nplan\n</think>\n\nPip paints."
     assert backend._replay_preserve_thinking(False, inline, False) is False
     inline[1]["content"] = [{"type": "text", "text": "<think>plan</think>Pip paints."}]
     assert backend._replay_preserve_thinking(False, inline, False) is False
-    # Nothing answered yet: nothing to replay, so no probe either.
+    # Nothing answered yet, so no probe either.
     assert backend._replay_preserve_thinking(False, _history()[:1], False) is False
     monkeypatch.setattr(LlamaCppBackend, "_empty_think_replays_with_preserve", lambda self: False)
     assert backend._replay_preserve_thinking(False, _history(), False) is False
@@ -98,7 +95,7 @@ def _qwen_render(messages, preserve):
 
 
 def _plain_render(messages, preserve):
-    # A template that renders the same either way: nothing to gain, so nothing changes.
+    # This template renders the same either way.
     if len(messages) == 1:
         return "<|im_start|>user\nStudio replay probe question.<|im_end|>\n<|im_start|>assistant\n"
     return (
@@ -134,8 +131,6 @@ def test_probe_failure_keeps_the_setting_and_retries(monkeypatch):
 
 
 class _RouteBackend:
-    """What the passthrough body builder reads off the llama backend."""
-
     is_vision = False
     markup_profile = None
 
@@ -157,8 +152,7 @@ class _RouteBackend:
 
 
 def test_client_tool_passthrough_replays_the_empty_think_blocks_too():
-    # Coding agents bring their own tools, so their turns ride the passthrough: it has to send the
-    # preserve_thinking generation would, or every follow-up re-reads the previous turn.
+    # Coding agents use the passthrough, which must send the same preserve_thinking.
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_openai_passthrough_body
 
@@ -206,8 +200,7 @@ def test_gguf_history_carries_the_tool_call_ids_the_model_generated():
 
 
 def test_a_synthetic_provider_call_sharing_a_base_id_does_not_take_a_real_result_with_it():
-    # A Gemini code_execution card and a later GGUF call can both be call_0 under their minted
-    # suffix; the synthetic pass drops by id, so the suffix has to survive it.
+    # Both calls can be call_0; synthetic drop is by id, so the suffix must survive.
     from models.inference import ChatCompletionRequest
     from routes.inference import _openai_messages_for_gguf_chat
 
@@ -253,8 +246,7 @@ def test_a_synthetic_provider_call_sharing_a_base_id_does_not_take_a_real_result
 
 
 def test_an_omitted_thinking_switch_follows_the_load_time_default(monkeypatch):
-    # Agents rarely send enable_thinking: llama-server renders the load-time default, so a model
-    # loaded with thinking off gets the same replay as an explicit off.
+    # An omitted enable_thinking follows llama-server's load-time default.
     monkeypatch.setattr(LlamaCppBackend, "_empty_think_replays_with_preserve", lambda self: True)
     backend = _backend()
     backend._reasoning_default = False
@@ -264,7 +256,7 @@ def test_an_omitted_thinking_switch_follows_the_load_time_default(monkeypatch):
 
 
 def test_a_template_the_server_refuses_to_render_is_probed_once(monkeypatch):
-    # Agents send many thinking-off turns; a 400 from /apply-template is an answer, not a blip.
+    # A 400 from /apply-template is an answer, not a transient failure.
     calls: list = []
 
     class _Refusing(_FakeClient):

@@ -908,7 +908,8 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
             except Exception:
                 pass
         from unsloth.import_fixes import naming_an_empty_dataset
-        with naming_an_empty_dataset(locals().get("train_dataset")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        from unsloth._template_drops import counting_dropped_text
+        with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
@@ -1392,9 +1393,17 @@ def _restore_optimizer_from_host(record):
         flat_owner.__dict__.pop("_unsloth_flat_disabled", None)
 
 
+def _rollout_keeps_lora(model):
+    try:
+        from unsloth_zoo.vllm_utils import merged_rollout_keeps_lora
+    except ImportError:
+        return False
+    return merged_rollout_keeps_lora(model)
+
+
 def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
     """train / evaluate / predict of an RL trainer with use_vllm (GRPO, RLOO, Online DPO; always for AsyncGRPO, which only
-    samples with vLLM) run under vllm_lora_rounding, so the trainer rounds the LoRA term as the rollout does;
+    samples with vLLM) run under vllm_lora_rounding, matching the rollout unless it keeps the whole update (not for always);
     the previous order comes back afterwards (a later SFT keeps the fused one)."""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):
@@ -1412,8 +1421,20 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
             use_vllm = getattr(self, "use_vllm", None)
             if use_vllm is None:
                 use_vllm = getattr(getattr(self, "args", None), "use_vllm", False)
-            with vllm_lora_rounding(always or bool(use_vllm)):
-                return _original(self, *args, **kwargs)
+            model = getattr(self, "model", None)
+            in_process = bool(use_vllm) and getattr(model, "vllm_engine", None) is not None
+            outermost = in_process and getattr(model, "_unsloth_rollout_trainer", None) is None
+            if outermost:
+                # The rollout draws its chance rounding from the weight and this trainer's step.
+                model._unsloth_rollout_trainer = weakref.ref(self)
+            try:
+                with vllm_lora_rounding(
+                    always or (bool(use_vllm) and not (in_process and _rollout_keeps_lora(model)))
+                ):
+                    return _original(self, *args, **kwargs)
+            finally:
+                if outermost:
+                    del model._unsloth_rollout_trainer
 
         functools.update_wrapper(wrapped, original)
         wrapped._unsloth_vllm_lora_rounding = True
@@ -3986,7 +4007,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
                     "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
-                    "    args.padding_free = _dpo_padding_free_allowed(model)\n"
+                    "    args.padding_free = _dpo_padding_free_allowed(model, locals())\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
             extra_args += (
@@ -4605,6 +4626,27 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "\n"
         )
         extra_args += check_num_generations
+
+    # These evaluate a prompt's answers together, so every evaluation batch must hold whole groups (TRL raises otherwise).
+    if (
+        trainer_file in ("grpo_trainer", "rloo_trainer", "sdft_trainer")
+        and "per_device_eval_batch_size" in call_args
+        and "num_generations" in call_args
+    ):
+        eval_generations = (
+            "num_generations_eval or num_generations"
+            if "num_generations_eval" in call_args
+            else "num_generations"
+        )
+        extra_args += (
+            f"_unsloth_eval_group = {eval_generations}\n"
+            "if (per_device_eval_batch_size * int(os.environ.get('WORLD_SIZE', '1'))) % _unsloth_eval_group != 0:\n"
+            "    _unsloth_eval_batch = -(-per_device_eval_batch_size // _unsloth_eval_group) * _unsloth_eval_group\n"
+            "    if str(getattr(eval_strategy, 'value', eval_strategy)) != 'no':\n"
+            "        print(f'Unsloth: Evaluation compares all {_unsloth_eval_group} answers of a prompt, so `per_device_eval_batch_size` changes from {per_device_eval_batch_size} to {_unsloth_eval_batch}.')\n"
+            "    per_device_eval_batch_size = _unsloth_eval_batch\n"
+            "\n"
+        )
 
     if "eval_steps" in call_args and "eval_strategy" in call_args:
         check_eval_steps = (
@@ -6523,12 +6565,31 @@ class _LayerCheck(_CompiledBlockCheck):
         )
 
 
+def _same_on_every_rank(backbone):
+    """Each forward of a split model is a collective, so a step of the check holds only if it holds on every rank: rounding differs per rank under expert parallel."""
+    dist = torch.distributed
+    if not (dist.is_available() and dist.is_initialized()):
+        return bool
+    from . import ep_native, tp_native
+
+    if not (
+        tp_native.is_tensor_parallel(backbone)
+        or ep_native.is_expert_parallel(backbone)
+        or ep_native._ep_params(backbone)
+    ):
+        return bool
+    from ..context_parallel import _all_processes_agree
+
+    return lambda flag: _all_processes_agree(bool(flag), compute_device(backbone))
+
+
 @torch.no_grad()
 def _packing_honored(
     backbone,
     position_transform = None,
     packed_lengths = False,
     compiled_blocks = True,
+    autocast = True,
 ):
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
@@ -6542,6 +6603,7 @@ def _packing_honored(
     vocab = int(getattr(text_config, "vocab_size", 0) or 0)
     if vocab < 20:
         return False
+    agreed = _same_on_every_rank(backbone)
     generator = torch.Generator().manual_seed(3407)
     first, second = 24, 20
     ids = torch.randint(10, min(vocab, 32000), (1, first + second), generator = generator).to(device)
@@ -6573,7 +6635,8 @@ def _packing_honored(
         extra = {}
         if packed_lengths:
             extra["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32, device = device)
-        with torch.autocast(device.type, dtype = dtype, enabled = device.type in ("cuda", "xpu")):
+        on = autocast and device.type in ("cuda", "xpu")
+        with torch.autocast(device.type, dtype = dtype, enabled = on):
             out = backbone(
                 input_ids = input_ids,
                 position_ids = transform(position_ids),
@@ -6622,16 +6685,16 @@ def _packing_honored(
             other = ids.clone()
             other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
             moved = run(None, other, positions, [first, second])[first:] - packed
-            if not bool(moved.any()):
+            if agreed(not moved.any()):
                 return True
             free = run(None, other, arange(first + second), [first + second])[first:] - crossed
-            return bool(moved.abs().mean() <= 0.2 * free.abs().mean())
+            return agreed(moved.abs().mean() <= 0.2 * free.abs().mean())
 
         packed, alone, crossed = three_rows()
         leak = (packed - alone).abs().mean()
         control = (crossed - alone).abs().mean()
-        measured = bool(torch.isfinite(leak)) and bool(control > 0)
-        honored = measured and bool(leak <= 0.2 * control) and first_text_stays_out()
+        measured = agreed(bool(torch.isfinite(leak)) and bool(control > 0))
+        honored = measured and agreed(leak <= 0.2 * control) and first_text_stays_out()
         if measured and not honored:
             # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
             # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
@@ -6652,9 +6715,10 @@ def _packing_honored(
                 for hook in check.hooks if check is not compiled_check else ():
                     hook.remove()
                 check = compiled_check
+            honored = agreed(honored)
         if honored and check is not None:
             run("compiled", ids, positions, [first, second])
-            honored = check.honored
+            honored = agreed(check.honored)
     finally:
         for hook in check.hooks if check is not None else ():
             hook.remove()
@@ -8500,10 +8564,15 @@ def _async_distill_vlm_packing(trainer, model):
             False,
         )
     except Exception as error:
-        logger.warning(
-            f"Unsloth: could not check that `{type(backbone).__name__}` keeps AsyncDistillation's packed sequences "
-            f"apart ({type(error).__name__}: {error})."
+        unchecked = (
+            f"Unsloth: AsyncDistillationTrainer packs several sequences into one row, and checking that "
+            f"`{type(backbone).__name__}` keeps them apart failed ({type(error).__name__}: {error})."
         )
+        if os.environ.get("UNSLOTH_PACK_UNCHECKED_ROWS", "0") != "1":
+            raise ValueError(
+                f"{unchecked} UNSLOTH_PACK_UNCHECKED_ROWS=1 trains on them unchecked."
+            ) from error
+        logger.warning(unchecked)
         return
     if transform is False:
         raise ValueError(

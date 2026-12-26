@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gc.freeze the import heap (~1.1M objects) while from_pretrained runs: loading calls gc.collect()
-3 times (26 with fast_inference) and each full pass rescans that heap (0.3-0.6 s each).
-Outermost call only, skipped if the heap is already frozen. On exit unfreeze, unless something
-froze more meanwhile (the vLLM engine freezes after start-up; that freeze already covers ours).
-UNSLOTH_GC_FREEZE_LOAD=0 or UNSLOTH_GC_FREEZE=0 turns it off."""
+"""Freeze the import heap during from_pretrained: its gc.collect() calls would rescan it."""
 
 import contextlib
 import functools
@@ -24,8 +20,8 @@ __all__ = [
 _OFF = ("0", "false", "no", "off")
 _lock = threading.Lock()
 _depth = 0
-_frozen_count = None  # freeze count right after our gc.freeze(); None if we did not freeze
-# Python 3.12 parks its ~375 static immortal objects in the permanent generation on every collection.
+_frozen_count = None
+# Python 3.12 parks ~375 static immortal objects in the permanent generation on every collection.
 _PERMANENT_FLOOR = 2048 if sys.version_info[:2] == (3, 12) else 0
 
 
@@ -98,7 +94,7 @@ def _exit():
 
 @contextlib.contextmanager
 def gc_thawed():
-    """gc.get_objects / gc.get_referrers skip frozen objects: thaw for a heap walk, refreeze after."""
+    """gc.get_objects / gc.get_referrers skip frozen objects: thaw for a heap walk."""
     global _frozen_count
     before = gc.get_freeze_count()
     if not _heap_frozen():
@@ -110,7 +106,7 @@ def gc_thawed():
     finally:
         gc.freeze()
         with _lock:
-            # Still ours to undo on exit only if nothing else froze more before the thaw.
+            # Still ours to undo only if nothing else froze more before the thaw.
             if _frozen_count is not None and before <= _frozen_count:
                 _frozen_count = gc.get_freeze_count()
 
@@ -129,7 +125,7 @@ def _thawing(function):
 
 
 def patch_heap_walkers():
-    """unsloth_zoo restamps live LoRA layers via gc.get_objects() while compiling inside a load."""
+    """unsloth_zoo walks gc.get_objects() for live LoRA layers inside a load."""
     try:
         from unsloth_zoo import compiler
     except Exception:
@@ -140,8 +136,6 @@ def patch_heap_walkers():
 
 
 class unsloth_gc_load_scope:
-    """Context manager: `gc.freeze()` on the outermost entry, `gc.unfreeze()` on exit."""
-
     __slots__ = ()
 
     def __enter__(self):
@@ -154,8 +148,6 @@ class unsloth_gc_load_scope:
 
 
 def gc_freeze_during_load(function):
-    """Decorator: run `function` inside `unsloth_gc_load_scope`."""
-
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         with unsloth_gc_load_scope():

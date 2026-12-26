@@ -276,8 +276,7 @@ os.write(2, b"the last line before the worker died\n")
 
 
 def test_the_sink_is_bounded_even_when_nobody_drains_the_operators_stderr(tmp_path):
-    """The mirrored copy is a courtesy; the cap is not. 68 MB landed here when a full pipe
-    parked the pump inside os.write and the cap counted bytes relayed rather than bytes written."""
+    """The cap must count bytes written, not relayed."""
     capture = WorkerStderrCapture(directory = str(tmp_path), prefix = "unsloth-test-")
     script = _STALLED_READER_CHILD % {"backend": _BACKEND_DIR, "path": capture.path}
     read_end, write_end = os.pipe()

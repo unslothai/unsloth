@@ -63,7 +63,6 @@ test("an empty answer stops being trusted once it is old", () => {
   rememberChatSearchHasRows(false);
   assert.equal(chatSearchHadRows(), false);
 
-  // Chats from other devices never reach this tab, so the empty answer ages out.
   const raw = store.get("unsloth_chat_search_has_rows") ?? "";
   const stale = Date.now() - (12 * 60 * 60 * 1000 + 1000);
   store.set("unsloth_chat_search_has_rows", `0.${stale}`);

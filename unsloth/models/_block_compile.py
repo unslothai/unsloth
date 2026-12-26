@@ -103,6 +103,7 @@ def _class_stats(name):
         name,
         {
             "compiled": 0,
+            "in_parts": 0,
             "fallback": 0,
             "skipped": 0,
             "recompile_limit": 0,
@@ -129,6 +130,45 @@ def _count_layer(
     layer.__dict__["_unsloth_block_counted"] = (_STATS_GEN[0], verdict)
     if cause is not None:
         stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+
+
+def _runs_in_parts(function):
+    """Whether Dynamo tried `function` and holds no graph for it: it met something it cannot trace, runs the function
+    eagerly and compiles only what that calls. A decorator's own frame says nothing (it may keep a call to the
+    function): the innermost one tried decides, and one traced inside its decorator was never tried by itself.
+    False when this torch cannot tell."""
+    try:
+        from torch._dynamo import eval_frame
+        from torch._dynamo.convert_frame import input_codes
+
+        entries = getattr(eval_frame, "_get_total_cache_entry_count", None) or (
+            lambda code: len(eval_frame._debug_get_cache_entry_list(code))
+        )
+        held = None
+        while function is not None:
+            code = getattr(function, "__code__", None)
+            if code is not None and code in input_codes:
+                held = entries(code)
+            function = getattr(function, "__wrapped__", None)
+        return held == 0
+    except Exception:
+        return False
+
+
+_IN_PARTS_CAUSE = (
+    "Dynamo left the layer itself out of its graphs (TORCH_LOGS=graph_breaks shows where)"
+)
+
+
+def _note_in_parts(layer):
+    name = type(layer).__name__
+    _count_layer(layer, "in_parts", _IN_PARTS_CAUSE)
+    if (name, "in_parts") not in _WARNED_CAUSES:
+        _WARNED_CAUSES.add((name, "in_parts"))
+        print(
+            f"Unsloth: {name} could not be compiled as one region, only its parts were. Results do not change. "
+            "TORCH_LOGS=graph_breaks shows where it stopped."
+        )
 
 
 def _cudagraph_tree_error(e):
@@ -2575,6 +2615,22 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+@functools.lru_cache(maxsize = None)
+def _cut_graphs_keep_results():
+    """Whether unsloth_zoo keeps apart what one piece of a cut graph hands to the next. Older versions do not have the
+    module: 4-bit DoRA with graphs trained with a NaN loss there."""
+    try:
+        from unsloth_zoo.inductor_partition_outputs import patch_inductor_partition_outputs
+        return bool(patch_inductor_partition_outputs())
+    except Exception:
+        return False
+
+
+def _nf4_base(module):
+    weight = getattr(module._modules.get("base_layer"), "_parameters", {}).get("weight")
+    return getattr(getattr(weight, "quant_state", None), "quant_type", None) == "nf4"
+
+
 def _packed_base(module):
     """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
     MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
@@ -2582,15 +2638,14 @@ def _packed_base(module):
     weight = getattr(base, "_parameters", {}).get("weight")
     return (
         weight is None
-        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or getattr(weight, "quant_state", None) is not None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or "_unsloth_fp8_lora" in base.__dict__
     )
 
 
-def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+def _dora_modules(layer):
+    """The LoRA modules of `layer` whose active adapter is DoRA."""
     d = layer.__dict__
     _watch_registrations()
     gen = _PARAMS_GEN[0]
@@ -2598,18 +2653,43 @@ def _graphs_unsafe_dora(layer, note = True):
     if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
         d["_unsloth_block_lora_modules"] = (gen, modules)
-    dora = any(
-        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
-        and _packed_base(m)
+    return [
+        m
         for m in modules
-    )
-    if dora and note:
+        if any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+    ]
+
+
+def _dora_block_input(layer, hidden_states):
+    """PEFT leaves the output of DoRA on bitsandbytes layers in float32 under autocast (its other layers cast it back),
+    so every block after the first gets float32: no varlen kernel takes that, and packed rows ran them uncompiled."""
+    device = hidden_states.device.type
+    if (
+        torch.is_autocast_enabled(device)
+        and torch.get_autocast_dtype(device) is torch.bfloat16
+        and any(type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in _dora_modules(layer))
+    ):
+        return hidden_states.to(torch.bfloat16)
+    return hidden_states
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. NF4 takes graphs when unsloth_zoo keeps the pieces of a cut graph apart:
+    its weight stays packed until the norm op reads it (kernels/dora.py). The other formats have not run so."""
+    packed = [m for m in _dora_modules(layer) if _packed_base(m)]
+    nf4 = bool(packed) and all(map(_nf4_base, packed))
+    if not packed or (nf4 and _cut_graphs_keep_results()):
+        return False
+    if note:
         _rank0_note(
             "dora",
-            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "Unsloth: block CUDA graphs with DoRA on 4-bit weights need a newer unsloth_zoo "
+            "(pip install --upgrade unsloth_zoo); these blocks run compiled without graphs."
+            if nf4
+            else "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
             "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
         )
-    return dora
+    return True
 
 
 def _flex_block_mask_call(
@@ -4904,6 +4984,14 @@ def _hub_func_cell(fn):
     return cells.get("func")
 
 
+def _tree_op_cell(fn):
+    # GRPO's PrefixGrouper and TRL's tree patch (rl.py) wrap the kernel's module global and hold it as `op`.
+    if not getattr(fn, "_unsloth_tree_recurrent", False):
+        return None
+    code = getattr(fn, "__code__", None)
+    return dict(zip(code.co_freevars, fn.__closure__ or ())).get("op") if code else None
+
+
 def _raw_fla_kernel(fn):
     return (
         callable(fn)
@@ -4933,7 +5021,7 @@ def _gdn_call_target(fn, depth = 6):
         else:
             code = getattr(fn, "__code__", None)
             cells = dict(zip(code.co_freevars, fn.__closure__ or ())) if code is not None else {}
-            cell = cells.get("implementation")
+            cell = cells.get("implementation") or _tree_op_cell(fn)
         if cell is None:
             return None
         try:
@@ -6800,6 +6888,7 @@ def _wrap(
     # Errors raise on each grad mode's first compile: retry with flex outside, then stock; per layer
     # (recompute must not switch graph); failures start later same-kind layers there.
     state = {"reported": set(), "start": {}, "cause": {}}
+    ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
     # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
     # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
@@ -7060,9 +7149,11 @@ def _wrap(
             routers = _router_scratch(self) if ROUTER_COLLECTORS else _NO_SCRATCH
             with scratch, routers, _no_ddp_graph_split():
                 if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
+                    ran_stock[0] = True
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
                     # Its small compiled functions have the same fault: run them eager too.
+                    ran_stock[0] = True
                     with torch.compiler.set_stance("force_eager"):
                         return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
@@ -7261,6 +7352,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        if not stock and not tracing and hidden_states.dtype is torch.float32:
+            hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
             # Packed lengths -> device cu_seqlens; no traceable varlen kernel keeps the stock forward.
             prepare = getattr(sys.modules.get(_DISPATCH_MODULE), "prepare_packed_block", None)
@@ -7410,11 +7503,15 @@ def _wrap(
         attempt = _Attempt(self, hidden_states)
         while True:
             try:
+                ran_stock[0] = False
                 with _strict_dynamo():
                     out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
                 self.__dict__["_unsloth_block_checked"] = checked | bit
                 self.__dict__["_unsloth_block_cpp_checked"] = cpp_checked | cpp_bit
-                _count_layer(self, "compiled")
+                if not ran_stock[0] and _runs_in_parts(original):
+                    _note_in_parts(self)
+                else:
+                    _count_layer(self, "compiled")
                 return out
             except torch.OutOfMemoryError:
                 raise

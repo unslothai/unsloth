@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installer refs may be a branch, tag or commit sha; `git clone --branch` rejects a sha."""
-
 from __future__ import annotations
 
 import os
@@ -36,7 +34,7 @@ def _git(
             "GIT_AUTHOR_EMAIL": "studiobench@example.invalid",
             "GIT_COMMITTER_NAME": "studiobench",
             "GIT_COMMITTER_EMAIL": "studiobench@example.invalid",
-            # Isolate from user/system git config such as init.defaultBranch or commit.gpgsign.
+            # Isolate from user and system git config.
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_SYSTEM": os.devnull,
             "HOME": str(cwd),
@@ -46,7 +44,6 @@ def _git(
 
 
 def _origin(tmp_path: Path) -> tuple[Path, str, str]:
-    """A repository with two commits on `main`. Returns (path, first sha, second sha)."""
     origin = tmp_path / "origin"
     origin.mkdir()
     _git("init", "--initial-branch=main", cwd = origin)
@@ -64,8 +61,6 @@ def _origin(tmp_path: Path) -> tuple[Path, str, str]:
 
 
 def test_clone_branch_cannot_take_a_commit(tmp_path):
-    """The reason this module does not use `git clone --branch <ref>`, asserted rather than said."""
-
     bare, first, _second = _origin(tmp_path)
     got = _git(
         "clone", "--branch", first, str(bare), str(tmp_path / "byclone"), cwd = tmp_path, check = False

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** VRAM bar: weights, KV cache, MTP draft reserve. Shaped like the live monitor's meter. */
-
 import {
   type ModelMemorySource,
   useModelMemory,
@@ -16,7 +14,7 @@ import {
 } from "@/lib/model-memory";
 import { cn } from "@/lib/utils";
 
-/** For use inside `.map()`, where calling the hook directly would break the rules of hooks. */
+/** For .map(), where calling the hook directly would break the rules of hooks. */
 export function ModelMemoryBarFor({
   gpuGb,
   showReadout,
@@ -41,7 +39,6 @@ export function ModelMemoryBarFor({
   );
 }
 
-/** Non-zero segments get a minimum width; the percentages behind them stay exact. */
 const MIN_SEGMENT_PX = 3;
 
 const SPEC_COLOR = "color-mix(in oklab, var(--primary) 62%, black)";
@@ -94,7 +91,6 @@ export function ModelMemoryBar({
     pressure,
   } = segments;
   const colors = SEGMENT_COLORS[pressure];
-  // Oversized weights need a smaller quant; context overflow needs shorter context or a quantized KV.
   const warning =
     segments.status === "model-exceeds"
       ? t("modelMemory.tooLarge")
@@ -118,7 +114,7 @@ export function ModelMemoryBar({
           budget: formatMemoryGb(budgetGb),
         });
 
-  // llama.cpp reserves the whole KV cache up front, so the bar charts the reservation.
+  // llama.cpp reserves the whole KV cache up front.
   const perTokenLine =
     kvBytesPerToken > 0
       ? t("modelMemory.kvRate", { rate: formatKvRate(kvBytesPerToken) })
@@ -126,7 +122,7 @@ export function ModelMemoryBar({
 
   return (
     <div className={cn("mt-1 w-full", className)}>
-      {/* Decorative: the row has a Radix tooltip, and an aria-label here would join the button's name. */}
+      {/* Decorative: an aria-label here would join the button's name. */}
       <div
         aria-hidden="true"
         className={cn(

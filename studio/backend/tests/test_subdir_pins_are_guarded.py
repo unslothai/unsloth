@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Provenance and revalidation need the load subdirs: unsloth/Spark-TTS-0.5B keeps weights in LLM/."""
+"""unsloth/Spark-TTS-0.5B keeps its weights in the LLM/ subdir."""
 
 import json
 
@@ -62,9 +62,7 @@ def _bicodec_snapshot(cache_root):
 
 
 def test_the_attester_accepts_a_subdir_snapshot(cache_root, bicodec_subdirs):
-    """provenance.py: without the expansion this returns None and resume is refused."""
     from core.training.provenance import exact_model_snapshot_path
-
     snapshot = _bicodec_snapshot(cache_root)
 
     assert exact_model_snapshot_path(str(snapshot), _BICODEC) == str(snapshot)
@@ -80,7 +78,6 @@ def test_the_attester_is_unchanged_for_a_root_loading_snapshot(cache_root, bicod
 
 
 def test_the_attester_still_rejects_a_snapshot_with_nothing_loadable(cache_root, bicodec_subdirs):
-    """The widening must not turn an empty cache into a false positive."""
     from core.training.provenance import exact_model_snapshot_path
 
     snapshot = _snapshot(cache_root, _BICODEC)
@@ -91,7 +88,6 @@ def test_the_attester_still_rejects_a_snapshot_with_nothing_loadable(cache_root,
 
 
 def test_the_resume_gate_allows_a_subdir_snapshot(cache_root, bicodec_subdirs):
-    """The user-visible end of the same site: no spurious refusal message."""
     from core.training.provenance import (
         RESOURCE_PROVENANCE_KEY,
         resource_provenance_resume_blocker,
@@ -119,7 +115,6 @@ def test_the_resume_gate_allows_a_subdir_snapshot(cache_root, bicodec_subdirs):
 
 
 def test_the_worker_keeps_a_subdir_pin_under_strict_resume(cache_root, bicodec_subdirs):
-    """worker.py: strict resume must not error out on a cache that is present."""
     import queue
 
     from core.training.worker import _verify_config_pins
@@ -143,7 +138,6 @@ def test_the_worker_keeps_a_subdir_pin_under_strict_resume(cache_root, bicodec_s
 
 
 def test_the_worker_keeps_a_subdir_pin_without_strict_resume(cache_root, bicodec_subdirs):
-    """The non-strict branch is the quieter failure: the pin just disappears."""
     import queue
 
     from core.training.worker import _verify_config_pins

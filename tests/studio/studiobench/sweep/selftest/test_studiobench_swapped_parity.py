@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Two reps swapping the same two renderings between arms are a race, not a build difference."""
 
 from __future__ import annotations
 
@@ -55,7 +54,6 @@ def _run(
     null,
     min_reps = 2,
 ) -> tuple[int, str]:
-    """The workflow's verdict step, flag for flag: (exit code, what it printed)."""
     rdir = _write(result, tmp_path / "parity-result")
     ndir = _write(null, tmp_path / "parity-null-control")
     rc = U.main(
@@ -73,7 +71,6 @@ def _run(
 
 
 def _section(out: str, head: str) -> str:
-    """The indented lines under `head`, or `""` when the heading is absent."""
     if head not in out:
         return ""
     lines = []
@@ -95,7 +92,6 @@ def _swapped(out: str) -> str:
 
 
 def _make_consistent(rows: list[dict], action: str) -> None:
-    """rep1 renders exactly what rep0 did on each arm: base R1 and head R2 in both repetitions."""
     for arm in ("base", "treatment"):
         _row(rows, action, f"r100K.{arm}.rep1")["parity"] = copy.deepcopy(
             _row(rows, action, f"r100K.{arm}.rep0")["parity"]
@@ -104,7 +100,6 @@ def _make_consistent(rows: list[dict], action: str) -> None:
 
 @pytest.mark.parametrize("action,extra", [("delete_message", 2022), ("thread_reopen", 2012)])
 def test_the_recorded_repetitions_are_one_pair_of_renderings_swapped(action, extra):
-    """The premise, checked on CI's bytes: rep0's (base, head) is rep1's (head, base), entire."""
     result, _null = _recorded()
     cap = {cell: _row(result, action, cell)["parity"] for cell in CELLS}
     b0, t0 = U.rendering_of(cap["r100K.base.rep0"]), U.rendering_of(cap["r100K.treatment.rep0"])
@@ -118,7 +113,6 @@ def test_the_recorded_repetitions_are_one_pair_of_renderings_swapped(action, ext
 
 
 def test_the_extra_scaffold_follows_whether_image_upload_ran_in_that_cell():
-    """The mechanism, on both payloads: the larger scaffold is exactly the cells where it ran."""
     for rows in _recorded():
         for cell in CELLS:
             ran = bool(_row(rows, "image_upload", cell).get("ran"))
@@ -147,7 +141,6 @@ def test_swapped_repetitions_do_not_fail_the_verdict(tmp_path, capsys):
 
 
 def test_the_null_audit_is_not_asked_to_excuse_a_swap(tmp_path, capsys):
-    """Same predicate as the verdict: a pair it never counts needs no excuse from the null."""
     result, _null = _recorded()
     rdir = _write(result, tmp_path / "parity-result")
     assert U.actions_needing_an_excuse(U.shards_of(str(rdir)), 2) == set()
@@ -162,7 +155,6 @@ def test_the_evidence_step_does_not_illustrate_a_swap(tmp_path):
 
 @pytest.mark.parametrize("action", SWAPPED)
 def test_the_same_difference_in_both_repetitions_still_fails(tmp_path, capsys, action):
-    """Base R1 and head R2 twice: the shape a head that always leaves the chip would record."""
     result, null = _recorded()
     _make_consistent(result, action)
     rc, out = _run(tmp_path, capsys, result, null)
@@ -172,7 +164,6 @@ def test_the_same_difference_in_both_repetitions_still_fails(tmp_path, capsys, a
 
 
 def test_a_real_change_under_the_race_still_fails(tmp_path, capsys):
-    """A consistent real change under the same swap must still fail; the renderings no longer line up."""
     result, null = _recorded()
     for action in SWAPPED:
         for cell in ("r100K.treatment.rep0", "r100K.treatment.rep1"):
@@ -189,7 +180,6 @@ def test_a_real_change_under_the_race_still_fails(tmp_path, capsys):
 
 
 def test_a_swap_that_differs_anywhere_else_is_not_a_swap(tmp_path, capsys):
-    """Only the style probe differs from an exact swap in one repetition: still counted."""
     result, null = _recorded()
     for action in SWAPPED:
         _row(result, action, "r100K.treatment.rep1")["parity"]["styles"]["digest"] = "0badc0de"
@@ -211,7 +201,6 @@ def test_a_swap_on_one_action_does_not_excuse_another(tmp_path, capsys):
 
 
 def test_a_swap_at_one_rung_does_not_excuse_the_same_action_at_another():
-    """Grouped by (action, rung), like `corroborated`: the partner has to be at the same rung."""
     r1, r2 = "R1", "R2"
     results = [
         ("delete_message", "s", "r1K rep0", {"verdict": P.DIFFER, "outcomes": (r1, r2)}),
@@ -230,8 +219,6 @@ def test_one_repetition_cannot_be_its_own_partner():
 
 
 def test_one_reversal_excuses_only_one_repetition_of_the_other_direction():
-    """Three repetitions of (R1, R2) and one of (R2, R1): one pair is a swap, and the two
-    same-direction repetitions left over are still a difference seen twice."""
     results = [
         ("delete_message", "s", f"r100K rep{n}", {"verdict": P.DIFFER, "outcomes": outcomes})
         for n, outcomes in enumerate([("R1", "R2"), ("R1", "R2"), ("R1", "R2"), ("R2", "R1")])
@@ -244,8 +231,7 @@ def test_one_reversal_excuses_only_one_repetition_of_the_other_direction():
 
 
 def test_a_reversal_recorded_in_two_shards_is_still_one_partner():
-    """Three (R1, R2) repetitions and one (R2, R1) repetition carried by two shards: the duplicate
-    is the same observation, so it excuses one forward repetition, not two."""
+    """The reversal in two shards is one observation, so it excuses only one forward repetition."""
     results = [
         ("delete_message", "s", f"r100K rep{n}", {"verdict": P.DIFFER, "outcomes": ("R1", "R2")})
         for n in range(3)
@@ -269,8 +255,7 @@ def test_a_forward_repetition_in_two_shards_is_excused_whole():
 
 
 def test_a_repetition_recorded_in_both_directions_is_never_excused():
-    """rep0 carried by two shards that disagree (A->B and B->A), rep1 A->B, rep2 B->A: rep0 cannot
-    say which side it saw, so only rep1 and rep2 pair, and rep0 stays as a difference."""
+    """rep0's shards disagree on direction, so it is never excused; only rep1 and rep2 pair."""
     results = [
         ("delete_message", "a", "r100K rep0", {"verdict": P.DIFFER, "outcomes": ("A", "B")}),
         ("delete_message", "b", "r100K rep0", {"verdict": P.DIFFER, "outcomes": ("B", "A")}),
@@ -299,7 +284,6 @@ def test_two_reversals_against_two_forwards_are_all_swaps():
 
 
 def test_results_without_renderings_are_never_excused():
-    """A caller that builds results without `outcomes`, or a capture with no digest."""
     bare = [
         ("delete_message", "s", "r100K rep0", {"verdict": P.DIFFER}),
         ("delete_message", "s", "r100K rep1", {"verdict": P.DIFFER}),
@@ -315,7 +299,6 @@ def test_results_without_renderings_are_never_excused():
 
 
 def test_a_payload_whose_captures_carry_no_digest_fails_as_it_always_did(tmp_path, capsys):
-    """The recorded run, with the aggregate `digest` stripped from every capture of the pair."""
     result, null = _recorded()
     for action in SWAPPED:
         for cell in CELLS:
@@ -328,7 +311,6 @@ def test_a_payload_whose_captures_carry_no_digest_fails_as_it_always_did(tmp_pat
 
 
 def test_min_reps_one_still_counts_every_difference(tmp_path, capsys):
-    """`--min-reps 1` asks for every difference to count, so the swap is not consulted."""
     result, null = _recorded()
     rc, out = _run(tmp_path, capsys, result, null, min_reps = 1)
     assert rc == 1, out

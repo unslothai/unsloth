@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Radeon's driver counts memory that PyTorch gave back as used for a moment more. A size check that reads the card in
-that moment must not refuse a clip or a picture that fits (LTX-2.5's sixth clip on an RX 9060 XT 16 GB)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -41,7 +38,6 @@ LATE_S = 0.3
 
 @pytest.fixture
 def card(monkeypatch):
-    """The RX 9060 XT before that clip: 7.1 GiB of the model, 7.2 GiB of PyTorch's cache."""
     card = _Card(monkeypatch)
     card.total, card.used, card.cached, card.native = 16_304, 7_232, 7_388, 1_203
     card.late_s = LATE_S
@@ -58,11 +54,9 @@ def card(monkeypatch):
 
 
 def _error(backend, monkeypatch, card, floor_mib, **state):
-    """The error of one clip of a streamed load whose residency fit has just emptied the cache."""
     monkeypatch.setattr(video_stream_residency, "arm_request", lambda *a, **k: None)
     monkeypatch.setattr(video_stream_residency, "applies", lambda *a, **k: True)
     monkeypatch.setattr(video_stream_residency, "fit_for_request", lambda *a, **k: card._empty())
-    # a load's fifth and later clips
     monkeypatch.setattr(video, "render_room", lambda *a, **k: contextlib.nullcontext())
     real = backend._state
     backend._state = dataclasses.replace(
@@ -144,8 +138,7 @@ def test_a_picture_is_checked_again_before_it_is_refused(
 
 
 def _q21_edit(backend21, monkeypatch, card, radeon, ram_mib):
-    """An edit of three 1024 px pictures, right after PyTorch gave its cache back: ``generate`` and the pipe. No "edit"
-    in a test's name: it is in the model's path, and the estimate then takes the edit model's figure."""
+    """A test name with "edit" gets into the model's path and picks the edit model's estimate."""
     from core.inference import diffusion
 
     card._empty()  # the driver reports it LATE_S later
@@ -190,7 +183,7 @@ def test_combining_pictures_is_checked_again_before_it_is_refused(
     generate, pipe = _q21_edit(backend21, monkeypatch, card, radeon, 24_000)
     if fits and radeon:
         generate(2048)
-        assert pipe.stores == [True]  # with the pictures' keys and values in system memory
+        assert pipe.stores == [True]
         assert LATE_S <= card.now <= LATE_S + 0.03
     else:
         with pytest.raises(diffusion.ImageActivationShortfallError):
@@ -202,7 +195,6 @@ def test_combining_pictures_is_checked_again_before_it_is_refused(
 def test_combining_pictures_with_little_free_system_memory_is_checked_again(
     backend21, monkeypatch, card, fits
 ):  # noqa: F811
-    """Until the driver is on time only the store in system memory seems to help, and there is no room for it."""
     from core.inference import diffusion
 
     if fits:
