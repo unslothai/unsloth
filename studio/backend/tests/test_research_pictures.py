@@ -110,6 +110,27 @@ def test_a_run_resumed_before_its_model_is_loaded_still_shows_the_photo(research
     assert _shown(prompts["synthesis"][0]) == ["PHOTO1"]
 
 
+@pytest.mark.parametrize("before", [None, 65_536])
+def test_photos_fit_the_model_that_writes_the_report(research_home, monkeypatch, before):
+    from core import research_runs as worker
+
+    model = _loaded(monkeypatch)
+    model.is_loaded = before is not None
+
+    def load(phase, messages):
+        if phase == "synthesis_audit":
+            model.is_loaded = True
+            monkeypatch.setattr(worker, "_loaded_context_length", lambda *args: 8_192)
+
+    photos = [_photo(n) for n in range(8)]
+    prompts, _ = _run(
+        monkeypatch, [_ask(photos)], context_length = before, search = EVIDENCE, refuse = load
+    )
+
+    report = prompts["synthesis"][0]
+    assert (len(_shown(report)), worker._estimate_prompt_tokens(report) < 4_400) == (1, True)
+
+
 def _chat(*turns: list[dict]) -> list[dict]:
     messages: list[dict] = [_message("user-x", "user", "Other branch.", None, [_photo(99)])]
     parent = None

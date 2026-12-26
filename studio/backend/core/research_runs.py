@@ -3608,7 +3608,9 @@ class ResearchSupervisor:
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
             while pictures and serving_model_reads_pictures():
                 await asyncio.to_thread(_count_pictures, pictures)
-                shown = _with_pictures(messages, pictures, notes, evidence, window)
+                # Read again: the model can be loaded or changed between the audit and the report.
+                loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
+                shown = _with_pictures(messages, pictures, notes, evidence, loaded)
                 if shown is messages:
                     break
                 try:
