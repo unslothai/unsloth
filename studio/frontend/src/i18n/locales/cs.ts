@@ -4104,6 +4104,7 @@ export const cs = {
             matplotlib: "Mezipaměť písem Matplotlib",
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
+            mlxDiffusion: "Převedené obrazové modely pro Mac",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel composition and launch guards (gloo CPU, 2 ranks)."""
 
 import multiprocessing
 import os
@@ -64,7 +63,7 @@ def test_launch_refuses_ep_with_a_third_axis(axis, form):
     before = dict(environ)
     with pytest.raises(ValueError, match = "expert parallel \\(ep\\) cannot be combined"):
         pe.apply_parallel_env(environ)
-    assert environ == before  # nothing written
+    assert environ == before
 
 
 @pytest.mark.parametrize("axis", ["TP", "PP"])
@@ -95,7 +94,6 @@ def test_launch_refuses_ep_with_tp_and_pp():
 
 
 def test_launch_composes_ep_with_cp():
-    # Expert parallel x context parallel (the registry's ep x cp cells decide the backend and model).
     (pe,) = _package_modules("parallel_env")
     for environ in (
         {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2"},

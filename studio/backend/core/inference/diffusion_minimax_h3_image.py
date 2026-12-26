@@ -5517,8 +5517,9 @@ def _int8_project_fp32(self: Any, shape: Any, dtype: Any, q: Any, scaled_matmul:
                 return out.reshape(*shape[:-1], out.shape[-1])
     y = scaled_matmul(codes, weight.qdata.contiguous().t(), x_scale)
     zero_point = getattr(q, "zero_point", None)
-    if zero_point is not None:
-        # asymmetric activation correction; all zeros for symmetric int8
+    mapping = getattr(getattr(weight, "act_quant_kwargs", None), "mapping_type", None)
+    if zero_point is not None and getattr(mapping, "name", "") != "SYMMETRIC":
+        # Symmetric zero points are all zero: skipping the correction saves its 1.2 GB weight sum (feed-forward).
         y = y - (zero_point.reshape(-1, 1).float() * x_scale) * weight.qdata.sum(dim = -1).float()
     y = y * weight.scale.flatten().float()
     if self.bias is not None:

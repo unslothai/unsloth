@@ -2111,8 +2111,7 @@ def _tp_full_values(
     adapter,
     dst = None,
 ):
-    """Collective over each tp group: {name: whole tensor} of the tp-sharded params this save writes, on dst's CPU
-    (every rank if dst is None)."""
+    """Collective over each tp group."""
     import torch.distributed as dist
 
     tpn = _tpn()

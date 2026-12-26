@@ -3779,6 +3779,7 @@ export const zhCN = {
             matplotlib: "Matplotlib 字体缓存",
             vllm: "vLLM 缓存",
             unslothCompiled: "Unsloth 编译模块",
+            mlxDiffusion: "为 Mac 转换的图像模型",
             hfXet: "Hugging Face 传输缓存",
             hfAssets: "Hugging Face 资源缓存",
             hfDatasets: "Hugging Face 数据集缓存",

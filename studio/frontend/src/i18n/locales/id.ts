@@ -4088,6 +4088,7 @@ export const id = {
             matplotlib: "Cache font Matplotlib",
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
+            mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
