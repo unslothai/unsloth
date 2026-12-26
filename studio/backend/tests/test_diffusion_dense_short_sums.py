@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import inspect
 import threading
 import time
@@ -238,6 +239,24 @@ def test_joined_qkv_and_its_parts_share_one_scaled_weight(card):
     parts[1].to("cpu")
     assert all(torch.equal(bits(p.weight.data), b) for p, b in zip(parts, before))
     assert torch.equal(joined(x), torch.cat(want, -1)) and not ds._flipped(joined)
+
+
+def test_the_parts_come_back_after_their_joined_layer_is_gone(card):
+    from core.inference.diffusion_zimage_fused import _QKV_ATTR, _fuse_linears, _share_storage
+
+    root = spread(net())
+    before = weights(root)
+    attn = root.blocks[0].attn
+    parts = [attn.to_q, attn.to_k, attn.to_v]
+    joined = _fuse_linears(parts)
+    assert _share_storage(joined, parts)
+    attn.__dict__[_QKV_ATTR] = (joined, *parts)
+    assert engage(root) == (8, 8)
+    del attn.__dict__[_QKV_ATTR], joined
+    gc.collect()
+    ds.flip(pipe_of(root))  # nothing left to rewrite, no error
+    assert ds.give_back(pipe_of(root)) == 8
+    assert same(weights(root), before) and converted(root) == []
 
 
 def test_a_weight_somebody_else_reads_is_not_touched(card):

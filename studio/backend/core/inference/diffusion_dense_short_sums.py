@@ -343,8 +343,16 @@ class _Group:
         import torch
         with _LOCK:
             whole = self.members[0][0]()
-            if self.kept is None or whole is None:
+            if self.kept is None:
                 return False
+            if whole is None:
+                # the joined layer is gone, its parts live on
+                with torch.inference_mode():
+                    for linear, _first in self.linears():
+                        linear.weight.data.copy_(self.exact(linear))
+                        getattr(linear, _FLAG_ATTR).zero_()
+                self.kept = None
+                return True
             with torch.inference_mode():
                 w = whole.weight.data
                 scale = getattr(whole, _SCALE_ATTR)
@@ -654,7 +662,7 @@ def flip(pipe: Any) -> int:
 
     n = 0
     with torch.inference_mode():
-        groups = [g for g in armed(pipe) if g.kept is None]
+        groups = [g for g in armed(pipe) if g.kept is None and g.members[0][0]() is not None]
         if not groups:
             return 0
         exponents = [_row_exponents(g.members[0][0]().weight.data) for g in groups]
