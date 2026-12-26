@@ -223,6 +223,19 @@ def test_calls_from_before_the_run_change_nothing(chat):
         assert not report["checkpoint_started"]
 
 
+@pytest.mark.parametrize("again", ["Make a commit.", "Something else."])
+def test_an_answer_made_again_and_a_branch_go_on_from_the_run(chat, again):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    before = [*sent[-1], ("assistant", "Done.", [])]
+    history, rows = list(chat.history), chat.rows
+    chat.say("Make a commit.")
+    chat.history, chat.rows = history, rows
+    sent, report = chat.say(again)
+    assert sent[0] == [*before, ("user", again, [])]
+    assert not report["checkpoint_started"]
+
+
 def test_a_stopped_run_keeps_its_results_too(chat):
     chat = chat()
     sent, _ = chat.say("Read all files.", calls = CALLS, stop_after = 34)
@@ -253,12 +266,16 @@ def test_after_a_restart_the_chat_compacts_as_before(chat):
     assert report["checkpoint_started"]
 
 
-@pytest.mark.parametrize("change", ["smaller window", "edited"])
+@pytest.mark.parametrize("change", ["smaller window", "edited", "another server", "another request"])
 def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
     chat = chat()
     chat.say("Read all files.", calls = CALLS)
     if change == "smaller window":
         chat.backend._effective_context_length = WINDOW // 4
+    elif change == "another server":
+        chat.backend._process = object()
+    elif change == "another request":
+        chat.history[0]["content"] = "Read every file."
     else:
         for message in chat.history:
             for call in message.get("tool_calls") or ():

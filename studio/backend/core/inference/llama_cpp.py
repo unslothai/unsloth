@@ -3124,12 +3124,15 @@ def _sticky_key(thread_id: str) -> tuple[str, str]:
     return current_account_id(), thread_id
 
 
-def _record_key(thread_id: Optional[str], messages: list[dict]) -> tuple:
+def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tuple:
+    # With the process: another one, for a new model or after a reload, has nothing of it in its cache.
+    process = getattr(backend, "_process", None)
+    server = id(process), getattr(process, "pid", None)
     if thread_id:
-        return _sticky_key(thread_id)
+        return *_sticky_key(thread_id), server
     # Not saved: known by how it opens. The call it was cut at has to be in it too.
     opening = next((_user_text(m) for m in messages if m.get("role") == "user"), "")
-    return *_sticky_key(""), _message_digest({"content": opening})
+    return *_sticky_key(""), _message_digest({"content": opening}), server
 
 
 def _earlier_record(backend, thread_id, messages, enable_thinking, preserve_thinking):
@@ -3138,7 +3141,7 @@ def _earlier_record(backend, thread_id, messages, enable_thinking, preserve_thin
     template = _rendered_chat_template(backend)
     return TurnRecord(
         list,
-        _record_key(thread_id, messages),
+        _record_key(backend, thread_id, messages),
         lambda thought: _next_message_extends(template, thought, enable_thinking, preserve_thinking),
     )
 
@@ -68216,7 +68219,7 @@ class LlamaCppBackend:
         # Read only when a fit resets, which is before the branch gets the messages it drops.
         _turn_record = TurnRecord(
             lambda: [*_live_branch, *_new_to_branch(conversation)],
-            _record_key(thread_id, conversation),
+            _record_key(self, thread_id, conversation),
             lambda thought: _next_message_extends(
                 _rendered_chat_template(self), thought, enable_thinking, preserve_thinking
             ),
