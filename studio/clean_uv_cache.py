@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remove old packages from Studio's own uv cache after an update; `uv cache prune` finds none of them unused."""
+"""Remove old packages from Studio's own uv cache after an update.
+
+uv keeps every version it ever unpacked, and `uv cache prune` calls none of them unused. A package goes only if
+no environment under the Studio home has that version, and each file that is linked outside the cache keeps
+another link in it: Windows can replace a loaded .pyd only while the cache holds a second hard link to it.
+Standard library only.
+"""
 
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ def _names(folder: Path) -> list[str]:
 
 
 def installed_packages(roots: list[Path]) -> set[tuple[str, str]]:
+    """Every environment under the roots, also `uv pip install --target` folders."""
     found: set[tuple[str, str]] = set()
 
     def look(folder: Path, depth: int) -> None:
@@ -74,6 +81,7 @@ def installed_packages(roots: list[Path]) -> set[tuple[str, str]]:
 
 
 def _files(archive: Path) -> list[tuple[int, int, int]]:
+    """(inode, links, size) of every file."""
     found = []
     for folder, _, files in os.walk(archive):
         for name in files:
@@ -83,6 +91,7 @@ def _files(archive: Path) -> list[tuple[int, int, int]]:
 
 
 def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
+    """inode -> path, for the inodes in `wanted` (inode -> size) that the folders hold."""
     found: dict[int, str] = {}
     sizes = set(wanted.values())
     folders = [str(folder) for folder in folders]
@@ -103,6 +112,7 @@ def _find_inodes(folders: list[Path], wanted: dict[int, int]) -> dict[int, str]:
 
 
 def _pointers(cache: Path) -> dict[str, list[Path]]:
+    """Archive folder -> uv's references to it: links on Linux and macOS, small text files on Windows."""
     found: dict[str, list[Path]] = {}
     for bucket in [*cache.glob("wheels-v*"), *cache.glob("sdists-v*")]:
         for folder, folders, files in os.walk(bucket):
@@ -174,6 +184,7 @@ def clean(
     dry_run: bool = False,
     budget: float = BUDGET_SECONDS,
 ) -> tuple[int, int]:
+    """(packages, bytes) removed."""
     with _uv_stays_away(cache) as alone:
         if not alone:
             return 0, 0

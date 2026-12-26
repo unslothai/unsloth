@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""After an update, versions that no environment has leave Studio's own uv cache. Real uv, tiny local wheels."""
+
 import base64
 import hashlib
 import importlib.util
@@ -101,6 +103,7 @@ class Studio:
 
 @pytest.fixture(params = ["hardlink", "copy"])
 def studio(tmp_path, request):
+    """copy: no second link to a file, as with the clones of macOS, XFS and Btrfs."""
     made = Studio(tmp_path, request.param)
     made.install("alpha==1.0", "beta==1.0")
     made.install("beta==1.0", into = made.side)
@@ -136,6 +139,7 @@ def test_installed_packages_are_not_fetched_again(studio):
 
 @needs_uv
 def test_a_file_linked_from_anywhere_is_kept(studio, tmp_path):
+    """Windows replaces a loaded .pyd only while the cache holds a second link to it."""
     (old,) = [p for p in studio.cache.glob("archive-v*/*") if (p / "alpha-1.0.dist-info").exists()]
     os.link(old / "alpha" / "native.pyd", tmp_path / "loaded.pyd")
     assert studio.clean() == ""
@@ -231,6 +235,7 @@ def test_a_slow_search_does_not_use_up_the_time_to_remove(cleaner, tmp_path, mon
 
 
 def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
+    """files-v0 links every file once more, and equal files of two versions are one file."""
     cache, site = tmp_path / "cache" / "uv", tmp_path / "unsloth_studio" / "lib"
     store = cache / "files-v0" / "ab"
     store.mkdir(parents = True)
