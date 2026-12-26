@@ -18,6 +18,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import functools
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -288,7 +289,11 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
             train_dataset = dataset,
         )
     if Version(transformers.__version__.split("+")[0]) < Version("5.18.0.dev0"):
-        assert "requires transformers>=5.18.0" in str(raised.value)
+        # TRL before its own support of images refuses them whatever Transformers is installed.
+        assert re.search(
+            r"requires transformers>=5\.18\.0|not yet supported for vision-language models",
+            str(raised.value),
+        )
     assert "Unsloth" not in str(raised.value)
 
 

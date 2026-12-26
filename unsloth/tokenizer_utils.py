@@ -480,6 +480,21 @@ def _repair_tokenizer_backend_from_json(
     return tokenizer
 
 
+def _mark_inline_reasoning_split(tokenizer):
+    # Rendering moves inline reasoning for these templates. datasets keys a cached map on the tokenizer, not on the
+    # renderer, so rows prepared before that would come back; the mark is not saved with the tokenizer.
+    from transformers.utils.chat_template_utils import render_jinja_template
+
+    from .import_fixes import _turns_with_a_second_think_block
+
+    render = getattr(render_jinja_template, "__wrapped__", render_jinja_template)
+    for obj in _tokenizer_objects(tokenizer):
+        template = getattr(obj, "chat_template", None)
+        if isinstance(template, str) and _turns_with_a_second_think_block(template, render):
+            obj._unsloth_inline_reasoning_split = True
+    return tokenizer
+
+
 def _literal_regex(text):
     return r"\s*".join(re.escape(part) for part in text.split())
 
@@ -574,6 +589,16 @@ def _fix_mistral_tools_chat_template(tokenizer):
     return tokenizer
 
 
+def _fix_mistral_system_chat_template(tokenizer):
+    # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
+    from .import_fixes import _MISTRAL_SYSTEM_GUARD, _mistral_system_in_last_user_turn
+    for obj in _tokenizer_objects(tokenizer):
+        template = getattr(obj, "chat_template", None)
+        if isinstance(template, str) and _MISTRAL_SYSTEM_GUARD in template:
+            obj.chat_template = _mistral_system_in_last_user_turn(template)
+    return tokenizer
+
+
 def _apply_post_load_tokenizer_fixes(
     tokenizer,
     fix_tokenizer = True,
@@ -592,7 +617,9 @@ def _apply_post_load_tokenizer_fixes(
     if not fix_tokenizer:
         return tokenizer
     tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
+    tokenizer = _mark_inline_reasoning_split(tokenizer)
     tokenizer = _fix_mistral_tools_chat_template(tokenizer)
+    tokenizer = _fix_mistral_system_chat_template(tokenizer)
     return _fix_post_load_chat_template(tokenizer)
 
 
