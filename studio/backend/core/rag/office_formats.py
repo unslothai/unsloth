@@ -293,6 +293,8 @@ def _format_kind(format_id: int, code: str) -> str | None:
 
 
 def _serial_text(serial: float, kind: str, date1904: bool) -> str:
+    if not math.isfinite(serial):
+        return _number(serial)
     if kind == "duration":
         try:
             seconds = round(serial * 86_400)

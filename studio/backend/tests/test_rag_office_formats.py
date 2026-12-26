@@ -887,6 +887,12 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (1234567890123456, "General", "1234567890123456.0"),
         (-1234567890123456, "#,##0", "-1,234,567,890,123,456"),
         (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
+        ("NaN", "yyyy-mm-dd", "nan"),
+        ("inf", "yyyy-mm-dd", "inf"),
+        ("-inf", "yyyy-mm-dd", "-inf"),
+        ("NaN", "[h]:mm:ss", "nan"),
+        ("inf", "[h]:mm:ss", "inf"),
+        ("-inf", "[h]:mm:ss", "-inf"),
         (5, "[>100]0;0.0", "5"),
         pytest.param(1234.5, "0" * 5000, "1234.5", id = "oversized-format-left-as-stored"),
     ],
@@ -1629,6 +1635,35 @@ def test_xls_reads_excel_95_byte_strings(tmp_path):
     path = tmp_path / "excel95.xls"
     path.write_bytes(compound_file({("Book",): globals_(len(globals_(0))) + sheet}))
     assert _text(path) == "Sheet: Выручка\nZebramarker | Привет\nformula text"
+
+
+def test_xls_formats_nonfinite_date_and_duration_cells(tmp_path):
+    xf = lambda fmt: _record(0x00E0, struct.pack("<HH", 0, fmt) + b"\0" * 16)
+    globals_ = (
+        _record(0x0809, b"\0" * 16)
+        + _record(0x0085, b"\0" * 4 + b"\0\0" + struct.pack("<BB", 1, 0) + b"T")
+        + xf(14)
+        + xf(46)
+        + _record(0x000A, b"")
+    )
+    sheet = (
+        _record(0x0809, b"\0" * 16)
+        + _record(0x0203, struct.pack("<HHHd", 0, 0, 0, float("nan")))
+        + _record(0x027E, struct.pack("<HHHI", 0, 1, 0, 0x7FF00000))
+        + _record(
+            0x0006,
+            struct.pack("<HHH", 0, 2, 0) + struct.pack("<d", float("-inf")) + b"\0" * 6,
+        )
+        + _record(0x0203, struct.pack("<HHHd", 1, 0, 1, float("nan")))
+        + _record(0x0203, struct.pack("<HHHd", 1, 1, 1, float("inf")))
+        + _record(0x0203, struct.pack("<HHHd", 1, 2, 1, float("-inf")))
+        + _record(0x000A, b"")
+    )
+    stream = bytearray(globals_ + sheet)
+    struct.pack_into("<I", stream, 4 + 16 + 4, len(globals_))
+    path = tmp_path / "nonfinite.xls"
+    path.write_bytes(compound_file({("Workbook",): bytes(stream)}))
+    assert _text(path) == "Sheet: T\nnan | inf | -inf\nnan | inf | -inf"
 
 
 def test_ppt_reads_slide_text_and_skips_masters(tmp_path):
