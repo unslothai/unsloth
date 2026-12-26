@@ -17,7 +17,7 @@ export function useHostClass(card?: number | null): HostClass {
   const deviceType = usePlatformStore((s) => s.deviceType);
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const hardware = useHardwareInfo();
-  const torchInstalled = hardware.loaded ? hardware.torch !== null : undefined;
+  const torchInstalled = hardware.torchMissing ? false : undefined;
   return useMemo(
     () =>
       classifyHost({
