@@ -16871,6 +16871,7 @@ def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_step_pair(
     when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
 ) -> bool:
+    """Tested only together, so both or neither."""
     lib_dir = _llama_lib_dir(cmd[0])
     return (
         when(cmd, env)
