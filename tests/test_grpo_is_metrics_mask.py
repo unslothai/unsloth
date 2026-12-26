@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO `sampling/*` metrics must reduce over the loss mask, as TRL's _generate_and_score_completions does."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ def _batch(sequence_level):
 
 
 def _trl_reference(mask, old, sampling, ratio, sequence_level):
-    # TRL 1.15 grpo_trainer.py `if self.use_vllm and self.vllm_importance_sampling_correction:` block.
+    # TRL 1.15 grpo_trainer.py, the vllm_importance_sampling_correction block.
     keep = mask.bool()
     delta = torch.abs(old - sampling)
     delta = delta[keep & ~torch.isnan(delta)]
@@ -55,7 +54,7 @@ def _trl_reference(mask, old, sampling, ratio, sequence_level):
 
 
 def _unsloth_inputs(mask, old, sampling, ratio):
-    # What grpo_compute_loss returns: both zero-filled outside the mask, ratio broadcast to (B, T).
+    # grpo_compute_loss zero-fills both outside the mask; ratio is broadcast to (B, T).
     return torch.abs(old - sampling) * mask, ratio * mask
 
 
@@ -71,7 +70,6 @@ def test_metric_values_match_trl(sequence_level):
 
 
 def test_unfiltered_values_read_zero_min_ratio():
-    # Control: reducing the zero-filled tensors directly is what the metrics did before.
     mask, old, sampling, ratio = _batch(False)
     delta, flat = _unsloth_inputs(mask, old, sampling, ratio)
     assert flat.min().item() == 0.0
@@ -106,10 +104,9 @@ def _sequence_level_helper():
         ("token_mask", "", False),
         ("sequence_mask", "", True),
         ("sequence_truncate", "", True),
-        # unsloth_zoo geometric_*: one ratio per sequence, like sequence_*.
         ("geometric_mask", "", True),
         ("geometric_truncate", "", True),
-        # UNSLOTH_GRPO_VLLM_IS_MODE overrides the config mode in unsloth_zoo's grpo_accumulated_loss.
+        # UNSLOTH_GRPO_VLLM_IS_MODE overrides the config mode in unsloth_zoo.
         ("token_truncate", "geometric_mask", True),
         ("sequence_mask", "token_mask", False),
     ],
@@ -120,8 +117,6 @@ def test_sequence_level_follows_the_applied_mode(monkeypatch, args_mode, env_mod
 
 
 def test_geometric_ratio_metric_is_per_sequence():
-    # Geometric ratio broadcast over a 9-token and a 1-token row: token weighting gives 1.85, TRL-style
-    # per-sequence reduction 1.25.
     mask = torch.tensor([[1] * 9, [1] + [0] * 8], dtype = torch.float32)
     ratio = torch.tensor([[2.0], [0.5]]) * mask
     _, flat = _helper()(torch.zeros(2, 9), ratio, mask, _sequence_level_helper()("geometric_mask"))

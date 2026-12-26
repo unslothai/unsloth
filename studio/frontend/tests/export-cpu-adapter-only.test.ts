@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A CPU-only host that trains on the CPU backend exports LoRA adapters (LoRA Only, or GGUF's LoRA
-// adapter target for llama.cpp); merged and full-model GGUF stay disabled there.
+// CPU-backend training hosts export LoRA adapters; merged and full GGUF stay disabled.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

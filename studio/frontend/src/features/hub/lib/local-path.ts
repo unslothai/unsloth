@@ -14,7 +14,6 @@ export function localPathCacheKey(path: string | null | undefined): string {
   );
 }
 
-/** Only filesystem rows cannot route; an HF-cache row carries the repo id. */
 export function routableToMediaPage(
   kind: "discover" | "cache" | "local",
   localSource: string | null | undefined,

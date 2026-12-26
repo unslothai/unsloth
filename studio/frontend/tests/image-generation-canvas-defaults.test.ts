@@ -13,7 +13,6 @@ import {
 const QWEN21 = "Qwen/Qwen-Image-2.1";
 
 test("a quantised Qwen-Image-2.1 pipeline defaults to 512", () => {
-  // Measured ~26 GB at 1024 vs ~19 GB at 512: quantising leaves activations, so canvas decides fit.
   for (const scheme of ["fp8", "int8", "fp8_dynamic", "nvfp4"]) {
     const size = resolutionFor(QWEN21, {
       modelKind: "pipeline",
@@ -24,7 +23,7 @@ test("a quantised Qwen-Image-2.1 pipeline defaults to 512", () => {
 });
 
 test("the single-file FP8 route gets it too", () => {
-  // The hosted FP8 checkpoint loads as single_file, not pipeline. Only GGUF is excluded.
+  // Hosted FP8 checkpoints load as single_file, not pipeline.
   assert.deepEqual(
     resolutionFor("unsloth/Qwen-Image-2.1-FP8", {
       modelKind: "single_file",
@@ -35,7 +34,7 @@ test("the single-file FP8 route gets it too", () => {
 });
 
 test("a Qwen-Image-2.1 GGUF keeps 1024", () => {
-  // base_repo still carries the family substring, so the KIND is what has to exclude GGUF.
+  // base_repo still carries the family substring, so the kind must exclude GGUF.
   assert.deepEqual(
     resolutionFor(QWEN21, { modelKind: "gguf", transformerQuant: "int8" }),
     DEFAULT_RESOLUTION,
@@ -43,7 +42,6 @@ test("a Qwen-Image-2.1 GGUF keeps 1024", () => {
 });
 
 test("a dense Qwen-Image-2.1 keeps 1024", () => {
-  // "off" is how the engaged record spells no quant; null is an older backend.
   for (const scheme of ["off", "none", "", null, undefined]) {
     assert.deepEqual(
       resolutionFor(QWEN21, {
@@ -57,7 +55,6 @@ test("a dense Qwen-Image-2.1 keeps 1024", () => {
 });
 
 test("other families keep 1024 even when quantised", () => {
-  // Per-family measurement, so a quantised FLUX or Qwen-Image must be untouched.
   for (const repo of [
     "black-forest-labs/FLUX.1-dev",
     "Qwen/Qwen-Image",
@@ -130,13 +127,12 @@ test("a finished pick moves only a size the page put there", () => {
   const cpu = { width: 512, height: 512 };
   const fromPage = (width: number, height: number, fromLoad = false) => ({ width, height, fromLoad });
   const started = { ...cpu, fromLoad: true };
-  // Fresh form, and MiniMax-H3-Image's own 2048 which the pick had just filled in.
+  // Fresh form, and MiniMax-H3-Image's own 2048 that the pick had just filled in.
   assert.deepEqual(startSizeAfterPick(DEFAULT_RESOLUTION, fromPage(1024, 1024), cpu, DEFAULT_RESOLUTION), started);
   assert.deepEqual(
     startSizeAfterPick({ width: 2048, height: 2048 }, fromPage(2048, 2048), cpu, DEFAULT_RESOLUTION),
     started,
   );
-  // The user's size stays, 1024x1024 included once it was raised by hand.
   assert.equal(startSizeAfterPick({ width: 768, height: 768 }, null, cpu, DEFAULT_RESOLUTION), null);
   assert.equal(startSizeAfterPick(DEFAULT_RESOLUTION, null, cpu, DEFAULT_RESOLUTION), null);
   assert.equal(startSizeAfterPick({ width: 768, height: 768 }, fromPage(1024, 1024), cpu, DEFAULT_RESOLUTION), null);

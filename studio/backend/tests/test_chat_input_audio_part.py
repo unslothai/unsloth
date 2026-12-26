@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenAI input_audio parts must pass ContentPart validation rather than fail as union_tag_invalid."""
-
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +77,6 @@ def _multi_audio_message(*datas, text = "compare these"):
 
 
 def test_several_recordings_on_the_latest_turn_are_all_lifted_in_order():
-    """Models like Gemma 4 take several clips at once; none may be dropped or reordered."""
     payload = _request(_multi_audio_message("Zmlyc3Q=", "c2Vjb25k", "dGhpcmQ="))
 
     _reject_unsupported_content_parts(payload)
@@ -92,7 +89,6 @@ def test_several_recordings_on_the_latest_turn_are_all_lifted_in_order():
 
 
 def test_recordings_split_across_turns_are_refused_rather_than_reduced():
-    """Only the latest turn's clips reach the model, so an older clip would be answered without."""
     payload = _request(_audio_message(data = "Zmlyc3Q="), _audio_message(data = "c2Vjb25k"))
 
     with pytest.raises(HTTPException) as exc:
@@ -112,7 +108,7 @@ def test_more_recordings_than_the_cap_are_refused():
 
 
 def test_extra_audio_alone_is_promoted_onto_the_audio_field():
-    """Every capability and size check keys on audio_base64, so extras can never bypass them."""
+    """Capability and size checks key on audio_base64, so extras must be promoted onto it."""
     payload = _request(
         {"role": "user", "content": "hi"}, extra_audio_base64 = ["", "Zmlyc3Q=", "c2Vjb25k"]
     )
@@ -122,7 +118,6 @@ def test_extra_audio_alone_is_promoted_onto_the_audio_field():
 
 
 def test_the_size_cap_covers_all_clips_together(monkeypatch):
-    """N clips never cost more upload or decode memory than one maximal clip does."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_B64_CHARS", 10)
     monkeypatch.setattr(inference_route, "_AUDIO_CLIP_B64_SLACK_CHARS", 2)
     one = _request({"role": "user", "content": "hi"}, audio_base64 = "A" * 10)
@@ -164,7 +159,6 @@ def test_the_duration_cap_covers_all_decoded_clips_together(monkeypatch):
 
 
 def test_an_audio_part_on_a_non_user_role_is_refused():
-    """An audio part on a non-user role is refused, since dropping it silently answers from text alone."""
     payload = _request(_audio_message(role = "assistant"))
 
     with pytest.raises(HTTPException) as exc:
@@ -197,7 +191,6 @@ def test_a_part_with_no_type_is_still_a_validation_error():
 
 
 def _route_client(prefix = ""):
-    """The real inference router, with only the auth dependency stubbed."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -258,7 +251,6 @@ def test_the_count_route_refuses_an_unmodelled_part_like_the_completion_does():
 
 
 def test_a_string_content_message_passes_through_the_lift_untouched():
-    """Only list content carries parts; a plain-string turn must not be rewritten."""
     payload = _request({"role": "system", "content": "be terse"}, _audio_message())
 
     _reject_unsupported_content_parts(payload)
@@ -269,8 +261,7 @@ def test_a_string_content_message_passes_through_the_lift_untouched():
 
 
 def test_the_completion_route_takes_the_documented_audio_part():
-    """The documented audio part must no longer be refused as an unknown tag at body validation;
-    later steps depend on the host's models, so only that is pinned."""
+    """Later steps depend on the host's models, so only the body-validation outcome is pinned."""
     with _route_client("/v1") as client:
         response = client.post(
             "/v1/chat/completions",
@@ -282,7 +273,6 @@ def test_the_completion_route_takes_the_documented_audio_part():
 
 
 def test_the_completion_route_refuses_an_unmodelled_part():
-    """Raised at the normalisation call site, so it lands before any model resolution."""
     with _route_client("/v1") as client:
         response = client.post(
             "/v1/chat/completions",
@@ -299,7 +289,7 @@ def test_the_completion_route_refuses_an_unmodelled_part():
 
 
 def test_a_non_string_part_type_is_a_validation_error_not_a_500():
-    """A non-string part type must be a 422 validation error, not a 500 from an unhashable tag lookup."""
+    """A non-string part type must stay a 422, not a 500 from an unhashable tag lookup."""
     with _route_client("/v1") as client:
         response = client.post(
             "/v1/chat/completions",
@@ -362,7 +352,6 @@ def test_a_recording_carried_on_an_earlier_turn_is_refused():
 
 
 def test_a_recording_on_the_latest_user_turn_is_still_lifted():
-    """The shape the SDK documents, and the one the refusal above must not catch."""
     payload = _request(
         {"role": "user", "content": [{"type": "text", "text": "transcribe this"}]},
         {"role": "assistant", "content": "Sure."},
@@ -376,7 +365,6 @@ def test_a_recording_on_the_latest_user_turn_is_still_lifted():
 
 
 def test_an_empty_audio_payload_is_refused_rather_than_dropped():
-    """An empty audio payload is refused; dropping it silently answers about a recording nobody sent."""
     with pytest.raises(ValidationError):
         _request(
             {
@@ -390,7 +378,6 @@ def test_an_empty_audio_payload_is_refused_rather_than_dropped():
 
 
 def test_the_tts_route_refuses_an_unmodelled_part():
-    """/audio/generate reads only text, so an unmodelled part must be refused rather than voiced alone."""
     with _route_client() as client:
         response = client.post(
             "/audio/generate",
@@ -413,7 +400,6 @@ def test_the_tts_route_refuses_an_unmodelled_part():
 
 
 def test_the_tts_route_refuses_an_audio_part():
-    """/audio/generate has nowhere to put a recording, so an audio part must be refused, not discarded."""
     with _route_client() as client:
         response = client.post(
             "/audio/generate",
@@ -436,7 +422,7 @@ def _durable_run(content):
 
 
 def test_a_durable_run_refuses_a_nested_recording():
-    """The durable sanitizer must scan nested parts, since request_json persists the payload verbatim."""
+    """Scan nested parts too: request_json persists the payload verbatim."""
     from routes.chat_generation_runs import _sanitize_request
 
     with pytest.raises(HTTPException) as exc:
@@ -479,7 +465,7 @@ def test_a_plain_durable_run_is_still_queued():
 
 
 def test_the_tts_route_refuses_a_recording_that_was_already_lifted():
-    """Normalisation lifts the part away, so the TTS guard must also check audio_base64, not just parts."""
+    """Normalisation lifts the part away, so the TTS guard must also check audio_base64."""
     payload = _request(_audio_message(text = "read this out"))
     _normalise_chat_content_parts(payload)
     assert payload.audio_base64 == AUDIO_B64
@@ -517,7 +503,6 @@ def test_the_preview_route_refuses_before_it_loads_a_checkpoint():
 
 
 def test_the_preview_route_refuses_misplaced_audio_before_it_loads():
-    """Audio placement checks must run before preview loads a checkpoint and swaps the resident model."""
     import routes.preview as preview_route
 
     payload = _request(
@@ -574,7 +559,6 @@ def test_gguf_clips_pass_through_in_order():
 
 
 def test_gguf_duration_cap_covers_all_clips_together(monkeypatch):
-    """Each clip alone is under the cap; together they are not, as on the decoded path."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 1)
     clip = _wav_b64(0.75)
     assert len(inference_route._prepare_audio_clips_for_llama([clip])) == 1
@@ -583,7 +567,6 @@ def test_gguf_duration_cap_covers_all_clips_together(monkeypatch):
 
 
 def test_transcoded_gguf_clips_share_one_wav_budget(monkeypatch):
-    """Several m4a/ogg clips must not each grow into a cap-sized WAV for llama-server."""
     import base64
 
     import numpy as np
@@ -623,7 +606,6 @@ def test_transcoded_gguf_clips_share_one_wav_budget(monkeypatch):
 
 
 def test_the_wav_budget_does_not_depend_on_clip_order(monkeypatch):
-    """The WAV budget must not depend on clip order, or an equal split starves a long clip first."""
     import base64
     import io
     import wave
@@ -669,7 +651,7 @@ def test_clips_below_the_shared_rate_are_left_alone():
 
 
 def test_the_shared_rate_is_used_as_is_at_the_floor(monkeypatch):
-    """A budget that allows exactly 8 kHz must not come out at 7999 Hz and be refused."""
+    """A budget of exactly 8 kHz must not round down to 7999 Hz and be refused."""
     import base64
     import io
     import wave
@@ -696,7 +678,6 @@ def test_the_shared_rate_is_used_as_is_at_the_floor(monkeypatch):
 
 
 def test_held_clips_count_against_the_sample_ceiling(monkeypatch):
-    """Decoded clips are held until the budget is split, so they share one sample ceiling."""
     seen = []
 
     def _decode(_raw):
@@ -741,7 +722,7 @@ def _run_worker_audio(clips):
 
 
 def test_a_single_clip_reaches_the_backend_as_before():
-    """A plain list of samples is ONE waveform, never a list of one-sample clips."""
+    """A plain sample list is one waveform, not a list of one-sample clips."""
     call = _run_worker_audio([[0.0, 0.1, -0.1]])
     assert list(call["audio_array"]) == pytest.approx([0.0, 0.1, -0.1])
     assert "extra_audio_arrays" not in call
@@ -791,7 +772,6 @@ def test_alternating_turns_keeps_reasoning_only_beside_an_answer():
     kept = alternating_turns(history, keep_reasoning = True)
     assert kept[1] == {"role": "assistant", "content": "Paris", "reasoning_content": "France"}
     assert "reasoning_content" not in alternating_turns(history)[1]
-    # A reply cut inside its thought still parts the two questions.
     cut = [history[0], history[2], history[3]]
     assert [t["content"] for t in alternating_turns(cut, keep_reasoning = True)] == [
         "capital?",
@@ -834,7 +814,7 @@ def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeyp
     }
     with _route_client() as client:
         assert client.post("/chat/completions", json = {**body, **controls}).status_code == 200
-    # The penalties default to 0.0 on the payload; logit_bias keys arrive as token ids.
+    # Penalties default to 0.0; logit_bias keys arrive as int token ids.
     expected = {"presence_penalty": 0.0, "frequency_penalty": 0.0, **controls}
     if controls:
         expected["logit_bias"] = {5: -100.0}
@@ -879,7 +859,6 @@ def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeyp
         (False, False, True, None, False),
         (True, True, True, None, False),
         (True, False, False, None, False),
-        # Thinking turned off keeps a leading tag block in the answer, as the chat path does.
         (True, False, True, False, False),
     ],
 )
@@ -988,11 +967,10 @@ def test_an_audio_reply_keeps_the_callers_prompt_and_reports_usage_as_on_gguf(
         "[DONE]\n\n"
     )
     assert not reports or (chunks[-1]["choices"] == [] and usage[0]["total_tokens"] == 11)
-    # The finish chunk still closes the choices, before any usage chunk.
     assert chunks[-1 - reports]["choices"][0]["finish_reason"] == "stop"
 
 
-# The worker's failure reaches the route as a GenStreamError value; a raise is the other way out.
+# A worker failure reaches the route as a GenStreamError value or as a raise.
 @pytest.mark.parametrize("delivered", [True, False])
 def test_an_audio_stream_that_fails_reports_no_usage(monkeypatch, delivered):
     import json
@@ -1102,7 +1080,6 @@ def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
     deltas = [event["choices"][0]["delta"] if event["choices"] else {} for event in events]
     assert "".join(d.get("content") or "" for d in deltas) == "Paris."
     assert [d["audio"] for d in deltas if "audio" in d] == [audio] and seen["speak"] is True
-    # The speech lands before the finish chunk, which comes before the usage chunk.
     spoken = next(i for i, d in enumerate(deltas) if "audio" in d)
     finish = next(
         i for i, e in enumerate(events) if e["choices"] and e["choices"][0].get("finish_reason")
@@ -1154,7 +1131,6 @@ def test_a_spoken_question_can_call_a_client_tool(monkeypatch, stream, cut, choi
 
     assert response.status_code == 200, response.text
     assert seen["tools"] == ([] if choice == "none" else [tool])
-    # The date line is probed against the template branch that renders the catalogue.
     assert dated[-1]["tools"] is (choice != "none")
     if stream:
         lines = [l[6:] for l in response.text.splitlines() if l.startswith("data: {")]

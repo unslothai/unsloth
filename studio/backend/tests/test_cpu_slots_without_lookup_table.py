@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU load keeps its chat slots when only the lookup table, which stays on disk, exceeds the free RAM."""
-
 import sys
 from pathlib import Path
 
@@ -16,13 +14,12 @@ def _slots(rows, cell):
     return argv[argv.index("--parallel") + 1]
 
 
-# Qwen4 UD-IQ3_XXS: a 27 GB file, 11 GB of it the lookup table. 27.5 GB of free RAM holds the rest.
+# Qwen4's 11 GB lookup table stays on disk and costs no slots.
 FITS = "cpu-linux|qwen4_35b_a3b_iq3xxs|v00|g0|r32|auto"
 
 
 def test_the_lookup_table_on_disk_costs_no_slots(tmp_path):
     full = FITS.replace("r32", "r16")
-    # No lookup table: 21 GB of weights beside 20 GB of free RAM still means one slot.
     no_table = "cpu-linux|qwen36_35b_a3b_q4kxl|v00|g0|r32|busy"
     rows = H.plan_variants(tmp_path, [([FITS, full, no_table], {})], {"busy": {"avail_mib": 20480}})
     assert [_slots(rows[0], c) for c in (FITS, full, no_table)] == ["4", "1", "1"], rows

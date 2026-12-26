@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""save_lora is set outside the vLLM engine guard, since it needs no engine; load_lora stays gated."""
 
 import ast
 import pathlib
@@ -34,7 +21,6 @@ def _patch_function():
 
 
 def _assigned_attributes(scope):
-    """Every `model.<name> = ...` target inside `scope`."""
     found = set()
     for node in ast.walk(scope):
         if not isinstance(node, ast.Assign):
@@ -47,7 +33,6 @@ def _assigned_attributes(scope):
 
 
 def _engine_guard(function):
-    """The `if vllm_engine is not None:` block."""
     for node in function.body:
         if isinstance(node, ast.If) and "vllm_engine" in ast.unparse(node.test):
             return node
@@ -55,7 +40,7 @@ def _engine_guard(function):
 
 
 def _outside_the_guard(function):
-    """Body minus the engine guard; set subtraction would drop names assigned in both places."""
+    """Set subtraction would drop names assigned in both places."""
     return ast.Module(
         body = [
             node
@@ -67,7 +52,6 @@ def _outside_the_guard(function):
 
 
 def test_save_lora_is_set_outside_the_engine_guard():
-    """With no engine save_lora was never set; assert it is set outside the guard, not absent inside."""
     function = _patch_function()
     outside = _assigned_attributes(_outside_the_guard(function))
     assert "save_lora" in outside, (
@@ -77,7 +61,6 @@ def test_save_lora_is_set_outside_the_engine_guard():
 
 
 def test_the_engine_path_keeps_the_zoo_helper():
-    """Saved LoRA files are read by vLLM's own loader, so their contents are not changed here."""
     guard = ast.unparse(_engine_guard(_patch_function()))
     assert "from unsloth_zoo.vllm_utils import save_lora" in guard
     assert "functools.partial(save_lora, model)" in guard
@@ -89,7 +72,6 @@ def test_save_lora_is_still_set_somewhere_in_the_function():
 
 
 def test_load_lora_stays_behind_the_engine_guard():
-    """It writes into vLLM's adapter tensors, so it needs one."""
     function = _patch_function()
     guard = _engine_guard(function)
     assert "load_lora" in _assigned_attributes(guard)
@@ -98,7 +80,6 @@ def test_load_lora_stays_behind_the_engine_guard():
 
 
 def test_fast_generate_stays_behind_the_engine_guard():
-    """The other engine-only attributes must not have been loosened too."""
     function = _patch_function()
     guard = _assigned_attributes(_engine_guard(function))
     for name in ("vllm_engine", "fast_generate", "fast_generate_batches"):
@@ -106,14 +87,12 @@ def test_fast_generate_stays_behind_the_engine_guard():
 
 
 def test_an_existing_save_lora_is_not_replaced():
-    """Set only when absent, so a model that already carries one keeps it."""
     function = _patch_function()
     source = ast.unparse(function)
     assert 'hasattr(model, "save_lora")' in source or "hasattr(model, 'save_lora')" in source
 
 
 def test_a_missing_zoo_helper_does_not_break_loading():
-    """Older unsloth_zoo has no `save_lora`; that must not break loading."""
     function = _patch_function()
     handlers = [node for node in ast.walk(function) if isinstance(node, ast.Try)]
     assert handlers, "the save_lora import is unguarded, so an older zoo raises on load"
@@ -122,12 +101,10 @@ def test_a_missing_zoo_helper_does_not_break_loading():
 
 
 def test_a_missing_zoo_helper_cannot_break_the_engineless_path():
-    """The engineless save_lora path must not import unsloth_zoo, so an old zoo can only break vLLM runs."""
     assert "unsloth_zoo" not in ast.unparse(_outside_the_guard(_patch_function()))
 
 
 def _peft_case(**lora_kwargs):
-    """A tiny PEFT model, and what PEFT itself would write for it."""
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     peft = pytest.importorskip("peft")
@@ -158,7 +135,7 @@ def _saved_keys(model, save, tmp_path, name):
     ids = ["plain", "modules_to_save", "dora", "dora_and_modules_to_save"],
 )
 def test_the_adapter_save_keeps_everything_peft_would_keep(tmp_path, lora_kwargs):
-    """Zoo's lora_A/lora_B filter drops keys PEFT keeps, like lora_magnitude_vector and modules_to_save."""
+    """Zoo's lora_A/lora_B filter drops keys PEFT keeps, like modules_to_save."""
     from unsloth.models._utils import save_lora_adapter
 
     reference = _saved_keys(
@@ -171,7 +148,6 @@ def test_the_adapter_save_keeps_everything_peft_would_keep(tmp_path, lora_kwargs
 
 
 def test_the_saved_adapter_still_loads_back(tmp_path):
-    """Key equality is not enough; PEFT has to accept the file."""
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     peft = pytest.importorskip("peft")
@@ -193,7 +169,6 @@ def test_the_saved_adapter_still_loads_back(tmp_path):
 
 
 def test_the_adapter_is_cast_to_the_embedding_dtype(tmp_path):
-    """Which is the only thing the Zoo helper does beyond `save_pretrained`."""
     torch = pytest.importorskip("torch")
     safetensors = pytest.importorskip("safetensors.torch")
     from unsloth.models._utils import save_lora_adapter

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 packed rotate + int8 quant (``rotq_rows_packed``): the per-K tile plan, codes and scales byte for byte
-equal to ``rotq_rows`` (Triton interpreter, fp16: it has no bf16 dot), and every way off it (kill switch, a tile
-override, an unmeasured arch, a failed build, the probe's bit check) lands on ``rotq_rows``."""
+"""The Triton interpreter runs fp16 here because it has no bf16 dot."""
 
 from __future__ import annotations
 
@@ -34,11 +32,8 @@ def _clean(monkeypatch):
 
 
 def test_packed_tile_for_the_family_shapes():
-    # FLUX.3 klein / klein base: K 3072 (12 groups, 5 rows in 64 lanes) and 9216 (36 groups: 1 row in 64 lanes
-    # before, 3 rows in 128 lanes now)
     assert rdna._rotq_fast_tile(3072, 256) == (12, 64, 5, 4)
     assert rdna._rotq_fast_tile(9216, 256) == (36, 128, 3, 8)
-    # Z-Image 3840 / 10240, Qwen-Image 12288, Krea-2 6144 / 6912 / 16384, the 128-group cap
     assert rdna._rotq_fast_tile(3840, 256) == (15, 64, 4, 4)
     assert rdna._rotq_fast_tile(10240, 256) == (40, 128, 3, 8)
     assert rdna._rotq_fast_tile(12288, 256) == (48, 64, 1, 4)
@@ -53,7 +48,6 @@ def test_packed_tile_holds_whole_rows(ng):
     n, lanes, rows, warps = rdna._rotq_fast_tile(ng * 256, 256)
     assert n == ng and (lanes, warps) in rdna._ROTQ_FAST_TILES
     assert rows >= 1 and rows * ng <= lanes
-    # no other shipped tile holds a larger share of live lanes
     for other, _ in rdna._ROTQ_FAST_TILES:
         if other >= ng:
             assert (other // ng) * ng * lanes <= rows * ng * other
@@ -165,7 +159,6 @@ def test_failed_packed_build_falls_back_to_rotq_rows_for_good(monkeypatch):
     rdna._rotq_launch(x, 256)
     assert seen == [("fast", rdna._rotq_fast_tile(3072, 256)), ("rows", 12), ("rows", 12)]
     assert "out of resources" in rdna._ROTQ_FAST_OFF[None]
-    # rotq_rows still runs: the RDNA path as a whole stays on
     assert rdna._STATE["broken"] is None
 
 
@@ -177,13 +170,11 @@ def test_packed_oom_is_raised_not_swallowed(monkeypatch):
 
 
 def test_probe_turns_the_packed_kernel_off_when_its_bytes_differ(monkeypatch):
-    """The per-card probe compares the packed codes with rotq_rows': a mismatch keeps rotq_rows, the card passes."""
-
     def rotq(x, group):
         q, s = rdna.reference_rotq(x, group)
         if group and rdna._rotq_fast_on(x.device):
             q = q.clone()
-            q[0, 0] = q[0, 0] ^ 1  # one code off
+            q[0, 0] = q[0, 0] ^ 1
         return q, s
 
     def launch(
@@ -254,7 +245,7 @@ def test_packed_kernel_runs_on_measured_archs_only(monkeypatch, arch, on):
     card = types.SimpleNamespace(type = "cuda", index = 0)
     assert rdna._rotq_fast_on(card) is on
     assert rdna._rotq_fast_on(card) is on
-    # the arch is read once per card: an off card is remembered, an on card asks the cached _card_arch
+    # An off card is remembered; an on card asks the cached _card_arch each time.
     assert len(asked) == (2 if on else 1)
     assert (0 in rdna._ROTQ_FAST_OFF) is (not on)
 
@@ -292,8 +283,6 @@ _DYNAMIC = textwrap.dedent(
 
 
 def test_compiled_dynamic_row_counts_stay_opaque_and_exact(tmp_path):
-    """Variable row counts (edit reference tokens) under torch.compile(dynamic=True): the op stays one opaque call per
-    use, no size symbol reaches the launch, and compiled codes equal eager ones."""
     pytest.importorskip("triton")
     script = tmp_path / "dyn.py"
     script.write_text(_DYNAMIC)
@@ -316,7 +305,6 @@ def test_compiled_dynamic_row_counts_stay_opaque_and_exact(tmp_path):
 
 
 def _prepare_card(monkeypatch, store, probe):
-    """prepare() on a fake gfx1151 ROCm card whose probe is ``probe``; the probe cache is ``store``."""
     from core.inference import rocm_bf16
 
     class NS:
@@ -343,12 +331,12 @@ def _prepare_card(monkeypatch, store, probe):
         (
             "build failed: RuntimeError: PassManager::run failed",
             False,
-        ),  # a build failure: not stored, the next process re-probes
+        ),
         (
             "codes differ from rotq_rows (torch.bfloat16, K 3072)",
             True,
-        ),  # a bit mismatch: stored as off
-        (None, True),  # packed checked and on: stored as on
+        ),
+        (None, True),
     ],
 )
 def test_probe_cache_stores_only_a_checked_packed_verdict(monkeypatch, why, stored):
@@ -363,7 +351,6 @@ def test_probe_cache_stores_only_a_checked_packed_verdict(monkeypatch, why, stor
     assert bool(store) is stored
     if stored:
         assert list(store.values()) == [{"why": None, "fast_off": why}]
-    # a returning process: re-probes after a build failure, else restores the stored state without probing
     rdna._ROTQ_FAST_OFF.clear()
     monkeypatch.setitem(rdna._STATE, "devices", {})
     probed = []
@@ -392,7 +379,7 @@ def test_probe_does_not_blame_packed_when_rotq_rows_fails(monkeypatch):
     ):
         q, s = rdna.reference_rotq(x2, group)
         if not fast:
-            # rotq_rows failed to build: stock maths came back, one bf16 tie a code apart from the Triton rotation
+            # A failed rotq_rows build returns stock maths, which may differ by one code on a bf16 tie.
             rdna._STATE["broken"] = "rotate+quant: RuntimeError: no hsaco"
             q = q.clone()
             q[0, 0] ^= 1
@@ -407,8 +394,7 @@ def test_probe_does_not_blame_packed_when_rotq_rows_fails(monkeypatch):
 
 
 def test_unmeasured_arch_still_stores_the_card_verdict(monkeypatch):
-    """A non-gfx1151 card turns the packed kernel off by arch during the probe; the probe verdict is still cached
-    (as packed-on: the arch gate re-applies by itself), so a returning process does not probe again."""
+    """The arch gate re-applies by itself, so the cached probe verdict stays packed-on."""
     store: dict = {}
 
     def probe(key):

@@ -496,8 +496,7 @@ export function LanAccessSection() {
         <SettingsRow
           label="Port"
           description="Automatic tries 8888, then 8889–8908. Custom uses only that port. Stop LAN access to change it."
-          // Always mounted, even when empty: a live region has to exist before its
-          // text changes for the change to be announced.
+          // Live regions must exist before text changes
           below={
             <span
               id={portErrorId}

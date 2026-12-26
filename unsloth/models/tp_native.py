@@ -4650,6 +4650,29 @@ def _sync_rng(group, dist_rank0):
         backend.set_rng_state(states[1].cpu())
 
 
+_HOST_SLICE_BYTES = 256 << 20
+
+
+def _collective(tensor, group, op):
+    """op(tensor) in place. NCCL carries no CPU tensors: a weight the loader keeps in host RAM (Qwen4's n-gram
+    table, trained in full finetuning) or its gradient visits the GPU in slices."""
+    device = _flag_device(group)
+    if tensor.device.type != "cpu" or device.type == "cpu":
+        op(tensor)
+    else:
+        _collective_in_slices(tensor, device, op)
+
+
+def _collective_in_slices(tensor, device, op):
+    dense = tensor if tensor.is_contiguous() else tensor.contiguous()
+    for part in dense.view(-1).split(max(1, _HOST_SLICE_BYTES // tensor.element_size())):
+        staged = part.to(device, copy = True)
+        op(staged)
+        part.copy_(staged)
+    if dense is not tensor:
+        tensor.copy_(dense)
+
+
 def _sync_trainable(
     model,
     group,
@@ -4668,7 +4691,7 @@ def _sync_trainable(
                 and _preloaded(param) is None
                 and getattr(param, _EXPERT_PRELOAD, None) is None
             ):
-                dist.broadcast(param.data, src = src, group = group)
+                _collective(param.data, group, lambda t: dist.broadcast(t, src = src, group = group))
 
 
 def _set_local_heads(module, region, tp):
@@ -6669,6 +6692,8 @@ def tp_clip_grad_norm_(
         if not _is_dtensor(params[0].grad)
         else params[0].grad.to_local().device
     )
+    if device.type == "cpu" and group is not None:
+        device = _flag_device(group)  # the first weight may be one the loader keeps in host RAM
     total = torch.zeros((), device = device) if replicated is None else replicated.to(device)
     if group is not None:
         shard_sq = torch.zeros((), device = device) if sharded is None else sharded.to(device)
@@ -6934,6 +6959,9 @@ def save_tp_adapter(model, save_directory, **kwargs):
     """Write the standard 1-GPU PEFT adapter. Collective (tp mesh = whole world in v1); rank 0 writes."""
     import torch.distributed as dist
 
+    from .tp_replica import split_for_save
+
+    split_for_save(model)
     mesh = dp_mesh = None
     for level in _tp_chain(model):
         mesh = mesh or level.__dict__.get("_unsloth_tp_mesh")
@@ -9702,14 +9730,14 @@ def _dp_average(params, mesh):
                 and tensors[0].is_contiguous()
                 and tensors[0].dtype != torch.float16
             ):
-                dist.all_reduce(tensors[0], group = group)
+                _collective(tensors[0], group, lambda t: dist.all_reduce(t, group = group))
                 tensors[0].div_(n)
                 continue
             flat = _flatten_dense_tensors(tensors)
             if flat.dtype == torch.float16:
                 # fp16 sum can overflow past 65504 though the mean is finite.
                 flat = flat.float()
-            dist.all_reduce(flat, group = group)
+            _collective(flat, group, lambda t: dist.all_reduce(t, group = group))
             flat.div_(n)
             _copy_reduced_bucket(tensors, flat)
             del flat

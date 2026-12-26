@@ -1704,8 +1704,10 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 def _fully_shard(fully_shard, module, **kwargs):
     """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
+    modules = module if isinstance(module, (list, tuple)) else (module,)
+    _forget_outdated_fsdp_classes(modules)
     sharded = _fully_shard_class(fully_shard, module, **kwargs)
-    for m in module if isinstance(module, (list, tuple)) else (module,):
+    for m in modules:
         cls = type(m)
         if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
             own = cls.__bases__[1].__module__
@@ -1713,6 +1715,19 @@ def _fully_shard(fully_shard, module, **kwargs):
             if not own.startswith("torch."):
                 cls.__module__ = own
     return sharded
+
+
+def _forget_outdated_fsdp_classes(modules):
+    """torch keeps one FSDP<cls> per class, and transformers >= 5.23 fixes the forward that class runs when it is made.
+    A later model can swap cls.forward (full finetuning runs transformers' own, LoRA runs ours): make a new one then."""
+    made = getattr(_fsdp_private("_fully_shard"), "cls_to_fsdp_cls", None)
+    if not made:
+        return
+    for cls in {type(m) for m in modules}:
+        forward = vars(made.get(cls, object)).get("forward")
+        fixed = getattr(forward, "__wrapped__", None)
+        if fixed is not None and fixed is not cls.forward:
+            del made[cls]
 
 
 def _fully_shard_class(fully_shard, module, **kwargs):
@@ -2709,8 +2724,11 @@ def _wrap_generate(model):
             _generate = generate,
             **kwargs,
         ):
+            from .tp_native import is_tensor_parallel
+
             target = root()
-            if target is None or _GENERATE_DEPTH[0] > 0:
+            # Tensor parallel: tp_replica gathers these weights itself, once every rank has room for them.
+            if target is None or _GENERATE_DEPTH[0] > 0 or is_tensor_parallel(target):
                 return _generate(*args, **kwargs)
             _GENERATE_DEPTH[0] += 1
             try:

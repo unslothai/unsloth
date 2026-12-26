@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FUSED_PREFERENCE_LOSS=1 must reproduce TRL's DPO / ORPO / CPO exactly.
-
-The fused path scores completions from the final hidden states through the output head in
-row chunks (unsloth_zoo.fused_losses.preference_loss) instead of building batch x seq x vocab
-logits. Each case runs TRL's own get_batch_loss_metrics twice on a tiny float64 Llama, once
-through TRL's concatenated_forward and once through Unsloth's, and compares the loss, every
-logged metric and the parameter gradients. TRL >= 0.29 DPO has no concatenated_forward, so
-the DPO cases need TRL 0.22-0.28; ORPO / CPO keep theirs through the 1.x experimental copies.
-"""
+"""TRL >= 0.29 DPO has no concatenated_forward, so the DPO cases need TRL 0.22-0.28."""
 
 from __future__ import annotations
 
@@ -30,9 +22,7 @@ from transformers import LlamaConfig
 
 
 def _pristine_llama_for_causal_lm():
-    """transformers' own LlamaForCausalLM, loaded fresh from its file. Once a GPU test in the same
-    process loads a model through unsloth, unsloth's patches (CUDA rotary caches, fast forwards) sit
-    on the shared Llama classes, and this file's float64 CPU model would run through them."""
+    """A fresh copy, since unsloth's patches on the shared Llama classes would reach this float64 CPU model."""
     import importlib.util
     import sys
 
@@ -68,12 +58,7 @@ _TRL_TRAINER_MODULES = {
 
 
 def _trl_trainer(name):
-    """TRL's own trainer class, loaded from its file.
-
-    Unsloth's RL patch rebinds ``trl.<name>`` and the defining module's attribute to its generated
-    ``Unsloth<name>``, whose concatenated_forward already takes the fused path, so importing the
-    name hands back the code under test as its own reference once anything has patched TRL.
-    """
+    """Load TRL's class from its file: Unsloth's RL patch rebinds trl.<name> to the code under test."""
     for module_name in _TRL_TRAINER_MODULES[name]:
         try:
             spec = importlib.util.find_spec(module_name)
@@ -81,7 +66,7 @@ def _trl_trainer(name):
             continue
         if spec is None or spec.origin is None:
             continue
-        # Same package, so TRL's relative imports resolve; a private name, so nothing patched reuses it.
+        # Same package so relative imports resolve; a private name so nothing patched reuses it.
         pristine_name = f"{module_name}_trl_reference_under_test"
         module = sys.modules.get(pristine_name)
         if module is None:
@@ -130,8 +115,6 @@ VOCAB, HIDDEN = 61, 16
 
 
 class HiddenStatesLlama(LlamaForCausalLM):
-    """Honours UNSLOTH_RETURN_HIDDEN_STATES the way Unsloth's forwards do."""
-
     softcap = 0.0
     calls = 0
     hidden_calls = 0
@@ -415,7 +398,6 @@ def test_dpo_matches_trl(dpo_module, monkeypatch, case, reference):
         trainer = _dpo_trainer(dpo_module, model, ref_model, fused, **dict(case))
         run_batch = dict(batch)
         if reference == "precomputed":
-            # TRL precompute_ref_log_probs stores these per row; reuse the reference pass of this arm.
             with torch.no_grad():
                 ref_chosen, ref_rejected = trainer.compute_ref_log_probs(run_batch)
             run_batch["ref_chosen_logps"], run_batch["ref_rejected_logps"] = (
@@ -519,7 +501,6 @@ def test_dpo_declines_vision_and_flag_off(dpo_module, monkeypatch):
 
 
 def test_dpo_falls_back_to_logits_when_forward_ignores_flag(dpo_module, monkeypatch):
-    """A forward that ignores UNSLOTH_RETURN_HIDDEN_STATES still gets TRL's numbers."""
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     monkeypatch.setattr(
         HiddenStatesLlama,
@@ -792,7 +773,6 @@ def test_square_head_needs_explicit_hidden_states_signal(dpo_module, monkeypatch
 
 
 def test_rl_replacement_injects_dispatch_only_when_enabled(monkeypatch):
-    """The generated trainer is untouched unless the flag is set at patch time."""
     source = (
         "    def concatenated_forward(\n"
         "        self, model, batch, is_ref_model: bool = False\n"
@@ -925,8 +905,7 @@ def test_backward_hooked_head_falls_back(dpo_module, monkeypatch, kind):
 
 
 def test_weight_tensor_hooks_still_take_fused_path(dpo_module, monkeypatch):
-    """Tensor and AccumulateGrad hooks on the head weight see the kernel's returned dW, so the
-    fused path stays eligible and still gives the stock gradients."""
+    """Tensor and AccumulateGrad hooks on the head weight see the kernel's dW, so it stays fused."""
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     batch = _orpo_batch(seed = 4)
     model = _model(0)

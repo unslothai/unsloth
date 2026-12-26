@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallelism over a mixture-of-experts model carries the router auxiliary (load-balancing) loss
-between stages: a gloo CPU world of 2 stages vs gradient accumulation over the same micro-batches in one
-process (transformers adds router_aux_loss_coef x aux per forward), fp32, tiny random Qwen3-MoE."""
-
 import multiprocessing
 import os
 
@@ -28,7 +24,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    """unsloth/models/<name>.py without importing the unsloth package (which needs a GPU)."""
+    """Loads the module without importing the unsloth package, which needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -51,7 +47,7 @@ def _load(name):
 
 
 ppn = _load("pp_native")
-assert os.path.realpath(ppn.__file__).startswith(os.path.realpath(REPO))  # this checkout's tree
+assert os.path.realpath(ppn.__file__).startswith(os.path.realpath(REPO))
 
 VOCAB = 128
 DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
@@ -147,7 +143,7 @@ def build(
             if "norm" in name and p.ndim == 1:
                 p.add_(torch.randn_like(p) * 0.1)
             if name.endswith("mlp.gate.weight"):
-                p.normal_(0.0, 0.5)  # uneven routing: a load-balancing loss far from its minimum
+                p.normal_(0.0, 0.5)
     if not lora:
         return model.train()
     from peft import LoraConfig, get_peft_model
@@ -156,7 +152,7 @@ def build(
     target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"]
     target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj", "mlp.gate.weight"]
     if not any(name.endswith("mlp.experts.gate_up_proj") for name, _ in model.named_parameters()):
-        # transformers 4.x keeps the experts as a ModuleList of Linears (no fused gate_up_proj parameter).
+        # transformers 4.x keeps the experts as a ModuleList of Linears, with no fused gate_up_proj.
         target_modules = (
             r".*\.(q_proj|k_proj|v_proj|o_proj|experts\.\d+\.(gate_proj|up_proj|down_proj|w1|w2|w3)"
             r"|block_sparse_moe\.gate)$"
@@ -198,8 +194,7 @@ def _chunks(t, n):
 
 @contextlib.contextmanager
 def _float64_balancing_loss(model):
-    """transformers' own load-balancing loss on float64 router logits: float32 rounds its router gradients by up to 6e-4
-    of the smallest tensors, and AdamW turns that into 1.2e-5 of the next step's loss (flex_olmo)."""
+    """float32 router logits round router gradients too coarsely for parity, so the loss uses float64."""
     inner = model.get_base_model() if hasattr(model, "get_base_model") else model
     module = sys.modules[type(inner).__module__]
     original = module.load_balancing_loss_func
@@ -223,9 +218,6 @@ def _reference(model, ids, labels, attention_mask, n_mb, steps):
 
 
 def _accumulate(model, ids, labels, attention_mask, n_mb, steps):
-    """Gradient accumulation over the pipeline's micro-batches in one process: each forward adds
-    router_aux_loss_coef x its own load-balancing loss (transformers), the CE loss is normalised by the token
-    count of the whole batch."""
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-2, foreach = False)
     n_items = int((labels[:, 1:] != -100).sum())
@@ -280,7 +272,6 @@ def _case_parity(
     ref = _reference(build(**build_kw), ids, labels, attention_mask, n_mb, steps)
     out = {"ref": {k: ref[k] for k in ("losses", "aux")}}
     if build_kw.get("aux", True) and build_kw.get("coef", 0.01) >= 1.0:
-        # Dropping the aux loss moves router and adapter gradients far beyond the parity tolerance.
         dropped = _reference(
             build(**{**build_kw, "aux": False}), ids, labels, attention_mask, n_mb, 1
         )["grads"]
@@ -318,15 +309,12 @@ def _case_parity(
         auxes.append(float(pp.last_aux_loss) if pp.last_aux_loss is not None else None)
     out.update(losses = losses, aux = auxes, diffs = diffs, missing = missing, stage = (pp.start, pp.end))
     if recomputed is not None:
-        # Layer forwards on this stage: twice per micro-batch when checkpointing recomputes them.
         out["layer_calls"] = recomputed[0]
     return out
 
 
 def _install_unsloth_non_reentrant_checkpoint(model):
-    """The checkpointing a MoE load with the router aux loss on leaves (vision.py post_patch_model): torch's
-    checkpoint replaced process-wide by Unsloth's non_reentrant_checkpoint wrapper, bound bare on every
-    checkpointed layer (_bind_torch_checkpoint_funcs). Returns a counter of decoder layer forwards."""
+    """Mimics post_patch_model in vision.py: process-wide non_reentrant_checkpoint, bound bare on layers."""
     import torch.utils.checkpoint as torch_checkpoint
     import transformers.modeling_utils as hf_modeling_utils
 
@@ -347,8 +335,7 @@ def _install_unsloth_non_reentrant_checkpoint(model):
     for module in model.modules():
         if getattr(module, "gradient_checkpointing", False) is True:
             module._gradient_checkpointing_func = wrapper
-            # On its attention, which runs inside the checkpointed region: transformers >= 5.23 checkpoints the
-            # layer's forward, not its __call__, so the recompute no longer fires the layer's own hooks.
+            # Hook the attention: from transformers 5.23, recompute no longer fires the layer's own hooks.
             getattr(module, "self_attn", module).register_forward_pre_hook(count)
             layers += 1
     assert layers > 0
@@ -368,7 +355,7 @@ def _case_refusals(rank, world, tmp):
         except (ValueError, RuntimeError) as exc:
             out[key] = str(exc)
 
-    # PhiMoE's sparsemixer routing samples in training: no exact one-process reference, so it stays refused.
+    # PhiMoE routing samples in training, so there is no exact reference and it stays refused.
     catch("phimoe", lambda: ppn.apply_pipeline_parallel(build(family = "phimoe"), mesh))
 
     def deepseek():
@@ -387,7 +374,6 @@ def _case_refusals(rank, world, tmp):
             schedule,
             lambda: ppn.apply_pipeline_parallel(build(), mesh, n_microbatches = 4, schedule = schedule),
         )
-    # A changed transformers formula refuses instead of training on another loss.
     module = sys.modules[type(build()).__module__]
     original = module.load_balancing_loss_func
     module.load_balancing_loss_func = lambda *a, **k: original(*a, **k) * 2
@@ -395,7 +381,6 @@ def _case_refusals(rank, world, tmp):
         catch("formula", lambda: ppn.apply_pipeline_parallel(build(), mesh))
     finally:
         module.load_balancing_loss_func = original
-    # pp x dp over a mixture-of-experts stage (shard_model checks it before sharding).
     pp = ppn.apply_pipeline_parallel(build(), mesh)
     dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
     catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, dp))
@@ -403,7 +388,7 @@ def _case_refusals(rank, world, tmp):
 
 
 def _case_aux_on_after_split(rank, world, tmp, family):
-    """An aux-off split on interleaved1f1b (no carry) refuses once the aux loss is turned on (TRL does after it)."""
+    """TRL turns the aux loss on after the split, so an aux-off split without carry must then refuse."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
@@ -428,9 +413,6 @@ def _case_whole_batch(
     mask = True,
     **build_kw,
 ):
-    """One forward over the whole batch in one process vs the pipeline splitting that batch into
-    n_mb micro-batches (filler of them fully label-masked copies) with the aux loss formed over the whole batch
-    (ctx.aux_batch_rows, as pp_env sets it): loss, aux and every gradient."""
     from torch.distributed.device_mesh import init_device_mesh
 
     ids, labels, attention_mask = batch(bsz = 4, mask = mask)
@@ -517,8 +499,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
-        # Rank 0 hosts the TCP store; leaving before a peer's last store call (a size-1
-        # subgroup needs no rendezvous with rank 0) breaks that peer's pipe.
+        # Barrier first: rank 0 hosts the TCP store, and leaving early can break a peer's pipe.
         dist.barrier()
     finally:
         dist.destroy_process_group()
@@ -565,8 +546,6 @@ CELLS = {
 }
 
 
-# Unsloth's non-reentrant checkpoint wrapper, which a MoE load with the aux loss on installs: the aux loss keeps its
-# gradient, so the split must take it (it refused it as reentrant checkpointing before).
 UNSLOTH_GC_CELLS = {
     "mixtral_lora_coef1_1f1b_unsloth_gc": dict(
         family = "mixtral", coef = 1.0, lora = True, schedule = "1f1b", unsloth_gc = True
@@ -590,8 +569,7 @@ def test_pp2_moe_aux_with_unsloth_non_reentrant_checkpoint(cell):
         assert not res["missing"], res["missing"]
         for group, (diff, scale, count) in res["diffs"].items():
             assert diff <= 1e-6 + 1e-4 * scale, (cell, res["stage"], group, diff, scale)
-        # 2 layers per stage, 2 micro-batches, 2 steps: 8 training forwards (plus the schedule's shape probe, at
-        # most one per layer), at least 16 with the recompute.
+        # 8 training forwards, plus at most one shape probe per layer; recompute makes at least 16.
         assert res["layer_calls"] >= 16, res["layer_calls"]
     groups = set(results[0]["diffs"]) | set(results[1]["diffs"])
     want = {"router", "experts", "attention"}
@@ -632,8 +610,7 @@ def test_pp2_moe_refusals_for_unproven_cases():
     out = _spawn("refusals", 2)[0]
     moe_refused = ["phimoe", "formula"]
     if out["deepseek_v3_router_logits_off"]:
-        # transformers >= 5.19 gives DeepseekV3Config output_router_logits = False: its router aux loss is off,
-        # so the MoE check lets it through and its multi-head latent attention is what is refused.
+        # transformers >= 5.19 turns DeepSeek-V3 router logits off, so its latent attention is what is refused.
         assert "multi-head latent attention" in (out["deepseek_v3"] or ""), out["deepseek_v3"]
     else:
         moe_refused.append("deepseek_v3")
@@ -664,8 +641,6 @@ def test_router_statistics_sum_over_stages_to_transformers_loss():
 
 
 def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
-    """non_reentrant_checkpointing_only over Unsloth's non_reentrant_checkpoint wrapper: bound bare (load time) or
-    in a partial (a later gradient_checkpointing_enable), installed globally or not; reentrant stays refused."""
     import functools
 
     import torch.utils.checkpoint as torch_checkpoint
@@ -705,7 +680,6 @@ def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
         torch_checkpoint.checkpoint = wrapper
         layers(model, wrapper)
         ppn._refuse_aux_with_reentrant_checkpointing(model, model.config)
-        # Another checkpoint replacement (unsloth_zoo's smart checkpointing) is still refused.
         torch_checkpoint.checkpoint = stranger
         assert pps.non_reentrant_checkpointing_only(model) is False
     finally:
@@ -717,7 +691,6 @@ def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
     [(True, True, True), (True, False, False), (False, True, False), (True, None, False)],
 )
 def test_aux_loss_refuses_reentrant_checkpointing(aux, reentrant, refused):
-    # Reentrant checkpointing captured router logits under no_grad, so the aux loss got no gradient.
     model = build(aux = aux)
     if reentrant is not None:
         model.gradient_checkpointing_enable(
@@ -730,13 +703,10 @@ def test_aux_loss_refuses_reentrant_checkpointing(aux, reentrant, refused):
         ppn._refuse_aux_with_reentrant_checkpointing(model, model.config)
 
 
-# Families admitted to _PP_MOE_AUX_FAMILIES beyond Qwen3-MoE: each one's router statistics, summed over the stages,
-# must give its own transformers loss and gradients.
 FAMILY_CELLS = {
     "gpipe_mask_coef1": dict(coef = 1.0),
     "1f1b_lora_coef1": dict(coef = 1.0, lora = True, schedule = "1f1b"),
     "gpipe_lora_aux_off": dict(aux = False, coef = 1.0, lora = True),
-    # A multi-stage schedule does not carry the aux loss: with it off the split takes the no-carry route.
     "interleaved1f1b_lora_aux_off": dict(
         aux = False, coef = 1.0, lora = True, schedule = "interleaved1f1b", n_mb = 4
     ),
@@ -759,7 +729,7 @@ def test_pp2_moe_aux_families_match_gradient_accumulation(family, cell):
     aux_on = kwargs.get("aux", True)
     model = build(family = family)
     if ppn._router_logits_recorder(ppn._find_parts(model)) is None:
-        # transformers 4.x OLMoE / Qwen2-MoE / GraniteMoE return router logits without a recorder: aux off only.
+        # transformers 4.x OLMoE / Qwen2-MoE / GraniteMoE have no router logits recorder: aux off only.
         with pytest.raises(ValueError, match = "is not proven"):
             ppn._refuse_unsupported(model, ppn._find_parts(model))
         off = build(family = family, aux = False)
@@ -811,9 +781,6 @@ def test_pp2_aux_off_split_on_interleaved_refuses_aux_turned_on(family):
     ids = ["mb2", "mb4_nomask", "mb2_lora", "mb4_two_filler", "mb2_dense_layer"],
 )
 def test_pp2_moe_aux_over_the_whole_split_batch_matches_one_forward(kw):
-    """The Trainer path's objective: one forward over the whole batch, not the sum of per micro-batch aux losses.
-    Failing before: the pipeline formed one aux loss per micro-batch (the value is 1-2% off, the router gradients
-    far more)."""
     results = _spawn("whole_batch", 2, **kw)
     want = results[0]["want"]
     assert want["aux"] > 0

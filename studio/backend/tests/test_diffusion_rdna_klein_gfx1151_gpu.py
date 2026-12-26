@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""gfx1151 only: Klein's int8 GEMM shapes take today's tile with no race, and the early kick runs the RDNA parity
-probe once, on its own thread."""
-
 from __future__ import annotations
 
 import sys
@@ -43,7 +40,7 @@ class _EmptyStore:
 
 @pytest.fixture
 def fresh(monkeypatch):
-    # no persisted race or parity verdict: a first session
+    # No persisted race or parity verdict.
     for env in (race.TILE_RACE_ENV, rdna.RDNA_TRITON_ENV, "UNSLOTH_DIFFUSION_PROBE_PREWARM"):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(race, "_store", lambda: _EmptyStore())
@@ -88,5 +85,5 @@ def test_early_kick_runs_the_parity_probe_once_on_its_own_thread(fresh, monkeypa
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
     gemm.join_early_probe_prewarm(0)
     assert names == ["unsloth-rdna-parity-early"]
-    assert rdna.prepare(torch.device("cuda", 0))  # the load's call reads that verdict
+    assert rdna.prepare(torch.device("cuda", 0))
     assert names == ["unsloth-rdna-parity-early"]

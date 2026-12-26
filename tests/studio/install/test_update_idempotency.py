@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Second update must make no network calls and change nothing; needs UNSLOTH_IDEMPOTENCY_E2E=1."""
-
 from __future__ import annotations
 
 import collections
@@ -23,42 +21,35 @@ E2E = os.environ.get("UNSLOTH_IDEMPOTENCY_E2E") == "1"
 PROXY = pathlib.Path(__file__).resolve().parent / "idempotency_proxy.py"
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
-# Each run's update log and proxy journal: pytest's tmp dir, or UNSLOTH_IDEMPOTENCY_ARTIFACTS to
-# keep them (a failure is unreadable without them).
 ARTIFACTS = os.environ.get("UNSLOTH_IDEMPOTENCY_ARTIFACTS", "")
 
-# Hosts a no-op update must not touch; pypi.org and github.com are bounded separately.
 PAYLOAD_HOSTS = (
     "files.pythonhosted.org",
     "objects.githubusercontent.com",
     "nodejs.org",
 )
-# Not a payload host: metadata shares it, so only transfer size (<=19 KB, >=567 KB) separates.
+# Metadata shares this host, so only transfer size separates it from payload.
 PREBUILT_METADATA_HOST = "release-assets.githubusercontent.com"
 PREBUILT_METADATA_CEILING = 256 * 1024
 
-# HEAD /releases/latest, its 302, then one GET per metadata asset.
 GITHUB_PER_PREBUILT = 4
-# macOS llama.cpp skips that fast path: DEFAULT_MAX_MACOS_RELEASE_FALLBACKS (16) plans, 2 assets each.
+# macOS llama.cpp skips the fast path: 16 release fallbacks, 2 assets each.
 MACOS_LLAMA_GITHUB = 2 * 16
 MAX_GITHUB_DESKTOP = (
     (MACOS_LLAMA_GITHUB if IS_MACOS else GITHUB_PER_PREBUILT)
     + GITHUB_PER_PREBUILT
-    + GITHUB_PER_PREBUILT  # an AMD iGPU host resolves llama twice (:8597)
-    + 2  # the whisper/llama ggml_tree pairing (install_whisper_prebuilt.py:381)
-    + 2  # slack for a retried fetch
+    + GITHUB_PER_PREBUILT  # AMD iGPU hosts resolve llama twice.
+    + 2  # whisper/llama ggml_tree pairing
+    + 2
 )
-# --local adds the triton ref probe (Linux) and uv's zoo git fetch.
 MAX_GITHUB_LOCAL = MAX_GITHUB_DESKTOP + (0 if (IS_MACOS or IS_WINDOWS) else 1) + 2
 
-# uv resolves each git+https requirement through the API on --local.
 MACOS_LLAMA_API_GITHUB = 5
 MAX_API_GITHUB_DESKTOP = MACOS_LLAMA_API_GITHUB if IS_MACOS else 0
 MAX_API_GITHUB_LOCAL = MAX_API_GITHUB_DESKTOP + 1
 
 
 def assert_read_metadata_but_no_payload(run) -> None:
-    """The release metadata a no-op update legitimately reads, and nothing bigger."""
     largest = run.largest_transfer_from(PREBUILT_METADATA_HOST)
     assert largest <= PREBUILT_METADATA_CEILING, (
         f"{PREBUILT_METADATA_HOST} served a single {largest} byte transfer to an update with "
@@ -66,24 +57,18 @@ def assert_read_metadata_but_no_payload(run) -> None:
     )
 
 
-# raw.githubusercontent.com serves the shortcut icon and the zoo pyproject; bounded by size.
 ICON_FETCH_CEILING = 64 * 1024
 
-# What the installers print when they decline to do work (setup.sh consumes the prebuilt installers'
-# "already matches" and prints its own line).
 NO_WORK_MARKERS = ("dependencies up to date", "prebuilt up to date", "sidecar current")
 
-# Between the llama.cpp and whisper.cpp publishes there is no paired whisper; that is expected.
+# Between the llama.cpp and whisper.cpp publishes, no paired whisper is expected.
 WHISPER_UNPAIRED = re.compile(r"whisper\.cpp\s+no compatible prebuilt \(")
-# Printed whenever audio.cpp's installer ran, so it owes an answer from the install record.
 AUDIO_CPP_STEP = re.compile(r"^\s*audio\.cpp\s+\S", re.MULTILINE)
-# A warm-cache rebuild talks to no forbidden host, so the log line is the only witness.
+# A warm-cache rebuild hits no forbidden host, so only the log shows it.
 FRONTEND_CURRENT_MARKER = re.compile(r"frontend\s+up to date")
-# setup.sh/setup.ps1 messages for a newer release or unreachable PyPI; the pass runs anyway.
 UPGRADE_MARKER = "available, updating..."
 UPTODATE_MARKER = re.compile(r"python\s+\S+ \S+ is up to date")
 PYPI_UNREACHABLE_MARKER = "could not reach PyPI, updating to be safe..."
-# What --local installs from the checkout on every pass, so its RECORD moving is expected.
 LOCAL_CORE = frozenset({"unsloth", "unsloth-zoo", "unsloth_zoo"})
 # Full passes reinstall seed plugins and click unchanged (sqlfluff<4 vs huggingface-hub 1.23+).
 FULL_PASS_CHURN = LOCAL_CORE | frozenset(
@@ -95,7 +80,6 @@ DIST_LIST = (
     "print(json.dumps(sorted(((d.metadata['Name'] or '').lower(), d.version) "
     "for d in m.distributions())))"
 )
-# Names and versions cannot see a same-version reinstall; the RECORD mtime can.
 DIST_RECORDS = (
     "import importlib.metadata as m, json, os; "
     "out = []\n"
@@ -110,7 +94,6 @@ DIST_RECORDS = (
 )
 
 
-# Computed like the installer's known_unmet_index digest.
 INSTALLER_DIR = pathlib.Path(__file__).resolve().parents[3] / "studio"
 INDEX_DIGEST = (
     "import hashlib, sys\n"
@@ -139,7 +122,6 @@ def _studio_home() -> pathlib.Path:
 
 
 def _unsloth_home() -> pathlib.Path:
-    """Prebuilts follow setup.sh's UNSLOTH_HOME rule: a custom Studio home, else ~/.unsloth."""
     if os.environ.get("UNSLOTH_IDEMPOTENCY_STUDIO_HOME"):
         return _studio_home()
     return _home() / ".unsloth"
@@ -176,12 +158,12 @@ def _pypi_latest() -> str:
 
 @pytest.fixture(scope = "session")
 def install() -> pathlib.Path:
-    # Gated here, not on the module, so the proxy self test still runs in ordinary CI.
+    # Not module-level, so the proxy self test still runs in ordinary CI.
     if not E2E:
         pytest.skip("opt-in end to end; set UNSLOTH_IDEMPOTENCY_E2E=1")
     venv_python = _venv_python()
     if not venv_python.is_file():
-        # Opted in and nothing to measure: a skip would keep the job green while measuring nothing.
+        # A skip would leave an opted-in job green.
         pytest.fail(
             f"UNSLOTH_IDEMPOTENCY_E2E is set but there is no Studio install at {venv_python}"
         )
@@ -189,8 +171,6 @@ def install() -> pathlib.Path:
 
 
 class ProxyRun:
-    """One update, measured."""
-
     def __init__(self, directory: pathlib.Path, log: str, summary: dict, seconds: float, rc: int):
         self.directory = directory
         self.log = log
@@ -213,7 +193,6 @@ class ProxyRun:
         )
 
     def largest_transfer_from(self, host: str) -> int:
-        """The biggest single connection from `host`. 0 when it was never contacted."""
         return max(
             (
                 v["largest_bytes_down"]
@@ -247,7 +226,7 @@ def _start_proxy(directory: pathlib.Path, *extra: str):
     log = directory / "proxy.jsonl"
     port_file = directory / "proxy.port"
     port_file.unlink(missing_ok = True)
-    # The proxy appends: a retained journal would attribute the previous run's traffic to this one.
+    # The proxy appends, so an old journal would count the previous run's traffic.
     log.unlink(missing_ok = True)
     process = subprocess.Popen(
         [
@@ -283,7 +262,6 @@ def _wait_until(
     timeout: float = 5.0,
     interval: float = 0.05,
 ) -> bool:
-    """Poll until predicate holds or the monotonic deadline passes; a fixed sleep wastes time."""
     deadline = time.monotonic() + timeout
     while True:
         if predicate():
@@ -300,11 +278,10 @@ def _settle_journal(
     quiet: float = 0.25,
     active_grace: float = 75.0,
 ) -> bool:
-    """Wait for the proxy journal to go quiet before terminating it, or in-flight records are dropped."""
+    """Let the journal go quiet before terminating, or in-flight records are dropped."""
     active_path = log_path.with_name(log_path.name + ".active")
 
     def _workers_active() -> bool:
-        # A worker blocked in an upstream connect has written nothing yet.
         try:
             return int(active_path.read_text().strip() or "0") > 0
         except (OSError, ValueError):
@@ -340,17 +317,14 @@ def run_update(
     refuse: bool = False,
     deny_hosts: str = "",
 ) -> ProxyRun:
-    """One `unsloth studio update`, through the proxy, timed and logged."""
     directory = (pathlib.Path(ARTIFACTS) if ARTIFACTS else tmp_path) / label
     directory.mkdir(parents = True, exist_ok = True)
     extra = ["--refuse"] if refuse else (["--deny-hosts", deny_hosts] if deny_hosts else [])
     process, url, log_path = _start_proxy(directory, *extra)
-    # Inherited, not replaced: a hand-built environment fails in ways that look like the product.
     env = dict(os.environ)
     env.pop("UNSLOTH_IDEMPOTENCY_E2E", None)
-    # tests/conftest.py turns the HNSW download off for unit tests; the update under test must run it.
+    # tests/conftest.py disables the HNSW download; the update under test must run it.
     env.pop("RAG_VEC_ANN_AUTO_INSTALL", None)
-    # The pytest venv is not the venv under test.
     for leaked in (
         "VIRTUAL_ENV",
         "PYTHONPATH",
@@ -388,7 +362,7 @@ def run_update(
         npm_config_proxy = url,
         npm_config_https_proxy = url,
         npm_config_noproxy = "127.0.0.1,localhost",
-        # Presence, not truthiness: otherwise the CLI reads a proxy default from PowerShell profiles.
+        # Presence stops the CLI reading a proxy default from PowerShell profiles.
         _UNSLOTH_PS_PROXY_DEFAULTS = "{}",
     )
     if os.environ.get("UNSLOTH_IDEMPOTENCY_STUDIO_HOME"):
@@ -456,7 +430,6 @@ def _digest(path: pathlib.Path) -> str | None:
 
 
 def _tree_state(root: pathlib.Path) -> dict | None:
-    """File count and newest mtime; cheap for 4000 files and moves when anything is rewritten."""
     if not root.is_dir():
         return None
     count = 0
@@ -509,11 +482,10 @@ def snapshot(venv_python: pathlib.Path) -> dict:
     manifest = None
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding = "utf-8"))
-        # The one key ALLOWED to move: a pass that correctly did nothing still finished.
+        # completed_at_ms is the one manifest key allowed to move.
         manifest.pop("completed_at_ms", None)
     state["manifest"] = manifest
 
-    # Byte for byte: the point of the prebuilt pre-checks is that they do not rewrite the marker.
     for marker in (
         "UNSLOTH_PREBUILT_INFO.json",
         "UNSLOTH_WHISPER_PREBUILT_INFO.json",
@@ -521,14 +493,12 @@ def snapshot(venv_python: pathlib.Path) -> dict:
         "UNSLOTH_NODE_PREBUILT_INFO.json",
     ):
         found = sorted(unsloth_home.glob(f"*/{marker}")) if unsloth_home.is_dir() else []
-        # The digest alone cannot see a rewrite with identical bytes; the mtime can.
         state[marker] = {
             str(p.relative_to(unsloth_home)): (_digest(p), p.stat().st_mtime_ns) for p in found
         }
 
     state["uv_cache_marker"] = _digest(studio_home / "cache" / "uv-cache-dir")
     state["no_torch_marker"] = (venv / ".unsloth-no-torch").is_file()
-    # A no-op update must not rewrite the HNSW probe marker.
     hnsw_marker = venv / ".unsloth-hnsw.json"
     state["hnsw_marker"] = (
         (_digest(hnsw_marker), hnsw_marker.stat().st_mtime_ns) if hnsw_marker.is_file() else None
@@ -557,13 +527,11 @@ def diff(before: dict, after: dict) -> list[str]:
 
 
 def expected_prebuilt_answers(log: str) -> int:
-    """Prebuilt answers expected: llama.cpp, whisper.cpp unless unpaired, audio.cpp if its installer ran."""
     return (1 if WHISPER_UNPAIRED.search(log) else 2) + (1 if AUDIO_CPP_STEP.search(log) else 0)
 
 
 @pytest.fixture(scope = "session")
 def settled(install, tmp_path_factory):
-    """A settling update, so anything the install left half-decided is decided first."""
     directory = tmp_path_factory.mktemp("idempotency")
     run = run_update(directory, "run1-settle")
     assert run.rc == 0, f"the first update failed:\n{run.log[-8000:]}"
@@ -579,7 +547,6 @@ def test_a_second_update_changes_nothing_on_disk(install, settled):
         f"  {key}:\n    before={before.get(key)!r}\n    after={after.get(key)!r}"
         for key in diff(before, after)
     )
-    # A download parked in an npm/uv cache leaves the snapshot alone.
     for host in PAYLOAD_HOSTS:
         assert run.connections_to(host) == 0, f"{host}: {run.report()}"
         assert run.bytes_from(host) == 0, f"{host}: {run.report()}"
@@ -587,12 +554,10 @@ def test_a_second_update_changes_nothing_on_disk(install, settled):
 
 
 def test_a_second_update_downloads_no_payload(install, settled):
-    """Timings miss refetches: on a warm cache, refetching three manifests still looks fast."""
     directory, _ = settled
     run = run_update(directory, "run3-network")
     assert run.rc == 0, run.log[-8000:]
     for host in PAYLOAD_HOSTS:
-        # Connections, not only bytes: a failed attempt is still a fetch the update decided to make.
         assert run.connections_to(host) == 0, (
             f"{host} was contacted {run.connections_to(host)} time(s) by an update with "
             f"nothing to do: {run.report()}"
@@ -605,11 +570,9 @@ def test_a_second_update_downloads_no_payload(install, settled):
 
 
 def test_a_second_local_update_reuses_everything_it_can(install, settled):
-    """--local always reruns the dependency pass, so it shows the bootstrap, sidecar and prebuilt skips."""
     directory, _ = settled
     run = run_update(directory, "run4-local", local = True)
     assert run.rc == 0, run.log[-8000:]
-    # The full message: several other steps end in the same suffix.
     assert "pip bootstrap (satisfied, skipped)" in run.log, (
         "the pip bootstrap reinstalled pip on a venv that already had one:\n" + run.log[-8000:]
     )
@@ -619,7 +582,6 @@ def test_a_second_local_update_reuses_everything_it_can(install, settled):
     assert run.log.count("sidecar current") == 3, (
         "a settled transformers sidecar was rebuilt:\n" + run.log[-8000:]
     )
-    # One line each from llama.cpp and whisper.cpp: a single match would let one re-validate.
     assert run.log.count("prebuilt up to date") >= expected_prebuilt_answers(run.log), (
         "a prebuilt was re-validated instead of answered from its marker:\n" + run.log[-8000:]
     )
@@ -628,21 +590,18 @@ def test_a_second_local_update_reuses_everything_it_can(install, settled):
         assert run.connections_to(host) == 0, f"{host}: {run.report()}"
         assert run.bytes_from(host) == 0, f"{host}: {run.report()}"
     assert_read_metadata_but_no_payload(run)
-    # uv resolves the zoo overlay's git ref through the API on --local.
     assert run.connections_to("api.github.com") <= MAX_API_GITHUB_LOCAL, run.report()
     assert run.connections_to("github.com") <= MAX_GITHUB_LOCAL, run.report()
 
 
 def test_the_desktop_update_path_keeps_a_verified_install_offline(install, settled):
-    """Offline update with UV_OFFLINE and a 403ing proxy must succeed with zero successful connections."""
     directory, before = settled
     run = run_update(directory, "run6-offline", local = False, offline = True, refuse = True)
     assert run.rc == 0, (
         "an update with nothing to do failed offline. That is the state a user on a "
         f"plane, or behind a corporate proxy, is in:\n{run.log[-8000:]}"
     )
-    # Invoke-RestMethod ignores HTTPS_PROXY, so Windows reaches PyPI: offline keep, up to date, or
-    # a newer release are all valid. The teeth: nothing passed the proxy, nothing on disk moved.
+    # Windows Invoke-RestMethod ignores HTTPS_PROXY, so it may still reach PyPI.
     assert (
         "keeping the verified install" in run.log
         or UPTODATE_MARKER.search(run.log)
@@ -650,9 +609,7 @@ def test_the_desktop_update_path_keeps_a_verified_install_offline(install, settl
     ), run.log[-8000:]
     assert run.connections == run.refused, run.report()
     if UPGRADE_MARKER in run.log:
-        # Windows reached PyPI and moved to its release (the checkout's version is not PyPI's, as between
-        # a version bump and its publish), so the disk moved by design. Restore the checkout first: the
-        # fault tests after this one expect the code under test.
+        # Restore first: later fault tests expect the code under test.
         restore = run_update(directory, "run6-restore", local = True)
         assert restore.rc == 0, restore.log[-8000:]
         _assert_install_working(install, before, same_distributions = False)
@@ -661,7 +618,6 @@ def test_the_desktop_update_path_keeps_a_verified_install_offline(install, settl
 
 
 def _replace_bytes(path: pathlib.Path, data: bytes) -> None:
-    """Write *data* to a NEW inode at *path*, so a hardlinked original is left alone."""
     path.unlink()
     path.write_bytes(data)
 
@@ -693,7 +649,7 @@ def test_a_truncated_sidecar_file_rebuilds_only_that_sidecar(install, settled):
     try:
         run = run_update(directory, "fault-sidecar", local = True)
         assert run.rc == 0, run.log[-8000:]
-        # Judged before the cleanup, which would restore the bytes and advance the mtime.
+        # Judge before cleanup, which would restore the bytes and advance the mtime.
         restored = victim.read_bytes() if victim.is_file() else b""
         assert restored != b"", "the update exited 0 and left the truncated sidecar file as it was"
         assert (
@@ -710,12 +666,10 @@ def test_a_truncated_sidecar_file_rebuilds_only_that_sidecar(install, settled):
 
 
 def test_a_deleted_manifest_re_runs_the_pass_and_changes_nothing(install, settled):
-    """The manifest is the only record of the last pass; without it every step re-runs and must find
-    its work done, leaving the venv identical."""
     directory, _ = settled
     manifest = install.parent.parent / "unsloth_install_manifest.json"
     saved = manifest.read_bytes()
-    # Baseline taken here: the fault tests before this one legitimately move records.
+    # Earlier fault tests legitimately move records.
     before = snapshot(install)
     manifest.unlink()
     try:
@@ -740,7 +694,6 @@ def test_a_deleted_manifest_re_runs_the_pass_and_changes_nothing(install, settle
 
 
 def test_a_missing_llama_binary_makes_the_marker_check_decline(install, settled):
-    """A missing llama-server must fail the marker check: the pre-check tests existence, not content."""
     directory, before = settled
     candidates = sorted(_unsloth_home().glob("llama.cpp/**/llama-server*"))
     victim = next((p for p in candidates if p.is_file() and p.stat().st_size > 1024), None)
@@ -748,7 +701,7 @@ def test_a_missing_llama_binary_makes_the_marker_check_decline(install, settled)
         pytest.skip("no llama.cpp prebuilt in this install")
     saved = victim.read_bytes()
     mode = victim.stat().st_mode
-    # The pre-check accepts EITHER path, so removing one leaves it answering from the other.
+    # The pre-check accepts EITHER path, so both must be removed.
     sibling = _unsloth_home() / "llama.cpp" / "llama-server"
     sibling_target = (
         os.readlink(sibling)
@@ -779,7 +732,6 @@ def test_a_missing_llama_binary_makes_the_marker_check_decline(install, settled)
 
 
 def test_the_manifest_records_the_evidence_the_next_run_needs(install, settled):
-    """Every skip depends on the manifest holding evidence; a pass recording none makes updates redo all."""
     _directory, _before = settled
     manifest_path = install.parent.parent / "unsloth_install_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding = "utf-8"))
@@ -795,9 +747,7 @@ def test_the_manifest_records_the_evidence_the_next_run_needs(install, settled):
 
 
 def _known_unmet_names(state: dict) -> set[str]:
-    """Unmet names recorded for this exact installed set; a record for another set is ignored."""
     manifest = state.get("manifest") or {}
-    # A record written against a different installed set says nothing about this one.
     digest = state.get("installed_index_digest")
     if not digest or manifest.get("known_unmet_index") != digest:
         return set()
@@ -816,9 +766,8 @@ def _dist_name(name: str) -> str:
 
 
 def _assert_same_distributions(before: dict, after: dict, message: str) -> None:
-    """A known_unmet dist may legitimately differ, since the last step resolving it decides its version."""
     torn = _known_unmet_names(before) & _known_unmet_names(after)
-    # Counter, not set: a duplicate dist-info for an exempted name must not be hidden.
+    # Counter, not set, so a duplicate dist-info for an exempted name is not hidden.
     before_names = collections.Counter(_dist_name(n) for n, _ in before["distributions"])
     after_names = collections.Counter(_dist_name(n) for n, _ in after["distributions"])
     assert (
@@ -830,8 +779,6 @@ def _assert_same_distributions(before: dict, after: dict, message: str) -> None:
 
 
 def test_full_deps_forces_every_step_and_still_changes_nothing(install, settled):
-    """The escape hatch. It must do the work -- no "(satisfied, skipped)" anywhere --
-    and arrive at the same venv, which is what makes the skips safe."""
     directory, before = settled
     env_backup = os.environ.get("UNSLOTH_STUDIO_FULL_DEPS")
     os.environ["UNSLOTH_STUDIO_FULL_DEPS"] = "1"
@@ -856,7 +803,6 @@ def test_full_deps_forces_every_step_and_still_changes_nothing(install, settled)
 
 
 def test_the_install_is_left_working(install, settled):
-    """Runs last; checks only same packages and a complete report, as fault cases move mtimes."""
     _directory, before = settled
     _assert_install_working(install, before)
 
@@ -867,7 +813,6 @@ def _assert_install_working(
     *,
     same_distributions: bool = True,
 ) -> None:
-    """After an upgrade only the checkout's own packages must match; transitive moves may stay."""
     after = snapshot(install)
     if same_distributions:
         _assert_same_distributions(before, after, "the install's packages changed")
@@ -877,7 +822,6 @@ def _assert_install_working(
         assert core(after["distributions"]), "the checkout's own packages are gone"
     assert after["manifest"] is not None
     verify_env = {**os.environ, "HOME": str(_home()), "USERPROFILE": str(_home())}
-    # The same root the measured runs used, or the CLI verifies a default one.
     if os.environ.get("UNSLOTH_IDEMPOTENCY_STUDIO_HOME"):
         verify_env["UNSLOTH_STUDIO_HOME"] = os.environ["UNSLOTH_IDEMPOTENCY_STUDIO_HOME"]
     verify = subprocess.run(
@@ -891,7 +835,6 @@ def _assert_install_working(
 
 
 def test_the_harness_measures_a_real_proxy(tmp_path):
-    """Exercises a refused CONNECT and an allowed one, since a silent proxy would pass every assertion."""
     import http.server
     import socket
     import threading
@@ -919,11 +862,9 @@ def test_the_harness_measures_a_real_proxy(tmp_path):
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({"http": url, "https": url})
         )
-        # A refused CONNECT is a URLError; urllib gets no tunnel to raise an HTTP status.
         with pytest.raises(urllib.error.URLError) as excinfo:
             opener.open("https://pypi.org/simple/", timeout = 30)
         assert "403" in str(excinfo.value)
-        # The proxy journals before answering, so only an in-flight write is absorbed.
         if not _wait_until(lambda: module.summary(str(log_path))["connections"] >= 1):
             pytest.fail(f"the proxy answered 403 but never journalled the connection: {log_path}")
         proxy = urlsplit(url)
@@ -965,31 +906,28 @@ def test_the_harness_measures_a_real_proxy(tmp_path):
     assert summary["by_host"]["pypi.org"]["bytes_down"] == 0
 
 
-# Last: this may be a real upgrade, so anything after would measure the released package.
+# Last: this may be a real upgrade, so later tests would measure the released package.
 
 
 def test_the_desktop_update_path_does_no_network_work(install, settled):
-    """Desktop update is judged only when its version check short-circuited; a real upgrade may fetch."""
     directory, _ = settled
     before = snapshot(install)
-    # Read BEFORE the run: after it the installed version may already be PyPI's.
+    # Read BEFORE the run, which may upgrade to PyPI's version.
     installed, latest = _installed_version(install), _pypi_latest()
     print(f"[idempotency] installed={installed!r} pypi={latest!r}", flush = True)
     run = run_update(directory, "run5-desktop", local = False)
     assert run.rc == 0, run.log[-8000:]
     took_fast_path = NO_WORK_MARKERS[0] in run.log
     if not took_fast_path:
-        # Restore the checkout first: later workflow steps expect the code under test.
+        # Restore first: later workflow steps expect the code under test.
         restore = run_update(directory, "run5-restore", local = True)
         assert restore.rc == 0, restore.log[-8000:]
         _assert_install_working(install, before, same_distributions = UPGRADE_MARKER not in run.log)
-        # Use the measured run's own log: a separate lookup can see another release.
         if UPGRADE_MARKER in run.log:
             pytest.skip(
                 "installed version is not PyPI's latest; the desktop no-op path was not taken"
             )
         if PYPI_UNREACHABLE_MARKER in run.log:
-            # Only the measured run's own lookup counts.
             pytest.skip("PyPI was unreachable; the desktop no-op path could not be judged")
         pytest.fail(
             f"the desktop update ran the dependency pass with unsloth {installed!r} installed "
@@ -1007,13 +945,11 @@ def test_the_desktop_update_path_does_no_network_work(install, settled):
     assert run.log.count("sidecar current") == 3, run.log[-8000:]
     assert run.connections_to("pypi.org") <= 2, run.report()
     assert run.connections_to("github.com") <= MAX_GITHUB_DESKTOP, run.report()
-    # Zero everywhere except macOS llama.cpp, which lacks the download-host fast path.
     assert run.connections_to("api.github.com") <= MAX_API_GITHUB_DESKTOP, run.report()
     assert_read_metadata_but_no_payload(run)
     assert diff(before, snapshot(install)) == []
 
 
-# Verbatim from the Update CI log on 2026-09-24, run between the two publishes.
 UNPAIRED_SH = (
     "  whisper.cpp    no compatible prebuilt (installed llama.cpp b11139-mix-a6922cc; whisper "
     "requires b11115-mix-a6922cc); curated whisper.cpp dictation is unavailable"
@@ -1025,7 +961,6 @@ def test_an_unpaired_whisper_release_lowers_the_count_to_llama_alone():
 
 
 def test_without_the_unpaired_line_both_prebuilts_must_answer():
-    # The count of two catches a whisper.cpp that re-validated or went missing.
     assert expected_prebuilt_answers("  llama.cpp      prebuilt up to date") == 2
 
 
@@ -1033,7 +968,6 @@ def test_an_installed_audio_cpp_owes_one_more_answer():
     log = "  llama.cpp      prebuilt up to date\n  whisper.cpp    prebuilt up to date\n"
     assert expected_prebuilt_answers(log + "  audio.cpp      prebuilt up to date\n") == 3
     assert expected_prebuilt_answers(log + "  audio.cpp      prebuilt installed\n") == 3
-    # "audio.cpp" inside another line (a path, a skip substep) is not its step line.
     assert expected_prebuilt_answers(log + "  [verbose] audio.cpp: install skipped\n") == 2
 
 
