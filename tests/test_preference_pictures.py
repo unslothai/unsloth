@@ -143,6 +143,11 @@ def test_a_picture_named_in_a_message_is_an_error():
         _refuse(VISION, data)
     with pytest.raises(ValueError, match = "`prompt` column"):
         _refuse(VISION, data.to_iterable_dataset())
+    text = [{"role": "user", "content": [{"type": "text", "text": "a"}]}]
+    rows = [{"prompt": text, "chosen": "b", "rejected": "c"}] * 250
+    _refuse(VISION, datasets.Dataset.from_list(rows))
+    with pytest.raises(ValueError, match = "`prompt` column"):
+        _refuse(VISION, datasets.Dataset.from_list([*rows, {**rows[0], "prompt": messages}]))
 
 
 def test_text_rows_and_text_models_still_train():
