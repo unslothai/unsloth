@@ -35,7 +35,7 @@ targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
 gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
-if four and not gpu:
+if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
@@ -67,8 +67,14 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
         assert bc.patch_block_compile(model)
     finally:
         torch.cuda.is_available, torch.compile = available, real
+gc_stats = {"checkpoint_calls": 0, "offloaded": 0, "restored": 0}
+if os.environ.get("TEST_UNSLOTH_GC"):  # Unsloth's checkpoint instead of torch's: on CPU ranks the loader leaves it off
+    sys.path.insert(0, os.path.join(os.environ["TEST_REPO"], "tests"))
+    from test_parallel_cp_compose_gloo import _install_unsloth_checkpoint
+    _install_unsloth_checkpoint(model, os.environ["TEST_UNSLOTH_GC"], gc_stats)
 packed = sum(type(p).__name__ == "Params4bit" and "experts" in n for n, p in model.named_parameters())
-grads, calls = {}, []
+grads, calls, cp_sizes = {}, [], [1]
+from unsloth.context_parallel import get_cp_manager
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
 class Record(TrainerCallback):
@@ -99,6 +105,7 @@ if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would chan
             module.input_layernorm.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
+trainer.model.register_forward_pre_hook(lambda *_: cp_sizes.append(getattr(get_cp_manager(), "size", 1)))
 from unsloth.utils import compile_counters
 before = compile_counters.snapshot()
 if os.environ.get("TEST_OFFLOAD_HOOKS") == "1":  # what the default checkpointing does on a GPU: a recompute gets new tensors
@@ -110,7 +117,7 @@ from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
-        loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
+        cp_size = max(cp_sizes), gc_stats = gc_stats, loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         calls = len(calls), packed = packed, memory = memory, compiled = compiled,
         blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
@@ -198,6 +205,7 @@ def _train(
     case,
     aux,
     gpus = "",
+    axis = "pp",
     **extra,
 ):
     from spawned_exit import rank_command
@@ -207,6 +215,7 @@ def _train(
         "UNSLOTH_FORCE_CPU",
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FSDP2",
+        "UNSLOTH_COMPILE_DISABLE",  # an earlier test's import of unsloth on a CPU leaves it at 1
     )
     env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     env.update(
@@ -225,7 +234,7 @@ def _train(
     if stages > 1:
         from tests._rendezvous_port import free_port
         env.update(
-            UNSLOTH_PARALLEL = f"pp={stages}",
+            UNSLOTH_PARALLEL = f"{axis}={stages}",
             MASTER_ADDR = "127.0.0.1",
             MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),
@@ -405,7 +414,10 @@ def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_pat
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
 @pytest.mark.parametrize("compile", ["eager", "block"])
 def test_the_default_run_is_supported(mode, memory, compile):
-    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}):
+    packed = {"packing": True}  # with block compile: no run yet, so those blocks train eager
+    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, packed):
+        if kw is packed and compile == "block":
+            continue
         kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
@@ -416,10 +428,10 @@ def test_what_no_run_covers_stays_refused():
     for kw in (
         {"pp": 4},
         {"compile": "block", "torch": (2, 12)},
+        {"compile": "block", "packing": True},
         {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"packing": True},
         {"tp": 2},
     ):
         caps, query = _query(**kw)

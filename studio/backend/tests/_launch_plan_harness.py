@@ -82,18 +82,6 @@ AMD_CARDS = {
     48: "AMD Radeon PRO W7900",
 }
 
-AMD_GFX = {
-    "RX 6700": "gfx1031",
-    "RX 7600": "gfx1102",
-    "RX 7700 XT": "gfx1101",
-    "RX 7900": "gfx1100",
-    "W7900": "gfx1100",
-    "8060S": "gfx1151",
-    "RX 9060 XT": "gfx1200",
-    "RX 9070 XT": "gfx1201",
-    "R9700": "gfx1201",
-}
-
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
 
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
@@ -202,6 +190,14 @@ PROFILES = {
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
     "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    "kvpre_r15_pins": {"preempt_lib": True, "kvres_lib": True, "pin_oi_lib": True},
+    "kvpre_rowfix": {"preempt_lib": True, "kvres_lib": True, "rowfix_lib": True},
+    "kvpre_rowfix_on": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "rowfix_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"},
+    },
     "kvpre_r15_off": {
         "preempt_lib": True,
         "kvres_lib": True,
@@ -217,6 +213,11 @@ PROFILES = {
         "preempt_lib": True,
         "kvres_lib": True,
         "extra_args": ["--kv-resident-seqs", "2"],
+    },
+    "kvpre_r15_user1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "1"],
     },
     # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
     "kvpre_r15_ram": {
@@ -236,16 +237,15 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv_resident_seqs", "0"],
     },
-    # Studio's opt-in: one resident window, most context for one user.
+    "kvpre_r15_auto": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "auto"},
+    },
     "kvpre_r15_opt1": {
         "preempt_lib": True,
         "kvres_lib": True,
         "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
-    },
-    "kvpre_r15_parklayout_off": {
-        "preempt_lib": True,
-        "kvres_lib": True,
-        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
     },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
@@ -599,6 +599,24 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+# Inkling 2 on Strix Halo with 128 and 64 GB of RAM and on an R9700, on a build that prices the banded reserve; _fa128: one that
+# also has the ROCm prompt kernels for it (_HIP_FA_128_BANDED_ENV).
+for _gb, _pool, _ram, _avail in ((128, 100575, 130000, 115836), (64, 48000, 64200, 57000)):
+    PROFILES[f"gfx1151_ink_{_gb}"] = {
+        "card": "AMD Radeon(TM) 8060S Graphics",
+        "total_mib": _pool,
+        "free_mib": _pool - 157,
+        "ram_mib": _ram,
+        "avail_mib": _avail,
+        "rocm_torch": "gfx1151",
+        "apu_pool_mib": (_pool - 157, _pool),
+        "large_apu": True,
+        "ink_banded_lib": "r15",
+        "disable_vision": True,
+    }
+PROFILES["r9700_ink"] = {"rocm_torch": "gfx1201", "ink_banded_lib": "r15", "disable_vision": True}
+for _n in ("gfx1151_ink_128", "gfx1151_ink_64", "r9700_ink"):
+    PROFILES[f"{_n}_fa128"] = {**PROFILES[_n], "hip_fa_128_lib": True}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -794,6 +812,7 @@ def cells(full = None):
     for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
     add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "qwen35_9b_q4kxl", 8, 4, 64, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for vram in (24, 32):
         add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
@@ -833,6 +852,7 @@ def cells(full = None):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -861,8 +881,8 @@ def cells(full = None):
             "kvpre_r15_ram",
             "kvpre_r15_ram_rec",
             "kvpre_r15_u0",
+            "kvpre_r15_auto",
             "kvpre_r15_opt1",
-            "kvpre_r15_parklayout_off",
         ):
             add("cuda-linux", model, 16, 4, 64, profile)
         # Host RAM that parks before the plan but not after the prompt cache is reserved.
@@ -875,6 +895,24 @@ def cells(full = None):
     ):
         for profile in ("kvpre_r15", "kvpre_r15_opt1"):
             add(group, model, vram, 4, 64, profile)
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "kvpre_r15_pins")
+    for profile in ("kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, profile)
+    for profile in ("kvpre_r15", "kvpre_r15_ram", "kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "qwen36_35b_a3b_q4kxl", 24, 4, 64, profile)
+    for profile in ("kvpre_r15", "kvpre_r15_ram"):
+        add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 32, "kvpre_r142_on")
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 16, "auto")
+    for model, vram, ram in (("gemma4_26b_a4b_q4kxl", 16, 32), ("muse_glimmer_q4kxl", 24, 16)):
+        for profile in (
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_opt1",
+            "kvpre_r15_user1",
+            "kvpre_r15_ram",
+        ):
+            add("cuda-linux", model, vram, 4, ram, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -1386,7 +1424,8 @@ def make_release_tools(bindir, system):
 
 
 def _amd_gfx(name):
-    return next((gfx for card, gfx in AMD_GFX.items() if card in name), None)
+    from utils.hardware.hardware import _GPU_NAME_GFX_TABLE
+    return next((gfx for card, gfx in _GPU_NAME_GFX_TABLE if re.search(card, name, re.I)), None)
 
 
 def release_marker(cell):
@@ -2068,6 +2107,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    if PROFILES[cell["profile"]].get("no_card"):
+        vendor, spec, total, free = "cpu", None, 0, 0
     if plans_release(cell):
         os.environ["LLAMA_SERVER_PATH"] = os.path.join(_TOOL_ROOT, "release", "llama-server")
     held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
@@ -2452,6 +2493,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 *_kvpre.KV_RESIDENT_SERVER_MARKERS,
                 *_kvpre.KV_RESIDENT_LIB_MARKERS,
             }
+        if prof.get("rowfix_lib"):
+            _kvpre_stub |= set(_kvpre.HYBRID_RESTORE_MARKERS)
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
     # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no
@@ -2541,6 +2584,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _pk_names or _pk_reads(
             d, g, name, *a, **k
         )
+    if prof.get("hip_fa_128_lib") and hasattr(L, "_HIP_FA_128_BANDED_ENV"):
+        _fa_reads, _fa_has = L._lib_reads_env, L._lib_has_bytes
+        _fa_names = (
+            L._HIP_FA_128_BANDED_ENV,
+            L._HIP_MOE_FFN_SITU_ENV,
+            L._HIP_PROMPT_GFX11_ENV,
+            L._HIP_MM_F32_ENV,
+            L._INKLING2_CAUSAL_SEQS_ENV,
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _fa_names or _fa_reads(
+            d, g, name, *a, **k
+        )
+        L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
+            d, g, m, *a, **k
+        )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("rocm_igpu"):
@@ -2559,6 +2617,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("apu_pool_mib"):
         B._get_gpu_memory_torch = staticmethod(lambda *x, **k: [(0, *prof["apu_pool_mib"])])
         B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {0})
+        if prof.get("large_apu"):
+            B._rocm_large_apu_gpu_ids = staticmethod(lambda: {0})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):

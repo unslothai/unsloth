@@ -166,6 +166,7 @@ class _BulkValues(list):
 
 
 _FAST_READER = []
+_NAME_MAP = []
 
 
 def _fast_reader_class():
@@ -242,8 +243,101 @@ class _GgufWithFastReader:
 
     GGUFReader = staticmethod(_open_reader)
 
+    @staticmethod
+    def dequantize(data, qtype):
+        from .gguf_fast_dequant import dequantize_fast
+        return dequantize_fast(data, qtype)
+
+    @staticmethod
+    def get_tensor_name_map(arch, n_blocks):
+        # transformers asks for the same map once per submodule; building it goes over every name of every block.
+        import gguf
+        if _NAME_MAP[:1] != [(arch, n_blocks)]:
+            _NAME_MAP[:] = (arch, n_blocks), gguf.get_tensor_name_map(arch, n_blocks)
+        return _NAME_MAP[1]
+
 
 _GGUF_VIEW = _GgufWithFastReader()
+
+
+class _NumpyWithoutSpareCopies:
+    """numpy for transformers' tensor loop, which copies every decoded tensor once more before torch takes it."""
+
+    def __getattr__(self, name):
+        import numpy as np
+        return getattr(np, name)
+
+    @staticmethod
+    def copy(array, *args, **kwargs):
+        import numpy as np
+        from .gguf_fast_dequant import HalfArray
+
+        if type(array) is HalfArray:
+            return array
+        owner = array
+        while isinstance(owner, np.ndarray) and owner.base is not None:
+            owner = owner.base
+        if (
+            args
+            or kwargs
+            or type(array) is not np.ndarray
+            or type(owner) is not np.ndarray  # a view of the memory-mapped file
+            or not array.flags.c_contiguous
+            or not array.flags.writeable
+        ):
+            return np.copy(array, *args, **kwargs)
+        return array
+
+
+_NUMPY_VIEW = _NumpyWithoutSpareCopies()
+
+
+class _TorchTakesHalfArrays:
+    """torch for transformers' tensor loop: `from_numpy` also takes values decoded straight to 16 bit."""
+
+    def __getattr__(self, name):
+        import torch
+        return getattr(torch, name)
+
+    @staticmethod
+    def from_numpy(array):
+        import torch
+        from .gguf_fast_dequant import HalfArray
+        return array.to_torch() if type(array) is HalfArray else torch.from_numpy(array)
+
+
+# These only reshape the large tensors; the others hand them to torch themselves (experts) or do sums on them.
+_PLAIN_PROCESSORS = frozenset(
+    (
+        "TensorProcessor",
+        "LlamaTensorProcessor",
+        "Gemma2TensorProcessor",
+        "NemotronTensorProcessor",
+        "Lfm2TensorProcessor",
+    )
+)
+
+
+class _Processors:
+    """transformers' table of tensor processors, asked once per load right before its loop."""
+
+    def __init__(self, table, dtype):
+        self.table, self.dtype = table, dtype
+
+    def __getattr__(self, name):
+        return getattr(self.table, name)
+
+    def get(
+        self,
+        architecture,
+        default = None,
+    ):
+        from .gguf_fast_dequant import _WANTED
+
+        found = self.table.get(architecture, default)
+        plain = getattr(found, "__name__", None) in _PLAIN_PROCESSORS
+        _WANTED.set(self.dtype if plain else None)
+        return found
 
 
 def _import_with_fast_reader(
@@ -253,7 +347,11 @@ def _import_with_fast_reader(
     fromlist = (),
     level = 0,
 ):
-    if name == "gguf" and level == 0 and fromlist and "GGUFReader" in fromlist:
+    if (
+        name == "gguf"
+        and level == 0
+        and ("GGUFReader" in (fromlist or ()) or "get_tensor_name_map" in (fromlist or ()))
+    ):
         return _GGUF_VIEW
     return builtins.__import__(name, globals, locals, fromlist, level)
 
@@ -263,8 +361,8 @@ _FAST_BUILTINS = None
 
 def fast_load_gguf_checkpoint(original):
     """`original` (transformers' load_gguf_checkpoint) running over FastGGUFReader, or None when it is not the
-    function this expects. Its body and module globals are the stock ones; only `from gguf import GGUFReader` and
-    `_gguf_parse_value` see the bulk fields."""
+    function this expects. Its body and module globals are the stock ones; only what it imports from gguf and
+    `_gguf_parse_value` (bulk fields) differ."""
     global _FAST_BUILTINS
     code = getattr(original, "__code__", None)
     if (
@@ -288,6 +386,22 @@ def fast_load_gguf_checkpoint(original):
         _FAST_BUILTINS["__import__"] = _import_with_fast_reader
 
     def load_gguf_checkpoint(*args, **kwargs):
+        from .gguf_fast_dequant import NeedsFloat32
+
+        dtype = kwargs.get("torch_dtype", args[3] if len(args) > 3 else None)
+        if dtype is not None:
+            try:
+                out = load(dtype, *args, **kwargs)
+                import torch
+                if not any(t.dtype == torch.uint16 for t in (out.get("tensors") or {}).values()):
+                    return out
+            except NeedsFloat32:
+                pass
+        return load(None, *args, **kwargs)
+
+    def load(dtype, /, *args, **kwargs):
+        from .gguf_fast_dequant import decode_to
+
         namespace = dict(original.__globals__)  # per call: later rebinds in the module are seen
         stock_parse = namespace["_gguf_parse_value"]
 
@@ -298,11 +412,27 @@ def fast_load_gguf_checkpoint(original):
 
         namespace["_gguf_parse_value"] = _gguf_parse_value
         namespace["__builtins__"] = _FAST_BUILTINS
+        if "np" in namespace:
+            namespace["np"] = _NUMPY_VIEW
+            if dtype is not None and "torch" in namespace and "TENSOR_PROCESSORS" in namespace:
+                namespace["torch"] = _TorchTakesHalfArrays()
+                namespace["TENSOR_PROCESSORS"] = _Processors(namespace["TENSOR_PROCESSORS"], dtype)
+        names = namespace.get("get_gguf_hf_weights_map")
+        if type(names) is types.FunctionType and names.__globals__ is original.__globals__:
+            # It calls itself by name: in this namespace that is this copy, whose imports are the ones above.
+            namespace["get_gguf_hf_weights_map"] = copied = types.FunctionType(
+                names.__code__, namespace, names.__name__, names.__defaults__, names.__closure__
+            )
+            copied.__kwdefaults__ = names.__kwdefaults__
         function = types.FunctionType(
             code, namespace, code.co_name, original.__defaults__, original.__closure__
         )
         function.__kwdefaults__ = original.__kwdefaults__
-        return function(*args, **kwargs)
+        try:
+            with decode_to(None):
+                return function(*args, **kwargs)
+        finally:
+            _NAME_MAP.clear()
 
     load_gguf_checkpoint.__wrapped__ = original
     return load_gguf_checkpoint

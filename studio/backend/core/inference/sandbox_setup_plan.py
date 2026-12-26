@@ -136,7 +136,17 @@ def _running_as_root() -> bool:
 
 def manual_command(steps) -> str:
     prefix = "" if _running_as_root() else "sudo "
-    return " && ".join(f"{prefix}{shlex.join(step)}" for step in steps)
+    text = ""
+    for step in steps:
+        text += f"{prefix}{shlex.join(step)}" + ("; " if refreshes_package_lists(step) else " && ")
+    return text.removesuffix(" && ").removesuffix("; ")
+
+
+def refreshes_package_lists(step) -> bool:
+    """apt-get update: it also fails for one broken extra repository, while the install after it still works."""
+    return (
+        [os.path.basename(step[-2]), step[-1]] == ["apt-get", "update"] if len(step) > 1 else False
+    )
 
 
 def trusted_system_binary(name: str) -> str | None:
@@ -308,6 +318,8 @@ def _linux_plan() -> SetupPlan:
     steps: list[tuple[str, ...]] = []
     if bwrap_missing:
         steps.extend(_INSTALL_STEPS[manager])
+        if manager == "pacman" and os_sandbox.pacman_lists_missing():
+            steps = [("pacman", "-Sy", *step[2:]) for step in steps]
     blocked = _apparmor_restricts_userns() and (
         bwrap_missing or os_sandbox._linux_userns_blocked_by_apparmor()
     )

@@ -166,7 +166,6 @@ def _h3_video_default_gate():
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = bool(fields["loras"].default),
         capability = h3.cuda_capability("cuda:0"),
     )
     accepted = inspect.signature(h3.h3_int8_load_gate).parameters
@@ -880,6 +879,10 @@ CAPABILITY_TABLES = {
     "diffusion_convrot_hosted.py:_DEFAULT_CAPABILITIES": (
         [(12, 1)],
         "Krea-2-Turbo hosted INT8, 12 prompts, 1024 px, LPIPS to bf16 and s per picture, as published / rotated: RTX Spark 0.188 / 0.074 and 20.8 / 9.5 s; RTX 3090 stays off with 0.162 / 0.099, 6.23 / 6.44 s and 8 s more load; RTX 40 and 50 not measured",
+    ),
+    "diffusion_int8_lora_columns.py:CAPS": (
+        [(8, 9)],
+        "FLUX.3 klein INT8 with one rank 32 LoRA, 1024 px, 16 steps, s per picture, LoRA as its own products / as INT8 columns: RTX 4070 Ti Super 4.2 / 3.3, RTX 4090 2.31 / 1.80; other cards not measured, so they keep their path (#26434)",
     ),
     "diffusion_int8_cutlass.py:_SETTLED": (
         [(8, 6)],
