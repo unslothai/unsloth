@@ -10979,9 +10979,6 @@ def _prepare_tool_launch(
         plan = dataclasses.replace(plan, requested_mode = "required")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
-        if folder_sandboxed:
-            # The sandbox puts HOME and model cache mounts in the user's repo.
-            _git_ignore_untracked(plan.workdir, (".cache",))
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Without setsid, timeout cleanup could kill the server's process group.
             logger.warning(
@@ -24918,12 +24915,14 @@ _TOOL_CACHE_DIRS = (
 )
 
 
-def _git_ignore_untracked(workdir: str, names: "tuple[str, ...]") -> None:
+def _hide_tool_caches(token: dict) -> None:
+    if not _is_user_project_folder(token.get("linked_session"), token["workdir"]):
+        return
     from core import project_git
 
-    root = os.path.realpath(workdir)
+    root = os.path.realpath(token["workdir"])
     found = []
-    for name in names:
+    for name in _TOOL_CACHE_DIRS:
         directory = os.path.join(root, *name.split("/"))
         if (
             os.path.isdir(directory)
@@ -24939,12 +24938,6 @@ def _git_ignore_untracked(workdir: str, names: "tuple[str, ...]") -> None:
         return
     for name in untracked:
         _git_ignore_dir(os.path.join(root, *name.split("/")))
-
-
-def _hide_tool_caches(token: dict) -> None:
-    # Asked again after the call: the folder can have been moved, and another put in its place.
-    if _is_user_project_folder(token.get("linked_session"), token["workdir"]):
-        _git_ignore_untracked(token["workdir"], _TOOL_CACHE_DIRS)
 
 
 def _install_attachment_copy(workdir: str, relative: str, source: Path) -> None:

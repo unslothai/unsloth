@@ -1106,28 +1106,17 @@ def test_a_sandboxed_users_folder_cannot_read_outside_it(env, repo_parent):
     platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
 )
 def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
-    import subprocess
     from core.inference import os_sandbox
 
-    if not os_sandbox.capability_snapshot().available or not shutil.which("git"):
-        pytest.skip("needs the OS sandbox and git on this host")
-    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
-    subprocess.run([*git, "init", "-q"], cwd = env.repo, check = True)
-    subprocess.run([*git, "add", "main.py"], cwd = env.repo, check = True)
-    subprocess.run([*git, "commit", "-qm", "init"], cwd = env.repo, check = True)
-    _use_repo(env)
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip(reason = "needs the OS sandbox on this host")
+    _git_repo(env)
     _keep_sandbox(env)
-    code = "import os; p = os.path.expanduser('~/.cache/pip'); os.makedirs(p); open(p + '/x', 'w').write('x')"
-    env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
-    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
-    status = subprocess.run(
-        ["git", "status", "--porcelain", "--untracked-files=all"],
-        cwd = env.repo,
-        capture_output = True,
-        text = True,
-        check = True,
-    ).stdout
-    assert ".cache" not in status
+    _write_from_a_tool(env, "python", ".cache/routes.json", ".cache/pip/x")
+    _write_from_a_tool(env, "terminal", ".cache/matplotlib/y")
+    assert (env.repo / ".cache/pip/x").is_file()
+    assert (env.repo / ".cache/matplotlib/y").is_file()
+    assert _uncommitted(env) == [".cache/routes.json"]
 
 
 def _git(env, *args):
@@ -1137,7 +1126,7 @@ def _git(env, *args):
 
 def _git_repo(env, *own):
     if not shutil.which("git"):
-        pytest.skip("requires git")
+        pytest.skip(reason = "requires a Git repository")
     for name in own:
         (env.repo / name).parent.mkdir(parents = True, exist_ok = True)
         (env.repo / name).write_text("own")
@@ -1154,7 +1143,7 @@ def _uncommitted(env):
 
 def _write_from_a_tool(env, kind, *names, **options):
     if kind == "terminal" and sys.platform == "win32":
-        pytest.skip("the Terminal command uses a POSIX shell")
+        pytest.skip(reason = "the Terminal command uses a POSIX shell")
     if kind == "terminal":
         lines = [f'mkdir -p "$(dirname "$HOME/{name}")"; echo x > "$HOME/{name}"' for name in names]
         args = {"command": "; ".join(lines)}
@@ -1217,7 +1206,7 @@ def test_a_cache_folder_of_the_users_own_keeps_its_place_in_the_commit(env, kind
 )
 def test_new_files_in_a_folder_the_project_commits_are_listed(env, folder):
     _git_repo(env, f"{folder}/own.tgz")
-    _write_from_a_tool(env, "terminal", f"{folder}/new.tgz", ".cache/pip/x")
+    _write_from_a_tool(env, "python", f"{folder}/new.tgz", ".cache/pip/x")
     assert _uncommitted(env) == [f"{folder}/new.tgz"]
 
 
@@ -1240,7 +1229,7 @@ def test_a_cache_folder_a_command_brings_in_is_listed(env):
 )
 def test_a_new_file_the_user_asked_for_is_listed(env, name):
     _git_repo(env)
-    _write_from_a_tool(env, "terminal", name)
+    _write_from_a_tool(env, "python", name)
     assert _uncommitted(env) == [name]
 
 
@@ -1281,7 +1270,7 @@ def test_a_cache_folder_linked_from_elsewhere_is_left_alone(env, tmp_path):
     try:
         (env.repo / ".cache").symlink_to(elsewhere, target_is_directory = True)
     except OSError:
-        pytest.skip("symlinks unavailable")
+        pytest.skip(reason = "creating directory symlinks is unavailable")
     _write_from_a_tool(env, "python", "chart.png")
     assert not (elsewhere / "pip" / ".gitignore").exists()
 
