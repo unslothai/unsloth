@@ -3549,8 +3549,9 @@ def _shared_gpu_flags(
         return ()
     if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
         return ()
-    # Under Windows sd.cpp times flash attention at each start and may turn it off, which takes 4 GB more at 1024 px.
-    attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if sys.platform == "win32" else ()
+    # On Vulkan sd.cpp times flash attention at each start and may turn it off, which takes 4 GB more at 1024 px.
+    vulkan = binary_accelerator(binary) == "vulkan"
+    attention = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) if vulkan else ()
     if small_windows_radeon_pc():
         # The GPU's part never holds everything there, and a mapped file counts beside the copy the GPU holds.
         logger.info(

@@ -208,6 +208,7 @@ def engine_host(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_mmap_keeps_cpu_repack", lambda _binary: True)
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda *_a: True)
     monkeypatch.setattr(sd_cpp_args, "sd_cpp_vae_tile_size_in_pixels", lambda _binary: True)
+    monkeypatch.setattr(sd_cpp_backend, "binary_accelerator", lambda _binary: "vulkan")
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     sizes = {"diffusion_model": 2484, "llm": 7678, "vae": 160}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
@@ -237,7 +238,7 @@ def engine_host(monkeypatch, tmp_path):
     return flags
 
 
-SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap")
+SHARED = ("--clip-on-cpu", "--params-backend", "te=cpu", "--mmap", "--diffusion-fa")
 WINDOWS = ("--clip-on-cpu", "--params-backend", "te=cpu", "--diffusion-fa")
 
 
@@ -262,7 +263,7 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
         assert engine_host(13000) == WINDOWS + _tile(256)
         assert engine_host(16466) == WINDOWS + _tile(1024)
     else:
-        assert engine_host(13000) == SHARED + WINDOWS[3:] + _tile(256)
+        assert engine_host(13000) == SHARED + _tile(256)
         assert engine_host(16466) == ()
 
 
@@ -272,6 +273,11 @@ def test_a_shared_gpu_short_of_ram_reads_the_text_encoder_from_its_file(engine_h
     assert engine_host(16466) == ()
     assert engine_host(16465) == SHARED + _tile(1024)
     assert engine_host(None) == ()
+
+
+def test_the_rocm_build_always_has_flash_attention(engine_host, monkeypatch):
+    monkeypatch.setattr(sd_cpp_backend, "binary_accelerator", lambda _binary: "rocm")
+    assert engine_host(11000) == SHARED[:-1] + _tile(1024)
 
 
 def test_the_processor_fallback_drops_them():
