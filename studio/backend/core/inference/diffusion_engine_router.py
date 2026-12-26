@@ -721,12 +721,17 @@ def get_active_diffusion_engine() -> Any:
 # (module, singleton attribute) of every image engine, read from sys.modules only.
 _ENGINE_SINGLETONS = (
     ("core.inference.diffusion", "_diffusion_backend"),
+    ("core.inference.diffusion_worker", "_worker_backend"),
     ("core.inference.sd_cpp_backend", "_sd_cpp_backend"),
     ("core.inference.mlx_diffusion_backend", "_mlx_diffusion_backend"),
 )
 
 
 def _engine_serves_account(engine: Any, account_id: str) -> bool:
+    # The image worker's proxy: its queues are keyed by live events, which stay in the child.
+    remote = getattr(type(engine), "serves_account", None)
+    if remote is not None:
+        return remote(engine, account_id)
     if getattr(engine, "_active_generate_account", None) == account_id:
         return True
     lanes = getattr(engine, "_replica_backends", None)

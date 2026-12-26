@@ -6306,7 +6306,7 @@ def _evictable_before_video_load_mib(target: Any) -> int:
 
     from . import model_slots
     from .gpu_arbiter import DIFFUSION, physical_gpu_ids
-    from .gpu_residency import media_owner_held_mib
+    from .gpu_residency import image_worker, media_owner_held_mib
     from .media_keepwarm import engine_if_imported
 
     ordinal = _target_ordinal(target)
@@ -6320,8 +6320,15 @@ def _evictable_before_video_load_mib(target: Any) -> int:
         held = [llama.gpu_footprint_gb() or {} for llama in llamas]
         chat = sum(gpus.get(card, 0) for gpus in held for card in cards) * 1024
     # Image loads are priced only while several models may stay loaded: by default nothing is on record, so measure.
-    pipe = getattr(getattr(engine_if_imported(DIFFUSION), "_state", None), "pipe", None)
-    image = media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)
+    engine = engine_if_imported(DIFFUSION)
+    pipe = getattr(getattr(engine, "_state", None), "pipe", None)
+    worker = image_worker(engine)
+    if worker is not None:
+        image = worker.worker_memory(ordinal)["device_mib"]
+    else:
+        image = (
+            media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)
+        )
     return int(chat) + int(image or 0)
 
 

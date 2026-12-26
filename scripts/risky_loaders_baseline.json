@@ -211,6 +211,54 @@
       "reason": "Module names come from fixed in-file torchao tables."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 4,
+      "reason": "Module names come from this file's _SERVER_CALLS table, from the core.inference.diffusion* modules the server already has loaded, or from the worker target the server puts on the command line; never from a model, request or download."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "448503bc9bbcab88",
+      "count": 1,
+      "reason": "Runs in the image worker on the answer of the Studio server that started it, read from its own stdin pipe."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "46b41d45d6fa9d57",
+      "count": 1,
+      "reason": "An exception pickled by the other end of the pipe between the Studio server and the image worker it started."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "974ff7bc113eb9e9",
+      "count": 1,
+      "reason": "Reads back the bytes pickled on the line above, to check that the exception survives the trip."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "e03beda98d2e3cc7",
+      "count": 3,
+      "reason": "Frames between the Studio server and the image worker it started, over that process's own stdin and stdout pipes."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_worker.py",
+      "rule": "unsafe-deserialize",
+      "sink": "pickle.loads",
+      "digest": "f30b4d09751eb5a0",
+      "count": 1,
+      "reason": "The result of a backend call, pickled by the image worker this server started and read from its stdout pipe."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_zimage_fused.py",
       "rule": "dynamic-import",
       "sink": "import_module",

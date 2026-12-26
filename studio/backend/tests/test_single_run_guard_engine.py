@@ -108,6 +108,7 @@ def test_the_batch_race_is_never_reached_from_a_render():
     assert set(callers) <= {
         ("routes/inference.py", "images_batching_race"),
         ("core/inference/diffusion.py", "idle_batch_race"),
+        ("core/inference/diffusion_worker.py", "batch_race"),  # forwards the route's call
     }, callers
 
 

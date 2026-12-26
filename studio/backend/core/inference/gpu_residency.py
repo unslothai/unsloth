@@ -125,35 +125,50 @@ def media_unallocated_mib() -> dict[int, int]:
     try:
         held: dict[int, int] = {}
         idle: dict[int, int] = {}
+        images: dict[int, int] = {}
         for owner, need in _media_records().items():
             loading = _media_busy(owner)[0]
             for gpu, mib in need.items():
                 if loading:
                     held[gpu] = held.get(gpu, 0) + int(mib)
                 else:
-                    idle[gpu] = idle.get(gpu, 0) + int(getattr(need, "headroom_mib", 0))
+                    headroom = int(getattr(need, "headroom_mib", 0))
+                    idle[gpu] = idle.get(gpu, 0) + headroom
+                    if owner == arb.DIFFUSION:
+                        images[gpu] = headroom
         for gpu, mib in idle.items():
-            held[gpu] = held.get(gpu, 0) + mib - idle_cache_credit_mib(gpu, mib)
+            credit = idle_cache_credit_mib(gpu, mib, images.get(gpu, 0))
+            held[gpu] = held.get(gpu, 0) + mib - credit
         return held
     except Exception as exc:  # noqa: BLE001
         logger.warning("gpu_residency: could not price the resident media models: %s", exc)
         return {}
 
 
-def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
+def idle_cache_credit_mib(
+    gpu: int,
+    idle_headroom_mib: int,
+    image_mib: int = 0,
+) -> int:
     """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    ``image_mib`` of it is the image model's: in the worker process, only that process's cache serves it.
     CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
     if idle_headroom_mib <= 0:
         return 0
     torch = sys.modules.get("torch")
     try:
-        if torch is None or not torch.cuda.is_initialized():
-            return 0
-        from core.inference.diffusion_memory import cuda_reusable_cache_bytes
-        cached_mib = cuda_reusable_cache_bytes(_ordinal_for_physical(gpu)) // (1024 * 1024)
+        ordinal, cached = _ordinal_for_physical(gpu), 0
+        if torch is not None and torch.cuda.is_initialized():
+            from core.inference.diffusion_memory import cuda_reusable_cache_bytes
+            cached = cuda_reusable_cache_bytes(ordinal)
+        cached_mib, credit = cached // (1024 * 1024), 0
+        worker = _image_worker() if image_mib > 0 else None
+        if worker is not None:
+            credit = min(int(image_mib), worker.worker_memory(ordinal)["reusable_cache_mib"])
+            idle_headroom_mib -= image_mib
     except Exception:  # noqa: BLE001
         return 0
-    return max(0, min(int(idle_headroom_mib), int(cached_mib)))
+    return credit + max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
 def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
@@ -169,9 +184,12 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
         other = arb.VIDEO if owner == arb.DIFFUSION else arb.DIFFUSION
         if other in held:
             from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
+
             total += pipeline_host_mib(_media_pipe(other))
             if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
+            if other == arb.DIFFUSION:
+                total += _worker_host_mib()
         if owner == arb.DIFFUSION:
             # An idle H3 server ends as well when an image model loads.
             return total + server_host_mib({*held, owner}, idle_h3 = True)
@@ -202,8 +220,10 @@ def _media_load_frees_host_mib() -> int:
     try:
         own = _media_pipe(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
         others = outgoing_host_mib(own)
-        if own is None or current_policy() != "off":
+        if current_policy() != "off":
             return others
+        if own is None:
+            return others + _worker_host_mib()
         from core.inference.diffusion_memory import pipeline_host_mib
 
         return others + pipeline_host_mib(own)
@@ -239,6 +259,8 @@ def media_load_frees_vram_mib() -> dict[int, int]:
                     add(llama.gpu_footprint_gb(), 1024)
         if any(owner in held for owner in MEDIA_OWNERS):
             add(_own_cuda_mib())
+        if arb.DIFFUSION in held:
+            add(_worker_cuda_mib())
         for owner in MEDIA_OWNERS:
             state = getattr(_media_engine(owner), "_state", None) if owner in held else None
             server = getattr(state, "server", None)
@@ -272,13 +294,25 @@ def _own_cuda_mib() -> dict[int, int]:
     }
 
 
+def _worker_cuda_mib() -> dict[int, int]:
+    """``_own_cuda_mib`` of the image worker process."""
+    worker = _image_worker()
+    if worker is None:
+        return {}
+    from utils.hardware import hardware as hw
+
+    reserved = worker.worker_memory()["reserved_bytes"]
+    return {int(card): held >> 20 for card, held in zip(hw.get_parent_visible_gpu_ids(), reserved)}
+
+
 def outgoing_server_host_bytes() -> int:
     """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
     at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
     added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
     alone = current_policy() == "off"
     try:
-        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
+        servers = server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())})
+        return (servers + (_worker_host_mib() if alone else 0)) << 20
     except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
         return 0
@@ -286,6 +320,24 @@ def outgoing_server_host_bytes() -> int:
 
 def _media_pipe(owner: str) -> Any:
     return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
+
+
+def _worker_host_mib() -> int:
+    """Host RAM of an image model loaded in the worker process, where ``_media_pipe`` cannot reach it."""
+    worker = _image_worker() if arb.DIFFUSION in arb.residents() else None
+    return 0 if worker is None else worker.worker_memory()["host_mib"]
+
+
+def _image_worker() -> Any:
+    return image_worker(_media_engine(arb.DIFFUSION))
+
+
+def image_worker(engine: Any) -> Any:
+    """The image ``engine`` when it runs in the worker process, else None."""
+    # Automatic MLX routing wraps the engine that serves.
+    if hasattr(type(engine), "_primary"):
+        engine = engine._primary()
+    return engine if hasattr(type(engine), "worker_memory") else None
 
 
 def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
@@ -1247,7 +1299,12 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         idle = sum(
             int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )
-        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle))
+        image = sum(
+            int(getattr(need, "headroom_mib", 0))
+            for name, need in others
+            if name == arb.DIFFUSION and name not in loading
+        )
+        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle, image))
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)

@@ -147,6 +147,12 @@ def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
         "diffusion": ns(
             _diffusion_backend = ns(_state = ns(repo_id = "image/dit", base_repo = "image/base"))
         ),
+        "diffusion_worker": ns(
+            _worker_backend = ns(
+                status = lambda: {"repo_id": "worker/dit", "base_repo": "worker/base"},
+                loading_repo_ids = lambda: ("worker/next",),
+            )
+        ),
         "video": ns(_backend = ns(_state = None, loaded_repo_ids = lambda: 1 / 0)),
     }
     for name, module in engines.items():
@@ -159,6 +165,9 @@ def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
         "sd/vae",
         "image/dit",
         "image/base",
+        "worker/dit",
+        "worker/base",
+        "worker/next",
     ]
     for index, repo in enumerate(held):
         pc.add(repo, f"held{index}", 40)

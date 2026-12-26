@@ -25371,6 +25371,11 @@ _diffusion_backend_lock = threading.RLock()
 
 
 def get_diffusion_backend() -> DiffusionBackend:
+    from core.inference.diffusion_worker import worker_enabled
+
+    if worker_enabled():
+        from core.inference.diffusion_worker import get_diffusion_worker_backend
+        return get_diffusion_worker_backend()
     global _diffusion_backend
     if _diffusion_backend is None:
         # Polls build it from worker threads; two cold callers must not each construct one.
@@ -25383,11 +25388,13 @@ def get_diffusion_backend() -> DiffusionBackend:
 def generation_in_flight() -> bool:
     """Read the active-generation marker without constructing or locking the backend."""
     backend = _diffusion_backend
-    if backend is None:
-        return False
-    pool = getattr(backend, "_card_replica_pool", None)
-    return (
-        backend._gen is not None
-        or bool(getattr(backend, "_replica_generate_cancels", None))
-        or bool(pool is not None and pool.has_waiting())
-    )
+    if backend is not None:
+        pool = getattr(backend, "_card_replica_pool", None)
+        if (
+            backend._gen is not None
+            or bool(getattr(backend, "_replica_generate_cancels", None))
+            or bool(pool is not None and pool.has_waiting())
+        ):
+            return True
+    worker = sys.modules.get("core.inference.diffusion_worker")
+    return worker is not None and worker.generation_in_flight()

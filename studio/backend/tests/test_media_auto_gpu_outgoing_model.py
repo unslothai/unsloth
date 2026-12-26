@@ -112,6 +112,21 @@ def test_the_next_model_stays_on_the_big_card(pc, owner, gib):
     assert _picked() == BIG
 
 
+def test_an_image_model_in_the_worker_process_counts_too(pc):
+    class Worker:
+        _state = None
+
+        def worker_memory(self):
+            return {"reserved_bytes": [int(19.6 * GIB), 0]}
+
+    pc.used[BIG] += 19.6
+    pc.engines[arb.DIFFUSION] = Worker()
+    assert _picked() == SMALL  # held by nobody
+    arb._owner = arb.DIFFUSION
+    arb._residents[arb.DIFFUSION] = None
+    assert _picked() == BIG
+
+
 def test_a_chat_model_that_leaves_does_not_send_the_load_to_the_small_card(pc):
     _chat(pc, BIG, 18.0)
     assert _picked() == BIG

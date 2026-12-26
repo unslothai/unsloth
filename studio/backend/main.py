@@ -1371,6 +1371,13 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(shutdown_decisions)
 
+    _diffusion_worker = sys.modules.get("core.inference.diffusion_worker")
+    if _diffusion_worker is not None:
+        try:
+            await asyncio.to_thread(_diffusion_worker.shutdown_diffusion_worker)
+        except Exception as exc:
+            _lifespan_log.warning("image worker shutdown failed: %s", exc)
+
     try:
         from core.inference.tool_tasks import stop_all as _stop_tool_tasks
         await asyncio.to_thread(_stop_tool_tasks)
