@@ -255,11 +255,13 @@ def test_grpo_trains_on_cpu(tmp_path):
     ).train()
 
 
-def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path):
+def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path, monkeypatch):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM, Trainer
     from unsloth import FastModel
 
+    # FastModel replaces this for the whole process: put it back for the tests that read the original.
+    monkeypatch.setattr(Trainer, "get_batch_samples", Trainer.get_batch_samples)
     base = str(tmp_path / "base")
     adapter = str(tmp_path / "adapter")
     config = Qwen2Config(
