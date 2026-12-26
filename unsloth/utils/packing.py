@@ -1004,13 +1004,19 @@ def packed_rows_keep_window(model) -> bool:
 
 def _flash_takes_window(config, device, dtype) -> bool:
     """Without flash attention each long document needs its own mask, not measured faster than a padded batch."""
-    if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
-        # gpt-oss was measured faster over flex attention too, but ROCm would compile again for every new length.
-        return torch.version.hip is None
-    from .attention_dispatch import _torch_varlen_takes
-
     if not torch.backends.cuda.flash_sdp_enabled():
         return False
+    if getattr(config, "model_type", None) in _OWN_ATTENTION_MODEL_TYPES:
+        # gpt-oss was measured faster over flex attention too, but only in bfloat16 on NVIDIA cards that have flash
+        # attention. ROCm would compile again for every new length.
+        return (
+            device.type == "cuda"
+            and torch.version.hip is None
+            and dtype == torch.bfloat16
+            and torch.cuda.get_device_capability(device)[0] >= 8
+        )
+    from .attention_dispatch import _torch_varlen_takes
+
     head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
     query = torch.empty(1, 2, 1, head_dim, device = device, dtype = dtype)
     key = query[:, :1]

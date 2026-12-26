@@ -368,11 +368,38 @@ def test_gpt_oss_that_mixes_documents_only_in_training_keeps_long_rows_padded(
     assert model._unsloth_packed_rows_keep_window is False
 
 
-def test_gpt_oss_stays_padded_on_rocm(packing_module, monkeypatch):
-    monkeypatch.setattr(torch.version, "hip", "7.0")
-    model = _tiny("gpt_oss", impl = "eager")
+@pytest.mark.parametrize(
+    "card, packs",
+    [
+        ({}, True),
+        ({"dtype": torch.float16}, False),
+        ({"capability": (7, 5)}, False),
+        ({"dtype": torch.float16, "capability": (7, 5)}, False),
+        ({"flash": False}, False),
+        ({"hip": "7.0"}, False),
+    ],
+    ids = ["bf16 and flash", "float16", "bf16 without flash", "T4", "flash off", "ROCm"],
+)
+def test_gpt_oss_packs_long_rows_only_on_cards_where_it_was_measured(
+    card, packs, packing_module, monkeypatch
+):
+    monkeypatch.setattr(torch.version, "hip", card.get("hip"))
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda *args: card.get("capability", (8, 6))
+    )
+    monkeypatch.setattr(torch.backends.cuda, "flash_sdp_enabled", lambda: card.get("flash", True))
+    packing, model = _packing(), _tiny("gpt_oss", impl = "eager")
+    dtype = card.get("dtype", torch.bfloat16)
+    assert packing._flash_takes_window(model.config, torch.device("cuda:0"), dtype) is packs
+    # The whole way: only the card is pretended, the check of the window runs on the CPU.
+    takes = packing._flash_takes_window
+    monkeypatch.setattr(
+        packing,
+        "_flash_takes_window",
+        lambda config, *args: takes(config, torch.device("cuda:0"), dtype),
+    )
     _namespace()[HELPER](_trainer(), model)
-    assert model._unsloth_packed_rows_keep_window is False
+    assert model._unsloth_packed_rows_keep_window == ("eager" if packs else False)
 
 
 @pytest.mark.parametrize("impl, longest", [("flex_attention", 37), ("sdpa", 180)])
