@@ -71,6 +71,16 @@ def test_programs_beside_a_moe_cost_no_context_slot_or_drafter(plans, model, hel
     assert _drafts(beside) == _drafts(empty)
 
 
+@pytest.mark.parametrize("model", SPILLS)
+@pytest.mark.parametrize("held", HELD)
+def test_prompts_leave_the_memory_of_other_programs_alone(plans, model, held):
+    env = plans[_cid(model, held)][0]["env_added"]
+    limits = [env.get(L._LM_POOL_ENV), env.get(L._LM_GROW_FLOOR_ENV)]
+    _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
+    others = free - (total - held)
+    assert limits == ([str(others + 384), str(others + 512)] if held else [None, None])
+
+
 @pytest.mark.parametrize("held", HELD)
 @pytest.mark.parametrize("ram", [32, 64])
 def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
@@ -105,3 +115,15 @@ def test_programs_beside_a_model_do_not_make_a_smaller_card(free, others, seen):
     backend = L.LlamaCppBackend.__new__(L.LlamaCppBackend)
     backend._detected_gpu_free_mib, backend._amd_others_fit_mib = free, others
     assert backend._card_class_free_mib() == seen
+
+
+def test_prompt_limits_keep_what_a_launch_or_the_user_asks_for(monkeypatch):
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
+    pool, floor = L._LM_POOL_ENV, L._LM_GROW_FLOOR_ENV
+    room = L._prompt_room_beside_others_env
+    assert room({}, 1500, 16304, None) == {pool: "1884", floor: "2012"}
+    assert room({}, 1500, 12272, None) == {pool: "1884"}
+    assert room({pool: "1884", floor: "2012"}, 1500, 16304, None) == {}
+    assert room({pool: "320"}, 1500, 12272, None) == {pool: "1884"}
+    monkeypatch.setenv(pool, "64")
+    assert room({}, 1500, 12272, None) == {}

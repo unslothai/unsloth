@@ -16458,6 +16458,32 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+_LM_POOL_ENV = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
+# llama.cpp's own floor on cards of 15 GiB and more; smaller ones have none.
+_LM_GROW_FLOOR_MIB = 512
+_LM_GROW_FLOOR_MIN_TOTAL_MIB = 15 * 1024
+
+
+def _prompt_room_beside_others_env(
+    env: Mapping[str, str], others_mib: int, total_mib: int, lib_dir: Optional[Path]
+) -> dict[str, str]:
+    """llama.cpp's prompt batches fill the card up to these limits, which cannot see other programs on a Windows AMD GPU either.
+
+    Without it an RX 9060 XT beside 1.6 GB was full to the last 27 MiB in a prompt, and the prompt did not end."""
+    keep = {_LM_POOL_ENV: int(_QWEN4_PROMPT_ROOM[_LM_POOL_ENV])}
+    if total_mib >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
+        keep[_LM_GROW_FLOOR_ENV] = _LM_GROW_FLOOR_MIB
+    out = {}
+    for name, mib in keep.items():
+        if name in os.environ or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name):
+            continue
+        try:
+            have = int(env.get(name) or 0)
+        except ValueError:
+            continue
+        if have < others_mib + mib:
+            out[name] = str(others_mib + mib)
+    return out
 
 
 class _MeasuredReserve(NamedTuple):
@@ -42098,6 +42124,12 @@ class LlamaCppBackend:
         ):
             _env[_LM_GROW_FLOOR_ENV] = str(floor)
             return _env
+        others = getattr(self, "_amd_others_fit_mib", 0)
+        if others and _moe_cache_on(cmd, _env) and not cpu_only:
+            total = (getattr(self, "_detected_gpu_total_mib", None) or (0,))[0]
+            room = _prompt_room_beside_others_env(_env, others, total, _llama_lib_dir(cmd[0]))
+            _env.update(room)
+            _set = _set or room
         return _env if _set else None
 
     def _plan_inkling2_hip_prompts(
