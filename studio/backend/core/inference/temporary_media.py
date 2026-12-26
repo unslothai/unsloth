@@ -41,9 +41,15 @@ def unsaved_chats() -> set[str]:
     return {chat_id for chat_id in chats if not _saved(chat_id)}
 
 
-def hold(directory: Path, item_id: str) -> None:
-    """Call before the item's file is in place, or a listing may show it."""
+def hold(
+    directory: Path,
+    item_id: str,
+    source_id: Optional[str] = None,
+) -> None:
+    """Call before the item's file is in place, or a listing may show it. An edit of a held picture is held with it."""
     chat_id = temporary_chat.get()
+    if chat_id is None and source_id:
+        chat_id = gallery_flags.held(directory).get(source_id, {}).get("chat")
     if chat_id is None:
         return
     with gallery_flags.exclusive(directory):
