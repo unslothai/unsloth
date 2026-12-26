@@ -429,6 +429,63 @@ def test_an_earlier_wording_does_not_keep_a_file_on_screen_from_going_back(chat,
     assert extra.read_text(encoding = "utf-8") == "mine\n"
 
 
+def test_a_skipped_file_in_one_folder_does_not_hide_one_in_another(chat, monkeypatch, tmp_path):
+    workdir, _history = chat
+    other = tmp_path / "other"
+    other.mkdir()
+    file_history.set_turn("chat-1", "u1b")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(other))
+    _edit("extra.md", "", "draft\n")
+    (other / "extra.md").write_text("typed later\n", encoding = "utf-8")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    notes, extra = workdir / "notes.md", workdir / "extra.md"
+    notes.write_text("mine\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    move = "open('notes.md', 'w').write('keep\\n'); open('extra.md', 'w').write('mine\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    file_history.set_turn("chat-1", "u1b")
+    _edit("extra.md", "mine", "mine\nmore")
+    notes.write_text("keep\ntyped\n", encoding = "utf-8")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == report["conflicts"] == ["extra.md"]
+    assert extra.read_text(encoding = "utf-8") == "mine\n"
+    assert (other / "extra.md").read_text(encoding = "utf-8") == "typed later\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "needs links")
+def test_a_kept_file_of_a_linked_folder_does_not_hold_up_its_namesake(chat, monkeypatch, tmp_path):
+    workdir, _history = chat
+    old = tmp_path / "old"
+    for folder in (workdir / "docs", old / "docs"):
+        folder.mkdir(parents = True)
+        (folder / "plan.md").write_text("plan\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("docs/plan.md", "plan", "plan b")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(old))
+    _edit("docs/plan.md", "plan", "plan c")
+    (old / "docs").rename(tmp_path / "moved")
+    (old / "docs").symlink_to(tmp_path / "moved", target_is_directory = True)
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "", "food,350\n")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == report["conflicts"] == ["docs/plan.md"]
+    assert (workdir / "docs" / "plan.md").read_text(encoding = "utf-8") == "plan\n"
+    assert (tmp_path / "moved" / "plan.md").read_text(encoding = "utf-8") == "plan c\n"
+
+
+@pytest.mark.parametrize("hidden", [[], ["u0"]])
+def test_a_rewind_without_changes_in_an_earlier_wording_reads_no_history(chat, monkeypatch, hidden):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    monkeypatch.setattr(history, "_found_by_hidden", lambda *args: pytest.fail("read the history"))
+    report = _route_rewind(monkeypatch, ["u1"], hidden_turn_ids = hidden)
+    assert report["deleted"] == ["a.txt"] and not (workdir / "a.txt").exists()
+
+
 @pytest.mark.skipif(
     os.name != "posix" or os.geteuid() == 0, reason = "needs links and folder permissions that bind"
 )

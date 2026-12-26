@@ -131,6 +131,9 @@ class RewindReport:
     untracked: list = field(default_factory = list)
     errors: list = field(default_factory = list)
     undo_turn_id: Optional[str] = None
+    # (folder, file): files in two folders can share a name.
+    planned: set = field(default_factory = set)
+    kept: set = field(default_factory = set)
 
     def as_dict(self) -> dict:
         return {
@@ -780,6 +783,14 @@ class FileHistory:
     ) -> list:
         """``turn_ids``, plus the ``hidden_turn_ids`` on other versions of the chat if rewinding those too
         loses no text and still puts back every file that ``turn_ids`` alone would."""
+        marks = ",".join("?" * len(hidden_turn_ids))
+        with self._lock:
+            changed = self._db.execute(
+                f"SELECT 1 FROM checkpoints WHERE chat_id=? AND turn_id IN ({marks}) LIMIT 1",
+                (chat_id, *hidden_turn_ids),
+            ).fetchone()
+        if not changed:
+            return turn_ids
         found, shown = self._found_by_hidden(chat_id, set(turn_ids), set(hidden_turn_ids))
         if not found:
             return turn_ids
@@ -788,16 +799,14 @@ class FileHistory:
         alone = self.rewind(chat_id, turn_ids, walk, dry_run = True, busy = busy)
         try:
             together = self.rewind(chat_id, both, walk, dry_run = True, busy = busy)
-            put_back = {*together.restored, *together.deleted, *together.recreated}
             for (workdir, rel), (kind, blob) in found.items():
-                if rel in put_back:
+                if (workdir, rel) in together.planned:
                     _require_writable(workdir, rel)
                     if kind == "blob":
                         self._get_blob(blob)
         except (RewindBusy, OSError):
             return turn_ids
-        stay = {rel for _workdir, rel in shown} & {*together.conflicts, *together.untracked}
-        return both if stay <= {*alone.conflicts, *alone.untracked} else turn_ids
+        return both if shown & together.kept <= alone.kept else turn_ids
 
     def _found_by_hidden(self, chat_id, shown, hidden) -> tuple:
         """What the hidden turns found in each (folder, file), and the files of the shown turns.
@@ -896,11 +905,13 @@ class FileHistory:
             keep = (kind, blob) == now[rel]
             if "untracked" in (kind, now[rel][0]) or (keep and target[rel][0] == "untracked"):
                 report.untracked.append(rel)
+                report.kept.add((workdir, rel))
                 continue
             if keep and target[rel][:2] == now[rel]:
                 continue
             if keep or (stuck and current is not None and not force):
                 report.conflicts.append(rel)
+                report.kept.add((workdir, rel))
                 continue
             bucket = (
                 report.deleted
@@ -909,6 +920,7 @@ class FileHistory:
                 if current
                 else report.recreated
             )
+            report.planned.add((workdir, rel))
             if dry_run:
                 bucket.append(rel)
                 continue
