@@ -8,6 +8,7 @@ import sys
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 if sys.platform == "darwin":
     pytest.skip("these kernels are not built on macOS", allow_module_level = True)
@@ -182,7 +183,8 @@ def test_a_launch_covers_every_row_with_the_smaller_tile(card, monkeypatch):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available()
+    not has_real_cuda()
+    or not torch.cuda.is_available()
     or torch.version.hip is not None
     or torch.cuda.get_device_capability() < (8, 9),
     reason = "needs an NVIDIA card with FP8",
