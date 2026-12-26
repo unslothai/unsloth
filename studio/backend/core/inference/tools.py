@@ -26141,7 +26141,6 @@ def _history_begin_file(session_id: "str | None", target: str) -> dict:
         return {}
     rel = rel.replace(os.sep, "/")
     if rel.startswith(_ATTACHMENTS_DIR + "/"):
-        # Registered as a call so code running meanwhile cannot claim the edit.
         return {"attachment": rel, "call": _call_started(shared)}
     if file_history.current_turn() is None:
         return {}

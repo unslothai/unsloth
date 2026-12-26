@@ -473,7 +473,6 @@ def _chat_file(
     try:
         folder, _ = _contained_sandbox_path(session, name)
         path = os.path.join(folder, *name.split("/"))
-        # Read once: code the chat left running can put a link in the file's place.
         with _open_regular(path) as source:
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
@@ -2914,7 +2913,6 @@ class ResearchSupervisor:
                 await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
             except Exception:
                 logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
-            # A slow file is still being read, and must not turn up later.
             changed, made = dict(changed), dict(made)
             attachments = {changed.get(text, text): name for text, name in attachments.items()}
         question_urls = [
@@ -3494,7 +3492,6 @@ class ResearchSupervisor:
             now = [changed.get(text, text) for text in attached]
             readable = [t for t in now if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
             if not readable and made:
-                # The sole source must survive fitting and retries.
                 readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
                 attachments.update({text: made[text] for text in readable})
                 made.clear()

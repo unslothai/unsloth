@@ -676,7 +676,6 @@ class FileHistory:
         with self._lock:
             if rel not in _probe(workdir, [rel]):
                 return False
-            # A rewind is left out: it can bring back what another chat wrote.
             own = {
                 left
                 for (left,) in self._db.execute(
