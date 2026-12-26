@@ -17016,6 +17016,31 @@ def _prompt_free_floor_argv(
     return None
 
 
+def _x86_64_windows_or_wsl() -> bool:
+    return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
+
+
+# In WSL2, 8,192 tokens more than this plans still wrote at 0.56 times the speed with shared picture buffers.
+_QWEN4_WHOLE_WSL_HELD_MIB = 703
+
+
+def _qwen4_wsl_plan_mem(
+    rows: Sequence[tuple[int, int, int]],
+    model_path: Optional[str],
+    cuda_sm: Callable[[int], Optional[int]],
+) -> list[tuple[int, int, int]]:
+    """Free memory to plan an automatic context with, for UD-Q4_K_XL and its picture encoder on one 32 GB RTX 50 in WSL2."""
+    rows = list(rows)
+    name = os.path.basename(model_path or "").lower()
+    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
+        return rows
+    idx, free, total = rows[0]
+    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
+    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
+        return rows
+    return [(idx, most, total)]
+
+
 def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL and its picture encoder, both fully on the card. The encoder and the text model never compute at the same time."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
@@ -18201,14 +18226,14 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # About 100 MiB less free memory made short replies up to twice as slow: no room for CUDA graphs.
+    # A context planned with about 100 MiB more free memory left no room for CUDA graphs: short replies wrote at half speed.
     _PinOptIn(
         "LLAMA_SHARE_ENCODER_BUFFERS",
         "UNSLOTH_SHARE_ENCODER_BUFFERS",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         when = _qwen4_whole_with_pictures,
-        host = _x86_64_linux_or_windows,
+        host = _x86_64_windows_or_wsl,
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
@@ -44773,6 +44798,17 @@ class LlamaCppBackend:
                             None if tensor_parallel or n_cpu_moe else model_path,
                             extra_args,
                             binary,
+                        )
+                    if (
+                        requested_ctx <= 0
+                        and launch_mmproj_path
+                        and _user_mmproj_offload is not False
+                        and not is_vulkan_backend
+                        and gpu_memory_mode != "manual"
+                        and self._architecture in _QWEN4_ARCHS
+                    ):
+                        _gpu_mem = _qwen4_wsl_plan_mem(
+                            _gpu_mem, model_path, self._single_cuda_gpu_sm
                         )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:

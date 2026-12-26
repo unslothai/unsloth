@@ -3296,6 +3296,8 @@ def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
     binary = _build(tmp_path, {"libllama.so.1.1.1": (name,), "llama.dll": (name,)})
     q4 = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
     whole = [*q4, "--fit", "off", "--mmproj", "mmproj-F16.gguf", *MTP]
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
 
     def on(args = whole, **kw):
         return name in _step(binary, args, **{"sm": 120, "free": (31837,), **kw})
@@ -3320,10 +3322,35 @@ def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
         {"env": {name: "0"}},
     ):
         assert not on(**other), other
-    monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert on()
-    monkeypatch.setattr(lc.sys, "platform", "darwin")
-    assert not on()
-    monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setenv("UNSLOTH_SHARE_ENCODER_BUFFERS", "0")
     assert not on()
+    monkeypatch.delenv("UNSLOTH_SHARE_ENCODER_BUFFERS")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert not on()  # Linux without WSL2 was not measured
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    assert not on()
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert on()
+
+
+def test_qwen4_whole_on_rtx50_in_wsl2_plans_with_at_most_the_measured_memory(monkeypatch):
+    q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+    def free(
+        mib,
+        model = q4,
+        total = 32607,
+        sm = 120,
+        extra = (),
+    ):
+        rows = [(0, mib, total), *extra]
+        return lc._qwen4_wsl_plan_mem(rows, model, lambda _idx: sm)[0][1]
+
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert [free(mib) for mib in (31781, 31904, 31905, 32128)] == [31781, 31904, 31904, 31904]
+    assert free(32128, model = q4.replace("Q4_K_XL", "IQ3_XXS")) == 32128
+    assert free(32128, sm = 89) == free(32128, sm = None) == 32128
+    assert free(48000, total = 49140) == 48000
+    assert free(32128, extra = ((1, 32128, 32607),)) == 32128
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert free(32128) == 32128
