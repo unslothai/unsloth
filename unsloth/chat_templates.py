@@ -3173,7 +3173,24 @@ extra_eos_tokens = None,
     )
     def formatting_prompts_func(examples):
         convos = examples["conversations"]
-        texts = [tokenizer.apply_chat_template(convo, tokenize = False, add_generation_prompt = False) for convo in convos]
+        texts = []
+        for convo in convos:
+            # to_sharegpt writes {from, value}; the Jinja installed above reads role/content.
+            if (
+                convo
+                and isinstance(convo[0], dict)
+                and "from" in convo[0]
+                and "value" in convo[0]
+                and "role" not in convo[0]
+            ):
+                roles = {"human": "user", "gpt": "assistant"}
+                convo = [
+                    dict(m, role = roles.get(m["from"], m["from"]), content = m["value"])
+                    for m in convo
+                ]
+            texts.append(
+                tokenizer.apply_chat_template(convo, tokenize = False, add_generation_prompt = False)
+            )
         return { "text" : texts, }
 
     tokenizer.chat_template = jinja_template
