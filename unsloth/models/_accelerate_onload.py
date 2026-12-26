@@ -102,8 +102,7 @@ def adapters_on_execution_device(model):
 
 
 def keep_loaded_adapters_on_execution_device():
-    """On an offloaded model, PEFT's load_adapter (also Trainer's resume and load_best_model_at_end) and add_adapter
-    leave the LoRA of the offloaded layers on meta: it neither trains nor saves."""
+    """PEFT leaves offloaded layers' new LoRA on meta."""
     from peft import PeftModel
 
     if getattr(PeftModel.load_adapter, "_unsloth_keeps_adapters", False):
@@ -157,8 +156,7 @@ def keep_loaded_adapters_on_execution_device():
 
 
 def call_tuned_model_with_its_hooks():
-    """PEFT before 0.21 calls model.forward, skipping the hook that onloads the final norm and lm_head for the fused
-    kernels (illegal memory access)."""
+    """PEFT before 0.21 skips the hook that onloads lm_head."""
     from peft.tuners.tuners_utils import BaseTuner
 
     original = BaseTuner.forward

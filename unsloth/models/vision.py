@@ -4694,7 +4694,7 @@ def _router_aux_text_config(model):
 
 
 def _router_aux_loss_on(model):
-    """With the MoE aux loss on, reentrant GC's no_grad pass would leave it without a gradient."""
+    """True if config turns the MoE aux loss on for every forward; reentrant GC would leave it without a gradient."""
     text = _router_aux_text_config(model)
     if text is None or not hasattr(text, "output_router_logits"):
         return False
@@ -6557,7 +6557,7 @@ class FastBaseModel:
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
-        # Under fast_inference, a float32 copy of these norms would stop sharing weights with vLLM.
+        # Qwen4Exp / DeepSeek-V4.1 norms share vLLM's weights under fast_inference; a float32 copy would break that.
         if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1" and not (
             (fast_inference and ("qwen4_exp" in model_types or "qwen4_moe" in model_types))
             or getattr(model, "_unsloth_vllm_shared_norms", False)

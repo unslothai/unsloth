@@ -682,7 +682,7 @@ _CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
-    """Inductor's lazy C++ launch looks params up by kernel name only and may get another graph's kernel."""
+    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel."""
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
         from torch._inductor.codecache import CudaKernelParamCache
@@ -1098,7 +1098,7 @@ def bucket_training_inputs(
     training = None,
     pack_padded = False,
 ):
-    """Pass pack_padded only if the trainer allows packing, training=True if the model may still be in eval mode."""
+    """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
     try:
         if not isinstance(inputs, Mapping):
             return inputs
@@ -2188,7 +2188,7 @@ def _nonreentrant_refuses(layer):
     )
 
 
-# MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
+# 16-bit and NF4 MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
@@ -4088,7 +4088,7 @@ _install_deepspeed_enrollment()
 
 
 def _no_ddp_graph_split():
-    """DDPOptimizer splits can make checkpoint recomputes save other tensors than the forward (CheckpointError)."""
+    """DDPOptimizer splits can make non-reentrant checkpoint recomputes save different tensors (CheckpointError)."""
     try:
         if _DDP is None or _DDP._get_active_ddp_module() is None or not _ddp_optimizer_mode():
             return contextlib.nullcontext()
@@ -4285,7 +4285,7 @@ def _zero3_partitioned(layer = None):
 
 
 def _forced_float32(module):
-    # Inductor drops fp16 roundings in zoo's float32 patches; stamped per layer: the env var is the latest load's
+    # Inductor drops zoo's fp16 roundings. Stamped per layer: the env var only describes the latest load.
     forced = module.__dict__.get("_unsloth_forced_float32")
     if forced is None:
         forced = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1"
@@ -4466,7 +4466,7 @@ def _mark_seq_dynamic(
 
 
 def _mark_batch_dynamic(batch, obj):
-    # An uneven last training batch (size >= 2) otherwise recompiles every graph.
+    # Mark the batch dim dynamic: an uneven last training batch (size >= 2) would recompile every graph.
     if isinstance(obj, torch.Tensor):
         if obj.dim() >= 2 and obj.shape[0] == batch:
             torch._dynamo.maybe_mark_dynamic(obj, 0)
@@ -5005,7 +5005,7 @@ def _gdn_setup_pending(layer):
 
 
 def _route_gdn_instance(gdn):
-    """transformers < 5.23 copies the chunk and conv kernels into the instance at __init__."""
+    """Routes one GatedDeltaNet: transformers < 5.23 copies the chunk and conv kernels into it at __init__."""
     from ._gdn_op import _causal_depthwise_conv
 
     def _raw_fla(fn):
@@ -5702,6 +5702,7 @@ _DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
 # Qwen4's n-gram token ids: the batch's own tensor without padding, a new one with it.
 _NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
+_MASK_FLAGS_SEEN = "_unsloth_block_mask_flags_seen"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
 # Shared rebuilt masks (4D, 2D: one layer may take both); held strongly only up to this size.
@@ -5897,7 +5898,18 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     if not isinstance(mask, torch.Tensor):
         return
     if not getattr(mask, _MATERIALISED_ATTR, False):
-        layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        flags = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        # A layer with a graph without flags keeps it: the first unpadded batch would compile every layer kind again.
+        # A recompute decides as its forward did: nothing is added once the plain set is there.
+        seen = layer.__dict__.setdefault(_MASK_FLAGS_SEEN, set())
+        plain = tuple(None if flag is None else False for flag in flags)
+        if flags not in seen and plain in seen:
+            for name, flag in zip(_MASK_FLAG_ATTRS, flags):
+                if flag:
+                    setattr(mask, name, False)
+            flags = plain
+        seen.add(flags)
+        layer.__dict__[_MASK_FLAGS] = flags
         return
     replay = _mask_replay(layer, hidden_states)
     if replay is not None and replay[1] is not None:
@@ -5978,7 +5990,7 @@ def _tag_efficient_backward_cache():
 
 
 def _sdpa_alignment_without_guard():
-    """Stops Inductor recompiling a block per `seq_len % 8` class: dynamic lengths take the unaligned path."""
+    """In torch 2.14's SDPA lowering only, dynamic lengths take the unaligned path: no recompile per `seq_len % 8`."""
     if os.environ.get("UNSLOTH_BLOCK_SDPA_ALIGN_GUARD", "0") == "1":
         if _efficient_backward_keeps_guard():
             # Same cache key as unguarded runs: tag it or the faulting backward is served.
@@ -6241,7 +6253,7 @@ def _flex_can_leave(layer):
     )
 
 
-# A small group of odd layers running fewer micro-batches than this stays eager; 0 compiles every group.
+# Small layer groups running fewer micro-batches than this in the whole run stay eager; 0 compiles every group.
 try:
     _RARE_KIND_MIN_CALLS = max(
         0, int(os.environ.get("UNSLOTH_BLOCK_COMPILE_RARE_KIND_CALLS", "2000"))
@@ -6264,7 +6276,7 @@ def _guard_signature(layer):
 
 
 def _rare_kind_stays_eager(layer):
-    """Decided once per train(); an unknown run length compiles."""
+    """True if this train() is too short to repay a small layer group's compile; an unknown run length compiles."""
     if not _RARE_KIND_MIN_CALLS:
         return False
     try:
@@ -7493,7 +7505,7 @@ def _experts_may_move(layer):
 
 
 def _expert_lora_wrapped(module):
-    """zoo stashes expert LoRA only while the wrapper's forward runs, so it is absent before the block call."""
+    """zoo stashes expert LoRA only while the LoRA wrapper's forward runs, so it is absent before the block call."""
     while module is not None:
         if not getattr(module, "disable_adapters", False) and (
             getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj")
@@ -7722,7 +7734,7 @@ def pin_compile_on_one_rank():
 
 
 def _in_distributed_session(state, layers):
-    """A re-patch during a DDP / FSDP2 / DeepSpeed run keeps the earlier vote."""
+    """Whether these layers already train under DDP / FSDP2 / DeepSpeed: a re-patch then keeps the earlier vote."""
     session = state["auto"]["ddp"]
     off = state["off"] is not None or state["auto"]["phase"] == "off"
     owner = session["owner"]() if session and not off else None
@@ -7784,7 +7796,7 @@ def patch_block_compile(model):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", cause)
             continue
-        # Per layer, not class: NemotronHBlock holds both kinds.
+        # Per layer, not class: NemotronHBlock holds both SSM and non-SSM layers.
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")

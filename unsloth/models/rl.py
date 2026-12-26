@@ -41,6 +41,7 @@ except ImportError:  # unsloth_zoo predates the scope
 
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
+from ._compute_device import compute_device
 from ._method_to_wrap import method_to_wrap
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
@@ -569,7 +570,7 @@ def PatchRL(FastLanguageModel):
         with context(model, *args, **kwargs) as unwrapped_model:
             yield unwrapped_model
 
-    # Fast rollouts for trl.experimental trainers; UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 (at import): only PPO
+    # Fast rollouts for trl.experimental; UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 at import leaves only PPO's
     for name, experimental_module in _import_trl_experimental_trainers().items():
         if (_EXPERIMENTAL_FAST_GENERATE or name == "ppo") and hasattr(experimental_module, unwrap):
             wrapper = (
@@ -1362,7 +1363,7 @@ def _restore_optimizer_from_host(record):
 
 
 def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
-    """With use_vllm (or always), run train/evaluate/predict under vllm_lora_rounding to round LoRA as the rollout."""
+    """With use_vllm (or always), run train/evaluate/predict under vllm_lora_rounding, rounding LoRA as rollouts do"""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):
         original = method_to_wrap(trainer_cls, name)
@@ -1414,7 +1415,7 @@ def _decode_promote():
 
 
 def _start_rollout_parking(trainer):
-    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 always parks, 0 never; unset, only if all offloaded layers then fit"""
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 parks, 0 never; unset, only if all offloaded layers then fit on GPU"""
     rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
     setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
     if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
@@ -2184,7 +2185,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
             per_token = _sliceable_per_token(dataset, names, cap, probed)
             # predict must return one prediction per row in order, so it never drops rows.
             supervision = _supervision_columns(args, names) if drop_unsupervised else []
-            # A stream has no length and cannot be rewound, so it always goes through the lazy map().
+            # A stream has no length and cannot be rewound, so skip the length scan and always cap it lazily.
             overlength = not media
             if not media and not _is_stream(dataset):
                 try:
@@ -2622,7 +2623,7 @@ def _grpo_hidden_states_reproduce_logits(model, hidden_states, logits):
 
 
 def _grpo_head_input_match_is_decisive(model, hidden_states):
-    """A square head may map this input to itself, so a match proves a returned head input only if logits would differ."""
+    """Whether .logits == last hidden state proves a returned head input; a square head can map it to itself."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
     weight = getattr(head, "weight", None)
@@ -3049,7 +3050,7 @@ _SFT_PREPARE_DATASET_REPLACEMENT = (
 
 
 def _route_default_gradient_checkpointing(arguments, call_args):
-    """transformers >= 5.23 warns on a non-None gradient_checkpointing, so its default moves to the new name."""
+    """transformers >= 5.23 warns if only gradient_checkpointing is set, so move its default to the new name."""
     if not (
         re.search(r"\bactivation_checkpointing\b", call_args)
         and re.search(r"\bgradient_checkpointing\b", call_args)
@@ -3642,7 +3643,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        _unsloth_completion_only = ('prompt' in _unsloth_train_sample and 'completion' in _unsloth_train_sample)\n"
                     # Kept on args so the later evaluate()/predict() cap uses the value resolved from the train schema.
                     "    args._unsloth_completion_only_loss = _unsloth_completion_only\n"
-                    # Check every row, not just the first: in the fallback branch nothing downstream truncates a later long row.
+                    # Check all rows, or a bounded prefix of a stream: in the fallback branch nothing truncates a later long row.
                     "    _UNSLOTH_SCAN_ROWS = 1024\n"
                     "    def _unsloth_within_cap(_ds):\n"
                     "        if _ds is None: return True\n"
@@ -3665,7 +3666,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            return False\n"
                     "        return True\n"
                     "    def _unsloth_fits_unread(_ds):\n"
-                    # Read the claim from __dict__ so a wrapper does not inherit the inner split's claim.
+                    # Trust a dataset's own _unsloth_truncated_to; read it from __dict__ so a wrapper does not inherit it.
                     "        _unsloth_own = getattr(_ds, '__dict__', None)\n"
                     "        if isinstance(_unsloth_own, dict):\n"
                     "            _unsloth_claim = _unsloth_own.get('_unsloth_truncated_to')\n"
@@ -3867,7 +3868,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
                     "    args.padding_free = _dpo_padding_free_allowed(model)\n"
                 )
-            # The forward cuts input_ids to model.max_seq_length but labels use args.max_length, so the gather crashes.
+            # The forward cuts input_ids to model.max_seq_length, labels to args.max_length: longer rows crash the gather.
             extra_args += (
                 "_unsloth_model_msl = getattr(model, 'max_seq_length', None)\n"
                 "if isinstance(_unsloth_model_msl, int) and _unsloth_model_msl > 0 and hasattr(args, 'max_length'):\n"
@@ -3999,7 +4000,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         RLTrainer_post += _DENSE_ROUTER_AUX_LOSS_OFF
         RLTrainer_post += _ROUTER_AUX_LOSS_NON_REENTRANT_GC
 
-    # MoE CausalLMs cache router_aux_loss_coef at init, and TRL >= 1.18 applies its own only in compute_loss.
+    # MoE CausalLMs cache router_aux_loss_coef at init; TRL >= 1.18 does not update it, so set the trainer's value.
     if trainer_file == "sft_trainer":
         RLTrainer_post += (
             "if hasattr(self, 'aux_loss_enabled') and hasattr(getattr(self, 'model', None), 'modules'):\n"
@@ -4020,7 +4021,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         "pass\n"
     )
 
-    # fast_inference sizes vLLM max_num_seqs before the trainer exists.
+    # fast_inference sizes vLLM max_num_seqs before the trainer exists, so warn if one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         RLTrainer_post += (
             "try:\n"
@@ -4944,7 +4945,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
 
     if trainer_file == "rloo_trainer":
-        # Generation leaves eval mode, but RLOO's _prepare_inputs picks its buffering branch from model.training.
+        # Generation ends in for_training(), but RLOO's _prepare_inputs picks its buffering branch from model.training.
         try:
             _wrap_grpo_generate_and_score(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
@@ -5155,7 +5156,7 @@ _RL_REF_ADAPTER_MULTILINE_HEADER = re.compile(
 
 
 def _is_rl_ref_adapter_multiline_header(lines, close, indent):
-    """True if lines[close] is the `):` that ends an owning multi-line condition."""
+    """True if lines[close] is the `):` ending a multi-line `if (` / `elif (` that owns the "ref" adapter code."""
     if not re.match(r"^\)\s*:\s*(?:#.*)?$", lines[close].strip()):
         return False
     for k in range(close - 1, -1, -1):
@@ -6343,7 +6344,7 @@ def _packing_honored(
     params = next(backbone.parameters(), None)
     if params is None:
         return False
-    device = params.device
+    device = compute_device(backbone)
     config = getattr(backbone, "config", None)
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
     vocab = int(getattr(text_config, "vocab_size", 0) or 0)
@@ -6945,7 +6946,7 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
 
 
 def _unsloth_patch_tree_recurrent(original):
-    # As in patch_tree_gdn: patch the namespace each layer reads, not forward.__module__.
+    # TRL patches forward.__module__, wrong for PEFT and compiled models: patch the namespace each layer reads.
     def patch_tree_recurrent(model, layer_type):
         _keep_tree_patched(model, patch_tree_recurrent, layer_type)
         target = model.get_base_model() if hasattr(model, "get_base_model") else model

@@ -77,9 +77,7 @@ def _runs_row_scaled_fp8() -> bool:
 
 
 def _scan(checkpoint_files) -> dict:
-    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}} for per-expert keys, from shard headers.
-    An NVFP4 stack that holds all experts is listed per expert too, each with its `part` of the tensor; a layer whose
-    stacks hold 16-bit weights gets an empty entry: transformers loads it."""
+    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}}; empty entry: transformers loads it."""
     from safetensors import safe_open
 
     found: dict = {}
@@ -1049,7 +1047,7 @@ def quantize_moe_experts_if_requested(
     full_finetuning = False,
     load_in_fp8 = False,
 ) -> int:
-    """load_in_fp8 converts only nn.Linear; 16-bit experts use block FP8 unless UNSLOTH_MOE_EXPERTS_QUANTIZE is set"""
+    """With load_in_fp8, 16-bit expert stacks take block FP8 here unless UNSLOTH_MOE_EXPERTS_QUANTIZE is set."""
     pe = _zoo()
     env = os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip()
     fp8_default = (

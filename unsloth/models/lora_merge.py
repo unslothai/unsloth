@@ -121,8 +121,7 @@ def _densify_fp8_stack(experts, name, dtype):
 
 
 def _float32_stack(experts, name):
-    """In a final merge that keeps a light LoRA: replace a 16-bit or packed expert stack by its float32 weight.
-    Returns (what was there, the 16-bit dtype to round to), or None for any other parameter."""
+    """Returns (what was there, the 16-bit dtype to round to), or None if not replaced."""
     from ._qat_lora_merged_experts import is_lora_merged_expert_stack
     from .lora_rounding import keep_lora_enabled
 
@@ -369,8 +368,6 @@ def _mark_dense_in_quant_config(model, names):
 
 
 def _patch_param_wrapper():
-    """LoRA on expert stacks merges in float32 and is rounded once. FP8 stacks become dense, `unmerge` puts the codes
-    back."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except ImportError:  # PEFT before 0.17

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each chosen / rejected pair's common prompt runs through the backbone once."""
+"""DPO / ORPO / CPO / SimPO: run each pair's common prompt through the backbone once if it saves enough tokens."""
 
 from __future__ import annotations
 

@@ -386,7 +386,7 @@ def _budget(held = 0, held_cuda = 0):
 
 
 def _gather(entry):
-    """Creates the process group the Trainer would create if none exists yet."""
+    """Gathers every rank's entry, creating the process group the Trainer would create if none exists yet."""
     import torch
     import torch.distributed as dist
 
@@ -718,7 +718,7 @@ def _kfd_properties(path):
 
 
 def _xgmi_active(root = None):
-    """None when KFD's topology cannot tell."""
+    """Whether two AMD GPUs here share an XGMI link; None when KFD's topology cannot tell."""
     root = root or _KFD_TOPOLOGY
     try:
         nodes = {int(name): os.path.join(root, name) for name in os.listdir(root) if name.isdigit()}

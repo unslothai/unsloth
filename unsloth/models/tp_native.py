@@ -207,7 +207,7 @@ _HEAD_NORMS = (
 _MLA_NAMES = ("q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
 # Multi-head latent attention proper: per-head keys / values expanded from a shared latent (kv_b_proj).
 _MLA_KV_NAMES = ("kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
-# Latent-query MQA (DeepSeek-V4.1): these read the block input, so they are replicated, grads summed over tp.
+# Latent-query MQA (DeepSeek-V4.1): modules reading the block input are replicated, grads summed over tp.
 _LATENT_MQA_REPLICATED = ("q_a_proj", "q_a_norm", "kv_proj", "kv_norm", "compressor", "indexer")
 _LATENT_MQA_COL = ("q_b_proj", "o_a_proj")
 _LATENT_MQA_ROW = ("o_b_proj",)
@@ -2278,7 +2278,7 @@ class _ReduceFromTP(torch.autograd.Function):
 
 
 class _BroadcastFromTP(torch.autograd.Function):
-    """Makes replicated outputs bitwise equal: CUDA scatter / index_add kernels are not deterministic."""
+    """Broadcasts from the first tp rank so replicated outputs match bitwise: CUDA scatter / index_add can differ."""
 
     @staticmethod
     def forward(ctx, x, group):
@@ -2420,7 +2420,7 @@ def _shard_expert_packed(owner, name, lo, hi, E, mesh, tp):
     return new
 
 
-# 4-bit expert stacks are packed [n, 1] bytes, expert-major, with the logical shape in _original_shape.
+# bitsandbytes 4-bit expert stacks: packed [n, 1] bytes, expert-major, logical shape in _original_shape.
 EXPERT_STACK = "expert_stack"
 _EXPERT_PRELOAD = "_unsloth_tp_expert_preload"
 
@@ -4566,7 +4566,7 @@ def vocab_parallel_cross_entropy(
         and not torch.compiler.is_compiling()
         and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
     ):
-        # nonzero syncs with the host, which CUDA graph capture forbids; one row stays for collectives and grads.
+        # nonzero syncs with the host, which CUDA graph capture forbids; all-ignored keeps one row for collectives.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
@@ -7920,7 +7920,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
                     return original(cls, name, *args, **original_kwargs)
             return chunked(original, cls, name, args, original_kwargs, mesh, state)
     if state.get("experts_only"):
-        # Quantizations but block FP8, and 2-D meshes, load in full; on transformers 4.x we cut per-expert experts.
+        # Except bnb 4-bit and block FP8, quantized loads are full; transformers 4.x keeps only this rank's experts.
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         fp8 = (
             other
@@ -9203,7 +9203,7 @@ def _load_optimizer_local_state(optimizer, saved):
 
 
 def _release_inference_replica(*models):
-    """While a replica is in, named_parameters() yields its whole tensors, not the shards the optimizer holds."""
+    """Drop a replica left by generate: until then named_parameters() yields whole tensors, not the optimizer's shards."""
     from .tp_replica import release_replica
     for model in models:
         if model is not None:
@@ -9772,7 +9772,9 @@ def _install_tp_accelerate_hooks():
             return False
         if not is_tensor_parallel(model):
             from .pp_native import is_pipeline_parallel
-            if not is_pipeline_parallel(model):  # UNSLOTH_PP_SIZE: no DDP either
+            if not is_pipeline_parallel(
+                model
+            ):  # Pipeline parallel models (UNSLOTH_PP_SIZE) must not be wrapped in DDP either.
                 return False
         try:
             from .fsdp2_native import is_native_fsdp2

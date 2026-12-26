@@ -133,7 +133,7 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 _bind_local_cuda_device()
 del _bind_local_cuda_device
 
-# After the device binding, before transformers / PEFT read bitsandbytes availability.
+# After device binding, before transformers / PEFT check for bitsandbytes. UNSLOTH_BNB_SHIM=0 opts out.
 try:
     from .bnb_shim import install as _install_bnb_shim
     _install_bnb_shim()

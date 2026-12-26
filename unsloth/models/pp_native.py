@@ -396,7 +396,7 @@ def _static_metadata_stage_class(base):
 
 @functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
-    """Before torch 2.12, warm-up sends to this same rank are dropped: gloo has no pair to itself."""
+    """On torch < 2.12, drop torch's warm-up send / recv to this same rank: gloo has no pair to itself."""
     from torch.distributed.pipelining import PipelineStage
 
     class _AdjacentStage(PipelineStage):
@@ -1528,7 +1528,7 @@ def _layer_loop_source(decoder, layers_name):
 
 
 def _layer_call_format(decoder, layers_name):
-    """'tuple': hidden = layer(...)[0] (Unsloth fast forwards, transformers 4.x); 'tensor': transformers 5.x."""
+    """'tuple': hidden = layer(...)[0] (Unsloth fast forwards, transformers 4.x); 'tensor': hidden = layer(...) (5.x)"""
     try:
         source = _layer_loop_source(decoder, layers_name)
         tree = ast.parse(source)
@@ -1754,7 +1754,7 @@ except (
 
 
 class _PPPassThrough(_CheckpointLayer):
-    """Never checkpointed, so the hidden states it hands out stay in this stage's autograd graph."""
+    """Stand-in for another stage's decoder layer; never checkpointed, so its outputs stay in this stage's graph."""
 
     gradient_checkpointing = property(lambda self: False, lambda self, value: None)
     # Read by _frozen_prefix: previous-stage hidden states carry gradient; never detach them.
@@ -2407,10 +2407,7 @@ class _PPStageModule(nn.Module):
         past = None,
         routers = None,
     ):
-        """pp_driver: this stage's layers of one micro-batch through the decoder's own forward. Returns the tensors
-        for the next stage, or on the last stage the decoder's output. `embeds`: the caller embeds the tokens
-        itself, as multimodal wrappers do. `past`: this stage's KV cache (generate). `routers`: a list that gets
-        the router logits of this stage's layers."""
+        """Returns the tensors for the next stage, or the decoder's output on the last stage."""
         ctx = self._pp_ctx
         kwargs = dict(kwargs, use_cache = past is not None, return_dict = True)
         kwargs.update(output_attentions = False, output_hidden_states = False)
@@ -2421,8 +2418,7 @@ class _PPStageModule(nn.Module):
             and torch.is_grad_enabled()
             and getattr(decoder, "gradient_checkpointing", False)
         ):
-            # Reentrant checkpointing needs an input that requires grad. Trainers that switch checkpointing off and
-            # on around a rollout do so on the driver only, and transformers 4.x forgets its own hook there.
+            # Reentrant checkpointing needs an input that requires grad; transformers 4.x may drop its own hook here.
             hook = decoder.get_input_embeddings().register_forward_hook(_requires_grad_output)
         try:
             if received is not None:

@@ -2469,8 +2469,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         return h, pre_mix, group_state
 
     def _row_multiple(self):
-        """Rows as wide as whole compression groups in training: every compressing layer has other torch.compile guards
-        for a width its ratio does not divide, so batches of odd and even lengths would build two sets of graphs."""
+        """Widths a ratio does not divide would compile a second set of graphs."""
         # Not imported here: a plain batch also runs where unsloth.utils cannot load (this model alone, without a GPU).
         packing = sys.modules.get("unsloth.utils.packing")
         if not self.training or packing is None or not packing.relayout_shares_graphs():

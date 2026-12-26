@@ -1129,7 +1129,7 @@ def _int8_masters_fit_on_device(
     reserve = 0,
     headroom = 512 * 1024 * 1024,
 ):
-    """Whether the 16-bit masters fit on the GPU beside the int8 codes; False (keeps int8) if it cannot be probed."""
+    """Whether the 16-bit masters fit on the GPU with the first step's reserve; False (keeps int8) if probing fails."""
     if not isinstance(device, torch.device) or device.type != "cuda":
         return True
     try:

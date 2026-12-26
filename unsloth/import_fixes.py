@@ -1402,7 +1402,7 @@ def _install_legacy_numpy_image_methods_on_module(module):
 
 
 def _install_legacy_numpy_image_methods_now(loaded = None):
-    """Sweeps whole modules: an image processor is often read off the module and never comes through the hook."""
+    """Sweeps whole modules: an image processor read off its module never goes through get_class_in_module."""
     seen = set()
     bound = []
     targets = []
@@ -3680,7 +3680,7 @@ def _rope_theta_snapshot(config):
 
 
 def _rope_labels_naming_no_base(config, value):
-    """Call before the setter: transformers 5.21+ fills the global rope_theta into nested entries in place."""
+    """Call before the rope_scaling setter: on transformers 5.21+ it fills the global rope_theta into nested entries."""
     if not isinstance(value, dict) or not _rope_parameters_are_per_layer(config, value):
         return None
     return frozenset(
@@ -6547,8 +6547,7 @@ def naming_an_empty_dataset(dataset):
 
 
 def name_empty_train_dataset(cls):
-    """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
-    renamed: a trainer that brings its own dataloader may hold an empty placeholder."""
+    """Check only after a failure: a custom dataloader may leave the dataset empty."""
     if cls is None:
         return
     original = cls.__init__
@@ -6569,10 +6568,7 @@ def name_empty_train_dataset(cls):
 
 
 def _refuse_zero_batches(trainer, loader):
-    """GRPO and dataloader_drop_last skip a batch that is not full: with too few rows training ends at step 0.
-
-    Reads the loader the Trainer runs, not its arguments: samplers, split_batches and resume change the batch. A
-    custom sampler or a dataset that may still grow is left alone."""
+    """GRPO and drop_last skip partial batches: too few rows train 0 steps."""
     try:
         from datasets import Dataset
 
@@ -6649,7 +6645,7 @@ def patch_trainer_zero_steps():
 
 
 def _fused_head_backbone_attr(model):
-    """Llama4ForCausalLM's base_model_prefix is "language_model" but its decoder is `.model`."""
+    """Llama4ForCausalLM's decoder is `.model`, not its base_model_prefix, so `base_model` returns the whole model."""
     try:
         from transformers import PreTrainedModel
     except Exception:
@@ -9900,7 +9896,7 @@ def _rocm_math_off():
 
 
 def _linux_may_have_gfx11(nodes = "/sys/class/kfd/kfd/topology/nodes"):
-    """Reads sysfs and the environment, so importing opens no GPU context."""
+    """Reads sysfs and the environment, so importing opens no GPU context; False only if no card can be gfx11."""
     for name, value in os.environ.items():
         if name.startswith("HSA_OVERRIDE_GFX_VERSION") and value.strip().startswith("11."):
             return True
@@ -11527,7 +11523,7 @@ _PEFT_MOE_NAMED_NOT_FUSED = frozenset(
     )
 )
 
-# MoE types missing from the map in every version (else keep them fused): peft's get returns None, so do not raise.
+# MoE types absent from the map in every version: peft's get returns None, so raising would break loads.
 _PEFT_MOE_NAMED_NOT_CONVERTED = frozenset(
     (
         "ernie4_5_vl_moe",
@@ -13291,7 +13287,7 @@ def _detect_installed_bnb_rocm_version():
 
 
 def maybe_set_windows_rocm_bnb_version():
-    """The wheel's DLL suffix can disagree with torch.version.hip; call before bitsandbytes is first imported."""
+    """The bitsandbytes ROCm DLL suffix can disagree with torch.version.hip; call before importing bitsandbytes."""
     if sys.platform != "win32":
         return None
     if os.environ.get("UNSLOTH_SKIP_BNB_ROCM_VERSION") == "1":
@@ -15547,8 +15543,7 @@ def fix_compressed_tensors_model_setup():
         for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
             module.__dict__.pop("weight", None)
         result = after(self, model, *args, **kwargs)
-        # Compiled layers cannot trace what the first forward leaves behind. The CPU backend compiles none and must
-        # not import the GPU model package.
+        # The CPU backend must not import GPU models.
         if not getattr(sys.modules.get(__package__), "_IS_CPU_BACKEND", False):
             from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
             _unwrap_offload_after_lazy_decompress(model)

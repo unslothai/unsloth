@@ -418,7 +418,7 @@ def _offload_frozen_module_for_training(
     offload_device: Optional[str] = "cpu",
     original_device = None,
 ) -> None:
-    """Train the copy on device_type, fp16 as fp32; offload_device None leaves the frozen original in place."""
+    """Move the trained copy to device_type, fp16 as fp32; offload the frozen original (cpu only; None: stays)."""
     if not hasattr(module, "modules_to_save"):
         return None
 
@@ -541,8 +541,7 @@ def _ensure_cache_is_dynamic(past_key_values):
 
 
 def _cache_as_legacy_tuple(past_key_values):
-    # Unsloth's forwards index past_key_values[layer][0|1]; transformers 5 caches are not subscriptable.
-    # A pipeline's cache holds no keys here: every stage keeps those of its own layers (pp_driver.py).
+    # transformers 5 caches are not subscriptable by layer.
     if not isinstance(past_key_values, Cache) or getattr(past_key_values, "_unsloth_pp", False):
         return past_key_values
     past_len = past_key_values.get_seq_length()
@@ -1976,7 +1975,7 @@ def LlamaModel_fast_forward(
             kwargs["use_sliding_window"] = use_sliding_window
 
         if gradient_checkpointing and not isinstance(decoder_layer, GradientCheckpointingLayer):
-            # Bind this layer's values: the reentrant replay runs after the loop, when they hold the last layer's.
+            # Bind per layer: the reentrant replay runs after the loop, when kwargs / past_key_value are the last layer's.
             def create_custom_forward(
                 module, past_key_value, layer_kwargs, layer_position_embeddings
             ):
@@ -2336,7 +2335,7 @@ def slice_hidden_to_keep(hidden_states, keep):
 
 
 def _scoring_output_hidden_states(config):
-    """Default output_hidden_states when the caller passed none: scoring reads only the head input, so keep it off."""
+    """Default output_hidden_states: off under UNSLOTH_RETURN_HIDDEN_STATES=1, as scoring reads only the head input."""
     if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
         return False
     return config.output_hidden_states
@@ -3887,7 +3886,7 @@ def runs_fast_forward(
 
 
 def running_forward(module, name = "forward"):
-    """For pre_patch's gate, returns the wrapped fast forward only on marked modules, else None."""
+    """The function `module` runs as `name`; for pre_patch's gate, the fast forward on marked modules, else None."""
     method = getattr(type(module), name, None)
     method = getattr(method, "__func__", method)
     if getattr(method, "_unsloth_gated", False):
@@ -5156,7 +5155,7 @@ class FastLlamaModel:
             and not _is_distributed()
             and getattr(model, "_unsloth_block_swap", None) is None
         ):
-            # "auto" planned no layer; the trainer still re-plans for its real batch.
+            # "auto" planned no layer; the trainer still re-plans for its real batch unless gradient checkpointing is off.
             model._unsloth_offload_layers_auto = planned_prefetch_depth(
                 device_map_planner_kwargs, _auto_depth
             )

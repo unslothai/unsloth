@@ -1983,7 +1983,7 @@ def unsloth_save_model(
         or (save_method == "lora")
         or (not hasattr(model, "model") or not hasattr(internal_model.model, "layers"))
     ):
-        # _create_repo errors on accepted **kwargs, and commit_description does not seem to work.
+        # _create_repo has errors because it accepts **kwargs, and commit_description does not seem to work.
         what_to_delete = (
             (
                 "use_temp_dir",
@@ -2825,7 +2825,7 @@ _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
 def _gguf_drops_bf16() -> bool:
-    """GGUF tools run on CPU, so a bf16 GGUF needs no bf16 GPU, while f16 would overflow |w| > 65504."""
+    """Opt-in by env variable: GGUF tools run on CPU, so bf16 needs no bf16 GPU, and f16 overflows |w| > 65504."""
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
@@ -5475,7 +5475,7 @@ def _preflight_gguf_disk(
             need_here = peak
             need_here_with_cache = peak + cache_here
 
-    # An unstaged intermediate is written to the CWD and then moved; that filesystem is not yet measured.
+    # An unstaged intermediate is written to the CWD first; a CWD on its own filesystem is not measured above.
     if (
         need_conversion > 0
         and conversion_directory is not None
@@ -7497,7 +7497,7 @@ def _lora_gguf_converter_input(
         prefix = key[: -len(suffix)]
         name = prefix.removeprefix("base_model.model.")
         module = live.get(prefix) if prefix not in converted else None
-        # Use the live rank: an expert stack's rank_pattern key names its parameter, not this prefix.
+        # Live rank: rank_pattern may name an expert stack's parameter; converted factors keep the saved config.
         if module is not None and adapter in getattr(module, "r", {}):
             r, scale = module.r[adapter], module.scaling[adapter]
         else:
@@ -10706,7 +10706,7 @@ def _restore_model_after_quantize_subprocess(model, restore_token) -> None:
 
 
 def _lora_factors_for_rounding(model, folder):
-    """Path of the LoRA factors for the quantizer, or None; a failure only costs the rounding, never the export."""
+    """LoRA factors path for the quantizer; None on failure, no plain LoRA or UNSLOTH_MERGE_ROUNDING = nearest."""
     try:
         from .models._qat_lora_merged import is_qat_lora_merged
         from .models.lora_rounding import keep_lora_enabled

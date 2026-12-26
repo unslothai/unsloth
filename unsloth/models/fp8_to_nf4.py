@@ -727,7 +727,7 @@ def _build_classes():
             return _IdentityOp()
 
     class Fp8SourceConverter(WeightConverter):
-        """A bitsandbytes load casts sources to the model dtype, which would round fp32 scales to bf16."""
+        """Loads fp8 weights and scales at their stored dtype; a bitsandbytes load would round fp32 scales to bf16."""
 
         __slots__ = ()
 
