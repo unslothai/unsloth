@@ -1601,3 +1601,76 @@ def test_a_load_records_the_ram_it_read_for_the_paging_preview(monkeypatch, tmp_
     reading, backend._process = backend._launch_host_reading, None
     assert loaded is True
     assert reading[0] == 12345
+
+
+def test_stalled_local_lookup_does_not_block_listing(monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def stalled_lookup(*args, **kwargs):
+        started.set()
+        release.wait(5.0)
+        return None
+
+    monkeypatch.delattr(asyncio, "timeout", raising = False)
+    monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.05)
+    monkeypatch.setattr(gv, "_local_variant_gguf", stalled_lookup)
+    monkeypatch.setattr(gv, "_listing_lazy_mode", lambda: "auto")
+    monkeypatch.setattr(gv, "_lookup_remote_enabled", lambda: False)
+
+    answer = _answer([_row(downloaded = True)])
+
+    async def run():
+        return await asyncio.wait_for(
+            _listing(answer, "o/stalled-local"),
+            timeout = 1.0,
+        )
+
+    try:
+        result = asyncio.run(run())
+
+        assert started.is_set()
+        assert result is answer
+        assert len(result.response.variants) == 1
+    finally:
+        release.set()
+
+
+def test_local_lookup_timeout_preserves_completed_metadata(monkeypatch):
+    release = threading.Event()
+
+    def local_lookup(answer, repo, variant, *args):
+        if variant.quant == "Q4":
+            return "first.gguf"
+
+        release.wait(5.0)
+        return None
+
+    monkeypatch.delattr(asyncio, "timeout", raising = False)
+    monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.2)
+    monkeypatch.setattr(gv, "_local_variant_gguf", local_lookup)
+    monkeypatch.setattr(gv, "_listing_lazy_mode", lambda: "auto")
+    monkeypatch.setattr(
+        glt,
+        "local_lookup_info",
+        lambda *args: ("qwen4exp", 1024),
+    )
+
+    answer = _answer(
+        [
+            _row(filename = "first.gguf", quant = "Q4"),
+            _row(filename = "second.gguf", quant = "Q8"),
+        ]
+    )
+
+    try:
+        result = _list(answer, "o/partial-lookup", offline = True)
+
+        assert len(result.response.variants) == 2
+        assert result.response.variants[0].lookup_table_bytes == 1024
+        assert (
+            result.response.variants[1].lookup_table_bytes
+            == answer.response.variants[1].lookup_table_bytes
+        )
+    finally:
+        release.set()
