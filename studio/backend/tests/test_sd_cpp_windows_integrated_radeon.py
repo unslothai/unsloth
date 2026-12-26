@@ -189,3 +189,120 @@ def test_only_libraries_the_new_build_did_not_bring_are_removed(tmp_path):
     sdmod._discard_superseded_libraries(root, before, ["vk/ggml.dll", "vk/sd-cli.exe"])
     left = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     assert left == {"cudart64_13.dll", "vk/ggml.dll", "notes.txt"}
+
+
+def _zip(files, links = ()):
+    import io
+    import stat
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in (_CLI, _SERVER):
+            zf.writestr(f"vk/{name}", _starting_binary())
+        for name in files:
+            zf.writestr(name, b"new")
+        for name, to in links:
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, to)
+    return buf.getvalue()
+
+
+def _old_tree(root, *names):
+    import os
+
+    root.mkdir(parents = True)
+    (root / sdmod.OWNERSHIP_MARKER).touch()
+    for name in (_CLI, _SERVER, *names):
+        path = root / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"old")
+        os.utime(path, (1, 1))
+
+
+def _libraries(root):
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if sdmod._LIBRARY_RE.search(p.name)
+    }
+
+
+def test_a_library_rewritten_under_another_case_stays(monkeypatch, tmp_path):
+    root = tmp_path / "sd"
+    _old_tree(root, "vk/stable-diffusion.dll", "rocm.dll")
+    _stub_release(monkeypatch, {"vulkan": _zip(["VK/Stable-Diffusion.DLL"])})
+    sdmod.install(install_dir = root, accelerator = "vulkan")
+    assert list(_libraries(root).values()) == [b"new"]
+    assert (root / "VK" / "Stable-Diffusion.DLL").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("step", ["_download", "_safe_extractall", "_discard_superseded_binaries"])
+def test_an_install_that_fails_removes_no_library(monkeypatch, tmp_path, step):
+    root = tmp_path / "sd"
+    _old_tree(root, "rocm.dll", "vk/old.dll")
+    _stub_release(monkeypatch, {"vulkan": _zip(["vk/new.dll"])})
+
+    def _fail(*_a, **_k):
+        raise OSError("no")
+
+    monkeypatch.setenv("UNSLOTH_SD_CPP_VERIFY_INSTALL", "0")
+    monkeypatch.setattr(sdmod, step, _fail)
+    with pytest.raises(Exception, match = "no"):
+        sdmod.install(install_dir = root, accelerator = "vulkan")
+    assert {"rocm.dll", "vk/old.dll"} <= set(_libraries(root))
+
+
+@pytest.mark.parametrize("runtime_arrives", [True, False])
+def test_the_cuda_runtime_download_counts_as_new(monkeypatch, tmp_path, runtime_arrives):
+    root = tmp_path / "sd"
+    _old_tree(root, "cudart64_12.dll", "old.dll")
+    archives = {
+        "sd-master-0518b34-bin-win-cuda12-x64.zip": _zip(["vk/new.dll"]),
+        "cudart-sd-bin-win-cu12-x64.zip": _zip(["cudart64_12.dll"]),
+    }
+    release = {
+        "tag_name": "t",
+        "assets": [
+            {"name": n, "browser_download_url": f"https://example.invalid/{n}"} for n in archives
+        ],
+    }
+
+    def _download(url, dest, **_k):
+        name = url.rsplit("/", 1)[1]
+        if name.startswith("cudart") and not runtime_arrives:
+            raise OSError("no")
+        dest.write_bytes(archives[name])
+
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "")
+    monkeypatch.setattr(sdmod, "_fetch_release", lambda *_a, **_k: release)
+    monkeypatch.setattr(sdmod, "_download", _download)
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    if runtime_arrives:
+        sdmod.install(install_dir = root, accelerator = "cuda", cuda_major = "12")
+        assert _libraries(root) == {"cudart64_12.dll": b"new", "vk/new.dll": b"new"}
+    else:
+        with pytest.raises(sdmod.SupersededBinaryError):
+            sdmod.install(install_dir = root, accelerator = "cuda", cuda_major = "12")
+        assert _libraries(root)["cudart64_12.dll"] == _libraries(root)["old.dll"] == b"old"
+
+
+def test_library_links_go_without_what_they_point_at(monkeypatch, tmp_path):
+    root, outside = tmp_path / "sd", tmp_path / "libuser.so.1"
+    outside.write_bytes(b"user")
+    _old_tree(root, "vk/liba.so.1", "vk/libold.so.1")
+    try:
+        (root / "vk/liba.so").symlink_to("liba.so.1")
+        (root / "vk/libold.so").symlink_to("libold.so.1")
+        (root / "libuser.so").symlink_to(outside)
+    except OSError:
+        pytest.skip("this account may not make links")
+    _stub_release(
+        monkeypatch, {"vulkan": _zip(["vk/liba.so.2"], links = [("vk/liba.so", "liba.so.2")])}
+    )
+    sdmod.install(install_dir = root, accelerator = "vulkan")
+    assert _libraries(root) == {"vk/liba.so.2": b"new", "vk/liba.so": b"new"}
+    assert outside.read_bytes() == b"user"
