@@ -75,7 +75,6 @@ export function externalModelCapabilities({
   const isFreshKimiPick =
     !keepsChoices && kimiSearchExcludesThinking(providerType, modelId);
 
-  // setCheckpoint can restore Thinking after the previous model forced it off.
   const { reasoningEnabled } = useChatRuntimeStore.getState();
   const chatThinking = keepsChoices
     ? (threadScopedOverride("reasoningEnabled") ?? reasoningEnabled)

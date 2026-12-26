@@ -692,7 +692,6 @@ test("a saved Search choice survives selecting or reloading Kimi K3", () => {
   const page = readFileSync(path.join(chat, "chat-page.tsx"), "utf8");
   const capabilities = readFileSync(path.join(chat, "lib/external-model-capabilities.ts"), "utf8");
   assert.doesNotMatch(page, /isKimi|=== "kimi"/);
-  // The one place both sites share keys on the helper; an automatic adoption skips the fresh-pick reset.
   assert.match(capabilities, /const isFreshKimiPick =\s*!keepsChoices && kimiSearchExcludesThinking\(/);
 });
 

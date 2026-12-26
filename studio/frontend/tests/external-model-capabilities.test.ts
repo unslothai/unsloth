@@ -26,7 +26,6 @@ const { externalModelCapabilities, withNewerChoices } = await import(
 
 const state = () => useChatRuntimeStore.getState();
 
-/** Selects a connected model the way the picker does and returns what it applied. */
 function pick(providerType: string, modelId: string, keepsChoices = false) {
   const checkpoint = buildExternalModelId("conn", modelId);
   state().setCheckpoint(checkpoint, null);
@@ -63,7 +62,6 @@ test("a connected model picked while a local one loads gets its own pills, not t
   pick("openai", "gpt-5.2");
   state().setToolsEnabled(true);
 
-  // The store leaves the pills alone during a load, so the pick has to get them right itself.
   useChatRuntimeStore.setState({ modelLoading: true });
   assert.equal(pick("openai", "gpt-5.5").patch.toolsEnabled, false);
   assert.equal(pick("openai", "gpt-5.2").patch.toolsEnabled, true);
@@ -84,7 +82,6 @@ test("a fresh Kimi pick starts with thinking and no Search; going back to it kee
   state().setReasoningEnabled(false, { persist: false });
   const back = pick("kimi", "kimi-k2.6", true).patch;
   assert.deepEqual([back.toolsEnabled, back.reasoningEnabled], [true, false]);
-  // K3 can search while it thinks, so even a fresh pick keeps the saved Search.
   assert.equal(pick("kimi", "kimi-k3").patch.toolsEnabled, true);
 });
 
@@ -109,7 +106,6 @@ test("applying a pick again after the load stops keeps what the user changed mea
   assert.equal(again.reasoningEffort, "low");
   assert.equal(again.supportsBuiltinWebSearch, true, "capabilities still apply");
 
-  // The cancelled load cleared the model, and its pills and thinking with it.
   state().clearCheckpoint();
   assert.equal(withNewerChoices(applied, state(), checkpoint), applied);
 });
