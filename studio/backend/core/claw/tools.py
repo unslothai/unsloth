@@ -431,6 +431,15 @@ def search_words(query: str) -> str:
     return prompt.asked(query)
 
 
+def owner_question(messages: list[dict]) -> list[dict]:
+    """The newest message without the reports and notes put before it; not the agent's chat: unchanged."""
+    if current() is None:
+        return messages
+    from core.inference.tools import _last_user_text
+
+    return [{"role": "user", "content": search_words(_last_user_text(messages))}]
+
+
 def owner_text(text: str) -> str:
     """Without the reports and notes put before the owner's words: a record of the chat quotes the owner."""
     if current() is None:

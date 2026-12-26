@@ -2894,6 +2894,9 @@ def _archive_and_recall(
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
         later = False
+        from core.claw.tools import owner_question
+
+        asked = owner_question(query_messages or branch_messages or conversation)
 
         def lookup(room: int):
             return _search_recall(
@@ -2903,7 +2906,7 @@ def _archive_and_recall(
                 budget_tokens = room,
                 count_tokens = count_tokens,
                 branch_messages = branch_messages,
-                query_messages = query_messages,
+                query_messages = asked if later else query_messages,
                 later = later,
             )
 
@@ -3002,9 +3005,7 @@ def _archive_and_recall(
                 first_step
                 and not force_recall
                 and _is_unanswered(conversation)
-                and _matches_a_later_question(
-                    thread_id, query_messages or branch_messages or conversation, branch_messages
-                )
+                and _matches_a_later_question(thread_id, asked, branch_messages)
             )
             found, kept, updated = assemble(blocks)
             if (
