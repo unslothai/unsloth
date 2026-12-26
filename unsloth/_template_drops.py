@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Many chat templates leave out text they have no format for, without an error: tool calls, a system message, reasoning.
-The model is then trained on something else than the dataset. One warning at the start of training says what and how much."""
-
 import contextlib
 import logging
 import os
@@ -16,8 +13,7 @@ __all__ = ["counting_dropped_text", "dropped_by_template", "note_dropped_text"]
 
 logger = logging.getLogger(__name__)
 
-# Workers of Dataset.map inherit the variable and append to the file, so the rows are counted while they are rendered.
-# The process that set it counts in _counted instead.
+# Dataset.map workers inherit the variable and append to the file; the process that set it counts in _counted.
 _COUNT_FILE = "UNSLOTH_TEMPLATE_DROPS_FILE"
 _LABELS = {
     "messages": "messages",
@@ -28,12 +24,9 @@ _LABELS = {
     "reasoning": "reasoning (reasoning_content)",
     "inline": "reasoning (<think> in the answer)",
 }
-# The prompt of the model opens a think block, the training row of an answer without reasoning has none.
 _NO_THINK_BLOCK = "no_think_block"
-# Only chats of more than one question lose messages.
 _LONG_CHATS = "long_chats"
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
-# These render chats of their own to study the template.
 _PROBE_MODULES = ("trl.chat_template_utils", "unsloth.models._trl_tool_templates")
 _PROBE_FUNCTIONS = ("train_on_responses_only", "get_chat_template_parts", "_forged_marker_rule")
 _probing = threading.local()
@@ -60,8 +53,6 @@ def dropped_by_template(
     render,
     options = (),
 ):
-    """The kinds of text this template leaves out. A template that raises instead tells the user itself."""
-
     def shown(
         row,
         tools = None,
@@ -173,7 +164,7 @@ def _from_a_probe():
 
 
 def _row_key(row):
-    """The same in every process, because a trainer renders some rows again that a worker has counted."""
+    """Same in every process, unlike hash(): a trainer renders again rows that a worker counted."""
     key = 0
     for turn in row:
         for value in turn.values() if isinstance(turn, dict) else (turn,):
@@ -183,7 +174,6 @@ def _row_key(row):
 
 
 def _cached_dropped(chat_template, render, arguments):
-    """Options such as enable_thinking decide what a template writes."""
     options = tuple(
         [
             (name, value)
@@ -192,7 +182,7 @@ def _cached_dropped(chat_template, render, arguments):
         ]
     )
     if (chat_template, options) not in _dropped and len(_dropped) >= _MOST_CHECKS:
-        options = ()  # An option that differs per row would check the template for each row.
+        options = ()
     key = (chat_template, options)
     if key not in _dropped:
         _dropped[key] = dropped_by_template(chat_template, render, options)
@@ -206,7 +196,6 @@ def note_dropped_text(
     render,
     arguments = {},
 ):
-    """Called after a render. Only chats that end in an answer count: the others are prompts."""
     if not isinstance(chat_template, str):
         return
     if getattr(_probing, "on", False) or not isinstance(conversations, (list, tuple)):
@@ -238,7 +227,6 @@ def note_dropped_text(
     if not found or _from_a_probe():
         return
     if path is None:
-        # The user renders the text column. The rows are not known to be all of the dataset: no number.
         if _first_worker(chat_template):
             _warned.add(chat_template)
             _warn("this chat template", dict.fromkeys(",".join(found.values()).split(",")))
@@ -257,7 +245,7 @@ _warned = set()
 
 
 def _first_worker(chat_template):
-    """The workers of one parent agree through a file, since their numbers go on from pool to pool."""
+    """Workers of one parent agree through a file: numbers go on from pool to pool, and pids get reused."""
     try:
         from multiprocess import current_process
     except ImportError:
@@ -267,8 +255,6 @@ def _first_worker(chat_template):
     parent = os.getppid()
     try:
         import psutil
-
-        # A later process can get the same number.
         parent = f"{parent}_{psutil.Process(parent).create_time()}"
     except Exception:
         pass
@@ -305,7 +291,6 @@ def _warn(template, counts):
 
 @contextlib.contextmanager
 def counting_dropped_text(model = None):
-    """Around the preparation of a trainer's datasets."""
     if os.environ.get(_COUNT_FILE):
         yield
         return

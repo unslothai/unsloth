@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One warning at the start of training names the text that the chat template leaves out of the dataset."""
-
 import logging
 import types
 
@@ -71,7 +69,6 @@ def test_the_rows_are_counted_while_they_are_mapped(warnings_, workers):
             lambda row: {"text": tokenizer.apply_chat_template(rows[row["id"]], tokenize = False)},
             num_proc = workers,
         )
-        # A trainer renders some rows once more to look at them.
         tokenizer.apply_chat_template(rows[:3], tokenize = False)
     (message,) = warnings_
     assert "the chat template of some/model leaves out text of your dataset" in message
@@ -79,7 +76,6 @@ def test_the_rows_are_counted_while_they_are_mapped(warnings_, workers):
 
 
 def test_rows_whose_text_is_the_same_are_counted_one_by_one(warnings_):
-    """A template that drops everything writes the same text for each row."""
     tokenizer = _tokenizer("{{- 'fixed' }}")
     with drops.counting_dropped_text("some/model"):
         tokenizer.apply_chat_template(_rows(5, calls = 2), tokenize = False)
@@ -167,7 +163,6 @@ def test_nothing_is_said_when_nothing_is_lost(warnings_):
     for template, rows in ((ALL, _rows(5, calls = 5)), (PLAIN, _rows(5, calls = 0))):
         with drops.counting_dropped_text("some/model"):
             _tokenizer(template).apply_chat_template(rows, tokenize = False)
-    # A prompt is no training row: earlier turns of a chat with the model.
     _tokenizer(PLAIN).apply_chat_template(
         _rows(1, calls = 1)[0][:4], tokenize = False, add_generation_prompt = True
     )
@@ -198,7 +193,6 @@ def test_most_rows_have_no_reasoning_but_the_prompt_opens_a_think_block(warnings
         row if i < without else [row[0], {"role": "assistant", "content": f"<think>R{i}</think>A"}]
         for i, row in enumerate(plain)
     ]
-    # Whoever renders the text sees no total, so nothing is said there.
     _tokenizer(template).apply_chat_template(rows, tokenize = False)
     assert warnings_ == []
     for prompt in (template, PLAIN):
@@ -248,7 +242,6 @@ def test_the_chats_train_on_responses_only_makes_up_are_no_dataset(warnings_):
 
 
 def test_the_chats_trl_makes_up_are_no_dataset(warnings_):
-    """With a dataset from the cache they are the only chats that are rendered."""
     try:
         from trl.chat_template_utils import get_chat_template_end_of_turn_token_id as end_of_turn
     except ImportError:
