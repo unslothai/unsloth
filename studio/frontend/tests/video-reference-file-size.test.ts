@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Backend caps base64 string at 96 MiB video, 32 MiB soundtrack; raw limits are 3/4 of those. */
+/** Backend caps base64 at 96 MiB video, 32 MiB audio; raw is 3/4. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -40,7 +40,7 @@ function withFileReaderSpy<T>(run: (constructed: () => number) => T): T {
 }
 
 test("a file at the cap still encodes to a data URL the backend accepts", () => {
-  // A raw cap of exactly 3/4 encodes to exactly the limit, and the data-URL prefix tips it over.
+  // The data-URL prefix tips a raw cap of exactly 3/4 over the limit.
   const caps = { video: 96 * 1024 * 1024, audio: 32 * 1024 * 1024 } as const;
   for (const kind of ["video", "audio"] as const) {
     const raw = MAX_REFERENCE_BYTES[kind];
@@ -69,7 +69,6 @@ test("an oversized reference is refused before a FileReader ever exists", () => 
     });
 
     assert.equal(constructed(), 0, "the file must not be read into memory at all");
-    // deepEqual against [] narrows loaded to never[] and breaks the push below.
     assert.equal(loaded.length, 0);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /too large \(limit 72 MB\)/);

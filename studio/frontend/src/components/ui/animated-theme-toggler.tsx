@@ -27,21 +27,19 @@ export function useAnimatedThemeToggle(duration = 400) {
   }, [])
 
   const toggleTheme = useCallback(async () => {
-    // One toggle per animation, or clicks mid-transition queue up as invisible flips.
     if (inFlightRef.current) return
     const anchorRect = anchorRef.current?.getBoundingClientRect() ?? null
 
     const applyTheme = () => {
       flushSync(() => {
-        // Read the live class: React state can lag the DOM during a transition capture.
+        // React state can lag the DOM during a transition.
         const nextDark = !document.documentElement.classList.contains("dark")
         setIsDark(nextDark)
         setTheme(nextDark ? "dark" : "light")
       })
     }
 
-    // Reduced motion cannot reach the view transition's Web Animations clip-path, so skip it.
-    // WebKitGTK skips it too: the call itself can crash the page.
+    // startViewTransition can crash WebKitGTK; respect reduced motion.
     if (
       !document.startViewTransition ||
       prefersReducedMotion() ||

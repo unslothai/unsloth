@@ -103,7 +103,7 @@ export function withPriorTiming(
 
 const ADDED = ["prompt_n", "prompt_ms", "cache_n", "predicted_n", "predicted_ms", "draft_n", "draft_n_accepted"];
 
-// Preserve llama.cpp's rate definition: decode steps / decode time, rather than tokens / wall time.
+// Match llama.cpp's rate: decode steps over decode time, not tokens over wall time.
 export function withPriorServerTimings<T extends object>(
   current: T | undefined,
   prior: Record<string, number> | undefined,
@@ -120,7 +120,7 @@ export function withPriorServerTimings<T extends object>(
     ["predicted_per_second", "predicted_ms", "predicted_per_token_ms"],
   ] as const) {
     if (value(merged, ms) <= 0) continue;
-    // Weighted over rated passes only: a rate-less pass (a burst reply) must not dilute the rate.
+    // A rate-less pass (a burst reply) must not dilute the weighted rate.
     const rated = (fields: Record<string, unknown>) => (value(fields, rate) > 0 ? value(fields, ms) : 0);
     const ratedMs = rated(now) + rated(prior);
     if (ratedMs > 0) {

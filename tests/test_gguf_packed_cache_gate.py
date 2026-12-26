@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_NF4_DEQUANT_CACHE auto admits GGUF packed Linears only where gguf_ops() is the torch reference decode;
-on the zoo kernels they keep the packed path (the dense cache was slower there). An explicit on / cap admits any."""
 
 import types
 
@@ -42,7 +40,7 @@ def test_gguf_admission_gate(monkeypatch, mode, explicit, ops, admits):
     monkeypatch.setattr(dc, "_HAS_GGUF_OPS", True)
     monkeypatch.setattr(gp, "_OPS", [types.SimpleNamespace(name = ops)])
     assert gp._gguf_route(_Cuda()) is admits
-    # The trainer scope (and its per-forward pre-hook) arms only when a GGUF Linear may be cached.
+    # The trainer scope arms only when a GGUF Linear may be cached.
     assert dc._has_nf4_weights(_gguf_model()) is admits
 
 

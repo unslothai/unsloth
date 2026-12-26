@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`exclude_no_placement_params`: `_no_placement_params` stay off the device map; maps of other models are untouched."""
-
 import pytest
 import torch
 from torch import nn
@@ -149,7 +147,7 @@ def test_real_qwen4_exp_on_meta(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 def test_bnb_hooks_leave_the_cpu_table_alone():
-    """4bit hooks must not offload the CPU table (was copied to GPU every forward, 110 GB peak)."""
+    """4bit hooks must not offload the CPU table, or it is copied to GPU every forward."""
     from unsloth.models.vision import _attach_bnb_multidevice_hooks
 
     model = Model()
@@ -203,7 +201,7 @@ def test_unindexed_torch_device_uses_current_device(monkeypatch):
 
 
 def test_inferred_map_never_covers_the_skipped_table():
-    """One device for the rest must not yield `{"": dev}` / a layer key that dispatch_model would push the table under."""
+    """No inferred key may let dispatch_model push the skipped table under a device."""
     from unsloth.models.loader_utils import no_placement_tensor_names
     from unsloth.models.vision import _infer_device_map_from_loaded_model
 

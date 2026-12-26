@@ -813,8 +813,7 @@ def test_listener_urls_bracket_ipv6_literals():
 
 
 def test_a_publicly_routable_bind_is_flagged_so_the_ui_can_warn(monkeypatch):
-    """A VPS carries its public IPv4 on the NIC, so "LAN access" can reach the
-    internet. Binding it is the operator's call; hiding it is not."""
+    """Binding a public NIC address is the operator's call; hiding it is not."""
     monkeypatch.setattr(
         lan_access,
         "lan_listener_status",
@@ -1009,8 +1008,7 @@ def test_interface_enumeration_skips_windows_host_only_switches(monkeypatch):
             "vEthernet (WSL (Hyper-V firewall))": [
                 types.SimpleNamespace(family = socket.AF_INET, address = "172.25.32.1")
             ],
-            # An external Hyper-V switch can replace the physical adapter and is
-            # reachable from the LAN, so do not reject every vEthernet interface.
+            # An external Hyper-V vEthernet switch is LAN-reachable, so do not reject them all.
             "vEthernet (External LAN)": [
                 types.SimpleNamespace(family = socket.AF_INET, address = "192.168.1.21")
             ],
@@ -1405,8 +1403,6 @@ def test_a_stop_that_cannot_confirm_the_port_keeps_the_host_marked_reachable(mon
 
 @pytest.mark.allow_network
 def test_a_schedule_that_cannot_reach_the_loop_releases_the_bound_sockets(live_server, monkeypatch):
-    """The loop can close between _server_loop validating it and the schedule call;
-    the sockets are bound by then, so that path has to run the start cleanup too."""
     _require_lan_address()
 
     def _closed(*_args, **_kwargs):
@@ -1531,8 +1527,6 @@ def test_auto_start_brings_the_listener_up_at_boot(live_server, stored_settings)
 
 
 def test_trust_outlives_the_sockets_until_accepted_requests_drain(monkeypatch):
-    """Stop closes the listening sockets, but uvicorn then drains the connections it
-    already accepted, and a request that arrived on the LAN stays a remote caller."""
     connections = {object()}
     server = SimpleNamespace(server_state = SimpleNamespace(connections = connections))
     monkeypatch.setattr(lan_access, "_DRAIN_TIMEOUT", 5.0)
@@ -1575,8 +1569,7 @@ def test_a_drain_that_finishes_after_a_restart_leaves_the_new_listener_trusted(m
 
 
 def test_the_trust_flag_moves_with_the_listener_under_one_lock():
-    """A start and a stop can run in separate FastAPI worker threads, so the flag
-    cannot be published by the callers: it has to change where the state does."""
+    """Start and stop can run in separate threads, so the flag must change where state does."""
     settings_source = (_BACKEND / "utils" / "lan_access_settings.py").read_text(encoding = "utf-8")
     assert "set_lan_connector_active" not in settings_source
 
@@ -1811,8 +1804,6 @@ def test_the_desktop_frontend_gate_admits_the_lan_listener():
 
 
 def test_the_desktop_assets_mount_admits_the_lan_listener():
-    """The SPA is mounted twice on a desktop api-only launch: /assets through
-    _TunnelOnlyFrontend, and the routes through _frontend_request_allowed."""
     import main
 
     served = []

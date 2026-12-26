@@ -61,12 +61,11 @@ export function DownloadTransportRow() {
   const [capabilityPending, setCapabilityPending] = useState(true);
 
   useEffect(() => {
-    // The only teardown: an in-flight load resolves into the cache, not into this setter.
+    // An in-flight load resolves into the cache, not this setter.
     const unsubscribe = subscribeDownloadTransportSettings((next) => {
       setSettings(next);
       setCapabilityPending(false);
     });
-    // Refreshed on mount: another browser may have changed the mode.
     loadDownloadTransportSettings({ refresh: true })
       .then(setSettings)
       .catch(() => undefined)
@@ -96,9 +95,8 @@ export function DownloadTransportRow() {
     };
   }, []);
 
-  // Unknown counts as unavailable while loading, or Xet could be stored and silently ignored.
+  // Treat loading as unavailable, or Xet could be stored and silently ignored.
   const xetUnavailable = capabilityPending || settings?.xetAvailable === false;
-  // Localized string first; the backend reason is English prose.
   const serverReason = settings?.xetUnavailableReason;
   const xetReason =
     !serverReason || /hf_xet is not installed/i.test(serverReason)
@@ -118,10 +116,7 @@ export function DownloadTransportRow() {
           })
         : null;
 
-  // The health check's own words, on their own line: free-form English, so folding it into a
-  // translated sentence produced half a sentence in each language. Only a fallback to HTTPS has
-  // something to explain (stalls, low RAM, an env switch); on Xet the reason is bookkeeping
-  // like "Xet download succeeded" or "no cached verdict; defaulting to Xet".
+  // Only an HTTPS fallback needs explaining.
   const statusReason =
     !speedLimited && mode === "auto" && settings?.autoResolvesTo === "http"
       ? (settings.autoReason ?? null)

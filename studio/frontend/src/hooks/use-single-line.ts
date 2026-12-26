@@ -14,7 +14,6 @@ function fitsOneLine(el: HTMLElement): boolean {
   return content < lineHeight * 1.5;
 }
 
-/** Whether the element's text fits on one line, tracked across resizes, since CSS cannot tell. */
 export function useSingleLine<T extends HTMLElement>(): [
   (node: T | null) => void,
   boolean,

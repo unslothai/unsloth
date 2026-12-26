@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Trust order: rightmost X-Forwarded-For only if UNSLOTH_STUDIO_TRUST_FORWARDED (leftmost is
-spoofable; enable only behind an appending proxy); CF-Connecting-IP only via loopback tunnel;
-relayed:<peer>; socket peer"""
+"""Trust order: rightmost XFF (env opt-in; appending proxy only), loopback tunnel CF IP, relayed:<peer>, peer."""
 
 from __future__ import annotations
 
@@ -31,7 +29,6 @@ def _is_loopback(host: str | None) -> bool:
 
 
 def _normalize_addr(value: str | None) -> str | None:
-    """Parse an ``X-Forwarded-For`` entry into a bare, validated IP (strip port/brackets)."""
     raw = (value or "").strip().strip('"')
     if not raw:
         return None
@@ -46,7 +43,7 @@ def _normalize_addr(value: str | None) -> str | None:
 
 
 def header_fields(headers, name: str) -> str:
-    """All fields of a repeated header, comma-joined (``get`` returns only the first; HAProxy appends a field)."""
+    """get returns only the first header field, and HAProxy appends a field."""
     getlist = getattr(headers, "getlist", None)
     if getlist is not None:
         return ",".join(getlist(name))
@@ -54,12 +51,11 @@ def header_fields(headers, name: str) -> str:
 
 
 def client_ip(request) -> str:
-    """Best-effort client IP, or ``"_unknown"`` when it can't be determined."""
     if request is None:
         return "_unknown"
     peer = request.client.host if request.client else None
     if _trust_forwarded_for():
-        # Rightmost hop = what the trusted proxy saw; the leftmost is spoofable.
+        # The leftmost X-Forwarded-For hop is spoofable.
         xff = header_fields(request.headers, "x-forwarded-for")
         if xff:
             normalized = _normalize_addr(xff.rsplit(",", 1)[-1])
@@ -96,7 +92,7 @@ def _managed_tunnel_hostname(app_state) -> str | None:
 
 
 def request_from_managed_tunnel(scope, app_state) -> bool:
-    """Live published tunnel, one valid ``CF-Connecting-IP``, Host naming it. Caller checks the peer is loopback."""
+    """Caller must check that the peer is loopback."""
     expected = _managed_tunnel_hostname(app_state)
     if not expected or not isinstance(scope, dict):
         return False
@@ -119,7 +115,7 @@ def request_from_managed_tunnel(scope, app_state) -> bool:
 
 
 def _is_loopback_ip(host: str | None) -> bool:
-    if not host or "%" in host:  # a scope id (::1%eth0) is never a plain loopback
+    if not host or "%" in host:  # a scope id is never plain loopback
         return False
     try:
         ip = ipaddress.ip_address(host)
@@ -140,16 +136,16 @@ _PROXIED_CLIENT_HEADERS = (
 
 
 def _host_header_is_loopback(host_header: str | None) -> bool:
-    """Raw Host header, so a bad Host cannot fall back to the (loopback) ASGI server address."""
+    """Raw Host, so a bad Host cannot fall back to the loopback server address."""
     if not host_header:
         return False
     host = host_header.strip()
-    if host.startswith("["):  # [IPv6] or [IPv6]:port
+    if host.startswith("["):
         end = host.find("]")
         if end == -1 or (host[end + 1 :] and not host[end + 1 :].startswith(":")):
-            return False  # unclosed bracket or junk after ] (e.g. [::1]evil)
+            return False
         host = host[1:end]
-    elif host.count(":") == 1:  # host:port
+    elif host.count(":") == 1:
         host = host.split(":", 1)[0]
     host = host.lower().rstrip(".")
     return host == "localhost" or _is_loopback_ip(host)
@@ -161,7 +157,7 @@ _DNS_NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 
 def _authority_hostname(value: str | None) -> str | None:
     host = (value or "").strip().lower()
-    if "://" in host:  # tolerate a pasted URL in the setting
+    if "://" in host:
         host = host.split("://", 1)[1].split("/", 1)[0]
     if host.count(":") == 1:
         host, port = host.split(":", 1)
@@ -185,7 +181,7 @@ def trusted_proxy_hosts() -> frozenset[str]:
 
 
 def request_via_trusted_proxy(scope) -> bool:
-    """Host must be loopback or allowlisted; DNS rebinding cannot borrow X-Forwarded-Host."""
+    """Host must be loopback or allowlisted, against DNS rebinding."""
     allowed = trusted_proxy_hosts()
     if not allowed or not isinstance(scope, dict):
         return False
@@ -193,7 +189,7 @@ def request_via_trusted_proxy(scope) -> bool:
     client = scope.get("client")
     if not server or not client or not _is_loopback_ip(server[0]):
         return False
-    # UNSLOTH_STUDIO_TRUST_FORWARDED makes uvicorn replace the loopback peer with X-Forwarded-For.
+    # UNSLOTH_STUDIO_TRUST_FORWARDED lets uvicorn replace the loopback peer with XFF.
     if not _is_loopback_ip(client[0]) and not trust_forwarded_headers():
         return False
     host_values = []
@@ -213,7 +209,7 @@ def request_via_trusted_proxy(scope) -> bool:
     return host_allowed or bool(forwarded_hosts)
 
 
-# Hop headers naming no client; kept apart: Colab's tolerated-header check walks the tuple.
+# Hop headers naming no client; a separate tuple because Colab's tolerated-header check walks the client one.
 _PROXY_HOP_HEADERS = ("via", "x-forwarded-port", "x-forwarded-proto", "x-forwarded-server")
 
 
@@ -224,8 +220,8 @@ def names_a_forwarded_client(request) -> bool:
     return not _RELAY_HEADERS.isdisjoint(k.lower() for k in request.headers.keys())
 
 
+# The loopback Host check stops DNS rebinding.
 def is_direct_local_request(request) -> bool:
-    """A direct loopback connection to a loopback Host: not relayed by a proxy or tunnel, not DNS rebinding."""
     client = request.client
     if client is None or not _is_loopback_ip(client.host):
         return False

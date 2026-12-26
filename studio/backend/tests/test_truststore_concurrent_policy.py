@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vendored truststore keeps verification on when TLS handshakes overlap on the shared context."""
-
 from __future__ import annotations
 
 import base64
@@ -48,7 +46,7 @@ def truststore(monkeypatch):
             api._original_super_SSLContext.verify_mode.__set__(ctx, verify_mode)
 
     monkeypatch.setattr(api, "_configure_context", flipping)
-    # raising=False: an unpatched copy has no such flag, and must fail on behaviour instead.
+    # raising=False: an unpatched copy lacks the flag and must fail on behaviour.
     monkeypatch.setattr(api, "_HOLDS_POLICY", True, raising = False)
     yield module, api
     for key in [k for k in sys.modules if k.startswith(name)]:
@@ -72,7 +70,6 @@ def _overlap(
     monkeypatch,
     during_b = None,
 ):
-    """A enters, B enters while A is open, A verifies and leaves, then B leaves."""
     seen = {}
     a_in, b_in, a_verified = threading.Event(), threading.Event(), threading.Event()
 
@@ -196,7 +193,6 @@ def test_a_failed_window_holds_no_policy(truststore, monkeypatch):
 
 
 def test_backends_that_never_flip_flags_write_settings_through(truststore, monkeypatch):
-    # Linux: OpenSSL enforces the live context, so a setting must reach it immediately.
     module, api = truststore
     monkeypatch.setattr(api, "_HOLDS_POLICY", False)
     monkeypatch.setattr(api, "_configure_context", lambda ctx: contextlib.nullcontext())
@@ -242,7 +238,7 @@ def test_the_real_os_verifier_sees_the_policy_while_a_window_is_open(monkeypatch
             context = ctx._ctx
 
             def get_unverified_chain(self):
-                # Python < 3.13 hands back certificate objects rather than DER bytes.
+                # Python < 3.13 returns certificate objects, not DER bytes.
                 return [_DerCert()]
 
         with ctx._verification_window():

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""torchao blockwise_fp8_gemm: found under both module paths, and routed away from sm_100 (no GPU needed)."""
-
 import sys
 import types
 
@@ -67,7 +65,7 @@ def _devices(
     [
         (False, [False], "triton"),
         (False, [True], "triton"),
-        (True, [False], "torchao"),  # H100 / sm_120
+        (True, [False], "torchao"),
         (True, [True], "torchao"),  # B200: torchao_block_matmul hands M > 64 to the TMA kernel
         (True, [True, True], "torchao"),
         (True, [True, False], "torchao"),
@@ -171,7 +169,7 @@ def test_torchao_block_matmul_routes(monkeypatch, block_size, dtype, expect):
 
 
 def test_torchao_block_matmul_routes_empty_inputs_to_triton(monkeypatch):
-    # torchao buckets M with math.ceil(math.log2(M)), which raises for an expert that got no tokens.
+    # torchao's math.log2(M) raises for an expert that got no tokens.
     calls = []
     monkeypatch.setattr(F8, "_prefer_triton_block_matmul_at", lambda device, M: False)
     monkeypatch.setattr(F8, "w8a8_block_fp8_matmul_triton", lambda *a, **k: calls.append("triton"))
@@ -192,7 +190,6 @@ def test_torchao_block_matmul_routes_empty_inputs_to_triton(monkeypatch):
     reason = "needs CUDA and torchao's blockwise GEMM",
 )
 def test_fp8_block_matmul_empty_rows_on_gpu():
-    # The real kernels: an empty activation gives an empty output instead of a math domain error.
     if torch.cuda.get_device_capability()[0] < 9:
         pytest.skip("block FP8 GEMM needs sm_89 or newer")
     K, N = 512, 256
