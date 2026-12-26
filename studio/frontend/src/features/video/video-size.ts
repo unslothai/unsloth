@@ -15,6 +15,8 @@ export interface VideoSizeLimits {
   presets: Array<[number, number]>;
   // An older backend refuses anything off the presets.
   presetsOnly: boolean;
+  // False until a model says what it takes.
+  known: boolean;
 }
 
 /** Mirrors the backend's video_custom_size_bounds, for the pre-load fallback presets. */
@@ -45,6 +47,7 @@ export function videoSizeLimits(
       maxAspect: defaults.custom_size_max_aspect || MAX_ASPECT,
       presets,
       presetsOnly: false,
+      known: true,
     };
   }
   return {
@@ -52,6 +55,7 @@ export function videoSizeLimits(
     ...boundsFromPresets(presets),
     presets,
     presetsOnly: defaults != null,
+    known: defaults != null,
   };
 }
 
@@ -170,6 +174,15 @@ export function fitVideoSize(
   }
   if (best) return best;
   return closestPreset(width, height, limits);
+}
+
+/** The page holds a size as it is until a model is known: fitted to the fallback presets it would be stored changed. */
+export function heldVideoSize(
+  width: number,
+  height: number,
+  limits: VideoSizeLimits,
+): [number, number] {
+  return limits.known ? fitVideoSize(width, height, limits) : [width, height];
 }
 
 const DIM_CANDIDATES = [

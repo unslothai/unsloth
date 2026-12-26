@@ -239,6 +239,7 @@ import {
 } from "@/components/media-size-controls";
 import {
   fitVideoSize,
+  heldVideoSize,
   isPresetSize,
   snapVideoDim,
   trainedSizeValue,
@@ -1522,7 +1523,7 @@ function VideoGenerator({
     [status?.defaults, resolutionPresets],
   );
   const videoSize = useMemo(
-    () => fitVideoSize(resolutionIntent[0], resolutionIntent[1], sizeLimits),
+    () => heldVideoSize(resolutionIntent[0], resolutionIntent[1], sizeLimits),
     [resolutionIntent, sizeLimits],
   );
 
@@ -1764,7 +1765,7 @@ function VideoGenerator({
   const applyVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
       restoredClip.current = null;
-      const size = fitVideoSize(params.width, params.height, sizeLimits);
+      const size = heldVideoSize(params.width, params.height, sizeLimits);
       const rate = presetFps(params.fps);
       const options = presetDurationOptions(rate);
       const durationIndex = closestDurationIndex(options, params.durationSeconds);
@@ -1790,7 +1791,7 @@ function VideoGenerator({
   );
   const normalizeVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
-      const resolution = fitVideoSize(params.width, params.height, sizeLimits);
+      const resolution = heldVideoSize(params.width, params.height, sizeLimits);
       const rate = presetFps(params.fps);
       const options = presetDurationOptions(rate);
       const duration =
@@ -1811,6 +1812,7 @@ function VideoGenerator({
     currentParams: videoPresetParams,
     applyParams: applyVideoPresetParams,
     normalizeParams: normalizeVideoPresetParams,
+    untouchedIsFresh: true,
   });
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
@@ -4579,7 +4581,7 @@ function VideoGenerator({
         }
         onFlip={flipDimensions}
       />
-      {!sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
+      {status?.defaults && !sourceSized && !isPresetSize(videoSize[0], videoSize[1], sizeLimits) && (
         <p className="text-ui-12 leading-snug text-muted-foreground">
           Not one of the model&apos;s trained sizes, so quality may be lower.
         </p>
