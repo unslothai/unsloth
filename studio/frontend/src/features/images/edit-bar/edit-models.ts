@@ -120,12 +120,16 @@ function conditioningOf(model: EditModel): DiffusionConditioning | null {
   return model.kind === "connected" ? connectedConditioning(model.source) : null;
 }
 
+function workflowOf(model: ReadyEditModel): EditWorkflow | null {
+  if (model.kind === "loaded") return editWorkflow(model.status.workflows);
+  return model.source.remote ? editWorkflow(model.source.remote.workflows) : "edit";
+}
+
 export function maxReferences(model: EditModel | null): number {
   if (!model) return 0;
   if (model.kind === "downloaded" || model.kind === "arriving") return 3;
   const conditioning = conditioningOf(model);
-  const workflow = model.kind === "loaded" ? editWorkflow(model.status.workflows) : "edit";
-  if (!conditioning || !(workflow === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
+  if (!conditioning || !(workflowOf(model) === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
   return Math.max(0, conditioning.max_condition_images - 1);
 }
 
@@ -137,8 +141,6 @@ export function editRequest(
   const limits = sizeLimitsFrom(conditioning);
   const remote = model.kind === "connected" ? model.source.remote : null;
   const family = model.kind === "loaded" ? model.status.family : remote?.family;
-  const workflow =
-    model.kind === "loaded" ? editWorkflow(model.status.workflows) : remote ? editWorkflow(remote.workflows) : "edit";
   const source = { width: ask.width, height: ask.height };
   const tier = Math.min(EDIT_TIER, Math.max(LEAST_TIER, Math.sqrt(source.width * source.height)));
   const size = matchSizeOmitted(family)
@@ -156,7 +158,7 @@ export function editRequest(
     prompt: ask.prompt,
     saved_prompt: ask.title === ask.prompt ? undefined : ask.title,
     ...size,
-    workflow: workflow ?? "edit",
+    workflow: workflowOf(model) ?? "edit",
     init_image: ask.image,
     reference_images: references.length > 0 ? references : undefined,
     seed: Math.floor(Math.random() * 2 ** 32),
