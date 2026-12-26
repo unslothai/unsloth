@@ -16,7 +16,7 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
-/** They report only what is loaded there: the switch of vLLM and a remote Unsloth, all controls of llama.cpp. */
+/** They report only what is loaded there. */
 const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
 
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
@@ -38,7 +38,6 @@ export async function refreshServedModelCatalog(
       providerId: provider.id,
       apiKey: "",
     });
-    // A Custom listing is the whole answer, even when empty.
     const partial = PARTIAL.has(provider.providerType);
     if ((partial && models.length === 0) || (isCurrent && !isCurrent())) return;
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);

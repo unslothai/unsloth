@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Earlier thoughts on vLLM, remote Unsloth and llama.cpp connections."""
-
 import asyncio
 import json
 
@@ -17,7 +15,6 @@ from studio.backend.tests.test_external_auto_compaction import _proxy, _truncati
 
 @pytest.fixture
 def server(monkeypatch):
-    """Counts a token per word of the thoughts its template keeps."""
     state = {"keeps": True, "status": 200, "asked": [], "models": ["org/m"], "loaded": "org/m"}
 
     def handler(request):
@@ -32,7 +29,6 @@ def server(monkeypatch):
             assert body["max_tokens"] == 1
             answer = {"usage": {"prompt_tokens": count}}
         else:
-            # Its own memory and system prompt are not part of the messages.
             answer = {"input_tokens": count + 5000, "breakdown": {"messages": count}}
             answer["model"] = state["loaded"]
         return httpx.Response(state["status"], json = answer)
@@ -189,7 +185,6 @@ def _send(
 def test_no_message_leaves_earlier_than_without_the_thoughts(kind, fields, turns):
     chat = _chat(turns, 80, 300)
     messages, thoughts, keep, cut = _send(chat, True, kind, **fields)
-    # With the switch off the page sends no thoughts.
     bare = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in chat]
     main_messages, none, off, main_cut = _send(bare, False, kind, **fields)
     assert messages == main_messages and (none, off) == (0, False)
@@ -266,5 +261,4 @@ def test_a_tool_run_lets_them_go_once_it_passes_the_half(monkeypatch):
     assert len(bodies) == 6 and earlier[0] == 2 and earlier[-1] == 0
     assert earlier == sorted(earlier, reverse = True) and set(earlier) == {0, 2}
     assert keep == [n == 2 for n in earlier]
-    # The thoughts of the running task stay.
     assert sum("step" in (m.get("reasoning_content") or "") for m in bodies[-1]["messages"]) == 5

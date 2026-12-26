@@ -138,10 +138,8 @@ _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {
 _published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
-# Whether a vLLM's chat template keeps the thoughts of earlier questions, asked once per model.
 _kept_thoughts: dict[tuple[str, str, str], bool] = {}
-# Open questions: a slow server gets one, however often the page wants to know. After a failure it is
-# left alone until then, for this long: a minute, twice as long each time, at most 15.
+# After a failure a server is left alone: a minute, twice as long each time, at most 15 minutes.
 _thought_questions: dict[tuple[str, str, str], asyncio.Task] = {}
 _thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
 _THOUGHT_WORDS = 250
@@ -2174,7 +2172,6 @@ class ExternalProviderClient:
             else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
-        # Set once a request leaves the thoughts of earlier questions out.
         self.earlier_thoughts_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
@@ -8655,8 +8652,7 @@ class ExternalProviderClient:
         return template
 
     async def _thought_capabilities(self) -> list[dict[str, Any]]:
-        """Whether an earlier thought reaches the prompt, read from the length of one short prompt: these
-        servers do not show their template."""
+        """Whether earlier thoughts reach the prompt, by token count: these servers hide their template."""
         ids = [model["id"] for model in await self.list_models() if model.get("id")]
         messages = [
             {"role": "user", "content": "q"},

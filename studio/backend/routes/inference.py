@@ -36838,8 +36838,8 @@ async def _proxy_to_external_provider(
     )
 
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
-        """The thoughts of earlier questions stay while half of the server's window is free, then leave for
-        the rest of the request. A fit starts later, so it drops the messages it would drop without them."""
+        """Thoughts go for the rest of the request once the prompt passes half the window (less when
+        compacting); no message leaves earlier for them."""
         nonlocal _request_branch
         if not _earlier_thoughts:
             return messages
