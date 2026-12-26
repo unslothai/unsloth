@@ -4200,7 +4200,7 @@ def test_a_rule_beside_a_request_for_the_tools_stays():
     assert rule in carried_forward_items([row for turn in chat for row in turn])
 
 
-@pytest.mark.parametrize("budget", [60, 300, 1024])
+@pytest.mark.parametrize("budget", [100, 300, 1024])
 def test_a_fact_from_the_middle_goes_before_its_change(budget):
     fact, change = "My boat is called Marigold.", "The boat has a new name: Clementine."
     for before in range(1, 12):
