@@ -16911,7 +16911,7 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
-    # 11 GB card, 8-bit KV cache: 512 leaves about 120 MiB free. 896 kept 303 but wrote 1.5% slower (RTX 3060).
+    # 11 GB card, 8-bit KV cache: 512 left 126 MiB free, this 266, for 1.1% slower writing (RTX 4060 Ti held to 10,900 MiB).
     _MeasuredReserve(
         (10752, 12288),
         _QWEN4_ARCHS,
