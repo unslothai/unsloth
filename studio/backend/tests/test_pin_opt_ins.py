@@ -3534,16 +3534,16 @@ def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, mo
 @pytest.mark.parametrize(
     "case",
     [
-        {"link_gbps": PCIE_3_X16},  # copies are as fast or faster there
+        {"link_gbps": PCIE_3_X16},
         {"link_gbps": None},
         {"cores": 4, "logical": 8},
         {"cores": 6, "logical": 12},
         {"cores": None},
-        {"cores": 8, "logical": 8},  # no CPU left for the thread that waits for the card
-        {"allowed": 7},  # a container with a CPU limit
+        {"cores": 8, "logical": 8},
+        {"allowed": 7},
         {"gpu_free_mib": (12000,)},
         {"gpu_free_mib": (24100,)},
-        {"cuda_sm": 89},  # timed on a PC with 4 cores only
+        {"cuda_sm": 89},
         {"n_gpus": 2},
         {"backend": "rocm"},
         {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
@@ -3569,6 +3569,5 @@ def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "off")
     assert _cpu_misses(tmp_path, monkeypatch) is None
     monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
-    # on: _cuda_pin_env and _hip_pin_env set it, the latter only with the repaired ROCm library
     monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
     assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None

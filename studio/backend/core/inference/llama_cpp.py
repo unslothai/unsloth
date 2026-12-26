@@ -14834,7 +14834,6 @@ def _cuda_pin_env(
         and _argv_moe_cpu_share(cmd) > 0
     ):
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
-    # The automatic case is a row of _PIN_OPT_INS.
     if (
         _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env) == "on"
         and _argv_moe_cache_enabled(cmd)
@@ -17982,8 +17981,7 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    # The CPU computes missing experts instead of uploading them. Its rounding changes replies (KLD 0.022; fused CUDA kernels: 0.049).
-    # 4 real cores wrote 0.83x, 6 behind PCIe 4 x8 were level.
+    # CPU rounding changes replies (KLD 0.022; fused CUDA kernels: 0.049). 4 real cores wrote 0.83x, 6 behind PCIe 4 x8 were level.
     _PinOptIn(
         _LLAMA_MOE_CPU_MISS_ENV,
         _MOE_CPU_MISS_SWITCH_ENV,
