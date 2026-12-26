@@ -2225,7 +2225,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
-                controller.record_refusal(denied_reason)
+                controller.record_refusal(denied_reason, decision.key)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",

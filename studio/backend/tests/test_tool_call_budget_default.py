@@ -192,6 +192,18 @@ def test_an_approval_somebody_was_asked_for_is_not_counted(reason):
     assert not controller.force_final_answer and not controller.refused_unasked
 
 
+@pytest.mark.parametrize("reason", [DECISION_ANSWERED, DECISION_EXPIRED])
+def test_the_same_call_declined_ten_times_ends_a_run(reason):
+    controller = ToolLoopController(tools = None)
+    for i in range(9):
+        controller.record_refusal(reason, "terminal:same")
+        for n in range(3):
+            controller.record_refusal(reason, f"terminal:{i}-{n}")
+    assert not controller.force_final_answer
+    controller.record_refusal(reason, "terminal:same")
+    assert controller.force_final_answer
+
+
 def test_an_error_now_and_then_does_not_end_a_run():
     controller = ToolLoopController(tools = None)
     for i in range(90):

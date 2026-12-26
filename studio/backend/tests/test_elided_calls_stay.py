@@ -260,3 +260,20 @@ def test_the_notes_show_a_short_declined_call_whole(monkeypatch):
     after_reset = [c for c in shown if "new-0" not in c and "new-2" in c]
     assert after_reset, "never reset"
     assert all(c["new-2"] == code for c in after_reset)
+
+
+def test_a_model_that_sends_one_declined_call_for_ever_has_to_answer(monkeypatch):
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: "deny")
+    streams = [*(_round((f"new-{n}", _CODE)) for n in range(10)), _ANSWER]
+    _, payloads, events = _loop(
+        monkeypatch,
+        streams,
+        [{"role": "user", "content": "Extract all."}],
+        32768,
+        "1",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    assert len(payloads) == 11 and payloads[-1].get("tool_choice") in (None, "none")
+    assert sum(event.get("type") == "tool_end" for event in events) == 10
