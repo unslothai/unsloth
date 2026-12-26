@@ -495,10 +495,17 @@ def _chat_file(
     return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
 
 
+def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
+    """The name of its copy here, for a file the chat had in *session*."""
+    from core.inference.moved_chats import _history
+
+    own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
+    return copies.get(own or name, "")
+
+
 def _saved_names(
     thread_id: str, copies: dict, reply: dict, session: str, project: dict
 ) -> list[str]:
-    from core.inference.moved_chats import _history
     from core.inference.tools import _ATTACHMENTS_DIR
     from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
     from core.rag.conversation_archive import _sandbox_wrapper
@@ -516,9 +523,9 @@ def _saved_names(
         ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
         here = ran_in == (session, project.get("folder"))
         if ran_in[0] != session:
-            there = _history("moved_files", thread_id, ran_in[0])
-            saved = [there.get(name, ("", None))[1] or name for name in saved]
-        names += [name if here else copies.get(name, "") for name in saved]
+            names += [_moved_name(thread_id, copies, ran_in[0], name) for name in saved]
+        else:
+            names += [name if here else copies.get(name, "") for name in saved]
     return [
         name
         for name in dict.fromkeys(names)
@@ -552,10 +559,14 @@ def _read_chat_files(
         if original is None:
             continue
         path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
-        place = attachment.get("projectPlace")
-        place = place if isinstance(place, dict) and place.get("sessionId") == session else {}
         # The chat is told to change a file picked from the project where it is, not its copy.
-        for name in filter(None, (place.get("file"), copies.get(path, path))):
+        place = attachment.get("projectPlace")
+        there, own = (
+            (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
+        )
+        if there and there != session:
+            own = _moved_name(thread_id, copies, there, own)
+        for name in filter(None, (own, copies.get(path, path))):
             file = name, os.path.basename(path), original
             if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
                 changed[content_to_text(attachment.get("content")).strip()] = text

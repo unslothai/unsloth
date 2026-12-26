@@ -382,6 +382,29 @@ def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, 
     assert _files_in(prompts) == (mine if changed_by == "this chat" else ARTICLE.strip())
 
 
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_file_picked_from_the_project_is_read_after_the_chat_left(chats, monkeypatch, taken):
+    chats.project("p1")
+    if taken:
+        chats.chat("thread-2", "p1")
+        chats.edit("thread-2", "offer.md", "LOTUS-184 is theirs.")
+    chats.edit("thread-1", "offer.md", ARTICLE)
+    chats.move("thread-1", "p1")
+    name = "offer (2).md" if taken else "offer.md"
+    sha256, _path = chats.attach("thread-1", name, ARTICLE.encode())
+    chats.edit("thread-1", name, "1791", old = "1788")
+    chats.move("thread-1", None)
+    offer = {
+        **_document(ARTICLE, name),
+        "original": {"sha256": sha256},
+        "projectPlace": {"sessionId": "project-p1", "file": name},
+    }
+    prompts, _ = _research(monkeypatch, _made(), [offer])
+
+    now = ARTICLE.strip().replace("1788", "1791")
+    assert _files_in(prompts) == f"<attachment name={name}>\n{now}\n</attachment>"
+
+
 def test_an_unchanged_attached_file_stays_as_it_was_sent(chats, monkeypatch):
     sha256, _path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
     draft = {**_document("[PDF: draft.md]\nAs sent.", "draft.md"), "original": {"sha256": sha256}}
