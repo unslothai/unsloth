@@ -132,9 +132,7 @@ class ChatSlot(ToolOutput):
 
 class ImageLora(ToolOutput):
     id: str
-    # The strength generate_image uses when a pick names none.
     weight: Optional[float] = None
-    # Put this in the prompt when using the adapter.
     trigger: Optional[RouteText] = None
 
 

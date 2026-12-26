@@ -596,7 +596,6 @@ def _in_process_request():
 
 
 def resolve_swap_pick(name: str):
-    """The downloaded image model a swap to ``name`` loads, or None."""
     from core.inference.chat_image_models import resolve_chat_image_model
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
@@ -622,7 +621,6 @@ class StudioImage:
         loras: Optional[list[dict]] = None,
     ):
         self.subject = subject
-        # Quantized builds only take adapters at load.
         self.loras = loras
         self._render = render
         self.load_timeout_s = 600.0

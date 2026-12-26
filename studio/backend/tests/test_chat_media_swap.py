@@ -1217,7 +1217,6 @@ def test_edit_only_generator_leaves_chat_loaded(monkeypatch):
 
 
 def test_a_beside_load_with_adapters_is_not_kept():
-    """Kept, its adapters would reach every later image that names none."""
     log = Log()
     chat, media = FakeChat(log), FakeImage(log)
     media.loras = [{"id": "style", "weight": 1.0}]

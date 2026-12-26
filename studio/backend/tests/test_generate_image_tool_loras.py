@@ -387,7 +387,6 @@ def test_a_tp_load_with_only_unfit_adapters_says_why(engine):
 
 @pytest.fixture
 def swapped(monkeypatch, engine):
-    """No resident image model: chat swaps in ``pick``, on the engine named by ``box["engine"]``."""
     from core.inference import chat_media_swap, media_chat_tools, media_locality
     from core.inference.media_model_index import MediaModelPick
 

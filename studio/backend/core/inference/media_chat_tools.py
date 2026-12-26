@@ -43,7 +43,6 @@ def media_chat_status(task: str) -> Optional[dict]:
 
 
 def offered_media_chat_tools(enabled_tools) -> list[dict]:
-    """Scans disk: keep it off the event loop."""
     from core.inference.generate_image_tool import (
         generate_image_schema,
         offers_txt2img,

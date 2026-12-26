@@ -194,7 +194,6 @@ def _installed_offers(
 
 
 def swap_loras(name: Optional[str]) -> list[_ChatLora]:
-    """The adapters a chat swap can load image model ``name`` with. Scans disk: keep it off the event loop."""
     if not name:
         return []
     from core.inference import diffusion_lora
@@ -230,7 +229,7 @@ def swap_loras(name: Optional[str]) -> list[_ChatLora]:
             e for e in entries if not e.families or fam.name in {f.lower() for f in e.families}
         ]
         return list(_installed_offers(fitting, engine = engine).values())
-    except Exception as exc:  # noqa: BLE001 - the tool still works without adapters
+    except Exception as exc:  # noqa: BLE001
         logger.debug("generate_image: LoRA discovery for %s failed: %s", name, exc)
         return []
 
@@ -669,7 +668,6 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
             loras = _lora_selection(arguments["loras"], {}, swap_loras(name))
         except ValueError as exc:
             return f"Error: invalid generate_image arguments: {exc}"
-        # The swap load starts plain, so an adapter at 0 has nothing to turn off.
         loras = [lora for lora in loras or () if lora["weight"]] or None
         arguments = {**arguments, "loras": loras}
     ticket = GenerationTicket()

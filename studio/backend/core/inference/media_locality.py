@@ -186,7 +186,6 @@ def predicted_engine(
 
 
 def denoiser_missing(pick: MediaModelPick) -> bool:
-    """A pipeline whose snapshot holds no denoiser weights: only a hosted pre-quantized file stands in for them."""
     from core.inference.diffusion_families import mirror_repo
     from core.inference.media_model_index import IMAGE_TASK, resolve_local_media_model
     from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
@@ -203,7 +202,6 @@ def denoiser_missing(pick: MediaModelPick) -> bool:
 
 
 def planners_for(owner: str, pick: MediaModelPick) -> list:
-    """Every engine the pick may load through: sd.cpp can fall back to diffusers, with other companions."""
     if owner != DIFFUSION:
         return [backend_for(owner)]
     from core.inference.diffusion_engine_router import engine_for, native_binary_installed
