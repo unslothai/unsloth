@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reload or eject must end a stopped chat whose worker is blocked where a stop cannot reach it (#26652)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,8 +27,6 @@ _every_route = pytest.mark.parametrize(
 
 
 class _BlockedWorkerBackend(FakeLlamaCppBackend):
-    """Its worker blocks before the first token, like a chat waiting on a hung embedder."""
-
     supports_tools = True
 
     def __init__(self):
@@ -121,7 +117,6 @@ def test_a_stopped_chat_ends_once_its_server_is_gone(monkeypatch, route, new_url
         if route[2] and route[0] == "/chat/completions":
             assert response.text.rstrip().endswith("data: [DONE]")
         assert (_slots_held(), active_generations.count()) == (0, 0)
-        # The worker is left alone until it comes back; only then is its generator closed.
         assert not backend.closed.is_set()
         backend.unblock.set()
         assert await _until(backend.closed.is_set)
@@ -145,8 +140,6 @@ def test_a_stopped_chat_keeps_its_slot_while_its_server_runs(monkeypatch, route)
 
 @_every_route
 def test_a_running_chat_survives_a_new_server_address(monkeypatch, route):
-    """A crash recovery moves the server too, and a later stop has to wait for that one to go."""
-
     async def _scenario(backend, chat):
         backend.base_url = "http://127.0.0.1:50002"
         await asyncio.sleep(0.3)
@@ -163,8 +156,6 @@ def test_a_running_chat_survives_a_new_server_address(monkeypatch, route):
 
 @_every_route
 def test_a_client_that_left_does_not_hold_a_dead_servers_slot(monkeypatch, route):
-    """The request is already closing, so only its drain is left to notice the reload."""
-
     async def _scenario(backend, chat):
         chat.cancel()
         await asyncio.sleep(0.2)

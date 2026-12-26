@@ -6435,8 +6435,7 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
 
 
 def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
-    """Until the server goes, a blocked worker may still use its slot, so the request keeps it.
-    Each load picks a new port; a crash recovery takes a chat that was not stopped along."""
+    """Stopped chats keep their slot until the server URL changes; unstopped chats follow the new URL."""
     served_by = getattr(llama_backend, "base_url", None)
 
     def _gone() -> bool:
@@ -6465,7 +6464,6 @@ def _abandon_worker(worker, gen) -> None:
         if not done.cancelled():
             done.exception()
         if gen is not None:
-            # Closing runs the generator's finally blocks, so not on the event loop.
             threading.Thread(target = _close_gen, name = "studio-gen-close", daemon = True).start()
 
     logger.warning("Stopped waiting for a stopped chat whose llama-server is gone")
@@ -6479,8 +6477,7 @@ async def _drain_pending_worker(
     abandoned: Optional[Callable[[], bool]] = None,
     gen = None,
 ) -> bool:
-    """Cancelling the task does not stop the thread: set the flag and wait for it.
-    False once abandoned() ends the wait; gen is then closed when the thread returns."""
+    """Cancelling does not stop the thread: set the flag and wait; if abandoned, gen closes once it returns."""
     if worker is None:
         return True
     if cancel_event is not None:
@@ -8927,7 +8924,6 @@ async def _stall_wait_frames(
     first_timeout: float,
     abandoned: Optional[Callable[[], bool]] = None,
 ):
-    """Never cancels next_task: the caller's finally drains it, also when abandoned() ends the wait."""
     timeout = first_timeout
     waited = 0.0
     while True:
