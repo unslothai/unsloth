@@ -382,7 +382,6 @@ def test_the_request_path_clamps_the_effort_the_same_way():
 
 
 def test_the_request_and_the_recount_share_the_preserve_thinking_rule():
-    """A site with a rule of its own would send a mode the count did not price."""
     src = read(ADAPTER)
     request = slice_between(src, "cancel_id: cancelId,", "confirm_tool_calls")
     assert "...localPreserveThinkingField(runtime)," in request
