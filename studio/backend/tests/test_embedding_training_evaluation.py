@@ -312,7 +312,6 @@ def test_embedding_run_writes_tensorboard_logs_to_the_chosen_folder(run_embeddin
 def test_embedding_run_uses_the_wandb_token_and_project(
     run_embedding, monkeypatch, project, opened
 ):
-    # transformers looks wandb up while it loads, so load it before the stand-in.
     from transformers import TrainingArguments  # noqa: F401
 
     inits = []

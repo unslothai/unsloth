@@ -144,7 +144,7 @@ def test_explicit_grad_norm_overrides_the_vision_default(trainer, tmp_path, monk
     "is_vlm, settings, scheduler",
     [
         (False, {}, "linear"),
-        (True, {}, "cosine"),  # `unsloth train` sends no scheduler
+        (True, {}, "cosine"),
         (True, {"lr_scheduler_type": "linear"}, "linear"),
     ],
 )
@@ -161,13 +161,11 @@ def test_a_vision_run_without_a_scheduler_defaults_to_cosine(
 
 
 def test_a_full_warmup_ratio_covers_the_whole_text_run(trainer, tmp_path, monkeypatch):
-    # transformers reads a ratio of 1.0 as one warmup step.
     args = _sft_config_args(trainer, tmp_path, monkeypatch, warmup_ratio = 1.0)
     assert args.get("warmup_ratio", args.get("warmup_steps")) == math.nextafter(1.0, 0.0)
 
 
 def test_the_callback_gets_the_chosen_wandb_project_without_a_token(trainer, tmp_path, monkeypatch):
-    # transformers looks wandb up while it loads, so load it before the stand-in.
     from transformers import TrainingArguments  # noqa: F401
 
     inits = []

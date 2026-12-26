@@ -6817,7 +6817,6 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     }
     training_args_kwargs = {
         **_base_training_args(settings, output_dir),
-        # Zero means unset here, for both.
         **_warmup_args(
             config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
         ),

@@ -1530,7 +1530,6 @@ def test_train_grpo_hands_the_wandb_project_to_the_callback_without_a_token(
         wandb_token = None,
         wandb_project = project,
     )
-    # The callback opens the run, once per job: under torchrun every process gets here.
     assert inits == []
     assert os.environ["WANDB_PROJECT"] == opened
     assert os.environ["WANDB_API_KEY"] == "host-login"

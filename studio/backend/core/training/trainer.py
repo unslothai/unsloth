@@ -195,8 +195,7 @@ def _build_report_targets(training_args) -> list[str] | str:
 
 
 def _set_wandb_env(training_args, keep_variable = False) -> None:
-    """Give W&B the project and key of the request; the trainer's callback opens the run.
-    With `keep_variable`, WANDB_PROJECT beats the names that Studio and its configs fill in."""
+    """With `keep_variable`, WANDB_PROJECT beats the names that Studio and its configs fill in."""
     if not training_args.get("enable_wandb", False):
         return
     project = training_args.get("wandb_project")
@@ -215,7 +214,6 @@ def _set_wandb_env(training_args, keep_variable = False) -> None:
 
 
 def _warmup_args(steps, ratio) -> dict:
-    """The ratio wins when both are given; empty when neither is."""
     if ratio is None:
         return {} if steps is None else {"warmup_steps": steps}
     from transformers import TrainingArguments
@@ -227,7 +225,6 @@ def _warmup_args(steps, ratio) -> dict:
 
 
 def _base_training_args(training_args, output_dir) -> dict:
-    """The Hugging Face trainer arguments that every kind of run takes from the same Studio settings."""
     config = {
         "per_device_train_batch_size": training_args.get("batch_size", 2),
         "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
@@ -241,7 +238,6 @@ def _base_training_args(training_args, output_dir) -> dict:
         "seed": training_args.get("random_seed", 3407),
         "output_dir": output_dir,
         "report_to": _build_report_targets(training_args),
-        # stdout is teed into the server log, where HF's bar is noise; --verbose restores it.
         "disable_tqdm": _hf_stdout_progress_disabled(),
         **_tensorboard_overrides(training_args),
         **_optimizer_overrides(training_args),
@@ -1680,7 +1676,6 @@ class UnslothTrainer:
         self._update_progress(is_training = False, error = str(exc))
 
     def _use_training_template(self, label) -> None:
-        """The same template the SFT path renders chat rows with; TRL applies it to each row."""
         self.tokenizer = get_training_chat_template(
             self.tokenizer, self.model_name, "chatml_messages"
         )
