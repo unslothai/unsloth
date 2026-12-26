@@ -361,6 +361,27 @@ def test_right_to_left_text_starts_on_the_right():
     assert max(bars) > 540
 
 
+@pytest.mark.parametrize(
+    "container",
+    [
+        '<ol dir="rtl"><li><p dir="auto">بند</p>{}</li></ol>',
+        '<ul dir="rtl"><li><span dir="auto">بند</span>{}</li></ul>',
+        '<blockquote dir="rtl"><p dir="auto">اقتباس</p>{}</blockquote>',
+        '<blockquote dir="rtl"><ul dir="rtl"><li><p dir="auto">بند</p>{}</li></ul></blockquote>',
+    ],
+)
+def test_code_blocks_in_right_to_left_lists_and_quotes_run_left_to_right(container):
+    code = '<pre><code>print("hello");\nx = 1 # done!</code></pre>'
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": container.format(code)}
+    )
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        words = {word[4]: word[0] for word in document[0].get_text("words")}
+    assert {'print("hello");', "done!"} <= set(words)
+    assert words['print("hello");'] < 120
+
+
 def test_nested_lists_keep_their_own_numbers():
     body = (
         f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'

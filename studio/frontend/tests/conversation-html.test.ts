@@ -206,4 +206,5 @@ test("Arabic, Hebrew and Persian chats keep their reading order, as on the chat 
   const page = buildConversationHtmlDocument("שלום Docker", body);
   assert.match(page, /<h1 dir="auto">שלום Docker<\/h1>/);
   assert.match(page, /pre, code, \.formula, \.katex \{ direction: ltr;/);
+  assert.match(page, /\ntable \{ direction: ltr;/);
 });

@@ -260,6 +260,8 @@ def render_chat_pdf(
         for name in ("code", "span"):
             for node in list(each(name)):
                 _keep_left_to_right(story.body, node)
+        for pre in each("pre"):
+            pre.set_attribute("dir", "ltr")
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"

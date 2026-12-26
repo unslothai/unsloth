@@ -283,7 +283,7 @@ p { margin: 0 0 6pt 0; }
 pre { background-color: #f6f8fa; padding: 6pt 8pt; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; white-space: pre-wrap; word-wrap: break-word; }
 code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5pt; }
 blockquote { margin: 0 0 6pt 0; padding-inline-start: 10pt; border-inline-start: 2pt solid #d0d7de; color: #57606a; }
-table { border-collapse: collapse; margin: 0 0 6pt 0; }
+table { direction: ltr; border-collapse: collapse; margin: 0 0 6pt 0; }
 th, td { border: 1px solid #d0d7de; padding: 3pt 6pt; text-align: start; }
 details { margin: 0 0 6pt 0; color: #57606a; }
 summary { font-style: italic; }
