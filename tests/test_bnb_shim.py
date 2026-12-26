@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Unsloth's bitsandbytes stand-in (unsloth/bnb_shim), CPU only. Each case runs in a fresh
-interpreter that loads the installer by path (no `import unsloth`), so the real bitsandbytes, if
-installed, never leaks between cases."""
-
 import json
 import os
 import subprocess
@@ -180,6 +176,31 @@ def test_quant_state_packed_layout_matches_bitsandbytes():
     assert out["roundtrip"] and out["nested"]
 
 
+def test_quant_state_nested_offset_keeps_its_dtype_under_a_bf16_default():
+    out = run(
+        """
+        shim.install()
+        import torch
+        from bitsandbytes import functional as F
+        torch.manual_seed(0)
+        x = torch.randn(8, 256, dtype = torch.bfloat16) * 3 + 0.37
+        q, st = F.quantize_4bit(x, blocksize = 64, quant_type = "nf4", compress_statistics = True)
+        packed = {"weight." + k: v for k, v in st.as_dict(packed = True).items()}
+        torch.set_default_dtype(torch.bfloat16)
+        back = F.QuantState.from_dict(packed, device = "cpu")
+        torch.set_default_dtype(torch.float32)
+        offset = float(st.offset)
+        print("OUT " + json.dumps({
+            "dtype": str(back.offset.dtype), "exact": float(back.offset) == offset,
+            "bf16_rounds": float(torch.tensor(offset, dtype = torch.bfloat16)) != offset,
+            "dequant": bool(torch.equal(F.dequantize_4bit(q, st), F.dequantize_4bit(q, back))),
+        }))
+        """
+    )
+    assert out["bf16_rounds"], out
+    assert out["dtype"] == "torch.float32" and out["exact"] and out["dequant"], out
+
+
 def test_quantize_codes_nibbles_and_odd_sizes():
     out = run(
         """
@@ -281,7 +302,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             opt = bnb.optim.AdamW([p, small], lr = 0.1, betas = (0.9, 0.999), eps = 1e-8,
                                   weight_decay = 0.0, optim_bits = 8, is_paged = True)
             bnb.optim.AdamW8bit([p], lr = 0.1)
-            bnb.optim.SGD8bit([p], lr = 0.1)
+            bnb.optim.SGD8bit([p], lr = 0.1, momentum = 0.9)
         before = p.detach().clone()
         p.grad = torch.ones(5000)
         small.grad = torch.ones(10)
@@ -315,8 +336,9 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         errors = {}
         for label, make in (
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
-            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 50)),
-            ("lion", lambda: bnb.optim.Lion([p])),
+            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 101)),
+            ("clipping_ademamix", lambda: bnb.optim.optimizer.Optimizer2State("ademamix", [p], percentile_clipping = 50)),
+            ("lamb", lambda: bnb.optim.LAMB8bit([p], max_unorm = 0.5)),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
             try:
@@ -340,13 +362,6 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         new.load_state_dict(old.state_dict())
         new.step()
         migrated = [str(new.state[w]["state1"].dtype), new.state[w]["step"], "exp_avg" in new.state[w]]
-        sgd = bnb.optim.SGD8bit([torch.nn.Parameter(torch.ones(4))], lr = 0.1)
-        try:
-            sgd.load_state_dict({"state": {0: {"state1": torch.zeros(4, dtype = torch.uint8)}},
-                                 "param_groups": sgd.state_dict()["param_groups"]})
-            sgd_resume = "loaded"
-        except RuntimeError as err:
-            sgd_resume = str(err)
         print("OUT " + json.dumps({
             "bnb_class": isinstance(opt, Optimizer2State) and isinstance(opt, Optimizer8bit),
             "module": type(opt).__module__, "name": type(opt).__name__, "factory_module": bnb.optim.AdamW.__module__,
@@ -359,9 +374,9 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             "keys": sorted(k for k in st), "wrapped": sorted(wrapped), "step": sd["state"][0]["step"],
             "absmax_blocks": st["absmax1"].numel(), "paged": opt.is_paged,
             "moved": float((p.detach() - before).abs().max()),
-            "notices": printed.getvalue().count("runs torch.optim"), "sgd_notice": printed.getvalue().count("SGD8bit"),
+            "printed": printed.getvalue(),
             "fp16_moved": float((h.detach().float() - 1).abs().max()), "resumed_same": same,
-            "errors": errors, "group_sizes": group_sizes, "sgd_resume": sgd_resume,
+            "errors": errors, "group_sizes": group_sizes,
             "transposed": transposed, "migrated": migrated,
             "manager": type(bnb.optim.GlobalOptimManager.get_instance()).__name__,
         }))
@@ -376,13 +391,15 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert out["keys"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2", "step"]
     assert out["wrapped"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2"]
     assert out["step"] == 1 and out["absmax_blocks"] == 20 and out["paged"] is True
-    # Adam's first step moves every weight by lr (sign of the gradient); no fallback notice for Adam.
+    # Adam's first step moves every weight by lr (sign of the gradient); no optimizer falls back to torch.
     assert abs(out["moved"] - 0.1) < 1e-3 and out["fp16_moved"] > 0
-    assert out["notices"] == 1 and out["sgd_notice"] == 1
+    assert out["printed"] == ""
     assert out["resumed_same"] and out["group_sizes"] == [1]
-    assert "amsgrad" in out["errors"]["amsgrad"] and "bitsandbytes" in out["errors"]["clipping"]
-    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lion"]
-    assert "8-bit state" in out["sgd_resume"]
+    assert (
+        "amsgrad" in out["errors"]["amsgrad"] and "percentile_clipping" in out["errors"]["clipping"]
+    )
+    assert "bitsandbytes" in out["errors"]["clipping_ademamix"]
+    assert "load_in_8bit" in out["errors"]["int8"] and "max_unorm" in out["errors"]["lamb"]
     assert out["transposed"] == ["torch.uint8", True]
     assert out["migrated"] == ["torch.float32", 2, False]
     assert out["manager"] == "GlobalOptimManager"
@@ -417,6 +434,94 @@ def test_torch_adam_path_matches_float64_oracle():
         """
     )
     assert out["worst_rel"] < 1e-5, out
+
+
+def test_torch_adam_steps_small_weights_together_with_the_same_bits():
+    """Without Triton, step() handles many weights in one go; the search for the nearest code is a lookup now."""
+    out = run(
+        """
+        shim.install()
+        import io, torch, bitsandbytes as bnb
+        from bitsandbytes.optim import _adam_torch as A, optimizer as O
+
+        def search(code, x, signed):  # bitsandbytes' quantize_2D, step by step
+            pivot = torch.full(x.shape, 127); high = torch.full_like(pivot, 255); low = torch.zeros_like(pivot)
+            lower = torch.full_like(x, -1.0 if signed else 0.0); upper = torch.ones_like(x); val = code[pivot]
+            for k in range(7):
+                up = x > val
+                low = torch.where(up, pivot, low); lower = torch.where(up, val, lower)
+                high = torch.where(up, high, pivot); upper = torch.where(up, upper, val)
+                pivot = torch.where(up, pivot + (64 >> k), pivot - (64 >> k)); val = code[pivot]
+            return torch.where(x > val, torch.where(x > (upper + val) * 0.5, high, pivot),
+                               torch.where(x < (lower + val) * 0.5, low, pivot))
+
+        torch.manual_seed(0)
+        codes = []
+        for signed in (True, False):
+            code = bnb.functional.create_dynamic_map(signed = signed)
+            middle = (code[1:] + code[:-1]) * 0.5
+            x = [middle, code, torch.tensor([float("nan"), 0.0, -0.0, 1.0, -1.0, (code[254] + 1) / 2])]
+            for way in (float("inf"), -float("inf")):
+                x.append(torch.nextafter(middle, torch.tensor(way)))
+            x = torch.cat([*x, torch.rand(100000) * 2 - 1, torch.randn(100000) * 1e-4])
+            codes.append(torch.equal(search(code, x, signed), A.quantize_2d_torch(code, x, signed)))
+
+        def train(together, resume = False):
+            O._steps_together = (lambda *a: False) if not together else real
+            torch.manual_seed(0)
+            shapes = [(16, 1024), (1024, 16), (16, 1023), (77, 77), (33,), (1100, 1000)] * 3
+            ps = [torch.nn.Parameter(torch.randn(s) * 0.1) for s in shapes]
+            make = lambda: bnb.optim.AdamW8bit([dict(params = ps[:9], lr = 1e-2), dict(params = ps[9:])], lr = 1e-3)
+            opt = make()
+            for i in range(4):
+                if resume and i == 2:
+                    file = io.BytesIO(); torch.save(opt.state_dict(), file); file.seek(0)
+                    opt = make(); opt.load_state_dict(torch.load(file, weights_only = False))
+                for j, p in enumerate(ps):
+                    p.grad = torch.randn(p.shape) * 10.0 ** -(j % 7) if (i, j) != (1, 2) else None
+                opt.step()
+            maps = {id(opt.state[p]["qmap1"]) for p in ps if "qmap1" in opt.state[p]}
+            state = [opt.state[p][k] for p in ps for k in ("state1", "state2", "absmax1", "absmax2") if k in opt.state[p]]
+            return [p.detach() for p in ps] + state, len(maps)
+
+        real, launches, one = O._steps_together, [], A.adam_8bit_blockwise_torch
+        A.adam_8bit_blockwise_torch = lambda *a, **k: (launches.append(1), one(*a, **k))[1]
+        alone, _ = train(False)
+        launches.clear()
+        many, maps = train(True)
+        count = len(launches)
+        again, maps_again = train(True, resume = True)
+        same = lambda a, b: len(a) == len(b) and all(torch.equal(x, y) for x, y in zip(a, b))
+
+        def shared(together):  # weights over the same memory step one after the other
+            O._steps_together = real if together else (lambda *a: False)
+            out = []
+            for case in range(4):
+                memory = torch.linspace(-1, 1, 10000)
+                views = [
+                    lambda: [torch.nn.Parameter(memory)] * 2,
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[4000:])],
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[100:200])],  # 32-bit state
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory.view(100, 100).t())],
+                ]
+                ps = views[case]()
+                opt = bnb.optim.AdamW8bit([dict(params = ps)], lr = 1e-2)
+                for _ in range(2):
+                    for p in ps:
+                        p.grad = torch.linspace(-1, 1, p.numel()).view(p.shape)
+                    opt.step()
+                out += [memory, *(p.detach() for p in ps)]
+            return out
+        print("OUT " + json.dumps(dict(codes = codes, many = same(alone, many), again = same(alone, again),
+                                       shared = same(shared(False), shared(True)),
+                                       maps = [maps, maps_again], count = count)))
+        """
+    )
+    assert out["codes"] == [True, True], out
+    assert out["many"] and out["again"] and out["shared"], out
+    assert out["maps"] == [1, 1], out
+    # 4 steps of 15 weights with 8-bit state
+    assert out["count"] <= 4 * 8, out
 
 
 def test_auto_without_gpu_does_nothing():
@@ -483,8 +588,7 @@ def test_native_library_reads_as_missing():
 
 
 def test_unusable_probe_pins_windows_rocm_version_first():
-    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned: the probe must pin it before
-    # importing bitsandbytes, or a working install reads as broken and gets replaced.
+    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned, so pin before importing.
     out = run(
         f"""
         import types, torch
@@ -536,3 +640,263 @@ def test_matmul_4bit_bias_grad_matches_dense():
     )
     assert out["unbatched"] == [[32], True, True], out
     assert out["batched"] == [[32], True, True], out
+
+
+def test_paged_optimizers_still_offload_their_state():
+    # Stand-in "paged" state is device memory: state offload used to skip it as if bitsandbytes paged it.
+    offload_path = os.path.join(REPO, "unsloth", "optimizers", "state_offload.py")
+    out = run(
+        f"""
+        assert shim.install() is True
+        import torch
+        import bitsandbytes as bnb
+        spec = importlib.util.spec_from_file_location("_unsloth_state_offload", {offload_path!r})
+        offload = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(offload)
+        result = {{}}
+        for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW", "AdamW8bit"):
+            # Meta parameters: off the CPU, so only the paged check decides.
+            p = torch.nn.Parameter(torch.empty(64, 64, device = "meta"))
+            opt = getattr(bnb.optim, name)([p], lr = 1e-3)
+            result[name] = [bool(opt.is_paged), offload.offload_optimizer_state(opt) is not None]
+        # Real bitsandbytes paged state (unified memory) is still left alone.
+        real = torch.optim.AdamW([torch.nn.Parameter(torch.empty(4, device = "meta"))])
+        real.is_paged = True
+        result["real_paged"] = offload.offload_optimizer_state(real) is None
+        print("OUT " + json.dumps(result))
+        """
+    )
+    assert out["PagedAdamW8bit"] == [True, True]
+    assert out["PagedAdamW32bit"] == [True, True]
+    assert out["PagedAdamW"] == [True, True]
+    assert out["AdamW8bit"] == [False, True]
+    assert out["real_paged"] is True
+
+
+@pytest.mark.parametrize("route", ["checkpoint", "one step", "one step with room"])
+def test_torch_compile_does_not_keep_the_decoded_weights(route):
+    """ "one step" is the GPU route, run here without a kernel."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        ran, decode = [], M.F._dequantize_4bit_impl
+        route = os.environ["ROUTE"]
+        if route != "checkpoint":
+            M._room_to_keep = lambda W: route.endswith("room")
+            M._one_step = lambda A, quant_state: torch.compiler.is_compiling()
+            M.F._dequantize_4bit_impl = lambda *a: (ran.append(1), decode(*a))[1]
+        layers = []
+        for _ in range(3):
+            w = torch.randn(256, 192) * 0.02
+            l = bnb.nn.Linear4bit(192, 256, bias = True, compute_dtype = torch.float32, quant_type = "nf4")
+            l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            layers.append(torch.nn.Sequential(torch.nn.Linear(100, 192), l, torch.nn.Linear(256, 100)))
+        model = torch.nn.Sequential(*layers)
+        x = torch.randn(4, 100)
+        want = model(x).sum()
+        want.backward()
+        grad = model[0][0].weight.grad.clone()
+        model.zero_grad()
+        ran.clear()
+        traced, saved = torch.compile(model, backend = "aot_eager_decomp_partition"), []
+        keep = lambda t: (saved.append((t.is_floating_point(), t.untyped_storage().nbytes())), t)[1]
+        with torch.autograd.graph.saved_tensors_hooks(keep, lambda t: t):
+            y = traced(x).sum()
+        forward = len(ran)
+        y.backward()
+        got = [
+            len(saved) > 0,
+            sum(1 for floating, size in saved if floating and size == 256 * 192 * 4),
+            torch.allclose(y, want, rtol = 1e-5),
+            torch.allclose(model[0][0].weight.grad, grad, rtol = 1e-4, atol = 1e-6),
+            [forward, len(ran) - forward],
+        ]
+        print("OUT " + json.dumps(got))
+        """,
+        extra_env = {"ROUTE": route},
+    )
+    decoded = {"checkpoint": [0, 0], "one step": [3, 3], "one step with room": [3, 0]}[route]
+    assert out == [True, 0, True, True, decoded]
+
+
+def test_a_compiled_gpu_model_keeps_its_decoded_weights_unless_the_gpu_gets_full():
+    """GB: the card, free after the load, the packed 4-bit layers. The first is a 7B model on a 32 GB card."""
+    cases = {
+        (32, 28, 3.5): "keep",
+        (24, 20, 3.5): "keep",
+        (8, 5.7, 1.0): "keep",
+        (100, 55, 10): "keep",
+        (100, 54, 10): "twice",
+        (16, 12, 3.5): "twice",
+    }
+    out = run(
+        """
+        assert shim.install()
+        import os, torch
+        from bitsandbytes.autograd import _functions as M
+        class Layer:
+            is_cuda, device = True, torch.device("cuda", 0)
+            def __init__(self, gb): self.weight, self.bytes = self, int(gb * 2**30)
+            numel, element_size = lambda self: self.bytes, lambda self: 1
+        class Other(Layer): device = torch.device("cuda", 1)
+        now = {}
+        torch.cuda.mem_get_info = lambda index: (int((now["free"] - 2) * 2**30), int(now["total"] * 2**30))
+        torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda index: 5 * 2**30, lambda index: 3 * 2**30
+        got = []
+        for now["total"], now["free"], packed in json.loads(os.environ["CASES"]):
+            M._FITS.clear()
+            layers = [Layer(packed / 2), Layer(packed / 2), Other(50)]
+            M.LAYERS.clear(); M.LAYERS.update(layers)
+            got.append(M._compiled_route(0))
+            now["free"] = 0  # a later trace: part of the weights are decoded by now
+            got[-1] = [got[-1], M._compiled_route(0)]
+        class Kernel:
+            most_rows = staticmethod(lambda index: 512)
+        torch.version.hip, M._radeon_kernels = "7.2", lambda: Kernel
+        got.append(M._compiled_route(0))
+        print("OUT " + json.dumps(got))
+        """,
+        extra_env = {"CASES": json.dumps(list(cases))},
+    )
+    assert out == [[way, way] for way in cases.values()] + ["one step"]
+
+
+def test_a_big_batch_is_left_to_torch_compile_while_the_gpu_has_room():
+    """The own step saves memory: with few rows by its kernel, with many only where the weights cannot stay."""
+    out = run(
+        """
+        assert shim.install()
+        import math, torch
+        from types import SimpleNamespace as N
+        from bitsandbytes.autograd import _functions as M
+        torch.compiler.is_compiling = lambda: True
+        M._compiled_route = lambda index: "one step"
+        state = N(quant_type = "nf4", code = 1, nested = False)
+        got = []
+        for fits in (True, False):
+            M._fits = lambda index: fits
+            for shape in ((1, 256, 64), (2, 128, 64), (257, 64), (2, 129, 64)):
+                A = N(device = torch.device("cuda", 0), dtype = torch.bfloat16, shape = shape, numel = lambda: math.prod(shape))
+                got.append(M._one_step(A, state))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [True, True, False, False] + [True] * 4
+
+
+def test_the_layers_of_a_model_are_counted_while_it_lives():
+    out = run(
+        """
+        assert shim.install()
+        import gc, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        layers = [bnb.nn.Linear4bit(64, 64), bnb.nn.LinearNF4(64, 64)]
+        got = [len(M.LAYERS)]
+        del layers; gc.collect()
+        print("OUT " + json.dumps(got + [len(M.LAYERS)]))
+        """
+    )
+    assert out == [2, 0]
+
+
+@pytest.mark.parametrize("route", ["room", "no room", "kernel"])
+def test_the_compiled_4bit_step_returns_the_layout_it_announces(route):
+    """torch.compile refuses a tensor of another shape or stride at run time."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes.functional as F
+        from bitsandbytes.autograd import _functions as M
+        w, x = torch.randn(64, 128), torch.randn(2, 3, 128)
+        packed, state = F.quantize_4bit(w, quant_type = "nf4", compress_statistics = True)
+        W = F.dequantize_4bit(packed, state)
+        M._room_to_keep = lambda W: os.environ["ROUTE"] == "room"
+        class Kernel:
+            applies = staticmethod(lambda A, state: True)
+            nf4_linear = staticmethod(lambda A, B, state, bias: A @ W.T)
+        M._radeon_kernels = lambda: Kernel if os.environ["ROUTE"] == "kernel" else None
+        tensors, sizes = M._operands(state)
+        out, kept = M._nf4_matmul(x, packed, *tensors, None, *sizes)
+        fake = M._nf4_matmul_fake(x, packed, *tensors, None, *sizes)
+        G = torch.randn_like(out)
+        back = M._nf4_matmul_backward(G, kept, packed, *tensors, *sizes)
+        print("OUT " + json.dumps([
+            [(a.shape, a.stride()) == (b.shape, b.stride()) for a, b in zip((out, kept), fake)],
+            kept.untyped_storage().nbytes(), torch.allclose(out, x @ W.T, atol = 1e-5), torch.allclose(back, G @ W, atol = 1e-5)]))
+        """,
+        extra_env = {"ROUTE": route},
+    )
+    assert out == [[True, True], 64 * 128 * 4 if route == "room" else 0, True, True]
+
+
+def test_decoded_weights_stay_until_the_gpu_gets_full():
+    out = run(
+        """
+        assert shim.install()
+        import torch
+        from bitsandbytes.autograd import _functions as M
+        W, clock, free, asked = torch.zeros(5, 2, dtype = torch.float16), [100.0], [40], []  # 20 bytes
+        M.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0])})
+        torch.cuda.mem_get_info = lambda device: (asked.append(1), (free[0], 100))[1]
+        torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda device: 30, lambda device: 10
+        got = [M._room_to_keep(W) for _ in range(4)]  # 60 of 100 free: 45 above the 15 that stay free, two weights
+        clock[0], free[0] = 101.0, 14
+        got.append(M._room_to_keep(W))
+        clock[0], free[0] = 102.0, 15
+        got.append(M._room_to_keep(W))
+        print("OUT " + json.dumps([got, len(asked)]))
+        """
+    )
+    assert out == [[True, True, False, False, False, True], 3]
+
+
+@pytest.mark.parametrize(
+    "dtype, autocast", [("bfloat16", 1), ("bfloat16", 0), ("float32", 1), ("float16", 1)]
+)
+def test_a_compiled_chain_takes_the_kernel_unless_autocast_has_another_dtype(dtype, autocast):
+    """In every layer, forward and backward. The kernel computes in the input's dtype, F.linear in autocast's."""
+    out = run(
+        """
+        assert shim.install()
+        import inspect, os, torch, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        dtype = getattr(torch, os.environ["DTYPE"])
+        exec(inspect.getsource(M._one_step).replace('"cuda"', '"cpu"'), M.__dict__)
+        M._compiled_route = lambda index: "one step"
+        M._decode_twice = lambda A: False
+        layers = []
+        for _ in range(3):
+            l = bnb.nn.Linear4bit(128, 128, bias = True, compute_dtype = dtype, quant_type = "nf4")
+            w = torch.randn(128, 128) * 0.1
+            l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            l.bias = None
+            layers.append(l)
+        class Kernel:
+            calls = 0
+            applies = staticmethod(lambda A, state: True)
+            def nf4_linear(A, B, state, bias):
+                Kernel.calls += 1
+                return A @ M.F._dequantize_4bit_impl(B.reshape(-1, 1), state).T
+        M._radeon_kernels = lambda: Kernel
+        model, graphs = torch.nn.Sequential(*layers), []
+        x = torch.randn(4, 128, dtype = dtype, requires_grad = True)
+        from functorch.compile import make_boxed_func
+        from torch._dynamo.backends.common import aot_autograd
+        keep = lambda graph, _: (graphs.append(str(graph.graph)), make_boxed_func(graph))[1]
+        backend = aot_autograd(fw_compiler = keep, bw_compiler = keep)
+        traced = torch.compile(model, backend = backend, fullgraph = True)
+        grads = []
+        with torch.autocast("cpu", dtype = torch.bfloat16, enabled = os.environ["AUTOCAST"] == "1"):
+            for step in (model, traced):
+                (grad,) = torch.autograd.grad(step(x).float().sum(), x)
+                grads.append(grad.float())
+        text = "".join(graphs)
+        print("OUT " + json.dumps([
+            Kernel.calls, text.count("shim.nf4_matmul.default"), text.count("shim.nf4_matmul_backward.default"),
+            torch.allclose(*grads, rtol = 0.05, atol = 0.05)]))
+        """,
+        extra_env = {"DTYPE": dtype, "AUTOCAST": str(autocast)},
+    )
+    assert out == ([3, 3, 3, True] if dtype == "bfloat16" else [0, 0, 0, True])

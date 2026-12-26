@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes.functional for Unsloth's bitsandbytes stand-in: QuantState and the 4-bit / 8-bit
-blockwise (de)quantization subset transformers, PEFT and Unsloth call, on Unsloth's Triton kernels
-(torch elsewhere). Serialized states use the bitsandbytes layout, so checkpoints load either way."""
+"""Serialized states use the bitsandbytes layout, so checkpoints load in both this stand-in and bitsandbytes."""
 
 import os
 from typing import Any, Optional
@@ -166,12 +164,16 @@ class QuantState:
         qs_dict = {k.split(".")[-1]: v for k, v in qs_dict.items()}
         assert set(qs_dict.keys()).issubset(cls.valid_qs_keys)
         if "nested_absmax" in qs_dict:
-            offset = torch.tensor(float(qs_dict["nested_offset"])).to(device)
+            nested_dtype = getattr(torch, qs_dict["nested_dtype"])
+            # Keep the offset in nested_dtype: a bfloat16 default dtype would round it and shift every absmax.
+            offset = torch.tensor(
+                float(qs_dict["nested_offset"]), dtype = nested_dtype, device = device
+            )
             state2 = cls(
                 absmax = qs_dict["nested_absmax"].to(device),
                 blocksize = qs_dict["nested_blocksize"],
                 code = qs_dict["nested_quant_map"].to(device),
-                dtype = getattr(torch, qs_dict["nested_dtype"]),
+                dtype = nested_dtype,
             )
         else:
             offset, state2 = None, None

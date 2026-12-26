@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Signing changes every signed member's bytes, so the wheel's RECORD must be rewritten to match."""
-
 from __future__ import annotations
 
 import base64
 import hashlib
 import importlib.util
+import io
 import struct
 import sys
 import zipfile
@@ -35,7 +34,7 @@ def _pe(
     signed: bool = False,
     plus: bool = True,
 ) -> bytes:
-    """Smallest PE image the reader accepts, built in code instead of vendoring a binary nobody reviews."""
+    """Smallest PE image the reader accepts, built here to avoid vendoring an unreviewed binary."""
     header_at = 0x80
     blob = bytearray(b"\0" * 0x400)
     blob[0:2] = b"MZ"
@@ -59,7 +58,6 @@ def _record(names_and_blobs) -> str:
 
 
 def _wheel(path: Path, members: dict) -> Path:
-    """A wheel whose RECORD matches its contents, the way a real one arrives."""
     dist = "demo-1.0.dist-info"
     record_name = f"{dist}/RECORD"
     body = dict(members)
@@ -74,7 +72,7 @@ def _wheel(path: Path, members: dict) -> Path:
 
 @pytest.fixture
 def fake_signer(tmp_path):
-    """Fake for trusted-signing-cli: appends a certificate table, the only thing the caller checks."""
+    """Fake trusted-signing-cli: appends a certificate table, all the caller checks."""
     script = tmp_path / "fake_signer.py"
     script.write_text(
         "import struct, sys\n"
@@ -113,8 +111,7 @@ class TestWhatCountsAsAPeImage:
 
     @pytest.mark.parametrize("plus", [True, False], ids = ["PE32+", "PE32"])
     def test_a_signed_image_reads_as_signed(self, mod, plus):
-        """PE32 and PE32+ put the data directory at different offsets; a reader that assumed
-        one would call every 32-bit signed DLL unsigned and re-sign somebody else's binary."""
+        """PE32 and PE32+ put the data directory at different offsets."""
         assert mod.is_signed(_pe(signed = True, plus = plus)) is True
 
 
@@ -190,8 +187,7 @@ class TestSigningAWheel:
 
 
 class TestTheRecordIsRegenerated:
-    """Signing appends a certificate table, so every signed member's digest and length move.
-    A wheel shipped with its original RECORD is one `pip check` away from reading as corrupt."""
+    """Signing changes each signed member's digest and length, so RECORD must be rewritten."""
 
     @staticmethod
     def _rows(wheel: Path) -> dict:
@@ -237,7 +233,7 @@ class TestTheRecordIsRegenerated:
         ), "the fixture did not really change the bytes, so this proves nothing"
 
     def test_record_names_itself_without_a_digest(self, mod, tmp_path, fake_signer):
-        """RECORD cannot hash itself (PEP 376); a digest makes the file contradict itself."""
+        """RECORD cannot hash itself (PEP 376)."""
         wheel = _wheel(
             tmp_path / "demo-1.0-cp313-cp313-win_arm64.whl",
             {
@@ -250,8 +246,7 @@ class TestTheRecordIsRegenerated:
 
 class TestItRefusesRatherThanShipSomethingWrong:
     def test_a_foreign_architecture_is_refused(self, mod, tmp_path, fake_signer):
-        """0x8664 is x64. A win_arm64 filename says nothing about what was linked in, and
-        signing one would publish a correctly signed wheel that cannot load."""
+        """0x8664 is x64; a win_arm64 filename says nothing about what was linked in."""
         wheel = _wheel(
             tmp_path / "demo-1.0-cp313-cp313-win_arm64.whl",
             {
@@ -272,8 +267,7 @@ class TestItRefusesRatherThanShipSomethingWrong:
         assert signed == ["demo/_core.cp313-win_amd64.pyd"]
 
     def test_a_wheel_with_no_binaries_is_refused(self, mod, tmp_path, fake_signer):
-        """Nothing to sign means the build produced a pure-Python wheel where a native one was
-        expected. Publishing it silently is how an unsigned wheelhouse comes back."""
+        """No binaries means a pure-Python wheel was built where a native one was expected."""
         wheel = _wheel(tmp_path / "demo-1.0-py3-none-win_arm64.whl", {"demo/__init__.py": b"x\n"})
         with pytest.raises(SystemExit, match = "no PE images"):
             mod.sign_wheel(wheel, tmp_path / "out", fake_signer)
@@ -290,7 +284,6 @@ class TestItRefusesRatherThanShipSomethingWrong:
             mod.sign_wheel(wheel, tmp_path / "out", failing)
 
     def test_a_signer_that_silently_does_nothing_fails_the_run(self, mod, tmp_path):
-        """A signer that exits 0 but leaves the file untouched would publish an unsigned wheel."""
         wheel = _wheel(
             tmp_path / "demo-1.0-cp313-cp313-win_arm64.whl",
             {
@@ -303,8 +296,7 @@ class TestItRefusesRatherThanShipSomethingWrong:
 
 
 class TestTheWorkflowUsesTheProcedureTheDesktopReleaseUses:
-    """One signing procedure, one definition. A second copy of the endpoint or the identity
-    drifts, and the drift is invisible until a release is signed by the wrong certificate."""
+    """A second copy of the signing endpoint or identity would drift unnoticed."""
 
     @pytest.fixture(scope = "class")
     def text(self):
@@ -368,6 +360,105 @@ class TestTheWorkflowUsesTheProcedureTheDesktopReleaseUses:
                 assert "permissions" not in job or job["permissions"].get("contents") != "write"
 
     def test_the_published_set_is_checked_before_signing(self, text):
-        """A short matrix leg would otherwise publish a wheelhouse missing an interpreter,
-        which reads downstream as 'no wheel for this Python' rather than as a failed build."""
-        assert "expected 5 wheels" in text
+        """A short matrix leg would otherwise publish a wheelhouse missing an interpreter."""
+        assert "expected 9 wheels" in text
+
+
+def test_the_pandas_copy_changes_only_its_version():
+    path = SIGNER_PY.with_name("pandas_for_woa.py")
+    spec = importlib.util.spec_from_file_location("_pandas_for_woa", path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    info, data = "pandas-3.1.2.dist-info", io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("pandas/_libs/indexing.pyd", b"MZ library")
+        z.writestr(f"{info}/METADATA", "Name: pandas\nVersion: 3.1.2\nRequires-Dist: numpy\n")
+        z.writestr(f"{info}/RECORD", "old\n")
+    with zipfile.ZipFile(io.BytesIO(tool.as_post1(data.getvalue(), "3.1.2"))) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    info = "pandas-3.1.2.post1.dist-info"
+    assert set(files) == {"pandas/_libs/indexing.pyd", f"{info}/METADATA", f"{info}/RECORD"}
+    assert files["pandas/_libs/indexing.pyd"] == b"MZ library"
+    assert b"\nVersion: 3.1.2.post1\nRequires-Dist: numpy\n" in files[f"{info}/METADATA"]
+    rows = files[f"{info}/RECORD"].decode().splitlines()
+    assert len(rows) == 3 and rows[-1] == f"{info}/RECORD,," and "indexing.pyd,sha256=" in rows[0]
+
+
+def test_check_names_what_is_still_unsigned(mod, tmp_path, capsys):
+    signed = _wheel(
+        tmp_path / "a-1.0-py3-none-win_amd64.whl", {"a/x.dll": _pe(0x8664, signed = True)}
+    )
+    linux = _wheel(tmp_path / "a-1.0-py3-none-manylinux_2_28_x86_64.whl", {"a/x.so": b"\x7fELF"})
+    assert mod.main(["--check", str(signed), str(linux)]) == 0
+    unsigned = _wheel(tmp_path / "b-1.0-py3-none-win_amd64.whl", {"b/y.dll": _pe(0x8664)})
+    assert mod.main(["--check", str(signed), str(unsigned)]) == 1
+    assert "b-1.0-py3-none-win_amd64.whl: b/y.dll" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name", ["prebuilt-int8-gemm.yml", "prebuilt-cuda-wheels.yml", "prebuilt-triton-helper.yml"]
+)
+def test_the_prebuilt_wheels_are_signed_for_windows_too(name):
+    """Smart App Control refused the unsigned DLL inside a Sigstore-signed wheel."""
+    import yaml
+
+    jobs = yaml.safe_load((WORKFLOW.parent / name).read_text(encoding = "utf-8"))["jobs"]
+    action = "./.github/actions/sign-windows-wheels"
+    assert [j for j in jobs if "AZURE_" in yaml.safe_dump(jobs[j])] == ["sign-windows"]
+    assert jobs["sign-windows"]["environment"] == "release-signing"
+    assert action in [step.get("uses") for step in jobs["sign-windows"]["steps"]]
+    assert "sign-windows" in jobs["sign"]["needs"]
+    checks = [
+        i for i, s in enumerate(jobs["sign"]["steps"]) if "--check wheels/" in s.get("run", "")
+    ]
+    sigstore = [i for i, s in enumerate(jobs["sign"]["steps"]) if "sigstore" in s.get("uses", "")]
+    assert checks and checks[0] < sigstore[0]
+
+
+@pytest.mark.parametrize(
+    "platforms, windows", [("", True), ("win_arm64", True), ("linux_x86_64", False)]
+)
+def test_windows_signing_follows_the_resolved_platforms(tmp_path, platforms, windows):
+    """An empty input builds the default platforms, win_amd64 among them."""
+    import os
+    import subprocess
+
+    import yaml
+
+    jobs = yaml.safe_load(
+        (WORKFLOW.parent / "prebuilt-cuda-wheels.yml").read_text(encoding = "utf-8")
+    )["jobs"]
+    for job in ("sign-windows", "sign"):
+        assert "contains(needs.plan.outputs.matrix, 'win_')" in jobs[job]["if"]
+    out = tmp_path / "out"
+    torch = "2.15.0" if platforms == "win_arm64" else "2.14.0"
+    env = dict(
+        os.environ,
+        GITHUB_OUTPUT = str(out),
+        UW_PLATFORMS = platforms,
+        UW_PACKAGES = "causal-conv1d",
+        UW_TORCH_VERSIONS = torch,
+        UW_PYTHON_VERSIONS = "3.13",
+    )
+    script = REPO_ROOT / ".github" / "scripts" / "prebuilt_wheels.py"
+    subprocess.run(
+        [sys.executable, str(script), "matrix", "--github"],
+        env = env,
+        check = True,
+        capture_output = True,
+    )
+    [matrix] = [l for l in out.read_text(encoding = "utf-8").splitlines() if l.startswith("matrix=")]
+    assert ("win_" in matrix) is windows
+
+
+def test_every_signing_job_pins_the_same_client():
+    import re
+
+    action = REPO_ROOT / ".github" / "actions" / "sign-windows-wheels" / "action.yml"
+    pins = {
+        re.search(r'TRUSTED_SIGNING_CLI_SHA256:\s*"([0-9a-f]{64})"', f.read_text(encoding = "utf-8"))[
+            1
+        ]
+        for f in (action, WORKFLOW, WORKFLOW.parent / "release-desktop.yml")
+    }
+    assert len(pins) == 1

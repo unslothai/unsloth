@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Fails when npm's `latest` MXC is not Studio's primary pin (studio/backend/core/inference/mxc_runtime.py):
-# that needs a reviewed pin bump, not a re-run. Schedule + manual only, so an npm outage never fails a PR.
+# A failure means npm's latest MXC differs from Studio's pin: review and bump it. Never runs on PRs.
 
 name: MXC pin network check
 
@@ -25,7 +23,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true

@@ -30,7 +30,6 @@ import {
 } from "../src/features/chat/stores/sidebar-organization-store.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
 
-/** Narrows planSidebarDrop's result to a plan, failing with what came back otherwise. */
 function plannedDrop(
   outcome: SidebarDropOutcome,
   message?: string,
@@ -47,8 +46,7 @@ const HOOK = await readSrcAsync("features/chat/hooks/use-sidebar-drag.ts");
 const EN = await readSrcAsync("i18n/locales/en.ts");
 const CSS = await readSrcAsync("index.css");
 
-// Two folders, "work" pinned and "home" not; c1,c2 in work, c3 in home, r1,r2 in Recents,
-// p1 pinned from Recents. Pinned is one list: the folder, then the chat.
+// Folder work (c1, c2) is pinned, home (c3) is not; r1, r2 in Recents; p1 pinned from Recents.
 function context(
   overrides: Partial<SidebarDropContext> = {},
 ): SidebarDropContext {
@@ -140,7 +138,6 @@ test("a chat reorders within its own list, on the edge under the pointer", () =>
   assert.equal(plan.effects.switchSort, undefined);
 });
 
-// A sorted list would undo the drop, so it switches to Manual.
 test("a reorder in a sorted list switches it to Manual order", () => {
   const drag = chat("r2", "recents", RECENTS_ORDER_SCOPE, null);
   const zone = chatRow("recents", RECENTS_ORDER_SCOPE, "r1");
@@ -689,7 +686,7 @@ test("an empty Projects section still shows where a folder would land", () => {
   // Ring is painted on the body; a zero-height box is skipped by elementsFromPoint.
   assert.match(
     APP_SIDEBAR,
-    /\{visibleProjectRecords\.length === 0 && \(\n\s*<SidebarMenuItem>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{t\(\n\s*projects\.length === 0\n\s*\? "shell\.navigation\.noProjects"\n\s*: projects\.some\(\(project\) => sectionByProjectId\[project\.id\]\)\n\s*\? "shell\.navigation\.allProjectsFiled"\n\s*: "shell\.navigation\.allProjectsPinned",/,
+    /: visibleProjectRecords\.length === 0 && \(\n\s*<SidebarMenuItem>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{t\(\n\s*projects\.length === 0\n\s*\? "shell\.navigation\.noProjects"\n\s*: projects\.some\(\(project\) => sectionByProjectId\[project\.id\]\)\n\s*\? "shell\.navigation\.allProjectsFiled"\n\s*: "shell\.navigation\.allProjectsPinned",/,
   );
   assert.match(EN, /noProjects: "No projects",/);
   assert.match(EN, /allProjectsPinned: "All projects pinned",/);
@@ -748,7 +745,6 @@ test("a section header stands for the top of its first row", () => {
   assert.ok(!EN.includes("dropToPin:"));
 });
 
-// Equal plans must not re-render the sidebar.
 test("a plan's key changes exactly when what it paints or says does", () => {
   const ctx = context();
   const a = plannedDrop(
@@ -841,11 +837,9 @@ test("the gesture is pointer events, not the HTML5 drag API", () => {
   assert.match(HOOK, /window\.addEventListener\("pointerup", onUp\);/);
   // A press is only a drag once it travels, or a row click would never open the chat.
   assert.match(HOOK, /export const DRAG_THRESHOLD_PX = \d+;/);
-  // Touch scrolls the list rather than lifting a row.
   assert.match(HOOK, /event\.pointerType === "touch"\) return;/);
 });
 
-// Zones are hit-tested innermost first; no dragleave is trusted.
 test("a cue over nothing is cleared without trusting dragleave", () => {
   assert.match(HOOK, /for \(const element of document\.elementsFromPoint\(x, y\)\)/);
   assert.match(HOOK, /if \(!outcome\) continue;/);
@@ -881,7 +875,6 @@ test("a chat dropped again before its move lands keeps only the latest drop", ()
   assert.match(APP_SIDEBAR, /moves\.set\(item\.id, \{ generation, chain \}\);/);
 });
 
-// Rows reach over the 1px gap so the section never answers for it.
 test("rows cover the gap between them, so the section never answers for it", () => {
   assert.match(APP_SIDEBAR, /const DROP_ROW_HIT = "pb-px -mb-px";/);
   assert.match(
@@ -894,7 +887,6 @@ test("rows cover the gap between them, so the section never answers for it", () 
   );
 });
 
-// A section's collapsible clips overflow, so cues stay inside the row.
 test("every drop cue is drawn inside its row", () => {
   for (const cue of [
     "${DROP_CUE_BASE} before:top-0",
@@ -996,8 +988,7 @@ test("a drop that moves writes its slot and takes the pin off after the move", (
     APP_SIDEBAR.indexOf("function dropCueClass("),
   );
   assert.equal((commit.match(/writeManualOrder\(/g) ?? []).length, 1);
-  // A slow move can be overtaken by a reorder of the list it lands in. The slot is re-aimed at
-  // the list as it stands then, not written from the snapshot taken at the drop.
+  // A slow move may be overtaken by a reorder, so the slot is re-aimed when it lands.
   assert.match(
     APP_SIDEBAR,
     /const ordersBefore = useSidebarOrganizationStore\.getState\(\)\.manualOrder;\n\s*const moves = chatMovesRef\.current;/,
@@ -1038,7 +1029,6 @@ test("a sort picked while a move is in flight is not overwritten", () => {
   );
   // Read before applyOrders, whose own setChatSort would otherwise trip the watch.
   assert.match(commit, /applyOrders\(ordersBefore, sortPicked\);/);
-  // Released on every ending, including a failed or superseded move.
   assert.match(commit, /\.finally\(stopWatchingSort\);/);
   assert.ok(
     !/chatSort !== "manual"|pinnedSort !== "manual"|=== sortAtDrop\./.test(commit),
@@ -1046,7 +1036,6 @@ test("a sort picked while a move is in flight is not overwritten", () => {
   );
 });
 
-// A last Pinned folder's block reached the section bottom, leaving no "after" target.
 test("the Pinned tail strip adds no space under the section", () => {
   assert.match(
     APP_SIDEBAR,
@@ -1092,7 +1081,6 @@ test("a chat can be dropped after a folder that ends the Pinned list", () => {
     line: { rowKey: rowKey(SIDEBAR_TAIL_SCOPE, "pinned"), edge: "bottom" },
   });
   assert.notDeepEqual(afterFolder.cue, intoFolder.cue);
-  // Row ids are arbitrary strings; scopes are ours, so no row key can collide with the tail.
   const tailKey = rowKey(SIDEBAR_TAIL_SCOPE, "pinned");
   for (const hostile of [
     "pinned",
@@ -1145,7 +1133,6 @@ test("a chat can be dropped after a folder that ends the Pinned list", () => {
   );
 });
 
-// A resting pointer sends no moves, so the frame loop scrolls and re-aims every frame.
 test("the edge keeps scrolling while the pointer rests on it", () => {
   assert.match(HOOK, /const onFrame = \(\) => \{[^]*?frame = requestAnimationFrame\(onFrame\);\n\s*edgeScroll\(at\.y\);\n\s*if \(ghost\.current\) placeGhost\(ghost\.current, at\.y\);\n\s*track\(at\.x, at\.y\);/);
   // Unconditionally: re-aiming only on scrolled frames leaves other causes stale.
@@ -1157,7 +1144,6 @@ test("the edge keeps scrolling while the pointer rests on it", () => {
   assert.ok(!/const track = useCallback\(\n\s*\(x: number, y: number\) => \{\n\s*(auto|edge)Scroll/.test(HOOK));
 });
 
-// The copy is DOM the hook moves itself: no render per move.
 test("a carried row lifts a copy that follows the pointer", () => {
   assert.match(HOOK, /started = true;\n\s*scroller\.current = scrollerOf\(row\);\n\s*ghost\.current = liftRow\(/);
   assert.match(HOOK, /const face = row\.querySelector<HTMLElement>\(ROW_FACE_SELECTOR\);/);
@@ -1174,7 +1160,6 @@ test("a carried row lifts a copy that follows the pointer", () => {
     assert.match(HOOK, new RegExp(`GHOST_DROPPED_ATTRS = \\[[^\\]]*${attr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   }
   assert.match(CSS, /\.sidebar-row-ghost \* \{\n\s*pointer-events: none;/);
-  // clear() is the one exit for every way a drag ends.
   assert.match(HOOK, /const clear = useCallback\(\(\) => \{[^]*?ghost\.current\?\.element\.remove\(\);\n\s*for \(const overlay of ghost\.current\?\.cues \?\? \[\]\) overlay\.remove\(\);\n\s*ghost\.current = null;/);
   assert.equal(APP_SIDEBAR.match(/draggingRow\?\.id === (item|project)\.id && "opacity-40"/g)?.length, 2);
   assert.match(CSS, /\.pointer-dragging \[data-sidebar="menu-button"\]:active \{\n\s*background-color: transparent;/);
@@ -1403,7 +1388,6 @@ test("the drop cue is drawn again above the carried row's copy", () => {
   assert.match(HOOK, /track\(at\.x, at\.y\);\n\s*if \(ghost\.current\) placeCue\(ghost\.current\);/);
   assert.match(HOOK, /for \(const overlay of ghost\.current\?\.cues \?\? \[\]\) overlay\.remove\(\);/);
   assert.match(HOOK, /for \(const cue of document\.querySelectorAll<HTMLElement>\(`\.\$\{DROP_CUE_CLASS\}`\)\)/);
-  // Its border only: the tint under the copy would double.
   assert.doesNotMatch(HOOK.slice(HOOK.indexOf("function placeCue"), HOOK.indexOf("function zoneOf")), /background/);
   assert.match(CSS, /\.sidebar-drop-cue-overlay \{\n\tposition: fixed;[\s\S]*?z-index: 61;[\s\S]*?pointer-events: none;/);
 });

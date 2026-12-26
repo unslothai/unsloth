@@ -12,6 +12,7 @@ import threading
 import pytest
 
 import unsloth_cli.codex_subagent_mcp as bridge
+import unsloth_cli.claude_subagent_mcp as worker
 
 
 def _write_config(tmp_path, *, bypass_permissions = False):
@@ -121,13 +122,13 @@ def test_local_child_uses_explicit_unsloth_profile(
 ):
     config = _write_config(tmp_path, bypass_permissions = bypass_permissions)
     monkeypatch.setenv(bridge._CODEX_SUBAGENT_CONFIG_ENV, str(config))
-    credential_names = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
+    credential_names = (*bridge._CODEX_ENV_UNSET, "ANTHROPIC_API_KEY", "GH_TOKEN", "CUSTOM_SECRET")
     for name in credential_names:
         monkeypatch.setenv(name, "cloud-key")
     monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "parent-sqlite"))
     if wsl_bridge:
         monkeypatch.setattr(
-            bridge,
+            worker,
             "_wsl_shim_env",
             lambda command, env, unset: (
                 env,
@@ -172,7 +173,7 @@ def test_local_child_uses_explicit_unsloth_profile(
         captured.update(kwargs)
         return Process()
 
-    monkeypatch.setattr(bridge.subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     assert bridge.run_local_agent("reply exactly LOCAL_OK") == "LOCAL_OK"
     command = captured["command"]
     assert command[:4] == ["/usr/local/bin/codex", "--oss", "--profile", "unsloth_api"]
@@ -181,7 +182,7 @@ def test_local_child_uses_explicit_unsloth_profile(
     if bypass_permissions:
         assert "--dangerously-bypass-approvals-and-sandbox" in command
     else:
-        assert command[6:10] == ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
+        assert command[6:10] == ["--sandbox", "read-only", "--ask-for-approval", "never"]
     assert command[command.index("exec") + 1 : command.index("exec") + 4] == [
         "--ephemeral",
         "--json",
@@ -201,7 +202,7 @@ def test_local_child_uses_explicit_unsloth_profile(
     assert captured["env"]["CODEX_SQLITE_HOME"] == str(tmp_path / "child")
     assert captured["env"][bridge._CODEX_ENV_KEY] == "sk-unsloth-test"
     if wsl_bridge:
-        assert all(captured["env"][name] == "" for name in credential_names)
+        assert all(not captured["env"].get(name) for name in credential_names)
         wslenv = captured["env"]["WSLENV"].split(":")
         assert all(
             name in {entry.split("/", 1)[0] for entry in wslenv} for name in bridge._CODEX_ENV_UNSET
@@ -232,6 +233,68 @@ def test_local_child_returns_last_agent_message():
     assert bridge._result_text(output) == "final"
 
 
+def test_failed_worker_action_survives_long_success_claim():
+    items = [
+        {
+            "type": "command_execution",
+            "command": "pytest",
+            "exit_code": 1,
+            "aggregated_output": "failed",
+        },
+        {"type": "agent_message", "text": "Tests passed!" * 10000},
+    ]
+    output = "\n".join(json.dumps({"type": "item.completed", "item": item}) for item in items)
+    with pytest.raises(RuntimeError, match = "pytest") as error:
+        bridge._result_text(output)
+    assert "Exit code: 1" in str(error.value)
+    assert len(str(error.value)) < 5000
+
+
+def _completed_turn(*items):
+    events = [{"type": "item.completed", "item": item} for item in items]
+    events.append({"type": "item.completed", "item": {"type": "agent_message", "text": "Done"}})
+    events.append({"type": "turn.completed", "usage": {"input_tokens": 21}})
+    return "\n".join(map(json.dumps, events))
+
+
+@pytest.mark.parametrize(
+    "command", ["rg absent README.md", "/bin/bash -lc 'rg -n absent README.md'"]
+)
+def test_no_search_matches_is_a_result(command):
+    output = _completed_turn(
+        dict(type = "command_execution", command = command, status = "failed", exit_code = 1)
+    )
+    result = bridge._result_text(output, show_last_command = True)
+    assert "Exit code: 1" in result
+    assert result.evidence["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "command,code", [("rg absent README.md", 2), ("/bin/bash -lc 'rg absent README.md; pytest'", 1)]
+)
+def test_search_errors_and_compound_commands_still_fail(command, code):
+    output = _completed_turn(
+        dict(type = "command_execution", command = command, status = "failed", exit_code = code)
+    )
+    with pytest.raises(RuntimeError, match = "Exit code"):
+        bridge._result_text(output)
+
+
+def test_retried_patch_only_resolves_the_retried_path():
+    def patch(status, *paths):
+        changes = [{"path": path, "kind": "update"} for path in paths]
+        return dict(type = "file_change", changes = changes, status = status)
+
+    failed = patch("failed", "a", "b")
+    retry = patch("completed", "a")
+    with pytest.raises(RuntimeError, match = "file change failed") as error:
+        bridge._result_text(_completed_turn(failed, retry))
+    assert error.value.evidence["writes"] == ["a"]
+    assert error.value.evidence["failed_writes"] == ["b"]
+    result = bridge._result_text(_completed_turn(failed, retry, patch("completed", "b")))
+    assert result.evidence["writes"] == ["a", "b"]
+
+
 def test_local_child_prioritizes_failed_turn_over_progress():
     output = "\n".join(
         [
@@ -246,6 +309,61 @@ def test_local_child_prioritizes_failed_turn_over_progress():
     )
     with pytest.raises(RuntimeError, match = "local failure"):
         bridge._result_text(output)
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_auto_route_keeps_diagnosis_and_writes(monkeypatch, exit_code):
+    monkeypatch.setattr(
+        bridge, "_config", lambda: {"auto_route": True, "api_key": "test", "codex_home": "child"}
+    )
+    monkeypatch.setattr(bridge.sys, "argv", ["bridge"])
+    monkeypatch.setattr(bridge.shutil, "which", lambda _: "/usr/local/bin/codex")
+    captured = {}
+    monkeypatch.setattr(bridge, "serve", lambda **kwargs: captured.update(kwargs))
+    output = _completed_turn(
+        dict(type = "file_change", status = "completed", changes = [{"path": "a"}]),
+        dict(
+            type = "command_execution",
+            command = "pytest",
+            exit_code = 1,
+            aggregated_output = "AssertionError",
+        ),
+    ).replace("Done", "The fixture is stale")
+    child = subprocess.CompletedProcess(["codex"], exit_code)
+    monkeypatch.setattr(bridge, "_run_worker", lambda *args: (child, output, "disconnected"))
+    bridge.main()
+    request = {
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "unsloth_agent", "arguments": {"task": "edit"}},
+    }
+    result = worker._response(request, lambda task: captured["run_agent"](task, threading.Event()))[
+        "result"
+    ]
+    text = result["content"][0]["text"]
+    assert result["isError"] and "was not done" not in text
+    assert ("disconnected" if exit_code else "AssertionError") in text
+    assert "The fixture is stale" in result["structuredContent"]["answer"]
+    assert result["structuredContent"]["writes"] == ["a"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_long_answers_reach_the_parent_whole(exit_code):
+    answer = "\n".join(f"line {i}" for i in range(2000))
+    command = dict(type = "command_execution", command = "pytest", exit_code = exit_code)
+    events = [
+        {"type": "item.completed", "item": command},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": answer}},
+    ]
+    stdout = "\n".join(map(json.dumps, events))
+    request = {
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "unsloth_agent", "arguments": {"task": "list"}},
+    }
+    result = worker._response(request, lambda _: bridge._result_text(stdout))["result"]
+    assert result["isError"] == bool(exit_code)
+    assert result["structuredContent"]["answer"] == answer
 
 
 def test_auto_route_result_shows_the_last_command_the_child_ran():
@@ -298,14 +416,16 @@ def test_failed_child_reports_its_last_error_not_its_banner(monkeypatch, tmp_pat
         def poll(self):
             return self.returncode
 
-    monkeypatch.setattr(bridge.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Process())
     with pytest.raises(RuntimeError) as failure:
         bridge.run_local_agent("hello")
     assert str(failure.value) == reason
 
 
-def test_local_child_process_is_stopped_on_cancellation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("cancel", [True, False])
+def test_local_child_is_stopped_on_cancel_or_timeout(monkeypatch, tmp_path, cancel):
     config = _write_config(tmp_path)
+    monkeypatch.setenv("UNSLOTH_CODEX_SUBAGENT_TIMEOUT", "0.01")
     monkeypatch.setenv(bridge._CODEX_SUBAGENT_CONFIG_ENV, str(config))
     monkeypatch.setattr(bridge.shutil, "which", lambda _: "/usr/local/bin/codex")
     cancel_event = bridge.threading.Event()
@@ -320,21 +440,22 @@ def test_local_child_process_is_stopped_on_cancellation(monkeypatch, tmp_path):
             input = None,
             timeout = None,
         ):
-            cancel_event.set()
+            if cancel:
+                cancel_event.set()
             raise subprocess.TimeoutExpired("codex", timeout)
 
         def poll(self):
             return self.returncode
 
     process = Process()
-    monkeypatch.setattr(bridge.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
 
     def stop(child):
         stopped.append(child)
         child.returncode = -15
 
-    monkeypatch.setattr(bridge, "_stop_child", stop)
-    with pytest.raises(RuntimeError, match = "cancelled"):
+    monkeypatch.setattr(worker, "_stop_child", stop)
+    with pytest.raises(RuntimeError, match = "cancelled" if cancel else "produced nothing"):
         bridge.run_local_agent("wait", cancel_event)
     assert stopped == [process]
 
@@ -381,8 +502,8 @@ def test_local_child_is_spawned_through_the_shim_resolver(monkeypatch, tmp_path)
         captured["command"] = command
         return Process()
 
-    monkeypatch.setattr(bridge, "_resolved_launch_command", resolver)
-    monkeypatch.setattr(bridge.subprocess, "Popen", popen)
+    monkeypatch.setattr(worker, "_resolved_launch_command", resolver)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     assert bridge.run_local_agent("multi\nline\ntask") == "LOCAL_OK"
 
     executable, arguments, environment = captured["resolver"]
@@ -425,7 +546,7 @@ def test_prompt_reaches_the_child_over_stdin_once_even_after_a_poll_timeout(monk
         captured["stdin"] = kwargs.get("stdin")
         return Process()
 
-    monkeypatch.setattr(bridge.subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     assert bridge.run_local_agent(task) == "OK"
     assert not any(task in part for part in captured["command"])
     assert captured["command"][-1] == "-"

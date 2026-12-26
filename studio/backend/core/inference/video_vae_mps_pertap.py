@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS: a video VAE's Conv3d calls run as one Conv2d per temporal tap over (B*T, C, H, W), fp32 summed, bias once.
-
-torch < 2.14 runs MPS Conv3d at 3-5 TFLOPS on an M5 Max while Conv2d reaches 36-46, so the per-tap form is 7.7-14x
-faster at equal error (3x3x3, 128-1024 channels, T = 8-31, bf16 and fp16), and a 1.7 GB stock bf16 Conv3d
-(128ch, T = 61, 256x416) hung the GPU into a kernel watchdog panic. torch 2.14.1's native Conv3d is within 1.10x or
-faster except at wide channels over small frames (1.35x left at 1024ch, T = 8, 32x52), so from 2.14 only that shape
-rule engages, plus the size guard: a call whose input or output tensor exceeds ``SIZE_GUARD_BYTES`` always takes the
-chunked path, and every op inside it touches at most ``CHUNK_BYTES`` per tensor.
-
-The patch wraps ``Conv3d._conv_forward`` per instance, so each VAE's own causal padding (Wan / Qwen-Image zero frames
-and feature cache, LTX-2 first-frame replicate, HunyuanVideo-1.5 replicate F.pad, MiniMax-H3 zero frames) runs
-unchanged ahead of it: the conv sees bitwise the stock input. Conv-level temporal zero padding is applied by dropping
-the taps that land in it (no 5-D F.pad on MPS).
-
-``UNSLOTH_VIDEO_VAE_MPS_PERTAP``: unset = the rule above, ``0`` = stock Conv3d everywhere, ``1`` = every call on MPS.
-"""
+"""Stock MPS Conv3d is slow below torch 2.14 and can hang the GPU on oversized calls."""
 
 from __future__ import annotations
 
@@ -24,17 +9,16 @@ import os
 import re
 import types
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_MPS_PERTAP"
-# torch from which MPS Conv3d is native-speed (measured on 2.14.1, M5 Max).
+# First torch whose MPS Conv3d runs at native speed.
 FAST_NATIVE_TORCH = (2, 14)
-# torch >= 2.14 shape rule (M5 Max, 2.14.1): at 1024ch per-tap won 1.11-1.74x up to 64x104 frames (2048ch 1.77x);
-# at 512ch it was a tie and at 256ch / 128x208 native was 1.63x faster. Larger frames at 1024ch were not measured.
+# From torch 2.14 per-tap was faster at 1024 or more channels up to 64x104 frames.
 WIDE_CHANNELS = 1024
 WIDE_MAX_HW = 8192
-# Any call with an input or output tensor over this takes the chunked per-tap path (panic guard, any torch).
+# Calls with an input or output tensor over this are chunked on any torch: a GPU panic guard.
 SIZE_GUARD_BYTES = 2**30
-# Per-op tensor bound inside the per-tap path: frame chunk, Conv2d output and fp32 accumulator.
 CHUNK_BYTES = 256 * 2**20
 ENGAGE_DEVICE_TYPES = ("mps",)
 ENGAGE_DTYPES = ("bfloat16", "float16", "float32")
@@ -60,7 +44,6 @@ def pertap_disabled() -> bool:
 
 
 def torch_version_tuple(version: str) -> tuple:
-    """``"2.10.0"`` / ``"2.14.0.dev20261101+cpu"`` -> ``(2, 10)``; unparsable -> ``(0, 0)``."""
     match = re.match(r"\s*(\d+)\.(\d+)", str(version or ""))
     return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
@@ -79,10 +62,7 @@ def pertap_conv3d(
     groups: int = 1,
     chunk_bytes: int = CHUNK_BYTES,
 ) -> Any:
-    """``F.conv3d`` (zero padding) as one Conv2d per temporal tap, chunked over output frames.
-
-    Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
-    output is summed into an fp32 accumulator, bias added once in fp32, then cast to ``x.dtype``."""
+    """fp16 chunks with non-finite output are redone with fp32 taps; padding taps contribute zero and are skipped."""
     import torch
     import torch.nn.functional as F
 
@@ -98,17 +78,20 @@ def pertap_conv3d(
     out = torch.empty((B, O, max(tout, 0), max(ho, 0), max(wo, 0)), device = x.device, dtype = x.dtype)
     if tout <= 0 or ho <= 0 or wo <= 0:
         return out
+    acc_dtype = torch.promote_types(x.dtype, torch.float32)
+    recheck = x.dtype == torch.float16
     frame_bytes = max(
-        B * C * H * W * x.element_size(),  # one input frame copy
-        B * O * ho * wo * 4,  # one fp32 accumulator frame (>= the Conv2d output frame)
+        # fp16 is sized as its fp32 recompute copy
+        B * C * H * W * (4 if recheck else x.element_size()),
+        B * O * ho * wo * 4,
         1,
     )
     chunk = max(1, min(tout, int(chunk_bytes) // frame_bytes))
     taps = [weight[:, :, k].contiguous() for k in range(kt)]
-    acc_dtype = torch.promote_types(x.dtype, torch.float32)  # fp32, or fp64 for fp64 input
+    taps32 = None
     bias32 = None if bias is None else bias.to(acc_dtype).view(1, 1, -1, 1, 1)
-    for t0 in range(0, tout, chunk):
-        n = min(tout, t0 + chunk) - t0
+
+    def _chunk(t0: int, n: int, tap_weights: list, compute_dtype: Any) -> Any:
         acc = None
         for k in range(kt):
             # output j reads input frame j * st + k * dt - pt; keep the j whose frame exists
@@ -120,8 +103,11 @@ def pertap_conv3d(
                 continue
             i_lo = j_lo * st + offset
             frames = x[:, :, i_lo : i_lo + st * (m - 1) + 1 : st]  # (B, C, m, H, W)
-            frames = frames.transpose(1, 2).reshape(B * m, C, H, W)
-            y = F.conv2d(frames, taps[k], None, (sh, sw), (ph, pw), (dh, dw), groups)
+            frames = frames.transpose(1, 2)
+            if frames.dtype != compute_dtype:
+                frames = frames.to(compute_dtype, memory_format = torch.contiguous_format)
+            frames = frames.reshape(B * m, C, H, W)
+            y = F.conv2d(frames, tap_weights[k], None, (sh, sw), (ph, pw), (dh, dw), groups)
             del frames
             y = y.view(B, m, O, ho, wo)
             if acc is None and m == n:
@@ -133,10 +119,30 @@ def pertap_conv3d(
             del y
         if acc is None:
             acc = torch.zeros((B, n, O, ho, wo), device = x.device, dtype = acc_dtype)
+        return acc
+
+    def _store(t0: int, n: int, acc: Any) -> None:
         if bias32 is not None:
             acc.add_(bias32)
         out[:, :, t0 : t0 + n] = acc.transpose(1, 2)
+
+    spans, finite = [], []
+    for t0 in range(0, tout, chunk):
+        n = min(tout, t0 + chunk) - t0
+        acc = _chunk(t0, n, taps, x.dtype)
+        _store(t0, n, acc)
         del acc
+        if recheck:
+            # checked after the fp16 narrowing: finite fp16-rounded taps can still sum past fp16 max
+            spans.append((t0, n))
+            finite.append(torch.isfinite(out[:, :, t0 : t0 + n]).all())
+    redo = (
+        [span for span, ok in zip(spans, torch.stack(finite).tolist()) if not ok] if finite else []
+    )
+    for t0, n in redo:
+        if taps32 is None:
+            taps32 = [t.to(acc_dtype) for t in taps]
+        _store(t0, n, _chunk(t0, n, taps32, acc_dtype))
     return out
 
 
@@ -148,7 +154,6 @@ def _autocast_on(torch: Any, device_type: str) -> bool:
 
 
 def _call_bytes(conv: Any, x: Any) -> tuple:
-    """(input bytes, output bytes) of this call as stock would run it."""
     itemsize = x.element_size()
     B, _, T, H, W = x.shape
     pad = conv.padding
@@ -166,7 +171,7 @@ def _pertap_eligible(conv: Any, x: Any) -> bool:
     import torch
 
     # is_compiling first: a traced env read guards on the env value and recompiles when it flips
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     mode = _mode()
     if mode == "off":
@@ -218,10 +223,7 @@ def install(
     *,
     torch_version: Optional[str] = None,
 ) -> int:
-    """Wrap every ``nn.Conv3d._conv_forward`` in ``vae`` (encoder and decoder); returns how many carry the wrap.
-
-    Idempotent; skips convs whose ``_conv_forward`` something else already replaced. Device-agnostic: the per-call
-    gate only engages on MPS."""
+    """Skips convs whose _conv_forward something else already replaced."""
     if vae is None or pertap_disabled():
         return 0
     import torch
@@ -265,7 +267,6 @@ def install_on_pipe(
 
 
 def pertap_calls(vae: Any) -> int:
-    """How many Conv3d calls in ``vae`` took the per-tap path since load."""
     if vae is None or not callable(getattr(vae, "modules", None)):
         return 0
     return sum(int(getattr(m, _CALLS, 0)) for m in vae.modules())

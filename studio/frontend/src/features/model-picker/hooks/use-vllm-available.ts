@@ -4,19 +4,31 @@
 import { useSyncExternalStore } from "react";
 import { listEngines, vllmHostSupported } from "../api/engines";
 
-// One read shared by every hub row; "Checking..." (GPU probe, up to a minute) and failed reads are retried.
+// "Checking..." and failed reads are retried.
 let available = false;
-// The engine's GPU platform ("cuda" / "rocm"), read with `available`: ROCm vLLM refuses some formats.
+// ROCm vLLM refuses some formats, hence the platform.
 let platform: string | null = null;
+let checkpointEngine = false;
 let started = false;
 let retries = 0;
 let latest = 0;
 const listeners = new Set<() => void>();
 
-function publish(next: boolean, nextPlatform: string | null) {
-  if (next === available && nextPlatform === platform) return;
+function publish(
+  next: boolean,
+  nextPlatform: string | null,
+  nextCheckpointEngine: boolean,
+) {
+  if (
+    next === available &&
+    nextPlatform === platform &&
+    nextCheckpointEngine === checkpointEngine
+  ) {
+    return;
+  }
   available = next;
   platform = nextPlatform;
+  checkpointEngine = nextCheckpointEngine;
   for (const listener of listeners) listener();
 }
 
@@ -32,7 +44,16 @@ async function refresh() {
     const engines = await listEngines();
     if (request !== latest) return;
     const vllm = engines.find((engine) => engine.engine === "vllm");
-    publish(vllmHostSupported(engines), vllm?.platform ?? null);
+    publish(
+      vllmHostSupported(engines),
+      vllm?.platform ?? null,
+      engines.some(
+        (engine) =>
+          (engine.engine === "vllm" || engine.engine === "sglang") &&
+          engine.installed &&
+          engine.unsupported_reason === null,
+      ),
+    );
     if (vllm?.unsupported_reason?.startsWith("Checking")) retry();
   } catch {
     if (request === latest) retry();
@@ -49,7 +70,6 @@ function subscribe(listener: () => void) {
       void refresh();
     });
   }
-  // Re-read whenever the hub opens again.
   if (first) {
     retries = 0;
     void refresh();
@@ -67,11 +87,20 @@ export function useVllmAvailable(): boolean {
   );
 }
 
-/** The vLLM engine's GPU platform once the host can run it, else null. */
 export function useVllmPlatform(): string | null {
   return useSyncExternalStore(
     subscribe,
     () => (available ? platform : null),
     () => null,
+  );
+}
+
+const noSubscription = () => () => {};
+
+export function useCheckpointEngineInstalled(enabled = true): boolean {
+  return useSyncExternalStore(
+    enabled ? subscribe : noSubscription,
+    () => enabled && checkpointEngine,
+    () => false,
   );
 }

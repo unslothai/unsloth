@@ -1,9 +1,10 @@
 import type { ExportedMessageRepository } from "@assistant-ui/react";
 import { saveChatMessage } from "../api/chat-api";
+import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import { exportedItemToRecord } from "./delete-thread-message";
 import { RESEARCH_METADATA_KEYS } from "./research-message-sync";
-import { withMessageRevision } from "./saved-context-usage";
+import { revisionOf, withMessageRevision } from "./saved-context-usage";
 
 // Mirrors studio_db._SERVER_MANAGED_LINK_KEYS.
 const SERVER_OWNED_METADATA_KEYS: readonly string[] = [
@@ -26,23 +27,6 @@ function withoutServerOwnership(record: MessageRecord): MessageRecord {
   return Object.keys(kept).length > 0 ? { ...rest, metadata: kept } : rest;
 }
 
-function withoutGeminiContinuationReplay<T>(metadata: T): T {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return metadata;
-  }
-  const record = metadata as Record<string, unknown>;
-  const custom = record.custom;
-  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
-    return metadata;
-  }
-  const customRecord = custom as Record<string, unknown>;
-  if (!("geminiContinuationReplay" in customRecord)) {
-    return metadata;
-  }
-  const { geminiContinuationReplay: _stale, ...keptCustom } = customRecord;
-  return { ...record, custom: keptCustom } as T;
-}
-
 type ThreadImportExport = {
   export: () => ExportedMessageRepository;
   import: (data: ExportedMessageRepository) => void;
@@ -50,8 +34,7 @@ type ThreadImportExport = {
 
 type ContentPart = { type: "text" | "reasoning" | "tool"; text: string; slot?: number };
 
-// Raw strings are prose without a marker; they must count as editable or slots misalign.
-// A typed part whose text is not a string cannot be edited: it joins the placeholders.
+// Raw strings must count as editable or slots misalign.
 function isEditablePart(part: any): boolean {
   if (typeof part === 'string') return true;
   if (part?.type !== 'text' && part?.type !== 'reasoning') return false;
@@ -78,10 +61,6 @@ function unescapeMarkers(text: string): string {
     .replace(/<\\(\\*)TOOL (\d+: )/g, "<$1TOOL $2");
 }
 
-/**
- * Extracts the editable text and reasoning from a message, with a numbered placeholder
- * marker recording where each non-editable part sat among the prose.
- */
 export function extractTaggedText(content: any): string {
   if (typeof content === 'string') return escapeMarkers(content);
   if (!Array.isArray(content)) return "";
@@ -103,7 +82,7 @@ export function extractTaggedText(content: any): string {
       const text = part.text || part.content || "";
       if (!text) return "";
 
-      // Trim first so newlines do not accumulate around the tags on every save.
+      // Trim so saves do not pile up newlines.
       if (part.type === 'reasoning') {
         return `${open}THINK${close}\n${escapeMarkers(text.trim())}\n${open}/THINK${close}`;
       }
@@ -123,7 +102,6 @@ function stripSeparators(text: string, afterTag: boolean, beforeTag: boolean): s
 
 function parseTaggedTextToContent(text: string): ContentPart[] {
   const parts: ContentPart[] = [];
-  // Requiring the slot number keeps prose and half-deleted markers from matching.
   const tagRegex = /<\/?THINK>|<TOOL (\d+): ([^<>\r\n]*)>/g;
   let lastIndex = 0;
   let match;
@@ -182,7 +160,7 @@ export async function updateThreadMessage(args: {
     const originalContent = m.message.content;
     const finalContent: any[] = [];
 
-    // Merge into the previous text part this save made, so parts never multiply; restored cards keep their payload.
+    // Merge only into text parts this save made; restored cards keep their payload.
     const ownTextParts = new Set<object>();
     const pushText = (text: string) => {
       const last = finalContent[finalContent.length - 1];
@@ -216,7 +194,6 @@ export async function updateThreadMessage(args: {
         }
       }
 
-      // A card whose marker the user deleted still belongs to the reply.
       nonEditableParts.forEach((part, i) => {
         if (!restored.has(i)) finalContent.push(part);
       });
@@ -234,7 +211,7 @@ export async function updateThreadMessage(args: {
     const previousText = extractTaggedText(previousContent);
     const unchanged = extractTaggedText(finalContent) === previousText
       && JSON.stringify(finalContent.filter((part) => part && !isEditablePart(part))) === JSON.stringify(previousTools);
-    // Not `unchanged`: tagged text trims reasoning, which would drop a whitespace-only reasoning edit.
+    // Not `unchanged`: tagged text trims reasoning, dropping whitespace-only edits.
     const untouched = newText === previousText && Array.isArray(previousContent);
 
     return {
@@ -256,8 +233,9 @@ export async function updateThreadMessage(args: {
   const editedMessage = updatedMessages.find(m => m.message.id === messageId)?.message;
 
   if (remoteId && !isIncognito && editedMessage) {
+    let saved: MessageRecord;
     try {
-      await saveChatMessage(
+      saved = await saveChatMessage(
         withoutServerOwnership(
           exportedItemToRecord(remoteId, originalParentId, editedMessage),
         ),
@@ -267,6 +245,22 @@ export async function updateThreadMessage(args: {
       thread.import(originalExport);
       console.error("Backend sync failed for message update. Rolling back UI.", e);
       throw e;
+    }
+    const revision = revisionOf(saved.metadata);
+    if (revision > revisionOf(editedMessage.metadata?.custom)) {
+      const latest = thread.export();
+      const stillEditing = latest.messages.some(({ message }) => message === editedMessage);
+      if (stillEditing && !latest.messages.some(({ message }) => message.status?.type === "running")) {
+        thread.import({ ...latest, messages: latest.messages.map((item) =>
+          item.message !== editedMessage ? item : {
+            ...item,
+            message: {
+              ...editedMessage,
+              metadata: { ...editedMessage.metadata, custom: { ...editedMessage.metadata?.custom, revision } },
+            } as typeof editedMessage,
+          },
+        ) });
+      }
     }
   }
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every Triton launch in the VAE kernels and the MOSS QK-norm RoPE runs under the input's own card: Triton launches on
-the CURRENT device, so a tensor on another card fails the launch and the fused path drops to stock. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -20,7 +17,6 @@ from core.inference import diffusion_vae_fused as V  # noqa: E402
 
 
 def _launches(module) -> list:
-    """(line, inside a ``with _on_card(...)``) for every ``kernel[grid](...)`` call."""
     tree = ast.parse(inspect.getsource(module))
     parents = {}
     for node in ast.walk(tree):
@@ -28,7 +24,7 @@ def _launches(module) -> list:
             parents[child] = node
     out = []
     for node in ast.walk(tree):
-        # kernel[grid](...): a grid subscript, not an index like ``to_out[0](o)``
+        # A grid subscript, not an index like to_out[0](o).
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Subscript)
@@ -48,7 +44,7 @@ def _launches(module) -> list:
     return out
 
 
-@pytest.mark.parametrize("module, count", [(V, 9), (M, 1)])
+@pytest.mark.parametrize("module, count", [(V, 10), (M, 1)])
 def test_every_launch_is_scoped_to_its_card(module, count):
     launches = _launches(module)
     assert len(launches) == count
@@ -86,7 +82,7 @@ def test_kill_switch_and_cpu_launch_unscoped(monkeypatch, off):
 
 
 def test_traced_launch_left_to_inductor(monkeypatch):
-    """Under torch.compile Inductor guards the device itself; a torch.cuda.device here would break the graph."""
+    """torch.cuda.device would break a traced graph; Inductor guards the device."""
     monkeypatch.delenv(V.DEVICE_SCOPE_ENV, raising = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert isinstance(V._on_card(_cuda_like(1)), contextlib.nullcontext)

@@ -128,7 +128,7 @@ test("resident refresh bypasses cached and in-flight pre-load memory", async () 
   requests[0].resolve(Response.json({ memory: { available_gb: 20 } }));
   const idle = await initial;
   await Promise.resolve();
-  assert.equal(requests[1].url, "/api/system?refresh_memory=true");
+  assert.equal(requests[1].url, "/api/system?refresh_memory=true&probe_lora_precision=false");
   requests[1].resolve(
     Response.json({
       memory_refreshed: true,
@@ -167,7 +167,7 @@ test("a fast monitor poll does not join a pending fetch on the 10 s GPU cache", 
   requests[0].resolve(Response.json({ memory: { available_gb: 20 } }));
   await settings;
   await Promise.resolve();
-  assert.equal(requests[1].url, "/api/system?gpu_max_age=2");
+  assert.equal(requests[1].url, "/api/system?gpu_max_age=2&probe_lora_precision=false");
   // A pending fetch at least as fresh is shared.
   const sharer = system.fetchSystemInfo({ force: true, gpuMaxAgeMs: 5000 });
   assert.equal(requests.length, 2);

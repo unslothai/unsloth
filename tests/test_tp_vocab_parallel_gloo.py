@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vocab-parallel lm_head under apply_tensor_parallel (TPConfig(vocab_parallel_head = True)) on a gloo CPU
-world (2 and 4 ranks) vs the same model in one process, fp32: whole-logit forward, vocab-parallel cross
-entropy, LoRA / frozen / trainable heads, refusals, generate and adapter save."""
-
 import multiprocessing
 import os
 
@@ -22,12 +18,11 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_oracle import LLAMA, QWEN3, _batch, build, tpn  # noqa: E402
 
-# tp = 4 needs 4 query / 4 key-value heads and an intermediate size divisible by 4 (tiny Qwen3: 4 / 2).
+# tp = 4 needs 4 query / 4 kv heads and intermediate size divisible by 4.
 _QWEN3_TP4 = {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}
 
 
 def _build(head, overrides):
-    """head: "frozen" (LoRA elsewhere), "lora" (LoRA on lm_head too) or "full" (trainable lm_head)."""
     if head == "lora":
         return build(QWEN3, overrides, target_modules = ["q_proj", "v_proj", "down_proj", "lm_head"])
     model = build(QWEN3, overrides, target_modules = ["q_proj", "v_proj", "down_proj"])
@@ -49,7 +44,6 @@ def _grads(model):
 
 
 def _hf_steps(model, ids, clip):
-    """Two optimizer steps through the transformers forward (lm_head(x) -> whole logits -> loss)."""
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.SGD(params, lr = 0.5)
     losses, grads, logits = [], None, None
@@ -110,7 +104,6 @@ def _case_parity(rank, world, tmp, head, overrides):
     tp_out = _hf_steps(model, ids, tpn.tp_clip_grad_norm_)
     gathers = tpn.VOCAB_PARALLEL_CALLS["gather"] - calls["gather"]
 
-    # The loss path: vocab_parallel_cross_entropy on the decoder output, chunked, with a softcap and scale.
     results = {}
     for name, m in (("ref", ref), ("tp", model)):
         m.zero_grad(set_to_none = True)
@@ -161,7 +154,7 @@ def _case_refused(rank, world, tmp, what):
         model = build(LLAMA, {"tie_word_embeddings": True})
         inner = tpn._unwrap(model)
         inner.lm_head.weight = inner.get_input_embeddings().weight
-    else:  # modules_to_save lm_head
+    else:
         model = build(QWEN3, {}, target_modules = ["q_proj"], modules_to_save = ["lm_head"])
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     try:
@@ -231,8 +224,7 @@ def _spawn(case, world, **kwargs):
 
 
 def _assert_grad_close(actual, expected, name):
-    # Vocab-sharded sums reduce in another order than one process: on macOS / Windows CPU a few near-zero entries
-    # move by ~3e-6, so the absolute floor scales with the tensor instead of a fixed 1e-6.
+    # Vocab-sharded sums reorder reductions, so atol scales with the tensor.
     atol = max(1e-6, 1e-3 * float(expected.abs().max()))
     torch.testing.assert_close(actual, expected, rtol = 1e-4, atol = atol, msg = lambda m: f"{name}: {m}")
 
@@ -257,7 +249,6 @@ def test_vocab_parallel_head_matches_one_process(world, head):
         assert set(ce_grads) == set(ref_ce_grads), sorted(set(ce_grads) ^ set(ref_ce_grads))
         for name in ref_ce_grads:
             _assert_grad_close(ce_grads[name], ref_ce_grads[name], name)
-        # The new paths ran: 2 forwards through the gathering head, 1 vocab-parallel cross entropy.
         assert res["gathers"] == 2 and res["ce_calls"] == 1, (res["gathers"], res["ce_calls"])
         full_bytes, local_bytes = res["bytes"]
         lora_a = 0 if head != "lora" else 4 * 8 * 4  # r x hidden, replicated
@@ -284,7 +275,7 @@ def test_vocab_parallel_head_is_off_by_default():
 
 
 def test_vocab_parallel_head_refuses_a_forward_reading_the_whole_weight():
-    # A fused loss given lm_head.weight directly (unsloth_zoo compiled forwards) would see one vocab shard.
+    # A fused loss given lm_head.weight directly would see only one vocab shard.
     model = build(QWEN3, {}, lora = False)
     inner = tpn._unwrap(model)
 
@@ -303,7 +294,7 @@ def test_vocab_parallel_head_refuses_a_forward_reading_the_whole_weight():
     assert "reads lm_head.weight directly" in (reason or ""), reason
     inner.__class__ = Direct.__mro__[1]
     assert tpn._vocab_head_refusal(model, head, embed, 2, tpn._tp_chain(model)) is None
-    # Unsloth's own causal LM forward dispatches to vocab_parallel_cross_entropy, so it is not refused.
+    # Unsloth's causal LM forward uses vocab_parallel_cross_entropy, so it is not refused.
     with open(os.path.join(os.path.dirname(tpn.__file__), "llama.py"), encoding = "utf-8") as f:
         source = f.read()
     assert "lm_head.weight" in source and "_unsloth_vocab_parallel" in source
@@ -311,7 +302,7 @@ def test_vocab_parallel_head_refuses_a_forward_reading_the_whole_weight():
 
 
 def test_vocab_parallel_loss_only_while_the_head_is_sharded(monkeypatch):
-    # tp_for_inference swaps the whole weight in but keeps the flag: the loss must take the one-GPU path.
+    # tp_for_inference keeps the flag with a whole weight: take the one-GPU path.
     head = torch.nn.Linear(4, 8, bias = False)
     head._unsloth_vocab_parallel = True
     assert tpn.vocab_parallel_active(head) is False

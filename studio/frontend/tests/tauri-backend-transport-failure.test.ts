@@ -8,13 +8,14 @@ import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import test from "node:test";
 
+import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = {
   authFetch: (
-    input: string,
+    input: string | Request,
     init?: RequestInit,
-    options?: { retryNetworkErrors?: boolean },
+    options?: { retryNetworkErrors?: boolean; beforeRetry?: () => void },
   ) => Promise<Response>;
   BACKEND_NOT_RUNNING_MESSAGE: string;
   BACKEND_NOT_ANSWERING_MESSAGE: string;
@@ -102,9 +103,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   });
   const originalFetch = globalThis.fetch;
   let attempts = 0;
-  // Start accepting once the old ladder's last attempt has been refused, not at a fixed
-  // time: a refused loopback connect takes about a second on Windows, so a timer at 3s
-  // let attempt 4 succeed there and the count could not tell the two ladders apart.
+  // Listen only after the old ladder is spent; a timer is unreliable on Windows.
   globalThis.fetch = async (input, init) => {
     attempts += 1;
     try {
@@ -117,9 +116,7 @@ test("a backend that accepts late is reached instead of declared not running", a
   };
 
   try {
-    // The connects here are genuinely refused until the old ladder is spent. `check_backend_is_gone` answers
-    // false anyway, because a backend this app is bringing up owns the port before it binds
-    // it -- which is why the fast path asks for absence rather than for presence.
+    // A starting backend owns the port before binding, so check_backend_is_gone answers false.
     const authApi = loadAuthApi({ port, checkGone: () => false });
     const response = await authApi.authFetch("/api/models");
 
@@ -497,7 +494,7 @@ test("a backend that is provably gone is reported without sleeping out the ladde
   }
 });
 
-test("a backend that is merely slow still gets every rung and the busy message", async () => {
+test("a backend that is merely slow still gets every rung and the busy message", async (t) => {
   const port = 61821;
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -516,12 +513,12 @@ test("a backend that is merely slow still gets every rung and the busy message",
       },
       checkHealth: () => true,
     });
-    const started = performance.now();
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error, elapsedMs: elapsed } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
-    const elapsed = performance.now() - started;
 
     assert.ok(error instanceof Error);
     assert.equal(error.message, authApi.BACKEND_NOT_ANSWERING_MESSAGE);
@@ -544,7 +541,7 @@ test("a backend that is merely slow still gets every rung and the busy message",
   }
 });
 
-test("a shell too old for the command keeps the ladder it has today", async () => {
+test("a shell too old for the command keeps the ladder it has today", async (t) => {
   // The webview ships ahead of its shell; a rejected invoke is not an answer.
   const port = 61822;
   const originalFetch = globalThis.fetch;
@@ -562,9 +559,11 @@ test("a shell too old for the command keeps the ladder it has today", async () =
       },
       checkHealth: () => false,
     });
-    const error = await authApi.authFetch("/api/models").then(
-      () => null,
-      (rejection: unknown) => rejection,
+    const { result: error } = await onMockedClock(t, () =>
+      authApi.authFetch("/api/models").then(
+        () => null,
+        (rejection: unknown) => rejection,
+      ),
     );
 
     assert.ok(error instanceof Error);
@@ -575,8 +574,7 @@ test("a shell too old for the command keeps the ladder it has today", async () =
   }
 });
 
-test("the browser build asks nothing and behaves exactly as it did", async () => {
-  // Browser fetch reports refused and timed-out connections as the same opaque TypeError.
+test("a browser bounds retries and reports an interruption without claiming shutdown", async () => {
   const invoked: string[] = [];
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -599,8 +597,10 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
     );
 
     assert.ok(error instanceof Error);
-    assert.equal(error.message, authApi.BACKEND_NOT_RUNNING_MESSAGE);
-    assert.equal(attempts, 1, "the browser build started retrying");
+    assert.match(error.message, /connection/i);
+    assert.doesNotMatch(error.message, /relaunch|isn't running/i);
+    assert.equal((error as { unslothTransportFailure?: boolean }).unslothTransportFailure, true);
+    assert.equal(attempts, 3);
     assert.deepEqual(
       invoked,
       [],
@@ -609,6 +609,38 @@ test("the browser build asks nothing and behaves exactly as it did", async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("browser reads recover, respecting cancellation and the caller's retry policy", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  let attempts = 0;
+  const drop = new TypeError("connection reset");
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++attempts % 2) throw drop;
+    return new Response(null, { status: 503 });
+  });
+  for (const method of ["GET", "HEAD", "OPTIONS", "POST"]) {
+    let checks = 0;
+    const path = method === "POST" ? "/api/chat/sidebar/rows" : "/api/chat/projects";
+    const response = await authFetch(path, { method }, { beforeRetry: () => checks++ });
+    assert.equal(response.status, 503);
+    assert.equal(checks, 1);
+  }
+  const controller = new AbortController();
+  const pending = authFetch("/api/models", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(attempts, 9);
+});
+
+test("browser writes and opted-out reads are never retried", async (t) => {
+  const { authFetch } = loadAuthApi({ port: 61823, isTauri: false });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("lost reply"); });
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    await assert.rejects(authFetch(new Request("https://example.org", { method })), /connection/i);
+  }
+  await assert.rejects(authFetch("/api/models", {}, { retryNetworkErrors: false }), /connection/i);
+  assert.equal(fetch.mock.callCount(), 5);
 });
 
 test("panels that all lose the backend at once share one absence probe", async () => {

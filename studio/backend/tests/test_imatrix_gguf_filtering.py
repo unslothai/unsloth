@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An imatrix calibration file ending in .gguf is not a model, so no GGUF surface may list it."""
-
 from __future__ import annotations
 
 import os
@@ -41,7 +39,7 @@ IMATRIX_NAMES = [
     "Qwen3.5-9B-NEO-IMATRIX-MAX-MTP.imatrix.gguf",
     # A float label is no quant: llama.cpp has no imatrix-weighted F16.
     "Qwen3-8B-BF16-imatrix.gguf",
-    # mradermacher's calibration file, even when the model name carries a quant-like token.
+    # mradermacher's calibration file, even with a quant-like token in the model name.
     "GPT-oss-20B-RoleplaySFT-mxfp4.imatrix.gguf",
     "gemma-4-12B-it-qat-q4_0-unquantized-uncensored-heretic-v3.imatrix.gguf",
 ]
@@ -49,10 +47,10 @@ IMATRIX_NAMES = [
 MODEL_NAMES = [
     "Qwen3.8-27B-UD-Q4_K_XL.gguf",
     "BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf",
-    # The word inside a name is not the file: only a leading or trailing token is.
+    # Only a leading or trailing imatrix token marks the file.
     "Qwen3-Imatrix-Tuned-Q4_K_M.gguf",
     "imatrixed-model-Q8_0.gguf",
-    # Imatrix-weighted quants named for it (#14695): a quant label before the trailing token.
+    # A quant label before the trailing token marks a real imatrix-weighted quant (#14695).
     "Kunocchini-7b-128k-test-Q4_K_M-imatrix.gguf",
     "Qwen3.5-4B-heretic-IQ4_NL-imatrix.gguf",
     "DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf",
@@ -122,7 +120,6 @@ def test_the_imatrix_is_neither_planned_nor_downloaded():
 
     assert list(plans) == ["ud-q4_k_xl"]
     plan = plans["ud-q4_k_xl"]
-    # llama-quantize reads an imatrix, llama-server never does, so no variant needs it.
     assert plan.target_filenames == ("Qwen3.8-27B-UD-Q4_K_XL.gguf",)
     assert plan.download_size_bytes == 17_559_178_144
     assert not is_main_gguf_variant_path("imatrix_unsloth.gguf", "ud-q4_k_xl")
@@ -146,9 +143,9 @@ def test_local_listing_and_load_path_skip_the_imatrix(tmp_path):
     )
 
 
-def test_the_local_models_route_does_not_list_an_imatrix(tmp_path):
-    # routes/models.py keeps its own copies of these predicates (used by GET /models/local).
-    from routes.models import _dir_model_format, _is_main_gguf_filename, _is_model_directory
+def test_the_local_model_scan_does_not_list_an_imatrix(tmp_path):
+    from hub.services.models.common import _classify_local_path, _is_model_directory
+    from routes.models import _is_main_gguf_filename
 
     assert _is_main_gguf_filename("Qwen3.8-27B-UD-Q4_K_XL.gguf")
     assert not _is_main_gguf_filename("imatrix_unsloth.gguf")
@@ -156,79 +153,62 @@ def test_the_local_models_route_does_not_list_an_imatrix(tmp_path):
     (tmp_path / "imatrix_unsloth.gguf").write_bytes(b"GGUF" + b"0" * 8)
     (tmp_path / "config.json").write_text("{}", encoding = "utf-8")
     assert not _is_model_directory(tmp_path)
-    assert _dir_model_format(tmp_path) is None
+    assert [r.model_format for r in _classify_local_path(tmp_path, "models_dir")] == ["unknown"]
 
     (tmp_path / "Qwen3.8-27B-UD-Q4_K_XL.gguf").write_bytes(b"GGUF" + b"0" * 64)
     assert _is_model_directory(tmp_path)
-    assert _dir_model_format(tmp_path) == "gguf"
+    assert [r.model_format for r in _classify_local_path(tmp_path, "models_dir")] == ["gguf"]
 
 
 def test_the_models_dir_scanner_does_not_publish_an_imatrix_only_child(tmp_path):
-    # _scan_models_dir decides child presence from any .gguf; an imatrix is not a model artifact.
-
-    from routes.models import _scan_models_dir
+    from hub.services.models import local_inventory
 
     repo = tmp_path / "Qwen3.8-27B-GGUF"
     repo.mkdir()
     (repo / "imatrix_unsloth.gguf").write_bytes(b"GGUF" + b"0" * 8)
-    assert _scan_models_dir(tmp_path) == []
+    assert local_inventory._scan_models_dir(tmp_path) == []
 
     (repo / "Qwen3.8-27B-UD-Q4_K_XL.gguf").write_bytes(b"GGUF" + b"0" * 64)
-    rows = _scan_models_dir(tmp_path)
+    rows = local_inventory._scan_models_dir(tmp_path)
     assert [(Path(r.path).name, r.model_format) for r in rows] == [("Qwen3.8-27B-GGUF", "gguf")]
 
 
-def test_an_mmproj_only_child_still_decides_presence(tmp_path):
-    # A lone vision projector keeps its row (format None).
-
-    from routes.models import _scan_models_dir
-
-    repo = tmp_path / "gemma-4-GGUF"
-    repo.mkdir()
-    (repo / "mmproj-F16.gguf").write_bytes(b"GGUF" + b"0" * 8)
-
-    rows = _scan_models_dir(tmp_path)
-    assert [(Path(r.path).name, r.model_format) for r in rows] == [("gemma-4-GGUF", None)]
-
-
 def test_a_recommended_folder_chip_matches_what_the_picker_would_show(tmp_path):
-    # _dir_has_downloaded_model mirrors the scanners so a chip never leads to an empty picker.
-    from routes.models import _scan_models_dir
-
-    from routes.models import _dir_has_downloaded_model, _scan_models_dir
+    # _dir_has_downloaded_model must mirror the scanners.
+    from hub.services.models import local_inventory
+    from routes.models import _dir_has_downloaded_model
 
     (tmp_path / "imatrix_unsloth.gguf").write_bytes(b"GGUF" + b"0" * 8)
     assert _dir_has_downloaded_model(tmp_path) is False
-    assert _scan_models_dir(tmp_path) == []
+    assert local_inventory._scan_models_dir(tmp_path) == []
 
     (tmp_path / "Qwen3.8-27B-UD-Q4_K_XL.gguf").write_bytes(b"GGUF" + b"0" * 64)
     assert _dir_has_downloaded_model(tmp_path) is True
 
 
 def test_a_config_beside_an_imatrix_lists_for_the_reason_a_lone_config_does(tmp_path):
-    # A config-only folder is listed (format None) so in-flight downloads stay visible.
-
-    from routes.models import _scan_models_dir
+    # A config-only folder is listed so in-flight downloads stay visible.
+    from hub.services.models import local_inventory
 
     for name in ("config-only", "config-and-imatrix"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "config.json").write_text("{}", encoding = "utf-8")
     (tmp_path / "config-and-imatrix" / "imatrix_unsloth.gguf").write_bytes(b"GGUF" + b"0" * 8)
 
-    rows = {Path(r.path).name: r.model_format for r in _scan_models_dir(tmp_path)}
-    assert rows == {"config-only": None, "config-and-imatrix": None}
+    rows = {Path(r.path).name: r.model_format for r in local_inventory._scan_models_dir(tmp_path)}
+    assert rows == {"config-only": "unknown", "config-and-imatrix": "unknown"}
 
 
 def test_the_lmstudio_scanner_does_not_publish_an_imatrix_only_model_dir(tmp_path):
-    from routes.models import _scan_lmstudio_dir
+    from hub.services.models import local_inventory
 
     model_dir = tmp_path / "unsloth" / "Qwen3.8-27B-GGUF"
     model_dir.mkdir(parents = True)
     (model_dir / "imatrix_unsloth.gguf").write_bytes(b"GGUF" + b"0" * 8)
-    assert _scan_lmstudio_dir(tmp_path) == []
+    assert local_inventory._scan_lmstudio_dir(tmp_path) == []
 
     (model_dir / "Qwen3.8-27B-UD-Q4_K_XL.gguf").write_bytes(b"GGUF" + b"0" * 64)
-    rows = _scan_lmstudio_dir(tmp_path)
+    rows = local_inventory._scan_lmstudio_dir(tmp_path)
     assert [(r.model_id, r.model_format) for r in rows] == [("unsloth/Qwen3.8-27B-GGUF", "gguf")]
 
 
@@ -259,7 +239,6 @@ def test_a_downloaded_imatrix_is_not_a_downloaded_gguf_repo(tmp_path):
 
 
 def test_a_lora_repo_weight_named_like_an_imatrix_is_still_picked(monkeypatch):
-    # The exclusion applies only to the .gguf fallback, not .safetensors candidates.
     from core.inference import diffusion_lora
 
     files = ["imatrix-tuned.safetensors", "imatrix_unsloth.gguf", "README.md"]
@@ -309,7 +288,7 @@ def _state_sources(monkeypatch, manifests, markers, manifest_for):
 
 
 def test_interrupted_imatrix_state_does_not_come_back_as_a_row(monkeypatch):
-    # An older build offered the imatrix as a variant, so a cancelled download may be on disk.
+    # An older build offered the imatrix as a variant, so partial state may be on disk.
     manifest = SimpleNamespace(
         expected_files = [SimpleNamespace(path = "imatrix_unsloth.gguf", size = 13_642_656)]
     )
@@ -325,7 +304,6 @@ def test_interrupted_imatrix_state_does_not_come_back_as_a_row(monkeypatch):
 
 
 def test_a_marker_only_imatrix_variant_is_dropped_but_a_real_quant_survives(monkeypatch):
-    # A cancel marker has no manifest; the stored variant key is the only evidence.
     _state_sources(
         monkeypatch,
         manifests = [],

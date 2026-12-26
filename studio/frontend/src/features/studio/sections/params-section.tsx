@@ -19,6 +19,7 @@ import {
 import { usePlatformStore } from "@/config/env";
 import { CONTEXT_LENGTHS } from "@/config/training";
 import {
+  trainingTakesContextLength,
   useDrafterCapability,
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
@@ -37,6 +38,8 @@ import { type ReactElement, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { DrafterSection } from "./drafter-section";
 import { FieldHint } from "./field-hint";
+import { GrpoSection } from "./grpo-section";
+import { PreferenceSection } from "./preference-section";
 import { LoraParamsSection } from "./lora-params-section";
 import { TrainingHyperparametersSection } from "./training-hyperparameters-section";
 import { useMlxTrainingConfigPolicy } from "./use-mlx-training-config-policy";
@@ -66,6 +69,10 @@ export function ParamsSection({
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
+      showContextLength: trainingTakesContextLength(
+        state.modelType,
+        state.decisionLayout,
+      ),
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -149,8 +156,7 @@ export function ParamsSection({
     setSaveSteps: store.setSaveSteps,
   });
 
-  // batchSize is per device: data-parallel replicas multiply the rows per step, and an unknown
-  // multi-GPU layout gives no hint rather than one that overestimates the steps.
+  // batchSize is per device; replicas multiply rows per step.
   const dataParallelSize = useTrainingParallelStore((s) =>
     runDataParallelSize({
       capabilitiesStatus: s.capabilitiesStatus,
@@ -378,7 +384,7 @@ export function ParamsSection({
             </div>
           </div>
 
-          {!store.isDecision && (
+          {store.showContextLength && (
             <div className="flex flex-col gap-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.params.contextLength")}
@@ -588,6 +594,8 @@ export function ParamsSection({
           )}
         </div>
 
+        <GrpoSection />
+        <PreferenceSection />
         {showAdvanced && <LoraParamsSection />}
         {showAdvanced && (
           <TrainingHyperparametersSection

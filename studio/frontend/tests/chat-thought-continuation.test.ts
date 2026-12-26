@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   carriedThought,
   continuationSeed,
+  continueBlocker,
   isContinuableContent,
   readContinuationRequest,
   readContinuationSource,
@@ -84,6 +85,17 @@ test("a thought-only turn is continuable only where a thought resumes", () => {
     }),
     false,
   );
+});
+
+test("a blocked reply names tools before the sources those tools produced", () => {
+  const text = { type: "text", text: "Answer [1]" };
+  const source = { type: "source", id: "s1", url: "https://example.com" };
+  const search = { type: "tool-call", toolName: "web_search" };
+  assert.equal(continueBlocker([text]), null);
+  assert.equal(continueBlocker(undefined), null);
+  assert.equal(continueBlocker([text, source]), "sources");
+  assert.equal(continueBlocker([search, text]), "tools");
+  assert.equal(continueBlocker([text, source, search]), "tools");
 });
 
 test("a thought-only request is read, and its duration only travels with a thought", () => {
@@ -306,14 +318,13 @@ test("Continue response leads the More menu and yields to the Resume bar", () =>
   // Bar order: Edit, Refresh, Read aloud (or Stop reading), Fork, Delete.
   assert.match(
     thread,
-    /\{inlineEdit && <EditAssistantMessageButton \/>\}\n\s*\{!researchRunId && !researchActive && \(\n\s*reloadUnavailableReason \? reloadButton : \(\n\s*<ActionBarPrimitive\.Reload[\s\S]*?<\/ActionBarPrimitive\.Reload>\n\s*\)\n\s*\)\}\n\s*\{ttsEnabled && \(\n\s*<MessagePrimitive\.If speaking=\{false\}>\n\s*<ActionBarPrimitive\.Speak[\s\S]*?<\/ActionBarPrimitive\.StopSpeaking>\n\s*<\/MessagePrimitive\.If>\n\s*<ForkCountBadge \/>\n\s*<ForkMessageButton \/>\n\s*<DeleteMessageButton \/>/,
+    /\{inlineEdit && <EditAssistantMessageButton \/>\}\n\s*\{!researchRunId && !researchActive && \(\n\s*reloadUnavailableReason \? reloadButton : \(\n\s*<ActionBarPrimitive\.Reload[\s\S]*?<\/ActionBarPrimitive\.Reload>\n\s*\)\n\s*\)\}\n\s*\{ttsEnabled && \(\n\s*<MessagePrimitive\.If speaking=\{false\}>\n\s*<ActionBarPrimitive\.Speak[\s\S]*?<MessageStopReading \/>\n\s*<\/MessagePrimitive\.If>\n\s*<ForkCountBadge \/>\n\s*<ForkMessageButton \/>\n\s*<DeleteMessageButton \/>/,
   );
-  // A stopped reply already offers Resume; a reply being edited continues from the saved text;
-  // a cited reply would lose its sources in the sibling.
   assert.match(
     thread,
-    /if \(!completed \|\| reason \|\| !canResume \|\| editing \|\| cited\) \{\n\s*return null;/,
+    /if \(!completed \|\| reason \|\| editing\) \{\n\s*return null;\n\s*\}\n\s*if \(blocker\) \{\n\s*return \(\n\s*<ActionBarMorePrimitive\.Item\n\s*disabled=\{true\}/,
   );
+  assert.match(thread, /if \(!canResume\) \{\n\s*return null;/);
   assert.equal(thread.match(/\[CONTINUATION_RUN_CONFIG_KEY\]/g)?.length, 1);
 });
 
@@ -324,4 +335,17 @@ test("Vertex shares Gemini's thought replay and resume in the adapter", () => {
     adapter,
     /const hasGeminiReplayContinuation = Boolean\(\s*continuation &&\s*isGeminiApiProviderType\(externalProvider\?\.providerType\)/,
   );
+});
+
+test("a resumed tool turn numbers its thoughts after the finished ones", () => {
+  const time = clock();
+  const tracker = createReasoningDurationTracker(time.now);
+  tracker.seedFinishedGroups(2, [4, 7, 9]);
+  tracker.seedThought({ duration: 9, open: true, textLength: 5 });
+  time.advance(1);
+  tracker.finishGroup();
+  tracker.startGroup();
+  time.advance(2);
+  tracker.finishGroup();
+  assert.deepEqual(tracker.metadata().reasoningDurations, [4, 7, 10, 2]);
 });

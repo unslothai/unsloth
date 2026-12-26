@@ -1,11 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# install.ps1 gives new Windows x64 cu130 Python 3.13 installs torch 2.13 (the only route the
-# prebuilt-wheels-cu13 release covers) while an existing 2.4-2.14 install keeps its release. The
-# Windows port of tests/sh/test_cu130_torch213_route.sh. Helpers are extracted from install.ps1 by
-# AST; the interpreter, host arch, mirror check and PyPI fetch are stubs.
-# Run: pwsh -NoProfile -File tests/studio/test_cu130_torch213_route.ps1
+# Windows port of tests/sh/test_cu130_torch213_route.sh.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -29,11 +25,18 @@ foreach ($text in (Get-FunctionAsts $installPath @(
         "ConvertTo-TorchNumericRelease", "Test-TorchReleaseInWindow",
         "Get-PreviousTorchPin", "Get-TorchIndexLeafName", "Test-Cu130Torch213Platform",
         "Resolve-Cu130TorchRoute", "Get-UpgradeKeptTorchPin", "Test-RequiresDistAdmitsTorch",
-        "Test-PypiUnslothAdmitsTorch", "Get-TorchVersionFromDisk", "Test-UvEnvFlag"))) {
+        "Test-PypiUnslothAdmitsTorch", "Get-TorchVersionFromDisk", "Test-UvEnvFlag",
+        "Get-NewerTorchIndexUrl", "Get-NewerCudaIndexSpecs"))) {
     Invoke-Expression $text
 }
-foreach ($text in (Get-FunctionAsts $setupPath @("Get-TritonWindowsSpec"))) { Invoke-Expression $text }
+foreach ($text in (Get-FunctionAsts $setupPath @("Get-TritonWindowsSpec", "Get-KeptNewerCudaTag", "Get-KeptTorchvisionSpec", "Get-VenvTorchCudaVersion"))) { Invoke-Expression $text }
 $script:Cu130TorchCeiling = "2.15.0"
+$_installText = Get-Content -LiteralPath $installPath -Raw
+foreach ($n in @("Cu130NewInstallTorchSpec", "Cu130NewInstallVisionSpec", "Cu130NewInstallFloor", "KeptNewerTorchWindow")) {
+    $m = [regex]::Match($_installText, '(?m)^\s*\$script:' + $n + ' = "([^"]+)"')
+    if (-not $m.Success) { throw "$n not found in install.ps1" }
+    Set-Variable -Scope Script -Name $n -Value $m.Groups[1].Value
+}
 
 # Stubs. Functions shadow cmdlets, so Invoke-RestMethod here never reaches the network.
 $script:HostArch = "x86_64"
@@ -43,6 +46,7 @@ $script:Mirror = $false
 $script:RequiresDist = @("torch<2.15.0,>=2.4.0", "torchvision; extra == 'colab'", "numpy")
 $script:FetchFails = $false
 $script:Fetches = 0
+function substep { param($Message, $Color) }
 function Get-HostMachineArch { return $script:HostArch }
 function Invoke-BoundedPythonProbe { param($PythonExe, $Code, $TimeoutSec)
     return [pscustomobject]@{ Ok = $script:VenvOk; Output = "noise from sitecustomize`n$($script:VenvAnswer)`n"; Error = "" } }
@@ -203,6 +207,54 @@ try {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    Write-Host "=== a home on torch 2.15 / 2.16 keeps it, from its own index ==="
+    Reset-Stubs
+    $whl = "https://download.pytorch.org/whl"
+    foreach ($t in @(
+            @("2.15.0+cu132", "cu130", $false, "$whl/cu132"), @("2.16.0+cu132", "cu130", $false, "$whl/cu132"),
+            @("2.16.0+cu134", "cu130", $false, "$whl/cu134"), @("2.16.0+cu135", "cu130", $false, "$whl/cu134"),
+            @("2.16.0+cpu", "cpu", $false, "$whl/cpu"), @("2.16.0+cu132", "cu134", $true, "$whl/cu134"),
+            @("2.16.0+cu132", "cu130", $true, $null), @("2.16.0+cu132", "cu128", $false, $null),
+            @("2.16.0.dev20261126+cu135", "cu130", $false, $null), @("2.17.0+cu134", "cu130", $false, $null),
+            @("2.14.1+cu132", "cu130", $false, $null))) {
+        Check "$($t[0]) on $($t[1]) (named by the user: $($t[2]))" ((Get-NewerTorchIndexUrl -TorchVersion $t[0] -IndexUrl "$whl/$($t[1])" -IndexPinned $t[2]) -eq $t[3])
+    }
+    $script:HostArch = "arm64"
+    Check "Windows on ARM keeps its own rule" ($null -eq (Get-NewerTorchIndexUrl -TorchVersion "2.15.0+cu135" -IndexUrl $cu130 -IndexPinned $false))
+    Reset-Stubs
+    $env:UNSLOTH_TORCH_UPGRADE = "1"
+    $pin = Get-PreviousTorchPin -TorchVersion "2.16.0+cu132" -Constraint $script:KeptNewerTorchWindow -Keep
+    Remove-Item Env:UNSLOTH_TORCH_UPGRADE
+    Check "kept 2.16 pairs torchvision 0.29.2 and torchaudio 2.11, also with UNSLOTH_TORCH_UPGRADE=1" (
+        "$($pin.TorchSpec) $($pin.VisionSpec) $($pin.AudioSpec)" -eq "torch==2.16.0 torchvision>=0.29.2,<0.30.0 torchaudio==2.11.*")
+    $s = Get-NewerCudaIndexSpecs -IndexUrl "$whl/cu134"
+    Check "cu134 has only 2.15 / 2.16" ($s.Torch -eq "torch>=2.15.0,<2.17.0" -and $s.Vision -eq "torchvision>=0.29.2,<0.30.0")
+    Check "cu132 stays on the new-install torch" ((Get-NewerCudaIndexSpecs -IndexUrl "$whl/cu132").Torch -eq $script:Cu130NewInstallTorchSpec)
+    Check "cu130 and cu128 keep their own rules" ($null -eq (Get-NewerCudaIndexSpecs -IndexUrl $cu130) -and $null -eq (Get-NewerCudaIndexSpecs -IndexUrl "$whl/cu128"))
+
+    Write-Host "=== studio update (setup.ps1) keeps it too ==="
+    foreach ($t in @(@("2.16.0+cu132", "cu130", "cu132"), @("2.15.0+cu134", "cu130", "cu134"), @("2.16.0+cu135", "cu130", "cu134"),
+            @("2.14.1+cu132", "cu130", $null), @("2.16.0+cu132", "cu128", $null), @("2.16.0.dev20261126+cu135", "cu130", $null), @("2.16.0+cpu", "cu130", $null), @("", "cu130", $null))) {
+        Check "installed '$($t[0])', driver $($t[1])" ((Get-KeptNewerCudaTag -TorchVersion $t[0] -ExpectedTag $t[1] -WinArm64 $false) -eq $t[2])
+    }
+    Check "not on Windows on ARM" ($null -eq (Get-KeptNewerCudaTag -TorchVersion "2.15.0+cu135" -ExpectedTag "cu130" -WinArm64 $true))
+    Check "setup.ps1 kept torchvision: 2.16 and 2.14" ((Get-KeptTorchvisionSpec -TorchMinor 16) -eq "torchvision>=0.29.2,<0.30.0" -and (Get-KeptTorchvisionSpec -TorchMinor 14) -eq "torchvision==0.29.*")
+
+    # `import torch` timed out: the release comes from version.py.
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString("N"))
+    try {
+        $torchDir = Join-Path $tmp "Lib/site-packages/torch"
+        New-Item -ItemType Directory -Force -Path $torchDir | Out-Null
+        foreach ($t in @(@("2.16.0+cu132", "cu132"), @("2.16.0+cu135", "cu134"), @("2.14.1+cu130", $null), @("2.16.0+cpu", $null))) {
+            Set-Content -LiteralPath (Join-Path $torchDir "version.py") -Value "__all__ = ['__version__', 'debug']", "__version__ = '$($t[0])'", "debug = False"
+            Check "silent torch '$($t[0])' on disk" ((Get-KeptNewerCudaTag -TorchVersion (Get-VenvTorchCudaVersion -VenvPath $tmp) -ExpectedTag "cu130" -WinArm64 $false) -eq $t[1])
+        }
+        $block = [regex]::Match((Get-Content -LiteralPath $setupPath -Raw), '(?s)elseif \(Test-VenvTorchIsCuda -VenvPath \$VenvDir\) \{.*?\n        \} else').Value
+        Check "setup.ps1 reads the release from disk when the probe fails" ($block -match '\$torchVer = Get-VenvTorchCudaVersion -VenvPath \$VenvDir')
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
     Write-Host "=== setup.ps1 triton-windows pairing ==="
     Check "torch 2.11 keeps triton-windows <3.7" ((Get-TritonWindowsSpec -TorchVersion "2.11.0+cu130") -eq "triton-windows<3.7")
     Check "torch 2.12 pairs triton-windows 3.7 (it pins triton 3.7)" ((Get-TritonWindowsSpec -TorchVersion "2.12.1+cu130") -eq "triton-windows>=3.7,<3.8")
@@ -212,8 +264,31 @@ try {
     Check "unknown torch keeps <3.7" ((Get-TritonWindowsSpec -TorchVersion "") -eq "triton-windows<3.7")
     Check "Windows on ARM torch 2.14 keeps the post28 floor under the 3.9 bound" ((Get-TritonWindowsSpec -TorchVersion "2.14.0+cu134" -WinArm64 $true) -eq "triton-windows>=3.8.0.post28,<3.9")
     Check "Windows on ARM torch 2.15 pairs triton-windows 3.9" ((Get-TritonWindowsSpec -TorchVersion "2.15.0+cu134" -WinArm64 $true) -eq "triton-windows>=3.9,<3.10")
-    Check "Windows on ARM nightly torch 2.16 dev keeps the open post28 floor" ((Get-TritonWindowsSpec -TorchVersion "2.16.0.dev20261126+cu135" -WinArm64 $true) -eq "triton-windows>=3.8.0.post28")
+    Check "torch 2.15 pairs triton-windows 3.9" ((Get-TritonWindowsSpec -TorchVersion "2.15.0+cu132") -eq "triton-windows>=3.9,<3.10")
+    Check "torch 2.16 pairs triton-windows 3.9" ((Get-TritonWindowsSpec -TorchVersion "2.16.0+cu132") -eq "triton-windows>=3.9,<3.10")
+    Check "Windows on ARM nightly torch 2.16 dev pairs triton-windows 3.9" ((Get-TritonWindowsSpec -TorchVersion "2.16.0.dev20261126+cu135" -WinArm64 $true) -eq "triton-windows>=3.9,<3.10")
     Check "Windows on ARM unknown torch keeps the open post28 floor" ((Get-TritonWindowsSpec -TorchVersion "" -WinArm64 $true) -eq "triton-windows>=3.8.0.post28")
+
+    Write-Host "=== new installs take torch 2.14 ==="
+    Check "new-install torch spec is 2.14" ($script:Cu130NewInstallTorchSpec -eq "torch>=2.14.0,<2.15.0")
+    Check "new-install torchvision spec is 0.29" ($script:Cu130NewInstallVisionSpec -eq "torchvision>=0.29.0,<0.30.0")
+    Check "PyPI gate asks for the spec's floor" ($script:Cu130NewInstallFloor -eq "2.14.0")
+    Check "a resident 2.14.1 sits under the keep ceiling" ($null -ne (Get-PreviousTorchPin -TorchVersion "2.14.1+cu130" -Constraint "torch>=2.4,<$($script:Cu130TorchCeiling)"))
+    $script:RequiresDist = @("torch<2.15.0,>=2.4.0")
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $false
+    Check "fresh home on an open PyPI takes the route" ($r.NewInstall)
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "existing home without UNSLOTH_TORCH_UPGRADE does not" (-not $r.NewInstall -and $r.PreserveSpec -eq "torch>=2.4,<2.15.0")
+    $env:UNSLOTH_TORCH_UPGRADE = "1"
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "Repair (UNSLOTH_TORCH_UPGRADE=1) moves an existing home" ($r.NewInstall)
+    $script:RequiresDist = @("torch<2.14.0,>=2.4.0")
+    $r = Resolve-Cu130TorchRoute -IndexUrl "https://download.pytorch.org/whl/cu130" -PythonExe "py" -DefaultSpec "torch>=2.4,<2.12.0" -ExistingInstall $true
+    Check "a release capped below 2.14 closes the route even for Repair" (-not $r.NewInstall)
+    $pin = Get-UpgradeKeptTorchPin -TorchVersion "2.13.0+cu130" -DefaultSpec "torch>=2.4,<2.12.0" -PreserveSpec "torch>=2.4,<2.15.0" -NewInstallRoute $false
+    Check "Repair with the route closed keeps a resident 2.13" ($pin.TorchSpec -eq "torch==2.13.0")
+    Remove-Item Env:UNSLOTH_TORCH_UPGRADE
+    $script:RequiresDist = @("torch<2.15.0,>=2.4.0")
 
     Write-Host "=== wiring ==="
     $install = Get-Content -LiteralPath $installPath -Raw
@@ -281,6 +356,9 @@ try {
     Check "setup.ps1 pairs every kept torch 2.12+ with torchaudio 2.11" (
         ([regex]::Matches($setup, 'torchaudio==2\.\$\(\[Math\]::Min\(\$_keptMinor, 11\)\)\.\*')).Count -eq 3 -and
         $setup -notmatch 'torchaudio==2\.\$\(\$_keptMinor\)\.\*')
+    Check "setup.ps1 builds every kept torchvision pin (CPU, CUDA, ROCm) in one place" (
+        ([regex]::Matches($setup, 'Get-KeptTorchvisionSpec -TorchMinor \$_keptMinor')).Count -eq 3 -and
+        ([regex]::Matches($setup, 'torchvision==0\.\$\(')).Count -eq 1)
 } finally {
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
 }

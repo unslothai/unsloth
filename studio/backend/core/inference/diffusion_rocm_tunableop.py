@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm TunableOp GEMM tables for diffusion denoisers on gfx1151 (hipBLASLt's default pick is 20-38% slow at DiT
-shapes; training GEMMs too). Tuning costs 17-215 s per shape, so by default only READ the AMD CI tables in ``rocm_gemm_tables/`` whose
-validators match exactly. ``UNSLOTH_DIFFUSION_ROCM_TUNABLEOP=tune`` also tunes on steady denoiser calls; ``=0`` off."""
+"""Reads shipped GEMM tables by default; UNSLOTH_DIFFUSION_ROCM_TUNABLEOP=tune also tunes, 0 is off."""
 
 from __future__ import annotations
 
 import os
+import platform
 import re
 import threading
 import weakref
@@ -15,9 +14,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TUNABLEOP_ENV = "UNSLOTH_DIFFUSION_ROCM_TUNABLEOP"
-# Measured archs only; widen with evidence.
 TUNED_ARCHES = frozenset({"gfx1151"})
 MAX_TUNING_MS = 30
 MAX_TUNING_ITERS = 20
@@ -32,7 +31,6 @@ _STATE: dict = {
     "file": None,
     "last_key": None,
     "tune": False,
-    # Pipe tags using the table; the last release() restores the pre-activation snapshot.
     "owners": set(),
     "snapshot": None,
     "train": False,
@@ -67,11 +65,26 @@ def _validators(text: str) -> dict:
     return out
 
 
-def shipped_tables(arch: str, validators: dict) -> list:
-    """Tables whose validators all match: solution indices are only valid for the exact build that measured them."""
+# The Windows hip713 build matches the Linux table's validators but lacks its solution ids.
+_TABLE_OS = {
+    "gfx1151_torch2.11.0_hip713_qwenimage21_flux3klein_1024_flux2klein4b_train.csv": "Linux",
+    "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv": "Windows",
+}
+
+
+def shipped_tables(
+    arch: str,
+    validators: dict,
+    system: Optional[str] = None,
+) -> list:
+    """Solution ids are only valid for the exact build the table was measured on."""
     out = []
     want = {str(k): str(v) for k, v in validators.items()}
+    system = system or platform.system()
     for path in sorted(_TABLE_DIR.glob(f"{arch}_*.csv")):
+        measured_on = _TABLE_OS.get(path.name)
+        if measured_on is not None and measured_on != system:
+            continue
         try:
             have = _validators(path.read_text(encoding = "utf-8"))
         except (OSError, ValueError):
@@ -128,7 +141,7 @@ def eligible(device: Any = None) -> tuple:
     arch = _arch(device)
     if arch not in TUNED_ARCHES:
         return False, f"arch {arch} not measured"
-    # TunableOp is process-global and keyed on shape, not device: every visible card must share the arch.
+    # TunableOp is process-global and keyed on shape: every visible card must share the arch.
     others = {_arch(i) for i in range(_device_count(torch))} - {arch}
     if others:
         return False, f"mixed archs {sorted(map(str, others))} beside {arch}"
@@ -140,14 +153,13 @@ def results_file(arch: str) -> Path:
 
     from .diffusion_compile_cache import cache_root
 
-    # The HIP build string only labels the file (an f-string, as the ROCm gate guard expects); None on CUDA.
     hip = f"{getattr(torch.version, 'hip', None)}"
     tag = "_".join(re.sub(r"[^A-Za-z0-9.]+", "-", str(x)) for x in (arch, torch.__version__, hip))
     return cache_root() / "tunableop" / f"{tag}.csv"
 
 
 def _write(tunable: Any) -> None:
-    """Atomic write in torch's CSV layout; torch only writes at exit, which a killed server never reaches."""
+    """torch only writes at exit, which a killed server never reaches."""
     try:
         results = list(tunable.get_results() or ())
         validators = list(tunable.get_validators() or ())
@@ -183,11 +195,11 @@ def _call_key(args: Any, kwargs: Any) -> tuple:
 
 
 def _pre(_module: Any, args: Any, kwargs: Any) -> None:
-    """Tune only on a call shaped like the previous one, so one-off shapes (first call, prefix prefill) never tune."""
+    """Tune only on a call shaped like the previous one, so one-off shapes never tune."""
     import torch
 
-    # Whole-module compiles trace hooks: lock and global switch break fullgraph; tune eagerly.
-    if torch.compiler.is_compiling():
+    # Whole-module compiles trace hooks: the lock and global switch break fullgraph.
+    if _thread_compiling():
         return
     key = _call_key(args, kwargs)
     with _LOCK:
@@ -204,7 +216,7 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
 
 def _post(_module: Any, _args: Any, _kwargs: Any, _out: Any) -> None:
     import torch
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return
     with _LOCK:
         if not _STATE["active"] or _STATE["depth"] == 0:
@@ -334,7 +346,7 @@ def _activate(
 
 
 def _prime(torch: Any) -> None:
-    """torch registers validators on its first tunable GEMM: run a tiny one before comparing them."""
+    """torch registers validators on its first tunable GEMM."""
     try:
         a = torch.ones(8, 8, dtype = torch.bfloat16, device = "cuda")
         (a @ a).sum().item()
@@ -371,9 +383,7 @@ def install_for_pipe(
     dits = _denoisers(pipe)
     if not dits:
         return False
-    with (
-        _LOCK
-    ):  # activation and the claim are one step, so a concurrent last release cannot undo them
+    with _LOCK:  # Activation and the claim are one step, so a concurrent release cannot undo them.
         if not _activate(why, logger):
             return False
         _claim(pipe)
@@ -419,7 +429,6 @@ def _remove_hooks(pipe: Any) -> None:
 
 
 def _claim(pipe: Any) -> None:
-    # Tag on the pipe so views over it (second expert, named DiT) share one owner.
     token = getattr(pipe, _OWNER_ATTR, None)
     if token is None:
         token = object()
@@ -428,9 +437,7 @@ def _claim(pipe: Any) -> None:
         except Exception:  # noqa: BLE001 - untaggable: never released, stays on as before
             return
         root = pipe
-        while "_pipe" in getattr(
-            root, "__dict__", {}
-        ):  # a view: the claim lives on the pipe it wraps
+        while "_pipe" in getattr(root, "__dict__", {}):
             root = root.__dict__["_pipe"]
         try:
             # A load that fails or is cancelled drops the pipe without release(); collecting it ends the claim.
@@ -455,7 +462,6 @@ def _drop(token: object) -> None:
 
 
 def release(pipe: Any) -> None:
-    """Pipeline teardown: drop its claim; the last owner out restores the pre-activation TunableOp state."""
     if pipe is None:
         return
     token = getattr(pipe, _OWNER_ATTR, None)
@@ -482,7 +488,6 @@ _TRAIN_OWNER = object()
 
 
 def install_for_training(device: Any = None, logger: Any = None) -> bool:
-    """Read-only (never tunes). gfx1151 FLUX.2-klein-4B LoRA: 8.34 -> 7.39 s/step with the 39 training shapes."""
     ok, why = eligible(device)
     if not ok:
         return False

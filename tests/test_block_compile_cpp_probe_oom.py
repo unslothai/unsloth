@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""An OOM wrapped by the compiler while the C++ wrapper toolchain probe builds is memory pressure, not a
-broken toolchain: the block class retries the probe later instead of keeping the Python wrapper for the
-rest of the process. A probe that keeps running out of memory, or a real toolchain failure, still turns the
-C++ wrapper off. CPU only: torch.compile is faked and the module is loaded by file path."""
-
 import importlib.util
 import os
 import sys
@@ -18,15 +13,18 @@ _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_blo
 
 
 @pytest.fixture(autouse = True)
-def _block_env(monkeypatch):
+def _block_env(monkeypatch, tmp_path):
     for key in (
         "UNSLOTH_BLOCK_COMPILE",
         "UNSLOTH_COMPILE_DISABLE",
         "UNSLOTH_FORCE_FLOAT32",
         "UNSLOTH_BLOCK_CPP_WRAPPER",
         "UNSLOTH_BLOCK_CPP_WRAPPER_AFTER",
+        "UNSLOTH_BLOCK_CPP_WRAPPER_WARM",
     ):
         monkeypatch.delenv(key, raising = False)
+    # Warm-cache markers go to Inductor's cache dir; never touch the user's.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor_cache"))
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
 
 
@@ -43,7 +41,7 @@ def _load():
 
 
 class BackendCompilerFailed(Exception):
-    """Named like torch's: _backend_compile_failed matches the class name in the MRO."""
+    """_backend_compile_failed matches this class name in the MRO."""
 
 
 def _wrapped_oom():
@@ -53,7 +51,6 @@ def _wrapped_oom():
 
 
 def _fake_compile(calls, probe_failures):
-    """probe_failures: exceptions the toolchain probe raises on its first runs, in order."""
     pending = list(probe_failures)
 
     def fake_compile(fn, **kwargs):
@@ -98,8 +95,8 @@ def _run(M, monkeypatch, failures, steps):
 def test_one_wrapped_oom_in_the_probe_does_not_latch_the_cpp_wrapper_off(monkeypatch):
     M = _load()
     calls = _run(M, monkeypatch, [_wrapped_oom()], steps = 4)
-    assert calls.count("probe") >= 2, calls  # probed again once memory allowed
-    assert "cpp" in calls, calls  # the C++ region is built and used
+    assert calls.count("probe") >= 2, calls
+    assert "cpp" in calls, calls
     assert M.CPP_WRAPPER_STATS["regions"] == 1
     assert not M._CPP_WRAPPER_BROKEN
 
@@ -107,7 +104,7 @@ def test_one_wrapped_oom_in_the_probe_does_not_latch_the_cpp_wrapper_off(monkeyp
 def test_a_probe_that_keeps_running_out_of_memory_stops_retrying(monkeypatch):
     M = _load()
     calls = _run(M, monkeypatch, [_wrapped_oom() for _ in range(50)], steps = 30)
-    assert 2 <= calls.count("probe") < 30, calls  # bounded retries, then the Python wrapper
+    assert 2 <= calls.count("probe") < 30, calls
     assert "cpp" not in calls and calls[-1] == "python", calls
     assert M.CPP_WRAPPER_STATS["regions"] == 0
 

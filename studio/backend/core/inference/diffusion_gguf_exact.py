@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF dequant bit-identical to llama.cpp's ``dequantize_row_*`` (diffusers' rounds in fp16), rounded once to the
-compute dtype. Products are exact in fp32, so only ``+ m`` / ``- m`` rounds and FMA cannot change a bit.
-UNSLOTH_DIFFUSION_GGUF_EXACT=0 keeps diffusers'."""
+"""Matches llama.cpp's ``dequantize_row_*`` bit for bit, rounded once; diffusers' own rounds in fp16."""
 
 from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 EXACT_ENV = "UNSLOTH_DIFFUSION_GGUF_EXACT"
 _QK_K = 256
@@ -21,14 +20,14 @@ def exact_enabled() -> bool:
 
 
 def _scale(blocks: Any, word: int) -> Any:
-    """fp16 at byte ``2 * word`` as fp32 ``(n, 1)``; view only 2 bytes: inductor copies a wider dtype view."""
+    """fp16 at byte ``2 * word``; view only 2 bytes: inductor copies a wider dtype view."""
     import torch
     return blocks[:, 2 * word : 2 * word + 2].view(torch.float16).to(torch.float32)
 
 
 def _half_math(blocks: Any, dtype: Any) -> Any:
     import torch
-    if dtype != torch.float16 or torch.compiler.is_compiling():
+    if dtype != torch.float16 or _thread_compiling():
         return None
     return blocks[:, :2].view(torch.float16)
 
@@ -43,12 +42,11 @@ def _shifts(like: Any, start: int, stop: int, step: int, shape: tuple) -> Any:
 
 
 def _emit(scale: Any, q: Any, m: Any, op: str, n: int, block_size: int, dtype: Any) -> Any:
-    """``scale * q +/- m`` as ``(n, block_size)``, rounded once to ``dtype``. Only the contiguous result is reshaped
-    (a strided reshape is 1.7x slower Q6_K compiled). Traced, not ``addcmul(-m, ...)``: Triton's ``0 - m`` loses -0."""
+    """``scale * q +/- m`` rounded once; no ``addcmul(-m, ...)`` when traced: Triton's ``0 - m`` loses -0."""
     import torch
 
     if (
-        not torch.compiler.is_compiling()
+        not _thread_compiling()
         and dtype is not None
         and dtype != torch.float32
         and q.device.type in _CAST_ON_STORE
@@ -159,8 +157,7 @@ def _k_codes(blocks: Any, at: int) -> Any:
 
 
 def _groups16(x: Any, n: int) -> Any:
-    """``(n, 256)`` codes in output order as ``(n, scale group, 16)``, a free view of the contiguous ``x``; keeps
-    every tensor at rank <= 4, as in Q4_K / Q5_K (the rank-6 Q6_K path was Z-Image's slow MPS dequant)."""
+    """``(n, scale group, 16)``, a free view of the contiguous ``x`` that keeps every tensor at rank <= 4."""
     return x.reshape(n, 16, 16)
 
 
@@ -307,7 +304,7 @@ for _fn in EXACT_FUNCTIONS:
     setattr(_fn, _TAG, True)
 del _fn
 _replaced: dict = {}
-# "forward" (diffusers' forward_native) outlives uninstall: a later patch may fall back to _exact_forward
+# "forward" outlives uninstall: a later patch may fall back to _exact_forward
 _STATE: dict = {}
 
 
@@ -352,13 +349,13 @@ def dequantize_cast(
     blocks = raw.view(torch.uint8).reshape(-1, type_size)
     if blocks_fn is None:
         blocks_fn = exact_function(quant_type)
-    elif not torch.compiler.is_compiling():
+    elif not _thread_compiling():
         torch._dynamo.maybe_mark_dynamic(blocks, 0)
     return blocks_fn(blocks, block_size, type_size, dtype).reshape(*raw.shape[:-1], -1)
 
 
 def _stock_forward(linear_cls: Any) -> Any:
-    """diffusers' own ``forward_native`` under any wrappers, by code file (``functools.wraps`` copies ``__module__``)."""
+    """Finds diffusers' own ``forward_native`` under wrappers by code file: ``functools.wraps`` copies ``__module__``."""
     import sys
 
     home = getattr(sys.modules.get(linear_cls.__module__), "__file__", None)

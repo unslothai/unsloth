@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Collapses string or OpenAI list content to text, dropping non-text parts; no heavy imports."""
+"""Helpers over stored chat message content; no heavy imports."""
 
 from __future__ import annotations
 
@@ -41,7 +41,6 @@ def named_turn(turn: dict, source: Any) -> dict:
 
 
 def pasted_text_body(text: str) -> str:
-    """Body of a wrapped paste, or "" for anything else."""
     if not text.startswith(_PASTED_TEXT_OPEN):
         return ""
     body_start = text.find("\n")
@@ -68,3 +67,34 @@ def message_text_with_pastes(message: Any) -> str:
             if body:
                 parts.append(body)
     return "\n\n".join(part for part in parts if part)
+
+
+def with_attachments(message: dict) -> Any:
+    """Mirrors the parts Chat sends (`collectTextParts`, `collectImageParts`)."""
+    content = message.get("content")
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
+        return content
+    attached = [
+        part
+        for attachment in attachments
+        if isinstance(attachment, dict)
+        and attachment.get("mcpToolOnly") is not True
+        and isinstance(attachment.get("content"), list)
+        for part in attachment["content"]
+        if isinstance(part, dict) and part.get("type") in ("text", "image")
+    ]
+    if not attached:
+        return content
+    if isinstance(content, list):
+        return [*content, *attached]
+    if isinstance(content, str) and content:
+        return [{"type": "text", "text": content}, *attached]
+    return attached
+
+
+def is_injected(message: dict, prefixes: tuple[str, ...] = ("rag_auto_", "conv_recall_")) -> bool:
+    """An automatic search or recall: retrieved passages, so archiving them would self-feed the index."""
+    ids = [message.get("tool_call_id")]
+    ids += [(call or {}).get("id") for call in message.get("tool_calls") or ()]
+    return any(str(value or "").startswith(prefixes) for value in ids)

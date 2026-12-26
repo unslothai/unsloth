@@ -127,6 +127,53 @@ def test_sync_chat_messages_upserts_without_pruning(tmp_path, monkeypatch):
     assert by_id["msg-2"]["content"] == [{"type": "text", "text": "updated text"}]
 
 
+def test_editing_from_a_stale_window_advances_the_saved_reply_revision(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    first = _stored_message(id = "reply", threadId = "thread-1", role = "assistant", text = "Original")
+    studio_db.upsert_chat_message(first)
+
+    def edit(text, revision):
+        return studio_db.upsert_chat_message(
+            {
+                **first,
+                "content": [{"type": "text", "text": text}],
+                "metadata": {"revision": revision},
+            },
+            allow_generation_edit = True,
+        )
+
+    assert edit("Edited once", 1)["metadata"]["revision"] == 1
+    assert edit("Edited twice", 2)["metadata"]["revision"] == 2
+    saved = edit("Edited from another window", 1)
+    assert saved["metadata"]["revision"] == 3
+    assert edit("Edited from another window", 1)["metadata"]["revision"] == 3
+    assert studio_db.get_chat_message("thread-1", "reply")["content"] == saved["content"]
+
+
+@pytest.mark.parametrize("reply_only", [False, True])
+@pytest.mark.parametrize("stale_metadata", [{}, {"revision": 1}])
+def test_an_older_chat_snapshot_keeps_the_saved_reply_and_revision(
+    tmp_path, monkeypatch, reply_only, stale_metadata
+):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    reply = _stored_message(id = "reply", threadId = "thread-1", role = "assistant", text = "Edited")
+    saved = studio_db.upsert_chat_message({**reply, "metadata": {"revision": 3}})
+    stale = {
+        **reply,
+        "content": [{"type": "text", "text": "Older reply"}],
+        "metadata": stale_metadata,
+    }
+
+    if reply_only:
+        stored = studio_db.upsert_chat_message(stale)
+    else:
+        [stored] = studio_db.sync_chat_messages("thread-1", [stale])
+    assert (stored["content"], stored["metadata"]) == (saved["content"], saved["metadata"])
+    assert studio_db.get_chat_message("thread-1", "reply") == stored
+
+
 def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     assert studio_db.get_chat_history_revisions(["thread-1"]) == (0, {"thread-1": 0})
@@ -157,6 +204,31 @@ def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):
     after_delete = snapshot()
     assert after_delete[0] > after_edit[0]
     assert after_delete[1] == {"thread-1": 0, "thread-2": before[1]["thread-2"]}
+
+
+def test_a_project_setting_change_moves_the_revision_on_an_older_database(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_project(_project())
+    conn = studio_db.get_connection()
+    # The trigger an older build left, watching only the name.
+    conn.execute("DROP TRIGGER chat_history_revision_project_update")
+    conn.execute(
+        "CREATE TRIGGER chat_history_revision_project_update AFTER UPDATE ON chat_projects "
+        "WHEN OLD.name IS NOT NEW.name BEGIN " + studio_db._bump_revision_sql("''") + " END"
+    )
+    conn.commit()
+    conn.close()
+    studio_db._schema_ready.clear()
+    before = studio_db.get_chat_history_revisions([])[0]
+    studio_db.update_chat_project("project-1", {"memoryMode": "off"})
+    assert studio_db.get_chat_history_revisions([])[0] > before
+
+    # Current triggers are left alone, so later openers take no writer lock for them.
+    conn = studio_db.get_connection()
+    schema_version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    studio_db._ensure_chat_history_revision_triggers(conn)
+    assert conn.execute("PRAGMA schema_version").fetchone()[0] == schema_version
+    conn.close()
 
 
 def test_chat_thread_updated_at_bumps_on_message_writes(tmp_path, monkeypatch):
@@ -910,8 +982,6 @@ def test_settings_compare_and_set_fences_an_expected_absent_nested_path(tmp_path
 
 
 def test_settings_compare_and_set_leaves_timestamps_alone_for_an_empty_patch(tmp_path, monkeypatch):
-    """An empty patch is not a settings change: without a short-circuit, the merge would rewrite
-    updated_at on every key, reading as a fresh edit."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {"inferenceParams": {"temperature": 0.6}, "autoTitle": True}
@@ -937,8 +1007,7 @@ def test_settings_compare_and_set_leaves_timestamps_alone_for_an_empty_patch(tmp
 
 
 def test_settings_compare_and_set_fences_a_model_row_added_after_the_read(tmp_path, monkeypatch):
-    """Normalizing a cased model key writes a new exact-key row, and the subset compare only sees
-    the read spelling, so it needs an absence fence or a newer row is overwritten."""
+    """A new exact-case key needs an absence fence, or a newer row is overwritten."""
     _reset_studio_db(tmp_path, monkeypatch)
     lower = "unsloth/qwen3.8-27b-gguf"
     exact = "unsloth/Qwen3.8-27B-GGUF"
@@ -958,8 +1027,6 @@ def test_settings_compare_and_set_fences_a_model_row_added_after_the_read(tmp_pa
 
 
 def test_settings_merge_keeps_each_model_s_remembered_params(tmp_path, monkeypatch):
-    """Per-model memory patches one model at a time, so the merge must keep the others; otherwise
-    tuning a second model would wipe the first one's remembered settings."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {"inferenceParamsByModel": {"qwen": {"temperature": 0.2, "topP": 0.8}}}
@@ -974,8 +1041,7 @@ def test_settings_merge_keeps_each_model_s_remembered_params(tmp_path, monkeypat
 
 
 def test_picking_a_preset_can_forget_one_model_s_params(tmp_path, monkeypatch):
-    """A preset pick drops the loaded model's preset-owned keys (issue 14068) because a merge cannot
-    remove a key; the forget runs first, so a key it does not name survives."""
+    """#14068: the forget runs before the merge, which cannot remove a key."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_settings_merge(
         {
@@ -2040,8 +2106,7 @@ def test_a_whole_record_save_without_the_boundary_keeps_it(tmp_path, monkeypatch
 
 
 def test_a_stale_whole_record_save_cannot_move_the_boundary_back(tmp_path, monkeypatch):
-    """A whole-record writer carries whatever it read, which may predate a prune that moved
-    the anchor. Writing that back would park the divider on a deleted row for good."""
+    """A whole-record writer may predate a prune that moved the anchor."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages(
@@ -2070,8 +2135,7 @@ def test_a_stale_whole_record_save_cannot_move_the_boundary_back(tmp_path, monke
 
 
 def test_a_patch_repeating_the_stored_title_keeps_the_base(tmp_path, monkeypatch):
-    """Renaming a pair patches every thread in it, so one can be sent the name it already has.
-    That is not a rename, and clearing there would cost its next fork a number."""
+    """A pair rename can resend a thread's current title; that is not a rename."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages("src", [_msg("m1", None, 1)])
@@ -2085,8 +2149,7 @@ def test_a_patch_repeating_the_stored_title_keeps_the_base(tmp_path, monkeypatch
 
 
 def test_a_stale_whole_record_save_cannot_restore_a_cleared_base(tmp_path, monkeypatch):
-    """A writer carries the base it read, which a rename it never saw may have cleared.
-    Renaming away and back leaves the titles equal, so only the stored value can decide."""
+    """Renaming away and back leaves titles equal, so only the stored base can decide."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Notes"})
     studio_db.sync_chat_messages("src", [_msg("m1", None, 1)])
@@ -2162,8 +2225,7 @@ def test_pruning_an_earlier_message_leaves_the_boundary_alone(tmp_path, monkeypa
 
 
 def test_the_reseat_skips_an_ancestor_that_paints_no_row(tmp_path, monkeypatch):
-    """A system message can survive a prune that takes the boundary. It renders as nothing,
-    so parking the divider there loses it just as surely as leaving it on the deleted row."""
+    """A system message renders nothing, so the divider must not be parked on it."""
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread({**_thread("src"), "title": "Imported"})
     studio_db.sync_chat_messages(

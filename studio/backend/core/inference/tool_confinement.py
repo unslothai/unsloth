@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Confine managed-account tool procs: Landlock (Linux), sandbox-exec (macOS), else refuse."""
-
 from __future__ import annotations
 
 import ctypes
@@ -10,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 from dataclasses import dataclass
 from functools import partial
 from typing import Callable, Optional
@@ -18,12 +17,15 @@ from utils.account_context import is_owner_context
 
 _OVERRIDE_ENV = "UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS"
 
-# Landlock syscall numbers are architecture independent.
 _SYS_LANDLOCK_CREATE_RULESET = 444
 _SYS_LANDLOCK_ADD_RULE = 445
 _SYS_LANDLOCK_RESTRICT_SELF = 446
 _LANDLOCK_CREATE_RULESET_VERSION = 1
 _LANDLOCK_RULE_PATH_BENEATH = 1
+_LANDLOCK_RULE_NET_PORT = 2
+_NET_CONNECT_TCP = 1 << 1
+# Blender MCP runs any Python sent to it unauthenticated; Landlock filters by port only, so deny it on all hosts.
+_OWNER_BRIDGE_PORTS = frozenset({9876})
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_CAPBSET_DROP = 24
 _PR_SET_SECCOMP = 22
@@ -42,7 +44,7 @@ _FS_MAKE_SYM = 1 << 12
 _FS_REFER = 1 << 13  # ABI 2
 _FS_TRUNCATE = 1 << 14  # ABI 3
 _FS_IOCTL_DEV = 1 << 15  # ABI 5
-# ABI 6: scope abstract AF_UNIX sockets and signals. Pathname sockets: see _unix_socket_filter.
+# ABI 6: pathname sockets are not scoped; _unix_socket_filter handles them.
 _SCOPE_ABSTRACT_UNIX_SOCKET = 1 << 0
 _SCOPE_SIGNAL = 1 << 1
 _FS_ABI1_MASK = (1 << 13) - 1
@@ -63,7 +65,18 @@ _SYSTEM_READ_ROOTS = (
     "/proc",
     "/sys",
 )
-# Pseudo-devices plus accelerator nodes; the rest of /dev stays out: other session ptys, same-UID shm, and block devices.
+_MACOS_READ_ROOTS = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/private/etc",
+    "/System",
+    "/Library",
+    "/opt",
+    "/Applications",
+)
+# The rest of /dev stays out: other sessions' ptys, same-UID shm and block devices.
 _DEVICE_NODES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty")
 _ACCELERATOR_NODES = (
     "/dev/nvidiactl",
@@ -75,8 +88,6 @@ _ACCELERATOR_NODES = (
     "/dev/kfd",
 )
 
-# Readable by the service user, so DAC alone does not stop a tool. The rest of /run is readable.
-# /run/media, /run/mount and /run/host are user storage: removable drives, a container's host root.
 _PRIVATE_RUNTIME_ROOTS = (
     "/run/user",
     "/run/secrets",
@@ -84,12 +95,11 @@ _PRIVATE_RUNTIME_ROOTS = (
     "/run/media",
     "/run/mount",
     "/run/host",
-    # The Docker launcher stages the initial admin password here; cloud-init keeps user-data copies here.
+    # The Docker launcher stages the initial admin password in /run/unsloth.
     "/run/unsloth",
     "/run/cloud-init",
 )
-# Secrets a root-run Studio (the Docker image) could otherwise hand a managed tool; the rest of /etc
-# (ld.so.cache, nsswitch, hosts, resolv.conf, ssl/certs) is what tool processes need.
+# Secrets a root-run Studio could hand a managed tool.
 _PRIVATE_SYSTEM_PATHS = (
     "/etc/shadow",
     "/etc/shadow-",
@@ -107,21 +117,16 @@ _PRIVATE_SYSTEM_PATHS = (
     "/etc/ssh/ssh_host_*_key",
     "/etc/wireguard",
     "/etc/NetworkManager/system-connections",
-    # cloud-init user-data often carries the headless Studio password (UNSLOTH_STUDIO_PASSWORD).
     "/var/lib/cloud",
     "/var/lib/tailscale",
 )
 
 
-# A root-run server reads root-only entries that DAC hides from any other service user.
 _ROOT_ONLY_SCAN_ROOTS = ("/etc", "/opt", "/run", "/var/lib")
 _ROOT_UID = 0
 
 
 def _root_only_children() -> list[str]:
-    """Direct children of the system roots that only root may read, when the server runs as root.
-
-    A non-root Studio cannot read them either, so tools lose nothing they had there."""
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None or geteuid() != _ROOT_UID:
         return []
@@ -164,8 +169,6 @@ class ToolConfinementUnavailable(RuntimeError):
 
 @dataclass(frozen = True)
 class Confinement:
-    """``preexec`` runs in the forked child (Linux); ``wrap`` rewrites argv (macOS)."""
-
     mechanism: str
     preexec: Optional[Callable[[], None]] = None
     wrapper: tuple[str, ...] = ()
@@ -175,7 +178,7 @@ class Confinement:
 
     @property
     def confines(self) -> bool:
-        """Whether this confines anything; ``unconfined-by-owner`` is a placeholder and must not skip the generic sandbox."""
+        """``unconfined-by-owner`` is a placeholder and must not skip the generic sandbox."""
         return self.preexec is not None or bool(self.wrapper)
 
 
@@ -219,6 +222,38 @@ def _interpreter_roots() -> list[str]:
     )
 
 
+def project_home_overlaps_tool_read_roots(path: Path) -> bool:
+    """A running child keeps its read grants, so new private projects must stay outside shared software directories."""
+    from core.inference.tools import _SANDBOX_SITE_DIR
+    from utils.paths.path_utils import macos_volume_ignores_case
+
+    candidate = os.path.realpath(path)
+    fold = sys.platform == "darwin" and macos_volume_ignores_case(candidate)
+
+    def normalized(raw):
+        resolved = os.path.realpath(raw)
+        return resolved.casefold() if fold else resolved
+
+    candidate = normalized(candidate)
+
+    def overlaps(raw):
+        root = normalized(raw)
+        return _contains(root, candidate) or _contains(candidate, root)
+
+    if any(overlaps(root) for root in (*_interpreter_roots(), _SANDBOX_SITE_DIR)):
+        return True
+    if sys.platform == "darwin":
+        return any(
+            overlaps(root)
+            for root in (*_MACOS_READ_ROOTS, "/private/var/db", *_darwin_user_cache_dirs())
+        )
+    if sys.platform == "linux":
+        if any(_contains(normalized(root), candidate) for root in _PRIVATE_RUNTIME_ROOTS):
+            return False
+        return any(overlaps(root) for root in _SYSTEM_READ_ROOTS)
+    return False
+
+
 def _ensure_dirs(paths) -> list[str]:
     """Landlock rules need existing paths; ``ensure_dir`` refuses a launch racing account delete."""
     from utils.paths.storage_roots import ensure_dir
@@ -256,12 +291,14 @@ def _hf_cache_roots() -> tuple[str, ...]:
 
 def _protected_roots() -> list[str]:
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import owner_project_workspaces_roots
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
         shared_tmp_root,
         studio_root,
     )
-    return _with_shared_bases(
+
+    roots = _with_shared_bases(
         _existing((studio_root(),)),
         (
             shared_sandbox_root(),
@@ -269,6 +306,12 @@ def _protected_roots() -> list[str]:
             shared_tmp_root(),
             *_hf_cache_roots(),
         ),
+    )
+    # Keep absent owner locations too: one recreated later under a granted ancestor would be exposed.
+    return list(
+        dict.fromkeys(
+            (*roots, *(os.path.realpath(root) for root in owner_project_workspaces_roots()))
+        )
     )
 
 
@@ -302,7 +345,6 @@ def _grant_excluding(
     for name in children:
         child = os.path.join(path, name)
         if not os.path.exists(child):
-            # A dangling link cannot carry a rule.
             continue
         if os.path.islink(child):
             # A link opens as its target, so one near a protected root would grant that tree.
@@ -328,6 +370,11 @@ class _ScopedRulesetAttr(ctypes.Structure):
 class _PathBeneathAttr(ctypes.Structure):
     _pack_ = 1
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+class _NetPortAttr(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("port", ctypes.c_uint64)]
 
 
 class _CapHeader(ctypes.Structure):
@@ -368,7 +415,6 @@ _landlock_abi: Optional[int] = None
 
 
 def landlock_abi() -> int:
-    """Highest Landlock ABI of the running kernel, 0 when unavailable."""
     global _landlock_abi
     if _landlock_abi is not None:
         return _landlock_abi
@@ -397,8 +443,7 @@ def _handled_mask(abi: int) -> int:
 
 
 def _writable_access(handled: int) -> int:
-    """Writable-root rights minus symlink and device rights: the server follows links, so a tool
-    must not plant one, nor mknod a disk; real devices come only from explicit device rules"""
+    """The server follows links, so a tool must not plant one, nor mknod a disk."""
     return handled & ~(_FS_MAKE_SYM | _FS_MAKE_CHAR | _FS_MAKE_BLOCK | _FS_IOCTL_DEV)
 
 
@@ -435,8 +480,7 @@ def _landlock_rules(abi: int, sandbox_site_dir: str) -> list[tuple[str, int]]:
 
 
 def _drop_capabilities() -> None:
-    """Forked child drops every capability (bounding set first, needs CAP_SETPCAP) so a root-run
-    Studio never hands a tool its privileges; a capset failure raises"""
+    """Bounding set first: it needs CAP_SETPCAP, which capset clears."""
     libc = _libc
     header = _CapHeader(_LINUX_CAPABILITY_VERSION_3, 0)
     data = (_CapData * 2)()
@@ -448,8 +492,7 @@ def _drop_capabilities() -> None:
         if libc.prctl(_PR_CAPBSET_DROP, cap, 0, 0, 0) < 0:
             err = ctypes.get_errno()
             if err in (_EINVAL, _EPERM):
-                # Past the kernel's last capability, or no CAP_SETPCAP (a non-root server holding an
-                # ambient capability): the sets are still cleared below.
+                # Past the last capability, or no CAP_SETPCAP.
                 break
             raise OSError(err, "PR_CAPBSET_DROP failed")
     header = _CapHeader(_LINUX_CAPABILITY_VERSION_3, 0)
@@ -459,7 +502,7 @@ def _drop_capabilities() -> None:
 
 
 def _unix_socket_filter():
-    """Built in the parent (the child must not allocate); None on an arch the filter cannot describe."""
+    """Built in the parent: the child must not allocate. None on an unsupported arch."""
     import platform
 
     from core.inference.sandbox_seccomp import unix_socket_program
@@ -474,11 +517,46 @@ def _unix_socket_filter():
     return (prog, instructions)
 
 
+_bridge_ruleset_lock = threading.Lock()
+_bridge_ruleset: Optional[int] = None
+
+
+def _bridge_port_ruleset() -> int:
+    global _bridge_ruleset
+    with _bridge_ruleset_lock:
+        if _bridge_ruleset is not None:
+            return _bridge_ruleset
+        fd = -1
+        libc = _libc
+        if libc is not None and landlock_abi() >= 4:
+            attr = _ScopedRulesetAttr(0, _NET_CONNECT_TCP, 0)
+            fd = libc.syscall(
+                _SYS_LANDLOCK_CREATE_RULESET, ctypes.byref(attr), ctypes.sizeof(attr), 0
+            )
+            rule = _NetPortAttr(_NET_CONNECT_TCP, 0)
+            for port in range(65536) if fd >= 0 else ():
+                if port in _OWNER_BRIDGE_PORTS:
+                    continue
+                rule.port = port
+                if (
+                    libc.syscall(
+                        _SYS_LANDLOCK_ADD_RULE, fd, _LANDLOCK_RULE_NET_PORT, ctypes.byref(rule), 0
+                    )
+                    < 0
+                ):
+                    os.close(fd)
+                    fd = -1
+                    break
+        _bridge_ruleset = fd if fd >= 0 else -1
+        return _bridge_ruleset
+
+
 def _landlock_preexec(
     handled: int,
     rules: list[tuple[str, int]],
     scoped: int = 0,
     unix_filter = None,
+    net_ruleset: int = -1,
 ) -> None:
     """Runs in the forked child: no imports, no allocation beyond ctypes."""
     libc = _libc
@@ -493,8 +571,7 @@ def _landlock_preexec(
             try:
                 parent_fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
             except FileNotFoundError:
-                # A path can vanish after the walk; Landlock denies by default, so skipping only narrows,
-                # while raising kills the call as an opaque preexec_fn error.
+                # The path can vanish after the walk; Landlock denies by default, so skipping only narrows.
                 continue
             try:
                 beneath = _PathBeneathAttr(access & handled, parent_fd)
@@ -515,6 +592,8 @@ def _landlock_preexec(
             raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS failed")
         if libc.syscall(_SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0) < 0:
             raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
+        if net_ruleset >= 0 and libc.syscall(_SYS_LANDLOCK_RESTRICT_SELF, net_ruleset, 0) < 0:
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self (net) failed")
         if unix_filter is not None and (
             libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.byref(unix_filter[0]), 0, 0)
             < 0
@@ -542,6 +621,7 @@ def _linux_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
             rules,
             _SCOPE_SIGNAL | _SCOPE_ABSTRACT_UNIX_SOCKET,
             _unix_socket_filter(),
+            _bridge_port_ruleset(),
         ),
     )
 
@@ -562,9 +642,7 @@ def _darwin_user_cache_dirs() -> tuple[str, ...]:
 
 
 def _macos_system_rules(writable_roots) -> list[str]:
-    """The owner Seatbelt profile's filtered forms: IP networking, the account's own AF_UNIX
-    sockets and mDNSResponder, named sysctls, mach services and shm segments. An unfiltered
-    network grant would let a tool connect to any host socket (docker.sock, ssh-agent)."""
+    """An unfiltered network grant would let a tool connect to any host socket such as docker.sock."""
     from core.inference.sandbox_macos import (
         _MACH_SERVICES,
         _MDNSRESPONDER_SOCKET,
@@ -590,6 +668,11 @@ def _macos_system_rules(writable_roots) -> list[str]:
         '(allow network-bind (local ip "*:*"))',
         "(allow network-inbound)",
         '(allow network-outbound (remote ip "*:*"))',
+        # Later rules win, so the owner's bridge ports stay shut.
+        *(
+            f'(deny network-outbound (remote ip "localhost:{port}"))'
+            for port in sorted(_OWNER_BRIDGE_PORTS)
+        ),
         *(f"(allow network-bind (local unix-socket {root}))" for root in socket_roots),
         *(f"(allow network-outbound (remote unix-socket {root}))" for root in socket_roots),
         "(allow network-outbound " + " ".join(mdns) + ")",
@@ -618,24 +701,21 @@ def macos_profile(
     writable_roots: list[str],
     account_read_roots: list[str] = (),
 ) -> str:
-    """sandbox-exec profile; later rules win, so account roots outrank the install deny."""
+    """Later rules win, so account roots outrank the install deny."""
     lines = [
         "(version 1)",
         "(deny default)",
         "(allow process-fork)",
         "(allow process-exec)",
         "(allow signal (target same-sandbox))",
-        # Network, mach, sysctl and shm grants filtered exactly as the owner's profile filters them.
         *_macos_system_rules(writable_roots),
         "(allow file-read-metadata)",
         # dyld reads the root directory at launch and aborts the child if denied.
         '(allow file-read-data (literal "/"))',
-        # Pseudo-devices only; the rest of /dev (other sessions' ttys, disks) stays denied.
         '(allow file-read* file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random")'
         ' (literal "/dev/urandom") (literal "/dev/tty") (literal "/dev/dtracehelper"))',
         '(allow file-ioctl (literal "/dev/tty") (literal "/dev/dtracehelper"))',
         '(allow file-read* (subpath "/dev/fd"))',
-        # No shared /private/tmp: the account tmp root is granted with the writable roots.
         '(allow file-read* (subpath "/private/var/db"))',
         # The per-user darwin tree holds every account tmp root: deny it, keep dyld's cache dir.
         '(deny file-read* file-write* (subpath "/private/var/folders") (subpath "/var/folders"))',
@@ -656,7 +736,7 @@ def macos_profile(
         lines.append(f"(allow file-read* (subpath {_sbpl(path)}))")
     for path in writable_roots:
         lines.append(f"(allow file-read* file-write* (subpath {_sbpl(path)}))")
-    # file-write* covers symlinks; deny last (later rules win), matching Landlock's held MAKE_SYM.
+    # Deny last, since later rules win.
     lines.append("(deny file-write-create (vnode-type SYMLINK))")
     return "\n".join(lines) + "\n"
 
@@ -666,6 +746,7 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
     if not sandbox_exec:
         return None
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import owner_project_workspaces_roots
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
         shared_tmp_root,
@@ -674,23 +755,35 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
 
     read_roots = _existing(
         (
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/etc",
-            "/private/etc",
-            "/System",
-            "/Library",
-            "/opt",
-            "/Applications",
+            *_MACOS_READ_ROOTS,
             *_interpreter_roots(),
             sandbox_site_dir,
         )
     )
     writable_roots = _writable_roots()
+    # Seatbelt rules can name absent paths: a volume may return while the child lives.
+    owner_project_roots = [os.path.realpath(root) for root in owner_project_workspaces_roots()]
     hidden_roots = _with_shared_bases(
         _existing((str(studio_root()), str(shared_tmp_root()), os.path.expanduser("~"))),
-        (shared_sandbox_root(), str(shared_project_workspaces_root()), *_hf_cache_roots()),
+        (
+            shared_sandbox_root(),
+            shared_project_workspaces_root(),
+            *owner_project_roots,
+            *_hf_cache_roots(),
+        ),
+    )
+    # Interpreter read grants follow the home deny, so owner projects inside them are denied again.
+    hidden_roots = list(
+        dict.fromkeys(
+            (
+                *hidden_roots,
+                *(
+                    root
+                    for root in owner_project_roots
+                    if any(_contains(read, root) for read in read_roots)
+                ),
+            )
+        )
     )
     profile = macos_profile(
         read_roots = read_roots,
@@ -702,7 +795,6 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
 
 
 def account_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
-    """Confinement for the account's next tool child; ``None`` for owner, raises on bad host."""
     if is_owner_context():
         return None
     confinement = None

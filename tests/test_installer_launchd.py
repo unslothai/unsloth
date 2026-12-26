@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Optional launchd user agent for Studio on macOS (CLI installs; the launchd twin of the systemd unit).
-
-Runs on Linux too: `uname`, `id` and `launchctl` are faked on PATH.
-"""
-
 from __future__ import annotations
 
 import os
@@ -99,6 +94,25 @@ def test_agent_defaults_to_loopback(tmp_path):
     assert "UNSLOTH_STUDIO_HOME" not in agent["EnvironmentVariables"]
 
 
+@pytest.mark.parametrize("value", ["65536", "000", "9" * 100, "６５５３６"])
+def test_invalid_port_does_not_replace_existing_agent(tmp_path, value):
+    _write_agent(tmp_path, "--port", "8181")
+    original = _plist_path(tmp_path).read_bytes()
+    result = _run_helper(tmp_path, "--start", UNSLOTH_LAUNCHD_PORT = value, LC_ALL = "ja_JP.UTF-8")
+    assert result.returncode == 2
+    assert _plist_path(tmp_path).read_bytes() == original
+    assert not (tmp_path / "launchctl.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0008181", "8181"), ("0" * 4301 + "8181", "8181"), ("65535", "65535")],
+)
+def test_agent_passes_valid_padded_ports_as_decimal(tmp_path, value, expected):
+    agent = _write_agent(tmp_path, "--port", value)
+    assert agent["ProgramArguments"][-1] == expected
+
+
 @pytest.mark.parametrize(
     ("args", "env"),
     [(("--host", "0.0.0.0"), {}), ((), {"UNSLOTH_LAUNCHD_HOST": "0.0.0.0"})],
@@ -138,8 +152,7 @@ def test_agent_runs_inside_the_studio_home(tmp_path):
 
 
 def test_agent_leaves_logging_to_studio(tmp_path):
-    # Studio tees both streams to logs/server (0600, rotated); a launchd copy would never rotate
-    # and would hold the startup API key in a world-readable file.
+    # Studio rotates its own 0600 logs; a launchd copy would leave the startup API key world-readable.
     agent = _write_agent(tmp_path)
     assert agent["StandardOutPath"] == "/dev/null"
     assert agent["StandardErrorPath"] == "/dev/null"

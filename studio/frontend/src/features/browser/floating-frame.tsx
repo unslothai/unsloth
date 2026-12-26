@@ -4,7 +4,7 @@
 import { cn } from "@/lib/utils";
 import { type FloatingEdge, startFloatingGesture } from "./floating-preview";
 
-// Straddling the frame, mostly outside it: a native page covers whatever lies over it.
+// Mostly outside: native pages cover what overlaps the frame.
 const HANDLES: { edge: FloatingEdge; className: string }[] = [
   { edge: "n", className: "inset-x-3 -top-1.5 h-2.5 cursor-ns-resize" },
   { edge: "s", className: "inset-x-3 -bottom-1.5 h-2.5 cursor-ns-resize" },

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createFontRepaint } from "../src/features/chat/letter-tile-fonts.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 // The module needs Vite env, so the hash is mirrored and pinned to the source.
@@ -45,6 +46,146 @@ test("letter tiles take a hue anywhere on the wheel, stable per name", () => {
 });
 
 test("the tile redraws once fonts load and when it resizes", () => {
-  assert.match(src, /document\.fonts\?\.ready\.then\(draw\)/);
-  assert.match(src, /new ResizeObserver\(draw\)/);
+  assert.match(
+    src,
+    /createFontRepaint\(\(\) => \{[\s\S]*?queueTile\(canvas, true\)/,
+  );
+  assert.match(
+    src,
+    /new ResizeObserver\(\(entries\) => \{[\s\S]*?queueTile\(entry\.target/,
+  );
+});
+
+test("tiles paint in one batch, reading layout before any canvas resize", () => {
+  assert.match(src, /queueMicrotask\(flushTiles\)/);
+  const flush = src.slice(
+    src.indexOf("function flushTiles"),
+    src.indexOf("function observeTileSize"),
+  );
+  assert.ok(flush.indexOf("offsetWidth") < flush.indexOf("canvas.width ="));
+  assert.ok(
+    flush.indexOf("getComputedStyle") < flush.indexOf("canvas.width ="),
+  );
+});
+
+// WebKitGTK: `ready` stays resolved from the first load while a later font is still loading.
+function webkitFonts(loadMs: number) {
+  const asked: string[] = [];
+  const fonts = {
+    status: "loading" as FontFaceSetLoadStatus,
+    ready: Promise.resolve() as unknown as FontFaceSet["ready"],
+    load: (font: string, text?: string) => {
+      asked.push(`${text}|${font}`);
+      return new Promise<FontFace[]>((resolve) => {
+        setTimeout(() => {
+          fonts.status = "loaded";
+          resolve([]);
+        }, loadMs);
+      });
+    },
+  };
+  return { fonts, asked };
+}
+
+test("a font that is still loading never keeps the page from its other work", async () => {
+  const { fonts, asked } = webkitFonts(20);
+  const drawn = [
+    { family: "Inter", letter: "M" },
+    { family: "Inter", letter: "M" },
+  ];
+  let paints = 0;
+  const paint = () => {
+    paints += 1;
+    assert.ok(paints < 1000, "repainting without end");
+    wait(fonts, drawn);
+  };
+  const wait = createFontRepaint(paint);
+  paint();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(paints, 1, "no repaint before the font is there");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(paints, 2, "one repaint once it is");
+  assert.deepEqual(asked, ["M|600 16px Inter"]);
+});
+
+test("a font that fails to load, or never reads as loaded, is waited for once", async () => {
+  let loads = 0;
+  let paints = 0;
+  const fonts = {
+    status: "loading" as FontFaceSetLoadStatus,
+    ready: Promise.resolve() as unknown as FontFaceSet["ready"],
+    load: () => {
+      loads += 1;
+      return Promise.reject(new Error("offline"));
+    },
+  };
+  const paint = () => {
+    paints += 1;
+    assert.ok(paints < 1000, "repainting without end");
+    wait(fonts, [{ family: "Inter", letter: "M" }]);
+  };
+  const wait = createFontRepaint(paint);
+  paint();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual([loads, paints], [1, 2]);
+});
+
+test("tiles drawn with their font already loaded are left alone", () => {
+  const wait = createFontRepaint(() => assert.fail("repainted"));
+  const fonts = webkitFonts(0).fonts;
+  fonts.status = "loaded";
+  fonts.load = () => assert.fail("loaded");
+  wait(fonts, [{ family: "Inter", letter: "M" }]);
+  wait(undefined, [{ family: "Inter", letter: "M" }]);
+});
+
+test("a web view without a working fonts.load repaints when the fonts are ready, once", async () => {
+  const noLoad = undefined as unknown as FontFaceSet["load"];
+  const throws: FontFaceSet["load"] = () => {
+    throw new Error("unsupported");
+  };
+  for (const load of [noLoad, throws]) {
+    let ready = () => {};
+    const fonts = {
+      status: "loading" as FontFaceSetLoadStatus,
+      ready: new Promise<void>((resolve) => {
+        ready = resolve;
+      }) as unknown as FontFaceSet["ready"],
+      load,
+    };
+    let paints = 0;
+    const paint = () => {
+      paints += 1;
+      assert.ok(paints < 1000, "repainting without end");
+      wait(fonts, [{ family: "Inter", letter: "M" }]);
+    };
+    const wait = createFontRepaint(paint);
+    paint();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(paints, 1);
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(paints, 2);
+  }
+});
+
+test("the repaint also waits for the page's other fonts", async () => {
+  let ready = () => {};
+  const fonts = {
+    status: "loading" as FontFaceSetLoadStatus,
+    ready: new Promise<void>((resolve) => {
+      ready = resolve;
+    }) as unknown as FontFaceSet["ready"],
+    load: () => Promise.resolve([]),
+  };
+  let paints = 0;
+  const wait = createFontRepaint(() => {
+    paints += 1;
+  });
+  wait(fonts, [{ family: "Inter", letter: "M" }]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(paints, 0);
+  ready();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(paints, 1);
 });

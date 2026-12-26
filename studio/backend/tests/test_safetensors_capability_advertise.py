@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Capability advertisement contract: classifier honesty, worker->orchestrator
-IPC hop, route-layer end-to-end. Pure helpers + fakes; no torch/transformers."""
-
 from __future__ import annotations
 
 import sys
@@ -35,7 +32,7 @@ QWEN3_TEMPLATE = """
   {{- '<think>' }}
 {%- endif %}
 {%- if preserve_thinking %}
-  {{- assistant.reasoning_content }}
+  {%- for message in messages %}{{- message.reasoning_content }}{%- endfor %}
 {%- endif %}
 """
 
@@ -58,6 +55,12 @@ DEEPSEEK_V4_TEMPLATE = (
 )
 
 
+# As Qwen3.8's: earlier thoughts stay unless the argument is false.
+KEEPS_TEMPLATE = QWEN3_TEMPLATE.replace(
+    "if preserve_thinking", "if preserve_thinking is undefined or preserve_thinking"
+)
+
+
 PLAIN_TEMPLATE = """
 {%- for message in messages %}
   {{- message.role + ': ' + message.content + '\\n' }}
@@ -73,32 +76,16 @@ def test_detect_reasoning_flags_qwen3_supports_tools_and_reasoning():
     assert flags["supports_reasoning"] is True
     assert flags["reasoning_style"] == "enable_thinking"
     assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
+    assert flags["preserve_thinking_default"] is True
     assert flags["reasoning_always_on"] is False
 
 
 def test_detect_reasoning_flags_qwen38_defaults_preserve_thinking_on():
     from core.inference.llama_cpp import detect_reasoning_flags
 
-    flags = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
+    flags = detect_reasoning_flags(KEEPS_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
-
-
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "unsloth/Qwen3.6-27B-GGUF",
-        "unsloth/Qwen3.80-27B-GGUF",
-        "custom/myQwen3.8-27B",
-    ],
-)
-def test_preserve_thinking_default_does_not_leak_to_other_model_families(model_id):
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    flags = detect_reasoning_flags(QWEN3_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
 
 
 def test_qwen38_without_the_kwarg_does_not_invent_preserve_support():
@@ -107,31 +94,6 @@ def test_qwen38_without_the_kwarg_does_not_invent_preserve_support():
     flags = detect_reasoning_flags(PLAIN_TEMPLATE, "custom/Qwen3.8-27B")
     assert flags["supports_preserve_thinking"] is False
     assert flags["preserve_thinking_default"] is False
-
-
-def test_qwen38_default_keeps_prior_reasoning_in_the_template():
-    pytest.importorskip("jinja2")
-    from jinja2 import BaseLoader, Environment
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    render = Environment(loader = BaseLoader()).from_string(QWEN3_TEMPLATE)
-    common = {
-        "tools": [],
-        "messages": [],
-        "enable_thinking": True,
-        "assistant": {"reasoning_content": "SECRET_THOUGHT"},
-    }
-    before = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.6-27B-GGUF")
-    after = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
-
-    assert "SECRET_THOUGHT" not in render.render(
-        **common,
-        preserve_thinking = before["preserve_thinking_default"],
-    )
-    assert "SECRET_THOUGHT" in render.render(
-        **common,
-        preserve_thinking = after["preserve_thinking_default"],
-    )
 
 
 def test_detect_reasoning_flags_plain_template_all_false():
@@ -155,8 +117,7 @@ def test_detect_reasoning_flags_none_template_returns_all_false():
     assert flags["reasoning_style"] == "enable_thinking"
 
 
-# Tool guards shipped templates actually write, each read as "no tools" by the older
-# exact-substring scan. A false greys out the Search and Tools pills, so the user cannot correct it.
+# Real shipped tool guards; a false "no tools" greys out pills the user cannot re-enable.
 @pytest.mark.parametrize(
     "label, guard",
     [
@@ -212,9 +173,6 @@ def test_detect_reasoning_flags_does_not_invent_tool_support(label, template):
 
 
 def test_detect_reasoning_flags_deepseek_v4_exposes_none_high_max():
-    """DeepSeek-V4-Flash: enable_thinking gate + reasoning_effort 'max' preamble.
-    Classified as the hybrid style with the full none/high/max ladder even
-    though the template only branches on 'max'."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(DEEPSEEK_V4_TEMPLATE, "unsloth/DeepSeek-V4-Flash-GGUF")
@@ -225,8 +183,6 @@ def test_detect_reasoning_flags_deepseek_v4_exposes_none_high_max():
 
 
 def test_detect_reasoning_flags_non_deepseek_v4_effort_only_max_not_injected():
-    """The 'high' injection is scoped to deepseek-v4: a different model whose
-    template only branches on 'max' keeps ['max'] (no phantom 'high')."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(DEEPSEEK_V4_TEMPLATE, "vendor/OtherHybrid-GGUF")
@@ -235,7 +191,6 @@ def test_detect_reasoning_flags_non_deepseek_v4_effort_only_max_not_injected():
 
 
 def test_detect_safetensors_features_passes_template_through_to_classifier():
-    """Route wrapper forwards a real template to the inner classifier."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3-0.6B")
@@ -256,12 +211,12 @@ def test_detect_safetensors_features_none_template_returns_all_false():
         "reasoning_effort_levels": [],
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
+        "reasoning_effort_default": None,
         "supports_tools": False,
     }
 
 
 def test_detect_safetensors_features_gptoss_disables_tools():
-    """gpt-oss Harmony: tools off even if template marks it."""
     from routes.inference import _detect_safetensors_features
 
     backend = MagicMock()
@@ -316,7 +271,6 @@ GEMMA4_TEMPLATE = """
 
 
 def test_detect_safetensors_features_llama3_template_keeps_tools_on():
-    """Llama-3 emits <|python_tag|>; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Llama-3.2-3B-Instruct")
@@ -325,8 +279,6 @@ def test_detect_safetensors_features_llama3_template_keeps_tools_on():
 
 
 def test_detect_safetensors_features_mistral_template_keeps_tools_on():
-    """Mistral emits [TOOL_CALLS]name{json}, which the shared bracket-tag parser now reads, so the
-    capability gate must not suppress tools for it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/mistral-7b-instruct-v0.3")
@@ -335,7 +287,6 @@ def test_detect_safetensors_features_mistral_template_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma4_template_keeps_tools_on():
-    """Gemma 4 emits <|tool_call>; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/gemma-4-E2B-it-UD-MLX-4bit")
@@ -362,7 +313,6 @@ DEEPSEEK_TEMPLATE = """
 
 
 def test_detect_safetensors_features_deepseek_template_keeps_tools_on():
-    """DeepSeek emits ``<｜tool▁calls▁begin｜>...``; parser now supports it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/DeepSeek-V3.1")
@@ -386,7 +336,6 @@ GLM_TEMPLATE = """
 
 
 def test_detect_safetensors_features_glm_template_keeps_tools_on():
-    """GLM 4.x emits ``<tool_call>NAME\\n<arg_key>...``; parser handles it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/GLM-4.6")
@@ -411,7 +360,6 @@ KIMI_TEMPLATE = """
 
 
 def test_detect_safetensors_features_kimi_template_keeps_tools_on():
-    """Kimi K2 emits ``<|tool_calls_section_begin|>...``; parser handles it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Kimi-K2-Instruct")
@@ -437,7 +385,6 @@ LLAMA3_2_BARE_JSON_TEMPLATE = """
 
 
 def test_detect_safetensors_features_llama3_2_bare_json_keeps_tools_on():
-    """Llama-3.2 bare JSON is supported, so the pill stays enabled."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Llama-3.2-3B-Instruct")
@@ -457,7 +404,6 @@ MINICPM5_ATTRIBUTE_TEMPLATE = """
 
 
 def test_detect_safetensors_features_attribute_function_form_keeps_tools_on():
-    """The attribute form ``<function name="...">`` must be whitelisted or the pill is wrongly suppressed."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "openbmb/MiniCPM-5")
@@ -466,7 +412,6 @@ def test_detect_safetensors_features_attribute_function_form_keeps_tools_on():
 
 
 def test_detect_safetensors_features_unknown_format_suppresses_tools():
-    """Tools advertised with no known marker must be suppressed."""
     from routes.inference import _detect_safetensors_features
 
     tpl = (
@@ -480,7 +425,6 @@ def test_detect_safetensors_features_unknown_format_suppresses_tools():
 
 
 def test_detect_safetensors_features_qwen_tool_call_keeps_tools_on():
-    """Sanity check: Qwen <tool_call> marker still flips supports_tools."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3-0.6B")
@@ -489,7 +433,6 @@ def test_detect_safetensors_features_qwen_tool_call_keeps_tools_on():
 
 
 def test_detect_safetensors_features_function_xml_format_keeps_tools_on():
-    """Templates emitting <function=name> XML are parser-compatible."""
     from routes.inference import _detect_safetensors_features
 
     tpl_with_function_xml = (
@@ -503,7 +446,6 @@ def test_detect_safetensors_features_function_xml_format_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma_native_tool_call_keeps_tools_on():
-    """Gemma 4 native tool-call markers are read by the shared parser, so tools must stay on."""
     from routes.inference import _detect_safetensors_features
 
     tpl_with_gemma_native = (
@@ -516,7 +458,6 @@ def test_detect_safetensors_features_gemma_native_tool_call_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma_native_reasoning_is_parseable_not_prefilled():
-    """Native Gemma channels are normalized to <think>, then split by the route."""
     from routes.inference import _detect_safetensors_features, _sf_reasoning_prefill_mode
 
     tpl_with_gemma_native = "{% if add_generation_prompt %}<|channel>thought\n<channel|>{% endif %}"
@@ -539,7 +480,6 @@ def test_detect_safetensors_features_gemma_native_reasoning_is_parseable_not_pre
 
 
 def test_detect_safetensors_features_selects_native_reasoning_from_tool_template():
-    """Request tools select a marker-bearing named template without affecting default chat."""
     from routes.inference import _detect_safetensors_features
 
     named_template = {
@@ -590,7 +530,6 @@ QWEN35_TOOL_INSTRUCTION = (
 
 
 def test_detect_safetensors_features_qwen35_keeps_tools_on():
-    """unsloth/Qwen3.5-0.8B family must surface tools+reasoning on."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/Qwen3.5-0.8B")
@@ -642,7 +581,6 @@ def test_rendered_features_classify_the_template_generation_renders(
 
 
 def test_orchestrator_mirrors_chat_template_info_into_models_dict():
-    """Worker → orchestrator copies chat_template_info verbatim."""
     from core.inference.orchestrator import InferenceOrchestrator
 
     orch = InferenceOrchestrator.__new__(InferenceOrchestrator)
@@ -696,7 +634,6 @@ def test_orchestrator_mirrors_chat_template_info_into_models_dict():
 
 
 def test_orchestrator_missing_chat_template_info_falls_back_to_all_false():
-    """Old / malformed worker reply: no crash, all flags False."""
     from core.inference.orchestrator import InferenceOrchestrator
     from routes.inference import _detect_safetensors_features
 
@@ -729,8 +666,6 @@ def test_orchestrator_missing_chat_template_info_falls_back_to_all_false():
 
 
 def test_worker_load_reply_payload_includes_chat_template_info():
-    """Worker IPC reply carries chat_template_info dict."""
-
     class _StubBackend:
         def __init__(self, identifier, template):
             self.active_model_name = identifier
@@ -779,8 +714,6 @@ def test_worker_load_reply_payload_includes_chat_template_info():
 
 
 def test_worker_load_reply_payload_survives_missing_template():
-    """Tokenizer with no chat_template still yields a valid reply."""
-
     class _StubBackend:
         def __init__(self):
             self.active_model_name = "legacy/no-template"
@@ -811,7 +744,6 @@ def test_worker_load_reply_payload_survives_missing_template():
 
 
 def test_route_layer_emits_supports_tools_true_for_qwen3_safetensors():
-    """E2E: Qwen3 safetensors flips supports_tools=True."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(
@@ -845,7 +777,7 @@ def test_route_layer_emits_preserve_default_true_for_qwen38_safetensors():
         models = {},
     )
 
-    flags = _detect_safetensors_features(backend, QWEN3_TEMPLATE)
+    flags = _detect_safetensors_features(backend, KEEPS_TEMPLATE)
 
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
@@ -1015,3 +947,341 @@ class TestSafetensorsReasoningPrefillGate:
     def test_g9_missing_template_not_prefilled(self):
         from routes.inference import _sf_reasoning_prefill_mode
         assert _sf_reasoning_prefill_mode(self._features(), True, None) is False
+
+
+class _ValidatingRenderer:
+    """No template text; raises on an effort outside LEVELS, like Qwen4's tokenizer."""
+
+    chat_template = None
+    LEVELS = ("xhigh", "high", "low", "off")
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = True,
+        enable_thinking = None,
+        reasoning_effort = None,
+        preserve_thinking = True,
+        **kwargs,
+    ):
+        if reasoning_effort is not None and reasoning_effort not in self.LEVELS:
+            raise ValueError(f"unsupported reasoning_effort value: {reasoning_effort!r}")
+        effort = "off" if enable_thinking is False else reasoning_effort or "high"
+        turns = [
+            m.get("reasoning_content", "") * (preserve_thinking or i == len(messages) - 1)
+            + m["content"]
+            for i, m in enumerate(messages)
+        ]
+        return f"effort={effort}|" + "|".join(turns)
+
+
+class _SwallowingRenderer:
+    chat_template = None
+
+    def apply_chat_template(
+        self,
+        messages,
+        enable_thinking = None,
+        **kwargs,
+    ):
+        return f"think={enable_thinking}|" + "|".join(m["content"] for m in messages)
+
+
+class _ForwardingWrapper:
+    """mlx-lm's TokenizerWrapper shape: **kwargs hides the renderer's signature."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def apply_chat_template(
+        self,
+        *args,
+        tokenize = True,
+        **kwargs,
+    ):
+        return self._inner.apply_chat_template(*args, tokenize = tokenize, **kwargs)
+
+
+class _EchoingRenderer(_ValidatingRenderer):
+    def apply_chat_template(
+        self,
+        messages,
+        reasoning_effort = None,
+        **kwargs,
+    ):
+        rendered = super().apply_chat_template(messages, **kwargs)
+        return f"{reasoning_effort}|{rendered}"
+
+
+class _EffortBlindRenderer(_ValidatingRenderer):
+    def apply_chat_template(
+        self,
+        messages,
+        reasoning_effort = None,
+        **kwargs,
+    ):
+        rendered = super().apply_chat_template(
+            messages, reasoning_effort = reasoning_effort, **kwargs
+        )
+        return rendered.replace(f"effort={reasoning_effort}|", "effort=high|")
+
+
+class _FullLadderRenderer(_ValidatingRenderer):
+    LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "off")
+
+
+QWEN4_LIKE_FLAGS = {
+    "supports_reasoning": True,
+    "reasoning_style": "enable_thinking_effort",
+    "reasoning_always_on": False,
+    "reasoning_effort_levels": ["low", "high", "xhigh"],
+    "supports_preserve_thinking": True,
+    "preserve_thinking_default": True,
+    "reasoning_effort_default": "high",
+    "supports_tools": False,
+}
+
+
+@pytest.mark.parametrize(
+    "renderer",
+    [_ValidatingRenderer(), _ForwardingWrapper(_ValidatingRenderer())],
+    ids = ["bare", "wrapped"],
+)
+def test_renderer_reasoning_flags_reads_a_validating_renderer(renderer):
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+    assert renderer_reasoning_flags(renderer) == QWEN4_LIKE_FLAGS
+
+
+def test_renderer_reasoning_flags_reads_a_full_ladder():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+    flags = renderer_reasoning_flags(_FullLadderRenderer())
+    assert flags["reasoning_effort_levels"] == ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+
+@pytest.mark.parametrize(
+    "renderer", [_SwallowingRenderer(), _EchoingRenderer(), _EffortBlindRenderer()]
+)
+def test_renderer_reasoning_flags_offers_no_levels_it_cannot_verify(renderer):
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    flags = renderer_reasoning_flags(renderer)
+    assert flags["supports_reasoning"] is True
+    assert flags["reasoning_style"] == "enable_thinking"
+    assert flags["reasoning_effort_levels"] == []
+    assert flags["reasoning_effort_default"] is None
+
+
+def test_renderer_reasoning_flags_needs_preserve_thinking_to_change_the_render():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    flags = renderer_reasoning_flags(_SwallowingRenderer())
+    assert flags["supports_preserve_thinking"] is False
+    assert flags["preserve_thinking_default"] is False
+
+
+def test_renderer_reasoning_flags_turns_on_what_the_renderer_leaves_off():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    class _DropsByDefault(_ValidatingRenderer):
+        def apply_chat_template(
+            self,
+            messages,
+            preserve_thinking = False,
+            **kwargs,
+        ):
+            return super().apply_chat_template(
+                messages, preserve_thinking = preserve_thinking, **kwargs
+            )
+
+    flags = renderer_reasoning_flags(_DropsByDefault())
+    assert flags["supports_preserve_thinking"] is True
+    assert flags["preserve_thinking_default"] is True
+    assert flags["adds_earlier_thoughts"] is True
+
+
+def test_renderer_reasoning_flags_none_without_a_thinking_switch():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    class _Plain:
+        def apply_chat_template(self, messages, **kwargs):
+            return "|".join(m["content"] for m in messages)
+
+    assert renderer_reasoning_flags(_Plain()) is None
+    assert renderer_reasoning_flags(SimpleNamespace(chat_template = None)) is None
+
+
+def _renderer_backend(flags, model = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"):
+    info = {"template": None, "has_template": False, "renderer_reasoning": flags}
+    return SimpleNamespace(
+        active_model_name = model,
+        models = {model: {"is_vision": False, "chat_template_info": info}},
+    )
+
+
+def test_route_advertises_reasoning_flags_of_a_python_renderer():
+    from routes.inference import _sf_rendered_features
+
+    backend = _renderer_backend(QWEN4_LIKE_FLAGS)
+    flags, template = _sf_rendered_features(backend, backend.models[backend.active_model_name])
+
+    assert template is None
+    assert flags == QWEN4_LIKE_FLAGS
+
+
+def test_route_prefers_template_text_over_renderer_flags():
+    from routes.inference import _detect_safetensors_features
+
+    flags = _detect_safetensors_features(_renderer_backend(QWEN4_LIKE_FLAGS), QWEN3_TEMPLATE)
+
+    assert flags["reasoning_style"] == "enable_thinking"
+    assert flags["supports_tools"] is True
+
+
+@pytest.mark.parametrize(
+    "enable_thinking, effort, expected",
+    [
+        (False, "none", (False, None)),
+        (None, "none", (False, None)),
+        (False, "high", (False, None)),
+        (True, "medium", (True, "low")),
+        (True, "max", (True, "xhigh")),
+        (True, "xhigh", (True, "xhigh")),
+        (True, None, (True, None)),
+    ],
+)
+def test_effort_is_fitted_to_the_levels_a_renderer_accepts(enable_thinking, effort, expected):
+    from core.inference.chat_template_helpers import apply_chat_template_for_generation
+    from routes.inference import _fit_reasoning_effort_to_features
+
+    fitted = _fit_reasoning_effort_to_features(enable_thinking, effort, QWEN4_LIKE_FLAGS, None)
+
+    assert fitted == expected
+    apply_chat_template_for_generation(
+        _ValidatingRenderer(),
+        [{"role": "user", "content": "hi"}],
+        enable_thinking = fitted[0],
+        reasoning_effort = fitted[1],
+    )
+
+
+@pytest.mark.parametrize(
+    "features, template",
+    [
+        ({"reasoning_style": "reasoning_effort", "reasoning_effort_levels": ["low", "high"]}, None),
+        ({"reasoning_style": "enable_thinking_effort", "reasoning_effort_levels": []}, None),
+        # GLM-5.2 renders any level but high as max, so its template keeps medium.
+        (QWEN4_LIKE_FLAGS, "{{ reasoning_effort }}"),
+    ],
+)
+def test_effort_is_left_alone_without_a_probed_ladder(features, template):
+    from routes.inference import _fit_reasoning_effort_to_features
+    assert _fit_reasoning_effort_to_features(True, "medium", features, template) == (True, "medium")
+
+
+@pytest.mark.parametrize("effort, expected", [("none", (False, None)), ("medium", (True, "low"))])
+def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort, expected):
+    import asyncio
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    sent = {}
+
+    def count(messages, system_prompt, **kwargs):
+        sent.update(kwargs)
+        return 17, "model"
+
+    backend = _renderer_backend(QWEN4_LIKE_FLAGS, model = "model")
+    backend.models["model"]["is_mlx"] = True
+    backend.load_generation = 1
+    backend.count_chat_tokens = count
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+    payload = ChatCountTokensRequest(
+        model = "model",
+        messages = [{"role": "user", "content": "Hi"}],
+        enable_tools = False,
+        reasoning_effort = effort,
+    )
+    asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected
+
+
+@pytest.mark.parametrize(
+    "model,system,expected",
+    [
+        ("unsloth/Qwen3-4B-Instruct-2507", "", False),
+        ("/models/qwen3-30b-a3b-instruct-2507-Q4_K_M.gguf", "", False),
+        ("Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "", False),
+        ("Qwen3-4B-Instruct-2507", "", False),
+        (r"C:\models\Qwen3-4B-Instruct-2507", "", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, "", False),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            "",
+            False,
+        ),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Thinking-2507-Q4_K_M.gguf",
+            "",
+            True,
+        ),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        (r"C:\models\Qwen3-4B-Instruct-2507\Jan-v1-4B", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/Qwen3-4B-Thinking-2507-Q4_K_M.gguf", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/model.gguf", "", True),
+        ("Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", "", True),
+        ("janhq/Jan-v1-4B", "", True),
+        ("org/Qwen3-4B-Instruct-25070", "", True),
+        (None, "", True),
+        # Default system prompt trimmed from open-r1/OpenR1-Distill-7B @ 6104419e.
+        pytest.param(
+            "open-r1/OpenR1-Distill-7B",
+            "<|im_start|>system\nUse the specified format: "
+            "<think> Thought section </think> Solution section.<|im_end|>\n",
+            True,
+            id = "openr1-default-system",
+        ),
+    ],
+)
+def test_qwen3_instruct_2507_history_does_not_force_thinking(model, system, expected):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from core.inference.mlx_inference import _template_reasons
+
+    # Trimmed from unsloth/Qwen3-4B-Instruct-2507 @ 992063681dc2.
+    template = system + (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    flags = detect_reasoning_flags(template, model)
+    assert (flags["supports_reasoning"], flags["reasoning_always_on"]) == (expected, expected)
+    tokenizer = SimpleNamespace(chat_template = template)
+    assert _template_reasons(tokenizer, None, template, model) is expected
+
+
+def test_a_safetensors_override_keeps_the_default_its_text_renders():
+    from routes.inference import _sf_rendered_features
+
+    backend = SimpleNamespace(active_model_name = "org/m", models = {})
+    info = {"chat_template_info": {"template": QWEN3_TEMPLATE}, "is_vision": False}
+    assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is True
+    info["chat_template_override_requested"] = QWEN3_TEMPLATE
+    assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is False
+
+
+@pytest.mark.parametrize(
+    "sent, default, renders_with",
+    [(None, True, True), (None, False, None), (False, True, False), (True, False, True)],
+)
+def test_a_request_without_the_field_takes_the_reported_default(sent, default, renders_with):
+    from routes.inference import _fill_preserve_thinking
+
+    payload = SimpleNamespace(preserve_thinking = sent)
+    _fill_preserve_thinking(payload, {"preserve_thinking_default": default})
+    assert payload.preserve_thinking is renders_with

@@ -89,7 +89,7 @@ test("a corrupt stored spot falls back to the default placement", () => {
 test("both monitors persist under their own key and a reset clears them", () => {
   assert.match(
     readSrc("components/floating-monitor.tsx"),
-    /FLOATING_PANEL_POSITION_KEYS\.liveMonitor,\s*cornerCard,\s*MONITOR_RESIZE,\s*\);/,
+    /FLOATING_PANEL_POSITION_KEYS\.liveMonitor,\s*cornerCard,\s*resizeOptions,\s*\);/,
   );
   assert.match(
     readSrc("features/api-monitor/api-monitor-overlay.tsx"),

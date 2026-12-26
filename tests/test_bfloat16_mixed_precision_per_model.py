@@ -1,8 +1,7 @@
-"""UNSLOTH_BFLOAT16_MIXED_PRECISION is process wide: a float32 mixed precision full finetuning load sets it
-and nothing resets it, so every later model generated under bfloat16 autocast. Each model now carries its
-own answer, and the env var only decides for models Unsloth never loaded."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
+import copy
 import inspect
 import os
 from contextlib import nullcontext
@@ -19,12 +18,16 @@ ENV = "UNSLOTH_BFLOAT16_MIXED_PRECISION"
 STAMP = "_unsloth_bfloat16_mixed_precision"
 
 
-def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+def _load_function(
+    name,
+    namespace,
+    path = VISION_PATH,
+):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(path), "exec"), namespace)
     return namespace[name]
 
 
@@ -55,9 +58,13 @@ def _fast_generate(autocasts):
         "DEVICE_TYPE_TORCH": "cuda",
         "Version": Version,
         "transformers_version": installed_version("transformers"),
-        # The FlashAttention fallback enters the autocast and returns _old_generate at once.
+        # The FlashAttention fallback enters autocast and returns _old_generate at once.
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
+        "_set_generate_param": _load_function(
+            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+        ),
         "_is_text_seq2seq_config": lambda config: False,
     }
     return _load_function("unsloth_base_fast_generate", namespace), fake_torch
@@ -92,14 +99,11 @@ def _autocast_dtype(stamp, env, monkeypatch):
 @pytest.mark.parametrize(
     "stamp, env, expected",
     [
-        # A float16 LoRA model loaded after a float32 mixed precision full finetuning load.
         (False, "1", "float16"),
-        # The float32 mixed precision model itself, after a later load wrote "0".
         (True, "0", "bfloat16"),
-        # Stamp and env agree.
         (False, "0", "float16"),
         (True, "1", "bfloat16"),
-        # Never loaded through Unsloth: the env var still decides.
+        # Never loaded through Unsloth: the env var decides.
         (None, "1", "bfloat16"),
         (None, "0", "float16"),
     ],
@@ -120,7 +124,6 @@ def test_from_pretrained_stamps_the_model_it_loads():
     assert "_mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)" in src
     env_write = src.index(f'os.environ["{ENV}"] = "1"')
     flag_set = src.index("bfloat16_mixed_precision = True", env_write)
-    # The stamp is set right where the env var is, so the two cannot disagree for this load.
     assert flag_set - env_write < 200
     assert src.index("bfloat16_mixed_precision = False") < env_write
 

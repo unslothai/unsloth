@@ -3,6 +3,7 @@
 
 import {
   clearApiMonitor,
+  deleteApiMonitorEntry,
   getApiMonitor,
   getApiMonitorEntry,
 } from "@/features/chat/api/chat-api";
@@ -73,12 +74,13 @@ interface UseApiMonitorResult {
   setPaused: (paused: boolean) => void;
   refresh: () => void;
   clear: () => Promise<void>;
+  remove: (id: string) => Promise<void>;
   details: Record<string, ApiMonitorEntry>;
   loadingDetails: ReadonlySet<string>;
   requestDetail: (id: string) => boolean;
 }
 
-/** Polls (the ring buffer has no change feed), never overlapping; pausing stops it. */
+/** Polls because the ring buffer has no change feed. */
 export function useApiMonitor({
   intervalMs = POLL_INTERVAL_MS,
 }: { intervalMs?: number } = {}): UseApiMonitorResult {
@@ -91,7 +93,7 @@ export function useApiMonitor({
   const [loadingDetails, setLoadingDetails] = useState<Set<string>>(
     () => new Set(),
   );
-  // Mirrors `loadingDetails` outside React state so the guard sees same-tick writes.
+  // Mirrors loadingDetails outside React state so the guard sees same-tick writes.
   const inFlightDetails = useRef<Set<string>>(new Set());
   const retainedEntryIds = useRef<Set<string>>(new Set());
   const listRequestGeneration = useRef(0);
@@ -233,7 +235,6 @@ export function useApiMonitor({
           if (detailRequestGeneration.current !== requestGeneration) {
             return;
           }
-          // Aged out of the ring buffer: drop the stale copy so the row previews show.
           setDetails((prev) => dropDetail(prev, id));
         })
         .finally(() => {
@@ -252,7 +253,7 @@ export function useApiMonitor({
     [details],
   );
 
-  // The button discards this promise, so a failed DELETE must land in the error banner here.
+  // The button discards this promise, so a failed DELETE must set the error banner here.
   const clear = useCallback(
     (): Promise<void> =>
       clearMonitor({
@@ -271,6 +272,25 @@ export function useApiMonitor({
     [load],
   );
 
+  const remove = useCallback(
+    async (id: string): Promise<void> => {
+      try {
+        await deleteApiMonitorEntry(id);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to delete the request");
+        return;
+      }
+      setData((previous) =>
+        previous
+          ? { ...previous, entries: previous.entries.filter((entry) => entry.id !== id) }
+          : previous,
+      );
+      setDetails((previous) => dropDetail(previous, id));
+      await load();
+    },
+    [load],
+  );
+
   const entries = useMemo(() => data?.entries ?? [], [data]);
   const stats = useMemo(() => computeStats(entries), [entries]);
 
@@ -285,6 +305,7 @@ export function useApiMonitor({
     setPaused,
     refresh: () => void load(),
     clear,
+    remove,
     details,
     loadingDetails,
     requestDetail,

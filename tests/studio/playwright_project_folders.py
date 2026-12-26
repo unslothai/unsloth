@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drive real project dialogs with stubbed native IPC and HTTP.
+"""Drive the real project dialog and settings with stubbed native IPC and HTTP.
 
 Starts its own vite server unless --base-url names a running frontend. --before-url
 optionally captures the same dialog from a second frontend. No model, real native
@@ -12,12 +12,12 @@ import asyncio
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from playwright.async_api import async_playwright, expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _en_catalog import en_string  # noqa: E402
 from _playwright_robust import start_vite, stop_process, wait_for_smoke_page  # noqa: E402
 
 parser = argparse.ArgumentParser(description = __doc__)
@@ -27,22 +27,13 @@ parser.add_argument("--out", type = Path, default = Path("work/project-folders-r
 ARGS = parser.parse_args()
 OUT = ARGS.out.resolve()
 MANAGED_FOLDER = "Unsloth-managed folder"  # working-folder-picker.tsx with no folder set
-
-# The picker button's three labels, read from the component rather than copied: #15080 dropped the
-# ellipses ("Choose folder…" -> "Choose folder", "Change…" -> "Change folder") and every lookup here
-# then timed out on a dialog that worked. The flow below is what this suite checks, not the wording.
-_PICKER = (
-    Path(__file__).resolve().parents[2]
-    / "studio/frontend/src/features/chat/components/working-folder-picker.tsx"
-)
-_LABELS = re.search(
-    r'\{picking \? "([^"]+)" : value \? "([^"]+)" : "([^"]+)"\}',
-    _PICKER.read_text(encoding = "utf-8"),
-)
-assert (
-    _LABELS
-), f"{_PICKER.name} no longer spells the picker button as picking ? ... : value ? ... : ..."
-CHOOSING, CHANGE, CHOOSE = _LABELS.groups()
+CHOOSING = en_string("projectDialog.workingFolder.choosing")
+CHANGE = en_string("projectDialog.workingFolder.change")
+CHOOSE = en_string("projectDialog.workingFolder.choose")
+USE_MANAGED = en_string("projectDialog.workingFolder.useManaged")
+PROJECT_NAME = en_string("projectDialog.create.projectName")
+CREATE_PROJECT = en_string("projectDialog.create.title")
+SOURCE_FOLDERS = en_string("projectDialog.sourceFolders.title")
 
 
 async def scene(
@@ -152,11 +143,24 @@ async def scene(
             if path.split("/")[2] != stored.get("id"):
                 return await route.fulfill(status = 404, json = {"detail": "Project not found"})
             return await route.fulfill(json = stored)
+        if path.startswith("chat/projects/") and req.method == "PATCH":
+            stored.update(req.post_data_json)
+            return await route.fulfill(json = stored)
+        if path.startswith("skills"):
+            return await route.fulfill(json = {"skills": []} if path.endswith("/folder") else [])
         if path.startswith("mcp/servers") and req.method == "GET":
             return await route.fulfill(
                 json = [
-                    {"id": "review-server", "display_name": "Review server", "is_enabled": True},
-                    {"id": "off-server", "display_name": "Off server", "is_enabled": False},
+                    {
+                        "id": key,
+                        "display_name": name,
+                        "is_enabled": on,
+                        "url": f"https://{key}.test",
+                    }
+                    for key, name, on in (
+                        ("review-server", "Review server", True),
+                        ("off-server", "Off server", False),
+                    )
                 ]
             )
         return await route.fulfill(json = {})
@@ -167,15 +171,16 @@ async def scene(
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("pageerror", lambda error: print("PAGE ERROR", label, str(error), flush = True))
     print("SCENE", label, flush = True)
-    await page.goto(f"{base_url}/smoke-project-folders.html")
+    # Cold Vite can take over 30 s to compile; the dialog wait below is the readiness check.
+    await page.goto(f"{base_url}/smoke-project-folders.html", wait_until = "commit")
     dialog = page.get_by_role("dialog")
     await expect(dialog).to_be_visible(timeout = 90000)
-    await page.get_by_label("Project name", exact = True).fill("My project")
+    await page.get_by_label(PROJECT_NAME, exact = True).fill("My project")
     observations = {
         "workingFolderControls": await dialog.get_by_role(
             "button", name = CHOOSE, exact = True
         ).count(),
-        "sourceFolderLabels": await dialog.get_by_text("Source folders", exact = True).count(),
+        "sourceFolderLabels": await dialog.get_by_text(SOURCE_FOLDERS, exact = True).count(),
         "technicalBackendCopy": "managed desktop backend" in await dialog.inner_text(),
     }
     await page.evaluate("document.fonts.ready")
@@ -201,7 +206,7 @@ async def scene(
             else:
                 await expect(dialog.get_by_text("Existing project", exact = True)).to_be_visible()
             if reset:
-                await dialog.get_by_role("button", name = "Use managed folder", exact = True).click()
+                await dialog.get_by_role("button", name = USE_MANAGED, exact = True).click()
                 await expect(dialog.get_by_text(MANAGED_FOLDER, exact = True)).to_be_visible()
             if narrow:
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -209,16 +214,16 @@ async def scene(
             await dialog.screenshot(
                 path = str(OUT / f"{label}-selected-dialog.png"), animations = "disabled"
             )
-            await dialog.get_by_role("button", name = "Create project", exact = True).click()
+            await dialog.get_by_role("button", name = CREATE_PROJECT, exact = True).click()
             if reject:
                 await expect(dialog.get_by_role("alert")).to_contain_text("Choose the folder again")
                 assert len(requests) == 1
                 await expect(
-                    dialog.get_by_role("button", name = "Create project", exact = True)
+                    dialog.get_by_role("button", name = CREATE_PROJECT, exact = True)
                 ).to_be_disabled()
                 await page.screenshot(path = str(OUT / f"{label}-expired.png"), animations = "disabled")
                 await dialog.get_by_role("button", name = CHANGE, exact = True).click()
-                await dialog.get_by_role("button", name = "Create project", exact = True).click()
+                await dialog.get_by_role("button", name = CREATE_PROJECT, exact = True).click()
             if not (lost or lost_put):
                 await expect(page.get_by_test_id("created")).not_to_be_empty()
             if cancel or pending or reset:
@@ -228,13 +233,13 @@ async def scene(
             assert requests[-1]["name"] == "My project"
             if lost:
                 await expect(dialog.get_by_role("alert")).to_have_count(0)
-                await dialog.get_by_role("button", name = "Create project", exact = True).click()
+                await dialog.get_by_role("button", name = CREATE_PROJECT, exact = True).click()
                 await expect(page.get_by_test_id("created")).to_have_text(requests[0]["id"])
                 assert {r["id"] for r in requests} == {requests[0]["id"]}
                 assert not folder_requests
             if lost_put:
                 await expect(dialog.get_by_role("alert")).to_have_count(0)
-                await dialog.get_by_role("button", name = "Create project", exact = True).click()
+                await dialog.get_by_role("button", name = CREATE_PROJECT, exact = True).click()
                 await expect(page.get_by_test_id("created")).to_have_text(requests[0]["id"])
                 assert len(requests) == 1
                 assert [r["method"] for r in folder_requests] == ["PUT", "PUT"]
@@ -244,67 +249,65 @@ async def scene(
                 ]
             if label == "after-desktop":
                 await page.get_by_role("button", name = "Edit project", exact = True).click()
+                settings = page.get_by_test_id("settings")
                 await expect(
-                    dialog.get_by_text("/review/existing-project", exact = True)
+                    settings.get_by_text("/review/existing-project", exact = True)
                 ).to_be_visible()
                 await expect(
-                    dialog.get_by_text(
-                        "Where code and file tools run for every chat in this project.", exact = True
+                    settings.get_by_text(
+                        en_string("projectDialog.workingFolder.description"), exact = True
                     )
                 ).to_be_visible()
-                # Only globally enabled servers are offered for a project's own set.
-                use_set = dialog.get_by_label("Use a specific set of servers for this project")
-                await expect(use_set).to_be_enabled()
-                await expect(use_set).not_to_be_checked()
-                await use_set.check()
-                await expect(dialog.get_by_label("Review server", exact = True)).to_be_checked()
-                await expect(dialog.get_by_label("Off server", exact = True)).to_have_count(0)
-                await use_set.uncheck()
+                review = settings.get_by_role("switch", name = "Review server", exact = True)
+                await expect(review).to_be_checked()
+                await expect(settings.get_by_text("Off server", exact = True)).to_have_count(0)
+                await review.click()
+                await expect(review).not_to_be_checked()
+                await review.click()
+                await expect(review).to_be_checked()
                 await page.evaluate("window.__cancelPick=true")
-                await dialog.get_by_role("button", name = CHANGE, exact = True).click()
-                await expect(dialog.get_by_role("button", name = CHANGE, exact = True)).to_be_enabled()
+                await settings.get_by_role("button", name = CHANGE, exact = True).click()
+                await expect(
+                    settings.get_by_role("button", name = CHANGE, exact = True)
+                ).to_be_enabled()
                 assert not folder_requests
                 await page.evaluate("window.__cancelPick=false; window.__rejectUpdate=true")
-                await dialog.get_by_role("button", name = CHANGE, exact = True).click()
+                await settings.get_by_role("button", name = CHANGE, exact = True).click()
                 await expect(
-                    page.get_by_text("Could not change the working folder", exact = True)
+                    page.get_by_text(
+                        en_string("projectDialog.workingFolder.changeFailed"), exact = True
+                    )
                 ).to_be_visible()
                 await expect(
-                    dialog.get_by_text("/review/existing-project", exact = True)
+                    settings.get_by_text("/review/existing-project", exact = True)
                 ).to_be_visible()
                 await page.evaluate("window.__delayUpdate=true")
-                await dialog.get_by_role("button", name = CHANGE, exact = True).click()
-                await expect(dialog.get_by_role("button", name = "Save", exact = True)).to_be_disabled()
+                await settings.get_by_role("button", name = CHANGE, exact = True).click()
                 await expect(
-                    dialog.get_by_role("button", name = "Cancel", exact = True)
+                    settings.get_by_role("button", name = USE_MANAGED, exact = True)
                 ).to_be_disabled()
-                await expect(
-                    dialog.get_by_role("button", name = "Delete project", exact = True)
-                ).to_be_disabled()
-                await page.keyboard.press("Escape")
-                await expect(dialog).to_be_visible()
                 await page.evaluate("window.__delayUpdate=false")
                 await expect(
-                    dialog.get_by_text("/review/alternate-project", exact = True)
+                    settings.get_by_text("/review/alternate-project", exact = True)
                 ).to_be_visible()
-                await dialog.screenshot(
-                    path = str(OUT / "after-edit-selected-dialog.png"), animations = "disabled"
+                await settings.screenshot(
+                    path = str(OUT / "after-project-settings.png"), animations = "disabled"
                 )
-                await dialog.get_by_role("button", name = "Cancel", exact = True).click()
+                await page.get_by_role("button", name = "Close settings", exact = True).click()
                 await page.get_by_role("button", name = "Edit project", exact = True).click()
                 await expect(
-                    dialog.get_by_text("/review/alternate-project", exact = True)
+                    settings.get_by_text("/review/alternate-project", exact = True)
                 ).to_be_visible()
-                await dialog.get_by_role("button", name = "Use managed folder", exact = True).click()
-                await expect(dialog.get_by_text(MANAGED_FOLDER, exact = True)).to_be_visible()
-                await dialog.get_by_role("button", name = "Cancel", exact = True).click()
+                await settings.get_by_role("button", name = USE_MANAGED, exact = True).click()
+                await expect(settings.get_by_text(MANAGED_FOLDER, exact = True)).to_be_visible()
+                await page.get_by_role("button", name = "Close settings", exact = True).click()
                 await page.get_by_role("button", name = "Edit project", exact = True).click()
-                await expect(dialog.get_by_text(MANAGED_FOLDER, exact = True)).to_be_visible()
+                await expect(settings.get_by_text(MANAGED_FOLDER, exact = True)).to_be_visible()
                 assert [r["method"] for r in folder_requests] == ["PUT", "PUT", "DELETE"]
         else:
             if mode in ("unsupported", "guest"):
                 await expect(dialog.get_by_role("button", name = CHOOSE, exact = True)).to_be_disabled()
-            await dialog.get_by_role("button", name = "Create project", exact = True).click()
+            await dialog.get_by_role("button", name = CREATE_PROJECT, exact = True).click()
             await expect(page.get_by_test_id("created")).not_to_be_empty()
             assert "nativePathLease" not in requests[-1]
     assert not errors, errors
@@ -397,11 +400,11 @@ async def ambiguous_create(browser, label, base_url, choice):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     print("SCENE", label, flush = True)
-    await page.goto(f"{base_url}/smoke-project-folders.html")
+    await page.goto(f"{base_url}/smoke-project-folders.html", wait_until = "commit")
     dialog = page.get_by_role("dialog")
     await expect(dialog).to_be_visible(timeout = 90000)
-    await page.get_by_label("Project name", exact = True).fill("My project")
-    create = dialog.get_by_role("button", name = "Create project", exact = True)
+    await page.get_by_label(PROJECT_NAME, exact = True).fill("My project")
+    create = dialog.get_by_role("button", name = CREATE_PROJECT, exact = True)
     await dialog.get_by_role("button", name = CHOOSE, exact = True).click()
     await page.evaluate("window.__failGet = true")
     await create.click()
@@ -410,7 +413,7 @@ async def ambiguous_create(browser, label, base_url, choice):
     )
     await page.evaluate("window.__failGet = false")
     if choice == "managed":
-        await dialog.get_by_role("button", name = "Use managed folder", exact = True).click()
+        await dialog.get_by_role("button", name = USE_MANAGED, exact = True).click()
         await create.click()
         await expect(page.get_by_test_id("created")).to_have_text(posts[0]["id"])
         assert [r["method"] for r in folder_requests] == ["DELETE"]

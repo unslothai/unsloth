@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drops text-encoder decoder layers and an unread head after the last hidden state encode_prompt
-reads; outputs bit-identical; any surprise keeps the full encoder; kill
-UNSLOTH_DIFFUSION_TE_TRUNCATE=0"""
+"""Drops decoder layers and a head that encode_prompt never reads; UNSLOTH_DIFFUSION_TE_TRUNCATE=0 disables."""
 
 from __future__ import annotations
 
@@ -44,8 +42,7 @@ _MODULE_INTERNALS = frozenset(
         "forward",
     }
 )
-# Shared with the replaced layer: transformers >= 5 installs hidden-state recorders once per model as forward hooks,
-# so sharing keeps restored layers and passthrough slots recording.
+# transformers >= 5 installs hidden-state recorders once per model as forward hooks; share the layer's hooks.
 _SHARED_HOOK_DICTS = (
     "_forward_hooks",
     "_forward_hooks_with_kwargs",
@@ -63,8 +60,7 @@ def is_passthrough(module: Any) -> bool:
 
 @lru_cache(maxsize = None)
 def _passthrough_class(layer_cls: type) -> type:
-    """Weightless identity subclass of ``layer_cls`` with the same name, so output recorders treat it as the layer.
-    Cached per class (stable dynamo type guard)."""
+    """Keeps the layer's class name so output recorders match it; cached for a stable dynamo type guard."""
     import torch
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
@@ -257,7 +253,7 @@ def _bytes_of(modules: list) -> int:
 
 
 def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
-    """Returns ``{attr: {"layers": N, "last_consumed": L, "head_consumed": bool}}``; always restores, raises on failure."""
+    """Always restores the encoders; raises on failure."""
     import torch
 
     targets: list[_Target] = []
@@ -266,7 +262,7 @@ def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
         if not isinstance(encoder, torch.nn.Module) or getattr(encoder, TRUNCATION_ATTR, None):
             continue
         found = _find_stack(encoder)
-        if found is None or any(is_passthrough(m) for m in found[1]):
+        if found is None or (any(is_passthrough(m) for m in found[1]) and not _preloaded(encoder)):
             continue
         targets.append(_Target(attr, encoder, found[0], found[1], _find_head(encoder)))
     if not targets:
@@ -397,7 +393,6 @@ def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
 
 
 def apply_truncation(pipe: Any, plan: dict) -> dict:
-    """Swap dead slots for passthroughs and an unread head for ``NoLogitsHead``; returns per-encoder savings."""
     from .diffusion_text_encoder_trim import _no_logits_head_class
 
     report: dict = {}
@@ -413,7 +408,14 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
             # Read nothing from its stack: unexpected contract, keep whole.
             last = n - 1
         fmt = {"tuple_len": info.get("tuple_len"), "seen": True}
+        preload = _preloaded(encoder)
+        never_read = 0
         for i in range(last + 1, n):
+            if is_passthrough(stack[i]):
+                # Built without weights at load (diffusion_te_preload): only the probed output format changes.
+                stack[i]._unsloth_fmt = fmt
+                never_read += 1
+                continue
             dropped_layers.append(stack[i])
             stack[i] = _make_passthrough(stack[i], fmt)
         head_bytes, head_dropped = 0, False
@@ -440,6 +442,9 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
                 )
                 head_dropped = True
         layer_bytes = _bytes_of(dropped_layers)
+        if never_read and last >= 0:
+            # Same class and shapes as the last live layer, so its bytes price each slot that was never read.
+            layer_bytes += never_read * _bytes_of([stack[last]])
         entry = {
             "layers": n,
             "kept_layers": last + 1,
@@ -447,10 +452,41 @@ def apply_truncation(pipe: Any, plan: dict) -> dict:
             "head_dropped": head_dropped,
             "bytes_freed": layer_bytes + head_bytes,
         }
-        if dropped_layers or head_dropped:
+        if preload is not None:
+            entry["never_read_layers"] = never_read
+        if dropped_layers or head_dropped or never_read:
             setattr(encoder, TRUNCATION_ATTR, entry)
             report[attr] = entry
     return report
+
+
+def _preloaded(encoder: Any) -> Optional[dict]:
+    try:
+        from .diffusion_te_preload import preloaded
+    except Exception:  # noqa: BLE001
+        return None
+    return preloaded(encoder)
+
+
+def _preload_disagreements(pipe: Any, plan: Optional[dict]) -> list:
+    """Preloaded encoders whose probe gives no verdict, reads nothing, or reads a slot that was never loaded."""
+    bad = []
+    for attr in _TEXT_ENCODER_ATTRS:
+        encoder = getattr(pipe, attr, None)
+        entry = _preloaded(encoder) if encoder is not None else None
+        if entry is None or getattr(encoder, TRUNCATION_ATTR, None):
+            continue
+        info = (plan or {}).get(attr)
+        last = info.get("last_consumed", -1) if isinstance(info, dict) else -1
+        if info is None or not 0 <= last < entry["kept_layers"]:
+            bad.append(attr)
+    return bad
+
+
+def _restore_preloaded(pipe: Any, attrs: list, logger: Any, reason: str) -> None:
+    from .diffusion_te_preload import restore_full
+    for attr in attrs:
+        restore_full(pipe, attr, logger = logger, reason = reason)
 
 
 def _probe_candidates(pipe: Any) -> set:
@@ -463,14 +499,14 @@ def _probe_candidates(pipe: Any) -> set:
         if not isinstance(encoder, torch.nn.Module) or getattr(encoder, TRUNCATION_ATTR, None):
             continue
         stack = _find_stack(encoder)
-        if stack is None or any(is_passthrough(m) for m in stack[1]):
+        if stack is None or (any(is_passthrough(m) for m in stack[1]) and not _preloaded(encoder)):
             continue
         found.add(attr)
     return found
 
 
 def _cached_plan(pipe: Any, family: Optional[str]) -> tuple[Optional[dict], Optional[dict]]:
-    """``(fingerprint, stored plan)``; either is None on a miss, an unkeyable pipeline or the cache switched off."""
+    """Returns (fingerprint, stored plan); either is None on a miss, an unkeyable pipeline or a disabled cache."""
     try:
         from . import diffusion_te_truncate_cache as cache
 
@@ -510,8 +546,7 @@ def truncate_text_encoders(
     encode_kwargs: Optional[dict] = None,
     family: Optional[str] = None,
 ) -> dict:
-    """Probe + apply. Never raises: any failure keeps every encoder whole and returns ``{"skipped": reason}``.
-    The generic probe's verdict is reused from disk when nothing it depends on changed (diffusion_te_truncate_cache)."""
+    """Failures keep encoders whole; raises only when an unconfirmed preloaded encoder cannot be reloaded."""
     if pipe is None:
         return {"skipped": "no pipeline"}
     if not truncate_enabled():
@@ -522,6 +557,12 @@ def truncate_text_encoders(
         try:
             plan = probe_consumption(pipe, encode_kwargs)
         except Exception as exc:  # noqa: BLE001
+            short = _preload_disagreements(pipe, None)
+            if short:
+                _restore_preloaded(pipe, short, logger, f"probe: {exc}")
+                return truncate_text_encoders(
+                    pipe, logger = logger, encode_kwargs = encode_kwargs, family = family
+                )
             if logger is not None:
                 logger.info(
                     "diffusion.text_encoder: dead-tail probe declined (%s); encoders kept whole",
@@ -533,6 +574,12 @@ def truncate_text_encoders(
         logger.info(
             "diffusion.text_encoder: dead-tail verdict reused from the cache; probe skipped"
         )
+    short = _preload_disagreements(pipe, plan)
+    if short:
+        _restore_preloaded(pipe, short, logger, f"verdict {plan.get(short[0]) if plan else None}")
+        return truncate_text_encoders(
+            pipe, logger = logger, encode_kwargs = encode_kwargs, family = family
+        )
     if not plan:
         return {"skipped": "nothing to probe", **({"cached": True} if cached else {})}
     try:
@@ -541,6 +588,11 @@ def truncate_text_encoders(
         if logger is not None:
             logger.warning("diffusion.text_encoder: dead-tail truncation failed (%s)", exc)
         return {"skipped": f"apply: {exc}", "plan": plan}
+    for attr in report:
+        # The probe confirmed the truncation, so free the reload closure and the load arguments it holds.
+        encoder = getattr(pipe, attr, None)
+        if encoder is not None and "_unsloth_te_full_reload" in vars(encoder):
+            delattr(encoder, "_unsloth_te_full_reload")
     if logger is not None:
         for attr in plan:
             if attr not in report:
@@ -550,13 +602,16 @@ def truncate_text_encoders(
                 )
         for attr, entry in report.items():
             logger.info(
-                "diffusion.text_encoder: %s runs %d/%d decoder layers%s; %.2f GiB never placed "
+                "diffusion.text_encoder: %s runs %d/%d decoder layers%s; %.2f GiB never placed%s "
                 "(probe-verified unread, outputs bit-identical)",
                 attr,
                 entry["kept_layers"],
                 entry["layers"],
                 ", lm_head dropped" if entry["head_dropped"] else "",
                 entry["bytes_freed"] / 2**30,
+                f" ({entry['never_read_layers']} layers never read from disk)"
+                if entry.get("never_read_layers")
+                else "",
             )
     out = {"plan": plan, "truncated": report}
     if cached:

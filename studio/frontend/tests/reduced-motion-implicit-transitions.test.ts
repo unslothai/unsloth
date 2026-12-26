@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Reduce motion `*` blankets in index.css must use transition-duration 0s: transition-property
-// defaults to all, so a nonzero duration transitions every property of every element, and Chromium
-// starts a no-op scrollbar-color transition on each `* { scrollbar-color }` element per restyle
-// (2,550 per body-level restyle at 40 turns in Liquid Glass; thread scroll at 200 turns 0.6-1.2 s
-// of main-thread CPU against 0.17-0.21 s). Only class-declared transitions and the overlays
-// native-view.ts follows keep the 0.01ms that still fires transitionend.
+// A nonzero `*` duration transitions everything; use initial, since WebKit is slow with a written 0s.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -36,32 +31,32 @@ function duration(body: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-/** Reduce motion `*` blankets that give every element a nonzero transition-duration. */
 export function implicitTransitionBlankets(css: string): string[] {
   const bad: string[] = [];
   for (const rule of rules(css)) {
     const blanket = rule.selectors.find((s) => BLANKETS.includes(s));
     if (!blanket) continue;
     const value = duration(rule.body);
-    if (value !== null && !/^0m?s$/.test(value)) bad.push(`${blanket} { transition-duration: ${value} }`);
+    if (value !== null && !/^(0m?s|initial)$/.test(value)) bad.push(`${blanket} { transition-duration: ${value} }`);
   }
   return bad;
 }
 
-/** The selector lists of the rules that hand class-declared transitions back their 0.01ms. */
 function exemptions(css: string): string[] {
   return rules(css)
     .filter((r) => duration(r.body) === "0.01ms" && r.selectors.join(",").includes('[class*="transition"]'))
     .map((r) => r.selectors.join(", "));
 }
 
-test("the checker flags a nonzero blanket duration and accepts 0s", () => {
+test("the checker flags a nonzero blanket duration and accepts 0s and initial", () => {
   const bad = "html.force-reduced-motion *,\nhtml.force-reduced-motion *::before { transition-duration: 0.01ms !important; }";
   assert.deepEqual(implicitTransitionBlankets(bad), ["html.force-reduced-motion * { transition-duration: 0.01ms }"]);
   const media = "@media (prefers-reduced-motion: reduce) { html:not(.force-motion) * { transition-duration: 1ms !important; } }";
   assert.deepEqual(implicitTransitionBlankets(media), ["html:not(.force-motion) * { transition-duration: 1ms }"]);
   const good = "html.force-reduced-motion * { transition-duration: 0s !important; }\n.x * { transition-duration: 1s; }";
   assert.deepEqual(implicitTransitionBlankets(good), []);
+  const initial = "html.force-reduced-motion * { transition-duration: initial !important; }";
+  assert.deepEqual(implicitTransitionBlankets(initial), []);
 });
 
 test("neither Reduce motion blanket turns on transitions for every element", () => {
@@ -72,13 +67,21 @@ test("neither Reduce motion blanket turns on transitions for every element", () 
   assert.deepEqual(implicitTransitionBlankets(css), []);
 });
 
+test("both blankets reset the duration with initial, which WebKit restyles much faster than 0s", () => {
+  const css = read("src/index.css");
+  for (const blanket of BLANKETS) {
+    const rule = rules(css).find((r) => r.selectors.includes(blanket));
+    assert.equal(rule && duration(rule.body), "initial", `${blanket} must use transition-duration: initial`);
+  }
+});
+
 test("both blocks keep 0.01ms for class-declared transitions and every overlay native-view.ts follows", () => {
   const css = read("src/index.css");
   const found = exemptions(css);
   assert.equal(found.length, 2, `one exemption per Reduce motion block, found: ${JSON.stringify(found)}`);
   assert.ok(found.some((s) => s.startsWith("html.force-reduced-motion ")));
   assert.ok(found.some((s) => s.startsWith("html:not(.force-motion) ")));
-  // native-view.ts measures these overlays while their transitions run; at 0s none would fire.
+  // native-view.ts measures these overlays during transitions; at 0s none would fire.
   const nativeView = read("src/features/browser/native-view.ts");
   const clickable = nativeView.match(/const CLICKABLE_SELECTOR =\s*"([^"]+)"/);
   assert.ok(clickable, "CLICKABLE_SELECTOR not found in native-view.ts");

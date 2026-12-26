@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA files on the families diffusers converts (Z-Image, Qwen-Image, Qwen-Image-2.1, FLUX.1, FLUX.3): a file that maps
-nothing raises, alpha values diffusers cannot use raise instead of hanging, and FLUX.3 BFL / Kohya and Qwen-Image-2.1
-musubi files reach every layer they name. Files that loaded correctly before keep the same adapter tensors."""
-
 from __future__ import annotations
 
 import signal
@@ -153,7 +149,7 @@ def _save(
 
 
 def _adapters(pipe, name = "x"):
-    """``{module: (lora_A, lora_B, scaling)}`` for every layer PEFT wrapped under ``name``."""
+    """{module: (lora_A, lora_B, scaling)} for every PEFT-wrapped layer under name."""
     out = {}
     for module_name, module in pipe.transformer.named_modules():
         lora_a = getattr(module, "lora_A", None)
@@ -177,8 +173,6 @@ def _assert_same(got, want):
 
 
 class _Deadline:
-    """Raises in the test instead of hanging the run when a load never returns."""
-
     def __init__(self, seconds):
         self.seconds = seconds
 
@@ -196,9 +190,6 @@ class _Deadline:
         return False
 
 
-# ------------------------------------------------------------------- a file that maps nothing raises
-
-
 _FOREIGN = {
     "z-image": (zimage, 32),
     "qwen-image": (qwen, 16),
@@ -209,7 +200,6 @@ _FOREIGN = {
 
 @pytest.mark.parametrize("family", sorted(_FOREIGN))
 def test_a_file_naming_no_layer_raises(tmp_path, family):
-    """Keys outside every component diffusers loads into were dropped with only a log line: no adapter attached."""
     factory, width = _FOREIGN[family]
     a, b = _pair(width, width, 1)
     path = _save(tmp_path, {"unet.down.0.lora_A.weight": a, "unet.down.0.lora_B.weight": b})
@@ -259,15 +249,13 @@ def test_a_diffusers_file_loads_as_diffusers_loads_it(tmp_path, family):
     assert len(_adapters(got)) == len(modules)
 
 
-# ------------------------------------------------------------------- alpha
-
-
 _KOHYA_Q = {
     "z-image": (zimage, "lora_unet_layers_0_attention_to_q", 32),
     "qwen-image": (qwen, "lora_unet_transformer_blocks_0_attn_to_q", 16),
 }
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason = "_Deadline needs SIGALRM")
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
 @pytest.mark.parametrize("alpha", [-4.0, float("nan")])
 def test_an_unusable_alpha_raises_at_once(tmp_path, family, alpha):
@@ -320,8 +308,7 @@ def _flux1_mixture(alpha):
 
 
 def test_a_kohya_file_without_alpha_loads_at_alpha_equal_rank(tmp_path):
-    """diffusers' FLUX.1 mixture converter pops ``.alpha`` without a default: a file that omits it raised KeyError.
-    The trainer convention for a missing alpha is alpha = rank (scale 1)."""
+    """diffusers' FLUX.1 mixture converter raises KeyError without .alpha; a missing alpha means alpha = rank."""
     path = _save(tmp_path, _flux1_mixture(None), "no_alpha.safetensors")
     ref = _save(tmp_path, _flux1_mixture(RANK), "alpha_rank.safetensors")
     want = flux1()
@@ -333,7 +320,6 @@ def test_a_kohya_file_without_alpha_loads_at_alpha_equal_rank(tmp_path):
 
 
 def test_a_kohya_file_with_alpha_loads_by_path(tmp_path, monkeypatch):
-    """Every module carries its alpha: the file goes to diffusers untouched, as before."""
     path = _save(tmp_path, _flux1_mixture(2.0))
     seen = []
     real = lf._load_lora_weights
@@ -344,9 +330,6 @@ def test_a_kohya_file_with_alpha_loads_by_path(tmp_path, monkeypatch):
     lf.load_adapter(got, path, "x", "flux.1")
     assert seen == [path]
     _assert_same(_adapters(got), _adapters(want))
-
-
-# ------------------------------------------------------------------- FLUX.3 BFL / Kohya
 
 
 # BFL checkpoint module names of the tiny FLUX.3 model, one per diffusers Linear.
@@ -405,7 +388,7 @@ def _flux3_adapter():
 
 
 def _flux3_expected(pairs, scale = 1.0):
-    """The adapter in diffusers names: B scaled, and norm_out's [shift; scale] rows turned to [scale; shift]."""
+    """Diffusers names: B scaled, norm_out rows swapped from [shift; scale] to [scale; shift]."""
     out = {}
     for stem, (a, b) in pairs.items():
         target, swap = lf.flux3_module_name(stem)
@@ -429,8 +412,6 @@ def _load_expected(tmp_path, state):
     "layout", ["bfl", "bfl_kohya_suffix", "kohya", "kohya_no_alpha", "kohya_zero_alpha"]
 )
 def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
-    """BFL ``diffusion_model.`` files lost every layer diffusers' converter does not rename (norm_out among them, unswapped),
-    ``lora_down`` / ``.alpha`` ones were refused and Kohya ``lora_unet_`` ones attached nothing."""
     pairs = _flux3_adapter()
     alpha = 2.0
     state = {}
@@ -490,9 +471,6 @@ def test_flux3_kohya_name_of_no_layer_raises(tmp_path):
         lf.load_adapter(flux3(), path, "x", FLUX3)
 
 
-# ------------------------------------------------------------------- Qwen-Image-2.1 musubi / Kohya
-
-
 _QWEN21_MODULES = (
     ("transformer_blocks.0.attn.to_q", 16, 16),
     ("transformer_blocks.0.attn.to_out.0", 16, 16),
@@ -524,8 +502,7 @@ def _kohya_state(pairs, lead, alpha):
 
 
 def test_qwen21_musubi_file_reaches_gate_layer(tmp_path):
-    """diffusers splits ``img_mlp_gate_layer`` into ``img_mlp.gate.layer`` (and ``txt_in_in_layer`` / ``modulation_1``
-    into nothing), so those layers were dropped with a warning while the rest loaded."""
+    """diffusers splits img_mlp_gate_layer into img_mlp.gate.layer, so that layer was dropped."""
     pairs = _qwen21_pairs()
     path = _save(tmp_path, _kohya_state(pairs, lambda s: "lora_unet_" + s.replace(".", "_"), 2.0))
     ref = _save(
@@ -556,7 +533,6 @@ def test_qwen21_kohya_file_diffusers_already_maps_loads_by_path(tmp_path, monkey
 
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
 def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
-    """kohya reads alpha 0 as alpha = rank: the adapter equals the one from an explicit alpha = rank."""
     factory, stem, width = _KOHYA_Q[family]
     a, b = _pair(width, width, 2)
     loaded = []
@@ -581,7 +557,6 @@ def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
 
 @pytest.mark.parametrize("subset", ["musubi_rename", "diffusers_maps"])
 def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
-    """kohya / musubi alpha 0 means alpha = rank, not scale 0."""
     pairs = _qwen21_pairs()
     if subset == "diffusers_maps":
         pairs = {k: v for k, v in pairs.items() if ".attn." in k}
@@ -598,7 +573,7 @@ def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
 
 
 def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
-    """``model.diffusion_model.`` keys are renamed since diffusers converts only ``diffusion_model.`` ones."""
+    """diffusers converts only diffusion_model. keys, so model.diffusion_model. ones are renamed."""
     pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
     state, ref = {}, {}
     for stem, (a, b) in pairs.items():

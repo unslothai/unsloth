@@ -312,13 +312,15 @@ def run(page):
         checks.append(f"archive-request-after-search-{shelf}")
 
     reset(holdExport = True)
+    search_to(page, "Export chat history")
+    expect_search_hit(page, "Export chat history")
     export_row = page.locator('[data-settings-label="Export chat history"]')
     export_row.get_by_role("button", name = "Export", exact = True).click()
     # Export opens a format menu; JSON is the full backup this check holds in flight.
     page.get_by_role("menuitem", name = "JSON", exact = True).click()
     page.wait_for_function("typeof window.__dataFixture.releaseExport === 'function'")
-    search_to(page, "Chat sandbox files")
-    expect_search_hit(page, "Chat sandbox files")
+    search_to(page, "Import chats")
+    expect_search_hit(page, "Import chats")
     expect(export_row.get_by_role("button", name = "Exporting...", exact = True)).to_be_disabled()
     with page.expect_download():
         page.evaluate("window.__dataFixture.releaseExport()")
@@ -938,8 +940,7 @@ def main():
             browser = getattr(p, engine).launch(**options)
             page = browser.new_page(viewport = {"width": 1280, "height": 1000})
             page.add_init_script(FIXTURE)
-            # The first load runs Vite's optimizer on a cold cache, two drivers at once on Windows
-            # CI, so allow 120s; the default 30s timed out there.
+            # A cold Vite optimizer run on Windows CI can exceed 30s.
             page.goto(url, wait_until = "domcontentloaded", timeout = 120_000)
             page.wait_for_function("!!window.__settingsSmoke", timeout = 120000)
             output.parent.mkdir(parents = True, exist_ok = True)

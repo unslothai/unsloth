@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Imports other tools' local chats, one project each; re-imports keep user edits in Studio."""
-
 from __future__ import annotations
 
 import hashlib
@@ -10,15 +8,21 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from core.external_import.homes import Machine, elsewhere, here
 from loggers import get_logger
 from storage import studio_db
+from utils.datasets.remote_images import is_network_share
 
 _BLANK_LINE_RUN = re.compile(r"\n\n\n+")
 
@@ -31,18 +35,25 @@ TITLE_MAX_CHARS = 120
 class ImportSummary:
     projects: int = 0
     chats: int = 0
-    # Zero on a second import, which is how the UI says "up to date".
     new_chats: int = 0
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = field(default_factory = list)
+    missing_documents: list[str] = field(default_factory = list)
+    indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
 
 
 @dataclass
 class SourceProject:
-    slug: str
+    slug: Optional[str]
     name: str
     sessions: list[Path]
+    instructions: str = ""
+    archived: bool = False
+    memory_mode: str = "default"
+    # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
+    moved_from: dict[Path, str] = field(default_factory = dict)
+    legacy_name: str = ""
 
 
 @dataclass
@@ -53,14 +64,25 @@ class Transcript:
     created_at_ms: int
     updated_at_ms: int
     messages: list[dict]
-    # Which physical file the messages came from; a change (Codex revert) re-bases the ledger
-    # at ``inherited``, the count of leading messages carried over from the previous revision.
-    # A ``:<tag>`` suffix names the reader; ``reread`` holds the ids an untagged reader skipped.
+    # First-prompt titles this or an earlier build derived: a stored one was never renamed in Studio.
+    auto_titles: frozenset[str] = frozenset()
+    thread: dict = field(default_factory = dict)
+    # Source file (``:<tag>`` names the reader); a change re-bases at ``inherited``. ``reread``: ids untagged skipped.
     revision: str = ""
     inherited: int = 0
     reread: frozenset[str] = frozenset()
+    skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
+    # Monotonic source row ids (Hermes); the mark then holds the highest imported one.
+    cursors: tuple[int, ...] = ()
+    # Mutable histories (another Unsloth, Ollama) lose messages; the mark then holds the newest createdAt.
+    by_time: bool = False
+    # The source renumbers its messages; stored ones are recognised by createdAt and role.
+    new_ids: bool = False
+    # {message id: what an older reader stored}; a row still holding it is upgraded.
+    superseded: dict[str, list[dict]] = field(default_factory = dict)
+    on_new: Optional[Callable[[], None]] = None
 
 
 @dataclass(frozen = True)
@@ -68,29 +90,88 @@ class Source:
     # Ledger key and id prefix; changing it duplicates every imported chat.
     key: str
     label: str
-    home_env: str
+    home_env: tuple[str, ...]
     default_home: str
     list_projects: Callable[[Path], list[SourceProject]]
     read_transcript: Callable[[Path, str, str], Transcript]
-    # Cheaper than list_projects for the status probe that runs whenever Settings > Data opens.
     count_sessions: Optional[Callable[[Path], int]] = None
-    # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
+    # Codex keys by session_meta.id: a revert writes a new file.
     session_key: Optional[Callable[[Path], str]] = None
+    locate: Optional[Callable[[Machine], Path]] = None
+    # False for another Unsloth, whose projects keep their names.
+    prefix_projects: bool = True
+    managed_homes: Optional[Callable[[], list[Path]]] = None
+    # Outside state read_transcript uses; None if a change could go unseen. Unset if it also reads DB/attachments.
+    stamp: Optional[Callable[[Path], Optional[tuple]]] = None
+    # (project, is it new, {chat with new messages: is it new}, summary, what holds back indexing)
+    copy_documents: Optional[
+        Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
+    ] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
 
     def session_count(self) -> int:
-        home = self.home()
         if self.count_sessions is not None:
-            return self.count_sessions(home)
-        return sum(len(project.sessions) for project in self.list_projects(home))
+            return sum(self.count_sessions(home) for home in self.homes())
+        return sum(len(project.sessions) for project in self.projects())
+
+    def homes(self, override: Optional[Path] = None) -> list[Path]:
+        if override is not None:
+            return [self.home(override)]
+        found: dict[Path, Path] = {}
+        managed = [
+            home for home in (self.managed_homes() if self.managed_homes else ()) if home.is_dir()
+        ]
+        other = [] if self._env_home() else [self._home_on(machine) for machine in elsewhere()]
+        for home in (self.home(), *managed, *(home for home in other if home.is_dir())):
+            found.setdefault(home.resolve(), home)
+        return list(found.values())
+
+    def projects(self, override: Optional[Path] = None) -> list[SourceProject]:
+        listed = [self.list_projects(home) for home in self.homes(override)]
+        if len(listed) == 1:
+            return listed[0]
+        # A thread in several homes is read from the home holding its most recently written copy.
+        newest: dict[str, tuple[int, int]] = {}
+        for index, projects in enumerate(listed):
+            for path in (path for project in projects for path in project.sessions):
+                try:
+                    mtime = path.stat().st_mtime_ns
+                except OSError:
+                    mtime = -1
+                key, stamp = self.session_id(path), (mtime, -index)
+                newest[key] = max(newest.get(key, stamp), stamp)
+        merged: dict[str, SourceProject] = {}
+        for index, projects in enumerate(listed):
+            for project in projects:
+                sessions = [p for p in project.sessions if newest[self.session_id(p)][1] == -index]
+                if not sessions:
+                    continue
+                into = merged.setdefault(
+                    project.slug,
+                    SourceProject(project.slug, project.name, [], legacy_name = project.legacy_name),
+                )
+                into.sessions.extend(sessions)
+                into.instructions = into.instructions or project.instructions
+                into.moved_from.update(
+                    (p, slug) for p, slug in project.moved_from.items() if p in sessions
+                )
+        return list(merged.values())
 
     def home(self, override: Optional[Path] = None) -> Path:
         if override is not None:
             return Path(override).expanduser()
-        from_env = (os.environ.get(self.home_env) or "").strip()
-        return Path(from_env).expanduser() if from_env else Path.home() / self.default_home
+        return self._env_home() or self._home_on(here())
+
+    def _env_home(self) -> Optional[Path]:
+        found = next(
+            (v for name in self.home_env if (v := (os.environ.get(name) or "").strip())), ""
+        )
+        return Path(found).expanduser() if found else None
+
+    def _home_on(self, machine: Machine) -> Path:
+        return self.locate(machine) if self.locate else machine.home / self.default_home
 
 
 def stable_id(
@@ -116,7 +197,7 @@ def thread_id_for(source: Source, session_id: str) -> str:
 
 
 def display_name(slug: str) -> str:
-    """The slug with the user's home folder dropped; dashes are lossy, so the real path is unknowable."""
+    """Dashes in a slug are lossy, so the real path is unknowable."""
     folded = re.sub("-+", "-", slug).strip("-")
     try:
         home = re.sub(r"[^A-Za-z0-9]+", "-", str(Path.home())).strip("-")
@@ -127,8 +208,66 @@ def display_name(slug: str) -> str:
     return folded or slug
 
 
+NO_FOLDER = "No folder"
+
+# Per-chat folders desktop agent apps make, and temp folders: a project each would bury real ones.
+_SCRATCH = re.compile(
+    r"[/\\](?:Claude[/\\]scratch-workspaces|Documents[/\\]Codex|\.zeron[/\\]scratch"
+    r"|AppData[/\\]Local[/\\]Temp)[/\\]|^(?:/private)?/var/folders/|^/(?:private/)?tmp/",
+    re.IGNORECASE,
+)
+_CLAUDE_WORKTREE = re.compile(r"^(.+?)[/\\]\.claude[/\\]worktrees[/\\][^/\\]+(.*)$")
+_GITDIR = re.compile(r"gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]")
+
+
+_DRIVE = re.compile(r"^(?:\\\\\?\\)?([A-Za-z]):[\\/]+")
+
+
+def dashed(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def one_spelling(cwd: str) -> str:
+    match = _DRIVE.match(cwd)
+    if match is None:
+        return cwd
+    rest = cwd[match.end() :].replace("/", "\\").rstrip("\\")
+    return f"{match[1].upper()}:\\{rest}"
+
+
+def project_root(cwd: str) -> Optional[str]:
+    """None for a scratch folder; a linked worktree joins its checkout."""
+    cwd = one_spelling(cwd)
+    if not cwd or _SCRATCH.search(cwd):
+        return None
+    if is_network_share(cwd):
+        return cwd  # looking inside would sign in to whatever server a chat names
+    if match := _CLAUDE_WORKTREE.match(cwd):
+        return match.group(1) + match.group(2)
+    try:
+        dot_git = Path(cwd) / ".git"
+        if dot_git.is_file():
+            with dot_git.open(encoding = "utf-8", errors = "replace") as handle:
+                if match := _GITDIR.match(handle.read(4096).strip()):
+                    return match.group(1)
+    except OSError:
+        pass
+    return cwd
+
+
+def respelled(cwd: str, folder: Optional[str]) -> Optional[str]:
+    return cwd if folder and cwd != folder == one_spelling(cwd) else None
+
+
+def folder_name(path: str) -> str:
+    try:
+        relative = Path(path).relative_to(Path.home())
+    except (ValueError, RuntimeError):
+        return path
+    return str(relative) if str(relative) != "." else "Home"
+
+
 def title_from(text: str, default: str) -> str:
-    """Matches the frontend's fallback title."""
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     if not first_line:
         return default
@@ -143,6 +282,24 @@ def file_times_ms(path: Path) -> tuple[int, int]:
     return int(created * 1000), int(max(info.st_mtime, created) * 1000)
 
 
+# A file written this recently may be written again without its times moving (FAT keeps 2 s steps).
+_STAMP_SETTLE_NS = 3 * 10**9
+
+
+def file_stamp(path: Path) -> Optional[tuple]:
+    """() if the file is missing, None while another write could go unseen."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    if info.st_mtime_ns > time.time_ns() - _STAMP_SETTLE_NS:
+        return None
+    # The inode and ctime catch a same-size replacement that kept the old modification time.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _zstd_reader(raw):
     """(stream, mid-read decode errors): each backend has its own ZstdError; a truncated frame is EOFError."""
     try:
@@ -150,7 +307,7 @@ def _zstd_reader(raw):
         from compression import zstd  # novermin
     except ImportError:
         try:
-            from backports import zstd  # what Studio installs below 3.14
+            from backports import zstd
         except ImportError:
             import zstandard  # ImportError here means the caller skips the file
             return zstandard.ZstdDecompressor().stream_reader(raw), (EOFError, zstandard.ZstdError)
@@ -158,10 +315,10 @@ def _zstd_reader(raw):
 
 
 def read_jsonl(path: Path) -> Iterator[dict]:
-    """Records of a JSONL(.zst) file; a half-written last line is normal for a live session."""
+    """A half-written last line is normal for a live session."""
     with path.open("rb") as raw:
         # Plain files catch nothing: the except clause also runs on GeneratorExit for every early close.
-        stream, corrupt = _zstd_reader(raw) if path.suffix == ".zst" else (raw, ())
+        stream, corrupt = _zstd_reader(raw) if path.suffix in (".zst", ".zstd") else (raw, ())
         try:
             for line in io.TextIOWrapper(stream, encoding = "utf-8", errors = "replace"):
                 try:
@@ -198,6 +355,70 @@ def tool_call(tool_id: str, block: dict) -> dict:
     }
 
 
+def folder_projects(sessions: list[tuple[Path, str]]) -> list[SourceProject]:
+    projects: dict[str, SourceProject] = {}
+    for path, cwd in sessions:
+        folder = project_root(cwd)
+        slug = folder or "unknown-folder"
+        if slug not in projects:
+            projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
+        projects[slug].sessions.append(path)
+        if earlier := respelled(cwd, folder):
+            projects[slug].moved_from[path] = earlier
+    return list(projects.values())
+
+
+def linear_transcript(
+    source_key: str,
+    session_id: str,
+    thread_id: str,
+    turns: list[tuple[str, str, list[dict], Optional[int]]],
+    *,
+    title: str,
+    default_title: str,
+    created_ms: int,
+    updated_ms: int,
+) -> Transcript:
+    messages: list[dict] = []
+    for index, (message_id, role, parts, created) in enumerate(turns):
+        if not parts or role not in ("user", "assistant"):
+            continue
+        messages.append(
+            {
+                "id": stable_id(source_key, session_id, message_id, length = 16),
+                "threadId": thread_id,
+                "parentId": messages[-1]["id"] if messages else None,
+                "role": role,
+                "content": parts,
+                "createdAt": int(created)
+                if isinstance(created, (int, float))
+                else created_ms + index,
+                "metadata": {"importedFrom": source_key, f"{source_key}SessionId": session_id},
+            }
+        )
+    fallback = title_from(first_user_text(messages), default_title)
+    return Transcript(
+        session_id = session_id,
+        thread_id = thread_id,
+        title = title_from(title, fallback),
+        created_at_ms = messages[0]["createdAt"] if messages else created_ms,
+        updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, updated_ms),
+        messages = messages,
+        auto_titles = frozenset({fallback}),
+    )
+
+
+def text_part(text: object) -> list[dict]:
+    cleaned = clean_text(text) if isinstance(text, str) else ""
+    return [{"type": "text", "text": cleaned}] if cleaned else []
+
+
+def with_reasoning(parts: list[dict], reasoning: object) -> list[dict]:
+    """Thinking alone adds no turn: a re-import counts turns, and earlier builds skipped those."""
+    cleaned = clean_text(reasoning) if isinstance(reasoning, str) else ""
+    return [{"type": "reasoning", "text": cleaned}, *parts] if cleaned and parts else parts
+
+
 def first_user_text(messages: list[dict]) -> str:
     return next(
         (
@@ -211,18 +432,27 @@ def first_user_text(messages: list[dict]) -> str:
     )
 
 
-def _thread_row(transcript: Transcript, existing: dict, project_id: str) -> dict:
+def _thread_row(
+    transcript: Transcript, existing: dict, project_id: Optional[str], moved_from: Optional[str]
+) -> dict:
     # Upsert nulls unset columns; stored row is the base, so sandbox, compare, fork survive.
+    title = existing.get("title")
+    if not title or title in transcript.auto_titles:
+        title = transcript.title
+    if not existing or (moved_from and existing.get("projectId") == moved_from):
+        project = project_id
+    else:
+        project = existing.get("projectId")  # None for a chat the user moved to Recents
+    base = existing or transcript.thread
     return {
-        **existing,
+        **base,
         "id": transcript.thread_id,
-        "title": existing.get("title") or transcript.title,
+        "title": title,
         # An empty model id lets the user pick one when they continue the chat.
-        "modelType": existing.get("modelType") or "base",
-        "modelId": existing.get("modelId") or "",
-        # None for a chat the user moved to Recents.
-        "projectId": existing.get("projectId") if existing else project_id,
-        "archived": bool(existing.get("archived")),
+        "modelType": base.get("modelType") or "base",
+        "modelId": base.get("modelId") or "",
+        "projectId": project,
+        "archived": bool(base.get("archived")),
         "createdAt": existing.get("createdAt") or transcript.created_at_ms,
         "updatedAt": max(transcript.updated_at_ms, int(existing.get("updatedAt") or 0)),
     }
@@ -231,15 +461,13 @@ def _thread_row(transcript: Transcript, existing: dict, project_id: str) -> dict
 def _reread_messages(
     transcript: Transcript, turns: int, revision: str, stored: list[dict]
 ) -> list[dict]:
-    """Backfill what an older reader skipped; rows it imported only move under their new parent."""
-    old = [m for m in transcript.messages if m["id"] not in transcript.reread]
+    reread = transcript.skipped.get(revision.partition(":")[2], transcript.reread)
+    old = [m for m in transcript.messages if m["id"] not in reread]
     if revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         start = turns
     else:
-        start = sum(
-            m["id"] not in transcript.reread for m in transcript.messages[: transcript.inherited]
-        )
-    fresh = transcript.reread | {m["id"] for m in old[start:]}
+        start = sum(m["id"] not in reread for m in transcript.messages[: transcript.inherited])
+    fresh = reread | {m["id"] for m in old[start:]}
     rows = {m["id"]: m for m in stored}
     late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
     pending = []
@@ -259,6 +487,84 @@ def _reader(revision: str) -> str:
     return "items" if tag in ("images", "generated") else tag
 
 
+def _undone_ids(revision: str) -> frozenset[int]:
+    if not revision.startswith("id:"):
+        return frozenset()
+    return frozenset(int(part) for part in revision[3:].split(",") if part.isdigit())
+
+
+def _reseat_parent(
+    parent: Optional[str], present: set[str], by_id: dict[str, dict]
+) -> Optional[str]:
+    seen = set()
+    while parent and parent not in present and parent not in seen:
+        seen.add(parent)
+        parent = by_id.get(parent, {}).get("parentId")
+    return None if parent in seen else parent
+
+
+def _cursor_messages(
+    transcript: Transcript, turns: int, revision: str, stored: list[dict]
+) -> list[dict]:
+    rows = {m["id"]: m for m in stored}
+    present = set(rows)
+    by_id = {m["id"]: m for m in transcript.messages}
+    late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
+    superseded = {m["id"]: m for m in _superseded_rows(transcript, stored)}
+    is_cursor_mark = revision == "id" or revision.startswith("id:")
+    revision_changed = revision != transcript.revision
+    reactivated = (
+        _undone_ids(revision) - _undone_ids(transcript.revision)
+        if is_cursor_mark and revision_changed
+        else frozenset()
+    )
+    # Legacy marks ("" or "undo<max>") count turns; if history changed, re-add rather than drop.
+    curr_undone = _undone_ids(transcript.revision)
+    legacy_undo_max = (
+        int(revision[4:])
+        if not is_cursor_mark and revision.startswith("undo") and revision[4:].isdigit()
+        else None
+    )
+    ids = set(by_id)
+    same_legacy_undo = (
+        legacy_undo_max is not None
+        and max(curr_undone, default = None) == legacy_undo_max
+        and not any(m["id"] in rows for m in transcript.messages[turns:])
+        and not any(
+            (m.get("metadata") or {}).get("importedFrom") and m["id"] not in ids for m in stored
+        )
+    )
+    positional_legacy = (revision == "" and transcript.revision == "id") or same_legacy_undo
+    legacy_start = turns if positional_legacy else min(turns, transcript.inherited)
+    pending = []
+    for index, (message, cursor) in enumerate(zip(transcript.messages, transcript.cursors)):
+        row = rows.get(message["id"])
+        if row is not None:
+            if revision_changed:
+                parent = _reseat_parent(message.get("parentId"), present, by_id)
+                if row.get("parentId") != parent:
+                    base = superseded.get(row["id"], late.get(row["id"], row))
+                    pending.append({**base, "parentId": parent})
+            continue
+        should_import = (
+            (cursor > turns or cursor in reactivated)
+            if is_cursor_mark
+            else (
+                index >= legacy_start
+                or (
+                    not positional_legacy
+                    and legacy_undo_max is not None
+                    and cursor <= legacy_undo_max
+                )
+            )
+        )
+        if should_import:
+            parent = _reseat_parent(message.get("parentId"), present, by_id)
+            pending.append({**message, "parentId": parent})
+            present.add(message["id"])
+    return pending
+
+
 def _pending_messages(
     transcript: Transcript, existing: bool, stored: list[dict], mark: Optional[tuple[int, str]]
 ) -> list[dict]:
@@ -269,12 +575,17 @@ def _pending_messages(
         # No rows and no mark = shell thread from an interrupted import.
         return [] if stored else list(transcript.messages)
     turns, revision = mark
-    if revision == transcript.revision:
+    if transcript.cursors:
+        return _cursor_messages(transcript, turns, revision, stored)
+    if transcript.by_time and revision == transcript.revision:
+        pending = [m for m in transcript.messages if m["createdAt"] > turns]
+    elif revision == transcript.revision:
         pending = transcript.messages[turns:]
     elif revision in transcript.earlier:
         ends = transcript.earlier[revision]
         pending = transcript.messages[ends[min(turns, len(ends) - 1)] :]
-    elif _reader(revision) != _reader(transcript.revision):
+    # ":shell" reads everything, so a revert that drops the tag has nothing to backfill.
+    elif _reader(revision) not in (_reader(transcript.revision), "shell"):
         pending = _reread_messages(transcript, turns, revision, stored)
     elif revision.partition(":")[0] == transcript.revision.partition(":")[0]:
         pending = transcript.messages[turns:]
@@ -285,16 +596,16 @@ def _pending_messages(
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
-        parent = message.get("parentId")
-        seen = set()
-        while parent and parent not in present and parent not in seen:
-            seen.add(parent)
-            parent = by_id.get(parent, {}).get("parentId")
-        if parent in seen:
-            parent = None  # cycle: no surviving ancestor
+        parent = _reseat_parent(message.get("parentId"), present, by_id)
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
     return reseated
+
+
+def _with_stored_ids(messages: list[dict], stored: list[dict]) -> list[dict]:
+    rows = {(m["createdAt"], m["role"]): m["id"] for m in stored}
+    ids = {m["id"]: rows.get((m["createdAt"], m["role"]), m["id"]) for m in messages}
+    return [{**m, "id": ids[m["id"]], "parentId": ids.get(m["parentId"])} for m in messages]
 
 
 def _stale_result(part: dict, result: object) -> bool:
@@ -305,7 +616,6 @@ def _stale_result(part: dict, result: object) -> bool:
 
 
 def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
-    """Stored messages whose tool calls were imported open or without images and have a result now."""
     stored = {m["id"]: m for m in stored_rows}
     patched = []
     for message in transcript.messages:
@@ -330,10 +640,38 @@ def _late_tool_results(transcript: Transcript, stored_rows: list[dict]) -> list[
     return patched
 
 
+def _superseded_rows(transcript: Transcript, stored_rows: list[dict]) -> list[dict]:
+    if not transcript.superseded:
+        return []
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**stored[message["id"]], "content": message["content"]}
+        for message in transcript.messages
+        if message["id"] in stored
+        and stored[message["id"]]["content"] == transcript.superseded.get(message["id"])
+        and stored[message["id"]]["content"] != message["content"]
+    ]
+
+
+def _keep_final_rows(
+    transcript: Transcript, pending: list[dict], stored_rows: list[dict]
+) -> list[dict]:
+    if not transcript.superseded:
+        return pending
+    stored = {m["id"]: m for m in stored_rows}
+    return [
+        {**message, "content": stored[message["id"]]["content"]}
+        if message["id"] in transcript.superseded
+        and message["id"] in stored
+        and stored[message["id"]]["content"] != transcript.superseded[message["id"]]
+        else message
+        for message in pending
+    ]
+
+
 def _mark_write_is_noop(
     stored: Optional[tuple[int, str]], mark: studio_db.ExternalImportMark
 ) -> bool:
-    # record_external_import_mark keeps the larger count under the same revision.
     return (
         stored is not None
         and stored[1] == mark.revision
@@ -342,7 +680,13 @@ def _mark_write_is_noop(
     )
 
 
-def _import_session(source: Source, path: Path, project_id: str, summary: ImportSummary) -> bool:
+def _import_session(
+    source: Source,
+    path: Path,
+    project_id: Optional[str],
+    summary: ImportSummary,
+    moved_from: Optional[str] = None,
+) -> bool:
     session_id = source.session_id(path)
     thread_id = thread_id_for(source, session_id)
     try:
@@ -357,29 +701,47 @@ def _import_session(source: Source, path: Path, project_id: str, summary: Import
         summary.skipped += 1
         return False
 
+    from core.inference import moved_chats
+
     existing, stored_row = studio_db.get_chat_thread_with_row(thread_id)
     existing = existing or {}
-    thread = _thread_row(transcript, existing, project_id)
+    thread = _thread_row(transcript, existing, project_id, moved_from)
     # Rewriting an identical row still fires the revision triggers, so every open tab re-reads.
     if not existing or not studio_db.chat_thread_upsert_is_noop(thread, stored_row):
         try:
-            studio_db.upsert_chat_thread(
-                thread,
-                external_import_session = (source.key, session_id) if not existing else None,
-            )
+            with moved_chats.files_follow(thread_id, thread["projectId"]):
+                studio_db.upsert_chat_thread(
+                    thread,
+                    external_import_session = (source.key, session_id) if not existing else None,
+                )
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False
-    # One read of the thread's rows serves both passes; nothing writes between them.
+    if not existing and transcript.on_new:
+        transcript.on_new()
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
+    if transcript.new_ids:
+        transcript.messages = _with_stored_ids(transcript.messages, stored)
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
-        pending = _late_tool_results(transcript, stored) + pending
+        pending = _keep_final_rows(transcript, pending, stored)
+        replayed = {message["id"] for message in pending}
+        upgraded = [m for m in _superseded_rows(transcript, stored) if m["id"] not in replayed]
+        late = [
+            m
+            for m in _late_tool_results(transcript, stored)
+            if not (transcript.cursors and m["id"] in replayed)
+        ]
+        pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
-        turns = len(transcript.messages),
+        turns = max(m["createdAt"] for m in transcript.messages)
+        if transcript.by_time
+        else max(transcript.cursors)
+        if transcript.cursors
+        else len(transcript.messages),
         revision = transcript.revision,
     )
     if pending:
@@ -397,31 +759,112 @@ def _import_session(source: Source, path: Path, project_id: str, summary: Import
     return True
 
 
-def _import_project(
-    source: Source, project: SourceProject, summary: ImportSummary, now_ms: int
-) -> None:
-    project_id = project_id_for(source, project.slug)
-    existing = studio_db.get_chat_project(project_id) or {}
-    studio_db.upsert_chat_project(
-        {
-            "id": project_id,
-            "name": existing.get("name") or f"{source.label} · {project.name}",
-            "instructions": existing.get("instructions") or "",
-            "archived": bool(existing.get("archived")),
-            "createdAt": existing.get("createdAt") or now_ms,
-            "updatedAt": existing.get("updatedAt") or now_ms,
-        }
+# {source: {file: (what its last pass depended on, imported, skipped)}}; guarded by sync._lock.
+_SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
+
+
+@dataclass
+class _Settled:
+    before: dict[Path, tuple[tuple, bool, int]]
+    chats: dict[str, int]
+    marks: dict[str, tuple[int, str]]
+    now: dict[Path, tuple[tuple, bool, int]] = field(default_factory = dict)
+    # Chats this sync has already read a file into, so ``chats`` may be out of date for them.
+    touched: set[str] = field(default_factory = set)
+
+
+def _import_session_if_changed(
+    source: Source,
+    path: Path,
+    project_id: Optional[str],
+    summary: ImportSummary,
+    moved_from: Optional[str],
+    settled: _Settled,
+) -> bool:
+    # Read before the files are: a write during the pass then differs from what is remembered.
+    files = source.stamp(path)
+    session_id = source.session_id(path)
+    thread_id = thread_id_for(source, session_id)
+    stored = (settled.chats.get(thread_id), settled.marks.get(session_id))
+    key = (files, project_id, moved_from, stored)
+    last = settled.before.get(path)
+    if files and last and last[0] == key and thread_id not in settled.touched:
+        settled.now[path] = last
+        summary.skipped += last[2]
+        return last[1]
+    settled.touched.add(thread_id)
+    skipped, counts = summary.skipped, (summary.messages, len(summary.warnings))
+    imported = _import_session(source, path, project_id, summary, moved_from)
+    if files and counts == (summary.messages, len(summary.warnings)):
+        settled.now[path] = (key, imported, summary.skipped - skipped)
+    return imported
+
+
+def _all_filed(source: Source, project: SourceProject) -> bool:
+    return not project.moved_from and all(
+        studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
+        for path in project.sessions
     )
+
+
+def _import_project(
+    source: Source,
+    project: SourceProject,
+    summary: ImportSummary,
+    now_ms: int,
+    indexing: threading.Semaphore,
+    settled: Optional[_Settled] = None,
+) -> None:
+    if project.slug is None:
+        project_id, existing = None, {}
+    else:
+        project_id = project_id_for(source, project.slug)
+        existing = studio_db.get_chat_project(project_id) or {}
+    if project_id and (existing or not _all_filed(source, project)):
+        prefix = f"{source.label} · " if source.prefix_projects else ""
+        name = existing.get("name")
+        if not name or (project.legacy_name and name == f"{prefix}{project.legacy_name}"):
+            name = f"{prefix}{project.name}"
+        studio_db.upsert_chat_project(
+            {
+                "id": project_id,
+                "name": name,
+                "instructions": existing.get("instructions") or project.instructions,
+                "archived": bool(existing.get("archived")) if existing else project.archived,
+                "memoryMode": project.memory_mode,
+                "createdAt": existing.get("createdAt") or now_ms,
+                "updatedAt": existing.get("updatedAt") or now_ms,
+            }
+        )
+    else:
+        project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
+    changed = {}
     for path in project.sessions:
+        new_chats, messages = summary.new_chats, summary.messages
+        moved_from = project.moved_from.get(path)
+        if moved_from is not None:
+            moved_from = project_id_for(source, moved_from)
         try:
-            imported += _import_session(source, path, project_id, summary)
+            if settled is None:
+                imported += _import_session(source, path, project_id, summary, moved_from)
+            else:
+                imported += _import_session_if_changed(
+                    source, path, project_id, summary, moved_from, settled
+                )
         except sqlite3.Error:
             raise  # storage failure, not a corrupt file
         except Exception as exc:
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
-    if studio_db.list_chat_threads(project_id = project_id):
+        if (summary.new_chats, summary.messages) != (new_chats, messages):
+            changed[path] = summary.new_chats > new_chats
+    if changed and source.copy_documents:
+        new_project = bool(project_id) and not existing
+        source.copy_documents(project, new_project, changed, summary, indexing)
+    if project_id is None:
+        summary.chats += imported
+    elif studio_db.list_chat_threads(project_id = project_id):
         # updatedAt only moves when something landed, so a no-op click does not re-sort the sidebar.
         if (summary.new_chats, summary.messages) != before:
             studio_db.update_chat_project(project_id, {"updatedAt": now_ms})
@@ -431,19 +874,72 @@ def _import_project(
         studio_db.delete_chat_project(project_id)
 
 
-def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
+def _drop_emptied_projects(project_ids: set[str]) -> None:
+    for project_id in sorted(project_ids):
+        project = studio_db.get_chat_project(project_id)
+        if (
+            project
+            and not (project.get("instructions") or "").strip()
+            and not studio_db.list_chat_threads(project_id = project_id)
+        ):
+            studio_db.delete_chat_project(project_id)
+
+
+def project_key(project: SourceProject) -> str:
+    """How the review list and stored selection name a project; "" is Recents."""
+    return project.slug or ""
+
+
+def _imported_elsewhere(source: Source, automatic: bool) -> set[str]:
+    from core.external_import import t3code
+    try:
+        return t3code.imported_elsewhere(source, automatic)
+    except (OSError, sqlite3.Error):
+        return set()
+
+
+def run_import(
+    source: Source,
+    *,
+    home: Optional[Path] = None,
+    exclude: frozenset[str] = frozenset(),
+    lift_tombstones: bool = True,
+    skip_unchanged: bool = False,
+) -> ImportSummary:
     summary = ImportSummary()
+    before = _SETTLED.pop(source.key, {})
+    settled = None
+    if skip_unchanged and source.stamp:
+        settled = _Settled(before, *studio_db.get_external_import_states(source.key))
     now_ms = int(time.time() * 1000)
-    projects = source.list_projects(source.home(home))
+    projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
-    if not studio_db.list_chat_threads():
+    if lift_tombstones and not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(
             thread_id_for(source, source.session_id(p))
             for project in projects
             for p in project.sessions
         )
-    for project in projects:
-        _import_project(source, project, summary, now_ms)
+    if home is None and (twins := _imported_elsewhere(source, automatic = not lift_tombstones)):
+        for project in projects:
+            project.sessions = [p for p in project.sessions if source.session_id(p) not in twins]
+        projects = [p for p in projects if p.sessions]
+    indexing = threading.Semaphore(0)
+    try:
+        for project in projects:
+            _import_project(source, project, summary, now_ms, indexing, settled)
+    finally:
+        indexing.release(2)
+    if settled is not None:
+        _SETTLED[source.key] = settled.now
+    _drop_emptied_projects(
+        {
+            project_id_for(source, slug)
+            for project in projects
+            for slug in project.moved_from.values()
+        }
+        - {project_id_for(source, project.slug) for project in projects if project.slug is not None}
+    )
     logger.info(
         "external_import_finished",
         source = source.key,
@@ -457,5 +953,76 @@ def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
 
 
 def sources() -> dict[str, Source]:
-    from core.external_import import claude, codex, cursor
-    return {"cursor": cursor.SOURCE, "claude": claude.SOURCE, "codex": codex.SOURCE}
+    from core.external_import import (
+        claude,
+        codex,
+        cursor,
+        dsh,
+        gemini,
+        hermes,
+        lmstudio,
+        ollama,
+        opencode,
+        pi,
+        strata,
+        t3code,
+        unsloth,
+    )
+    return {
+        source.key: source
+        for source in (
+            cursor.SOURCE,
+            claude.SOURCE,
+            codex.SOURCE,
+            opencode.SOURCE,
+            dsh.SOURCE,
+            lmstudio.SOURCE,
+            ollama.SOURCE,
+            strata.SOURCE,
+            t3code.SOURCE,
+            pi.SOURCE,
+            gemini.SOURCE,
+            hermes.SOURCE,
+            unsloth.SOURCE,
+        )
+    }
+
+
+def _open_read_only(path: Path) -> Optional[sqlite3.Connection]:
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri = True)
+    except sqlite3.Error:
+        return None
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+    except sqlite3.Error:
+        conn.close()
+        return None
+    return conn
+
+
+@contextmanager
+def read_only_db(path: Path) -> Iterator[sqlite3.Connection]:
+    """Another app's SQLite store, never written; copied if its WAL blocks read-only. Errors surface as OSError."""
+    with tempfile.TemporaryDirectory(prefix = "unsloth-import-") as scratch:
+        conn = _open_read_only(path)
+        if conn is None:
+            copy = Path(scratch) / path.name
+            for suffix in ("", "-wal"):
+                if Path(f"{path}{suffix}").is_file():
+                    shutil.copyfile(f"{path}{suffix}", f"{copy}{suffix}")
+            try:
+                conn = sqlite3.connect(copy)
+            except sqlite3.Error as exc:
+                raise OSError(f"{path.name} could not be opened ({exc})") from exc
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        except sqlite3.Error as exc:
+            raise OSError(f"{path.name} could not be read ({exc})") from exc
+        finally:
+            conn.close()
+
+
+def table_names(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}

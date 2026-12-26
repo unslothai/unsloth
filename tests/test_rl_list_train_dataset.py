@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 1.10+ rejects a plain list train_dataset, which every vision notebook passes
-(list of PIL conversations + skip_prepare_dataset=True). The compiled SFT / GRPO / RLOO
-trainers must accept it again, while DPO / KTO / Reward keep TRL's check."""
+"""TRL 1.10+ rejects the plain list train_dataset that vision notebooks pass; DPO/KTO/Reward keep the check."""
 
 import ast
+import dis
 import importlib.util
-import inspect
 import re
 import sys
 import textwrap
@@ -184,7 +182,10 @@ def test_matches_installed_trl():
         if "unsloth" in sys.modules:
             compiled = [c for c in getattr(trl, name).__mro__ if c.__name__ == f"_Unsloth{name}"]
             assert compiled, name
-            assert widened in inspect.getsource(compiled[0].__init__), name
+            # The loaded code, not its source: another process may have written the generated file again since.
+            code = dis.get_instructions(compiled[0].__init__)
+            loads = [i.argval for i in code if i.opname == "LOAD_GLOBAL"]
+            assert ("list", "tuple") in zip(loads, loads[1:]), name
     if checked == 0:
         pytest.skip(
             reason = f"trl {trl.__version__} predates the 1.10 train_dataset type check, nothing to widen"

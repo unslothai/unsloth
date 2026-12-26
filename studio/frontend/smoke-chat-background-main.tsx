@@ -80,11 +80,11 @@ function App() {
             <main data-slot="sidebar-inset" className="relative h-full" style={{marginLeft: sidebar ? 160 : 0}}>
             {otherPage && <div className="absolute inset-0 z-40 p-16"><h1>Model hub</h1><div className="mt-4 rounded-xl bg-card p-6">Models and downloads</div></div>}
             <div style={{visibility: otherPage ? "hidden" : "visible"}} className="h-full">
-            <div data-side-panel-inset="" className="absolute inset-x-0 top-[var(--studio-content-top-inset,0px)] z-40 flex h-12 items-center justify-between bg-background px-3">
+            <div data-side-panel-inset="" className="absolute inset-x-0 top-[var(--studio-content-top-inset,0px)] z-40 flex h-12 items-center justify-between px-3">
               <div data-wallpaper-chrome-controls="" className="p-2 text-xs">Select model</div>
               <div data-wallpaper-chrome-controls="" className="p-2 text-xs">Search · Browser</div>
             </div>
-            <div data-side-panel-inset="" className="chat-header-fade pointer-events-none absolute inset-x-0 top-[calc(var(--studio-content-top-inset,0px)+48px)] z-20 h-6 bg-gradient-to-b from-background to-transparent" />
+            <div data-side-panel-inset="" className="chat-header-fade pointer-events-none absolute inset-x-0 top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]" />
             <div className="aui-thread-root relative h-full">
               <div className="aui-thread-viewport h-full p-8">
                 {!conversation && <WelcomeFlag />}

@@ -1,23 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update status for browser-served Studio: no network at import or from /api/health; the PyPI check
-is lazy, cached, and only for PyPI-managed installs."""
+"""No network at import or from /api/health."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 from packaging.version import InvalidVersion, Version
+
+from utils.docker_data import lost_with_container, volume_is_mounted
 
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
@@ -30,6 +33,8 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_UPDATE_CHECK"
 FAKE_UPDATE_ENV_VAR = "UNSLOTH_STUDIO_FAKE_UPDATE"
 
 LOCAL_INSTALL_SOURCES = {"editable", "local_path", "vcs", "local_repo"}
+DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+DOCKER_UPDATER = "unsloth-studio-update"
 
 
 @dataclass(frozen = True)
@@ -49,15 +54,6 @@ class _LatestVersionCacheEntry:
 _cache_condition = threading.Condition()
 _latest_version_cache: _LatestVersionCacheEntry | None = None
 _latest_version_fetching = False
-
-
-def reset_update_status_cache() -> None:
-    """Clear the in-process PyPI cache. Intended for tests."""
-    global _latest_version_cache, _latest_version_fetching
-    with _cache_condition:
-        _latest_version_cache = None
-        _latest_version_fetching = False
-        _cache_condition.notify_all()
 
 
 _INSTALL_SOURCE_METADATA_FILES = (
@@ -95,6 +91,8 @@ def _install_source_memo_key(dist: Any) -> tuple[Any, ...] | None:
 
 def detect_install_source() -> str:
     """Coarse source, no local paths; PEP 610 local/vcs metadata wins; legacy installs are local only outside site-packages/dist-packages and in a Git checkout."""
+    if _docker_image():
+        return "docker"
     try:
         dist = distribution(PACKAGE_NAME)
     except PackageNotFoundError:
@@ -147,12 +145,88 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     elif install_source == "unknown":
         reason = "unknown_source"
 
-    return _status_response(
+    status = _status_response(
         current_version = current_version,
         latest_version = None,
         install_source = install_source,
         reason = reason,
     )
+    if install_source == "docker":
+        status["docker_image"] = _docker_image()
+        status["docker_updater"] = shutil.which(DOCKER_UPDATER) is not None
+        status.update(_docker_ephemeral_data())
+    return status
+
+
+def _project_folders() -> list[Path]:
+    from utils.paths.storage_roots import shared_project_workspaces_root
+    from utils.account_context import is_owner_context
+    from utils.project_workspace_settings import owner_project_workspaces_roots
+
+    roots = [shared_project_workspaces_root()]
+    try:
+        # The owner's own choice of folder is not for other accounts to see.
+        roots.extend(owner_project_workspaces_roots() if is_owner_context() else ())
+    except Exception:  # noqa: BLE001
+        pass
+    return [root for i, root in enumerate(roots) if not any(map(root.is_relative_to, roots[:i]))]
+
+
+def _docker_ephemeral_data() -> dict[str, Any]:
+    from hub.services.models.local_inventory import run_custom_folder_bounded_sync
+    from utils.paths import studio_root
+
+    home = studio_root()
+    lost = lost_with_container(str(home))
+
+    def outside(folder: Path) -> "str | None":
+        if not lost or not folder.is_dir() or folder.resolve().is_relative_to(home.resolve()):
+            return None
+        return str(folder) if lost_with_container(str(folder)) else None
+
+    return {
+        "docker_ephemeral_home": str(home) if lost else None,
+        # A container of an image from before these moved into the home still has them outside.
+        "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
+        "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
+        "docker_model_volumes": run_custom_folder_bounded_sync(
+            "docker-model-volumes", docker_model_volumes
+        )
+        or [],
+    }
+
+
+def docker_model_volumes() -> list[str]:
+    from utils.account_context import is_owner_context
+    from utils.hf_cache_settings import get_hf_cache_paths, known_hf_hub_caches
+    from utils.paths import studio_root
+
+    home = studio_root().resolve()
+    home_lost = lost_with_container(str(home))
+    active = get_hf_cache_paths().hub_cache
+    hubs = [active]
+    if is_owner_context():
+        for hub in known_hf_hub_caches():
+            try:
+                if hub != active and any(hub.glob("models--*")):
+                    hubs.append(hub)
+            except OSError:
+                continue
+    lost = [
+        hub
+        for hub in hubs
+        if lost_with_container(str(hub)) and not (home_lost and hub.resolve().is_relative_to(home))
+    ]
+    names = (f"unsloth-models-{n}" if n > 1 else "unsloth-models" for n in count(1))
+    free = (name for name in names if not volume_is_mounted(name))
+    return [f"{name}:{hub}" for hub, name in zip(lost, free)]
+
+
+def _docker_image() -> str | None:
+    try:
+        return DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _is_version(value: str) -> bool:

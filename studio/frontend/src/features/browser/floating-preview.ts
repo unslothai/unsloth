@@ -22,9 +22,7 @@ const STORAGE_KEY = "unsloth_browser_floating_preview";
 const EDGE_GAP = 12;
 const MIN_WIDTH = 260;
 const MIN_HEIGHT = 180;
-// A drop this close to the right edge stays anchored there as the chat resizes.
 const RIGHT_SNAP_PX = 16;
-// The page keeps a layout at least this wide however small the preview gets.
 const MIN_LAYOUT_WIDTH = 480;
 const FRAME_PX = 2;
 
@@ -49,7 +47,6 @@ type Box = { left: number; top: number; width: number; height: number };
 type Room = Box & { headerGap: number };
 
 let geometry: Geometry | null = null;
-// The page's side-pane layout width, shown scaled down.
 let layoutWidth: number | null = null;
 
 function finite(value: unknown): value is number {
@@ -98,7 +95,6 @@ function writeGeometry(next: Geometry): void {
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
 
-/** Room is the whole chat, header included; headerGap places the window below header controls. */
 function roomFor(surface: HTMLElement): Room | null {
   const split = surface.closest<HTMLElement>(".chat-artifact-split");
   if (!split) return null;
@@ -190,7 +186,7 @@ function paint(surface: HTMLElement, box: Box): void {
   surface.style.setProperty(FLOATING_SCALE_VAR, String(scaleFor(box)));
 }
 
-// Not transform: React owns it on the surface, and a drag's own is cleared when it ends.
+// Not transform: React owns it on the surface, and a drag's own transform is cleared when the drag ends.
 const PLACED_PROPERTIES = [
   "position",
   "left",
@@ -199,7 +195,7 @@ const PLACED_PROPERTIES = [
   "height",
   FLOATING_SCALE_VAR,
 ] as const;
-// Below this a press is a click (a double-click docks), not a drag.
+const ROOM_SIDES = ["left", "top", "width", "height"] as const;
 const DRAG_SLOP_PX = 3;
 
 export function floatSurface(surface: HTMLElement): () => void {
@@ -207,7 +203,7 @@ export function floatSurface(surface: HTMLElement): () => void {
     surface.style.getPropertyValue(name),
   );
   const split = surface.closest<HTMLElement>(".chat-artifact-split");
-  // Measured before it floats: still the side pane's width, or about none when it opens floating.
+  // Measured before floating: side-pane width, or about none if it opens floating.
   const docked = surface.getBoundingClientRect().width;
   const splitWidth = split?.getBoundingClientRect().width ?? 0;
   layoutWidth = Math.round(
@@ -280,7 +276,9 @@ const CURSORS: Record<FloatingEdge, string> = {
 const announceMove = () => window.dispatchEvent(new Event(FLOATING_MOVE_EVENT));
 export const announceGrab = () => window.dispatchEvent(new Event(FLOATING_PRESS_EVENT));
 
-/** A move rides a transform and a resize only rescales, once per frame; a sheet keeps the page's frame off the pointer. */
+let dragged = false;
+export const lastPressDragged = () => dragged;
+
 export function startFloatingGesture(
   event: ReactPointerEvent<HTMLElement>,
   edge: FloatingEdge,
@@ -305,10 +303,12 @@ export function startFloatingGesture(
   const startY = event.clientY;
   let latest = start;
   let frame = 0;
-  // Only on the first real move: from the press it would take the double-click.
-  // `[data-slot$="-overlay"]`: native-view.ts treats it as covering the page, so input stays here.
+  // Added on first real move to keep double-click; native-view.ts treats -overlay slots as covering the page.
   let sheet: HTMLElement | null = null;
+  let cancelled = false;
+  dragged = false;
   const begin = () => {
+    dragged = true;
     sheet = document.createElement("div");
     sheet.setAttribute("data-slot", "browser-floating-drag-overlay");
     sheet.setAttribute("aria-hidden", "true");
@@ -356,16 +356,29 @@ export function startFloatingGesture(
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", finish);
     window.removeEventListener("pointercancel", finish);
+    window.removeEventListener("keydown", escape, true);
     cancelAnimationFrame(frame);
     if (!sheet) return;
     sheet.remove();
     surface.removeAttribute("data-floating-gesture");
     if (edge === "move") surface.style.transform = "none";
     if (!floating()) return;
-    paint(surface, latest);
-    writeGeometry(intentOf(room, latest));
+    const now = roomFor(surface) ?? room;
+    const fits = ROOM_SIDES.every((side) => now[side] === room[side]);
+    if (cancelled) latest = start;
+    const intent = intentOf(room, latest);
+    paint(surface, fits ? latest : boxIn(now, intent));
+    if (!cancelled) writeGeometry(intent);
     announceMove();
   };
+  const escape = (key: KeyboardEvent) => {
+    if (key.key !== "Escape" || !sheet) return;
+    key.preventDefault();
+    key.stopPropagation();
+    cancelled = true;
+    finish();
+  };
+  window.addEventListener("keydown", escape, true);
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", finish);
   window.addEventListener("pointercancel", finish);

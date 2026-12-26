@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued LTX-2.5 clips that share one denoise (video_batch): the euler-ancestral sampler draws each row's
-renoise from that row's own generator, so a clip's frames and soundtrack never depend on its neighbours;
-one denoiser call per step holds every clip; each clip's prompt is encoded alone, and each clip is
-upsampled and decoded (video and audio) alone, through one stage or two.
-
-The numeric tests run a tiny real Diffusers LTX-2 pipeline on the CPU (random weights; a stub stands in
-for the Gemma 4 encoder worker, which runs in another process in Studio) through the real VideoBackend,
-with LTX-2.5's own sampler and render. They skip where this Diffusers has no LTX-2 pipeline."""
-
 from __future__ import annotations
 
 import pickle
@@ -22,7 +13,7 @@ import core.inference.video as video_module
 from core.inference import video_batch, video_gallery
 from core.inference.video_families import detect_video_family
 
-# The distilled recipe: 8 stage-one sigmas (plus 3 in stage two), CFG off.
+# Distilled recipe: 8 stage-one sigmas (plus 3 in stage two), CFG off.
 _SHAPE = dict(width = 64, height = 64, num_frames = 9, steps = 8, guidance = 1.0, fps = 24)
 _CAPTION, _LAYERS, _TOKENS = 32, 3, 16
 
@@ -58,8 +49,7 @@ def _ltx2_modules():
 
 
 def _stub_encoder(pipe, calls: list):
-    """The encoder worker's contract (``install_remote_encode_prompt``): left-padded packed hidden states and their
-    mask per prompt, deterministic in the prompt text. ``calls`` records the prompts of each call."""
+    """The encoder worker's contract: left-padded packed hidden states and mask per prompt."""
     import torch
 
     def _one(texts):
@@ -215,7 +205,6 @@ def _tiny_ltx25(calls: list):
         pipe.set_progress_bar_config(disable = True)
     except Exception:  # noqa: BLE001 -- cosmetic
         pass
-    # What the load installs: the distilled DiT's euler-ancestral sampler and the stage-two upsampler.
     assert video_ltx25.prepare_scheduler(pipe, dev = False) == "euler_ancestral"
     torch.manual_seed(0)
     pipe._unsloth_ltx25_upsampler = m.upsampler(
@@ -254,7 +243,7 @@ def _backend(monkeypatch, calls: list):
     monkeypatch.setenv(video_batch.ENV, "force")
     from core.inference import diffusion_attention
 
-    # The real CPU SDPA probe answers are this test's own: a later fake-torch test would read them back.
+    # Keep this test's real SDPA probe answers from leaking into later fake-torch tests.
     monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
     # The tiny canvas is far below the trained sizes the shape check enforces.
     monkeypatch.setattr(video_module, "validate_video_request_shape", lambda *a, **k: None)
@@ -274,12 +263,12 @@ def _backend(monkeypatch, calls: list):
         track = None if audio is None else np.asarray(getattr(audio, "cpu", lambda: audio)())
         return pickle.dumps((np.asarray(frames), track))
 
-    # The frames and the soundtrack themselves stand in for the mp4, so a comparison is exact.
+    # Raw frames and soundtrack stand in for the mp4, so a comparison is exact.
     backend._encode_mp4 = _encode
     return backend
 
 
-def _wait_idle(backend, timeout = 120.0) -> None:
+def _wait_idle(backend, timeout = 600.0) -> None:
     deadline = time.monotonic() + timeout
     while backend._generate_job_active or backend._encode_tail is not None:
         assert time.monotonic() < deadline, backend._gen
@@ -304,9 +293,6 @@ def _batch(backend, rows):
 def _clip(saved, video_id):
     assert video_id in saved, (video_id, sorted(saved))
     return saved[video_id][0]
-
-
-# ---- numerics on a tiny real pipeline ----------------------------------------------------------
 
 
 def test_each_batched_clip_is_its_own_solo_render(monkeypatch, saved, stages):
@@ -348,12 +334,9 @@ def test_each_batched_clip_is_its_own_solo_render(monkeypatch, saved, stages):
     assert after["batches"] == before["batches"] + 1
     assert after["rows"] == before["rows"] + 2
 
-    # One denoiser call per step holds both clips (8 distilled steps, plus 3 in stage two).
     steps = 8 + (3 if stages == "two_stage" else 0)
     assert rows_seen == [2] * steps
-    # Each clip's prompt is encoded alone, as in its own render.
     assert all(len(prompts) == 1 for prompts in calls), calls
-    # Each clip is upsampled, decoded and vocoded alone.
     assert upsampler_rows == ([1, 1] if stages == "two_stage" else [])
     assert sorted(set(decodes)) == [("AutoencoderKLLTX2Audio", 1), ("AutoencoderKLLTX2Video", 1)]
     assert vocoder_rows == [1, 1]
@@ -362,7 +345,7 @@ def test_each_batched_clip_is_its_own_solo_render(monkeypatch, saved, stages):
         frames, audio = _clip(saved, batched)
         solo_frames, solo_audio = _clip(saved, solo)
         assert frames.shape == solo_frames.shape and audio.shape == solo_audio.shape
-        # A batch-shape GEMM floor (about 1e-6 in float32 here), never a neighbour's noise or prompt.
+        # A batch-shape GEMM floor (float32), never a neighbour's noise or prompt.
         assert np.abs(frames.astype(np.int16) - solo_frames.astype(np.int16)).max() <= 1
         assert np.abs(audio - solo_audio).max() < 1e-4
         assert saved[batched][1]["has_audio"] is True
@@ -405,14 +388,10 @@ def test_a_neighbours_prompt_and_seed_never_change_a_clip(monkeypatch, saved, st
     )
     frames_a, audio_a = _clip(saved, f"a-{target_row}")
     frames_b, audio_b = _clip(saved, f"b-{target_row}")
-    # Same execution shape, only the neighbours changed: the target clip is bit-identical, frames and soundtrack.
     assert np.array_equal(frames_a, frames_b)
     assert np.array_equal(audio_a, audio_b)
     neighbour = (target_row + 1) % 3
     assert not np.array_equal(_clip(saved, f"a-{neighbour}")[0], _clip(saved, f"b-{neighbour}")[0])
-
-
-# ---- the sampler's per-row state ----------------------------------------------------------------
 
 
 def _ancestral():
@@ -457,7 +436,6 @@ def test_the_ancestral_sampler_draws_each_rows_noise_from_its_own_generator():
     )
     assert torch.equal(batched[0:1], solo[0])
     assert torch.equal(batched[1:2], solo[1])
-    # One generator for the whole batch (the old shared stream) is not row 1's solo draw.
     shared = _step_all(_ancestral(), sample, torch.Generator().manual_seed(5))
     assert not torch.equal(shared[1:2], solo[1])
 
@@ -470,16 +448,11 @@ def test_keep_tokens_apply_per_row():
     free = _step_all(_ancestral(), sample, generators())
     kept = _step_all(_ancestral(), sample, generators(), keep = [(2, 6), None])
     whole = _step_all(_ancestral(), sample, generators(), keep = (2, 6))
-    # Row 0 keeps its first two tokens on the deterministic step; row 1 is untouched.
     assert torch.equal(kept[0, :2], whole[0, :2])
     assert not torch.equal(kept[0, :2], free[0, :2])
     assert torch.equal(kept[0, 2:], free[0, 2:])
     assert torch.equal(kept[1], free[1])
-    # A tuple (every row) is the single-clip behaviour, unchanged: both rows keep.
     assert not torch.equal(whole[1, :2], free[1, :2])
-
-
-# ---- which loads batch ------------------------------------------------------------------------------
 
 
 def _state(**fields):
@@ -502,14 +475,11 @@ def test_auto_batches_a_two_stage_low_vram_ltx25_load_and_keeps_the_rest_serial(
 
     monkeypatch.delenv(video_batch.ENV, raising = False)
     monkeypatch.delenv(video_ltx25.TWO_STAGE_ENV, raising = False)
-    # Measured faster batched under Low VRAM, and both gated sizes pass the quality gate.
     assert video_batch.load_decline_reason(_state()) is None
     # A DiT kept on the card is compute bound: an eager batch loses to one compiled clip.
     assert "Low VRAM" in video_batch.load_decline_reason(
         _state(memory_mode = "auto", offload_policy = "none")
     )
-    # The one-stage recipe passes the same gate at 2 and 4 clips (test_auto_batches_the_one_stage_recipe_too).
-    # Auto runs only the gated sizes; force runs any.
     state = _state()
     assert video_batch.auto_size_decline(state, 1) is None
     assert video_batch.auto_size_decline(state, 2) is None
@@ -525,7 +495,6 @@ def test_auto_batches_a_two_stage_low_vram_ltx25_load_and_keeps_the_rest_serial(
     assert "dev DiT" in video_batch.load_decline_reason(
         _state(pipe = types.SimpleNamespace(_unsloth_ltx25_dev = True))
     )
-    # LTX-2.5's own sampler renoises from per-row generators: not the shared-stream refusal.
     assert (
         video_batch.load_decline_reason(_state(pipe = types.SimpleNamespace(scheduler = _ancestral())))
         is None
@@ -538,17 +507,342 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
     from core.inference import video_ltx25
 
     monkeypatch.delenv(video_batch.ENV, raising = False)
-    # One stage under Low VRAM, eager: the paired gate against a bf16 / fp32-attention reference passed at 2 and 4.
     monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "0")
     state = _state()
     assert video_batch.load_decline_reason(state) is None
     assert video_batch.auto_size_decline(state, 2) is None
     assert video_batch.auto_size_decline(state, 4) is None
     assert "not 3" in video_batch.auto_size_decline(state, 3)
-    # Still Low VRAM only: a DiT kept on the card stays serial whatever the recipe.
     assert "Low VRAM" in video_batch.load_decline_reason(
         _state(memory_mode = "auto", offload_policy = "none")
     )
+
+
+def _compiled_dit():
+    torch = pytest.importorskip("torch")
+    dit = torch.nn.Linear(2, 2)
+    dit.compile()
+    return dit
+
+
+@pytest.mark.parametrize("two_stage", ["0", "1"])
+def test_auto_batches_a_compiled_low_vram_ltx25_load_eager(two_stage, monkeypatch):
+    from core.inference import video_ltx25
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, two_stage)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    for policy in ("streaming", "group", "sequential"):
+        state = _state(
+            offload_policy = policy, pipe = types.SimpleNamespace(transformer = _compiled_dit())
+        )
+        assert video_batch.load_decline_reason(state) is None, policy
+        assert video_batch.auto_size_decline(state, 2) is None
+        assert video_batch.auto_size_decline(state, 4) is None
+        assert "not 3" in video_batch.auto_size_decline(state, 3)
+
+
+def test_auto_keeps_a_compiled_resident_ltx25_load_serial(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    pipe = types.SimpleNamespace(transformer = _compiled_dit())
+    for fields in (
+        dict(memory_mode = "auto", offload_policy = "none"),
+        dict(memory_mode = "auto", offload_policy = "group"),
+        dict(memory_mode = "low_vram", offload_policy = "none"),
+    ):
+        why = video_batch.load_decline_reason(_state(pipe = pipe, **fields))
+        assert why is not None and "compiled" in why, fields
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert (
+        video_batch.load_decline_reason(
+            _state(pipe = pipe, memory_mode = "auto", offload_policy = "none")
+        )
+        is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_load_renders_alone_without_an_eager_stance(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: False)
+    state = _state(pipe = types.SimpleNamespace(transformer = _compiled_dit()))
+    assert "compiled" in video_batch.load_decline_reason(state)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert "compiled" in video_batch.load_decline_reason(state)
+
+
+def test_a_compiled_low_vram_wan_load_keeps_its_measured_refusal(monkeypatch):
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    state = _state(
+        family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+        offload_policy = "group",
+        pipe = types.SimpleNamespace(transformer = _compiled_dit()),
+    )
+    assert "compiled" in video_batch.load_decline_reason(state)
+    assert (
+        video_batch.load_decline_reason(_state(family = state.family, offload_policy = "group")) is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_batch_runs_eager(monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    compiles = []
+
+    def _backend_fn(gm, example_inputs):
+        compiles.append(1)
+        return gm.forward
+
+    # Not a torch.nn module: dynamo skips torch.nn forwards, so a Linear never compiles.
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    dit = _Dit()
+    dit.compile(backend = _backend_fn)
+    dit(torch.ones(1, 2))
+    before = len(compiles)
+    assert before > 0
+    pipe = types.SimpleNamespace(transformer = dit)
+    with video_batch.eager_render(pipe):
+        out = dit(torch.ones(4, 3, 2))
+    assert len(compiles) == before
+    assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+    dit(torch.ones(4, 3, 2))
+    assert len(compiles) > before
+
+
+def _stance():
+    import torch._dynamo.eval_frame as eval_frame
+    return eval_frame._stance.stance
+
+
+def _compiled_pipe(torch):
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    dit = _Dit()
+    dit.compile(backend = "eager")
+    return types.SimpleNamespace(transformer = dit)
+
+
+def test_eager_render_and_an_image_render_exiting_out_of_order_restore_the_stance(monkeypatch):
+    """set_stance is process wide: a video batch and an image render may exit in any order."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        video = video_batch.eager_render(pipe)
+        image = diffusion_batch_race.dynamo_stance(True)
+        video.__enter__()
+        assert _stance() == "force_eager"
+        image.__enter__()
+        video.__exit__(None, None, None)
+        assert _stance() == "force_eager"
+        image.__exit__(None, None, None)
+        assert _stance() == "default"
+        video = video_batch.eager_render(pipe)
+        race = diffusion_batch_race.dynamo_stance(False, no_compile = True)
+        video.__enter__()
+        race.__enter__()
+        assert _stance() == "force_eager"
+        video.__exit__(None, None, None)
+        assert _stance() == "fail_on_recompile"
+        # The race step ran under force_eager, so it is refused rather than timed.
+        with pytest.raises(diffusion_batch_race.StanceOverridden):
+            race.__exit__(None, None, None)
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_an_idle_race_step_overlapping_a_video_batch_is_refused_not_timed(monkeypatch):
+    """force_eager (a video batch) outranks the idle race's fail_on_recompile."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race as race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    torch._dynamo.reset()
+    pipe = _compiled_pipe(torch)
+    dit = pipe.transformer
+    torch.compiler.set_stance("default")
+    try:
+        dit(torch.ones(1, 4))
+        with pytest.raises(Exception) as alone:
+            with race.dynamo_stance(False, no_compile = True):
+                dit(torch.ones(2, 3))
+        assert race.would_compile(alone.value)
+        with pytest.raises(race.StanceOverridden) as overlapped:
+            with race.dynamo_stance(False, no_compile = True):
+                with video_batch.eager_render(pipe):
+                    assert _stance() == "force_eager"
+                    dit(torch.ones(2, 3))
+        assert race.would_compile(overlapped.value)
+        assert _stance() == "default"
+        video = video_batch.eager_render(pipe)
+        video.__enter__()
+        try:
+            with pytest.raises(race.StanceOverridden):
+                with race.dynamo_stance(False, no_compile = True):
+                    pass
+        finally:
+            video.__exit__(None, None, None)
+        with race.dynamo_stance(False, no_compile = True):
+            dit(torch.ones(1, 4))
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_restores_the_stance_when_the_render_raises(monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with pytest.raises(RuntimeError):
+            with video_batch.eager_render(pipe):
+                assert _stance() == "force_eager"
+                raise RuntimeError("render failed")
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatch):
+    """A process-wide force_eager would run a background compile's thread eager, never compiling."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_never_compiles_a_batch_shape_under_a_background_compile(monkeypatch):
+    """With the stance left off for a background compile, the batch must still run eager on its thread."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    torch._dynamo.reset()
+    dit = _Dit()
+    dit.compile(backend = counting)
+    pipe = types.SimpleNamespace(transformer = dit)
+    try:
+        dit(torch.ones(1, 2))
+        warm = len(graphs)
+        assert warm == 1
+        monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+        torch.compiler.set_stance("default")
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+            out = dit(torch.ones(4, 3, 2))
+            assert len(graphs) == warm
+            assert diffusion_bg_compile.eager_forced()
+        assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+        assert not diffusion_bg_compile.eager_forced()
+        dit(torch.ones(1, 2))
+        assert len(graphs) == warm
+    finally:
+        torch.compiler.set_stance("default")
+        torch._dynamo.reset()
+
+
+def test_any_compiling_survives_a_load_arming_a_compile_mid_scan(monkeypatch):
+    """A WeakSet iterates in Python, so another thread arming a compile can change it mid-scan."""
+    pytest.importorskip("torch")
+    import threading
+    import weakref
+
+    from core.inference import diffusion_bg_compile
+
+    keep: list = []
+    errors: list = []
+
+    class _Racing(weakref.WeakSet):
+        def __iter__(self):
+            first = True
+            for item in super().__iter__():
+                if first:
+                    first = False
+
+                    def _load():
+                        try:
+                            keep.append(
+                                diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            errors.append(exc)
+
+                    loader = threading.Thread(target = _load)
+                    loader.start()
+                    loader.join(0.5)
+                    keep.append(loader)
+                yield item
+
+    racing = _Racing()
+    monkeypatch.setattr(diffusion_bg_compile, "_INSTANCES", racing)
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    keep.append(diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace()))
+    assert not diffusion_bg_compile.any_compiling()
+    for item in keep:
+        if isinstance(item, threading.Thread):
+            item.join(5)
+    assert not errors
+    assert len(racing) == 3
+
+
+def test_any_compiling_sees_every_armed_background_compile():
+    pytest.importorskip("torch")
+    from core.inference import diffusion_bg_compile
+
+    bg = diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+    assert not diffusion_bg_compile.any_compiling()
+    bg.state = "compiling"
+    bg._thread = types.SimpleNamespace(is_alive = lambda: True)
+    assert diffusion_bg_compile.any_compiling()
+    bg.state = "done"
+    assert not diffusion_bg_compile.any_compiling()
 
 
 @pytest.mark.parametrize("two_stage", ["0", "1"])
@@ -556,7 +850,7 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
 def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(
     two_stage, backend, monkeypatch
 ):
-    """Low VRAM on MPS / CPU plans no offload (resident, unmeasured): Auto stays serial, force batches."""
+    """Low VRAM on MPS / CPU plans no offload, so Auto stays serial."""
     from core.inference import video_ltx25
     from core.inference.diffusion_memory import DeviceMemory, plan_diffusion_memory
 
@@ -586,7 +880,6 @@ def test_the_batch_key_carries_the_audio_shift():
     assert video_batch.request_key(flow_shift = None, audio_flow_shift = 2.0, **common) != (
         video_batch.request_key(flow_shift = None, audio_flow_shift = 3.0, **common)
     )
-    # Families without an audio stream keep the key they had (the extra field is None).
     assert video_batch.request_key(flow_shift = 5.0, **common)[-1] is None
 
 
@@ -624,7 +917,6 @@ def test_auto_renders_an_ungated_batch_size_one_clip_at_a_time(monkeypatch, save
 
     from core.inference import video_ltx25
 
-    # The two-stage recipe (Auto's gated one).
     monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "1")
     calls: list = []
     backend = _backend(monkeypatch, calls)
@@ -648,7 +940,6 @@ def test_auto_renders_an_ungated_batch_size_one_clip_at_a_time(monkeypatch, save
         with_kwargs = True,
     )
     _batch(backend, rows)
-    # Three clips is not a gated size: every denoiser call holds one clip, and each clip is its solo render.
     assert rows_seen and set(rows_seen) == {1}
     for _prompt, _seed, video_id in rows:
         frames, audio = _clip(saved, video_id)

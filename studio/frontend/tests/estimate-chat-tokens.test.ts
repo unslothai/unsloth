@@ -3,9 +3,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { deriveContextUsageBar } from "../src/features/chat/lib/context-usage-bar-state.ts";
 import type { MessageRecord } from "../src/features/chat/types.ts";
+import { audioPlayerTag } from "../src/features/chat/utils/audio-player-tag.ts";
 import {
   estimateContextUsage,
   estimateMessagesTokenCount,
@@ -66,7 +68,7 @@ test("an estimate without a window reads as approximate tokens", () => {
     promptTokens: 4100,
     completionTokens: 0,
     estimated: true,
-  });
+  }, enText);
   assert.ok(state);
   assert.equal(state.face, "~4.1k tokens");
   assert.equal(state.compactFace, "~4.1k");
@@ -76,12 +78,12 @@ test("an estimate without a window reads as approximate tokens", () => {
 });
 
 test("an estimate against a window gives a ratio but no limit advice", () => {
-  const state = deriveContextUsageBar({ used: 30000, total: 32768, estimated: true });
+  const state = deriveContextUsageBar({ used: 30000, total: 32768, estimated: true }, enText);
   assert.ok(state);
   assert.equal(state.face, "~30.0k / 32.8k");
   assert.equal(state.percent, (30000 / 32768) * 100);
   assert.equal(state.advice, "none");
-  const exact = deriveContextUsageBar({ used: 30000, total: 32768 });
+  const exact = deriveContextUsageBar({ used: 30000, total: 32768 }, enText);
   assert.equal(exact?.advice, "stops-at-limit");
 });
 
@@ -117,4 +119,18 @@ test("a retrieval result's source map feeds the citation card, not the model, so
   });
   assert.equal(estimateMessagesTokenCount([reply(`${"c".repeat(400)}\n__RAG_SOURCES__:${map}`)]), 100);
   assert.equal(estimateMessagesTokenCount([reply("c".repeat(400))]), 100);
+});
+
+test("a spoken reply's audio is played, not read by the model, so it is not counted", () => {
+  const reply: MessageRecord = {
+    id: "2",
+    threadId: "t",
+    role: "assistant",
+    content: [
+      { type: "text", text: "a".repeat(40) },
+      { type: "text", text: audioPlayerTag("A".repeat(64_000)) },
+    ],
+    createdAt: 2,
+  };
+  assert.equal(estimateMessagesTokenCount([reply]), 10);
 });

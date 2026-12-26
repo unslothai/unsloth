@@ -338,6 +338,12 @@ _ALIAS_INDEX = {
 _ORG_INDEX = {org.casefold(): target for org, target in _ORG_ALIASES.items()}
 
 
+def has_explicit_repo_alias(kind: str, repo: str) -> bool:
+    """Whether the adapter explicitly maps this repo to a different repo."""
+    key = repo.casefold()
+    return _ALIAS_INDEX[kind].get(key, repo).casefold() != key
+
+
 def upstream_id(kind: str, repo: str) -> str:
     hit = _ALIAS_INDEX[kind].get(repo.casefold())
     if hit is not None:
@@ -635,8 +641,7 @@ async def _file_entries(kind: str, repo: str, sha: str) -> list[dict]:
 
 @_cached(300)
 async def files(kind: str, repo: str, sha: str) -> dict[str, dict]:
-    """Every file at ``sha`` by path. The one place existence is decided: ModelScope
-    answers a missing file with a 500, not a 404."""
+    """The one place file existence is decided: ModelScope answers a missing file with 500, not 404."""
     found = {}
     for entry in await _file_entries(kind, repo, sha):
         path = entry.get("Path")
@@ -708,7 +713,13 @@ def branch_url(kind: str, repo: str, revision: str, path: str) -> str:
     return file_url(kind, repo, ref, path)
 
 
-SORTS = {"downloads": "downloads", "likes": "likes", "lastModified": "last_modified"}
+# createdAt: router.search re-sorts a last_modified window.
+SORTS = {
+    "downloads": "downloads",
+    "likes": "likes",
+    "lastModified": "last_modified",
+    "createdAt": "last_modified",
+}
 _EPOCH = "1970-01-01T00:00:00Z"
 
 

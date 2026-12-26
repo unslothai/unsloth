@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Disconnect watchers can survive cancel() in is_disconnected(), so bound teardown's wait."""
-
 import ast
 import asyncio
 import inspect
@@ -27,7 +25,7 @@ class _Closeable:
 
 
 def _bounded_stop(monkeypatch, collected):
-    """Keep the real bounded stop, record what it was handed, shorten its 5s default."""
+    """Shortens the real bounded stop's 5s default."""
     real_stop = inference_route._stop_local_disconnect_cancel_watcher
 
     def _stop(task, timeout_s = 0.05):
@@ -38,8 +36,6 @@ def _bounded_stop(monkeypatch, collected):
 
 
 def _swallowing_watcher(release, created):
-    """Fake watcher that swallows cancellation and records its own task so cleanup can still reach it."""
-
     async def _poll(*_args, **_kwargs):
         created.append(asyncio.current_task())
         while not release.is_set():
@@ -52,7 +48,7 @@ def _swallowing_watcher(release, created):
 
 
 async def _finished(coro, timeout_s = 5.0):
-    """Run coro to completion without cancelling it on timeout; report whether it ended."""
+    """Does not cancel coro on timeout."""
     task = asyncio.create_task(coro)
     done, _pending = await asyncio.wait({task}, timeout = timeout_s)
     return task, bool(done)
@@ -71,7 +67,6 @@ async def _release(release, tasks):
 
 
 def test_aclose_stream_resources_is_not_blocked_by_a_wedged_watcher(monkeypatch):
-    """_aclose_stream_resources runs in the stream's finally; it must stay bounded."""
     stopped = []
     _bounded_stop(monkeypatch, stopped)
 
@@ -105,7 +100,6 @@ def test_aclose_stream_resources_is_not_blocked_by_a_wedged_watcher(monkeypatch)
 
 
 def test_send_stream_preheader_finally_is_not_blocked_by_a_wedged_watcher(monkeypatch):
-    """The preheader finally runs on the success path too, before the first byte."""
     stopped = []
     _bounded_stop(monkeypatch, stopped)
 
@@ -154,8 +148,6 @@ def test_send_stream_preheader_finally_is_not_blocked_by_a_wedged_watcher(monkey
 
 
 def test_real_disconnect_watcher_can_survive_cancel_inside_is_disconnected():
-    """Real starlette watcher survives cancel() inside is_disconnected(); keep teardown bounded."""
-
     async def _survives_cancel_at(offset):
         parked = asyncio.Queue()
         release = asyncio.Event()
@@ -202,7 +194,7 @@ def test_real_disconnect_watcher_can_survive_cancel_inside_is_disconnected():
 
 @pytest.mark.parametrize("close", [True, False], ids = ["then_close", "then_cancel"])
 def test_disconnect_watcher_ends_on_cancel_while_client_is_connected(close):
-    """/cancel during prefill must close the upstream stream, not wait for a keepalive tick."""
+    """/cancel during prefill must close upstream without waiting for a keepalive."""
 
     class _Connected:
         async def is_disconnected(self):
@@ -241,7 +233,7 @@ def test_disconnect_watcher_ends_on_cancel_while_client_is_connected(close):
     ids = ["preheader_send", "non_streaming_post"],
 )
 def test_bounded_stop_ends_a_watcher_whose_first_cancel_was_swallowed(make_watcher):
-    """Real Starlette watchers must stop promptly even after swallowing cancel() (#11809)."""
+    """Watchers must stop promptly even after swallowing cancel() (#11809)."""
 
     async def _stop_at(offset, stop):
         parked = asyncio.Queue()
@@ -296,7 +288,6 @@ def test_bounded_stop_ends_a_watcher_whose_first_cancel_was_swallowed(make_watch
 
 
 def _blocks(tree):
-    """Every statement list in the tree, so ordering is checked within one scope."""
     for node in ast.walk(tree):
         for field in ("body", "orelse", "finalbody"):
             block = getattr(node, field, None)
@@ -305,7 +296,7 @@ def _blocks(tree):
 
 
 def _called_name(stmt):
-    """Structural match, so an enclosing try/finally does not match calls nested inside it."""
+    """Structural match, so an enclosing try does not match nested calls."""
     if not isinstance(stmt, ast.Expr):
         return None
     value = stmt.value
@@ -328,7 +319,7 @@ def _first_index(block, names):
     ["_openai_passthrough_stream_admitted", "_anthropic_passthrough_stream"],
 )
 def test_admission_is_released_after_the_upstream_stream_is_closed(func_name):
-    """Release the slot only after the upstream closes, or llama-server exceeds --parallel."""
+    """Releasing before the upstream closes lets llama-server exceed --parallel."""
     func = getattr(inference_route, func_name)
     tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
 
@@ -343,14 +334,13 @@ def test_admission_is_released_after_the_upstream_stream_is_closed(func_name):
             + "\n".join(ast.unparse(stmt) for stmt in block)
         )
 
-    # every close must sit under a finally that releases; checked by ancestry, not direct membership
+    # Check releasing finally blocks by ancestry, not direct membership.
     parents = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
 
     def _finally_releases(stmts):
-        """A release anywhere under the finally counts, including nested in another try."""
         for stmt in stmts:
             for node in ast.walk(stmt):
                 if isinstance(node, ast.Expr) and _called_name(node) == "_release_admission":
@@ -364,7 +354,7 @@ def test_admission_is_released_after_the_upstream_stream_is_closed(func_name):
             if (
                 isinstance(current, ast.Try)
                 and _finally_releases(current.finalbody)
-                # a teardown sitting *in* the releasing finally is not protected by it
+                # a teardown inside the releasing finally is not protected by it
                 and not any(seen is stmt for stmt in current.finalbody)
             ):
                 return True
@@ -386,7 +376,6 @@ def test_admission_is_released_after_the_upstream_stream_is_closed(func_name):
 
 
 def test_release_admission_exits_the_tracker_even_if_the_lease_release_raises():
-    """Both are process-wide; one failing must not strand the other."""
     exited = []
 
     class _Lease:

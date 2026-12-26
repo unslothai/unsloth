@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Bit-exact checks of unsloth.kernels.gguf_reference against gguf-py's numpy dequantizers."""
 
 import importlib.util
 import sys
@@ -14,7 +13,7 @@ _REF_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "kernels" / "gguf_
 
 
 def _load_reference():
-    # Load the file directly so the test does not need the full unsloth import (GPU checks).
+    # Load the file directly to avoid the full unsloth import.
     spec = importlib.util.spec_from_file_location("_unsloth_gguf_reference", _REF_PATH)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -58,7 +57,6 @@ def make_blocks(
     rng,
     sanitize = True,
 ):
-    """Random packed bytes (n_rows, row_bytes) for ggml type `name`, scales made finite if asked."""
     t = ref.GGML_TYPE_IDS[name]
     block, size = ref.GGML_BLOCK[t]
     n = n_rows * blocks_per_row
@@ -95,7 +93,7 @@ def make_blocks(
 
 
 def bitexact_mismatch(expected, got):
-    """Return (n_mismatch, max_abs_diff); NaNs equal NaNs, every other value compared by bits."""
+    """NaNs equal NaNs; every other value is compared by bits."""
     expected = torch.as_tensor(np.ascontiguousarray(expected)).to(torch.float32)
     got = got.to(torch.float32).cpu()
     assert expected.shape == got.shape, (expected.shape, got.shape)
@@ -173,6 +171,24 @@ def test_bf16_output_matches_cast(name):
 
 
 @pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
+def test_single_block_tensor(name):
+    # Base crashed on Q5_0 (qh at byte 2) and IQ3_XXS (scales at byte 66).
+    t = ref.GGML_TYPE_IDS[name]
+    block = ref.GGML_BLOCK[t][0]
+    rng = np.random.default_rng(11)
+    raw, (rows, cols) = make_blocks(name, 3, 1, rng)
+    many = ref.dequantize_gguf(torch.from_numpy(raw), t, (rows, cols))
+    for r in range(rows):
+        one = ref.dequantize_gguf(torch.from_numpy(raw[r : r + 1].copy()), t, (1, cols))
+        assert torch.equal(one.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
+        view = ref.dequantize_gguf(torch.from_numpy(raw)[r : r + 1], t, (1, cols))
+        assert torch.equal(view.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
+    if _oracle_supports(name):
+        n_bad, max_diff = bitexact_mismatch(_oracle(name, raw[:1].copy()), many[:1])
+        assert n_bad == 0, f"{name}: {n_bad} mismatches, max abs diff {max_diff}"
+
+
+@pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
 def test_3d_expert_layout(name):
     t = ref.GGML_TYPE_IDS[name]
     block = ref.GGML_BLOCK[t][0]
@@ -236,3 +252,16 @@ def test_chunked_path_matches(monkeypatch):
     monkeypatch.setattr(ref, "_CHUNK_ELEMS", 256 * 4)
     chunked = ref.dequantize_gguf(torch.from_numpy(raw), t, shape, dtype = torch.float32)
     assert torch.equal(full, chunked)
+
+
+@pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
+def test_decode_leaves_packed_bytes_unchanged(name):
+    # Decoders work in place on temporaries; the packed weight must never be written.
+    rng = np.random.default_rng(7)
+    block = ref.GGML_BLOCK[ref.GGML_TYPE_IDS[name]][0]
+    raw, shape = make_blocks(name, 4, 2 if block > 1 else 64, rng)
+    packed = torch.from_numpy(raw)
+    before = packed.clone()
+    for dtype in (torch.float32, torch.bfloat16):
+        ref.dequantize_gguf(packed, ref.GGML_TYPE_IDS[name], shape, dtype = dtype)
+        assert torch.equal(packed, before)

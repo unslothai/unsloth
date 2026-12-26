@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's group-offload helpers follow whichever wrapper-tensor API the installed diffusers has: the torchao-only
-helpers of diffusers <= 0.42, or the generic wrapper-subclass ones of huggingface/diffusers#15383."""
-
 import sys
 import types
 
@@ -17,6 +14,11 @@ from core.inference import diffusion_memory as mem  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
 
 two = pytest.importorskip("torch.testing._internal.two_tensor")
+
+HAS_WRAPPER_API = go_compat.is_legacy(go) or go_compat.is_generic(go)
+needs_wrapper_api = pytest.mark.skipif(
+    not HAS_WRAPPER_API, reason = "this diffusers has no wrapper-tensor group-offload API (< 0.40)"
+)
 
 
 def _int8_linear():
@@ -62,7 +64,12 @@ def _generic_go():
 
 
 def test_installed_diffusers_resolves_one_api():
-    """Every diffusers Studio supports has one of the two APIs; a third shape must fail here, not silently."""
+    if not HAS_WRAPPER_API:
+        assert go_compat.is_wrapper_fn(go) is None and go_compat.swap_fn(go) is None
+        assert not go_compat.wrapper_swap_supported(go)
+        assert pq.torchao_group_offload_supported() is False
+        assert mem.install_group_offload_torchao_swap_retry() is False
+        return
     assert go_compat.is_legacy(go) != go_compat.is_generic(go)
     assert callable(go_compat.is_wrapper_fn(go)) and callable(go_compat.swap_fn(go))
     assert callable(go_compat.restore_fn(go)) and callable(go_compat.record_stream_fn(go))
@@ -113,8 +120,9 @@ def test_no_group_offloading_api_resolves_nothing():
         go_compat.swap(None, None, ns)
 
 
+@needs_wrapper_api
 def test_torchao_streaming_capability_holds_on_the_installed_diffusers():
-    """diffusers main dropped _is_torchao_tensor: the old probe turned streamed INT8 / prequant off there."""
+    """diffusers main has no _is_torchao_tensor, so the capability probe must not rely on it."""
     assert pq.torchao_group_offload_supported() is True
 
 
@@ -131,8 +139,9 @@ def test_capability_probe_accepts_the_generic_api(monkeypatch):
     assert pq.torchao_group_offload_supported() is True
 
 
+@needs_wrapper_api
 def test_return_module_tensors_moves_torchao_inner_tensors():
-    """On diffusers main the old code took the .data path for an Int8Tensor and set_data raised."""
+    """On diffusers main, taking the .data path for an Int8Tensor makes set_data raise."""
     m, names = _int8_linear()
     assert go_compat.is_wrapper_or_false(go)(m[0].weight)
     mem._return_module_tensors(m, torch.device("meta"))
@@ -141,6 +150,7 @@ def test_return_module_tensors_moves_torchao_inner_tensors():
     assert all(getattr(w, n).device.type == "meta" for n in names)
 
 
+@needs_wrapper_api
 def test_swap_retry_wraps_the_helper_diffusers_calls(monkeypatch):
     name = go_compat.swap_name(go)
     assert name is not None
@@ -174,7 +184,7 @@ def test_swap_retry_on_generic_api_retries_a_weakref_refusal(monkeypatch):
 
 
 def _fake_v1_torchao(monkeypatch):
-    """Stand-ins for torchao <= 0.17's v1 int8 classes (the real ones need torchao 0.17)."""
+    """The real v1 int8 classes need torchao 0.17."""
 
     def _cls(name):
         return type(
@@ -196,9 +206,9 @@ def _fake_v1_torchao(monkeypatch):
     )
 
 
+@needs_wrapper_api
 def test_v1_int8_pin_ops_install_on_the_installed_diffusers(monkeypatch):
-    """diffusers main has no _restore_torchao_tensor to wrap (it rebuilds nested v1 wrappers itself): the pin ops
-    still install, so torchao 0.17 v1 int8 keeps the copy stream instead of the synchronous fallback."""
+    """diffusers main has no _restore_torchao_tensor to wrap; the v1 int8 pin ops must still install."""
     pytest.importorskip("torchao.quantization")
     _fake_v1_torchao(monkeypatch)
     monkeypatch.setattr(mem, "_V1_INT8_PIN_OPS_INSTALLED", False)
