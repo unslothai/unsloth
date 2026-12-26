@@ -6442,7 +6442,7 @@ def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
     def _gone() -> bool:
         nonlocal served_by
         current = getattr(llama_backend, "base_url", None)
-        if not cancel_event.is_set():
+        if cancel_event is None or not cancel_event.is_set():
             served_by = current
         return current != served_by
 
