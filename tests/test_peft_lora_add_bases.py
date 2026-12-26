@@ -61,10 +61,13 @@ def test_4bit(tensors, monkeypatch):
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     with torch.no_grad():
         assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
-    # bitsandbytes' own small-batch product keeps its order.
+    # bitsandbytes' own product for a few rows: only decode steps keep it.
     monkeypatch.setattr(BNB, "_BNB_FUSED", True)
     monkeypatch.setattr(BNB, "_bnb_fused_takes", lambda *args: True)
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0] + 1)
     assert BNB._nf4_lora_add(layer, x) is None
+    monkeypatch.setattr(BNB, "_LORA_ADD_MIN_ROWS", x.shape[0])
+    _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
 
 
 def _int8_layer(

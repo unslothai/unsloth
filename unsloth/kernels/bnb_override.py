@@ -300,6 +300,11 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
+# From here a whole training step takes as long as with bitsandbytes' fused GEMM, which rounds before the LoRA term is
+# added (128 to 1024 rows on RTX 3090 and RTX 5060 Ti). Fewer rows are decode steps: there it is faster.
+_LORA_ADD_MIN_ROWS = 128
+
+
 def _nf4_lora_add(self, x):
     """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
     once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
@@ -312,7 +317,11 @@ def _nf4_lora_add(self, x):
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state)
         or quant_state.dtype is not x.dtype
-        or (_BNB_FUSED and _bnb_fused_takes(self, x, quant_state))
+        or (
+            _BNB_FUSED
+            and (compiling or x.shape[0] < _LORA_ADD_MIN_ROWS)
+            and _bnb_fused_takes(self, x, quant_state)
+        )
         or (compiling and x.dtype is torch.bfloat16 and not _TRACE_BF16)
     ):
         return None
