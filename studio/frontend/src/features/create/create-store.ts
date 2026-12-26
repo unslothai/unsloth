@@ -10,7 +10,6 @@ import type { WallOrigin } from "./wall-items";
 
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 440, initial: 300 } as const;
-const FIRST_TILE_HEIGHT = 236;
 
 interface CreateView {
   tileHeight: number;
@@ -84,14 +83,12 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
-      version: 1,
-      // Every visit stored the size, so the old one was hardly ever a choice.
-      migrate: (stored) => {
-        const view = stored as CreateView;
-        return view.tileHeight === FIRST_TILE_HEIGHT
-          ? { ...view, tileHeight: TILE_HEIGHT.initial }
-          : view;
-      },
+      version: 2,
+      // Every visit stored the size, so it says little about what was wanted: all start from the new one.
+      migrate: (stored) => ({
+        ...(stored as CreateView),
+        tileHeight: TILE_HEIGHT.initial,
+      }),
       partialize: ({ tileHeight, panelOpen, stacked, everything }) => ({
         tileHeight,
         panelOpen,

@@ -106,8 +106,9 @@ const GAP = 8;
 const NOTHING: ReadonlySet<string> = new Set();
 const TILE_NOTE =
   "pointer-events-none rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white";
+/** A bare white icon: the shade behind it is the picture's own, darkened while the tile is pointed at. */
 const TILE_BUTTON =
-  "flex h-8 items-center gap-1.5 rounded-full bg-black/60 text-ui-12 font-medium text-white outline-none backdrop-blur-md transition-colors hover:bg-white hover:text-black focus-visible:ring-2 focus-visible:ring-white";
+  "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
 const ON_HOVER =
   "opacity-0 transition-opacity focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
@@ -251,6 +252,43 @@ function AudioFace({ item }: { item: LibraryItem }) {
   );
 }
 
+function TileButton({
+  label,
+  icon,
+  pressed,
+  onClick,
+  className,
+}: {
+  label: string;
+  icon: IconSvgElement;
+  pressed?: boolean;
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          aria-pressed={pressed}
+          onClick={onClick}
+          className={cn(TILE_BUTTON, className)}
+        >
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className={cn("size-4.5", pressed && "[&_path]:fill-current")}
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="tooltip-compact">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 const WallTile = memo(function WallTile({
   item,
   versions,
@@ -302,7 +340,10 @@ const WallTile = memo(function WallTile({
   );
   return (
     <div
-      className={cn("group group/tile absolute inset-0", fresh && "create-pop")}
+      className={cn(
+        "group group/tile @container/tile absolute inset-0",
+        fresh && "create-pop",
+      )}
       onPointerEnter={(event) =>
         event.pointerType === "mouse" && setHovered(true)
       }
@@ -355,7 +396,15 @@ const WallTile = memo(function WallTile({
         </>
       ) : (
         <>
-          <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1">
+          {visual && (
+            <span
+              className={cn(
+                "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/15 via-45% to-black/10 pointer-coarse:hidden",
+                menuOpen ? "opacity-100" : ON_HOVER,
+              )}
+            />
+          )}
+          <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden">
             {visual && media === "video" && seconds ? (
               <span className={TILE_NOTE}>{formatClock(seconds)}</span>
             ) : null}
@@ -369,78 +418,65 @@ const WallTile = memo(function WallTile({
               <GalleryPinBadge
                 noun={media ?? "file"}
                 onUnpin={() => void pinOnWall([item], false)}
-                className="pointer-events-auto static size-5"
+                className={cn(TILE_BUTTON, "pointer-events-auto static size-5")}
               />
             )}
           </span>
-          {visual && (
-            <>
-              <button
-                type="button"
-                aria-label={
-                  favorite ? "Remove from favorites" : "Add to favorites"
+          <div
+            className={cn(
+              "absolute top-2 right-2 flex items-center gap-1",
+              !visual && "top-2.5 right-2.5",
+            )}
+          >
+            {visual && action && (
+              <TileButton
+                label={action.label}
+                icon={action.icon}
+                onClick={() => action.run(item)}
+                className={cn(
+                  ON_HOVER,
+                  "pointer-coarse:hidden @max-[8rem]/tile:hidden",
+                )}
+              />
+            )}
+            <span
+              className={cn(
+                ON_HOVER,
+                "has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
+              )}
+            >
+              <WallTileMenu
+                item={item}
+                favorite={favorite}
+                active={active}
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                leadingItems={menuItems?.(item)}
+                className={
+                  visual
+                    ? cn(
+                        TILE_BUTTON,
+                        "pointer-coarse:bg-black/45 [&_svg]:size-5!",
+                      )
+                    : undefined
                 }
-                title={favorite ? "Remove from favorites" : "Add to favorites"}
-                aria-pressed={favorite}
+              />
+            </span>
+            {visual && (
+              <TileButton
+                label={favorite ? "Remove from favorites" : "Add to favorites"}
+                icon={StarPointedIcon}
+                pressed={favorite}
                 onClick={() =>
                   void useLibraryFavoritesStore
                     .getState()
                     .setFavorite(item.id, !favorite)
                 }
-                className={cn(
-                  TILE_BUTTON,
-                  "absolute bottom-2.5 left-2.5 w-8 justify-center pointer-coarse:hidden",
-                  ON_HOVER,
-                  favorite && "text-amber-300",
-                )}
-              >
-                <HugeiconsIcon
-                  icon={StarPointedIcon}
-                  strokeWidth={1.75}
-                  className={cn("size-4", favorite && "[&_path]:fill-current")}
-                />
-              </button>
-              {action && (
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      aria-label={action.label}
-                      onClick={() => action.run(item)}
-                      className={cn(
-                        TILE_BUTTON,
-                        "absolute bottom-2.5 right-2.5 w-8 justify-center pointer-coarse:hidden",
-                        ON_HOVER,
-                      )}
-                    >
-                      <HugeiconsIcon
-                        icon={action.icon}
-                        strokeWidth={1.75}
-                        className="size-4"
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" className="tooltip-compact">
-                    {action.label}
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </>
-          )}
-          <div
-            className={cn(
-              "absolute right-2.5 top-2.5 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
-              ON_HOVER,
+                className={
+                  favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
+                }
+              />
             )}
-          >
-            <WallTileMenu
-              item={item}
-              favorite={favorite}
-              active={active}
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-              leadingItems={menuItems?.(item)}
-            />
           </div>
         </>
       )}

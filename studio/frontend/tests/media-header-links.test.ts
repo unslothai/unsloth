@@ -53,13 +53,13 @@ test("one header for every mode: what to make, then its controls, the model bein
   );
 });
 
-test("search, filter and settings end the top bar, and an open panel moves none of them", () => {
+test("search follows the switch, filter and settings end the bar, and an open panel moves none of them", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const controls = layout.slice(layout.indexOf("export function WallControls("), layout.indexOf("export function CreateHeader("));
   assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && <SettingsButton \/>\}/);
   const panel = layout.slice(layout.indexOf("export function CreatePanel("));
   assert.doesNotMatch(panel, /<SettingsButton \/>|marginTop/);
-  assert.match(layout, /\{!back && <WallSearch kind=\{kind\} onUse=\{onHome\} \/>\}\s*\{subject\}\s*\{children\}/);
+  assert.match(layout, /<MediaSwitch[^>]*\/>\s*<\/div>\s*\{!back && <WallSearch kind=\{kind\} onUse=\{onHome\} \/>\}/);
   // Flat, with Chat's own sections, no card around it.
   assert.match(panel, /border-l border-panel-edge bg-panel-surface/);
   assert.doesNotMatch(panel, /rounded-\[/);
