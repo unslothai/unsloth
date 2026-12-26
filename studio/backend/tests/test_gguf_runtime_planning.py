@@ -1023,3 +1023,39 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
             assert changed.value.status_code==409
         assert counts["release"]==1
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("request_class", ["LoadRequest", "ValidateModelRequest"])
+@pytest.mark.parametrize("matches", [True, False])
+def test_named_explicit_gpu_namespace_validated_before_slot(request_class, matches, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from models import inference as schemas
+    from routes import inference as ri
+    req = getattr(schemas, request_class)(model_path="model", llama_runtime_id="00000000-0000-4000-8000-000000000001", gpu_ids=[0], expected_gpu_index_kind="vulkan")
+    runtime = object()
+    req._resolved_llama_runtime = runtime
+    monkeypatch.setattr(ri, "_classify_diffusion_gguf", lambda _: False)
+    calls = []
+    async def resolve(ids, kind, *, runtime):
+        calls.append((ids, kind, runtime))
+        return matches
+    monkeypatch.setattr(ri, "_override_gpu_ids_still_resolve", resolve)
+    config = SimpleNamespace(is_gguf=True)
+    if matches:
+        asyncio.run(ri._validate_named_chat_config(config, req))
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(ri._validate_named_chat_config(config, req))
+        assert exc.value.status_code == 409
+    assert calls == [([0], "vulkan", runtime)]
+
+
+def test_named_preparation_signature_binds_requested_gpu_namespace():
+    from models.inference import LoadRequest
+    from routes import inference as ri
+    req = LoadRequest(model_path="model", llama_runtime_id="00000000-0000-4000-8000-000000000001", gpu_ids=[0], expected_gpu_index_kind="vulkan")
+    sig = ri._named_preparation_signature(req)
+    assert sig != ri._named_preparation_signature(req.model_copy(update={"gpu_ids": [1]}))
+    assert sig != ri._named_preparation_signature(req.model_copy(update={"expected_gpu_index_kind": "physical"}))

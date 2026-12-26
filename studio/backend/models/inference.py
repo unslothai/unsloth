@@ -139,6 +139,7 @@ class LoadRequest(BaseModel):
     model_path: str = Field(..., description = "Model identifier or local path")
     llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
     expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(None, description = "Index namespace of an explicit named-runtime GPU pin")
     _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")
@@ -828,6 +829,7 @@ class ValidateModelRequest(BaseModel):
     model_path: str = Field(..., description = "Model identifier or local path")
     llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
     expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(None, description = "Index namespace of an explicit named-runtime GPU pin")
     _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")

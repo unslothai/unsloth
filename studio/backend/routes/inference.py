@@ -10043,6 +10043,20 @@ async def _validate_named_chat_config(config, request) -> None:
         or getattr(config, "is_audio", False)
         or await asyncio.to_thread(_classify_diffusion_gguf, config) is not False):
         raise HTTPException(status_code = 400, detail = "Select a supported GGUF chat model to use a named llama.cpp runtime")
+    await _validate_named_gpu_namespace(request)
+
+
+async def _validate_named_gpu_namespace(request) -> None:
+    """Prove the caller's pinned index space without consulting Default's binary."""
+    if not _requests_named_runtime(request):
+        return
+    expected = getattr(request, "expected_gpu_index_kind", None)
+    gpu_ids = getattr(request, "gpu_ids", None)
+    if expected is None or not gpu_ids:
+        return
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+    if runtime is None or not await _override_gpu_ids_still_resolve(gpu_ids, expected, runtime = runtime):
+        raise HTTPException(status_code = 409, detail = "GPU selection or index namespace changed for the selected llama.cpp runtime; refresh the model settings")
 
 
 async def _capture_request_runtime(request: LoadRequest | ValidateModelRequest, *, verify_named_bytes: bool = False):
@@ -22356,6 +22370,7 @@ def _named_preparation_signature(request):
     return (current_account_id(), request.model_path, request.gguf_variant, request.hf_token,
             request.native_path_lease, request.spec_draft_model, request.engine,
             request.llama_runtime_id, request.expected_llama_runtime_revision,
+            request.expected_gpu_index_kind, None if request.gpu_ids is None else tuple(request.gpu_ids),
             request._override_alias_id, request._advertised_id, tuple(request._gguf_companion_roots),
             request._gguf_companion_roots_set)
 
@@ -22397,6 +22412,7 @@ async def _check_named_load_preparation(request, prepared):
     if await asyncio.to_thread(_named_model_source_signature, prepared.config) != prepared.source_signature:
         raise HTTPException(status_code = 409, detail = "Prepared GGUF model files changed; try again")
     await _capture_request_runtime(request, verify_named_bytes = True)
+    await _validate_named_gpu_namespace(request)
 
 
 async def _prepare_named_load(request, fastapi_request, prepared, *, background = False):
