@@ -1310,6 +1310,7 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must never replace a user-chosen or restored size.
   const resolutionChosen = useRef(false);
+  const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
   useEffect(() => {
     resolutionIntentRef.current = resolutionIntent;
@@ -3715,6 +3716,7 @@ function VideoGenerator({
   const applySize = (width: number, height: number, keepAspect = false) => {
     const size = fitVideoSize(width, height, sizeLimits);
     resolutionChosen.current = true;
+    setSizePicked(true);
     setResolutionIntent(size);
     setMatchSource(false);
     if (keepAspect) return;
@@ -5426,6 +5428,7 @@ function VideoGenerator({
                     ...(sourceSized ? {} : { width: videoSize[0], height: videoSize[1] }),
                   }}
                   changed={settingsChanged}
+                  newSize={sizePicked && !sourceSized}
                   onApply={(recipe) => {
                     setSteps(recipe.steps);
                     setGuidance(recipe.guidance);

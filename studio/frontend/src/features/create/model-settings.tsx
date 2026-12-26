@@ -145,6 +145,7 @@ export function ModelSettingsBar({
   settings,
   current,
   changed,
+  newSize,
   onApply,
 }: {
   kind: Kind;
@@ -152,6 +153,8 @@ export function ModelSettingsBar({
   settings: ModelSettings;
   current: FormSettings;
   changed: boolean;
+  /** Only the size was picked: Reset has nothing to undo, but it can be saved. */
+  newSize: boolean;
   onApply: (recipe: Recipe) => void;
 }) {
   const { start, recommended } = settings;
@@ -180,6 +183,29 @@ export function ModelSettingsBar({
   };
   const button =
     "h-6 rounded-full px-2 text-ui-12 text-muted-foreground hover:text-foreground";
+  const save = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={button}
+      disabled={busy}
+      title={`Use these settings every time you pick ${modelShortName(model)}`}
+      onClick={() =>
+        void run(
+          saveModelSettings(
+            kind,
+            model.repoId,
+            model.filename,
+            current,
+          ),
+          `Saved as default for ${modelShortName(model)}`,
+        )
+      }
+    >
+      Save as default
+    </Button>
+  );
   return (
     <div
       data-testid="model-settings"
@@ -214,27 +240,7 @@ export function ModelSettingsBar({
             >
               Reset
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={button}
-              disabled={busy}
-              title={`Use these settings every time you pick ${modelShortName(model)}`}
-              onClick={() =>
-                void run(
-                  saveModelSettings(
-                    kind,
-                    model.repoId,
-                    model.filename,
-                    current,
-                  ),
-                  `Saved as default for ${modelShortName(model)}`,
-                )
-              }
-            >
-              Save as default
-            </Button>
+            {save}
           </>
         ) : saved ? (
           <Button
@@ -254,6 +260,8 @@ export function ModelSettingsBar({
           >
             Use recommended
           </Button>
+        ) : newSize ? (
+          save
         ) : null}
       </span>
     </div>

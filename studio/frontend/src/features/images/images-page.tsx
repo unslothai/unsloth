@@ -8313,6 +8313,7 @@ export function ImagesPage({
                   settings={shownSettings}
                   current={{ steps, guidance, width, height }}
                   changed={settingsChanged}
+                  newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
                   onApply={applyModelSettings}
                 />
               )}
