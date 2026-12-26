@@ -21,8 +21,8 @@ PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another devic
 mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
 
-On NVIDIA GPUs dora_norm.py sums the norm of a packed NF4 or 16-bit weight directly in one pass, up to rank 32, and
-the factored norm is the fallback (UNSLOTH_DORA_ONE_PASS_NORM=0 always uses it).
+On NVIDIA GPUs dora_norm.py sums the norm of a packed NF4 weight (up to rank 32) or a 16-bit weight (up to rank 16)
+directly in one pass, and the factored norm is the fallback (UNSLOTH_DORA_ONE_PASS_NORM=0 always uses it).
 
 The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
 version / storage of lora_A, lora_B, base weight or fp8 scales, scaling or dtype changes; .data writes bump no version.

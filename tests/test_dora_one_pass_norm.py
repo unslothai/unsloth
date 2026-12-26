@@ -42,6 +42,8 @@ SCRIPT = textwrap.dedent(
     spec.loader.exec_module(mod)
     assert mod.__file__.startswith(root), mod.__file__
 
+    limit_16bit = mod.MAX_RANK_16BIT
+    mod.MAX_RANK_16BIT = mod.MAX_RANK  # the limits are about speed: every rank must be right
     torch.manual_seed(0)
     code, scaling, cases = torch.linspace(-1, 1, 16), 1.7, 0
     shapes = ((48, 128, 1, None), (70, 192, 5, (32, 64, 2, 4, 16)), (48, 192, 21, (64, 128, 2, 4, 8)))
@@ -75,8 +77,10 @@ SCRIPT = textwrap.dedent(
             cases += 1
 
     # Not for this kernel: a rank above the limit, an absmax block across two rows, a float32 weight.
-    big = mod.MAX_RANK + 1
-    assert mod.dora_row_norm(dense, torch.ones(big, K), torch.ones(N, big), 1.0, torch.float32) is None
+    mod.MAX_RANK_16BIT = limit_16bit
+    for weight, nf4, big in ((packed, state, mod.MAX_RANK + 1), (dense, None, limit_16bit + 1)):
+        ones = torch.ones(big, K), torch.ones(N, big)
+        assert mod.dora_row_norm(weight, *ones, 1.0, torch.float32, nf4) is None
     odd = (torch.ones(48), code, None, None, None, 64, 0, torch.bfloat16)
     packed = torch.zeros((32 * 96 // 2, 1), dtype = torch.uint8)
     assert mod.dora_row_norm(packed, torch.ones(2, 96), torch.ones(32, 2), 1.0, torch.float32, odd) is None

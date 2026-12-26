@@ -17,10 +17,12 @@ from ..rocm_build import is_rocm_torch
 from .nf4 import _HAS_MUL_RN, _mul, _nf4_lut
 from .triton_launch import launch
 
-__all__ = ["dora_row_norm", "MAX_RANK"]
+__all__ = ["dora_row_norm", "MAX_RANK", "MAX_RANK_16BIT"]
 
-# The float32 B A costs rows x columns x rank FMAs; larger ranks keep the factored form.
+# The float32 B A costs rows x columns x rank FMAs; larger ranks keep the factored form. A 16-bit weight has less to
+# gain (nothing to unpack): at rank 32 the layers of a 14B model took longer than the factored form.
 MAX_RANK = 32
+MAX_RANK_16BIT = 16
 
 
 @triton.jit(do_not_specialize = ["N", "K", "R", "k_per_split"])
@@ -175,7 +177,7 @@ def dora_row_norm(
     N = lora_B_weight.shape[0]
     if (
         is_rocm_torch(torch)
-        or not 1 <= R <= MAX_RANK
+        or not 1 <= R <= (MAX_RANK_16BIT if nf4 is None else MAX_RANK)
         or not (N and K)
         or lora_B_weight.shape[1] != R
         or not (
