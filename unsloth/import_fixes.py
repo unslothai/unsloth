@@ -37,6 +37,7 @@ import threading
 import functools
 import gc
 import inspect
+import itertools
 import types
 
 # Values of UNSLOTH_ENABLE_LOGGING that turn verbose output on, everywhere in Unsloth.
@@ -2188,11 +2189,15 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
+    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
+    gpt-oss test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
-            key for key in ("tool_calls", "tool_call_id") if key in message and message[key] is None
+            key
+            for key in ("tool_calls", "tool_call_id")
+            if key in message
+            and (message[key] is None or (isinstance(message[key], list) and not message[key]))
         ]
         return {k: v for k, v in message.items() if k not in nulls} if nulls else message
 
@@ -2202,6 +2207,73 @@ def _without_null_tool_fields(conversations):
         else conversation
         for conversation in conversations
     ]
+
+
+# Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
+_CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
+_RESULT_ROLES = ("tool", "tool_results")
+
+
+def _with_nine_character_call_ids(turns, exact):
+    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
+    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+
+    def usable(value):
+        return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
+
+    if not isinstance(turns, (list, tuple)) or not all(isinstance(turn, dict) for turn in turns):
+        return turns
+    turns = [
+        {**turn, "content": ""}
+        if turn.get("tool_calls") is not None and turn.get("content") is None
+        else turn
+        for turn in turns
+    ]
+    calls_of = [turn.get("tool_calls") for turn in turns]
+    calls_of = [
+        calls if isinstance(calls, list) and all(isinstance(c, dict) for c in calls) else ()
+        for calls in calls_of
+    ]
+    ids = [call.get("id") for calls in calls_of for call in calls]
+    ids += [turn.get("tool_call_id") for turn in turns if turn.get("role") in _RESULT_ROLES]
+    if all(map(usable, ids)):
+        return turns
+    new_ids = (new for new in map("call{:05d}".format, itertools.count(1)) if new not in ids)
+    for i, calls in enumerate(calls_of):
+        if not calls:
+            continue
+        waiting, numbered = [], []
+        for call in calls:
+            new = call["id"] if usable(call.get("id")) else next(new_ids)
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, dict) else call.get("name")
+            waiting.append((call.get("id"), name, new))
+            numbered.append({**call, "id": new})
+        turns[i] = {**turns[i], "tool_calls": numbered}
+        end = i + 1
+        while end < len(turns) and turns[end].get("role") in _RESULT_ROLES:
+            end += 1
+        results = list(range(i + 1, end))
+        in_order = len(results) == len(calls)
+        # A later rule only gets what the earlier ones left, or results of parallel calls are swapped.
+        for rule in ("id", "name", "position"):
+            for j in list(results):
+                old, name = turns[j].get("tool_call_id"), turns[j].get("name")
+                if rule == "id":
+                    match = [w for w in waiting if old and w[0] == old]
+                else:
+                    match = [w for w in waiting if not old or not w[0]]
+                    if rule == "name":
+                        match = [w for w in match if name and w[1] == name]
+                if len(match) == 1 or (match and in_order):
+                    waiting.remove(match[0])
+                    results.remove(j)
+                    turns[j] = {**turns[j], "tool_call_id": match[0][2]}
+        if not all(usable(call.get("id")) for call in calls):
+            # Without an id the template stops, instead of accepting a result that belongs to no call.
+            for j in results:
+                turns[j] = {k: v for k, v in turns[j].items() if k != "tool_call_id"}
+    return turns
 
 
 def _one_call_per_turn(conversations):
@@ -2355,6 +2427,12 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
+            if check:
+                conversations = [
+                    _with_nine_character_call_ids(turns, check[1] == "!=")
+                    for turns in conversations
+                ]
             if (
                 isinstance(chat_template, str)
                 and _has_several_calls(conversations)
