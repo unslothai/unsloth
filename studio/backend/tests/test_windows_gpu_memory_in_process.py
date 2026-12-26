@@ -103,6 +103,18 @@ def test_a_model_that_sits_in_shared_memory_alone_counts(silent_shell):
     assert B._windows_hip_apu_shared_cap_free_mib() == _room(64)
 
 
+def test_shared_memory_from_get_counter_joins_the_in_process_reading(silent_shell, monkeypatch):
+    names = ADAPTER.replace("14d00", "14D00")
+    monkeypatch.setattr(
+        hw,
+        "_windows_gpu_memory_samples",
+        lambda counter: [(names, 400.0 * MIB)] if counter == "Dedicated Usage" else None,
+    )
+    out = types.SimpleNamespace(returncode = 0, stdout = f"{ADAPTER}|{1000 * MIB}\n", stderr = "")
+    monkeypatch.setattr(hw.subprocess, "run", lambda *_a, **_k: out)
+    assert hw._rocm_windows_unified_used_bytes() == 1400.0 * MIB
+
+
 def test_the_3d_load_is_read_too_and_outlives_a_prune(silent_shell):
     silent_shell.engines = [(f"pid_7_{ADAPTER}_eng_0_engtype_3D", 40.5)]
     assert hw._rocm_windows_perf_counter_gpu_util_pct() == 40.5

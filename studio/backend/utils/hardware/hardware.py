@@ -3860,11 +3860,9 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
     ]
 
 
-# Get-Counter starts a PowerShell for every read (about 2 s) and times out for some users (#18005); without a
-# reading the planner loses its limit. PDH reads the same counters in-process, by their English names.
+# Get-Counter is slow and times out for some users (#18005), and without a reading the planner has no limit.
 _WINDOWS_GPU_PDH_ENV = "UNSLOTH_WINDOWS_GPU_PDH"
-# The key of the query over the 3D engines of every adapter.
-_ALL_3D_ENGINES = -1
+_ALL_3D_ENGINES = -1  # stands in for a LUID
 
 
 def _windows_gpu_pdh_on() -> bool:
@@ -4530,7 +4528,8 @@ def _rocm_windows_perf_counter_vram_by_adapter(
     try:
         samples = _windows_gpu_memory_samples(counter) if _windows_gpu_pdh_on() else None
         if samples:
-            return [(name.strip(), used) for name, used in samples if used >= 0] or None
+            # Get-Counter prints lower case, and the two sources can be joined by name.
+            return [(name.strip().lower(), used) for name, used in samples if used >= 0] or None
         ps = (
             f"$s=(Get-Counter '\\GPU Adapter Memory(*)\\{counter}'"
             " -ErrorAction SilentlyContinue).CounterSamples;"
