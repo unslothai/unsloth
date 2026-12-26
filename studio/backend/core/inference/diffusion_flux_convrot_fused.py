@@ -203,6 +203,17 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
     return count
 
 
+def drop_unread_qkv(modules: Any) -> int:
+    """Before streaming: drop joined Q / K / V rows INT8 attention never reads, or they stay on the card."""
+    dropped = 0
+    for root in modules:
+        for m in root.modules():
+            if _QKV_ATTR in m.__dict__ and _int8_attention_route(m):
+                del m.__dict__[_QKV_ATTR]
+                dropped += 1
+    return dropped
+
+
 def is_replica_record(key: str, value: Any) -> bool:
     """The merged QKV buffer lives outside the module tree, so a deep copy would leave it on the source card."""
     return key in (_QKV_ATTR, _F3_MERGED, _F3_FP8_SHARED, _step.REC, _step.REC_QKV)
