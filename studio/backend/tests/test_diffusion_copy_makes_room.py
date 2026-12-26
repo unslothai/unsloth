@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""With "Keep multiple models loaded" on, an idle copy of the image model leaves the second card before another model
+is priced there: no price counts it, so a chat model would get fewer layers on the GPU, or be refused."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import weakref
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from core.inference import diffusion as d  # noqa: E402
+from core.inference import diffusion_batch_idle_race as idle  # noqa: E402
+from core.inference import diffusion_multigpu as mg  # noqa: E402
+from core.inference import gpu_arbiter as arb  # noqa: E402
+from core.inference import gpu_residency as gr  # noqa: E402
+
+COPY_MIB, CARD_MIB = 6200, 12288
+
+
+class _Pipe:
+    pass
+
+
+@pytest.fixture
+def studio(monkeypatch):
+    """An idle image model on card 0 with its built copy on card 1."""
+    idle._reset_for_tests()
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    model[0].swapped = model[
+        0
+    ].forward  # as the INT8 kernels do: a cycle that only the collector frees
+    pipe = _Pipe()
+    pipe.transformer = model
+    router = mg.CfgParallelRouter(model, primary = "cpu", secondary = "cpu")
+    assert router._build_replica(None) is None
+    router.replica[0].swapped = router.replica[0].forward
+    router.secondary = SimpleNamespace(type = "test", index = 1)
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: router})
+    engine = object.__new__(d.DiffusionBackend)
+    engine._state = SimpleNamespace(pipe = pipe)
+    engine._generate_lock = threading.Lock()
+    monkeypatch.setattr(d, "_diffusion_backend", engine)
+    monkeypatch.setitem(sys.modules, "core.inference.diffusion", d)
+    monkeypatch.setattr(
+        arb, "physical_gpu_ids", lambda ids: None if ids is None else frozenset(ids)
+    )
+    monkeypatch.setattr(arb, "_view", lambda owner = ...: {arb.DIFFUSION: frozenset({0})})
+    yield SimpleNamespace(engine = engine, router = router, model = model)
+    idle._reset_for_tests()
+
+
+def _load(
+    owner,
+    gpus,
+    policy = "fit",
+    need = None,
+):
+    gr.coreside_locked(
+        owner,
+        policy = policy,
+        need_mib = need,
+        gpu_ids = gpus,
+        allow_evict = True,
+        evict_first = False,
+        acting = None,
+        evicted = None,
+    )
+
+
+@pytest.mark.parametrize("policy", ["fit", "always"])
+@pytest.mark.parametrize("owner", [arb.CHAT, arb.VIDEO])
+def test_another_model_on_that_card_gets_the_memory_of_the_copy(studio, owner, policy):
+    copy = weakref.ref(studio.router.replica)
+    _load(owner, [1], policy)
+    assert studio.router.replica is None and copy() is None
+    assert not studio.engine._generate_lock.locked()
+
+
+def test_a_load_that_may_use_every_card_counts_as_wanting_it(studio, monkeypatch):
+    monkeypatch.setattr(arb, "_view", lambda owner = ...: {})
+    _load(arb.CHAT, None)
+    assert studio.router.replica is None
+
+
+@pytest.mark.parametrize("owner, gpus", [(arb.CHAT, [2]), (arb.DIFFUSION, [1])])
+def test_the_copy_stays_for_a_load_that_does_not_need_its_card(studio, owner, gpus):
+    _load(owner, gpus)
+    assert studio.router.replica is not None
+
+
+def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch):
+    def rows():
+        used = COPY_MIB if studio.router.replica is not None else 0
+        return {1: {"free_mib": CARD_MIB - used, "total_mib": CARD_MIB}}, None
+
+    monkeypatch.setattr(arb, "_view", lambda owner = ...: {arb.DIFFUSION: None})
+    monkeypatch.setattr(gr, "_free_mib_by_gpu", rows)
+    monkeypatch.setattr(gr, "_media_records", dict)
+    monkeypatch.setattr(
+        gr, "_evict_resident", lambda *a, **k: pytest.fail("unloaded the image model")
+    )
+    need = {1: 9000}
+    assert gr.can_load_alongside(arb.CHAT, need)[0] is False
+    _load(arb.CHAT, [1], "always", need)  # refused before
+
+
+def test_a_running_picture_keeps_its_copy_and_is_not_waited_for(studio):
+    with studio.engine._generate_lock:
+        _load(arb.CHAT, [1])
+    assert studio.router.replica is not None
+
+
+def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
+    """The build of the pass after the load holds the engine for some seconds."""
+    copy, studio.router.replica = studio.router.replica, None
+    started, stops = threading.Event(), []
+
+    def after_load():
+        with idle.idle_render() as stopped, studio.engine._generate_lock:
+            started.set()
+            for _ in range(500):
+                if stopped():
+                    break
+                threading.Event().wait(0.01)
+            stops.append(stopped())
+            studio.router.replica = copy
+
+    # no request is under way in this test
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(idle, "_work_in_flight", lambda: 0)
+        builder = threading.Thread(target = after_load)
+        builder.start()
+        assert started.wait(5)
+        _load(arb.CHAT, [1])
+        builder.join(5)
+    assert stops == [True] and studio.router.replica is None
+
+
+def test_the_next_shared_picture_builds_the_copy_again(studio):
+    studio.router.secondary = torch.device("cpu")
+    assert mg.release_idle_copy(studio.engine._state.pipe, "a chat model", lambda index: True)
+    assert studio.router.replica is None and studio.router.disabled_reason is None
+    x = torch.ones(1, 8)
+    got = studio.router.run_pair(lambda: studio.model(x), (x,), {})
+    assert studio.router.replica is not None and torch.equal(*got)

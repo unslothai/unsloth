@@ -1808,6 +1808,10 @@ def _on_two_cards(pipe: Any) -> bool:
         return False
 
 
+# The longest a chat load waits for a copy that is being built: 6.6 s measured on two RTX 3060.
+_COPY_RELEASE_WAIT_S = 20.0
+
+
 def _copy_armed(pipe: Any) -> bool:
     """One whole denoiser here, room for a copy of it on a second card."""
     from .diffusion_layer_split import is_layer_split
@@ -23698,6 +23702,22 @@ class DiffusionBackend:
             return te_residency.lend(
                 pipe, reason, logger = logger, at_least_mib = at_least_mib, need_mib = need_mib
             )
+        finally:
+            self._generate_lock.release()
+
+    def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
+        """Drop an idle model's copy on a second card for another load; False while a picture is being made."""
+        pipe = getattr(self._state, "pipe", None)
+        if pipe is None or not _copy_armed(pipe):
+            return False
+        # The pass after the load stops for this one; a copy it is building right now is finished first.
+        idle = batch_idle_race.running()
+        batch_idle_race.activity()
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
+            return False
+        try:
+            from .diffusion_multigpu import release_idle_copy
+            return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()
 

@@ -1731,6 +1731,23 @@ def _release_video_dense_weights(owner: str) -> None:
         logger.warning("gpu_residency: could not release the video dense weights: %s", exc)
 
 
+def _release_image_copy(owner: str, target: Optional[Iterable[int]]) -> None:
+    """The image model's copy on a second card is in no admitted price, so it would read as used memory."""
+    if owner == arb.DIFFUSION:
+        return
+    engine = getattr(sys.modules.get("core.inference.diffusion"), "_diffusion_backend", None)
+    release = getattr(engine, "release_card_copy", None)
+    if not callable(release):
+        return
+    try:
+        release(
+            f"a {_MEDIA_KIND.get(owner, owner)} model",
+            lambda ordinal: _overlaps(arb.physical_gpu_ids([ordinal]), target),
+        )
+    except Exception as exc:  # noqa: BLE001 - the load then sees the memory that is free
+        logger.warning("gpu_residency: could not release the image model's copy: %s", exc)
+
+
 def coreside_locked(
     owner: str,
     *,
@@ -1749,6 +1766,8 @@ def coreside_locked(
         if gpu_ids is not None
         else (frozenset(need_mib) if need_mib else None)
     )
+    # before the overlap: the image model may be registered on its first card only
+    _release_image_copy(owner, target)
     overlap = [
         name for name, gpus in arb._view().items() if name != owner and _overlaps(gpus, target)
     ]

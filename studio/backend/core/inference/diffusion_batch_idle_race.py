@@ -128,6 +128,11 @@ def idle_render(steps: Optional[list] = None):
             _COND.notify_all()
 
 
+def running() -> bool:
+    """An idle render runs, on any thread."""
+    return bool(_STATE["running"])
+
+
 def racing() -> bool:
     return bool(_RACING.get())
 

@@ -13,6 +13,7 @@ import contextvars
 import copy
 import dataclasses
 import functools
+import gc
 import math
 import os
 import queue
@@ -6882,6 +6883,40 @@ def prepare_copy_while_idle(pipe: Any) -> Optional[int]:
     if router.replica is None and router._build_replica(None, at_load = True) is not None:
         return None
     return 1 if guided else 2
+
+
+def release_idle_copy(
+    pipe: Any,
+    reason: str,
+    wanted: Callable[[int], bool],
+    logger: Any = None,
+) -> bool:
+    """Another model wants the copy's card (``wanted`` takes its index) and no render runs: give the memory back to the
+    driver. The next picture that can use a copy builds it again if there is room."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    if router is None or router.replica is None or not wanted(router.secondary.index):
+        return False
+    before = _card_mib(router.secondary)
+    router.drop_replica()
+    gc.collect()  # swapped kernels refer back to their modules
+    if router.secondary.type == "cuda":
+        with contextlib.suppress(Exception):
+            from .diffusion_cuda_graph import outside_capture
+            with outside_capture(), _device_context(router.secondary):
+                _empty_cache_synced()
+    if logger is not None:
+        logger.info(
+            "diffusion.multigpu: the copy on %s made way for %s (allocated / reserved / free MiB there: %s before, "
+            "%s after)",
+            router.secondary,
+            reason,
+            before,
+            _card_mib(router.secondary),
+        )
+    return True
 
 
 def release_sequence_split_replica(
