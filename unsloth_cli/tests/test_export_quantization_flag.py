@@ -70,6 +70,14 @@ def test_invalid_quant_fails_before_loading(monkeypatch):
     assert not backend.loaded
 
 
+def test_q3_k_xs_fails_before_loading(monkeypatch):
+    # llama-quantize no longer accepts q3_k_xs (renamed to iq3_xs in llama.cpp)
+    result, backend = _run(monkeypatch, "gguf", "-q", "q4_k_m,Q3_K_XS")
+    assert result.exit_code == 2
+    assert "Invalid quantization 'q3_k_xs'" in result.stderr
+    assert not backend.loaded
+
+
 def test_imatrix_quant_fails_before_loading(monkeypatch):
     result, backend = _run(monkeypatch, "gguf", "-q", "iq2_xxs")
     assert result.exit_code == 2
