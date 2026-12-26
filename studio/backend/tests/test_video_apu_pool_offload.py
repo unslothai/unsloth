@@ -267,13 +267,13 @@ def _before_download(*args, **kw):
 
 
 @pytest.mark.parametrize(
-    "free_gib, loaded, frees_gib, refused",
+    "free_gib, frees_gib, refused",
     [
-        (60, False, None, False),
-        (38, False, None, True),
-        (38, True, 20, False),
-        (38, True, 1, True),
-        (38, True, None, False),
+        (60, 0, False),
+        (38, 0, True),
+        (38, 20, False),
+        (38, 1, True),
+        (38, None, False),
     ],
     ids = [
         "enough free",
@@ -284,11 +284,10 @@ def _before_download(*args, **kw):
     ],
 )
 def test_a_linux_pc_with_little_free_ram_hears_before_the_download(
-    monkeypatch, sizes, free_gib, loaded, frees_gib, refused
+    monkeypatch, sizes, free_gib, frees_gib, refused
 ):
     _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = free_gib)
     _target(monkeypatch)
-    monkeypatch.setattr(V.VideoBackend, "_a_model_is_loaded", lambda _self: loaded)
     monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: frees_gib and frees_gib * GIB)
     message = _before_download("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0)
     assert (message is not None) is refused
@@ -303,9 +302,20 @@ def test_auto_is_judged_by_the_lighter_file_it_can_take(
     """Wan 2.2 5B is 19 GB in bf16, 15 GB with an int8 denoiser: that fits half of 48 GB, not of 32 GB."""
     _pc(monkeypatch, ram_gib = ram_gib, pool_gib = ram_gib * 5 / 12, ram_free_gib = free_gib)
     _target(monkeypatch)
-    monkeypatch.setattr(V.VideoBackend, "_a_model_is_loaded", lambda _self: False)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
     message = _before_download("wan2.2-ti2v-5b", WAN_5B, hub_gb = 20.0)
     assert (message is not None) is refused
+
+
+def test_ram_the_app_holds_counts_with_no_model_listed(monkeypatch, sizes):
+    """A mask helper, an idle video server or a stopped load: the next load frees them, no list has them."""
+    from core.inference import gpu_arbiter
+
+    _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = 38)
+    _target(monkeypatch)
+    monkeypatch.setattr(gpu_arbiter, "residents", dict)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 20 * GIB)
+    assert _before_download("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0) is None
 
 
 def test_the_answer_before_a_download_is_never_stricter_than_the_load(
@@ -315,7 +325,7 @@ def test_the_answer_before_a_download_is_never_stricter_than_the_load(
     for free_gib in range(14, 32):
         with monkeypatch.context() as patch:
             _pc(patch, ram_gib = 32, ram_free_gib = free_gib)
-            patch.setattr(V.VideoBackend, "_a_model_is_loaded", lambda _self: False)
+            patch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
             try:
                 _load(patch, tmp_path)
                 loads = True
@@ -330,6 +340,7 @@ def test_the_answer_before_a_download_is_never_stricter_than_the_load(
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
 def test_what_a_load_can_free_is_read_from_the_app_and_its_pool(monkeypatch):
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
     memory = DeviceMemory("rocm", "cuda", "unified_memory", 10 * GIB, 24 * GIB)
     used = dm.replaceable_ram_mib(memory)
     assert 14 * GIB < used < 14 * GIB + 64 * GIB
@@ -339,6 +350,22 @@ def test_what_a_load_can_free_is_read_from_the_app_and_its_pool(monkeypatch):
     del held
     monkeypatch.setattr("psutil.Process", lambda *_a: (_ for _ in ()).throw(OSError()))
     assert dm.replaceable_ram_mib(memory) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_a_container_counts_the_mapped_weights_a_load_unmaps(monkeypatch, tmp_path):
+    """Under a memory limit the mapped file of a loaded model reads as used until it is unmapped."""
+    import mmap
+
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 24 * GIB, 24 * GIB)
+    weights = tmp_path / "weights"
+    weights.write_bytes(b"x" * (200 << 20))
+    with open(weights, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as mapped:
+        assert mapped[::4096]
+        monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+        bare = dm.replaceable_ram_mib(memory)
+        monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: 48 * GIB)
+        assert dm.replaceable_ram_mib(memory) >= bare + 190
 
 
 def _mac(

@@ -3767,14 +3767,16 @@ def replaceable_ram_mib(memory: Any) -> Optional[int]:
         import psutil
 
         used = max(0, int(memory.total_mib) - int(memory.free_mib))
+        # File pages already count as available, except mapped ones under a container's memory limit.
+        # RssShmem has the weights the driver page-locked.
+        kinds = ("RssAnon:", "RssShmem:")
+        if _cgroup_memory_limit_mib() is not None:
+            kinds += ("RssFile:",)
         me = psutil.Process()
         for process in (me, *me.children(recursive = True)):
             try:
                 with open(f"/proc/{process.pid}/status", encoding = "utf-8") as status:
-                    # File pages already count as available. RssShmem has the weights the driver page-locked.
-                    held = [
-                        ln.split()[1] for ln in status if ln.startswith(("RssAnon:", "RssShmem:"))
-                    ]
+                    held = [ln.split()[1] for ln in status if ln.startswith(kinds)]
             except (FileNotFoundError, ProcessLookupError):
                 continue
             used += sum(map(int, held)) >> 10

@@ -13205,10 +13205,6 @@ class VideoBackend:
                 result["incompatible_code"] = UNIFIED_OVERSIZE_REFUSAL_CODE
         return result
 
-    def _a_model_is_loaded(self) -> bool:
-        from . import gpu_arbiter
-        return self._state is not None or bool(gpu_arbiter.residents())
-
     def _shortfall_before_download(
         self,
         fam: Any,
@@ -13333,10 +13329,8 @@ class VideoBackend:
                 )
                 companions = plan.estimates.get("companion_dense_mib")
                 if sys.platform.startswith("linux") and companions is not None:
-                    # Unset, the PC's whole RAM is judged alone.
-                    plan.estimates["replaced_ram_mib"] = (
-                        replaceable_ram_mib(now) if self._a_model_is_loaded() else 0
-                    )
+                    # Also with no model listed: idle helpers and a stopped load are freed too.
+                    plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(now)
                     if kind == "pipeline" and scheme is None:
                         # Auto can still take the denoiser in int8, half its bf16 size.
                         dense = plan.estimates["model_dense_mib"]
