@@ -16,7 +16,16 @@ from utils.hardware import hardware
 from utils.models import model_config
 
 HOST = "evil.example"
-SHARES = [rf"\\{HOST}\share\x", f"//{HOST}/share/x", rf"\\?\UNC\{HOST}\share\x"]
+SHARES = [
+    rf"\\{HOST}\share\x",
+    f"//{HOST}/share/x",
+    rf"\\?\UNC\{HOST}\share\x",
+    rf"\??\UNC\{HOST}\share\x",
+    f"/??/UNC/{HOST}/share/x",
+    rf"\\?\GLOBALROOT\Device\Mup\{HOST}\share\x",
+    rf"\\.\C:\..\UNC\{HOST}\share\x",
+    rf"\\.\UNC\localhost\..\{HOST}\share\x",
+]
 
 
 @pytest.fixture
@@ -102,6 +111,25 @@ def test_hosted_repo(tmp_path, reached, share):
     complete = diffusion_families.local_pipeline_components_are_complete
     assert complete(tmp_path, "modular_model_index.json") is False
     assert not reached
+
+
+@pytest.mark.parametrize("share", SHARES)
+def test_names_the_loader_reads_but_the_check_skips(tmp_path, reached, share):
+    complete = diffusion_families.local_pipeline_components_are_complete
+    _component(tmp_path / "vae")
+    vae = ["diffusers", "AutoencoderKL"]
+    assert complete(_manifest(tmp_path, vae = vae), "model_index.json") is True
+    hosted = [*vae, {"pretrained_model_name_or_path": share}]
+    assert complete(_manifest(tmp_path, vae = hosted), "model_index.json") is False
+    assert complete(_manifest(tmp_path, vae = vae, **{share: [1, "X"]}), "model_index.json") is False
+    assert not reached
+
+
+@pytest.mark.parametrize(
+    "path", [r"\\?\C:\models", r"\\?\Volume{1b3b}\models", r"C:\models", "org/repo"]
+)
+def test_local_spellings_are_not_shares(reached, path):
+    assert remote_images.is_network_share(path) is False
 
 
 @pytest.mark.parametrize("share", SHARES)
