@@ -15,6 +15,7 @@ register("./thread-sampling-resolver.mjs", import.meta.url);
 const {
   formatLiveDecode,
   formatPrefillDetails,
+  formatPrefillRate,
   formatPrefillTimeLeft,
   prefillLabelShown,
   prefillPercent,
@@ -573,4 +574,12 @@ test("a background load cannot drop the visible model's loaded placement", () =>
     adapter.indexOf("] as const satisfies"),
   );
   assert.match(keys, /"loadedPlacement"/);
+});
+
+test("prefill progress shows processing speed even when detailed stats are off", () => {
+  assert.equal(formatPrefillRate(prefill({ processed: 500, total: 1000, cached: 0, tokPerS: 1401.2 }), "en-US"), "1,401 tok/s");
+  assert.equal(formatPrefillRate(prefill({ processed: 500, total: 1000, cached: 0, tokPerS: null }), "en-US"), null);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const status = thread.slice(thread.indexOf("const GeneratingStatus"), thread.indexOf("// Placeholder when stop fires"));
+  assert.match(status, /formatPrefillRate\(prefill, locale\)/);
 });
