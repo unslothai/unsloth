@@ -56,7 +56,6 @@ _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
 
 
 def windows_disable_power_throttling(process) -> int:
-    """Returns the accepted ControlMask, 0 off Windows or when refused."""
     if sys.platform != "win32":
         return 0
     handle = getattr(process, "_handle", None)
@@ -133,13 +132,12 @@ def turn_windows_loader_error_boxes_off() -> None:
     except Exception:  # noqa: BLE001 -- best effort; the backend still starts
         return
     with _ERROR_MODE.lock:
-        # What the last holder restores.
         _ERROR_MODE.before |= _SEM_FAILCRITICALERRORS
         kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
 
 
 def run_without_science_packages() -> None:
-    """Linux and macOS: SciPy, scikit-learn, Numba and librosa are installed at first use. Call before torch loads."""
+    """Linux/macOS: SciPy, scikit-learn, Numba and librosa install at first use. Call before torch loads."""
     if sys.platform == "win32":
         return
     try:
@@ -173,7 +171,7 @@ def survive_refused_windows_libraries(
         "_windows_hub_refs",
     ),
 ) -> None:
-    """Call before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
+    """Call before the first native import. Loads unsloth modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
     try:

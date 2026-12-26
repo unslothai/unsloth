@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On native Windows, engines run in a private WSL2 distro; the user's distros are never touched."""
+"""On native Windows, engines run in a private WSL2 distro, never the user's."""
 
 from __future__ import annotations
 
@@ -329,7 +329,7 @@ def enable_wsl() -> str:
     info.lpParameters = "--install --no-distribution"
     info.nShow = 0
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
-        if ctypes.GetLastError() == 1223:  # ERROR_CANCELLED
+        if ctypes.GetLastError() == 1223:
             raise Waiting(
                 "Windows asked for permission to install WSL and it was declined. Click Install to ask again."
             )

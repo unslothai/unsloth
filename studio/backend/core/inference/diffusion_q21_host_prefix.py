@@ -21,12 +21,11 @@ _PICTURE_MIB_PER_MP = 560
 # Blocks on the card at once while streaming: the running one and the prefetched ones.
 _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
-# Must stay free for an edit to keep its store on the card.
 _CARD_SPARE_MIB = 512
 # torch rounds page-locked blocks up to powers of two; chunks are 1 to 8 times this size.
 _CHUNK_BYTES = 512 << 20
 _CHUNK_DOUBLINGS = 3
-# One guidance branch above this never enters a CUDA graph (GRAPH_KV_MAX_BYTES): its card copies may share a buffer.
+# A guidance branch above this never enters a CUDA graph, so its card copies may share a buffer.
 _PACK_BYTES = 1 << 30
 # Not an entry attribute: a second card's mirror copies every attribute of an entry.
 _STORES: Any = weakref.WeakKeyDictionary()
@@ -40,7 +39,7 @@ class Need(NamedTuple):
 
 
 class Store:
-    """Keys and values in system memory; keep_bytes of them stay on the card. tensor_bytes: the largest K or V."""
+    """K/V in system memory, keep_bytes of them on the card; tensor_bytes: the largest K or V."""
 
     def __init__(
         self,
@@ -58,8 +57,8 @@ class Store:
         self.released = self.refused = False
         self.keep_bytes = keep_bytes
         self.entries = entries
-        self.layers = 0  # entries of one guidance branch; 0: what stays on the card is not packed
-        self.whole = False  # everything stays on the card
+        self.layers = 0  # entries of one guidance branch; 0 disables packing
+        self.whole = False
         self.card: Any = None  # (guidance branch, its buffer or None, bytes used)
         self.stored = self.kept_bytes = 0
         self.kept = False
@@ -73,7 +72,7 @@ class Store:
         if self.keep_bytes <= 0 or index >= self.entries:
             return False
         size = _entry_bytes(entry)
-        # guidance branches of different lengths round apart: together never above keep_bytes
+        # Branches of different lengths round apart; the total must stay within keep_bytes.
         if not self._chosen(index, size) or self.kept_bytes + size > self.keep_bytes:
             return False
         self.kept_bytes += size
@@ -85,8 +84,7 @@ class Store:
         return (index + 1) * kept // self.entries > index * kept // self.entries
 
     def pack(self, entry: Any) -> None:
-        """Move an entry that stays on the card into one buffer per guidance branch: stored one by one, the entries
-        split the memory of finished blocks into gaps no later block fits in."""
+        """One buffer per guidance branch: entries stored singly leave gaps no later block fits in."""
         import torch
 
         if not self.layers or entry.k.shape[0] != 1 or entry.k.device.type not in ("cuda", "cpu"):
@@ -126,7 +124,6 @@ class Store:
         self.kept, self.card = False, None
         self.copied = self.taken = 0
         self.stale, self.refused = self.stale or self.refused, False
-        # the next render takes the same sizes, which torch has kept
         self.chunk = self.plan = None
         self.ahead.close()
 
@@ -153,7 +150,6 @@ class Store:
         release_when_capture_idle(release_pinned_host_memory)
 
     def _new_chunk(self, size: int, device: Any, needed: int) -> Any:
-        """Falls back to smaller chunks, then plain memory, when page-locking is refused."""
         import torch
 
         from .host_pinning import host_pinning_allowed
@@ -186,8 +182,7 @@ def _entry_bytes(entry: Any) -> int:
 
 
 def _own_view(buffer: Any, like: Any) -> Any:
-    """Memory of ``buffer`` as a tensor of its own at offset 0, like the copy it replaces: compiled blocks guard on
-    that, and nothing takes it for a small part of a large tensor."""
+    """Own tensor at offset 0: compiled blocks guard on that, and it isn't taken for part of a larger one."""
     from torch.utils.dlpack import from_dlpack, to_dlpack
 
     size = like.numel() * like.element_size()
@@ -202,7 +197,7 @@ class _Slot:
 
         self.buffers = [torch.empty(size, dtype = torch.uint8, device = device) for size in sizes]
         self.entry: Any = lambda: None
-        self.ready: Any = None  # event of a copy no block has read yet
+        self.ready: Any = None
 
     def fill(self, entry: Any) -> None:
         self.entry = lambda: None
@@ -220,8 +215,6 @@ class _Slot:
 
 
 class Ahead:
-    """One slot is read while the next entry is copied into the other on its own stream."""
-
     def __init__(self) -> None:
         self.sizes = [0, 0]
         self.after: dict = {}
@@ -240,7 +233,7 @@ class Ahead:
             for size, t in zip(self.sizes, (entry.k, entry.v))
         ]
         for slot in self.slots:
-            if slot.entry() is entry:  # stored anew: its copy is out of date
+            if slot.entry() is entry:
                 slot.entry = lambda: None
         ref = weakref.ref(entry)
         self.first = self.first or ref
@@ -262,13 +255,13 @@ class Ahead:
             try:
                 self.slots = [_Slot(self.sizes, device) for _ in range(2)]
             except torch.OutOfMemoryError:
-                self.off = True  # one block's share at a time still fits
+                self.off = True
                 return False
             self.stream = self.stream or torch.cuda.Stream(device = device)
         return True
 
     def onload(self, entry: Any, device: Any) -> Optional[tuple]:
-        """Returns (k, v) on the card, or None for a plain copy. Blocks must run in the order of these calls."""
+        """(k, v) on the card, or None for a plain copy. Blocks must run in the order of these calls."""
         import torch
 
         from .diffusion_offload_prefetch import async_prefetch_enabled
@@ -381,7 +374,6 @@ def _prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) ->
 
 
 def active(pipe: Any) -> bool:
-    """Whether a part of the store is meant for system memory."""
     return any(not getattr(store, "whole", False) for store in _stores(pipe))
 
 
@@ -390,19 +382,16 @@ def on_host(entry: Any) -> bool:
 
 
 def _stores(pipe: Any) -> list:
-    """The current render's stores: one, or one per card that keeps its half in system memory."""
     held = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
     return [s for s in (held if isinstance(held, tuple) else (held,)) if s is not None]
 
 
 def card_stores(stack: Any) -> Optional[tuple]:
-    """Per card of a two-card denoiser: its ``Store``, or None where the card keeps everything."""
     return stack.__dict__.get(_ACTIVE_ATTR)
 
 
 def offload(model: Any, entry: Any) -> bool:
     store = model.__dict__.get(_ACTIVE_ATTR)
-    # a two-card denoiser stores per card (``card_stores``); the entries the model itself holds stay empty
     if not isinstance(store, Store):
         return False
     if offload_to(store, entry):
@@ -435,7 +424,6 @@ def onload(entry: Any) -> Any:
 
 
 def end_render(pipe: Any) -> None:
-    """The denoiser made its last call of this picture, or failed: give the copies on the card back."""
     for store in _stores(pipe):
         store.end_render()
 
@@ -470,7 +458,6 @@ def _free_host_mib(host_mib: int) -> int:
 
 
 def _share_budget(stores: list, budget: float) -> None:
-    """Two cards' stores take the same system memory: each gets its own chunks and an even part of the rest."""
     takes = [sum(store.chunks()) for store in stores]
     for store, own in zip(stores, takes):
         store.budget = own + (budget - sum(takes)) / len(stores)
@@ -487,7 +474,6 @@ def _weights_to_come_mib(transformer: Any) -> int:
 
 
 def _two_card_stack(pipe: Any) -> Any:
-    """The block stack of a denoiser that runs half of every block on each card (``diffusion_tp2``), else None."""
     from .diffusion_tp2 import _tp_stack
     return _tp_stack(pipe.transformer)
 
@@ -514,7 +500,6 @@ def _other_card_memory(device: Any, primary: Any) -> Any:
 
 
 def cards_memory(pipe: Any, memory: Any) -> tuple:
-    """What ``admit`` reads: the card's memory, and the second card's where each runs half of every block."""
     try:
         stack = _two_card_stack(pipe)
         others = [] if stack is None else stack._devices[1:]
@@ -524,7 +509,6 @@ def cards_memory(pipe: Any, memory: Any) -> tuple:
 
 
 def _runs_plain(pipe: Any) -> bool:
-    """Studio's own forward on one card or in halves on two: the paths that know a store in system memory."""
     from .diffusion_layer_split_plan import applied_layer_split
     from .diffusion_qwenimage21 import fast_step_disabled
     from .diffusion_tp2 import is_installed
@@ -549,8 +533,7 @@ def need_mib(
     stored_tokens: Optional[int] = None,
     cards: int = 1,
 ) -> Need:
-    """What each card needs; ``cards`` = 2 where each runs half of every block and so stores half of the K/V.
-    ``stored_tokens``: ``prefix_tokens`` of the longer guidance branch; None: the pictures and 5% for the prompt."""
+    """``cards`` 2: each stores half the K/V. ``stored_tokens``: longer branch's; None: pictures + 5% prompt."""
     from .diffusion_memory import _prefix_kv_bytes_per_token, _reference_pixels_per_token
 
     mp = 1024 * 1024
@@ -580,8 +563,6 @@ def _driver_spills() -> bool:
 
 
 def _own_card_mib() -> Optional[int]:
-    """What Studio holds on the card beyond what the size check counts as free: a text encoder that leaves after the
-    prompt, recorded CUDA graphs that are dropped when the card is full, and weights. None: unreadable."""
     try:
         import torch
         from .diffusion_memory import _graph_held_cache_bytes
@@ -591,7 +572,7 @@ def _own_card_mib() -> Optional[int]:
 
 
 def _card_cannot_hold(on_card_mib: int, guard_kwargs: dict) -> bool:
-    """Only when no estimate lets the edit finish on the card: the price is up to a tenth above the real peak."""
+    """The price can be a tenth above the real peak, so refuse only when no estimate fits."""
     from . import diffusion_memory as dm
 
     if guard_kwargs.get("allow_oversized") or dm._oversized_generate_override() or _driver_spills():
@@ -604,8 +585,7 @@ def _card_cannot_hold(on_card_mib: int, guard_kwargs: dict) -> bool:
 
 
 def _keep_whole(pipe: Any, entries: int, tensor_bytes: int, branches: int) -> Optional[Callable]:
-    """The store stays on the card, in one buffer per guidance branch; when the card is full after all, the next
-    attempt keeps it in system memory. Returns the undo."""
+    """Store stays on card, one buffer per guidance branch; if full, next try uses system memory. Returns undo."""
     layers = entries // branches
     if 2 * tensor_bytes * layers <= _PACK_BYTES:
         return None
@@ -624,8 +604,7 @@ def _undo(pipe: Any, stack: Any) -> None:
     pipe.transformer.__dict__.pop(_ACTIVE_ATTR, None)
     if stack is not None:
         stack.__dict__.pop(_ACTIVE_ATTR, None)
-    # torch keeps the page-locked chunks for the next edit (locking them again takes seconds) until the unload,
-    # unless that leaves the computer short
+    # Page-locking again takes seconds, so keep the chunks unless system memory is short.
     if spilled and (dm._available_system_memory_mib() or 0) < host_mib + _HOST_RESERVE_MIB:
         from .diffusion_cuda_graph import release_when_capture_idle
         release_when_capture_idle(dm.release_pinned_host_memory)
@@ -643,10 +622,10 @@ def admit(
     resolution: int,
     logger: Any,
 ) -> tuple[Any, Optional[Callable[[], None]]]:
-    """(verdict, undo) to run an edit with its store in system memory; (None, None) keeps the request check's answer."""
+    """(verdict, undo) for a store in system memory; (None, None) keeps the request check's answer."""
     from . import diffusion_memory as dm
 
-    # the slow fallback attention needs memory with the square of the tokens: not priced here
+    # The quadratic fallback attention is not priced here.
     if dm._env_off(HOST_PREFIX_ENV) or guard_kwargs.get("quadratic_attention"):
         return None, None
     try:

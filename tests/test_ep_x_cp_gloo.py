@@ -104,6 +104,6 @@ def test_unsloth_parallel_ep_with_cp_translates():
     assert out["UNSLOTH_EP_SIZE"] == "2" and out["UNSLOTH_CP_SIZE"] == "2", out
     with pytest.raises(ValueError, match = "must divide the number of ranks"):
         translate(parse_parallel_spec("ep=4,cp=2"), {"WORLD_SIZE": "2"})
-    for flag in ("ep=2,pp=2", "ep=2,cp=2,fsdp=1", "ep=2,cp=2,tp=2"):
+    for flag in ("ep=2,cp=2,pp=2", "ep=2,cp=2,fsdp=1", "ep=2,cp=2,tp=2"):
         with pytest.raises(ValueError, match = "cannot be combined"):
             translate(parse_parallel_spec(flag), {"WORLD_SIZE": "4"})

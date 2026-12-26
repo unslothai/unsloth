@@ -8848,6 +8848,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             cp_backend = env_cp_backend(),
             ep = ep,
         )
+    else:
+        from .ep_native import ep_env_size
+        if ep_env_size() > 1:  # read_layout knows pp and dp only
+            import copy
+            layout = copy.copy(layout)
+            layout.ep = ep_env_size()
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
     optimizer_cls = None
@@ -8913,7 +8919,16 @@ def _pipeline_parallel_env_refusals(
             "parameters the tensor parallel split replaces, so it would never update the model. Let the Trainer "
             "build the optimizer (TrainingArguments optim / learning_rate), or override create_optimizer."
         )
+    from .ep_native import ep_refuse_prebuilt_optimizer
     from .pp_env import pp_trainer_refusals
+    from .pp_native import pipeline_stage_of
+
+    if pipeline_stage_of(model) is None:
+        ep_refuse_prebuilt_optimizer(
+            model,
+            _prebuilt_optimizer(trainer, init, args, kwargs),
+            _optimizer_kwargs_hold_params(trainer, init, args, kwargs),
+        )
 
     pp_trainer_refusals(
         type(trainer),

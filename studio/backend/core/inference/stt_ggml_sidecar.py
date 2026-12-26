@@ -622,7 +622,7 @@ class GgmlSttSidecar:
             gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface may switch the resident model before the release arrives."""
+        """Compared under the lock: another surface may switch the model before the release arrives."""
         if expected is None:
             return True
         current = self._model_id
@@ -849,7 +849,7 @@ class GgmlSttSidecar:
                     "The local transcription runtime exited before becoming "
                     "ready; the model file may be corrupt or unsupported."
                 )
-            # Probe twice: a process that won the bind race would otherwise receive the user's microphone audio.
+            # Probe twice: a process that won the bind race would receive the user's microphone audio.
             if GgmlSttSidecar._probe_is_whisper_server(process, port, route) and (
                 GgmlSttSidecar._probe_is_whisper_server(process, port, route)
             ):

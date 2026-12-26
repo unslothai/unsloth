@@ -10,7 +10,7 @@ import {
   imageBox,
   zoomPosition,
 } from "../src/features/chat-background/artwork-geometry.ts";
-import { blurPixels } from "../src/features/chat-background/canvas-blur.ts";
+import { blurPixels, isEmptyPicture } from "../src/features/chat-background/canvas-blur.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const ARTWORK = readSrc("features/chat-background/artwork.tsx");
@@ -125,6 +125,15 @@ test("a see-through part gives no colour of its own to what is beside it", () =>
 test("the script blur works on a picture smaller than the blur", () => {
   const [r, , , a] = blurred(1, 1, 8, () => [255, 255, 255, 255])(0, 0);
   assert.ok(a <= 2 && (a === 0 || r === 255), `${r} ${a}`);
+});
+
+test("a picture that reaches the worker empty never replaces the wallpaper", () => {
+  assert.equal(isEmptyPicture(new Uint8ClampedArray(4 * 6)), true);
+  assert.equal(isEmptyPicture(new Uint8ClampedArray([9, 9, 9, 0, 0, 0, 0, 1])), false);
+  assert.match(BLUR_WORKER, /if \(isEmptyPicture\(picture\.data\)\) return null;[\s\S]*blurPixels\(/);
+  assert.match(ARTWORK, /if \(cancel\.signal\.aborted \|\| !blob\) return;/, "the live filter stays");
+  assert.match(ARTWORK, /worker\.postMessage\(job\);\s*\} catch \{\s*cancel\(\);\s*\}\s*job\.image\.close\(\);/);
+  assert.doesNotMatch(ARTWORK, /postMessage\([^)]*\[/);
 });
 
 test("the live blur filter shows only until the bitmap for the current inputs is baked", () => {

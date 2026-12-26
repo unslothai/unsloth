@@ -14,7 +14,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_MPS_PERTAP"
 # First torch whose MPS Conv3d runs at native speed.
 FAST_NATIVE_TORCH = (2, 14)
-# From torch 2.14 per-tap was faster at 1024 or more channels up to 64x104 frames.
+# From torch 2.14 per-tap measured faster at 1024+ channels up to 64x104 frames.
 WIDE_CHANNELS = 1024
 WIDE_MAX_HW = 8192
 # Calls with an input or output tensor over this are chunked on any torch: a GPU panic guard.
@@ -200,8 +200,6 @@ def _make_conv_forward(module: Any, original: Any) -> Any:
         padding = module.padding
         if module.padding_mode != "zeros":
             import torch.nn.functional as F
-
-            # the stock pre-pad, verbatim
             input = F.pad(input, module._reversed_padding_repeated_twice, mode = module.padding_mode)
             padding = (0, 0, 0)
         setattr(module, _CALLS, getattr(module, _CALLS, 0) + 1)

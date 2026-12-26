@@ -83,7 +83,7 @@ def hdr_transfer(stream: Any) -> int:
 
 @contextlib.contextmanager
 def filter_graph() -> Any:
-    """Configures the graph on exit, then empties it: PyAV 18.1.1+ cycles keep FFmpeg threads alive until GC."""
+    """Emptied on exit: PyAV 18.1.1+ cycles keep FFmpeg threads alive until GC."""
     import av.filter
 
     graph = av.filter.Graph()

@@ -283,7 +283,6 @@ def _meta_path(image_id: str) -> Path:
 
 
 def _persist_entry(image_id: str, entry: dict[str, Any], generation: int) -> None:
-    """The registry dies on restart but saved chats keep ids, so the entry goes to disk."""
     try:
         payload = json.dumps(
             {
@@ -322,7 +321,7 @@ def _load_persisted_entry(image_id: str) -> dict[str, Any] | None:
     return {
         "thumbnail": thumbnail,
         "source": source,
-        # No TTL for disk entries (capped by file count): a previous process's time.monotonic() is meaningless.
+        # No TTL for disk entries (capped by file count): an old process's time.monotonic() is meaningless.
         "created": time.monotonic(),
         "policy": policy if isinstance(policy, dict) else None,
     }

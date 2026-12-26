@@ -16,6 +16,8 @@ const SETTING_FILE: &str = "gpu-rendering-v1";
 const UNSAFE_FLAG_FILE: &str = "gpu-rendering-unsafe-v1";
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UNSAFE_REASON: &str = "error71";
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const UNSAFE_SHARED_MEMORY_REASON: &str = "error71-shared-memory";
 /// Below this the GPU path gave no speedup and can crash on NVIDIA Wayland (Error 71).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const RECOMMENDED_WEBKIT: (u32, u32, u32) = (2, 54, 2);
@@ -117,6 +119,7 @@ pub struct HostKey {
     /// First line of /proc/driver/nvidia/version.
     pub nvidia_driver: Option<String>,
     pub wayland_session: bool,
+    pub shared_memory: bool,
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -124,12 +127,17 @@ impl HostKey {
     fn render(&self) -> String {
         let (major, minor, micro) = self.webkit_version;
         format!(
-            "webkit={major}.{minor}.{micro}\nnvidia={}\nsession={}\nreason={UNSAFE_REASON}\n",
+            "webkit={major}.{minor}.{micro}\nnvidia={}\nsession={}\nreason={}\n",
             self.nvidia_driver.as_deref().unwrap_or("none"),
             if self.wayland_session {
                 "wayland"
             } else {
                 "x11"
+            },
+            if self.shared_memory {
+                UNSAFE_SHARED_MEMORY_REASON
+            } else {
+                UNSAFE_REASON
             },
         )
     }
@@ -359,6 +367,7 @@ mod tests {
             webkit_version: (2, 54, 2),
             nvidia_driver: Some("NVRM version: NVIDIA UNIX Open Kernel Module  615.78.08".into()),
             wayland_session: true,
+            shared_memory: false,
         }
     }
 
@@ -443,6 +452,24 @@ mod tests {
         write_unsafe_flag(dir.path(), &key()).unwrap();
         assert!(clear_unsafe_flag(dir.path()));
         assert_eq!(check_unsafe_flag(dir.path(), &key()), FlagState::Absent);
+    }
+
+    #[test]
+    fn a_gpu_path_crash_does_not_hold_back_shared_memory_and_the_other_way_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = HostKey {
+            shared_memory: true,
+            ..key()
+        };
+        for (crashed, next) in [(key(), shared.clone()), (shared, key())] {
+            write_unsafe_flag(dir.path(), &crashed).unwrap();
+            assert_eq!(check_unsafe_flag(dir.path(), &crashed), FlagState::Honoured);
+            assert!(matches!(
+                check_unsafe_flag(dir.path(), &next),
+                FlagState::Cleared(_)
+            ));
+            assert_eq!(check_unsafe_flag(dir.path(), &next), FlagState::Absent);
+        }
     }
 
     #[test]

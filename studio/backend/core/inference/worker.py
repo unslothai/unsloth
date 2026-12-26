@@ -1140,8 +1140,7 @@ class _Stops:
 
 
 class _RequestStop:
-    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
-    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
+    """Stays stopped: the next request clears the shared event. Before a first token, a stop is only in the ledger."""
 
     def __init__(
         self,
