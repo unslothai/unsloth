@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CUDA-graph decode (forced on / off per test through _decode_graphs.ENABLED): a replayed step is bit for bit the eager step
-(greedy tokens and raw logits, 16-bit and 4-bit, batch 1 and a left-padded batch), graphs are
-re-captured when LoRA weights change between generate() calls, and the KV cache may grow."""
+import types
 
 import pytest
 
@@ -26,6 +24,12 @@ PROMPTS = [
     "def f(x):",
     "1, 2, 3,",
 ]
+
+
+def same_length(enc):
+    """Cut to the shortest prompt: padded batches attend in kernels/decode_attention.py, which rounds differently."""
+    n = int(enc["attention_mask"].sum(1).min())
+    return {k: v[:, -n:] for k, v in enc.items()}
 
 
 def _load(
@@ -116,20 +120,24 @@ def _manual_loop(
 @cuda
 @pytest.mark.parametrize("name", MODELS)
 @pytest.mark.parametrize("load_in_4bit", [False, True])
-@pytest.mark.parametrize("bsz", [1, 4])
-def test_graph_decode_is_bitwise_eager(name, load_in_4bit, bsz, monkeypatch):
+@pytest.mark.parametrize("batch", ["1 row", "4 rows", "4 rows, padding, own kernel off"])
+def test_graph_decode_is_bitwise_eager(name, load_in_4bit, batch, monkeypatch):
     model, tok = _load(name, load_in_4bit)
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = tok(PROMPTS[: int(batch[0])], return_tensors = "pt", padding = True).to("cuda")
+    if "padding" in batch:
+        assert bool((enc.attention_mask == 0).any())
+        monkeypatch.setattr(G, "PADDED_GRAPH", False)
+    else:
+        enc = same_length(enc)
     eager = _generate(model, tok, enc, False, monkeypatch)
     before = G.stats(_causal(model)).get("replays", 0)
     graph = _generate(model, tok, enc, True, monkeypatch)
     stats = G.stats(_causal(model))
     assert stats["disabled"] is None, stats
-    # Every step but the first (eager: it fills the cache) was replayed.
+    # The first step is eager because it fills the cache.
     assert stats["replays"] - before == 40 - 2
     assert torch.equal(eager[0], graph[0])
     assert torch.equal(eager[1], graph[1])
-    # generate() calls that return no cache reuse the buffers and the captured step.
     _plain(model, tok, enc)
     captures = G.stats(_causal(model))["captures"]
     _plain(model, tok, enc)
@@ -141,7 +149,6 @@ def test_graph_decode_is_bitwise_eager(name, load_in_4bit, bsz, monkeypatch):
 @cuda
 @pytest.mark.parametrize("bsz", [1, 4])
 def test_qwen2_sliding_window_graph_decode_is_bitwise_eager(bsz, monkeypatch):
-    """Past the sliding window, replay attends over the same trailing window as eager."""
     model, tok = _load(MODELS[2], False)
     for module in model.modules():
         config = getattr(module, "config", None)
@@ -160,8 +167,6 @@ def test_qwen2_sliding_window_graph_decode_is_bitwise_eager(bsz, monkeypatch):
 
 @cuda
 def test_returned_cache_is_not_overwritten(monkeypatch):
-    """A cache handed back by generate(return_dict_in_generate=True) keeps its values through a
-    later generate(): the persistent buffers it views are released to the caller."""
     model, tok = _load(MODELS[0], False)
     monkeypatch.setattr(G, "ENABLED", True)
     enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
@@ -208,13 +213,73 @@ def test_shift_labels_decode_loss(monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip(eager, graph))
 
 
+QUANT_TENSORS = ("absmax", "code", "offset", "state2.absmax", "state2.code")
+
+
+def _quant_owner(state, field):
+    return (state.state2 if field.startswith("state2.") else state), field.rpartition(".")[2]
+
+
+@pytest.mark.parametrize("field", QUANT_TENSORS)
+def test_every_quant_state_tensor_is_part_of_the_graph_key(field):
+    """Tensor parallel rollouts gather a new 4-bit copy, so any one tensor can move alone."""
+    nested = types.SimpleNamespace(absmax = torch.ones(2), code = torch.ones(256))
+    state = types.SimpleNamespace(
+        absmax = torch.ones(8), code = torch.ones(16), offset = torch.ones(1), state2 = nested
+    )
+    before = G._quant_ident(state)
+    assert G._quant_ident(state) == before
+    owner, name = _quant_owner(state, field)
+    old = getattr(owner, name)
+    setattr(owner, name, old.clone())
+    assert G._quant_ident(state) != before
+
+
+def test_a_moved_fp8_scale_is_part_of_the_graph_key():
+    scale = torch.ones(8)
+    assert G._quant_ident(scale) == G._quant_ident(scale) != G._quant_ident(scale.clone())
+
+
+def test_int8_codes_are_part_of_the_graph_key():
+    state = types.SimpleNamespace(wq = torch.ones(8, dtype = torch.int8), ws = torch.ones(8), _key = (1, 2))
+    before = G._quant_ident(state)
+    state._key = (3, 4)  # bookkeeping: no new capture
+    state._unsloth_gemv_plan = [0, (torch.ones(2),)]
+    assert G._quant_ident(state) == before
+    state.wq = state.wq.clone()
+    assert G._quant_ident(state) != before
+
+
+def test_a_state_without_tensors_is_keyed_by_identity():
+    state = types.SimpleNamespace(shape = (4, 4))
+    assert G._quant_ident(state) == id(state) and G._quant_ident(None) == id(None)
+
+
+@cuda
+@pytest.mark.parametrize("field", QUANT_TENSORS)
+def test_moved_quant_state_recaptures(field, monkeypatch):
+    model, tok = _load(MODELS[1], True)
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    eager = _manual_loop(model, ids, False, monkeypatch)
+    assert torch.equal(eager, _manual_loop(model, ids, True, monkeypatch))
+    states = [getattr(p, "quant_state", None) for p in model.parameters()]
+    owners = [_quant_owner(state, field) for state in states if state is not None]
+    old = [getattr(owner, name) for owner, name in owners]
+    assert old
+    for (owner, name), tensor in zip(owners, old):
+        setattr(owner, name, tensor.clone())
+    for tensor in old:  # freed, and written by someone else
+        tensor.fill_(float("nan") if tensor.is_floating_point() else 0)
+    captures = G.stats(_causal(model))["captures"]
+    assert torch.equal(eager, _manual_loop(model, ids, True, monkeypatch))
+    assert G.stats(_causal(model))["captures"] > captures
+
+
 @cuda
 @pytest.mark.parametrize("name", MODELS)
 @pytest.mark.parametrize("stale_control", [False, True])
 def test_lora_change_between_generations_recaptures(name, stale_control, monkeypatch):
-    """GRPO: optimizer step, in-place adapter edit, adapter disabled between decodes; stale_control
-    re-makes the decode casts at new addresses behind a pinned fingerprint, so old graphs replay
-    old casts; proving the in-place refresh keeps graphs on the live adapter."""
+    """stale_control pins the fingerprint, so old graphs need the in-place cast refresh."""
     model, tok = _load(name, False, lora = True)
     enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
     ids = enc.input_ids
@@ -258,9 +323,7 @@ def test_lora_change_between_generations_recaptures(name, stale_control, monkeyp
 @pytest.mark.gpu
 @pytest.mark.parametrize("stale, keep", [(False, "1"), (True, "1"), (False, "auto")])
 def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, monkeypatch):
-    """RL loop with graphs kept: no capture after round one, bit-exact to eager; freed cuBLAS
-    workspaces re-capture; stale=True re-makes casts behind a pinned fingerprint, which the
-    comparison must catch; auto keeps graphs since CUDA VMM KV caches sleep through training."""
+    """stale=True re-makes casts behind a pinned fingerprint, which the comparison must catch."""
     from unsloth.models import _decode_vmm as V
 
     monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", keep)
@@ -302,8 +365,6 @@ def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, 
 
 @cuda
 def test_manual_decode_loop_grows_cache(monkeypatch):
-    """Direct forward calls (no generate() length hint): the cache grows past its first allocation
-    (new addresses), and the graphs re-capture instead of replaying the old buffers."""
     model, tok = _load(MODELS[0], False)
     ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
 
@@ -332,8 +393,6 @@ def test_manual_decode_loop_grows_cache(monkeypatch):
 
 @cuda
 def test_manual_loop_adapter_toggle_and_merge(monkeypatch):
-    """Decode loops outside generate(): each prefill re-checks the fingerprint, so a disabled or
-    merged adapter is never replayed from graphs captured with it active."""
     model, tok = _load(MODELS[0], False, lora = True)
     ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
     assert torch.equal(
@@ -359,8 +418,6 @@ def test_manual_loop_adapter_toggle_and_merge(monkeypatch):
 
 @cuda
 def test_explicit_positions_past_rope_table(monkeypatch):
-    """Positions past the RoPE rows the graphs were sized for run eagerly (the eager step grows the
-    table), and the graphs re-capture against the new table."""
     model, tok = _load(MODELS[0], False)
     ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
     _manual_loop(model, ids, True, monkeypatch)
@@ -390,13 +447,11 @@ def test_release_drops_graphs_and_buffers(monkeypatch):
 
 @cuda
 def test_ineligible_generation_frees_graphs_and_recovers(monkeypatch):
-    """Compare mode: a generation the graphs cannot serve (here a DoRA adapter, faked) frees the
-    captured steps, and the next eligible generation is graphed again instead of eager for good."""
     model, tok = _load(MODELS[0], False, lora = True)
     enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
     causal = _causal(model)
     eager = _generate(model, tok, enc, False, monkeypatch)
-    # _plain returns no cache, so generate() keeps the captured steps (a returned one releases them).
+    # _plain returns no cache, so generate() keeps the captured steps.
     monkeypatch.setattr(G, "ENABLED", True)
     _plain(model, tok, enc)
     assert G.stats(causal)["graphs"] >= 1
@@ -415,7 +470,6 @@ def test_ineligible_generation_frees_graphs_and_recovers(monkeypatch):
 
 @cuda
 def test_failed_capture_joins_the_side_stream(monkeypatch):
-    """A capture failing in warmup still joins the side stream before the eager fallback."""
     model, tok = _load(MODELS[0], False)
     enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
     joins = []
@@ -441,12 +495,11 @@ def test_failed_capture_joins_the_side_stream(monkeypatch):
 
 @cuda
 def test_steps_counter_present():
-    # The adapter-change check keys on this counter (bumped by every optimizer step).
+    # The adapter-change check keys on this counter, bumped by every optimizer step.
     assert isinstance(kernel_utils._OPTIMIZER_STEPS, int)
 
 
 def test_graph_statics_are_per_thread():
-    """A capture's statics are invisible to another thread's (or model's) eager decode."""
     import threading
 
     seen = []

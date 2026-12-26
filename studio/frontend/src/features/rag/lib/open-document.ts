@@ -7,10 +7,7 @@ import { isTauri } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
 import { getDocumentFileUrl } from "../api/rag-api";
 
-/**
- * Opens an indexed document outside Studio: the OS opener on Desktop (no window.open there), else a
- * new tab opened inside the click, since popup blockers refuse one opened after the URL request.
- */
+/** On web, open the tab inside the click or popup blockers refuse it. */
 export function openRagDocumentExternally(
   documentId: string,
   filename: string,
@@ -41,7 +38,6 @@ export function openRagDocumentExternally(
     });
 }
 
-/** For a file Studio can't preview: a toast whose action opens it outside Studio. */
 export function offerRagDocumentOutside(
   documentId: string,
   filename: string,
@@ -54,12 +50,9 @@ export function offerRagDocumentOutside(
   });
 }
 
-// Per document, only the latest click opens: downloads can finish out of order.
 const latestOpen = new Map<string, number>();
 let opens = 0;
 
-/** Opens an indexed document's file in Studio's browser, a PDF at `page`; past the preview limit,
- *  offers it outside. */
 export function openRagDocumentInBrowser(
   documentId: string,
   filename: string,
@@ -74,7 +67,6 @@ export function openRagDocumentInBrowser(
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      // The file view refuses these anyway: don't buffer up to the upload limit to say so.
       if (
         Number(response.headers.get("content-length")) >
         MAX_DOCUMENT_PREVIEW_BYTES

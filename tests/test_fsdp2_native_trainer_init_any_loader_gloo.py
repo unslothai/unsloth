@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FSDP2=1 for a model no FastLanguageModel / FastModel load built.
-
-Native FSDP2 shards inside Unsloth's Trainer.__init__ wrapper, which only those loads (and
-DecisionTrainer) installed. A FastSentenceTransformer encoder (BERT, ModernBERT) never loads through
-them, so under `UNSLOTH_FSDP2=1 torchrun` its SentenceTransformerTrainer trained with plain DDP:
-nothing sharded and no message. `import unsloth` now installs the wrapper under the flag
-(fsdp2_launch.install_native_fsdp2_trainer_init).
-
-* the installer wraps Trainer under the flag, and only there;
-* the GPU import path calls it outside any try / except;
-* on a gloo CPU world of 2, a SentenceTransformer-shaped model (a plain encoder plus mean pooling and
-  a Trainer subclass with its own compute_loss, as sentence-transformers builds it) is sharded by the
-  installed wrapper and trains like one process over the same 4 rows."""
-
 import multiprocessing
 import os
 
@@ -42,7 +28,6 @@ STEPS = 2
 
 
 def _load_launch(calls):
-    """fsdp2_launch.py with `.models._utils` stubbed (the real one needs the GPU package)."""
     pkg = sys.modules.get("unsloth") or types.ModuleType("unsloth")
     if not hasattr(pkg, "__path__"):
         pkg.__path__ = [os.path.join(REPO, "unsloth")]
@@ -103,7 +88,7 @@ def test_gpu_import_path_installs_it():
         and node.func.id == "_install_native_trainer_init"
     ]
     assert found, "unsloth/__init__.py no longer installs the native FSDP2 Trainer wrapper"
-    # Not swallowed: a wrapper that failed to install would silently fall back to DDP.
+    # Must not be in a try: a failed wrapper install would silently fall back to DDP.
     for node in ast.walk(tree):
         if isinstance(node, ast.Try):
             inside = {id(n) for stmt in node.body for n in ast.walk(stmt)}
@@ -111,8 +96,6 @@ def test_gpu_import_path_installs_it():
 
 
 class _MeanPooled(torch.nn.Module):
-    """A SentenceTransformer's shape: the HF encoder plus mean pooling, no PreTrainedModel root."""
-
     def __init__(self, encoder):
         super().__init__()
         self.encoder = encoder
@@ -154,7 +137,6 @@ def _model():
 
 
 def _reference(model, rows):
-    """One process: the same AdamW steps on all 4 rows (constant LR, clip 1.0)."""
     model = copy.deepcopy(model)
     batch = {k: torch.stack([r[k] for r in rows]) for k in rows[0]}
     opt = torch.optim.AdamW(model.parameters(), lr = 1e-3, weight_decay = 0.0)
@@ -193,7 +175,7 @@ def _worker(rank, world, port, out, tmp):
         res["installed"] = launch.install_native_fsdp2_trainer_init()
 
         class PairTrainer(Trainer):
-            # sentence-transformers' own compute_loss: the model returns embeddings, not a loss.
+            # As in sentence-transformers, the model returns embeddings, not a loss.
             def compute_loss(
                 self,
                 model,
@@ -272,11 +254,9 @@ def test_sentence_transformer_shaped_model_shards_and_matches_one_process(tmp_pa
     for rank, r in results.items():
         print("ANY_LOADER_RESULT", rank, r)
         assert "crash" not in r, r["crash"]
-        assert r["wrapped_before"] is False, r  # nothing else installed the wrapper here
+        assert r["wrapped_before"] is False, r
         assert r["installed"] is True and r["sharded"] is True, r
-        assert r["units"] >= 2, r  # encoder blocks + root
+        assert r["units"] >= 2, r
         assert not r["missing"], r
-        assert (
-            r["moved"] > 1e-4
-        ), r  # the steps changed the weights, so the comparison means something
+        assert r["moved"] > 1e-4, r
         assert r["max_diff"] < 2e-5, r  # fp32, reduction order only

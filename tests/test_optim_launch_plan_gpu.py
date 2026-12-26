@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per weight launch plans of Unsloth's 8-bit / 32-bit optimizer kernels (unsloth/kernels/adam8bit_blockwise.py):
-a repeated per weight step (Adam, Lion, AdEMAMix; 8-bit and 32-bit state) launches through a cached plan, bit for bit
-the checked launch's result; the plan bumps the weight's autograd version (backward through a graph saved before the
-step raises); swapping a state tensor's storage (set_) or the weight's storage drops the plan; a new gradient tensor
-each step is fine; UNSLOTH_OPTIM_LAUNCH_PLANS=0 turns plans off."""
-
 import json
 import os
 import subprocess
@@ -20,6 +14,14 @@ pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
 )
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
 
 BODY = r"""
 import json, torch
@@ -181,8 +183,7 @@ def test_launch_plans_bitwise_versioned_and_dropped_on_storage_swap():
         if not out["direct_launch"]:
             assert row["planned"] == 0, (name, row)
             continue
-        # step 1 (first launch), 5 (state storage swapped) and 7 (weight decay turned off) build a plan; the other
-        # five steps go through it
+        # Steps 1, 5 (state storage swapped) and 7 (weight decay off) build a plan; the other five reuse it.
         assert row["planned"] == 5, (name, row)
         assert row["swap_unplanned"], (name, row)
 

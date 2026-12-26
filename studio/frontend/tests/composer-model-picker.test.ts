@@ -23,6 +23,7 @@ import {
   isTestFixtureRepo,
   SECTION_LABEL,
   localSection,
+  mergeChanged,
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
@@ -513,7 +514,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   const from = picker.indexOf("  const quantReads = useRef");
-  const end = "  }, [open, prefetch, rows, cachedRefresh, loraModels]);";
+  const end = "  }, [open, prefetch, rows, cachedRefresh, loraList]);";
   const to = picker.indexOf(end, from);
   assert.ok(from > 0 && to > from);
   const render = new Function(
@@ -528,7 +529,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
   let failStalled = () => {};
   const refs: { current: unknown }[] = [];
   const seen: unknown[][] = [];
-  const loraModels: unknown[] = [];
+  const loraList = {};
   const rows = [
     { key: "export", kind: "localGguf" },
     { key: "repo", kind: "gguf" },
@@ -542,7 +543,8 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
       prefetch: false,
       rows,
       cachedRefresh,
-      loraModels,
+      loraList,
+      mergeChanged,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
       QUANT_READ_CHUNK: 64,
       QUANT_READ_WORKERS: 6,
@@ -1523,7 +1525,7 @@ test("a resident with no row of its own: a standalone GGUF keys Run settings by 
   assert.match(picker, /isGguf: row\.format !== "mlx" && Boolean\(row\.loadedQuant\)/);
 });
 
-test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", async () => {
+test("an empty Connected tab offers Add provider, ChatGPT and Anthropic", async () => {
   const { newConnectionRequest, newConnectionRequestType } = await import(
     "../src/features/chat/external-providers.ts"
   );
@@ -1556,7 +1558,7 @@ test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", asyn
     picker,
     /label: t\("composerModelPicker\.empty\.addConnection"\),\s*primary: true,\s*row: 0,\s*run: \(\) => connectFrom\(\)/,
   );
-  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add connection");
+  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add provider");
   // Beside it, for owners: the Agents settings that connect coding agents to a local model.
   assert.match(
     picker,
@@ -2399,4 +2401,52 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
     picker,
     /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
   );
+});
+
+test("the picker's own pick is built outside the component, so no opening keeps the ones before it", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const component = picker.indexOf("export const ComposerModelPicker = memo(");
+  assert.match(picker.slice(0, component), /\nfunction pickerSource\(/);
+  assert.match(
+    picker.slice(component),
+    /const source = useMemo\(\s*\(\) => rawSource && pickerSource\(rawSource, routeMediaPick, closeOnPick\),\s*\[rawSource\],\s*\);/,
+  );
+});
+
+test("a pick reaches the page once, a media pick opens its page instead, and a phone pick closes", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("\nfunction pickerSource(");
+  const to = picker.indexOf("\n}\n", from) + 2;
+  const pickerSource = new Function(
+    `${stripTypeScriptTypes(picker.slice(from, to))}; return pickerSource;`,
+  )();
+  const calls: unknown[][] = [];
+  const page = {
+    loaded: true,
+    onPick: (...args: unknown[]) => calls.push(["pick", ...args]),
+    onOpenChange: (open: boolean) => calls.push(["open", open]),
+  };
+  const route = { current: (_id: string, _meta: unknown) => false };
+  const phone = { current: false };
+  const source = pickerSource(page, route, phone);
+  assert.equal(source.loaded, true);
+  assert.equal(source.onOpenChange, page.onOpenChange);
+
+  const meta = { source: "hub" };
+  const pick = () => {
+    calls.length = 0;
+    source.onPick("a/b", meta);
+    return calls;
+  };
+  assert.deepEqual(pick(), [["pick", "a/b", meta]]);
+  phone.current = true;
+  assert.deepEqual(pick(), [["pick", "a/b", meta], ["open", false]]);
+  route.current = (id, m) => id === "a/b" && m === meta;
+  assert.deepEqual(pick(), [["open", false]]);
+  phone.current = false;
+  assert.deepEqual(pick(), []);
 });

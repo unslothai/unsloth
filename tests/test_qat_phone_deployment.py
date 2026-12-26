@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""QAT scheme construction on tiny CPU models."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -116,7 +114,7 @@ def test_gemma3_fake_quantized_embedding_keeps_embed_scale(scheme, convert):
     assert isinstance(emb, Gemma3TextScaledWordEmbedding)
     with torch.no_grad():
         out = emb(ids)
-    # int8 per-row error is ~0.4% of the row max; a lost sqrt(hidden_size) = 8x scale is not.
+    # int8 per-row error is ~0.4% of the row max; a lost sqrt(hidden_size) scale is 8x.
     rel = (out - ref).abs().max() / ref.abs().max()
     assert rel < 0.02, float(rel)
 
@@ -170,7 +168,7 @@ def test_lora_fake_quant_opt_out(monkeypatch):
 
 
 class _EoiEmbedding(torch.nn.Embedding):
-    # T5Gemma2TextScaledWordEmbedding pattern: an extra registered parameter read in forward.
+    # Mimics T5Gemma2TextScaledWordEmbedding: an extra parameter read in forward.
     def __init__(self, num, dim):
         super().__init__(num, dim)
         self.eoi_embedding = torch.nn.Parameter(torch.ones(dim))
@@ -235,8 +233,7 @@ def test_fake_quantized_embedding_unpickles_in_fresh_process(tmp_path):
     path.write_bytes(pickle.dumps(emb))
     ids = torch.tensor([[1, 2, 3]])
     expected = emb(ids)
-    # Unpickling imports unsloth (the class lives in unsloth.models._utils), which refuses a
-    # CPU-only torch. The child has no conftest, so on a GPU-less runner it gets the same spoof.
+    # Unpickling imports unsloth, which refuses CPU-only torch; the child has no conftest, so spoof CUDA.
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     code = (
         "import pickle, sys, torch\n"
@@ -279,14 +276,13 @@ def _count_fake_quant_calls(emb):
 
 
 def _expected_fake_quantized_lookup(emb, ids):
-    # FakeQuantizedEmbedding's own lookup, then Gemma3's float32 embed_scale multiply.
     with torch.no_grad():
         w = emb.weight_fake_quantizer(emb.weight)
         return torch.nn.functional.embedding(ids, w).float() * emb.embed_scale
 
 
 def _direct_weight_forward(self, input_ids):
-    # unsloth_zoo's UNSLOTH_FORCE_FLOAT32 Gemma3 / Gemma4 embedding forward: reads self.weight, no super().
+    # Mimics unsloth_zoo's UNSLOTH_FORCE_FLOAT32 Gemma3/4 forward: reads self.weight, no super().
     embeds = torch.nn.functional.embedding(
         input_ids, weight = self.weight, padding_idx = self.padding_idx
     )
@@ -311,7 +307,6 @@ def test_gemma3_embedding_forward_is_fake_quantized_once(forward, monkeypatch):
     assert len(calls) == 1
     assert not torch.equal(out, unquantized)
     torch.testing.assert_close(out, _expected_fake_quantized_lookup(emb, ids))
-    # The swapped-in weight is scoped to the call.
     assert isinstance(emb.weight, torch.nn.Parameter)
 
 
@@ -329,7 +324,7 @@ def test_accelerate_hooked_embedding_runs_fake_quantized_forward():
     model = _prepare_model_for_qat(model, "int8-int4")
     emb = model.get_input_embeddings()
     assert emb is not original
-    # The hook moved onto the replacement and wraps its forward, not the old module's.
+    # The hook must wrap the replacement's forward, not the old module's.
     assert hasattr(emb, "_hf_hook")
     assert getattr(emb.forward, "args", ()) != (original,)
     calls = _count_fake_quant_calls(emb)
@@ -422,7 +417,7 @@ def test_fsdp1_embedding_is_fake_quantized(use_orig_params, tmp_path):
 
 
 def _offload_embedding(model, **hook_kwargs):
-    # What cpu_offload / dispatch_model install: the real weight in weights_map, the parameter on meta between calls.
+    # As cpu_offload installs: real weight in weights_map, parameter on meta between calls.
     from accelerate.hooks import AlignDevicesHook, add_hook_to_module
     from accelerate.utils import PrefixedDataset
 
@@ -457,7 +452,7 @@ def test_offloaded_embedding_is_fake_quantized():
     assert out.device.type == "cpu"
     assert len(calls) == 1
     torch.testing.assert_close(out, expected)
-    assert emb.weight.device.type == "meta"  # offloaded again after the call
+    assert emb.weight.device.type == "meta"
 
 
 def test_offloaded_embedding_hook_that_cannot_move_is_refused():
@@ -496,7 +491,7 @@ def test_offloaded_embedding_converts_on_cpu_not_the_execution_device():
     pytest.importorskip("accelerate.hooks")
     model = _prepare_model_for_qat(_offload_embedding(_tiny_gemma3()), "int8-int4")
     emb = model.get_input_embeddings()
-    # A real offload runs on a GPU; conversion must not pull the whole table onto it.
+    # A real offload runs on GPU; conversion must not pull the whole table onto it.
     emb._hf_hook.execution_device = torch.device("cuda", 7)
     _convert_torchao_model(model)
     emb = model.get_input_embeddings()
@@ -520,7 +515,7 @@ def test_offload_hook_on_unselected_embedding_is_not_refused(qat_scheme):
 
 @pytest.mark.parametrize("convert", ["unsloth", "strip"])
 def test_offloaded_embedding_with_offloaded_buffers_converts(convert):
-    # offload_buffers = True on a meta-initialized module: weight AND embed_scale live only in weights_map.
+    # offload_buffers = True on meta init: weight and embed_scale live only in weights_map.
     pytest.importorskip("accelerate.hooks")
     from accelerate.hooks import AlignDevicesHook, add_hook_to_module
     from accelerate.utils import PrefixedDataset
@@ -549,7 +544,7 @@ def test_offloaded_embedding_with_offloaded_buffers_converts(convert):
     )
     assert emb.embed_scale.device.type == "meta"
     model = _prepare_model_for_qat(model, "int8-int4")
-    with torch.no_grad():  # the hook still serves forward from weights_map
+    with torch.no_grad():
         torch.testing.assert_close(
             model.get_input_embeddings()(ids), reference.get_input_embeddings()(ids)
         )
@@ -606,7 +601,6 @@ def _install_override(emb, kind):
 )
 @pytest.mark.parametrize("convert", ["unsloth", "strip"])
 def test_embedding_with_instance_forward_or_hooks_is_left_out_of_qat(kind, convert):
-    # Nothing is rebound: the embedding keeps its module, override and hooks, and stays full precision throughout.
     pytest.importorskip("accelerate.hooks")
     from torchao.utils import TorchAOBaseTensor
     from unsloth.models._utils import _strip_torchao_fake_quantization
@@ -623,13 +617,11 @@ def test_embedding_with_instance_forward_or_hooks_is_left_out_of_qat(kind, conve
     emb = model.get_input_embeddings()
     assert emb is original and not _is_fake_quantized(emb)
     assert sum("leaves these embeddings in full precision" in str(w.message) for w in caught) == 1
-    assert _is_fake_quantized(
-        model.model.layers[0].self_attn.q_proj
-    )  # the rest of the recipe still applies
+    assert _is_fake_quantized(model.model.layers[0].self_attn.q_proj)
     with torch.no_grad():
         torch.testing.assert_close(emb(ids), before)
     if handle is not None:
-        handle.remove()  # the caller's handle still controls the live module
+        handle.remove()
         with torch.no_grad():
             torch.testing.assert_close(emb(ids) * 2, before)
     if convert == "unsloth":
@@ -637,7 +629,7 @@ def test_embedding_with_instance_forward_or_hooks_is_left_out_of_qat(kind, conve
     else:
         _strip_torchao_fake_quantization(model)
     assert model.get_input_embeddings() is original
-    assert not isinstance(original.weight, TorchAOBaseTensor)  # saved as trained: unquantized
+    assert not isinstance(original.weight, TorchAOBaseTensor)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -726,7 +718,7 @@ def test_plain_embedding_keeps_its_accelerate_hook(offload):
 
 
 def test_input_require_grads_hook_follows_the_qat_embedding():
-    # transformers' enable_input_require_grads hook is not a reason to skip QAT; it is re-registered on the swap.
+    # transformers' enable_input_require_grads hook must not skip QAT; it is re-registered on swap.
     model = _tiny_gemma3()
     model.enable_input_require_grads()
     with warnings.catch_warnings(record = True) as caught:
@@ -739,12 +731,12 @@ def test_input_require_grads_hook_follows_the_qat_embedding():
     for p in emb.parameters():
         p.requires_grad_(False)
     assert emb(ids).requires_grad
-    model.disable_input_require_grads()  # the owner's handles control the live embedding
+    model.disable_input_require_grads()
     assert not emb(ids).requires_grad
 
 
 def test_peft_require_grad_hook_follows_the_qat_embedding():
-    # PEFT's fallback hook (no handle kept) on a model without enable_input_require_grads.
+    # PEFT's fallback hook keeps no handle.
     model = _tiny_gemma3()
     emb = model.get_input_embeddings()
 

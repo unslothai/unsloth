@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings and preview smoke test with no inference; PW_ENGINE picks the browser engine."""
-
 import json
 import os
 import re
@@ -21,9 +19,7 @@ def expect_submissions(
     count,
     timeout = 5.0,
 ):
-    """The harness renders submissions from React state after the key press returns, so a
-    one-shot read can still show the previous list (a macOS chrome run read the earlier
-    "steer" entry where "queue" was due). Poll until exactly `count` are rendered."""
+    """Poll: the harness renders submissions after the key press returns."""
     deadline = time.monotonic() + timeout
     while True:
         value = json.loads(submitted.text_content())
@@ -35,7 +31,7 @@ def expect_submissions(
 
 
 def check_settings(page):
-    # On = the formatted preview shows; it stores the inverse, plainTextComposer (default on).
+    # On shows the preview; it stores the inverse, plainTextComposer.
     draft_preview = page.get_by_role(
         "switch", name = en_string("composerSettings.draftPreview"), exact = True
     )
@@ -73,7 +69,7 @@ def check_settings(page):
     option = page.get_by_role("option", name = re.compile(r"^(⌘|Ctrl) \+ Enter always$"))
     modified_label = option.inner_text()
     option.click()
-    # A closing picker takes the focus back a moment later, along with whatever is being typed.
+    # A closing picker takes focus back a moment later.
     expect(select).to_be_focused()
     editor.fill("First line")
     editor.press("End")

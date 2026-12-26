@@ -52,6 +52,12 @@ MODELS = {
         "a483e9e6",
         ["Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"],
     ),
+    # The same model with its MTP head in the file: Studio's own suggestion.
+    "qwen36_35b_a3b_mtp_q4kxl": (
+        "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+        "5bc3e238",
+        ["Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"],
+    ),
     "inkling2_mini_q4kxl": (
         "unsloth/Inkling-2-Mini-GGUF",
         "8078d149",
@@ -94,6 +100,11 @@ MODELS = {
             "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
             "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
         ],
+    ),
+    "qwen38_flash_next_q4kxl": (
+        "unsloth/Qwen3.8-Flash-Next-GGUF",
+        "f5d175de",
+        [f"UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-0000{i}-of-00004.gguf" for i in (1, 2, 3, 4)],
     ),
 }
 COMPANION_PREFIXES = (

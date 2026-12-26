@@ -1,16 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# Adapted from Q-GaLore (https://github.com/VITA-Group/Q-GaLore)
-# Original paper: "Q-GaLore: Quantized GaLore with INT4 Projection and
-# Layer-Adaptive Low-Rank Gradients" (arXiv:2407.08296)
+# Adapted from Q-GaLore (https://github.com/VITA-Group/Q-GaLore), arXiv:2407.08296
 
 import inspect
 import torch
@@ -63,30 +53,7 @@ def _require_bnb():
 
 
 class QGaLoreAdamW8bit(Optimizer2State):
-    """AdamW optimizer with 8-bit states, GaLore low-rank gradient projection,
-    and optional INT8 weight quantization.
-
-    This optimizer combines three memory-saving techniques:
-
-    1. **8-bit optimizer states** (via bitsandbytes) — Adam's first and second
-       moments are stored in 8-bit, reducing optimizer state memory by ~4×.
-
-    2. **GaLore low-rank gradient projection** — gradients are projected into a
-       low-rank subspace before the optimizer step, then projected back.  The
-       projection matrix itself can be quantized to INT4.
-
-    3. **INT8 weight quantization** — model weights are stored in INT8 during
-       training with stochastic rounding, reducing weight memory by ~2× for
-       eligible layers.
-
-    Param group keys consumed by GaLore projection:
-        ``rank``, ``update_proj_gap``, ``scale``, ``proj_type``,
-        ``quant`` (projection quantization), ``quant_group_size``,
-        ``quant_n_bit``, ``cos_threshold``, ``gamma_proj``, ``queue_size``
-
-    Param group keys for weight quantization:
-        ``weight_quant``, ``stochastic_round``, ``weight_group_size``
-    """
+    """AdamW with 8-bit states, GaLore low-rank gradient projection and optional INT8 weight quantization."""
 
     def __init__(
         self,
@@ -283,7 +250,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 full_rank_grad = p.grad
                 try:
                     if "rank" in group:
-                        # Temporarily disable weight decay for GaLore params; it is applied manually after project-back.
+                        # Weight decay is applied manually after project-back for GaLore params.
                         if "weight_decay" in group and group["weight_decay"] > 0:
                             group["_wd_saved"] = group["weight_decay"]
                             group["weight_decay"] = 0
@@ -306,8 +273,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     self.update_step(group, p, gindex, pindex)
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
-                        # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
-                        # Exact grid values, not the 16-bit image, so a zero update requantizes to the same codes.
+                        # Exact grid values in fp32: bf16 rounds away sub-ulp updates, and a zero update must keep its codes.
                         if has_weight_quant and p._q_scales is not None:
                             fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
                         elif (stochastic or sr_weight) and p._saved_data.dtype in (
@@ -322,7 +288,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
 
                 if "rank" in group:
                     target = p._saved_data if fp32_sum is None else fp32_sum
-                    # Decay the pre-update weight BEFORE adding the update; only p._saved_data is touched.
+                    # Decay the pre-update weight BEFORE adding the update.
                     if "_wd_saved" in group:
                         target.add_(
                             target,
@@ -373,8 +339,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
 
     @staticmethod
     def _undo_low_rank_swap(group: dict, p: torch.Tensor, full_rank_grad) -> None:
-        """Put back the weight, gradient and weight decay a failed low-rank step swapped out, so a
-        retried step does not train zeroed weights with weight decay off."""
+        """Restore what a failed low-rank step swapped out, so a retry does not train zeroed weights."""
         if "_wd_saved" in group:
             group["weight_decay"] = group.pop("_wd_saved")
         saved = getattr(p, "_saved_data", None)
@@ -397,8 +362,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
         group_size: int = 128,
         stochastic: bool = True,
     ) -> None:
-        """Tag INT8-eligible weights; they stay float until the first step() quantizes them, so the
-        first forward and backward pass runs correctly."""
+        """Tag INT8-eligible weights; they stay float until the first step() quantizes them."""
         weight_quant_params = set()
         for group in param_groups:
             if group.get("weight_quant", False):
@@ -443,7 +407,6 @@ def _materialize_weight(p):
 
 
 def _weight_quant_pre_hook(module, args):
-    """Forward pre-hook: dequantize INT8 weights to float before forward."""
     for p in module.parameters(recurse = False):
         _materialize_weight(p)
 
@@ -518,34 +481,7 @@ def make_q_galore_param_groups(
     queue_size: int = 5,
     target_modules: Optional[List[str]] = None,
 ) -> list:
-    """Build param groups suitable for :class:`QGaLoreAdamW8bit`.
-
-    Two-dimensional parameters matching ``target_modules`` (or the default set of attention
-    and MLP projection names) are placed in the GaLore group.  All other
-    trainable parameters go into the non-GaLore group.
-
-    Args:
-        model: The model whose parameters to partition.
-        lr: Learning rate for all parameter groups.
-        weight_decay: Weight decay coefficient.
-        rank: GaLore projection rank.
-        update_proj_gap: Steps between SVD recomputations.
-        scale: Scaling factor for project-back.
-        proj_quant: Quantize projection matrices.
-        proj_quant_group_size: Group size for projection quantization.
-        proj_quant_n_bit: Bit-width for projection quantization.
-        weight_quant: Enable INT8 weight quantization for GaLore params.
-        stochastic_round: Use stochastic rounding for weight quantization.
-        weight_group_size: Group size for weight quantization.
-        cos_threshold: Cosine similarity threshold for adaptive scheduling.
-        gamma_proj: Multiplier for update_proj_gap when subspace is stable.
-        queue_size: Rolling window size for stability tracking.
-        target_modules: Module name substrings to match for GaLore.  If None,
-            uses the default set of attention/MLP projection names.
-
-    Returns:
-        List of two param group dicts: ``[galore_group, non_galore_group]``.
-    """
+    """Put 2-D weights matching target_modules in a GaLore group and all other trainable params in a plain one."""
     targets = set(target_modules) if target_modules is not None else _DEFAULT_GALORE_TARGETS
 
     galore_params = []

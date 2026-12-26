@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 (video) int8 on ROCm RDNA: the hosted INT8-ConvRot denoiser read as native W8A8 Linears on the RDNA
-Triton kernels, the same reader and kernels MiniMax-H3-Image uses (``diffusion_minimax_h3_image_rdna``).
-
-CUDA seeds that file as torchao tensors. On ROCm the dense torchao quant is refused (an NVIDIA tensor-core path) and
-Windows ROCm has only Studio's torchao stub, so an explicit int8 H3 video load was refused there. The hosted
-``MiniMax-H3-INT8-ConvRot.safetensors`` (and its Ref2VA twin) stores per-row int8 codes and row scales in the g256
-ConvRot basis, so it is read here with plain ``safetensors``: every quantised Linear (the 50 blocks, the token refiner
-and the context embedder, as the torchao build quantises them) becomes a ``NativeWeightOnlyLinear`` over the stored
-codes, nothing quantised at load; the curve-form AdaLN is installed by ``h3_prepare_prequant_model``.
-
-Explicit ``transformer_quant="int8"``, and Auto (an unset precision) on the same cards (``UNSLOTH_H3_VIDEO_RDNA_AUTO=0``
-opts Auto out); gfx1151 only (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16
-only. Kill switches: ``UNSLOTH_H3_VIDEO_RDNA_W8A8=0`` (this route) and the shared ones (``UNSLOTH_NATIVE_INT8_ACT=0``,
-``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``, ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``).
-Torch-free at import."""
+"""MiniMax-H3 video int8 on ROCm RDNA as native W8A8 Linears; torch-free at import."""
 
 from __future__ import annotations
 
@@ -25,13 +11,14 @@ from typing import Any, Optional
 
 H3_VIDEO_RDNA_ENV = "UNSLOTH_H3_VIDEO_RDNA_W8A8"
 H3_VIDEO_FAMILY = "minimax-h3"
-RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151)"
+RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151 and gfx1201)"
 H3_VIDEO_RDNA_AUTO_ENV = "UNSLOTH_H3_VIDEO_RDNA_AUTO"
+H3_VIDEO_RDNA_GFX1201_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1201"
+# Off this route gfx1201 runs torchao's torch._int_mm on Linux and bf16 on Windows.
+H3_VIDEO_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 RDNA_H3_VIDEO_AUTO_REASON = (
     "auto: int8 W8A8 on the RDNA Triton kernels (2.0-2.3x faster than GGUF Q8_0 on gfx1151)"
 )
-# Auto takes the route by default: on gfx1151 at 864x480x124, 20 steps, a clip takes 856 s (Linux) / 884 s (Windows)
-# on this route vs 1961 / 1747 s on GGUF Q8_0. UNSLOTH_H3_VIDEO_RDNA_AUTO=0 opts out.
 RDNA_H3_VIDEO_AUTO_MEASURED = True
 _OFF = ("0", "off", "false", "no")
 _ON = ("1", "on", "true", "yes")
@@ -50,6 +37,13 @@ def rdna_h3_video_auto_enabled() -> bool:
     return RDNA_H3_VIDEO_AUTO_MEASURED
 
 
+def h3_video_rdna_archs() -> frozenset:
+    from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
+    if (os.environ.get(H3_VIDEO_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | H3_VIDEO_RDNA_EXTRA_ARCHS
+
+
 def rdna_h3_video_auto_reason(
     fam: Any,
     target: Any,
@@ -57,8 +51,7 @@ def rdna_h3_video_auto_reason(
     dtype: Any = None,
     probe: bool = False,
 ) -> Optional[str]:
-    """Auto's int8 pick for an unset MiniMax-H3 denoiser precision on a ROCm RDNA card the route applies to, else None
-    (Auto's other rules stand). ``probe=False``: planning, before eviction (the load probes). Never raises."""
+    """Never raises; probe=False is for planning before eviction, and the load probes."""
     if not rdna_h3_video_auto_enabled():
         return None
     if rdna_h3_video_w8a8_reason(fam, target, "int8", dtype = dtype, probe = probe) is None:
@@ -81,10 +74,7 @@ def rdna_h3_video_w8a8_reason(
     dtype: Any = None,
     probe: bool = True,
 ) -> Optional[str]:
-    """Why an explicit int8 MiniMax-H3 video load on ``target`` reads the hosted INT8-ConvRot denoiser as native W8A8
-    Linears on the RDNA Triton kernels, else None: an explicit int8 request, a ROCm card of a measured arch, bf16
-    compute, every kill switch on, and (``probe``) the kernels' parity probe passed on that card. ``probe=False``
-    (preflight, before eviction) skips the probe; the load probes again. Never raises."""
+    """probe=False skips the kernel parity probe. Never raises."""
     try:
         if getattr(fam, "name", None) != H3_VIDEO_FAMILY or not rdna_h3_video_enabled():
             return None
@@ -101,7 +91,7 @@ def rdna_h3_video_w8a8_reason(
             return None
         if dtype is None:
             dtype = getattr(target, "dtype", None)
-        if not rdna_card_ready(device, dtype, probe = probe):
+        if not rdna_card_ready(device, dtype, probe = probe, archs = h3_video_rdna_archs()):
             return None
         return RDNA_H3_VIDEO_W8A8_REASON
     except Exception:  # noqa: BLE001 - unanswerable keeps today's answer
@@ -121,9 +111,7 @@ def load_h3_video_rdna_transformer(
     local_files_only: bool,
     logger: Any = None,
 ) -> Optional[Any]:
-    """The MiniMax-H3 denoiser ``subfolder`` from ``source``'s hosted INT8-ConvRot safetensors, every quantised Linear
-    native W8A8 on ``device``, or None (the caller keeps its released bf16 denoiser). ``config_source``: where the
-    transformer config is read (the staged base). Raises only an allocation failure."""
+    """None means the caller keeps its released bf16 denoiser; raises only an allocation failure."""
     try:
         from accelerate import init_empty_weights
 
@@ -148,7 +136,7 @@ def load_h3_video_rdna_transformer(
                 f"{getattr(source, 'location', None)} offers no INT8-ConvRot safetensors build",
             )
             return None
-        # Windows ROCm: torchao is Studio's stub, and only this scope lets the resolver hand out a ConvRot file
+        # On Windows ROCm torchao is a stub: only this scope lets the resolver return a ConvRot file.
         with native_convrot_read():
             path = _resolve_checkpoint_path(
                 convrot,
@@ -187,7 +175,7 @@ def load_h3_video_rdna_transformer(
             meta,
             device = device,
             group = group,
-            # The torchao build quantises the text-conditioning Linears too: the same codes run W8A8 here.
+            # Empty because the hosted file quantises the text-conditioning Linears too.
             dense_prefixes = (),
             log = lambda level, message: _log(logger, level, message.replace("DiT", "denoiser")),
             logger = logger,
@@ -203,8 +191,13 @@ def load_h3_video_rdna_transformer(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
+        from .diffusion_batched import is_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
+        from .video_minimax_h3 import H3_TRANSFORMER_BF16_GB
+        from .video_minimax_h3_te import h3_host_memory_error
 
+        if is_host_memory_error(exc):
+            raise h3_host_memory_error("denoiser", H3_TRANSFORMER_BF16_GB, exc) from exc
         raise_if_allocation_failure(exc)
         _log(
             logger,

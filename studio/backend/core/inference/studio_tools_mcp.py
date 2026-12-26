@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat's "Unsloth Studio" MCP row: the /mcp tools the CHAT profile offers, answered in process.
-
-Nothing here passes the /mcp gate, so the owner's Agent access switch does not apply and nothing new listens on
-the network. Each call mints an internal API key for the chat's own account and binds it as the tools' caller, so
-every forwarded route is account-scoped and redacted exactly as for an agent's key. The key is deleted when the
-call ends, however it ends."""
+"""In-process Studio MCP tools; each call mints an account key, deleted when the call ends."""
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
 import contextvars
-import json
 import threading
 import time
 import weakref
@@ -21,18 +15,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from core.inference.generation_ticket import GenerationTicket, generation_ticket
+from core.inference.temporary_media import temporary_chat
 from loggers import get_logger
+from studio_mcp.surface import without_nulls
 
 logger = get_logger(__name__)
 
 STUDIO_TOOLS_MCP_PATH = "/mcp/studio-tools"
-# The row's URL. Never dialled: mcp_client answers it in process, whatever port Unsloth Studio runs on.
+# Never dialled: mcp_client answers it in process.
 STUDIO_TOOLS_MCP_URL = "http://127.0.0.1" + STUDIO_TOOLS_MCP_PATH
 
 _KEY_MAX_S = 6 * 3600
 _KEY_GRACE_S = 300.0
 _DEFAULT_WAIT_S = 3600.0
-# A followed video hands back its job this long before the call's own timeout, which would stop it.
 _FOLLOW_MARGIN_S = 15.0
 _WATCH_POLL_S = 30.0
 _POLL_S = 0.25
@@ -47,8 +42,6 @@ _root_path: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 class ChatRootPathMiddleware:
-    """Remembers each HTTP request's root_path for the chat's tool calls, which run off that request."""
-
     def __init__(self, app: Any) -> None:
         self.app = app
 
@@ -74,7 +67,6 @@ def keyless_caller(account: Any) -> bool:
 
 
 def chat_tools_mcp() -> Any:
-    """The chat's own instance, separate from /mcp's, so the external server is untouched."""
     global _mcp
     with _mcp_lock:
         if _mcp is None:
@@ -102,9 +94,9 @@ def _mint(account: Any, limit: float) -> tuple[str, dict]:
         expires_at = expires.isoformat(),
         internal = True,
         expect_gen = account.credential_gen,
-        # Pinned to this account, as Deep Research does: the username could name a recreated namesake.
+        # Pin to the account id: the username could name a recreated namesake.
         account_id = None if record.is_owner else record.account_id,
-        # Only an inference only key binds NEVER; its chat's tools must not get wider access.
+        # An inference only key's chat tools must not get wider access.
         access = storage.API_KEY_ACCESS_INFERENCE if account.load_policy == "never" else None,
     )
 
@@ -134,7 +126,6 @@ async def _call(
     try:
         with generation_ticket(ticket or GenerationTicket()):
             async with Client(chat_tools_mcp()) as client:
-                # As for a remote row: an edit or delete of the row while connecting stops the call.
                 if config_check is not None and not await asyncio.to_thread(config_check):
                     raise RuntimeError("MCP server was updated or removed while connecting")
                 result = await client.call_tool(name, args, raise_on_error = False)
@@ -149,7 +140,6 @@ _FOLLOWED = {"generate_video": "video", "load_model": "load"}
 
 
 async def _follow(caller: Any, kind: str, created: Any, follow_until: float) -> Any:
-    """Follows a load in-call so Stop reaches it; no job outlives its key; reads skip get_job."""
     from studio_mcp import jobs
     from studio_mcp.loading import WAIT_S_LIMIT
 
@@ -172,50 +162,7 @@ async def _follow(caller: Any, kind: str, created: Any, follow_until: float) -> 
     return result
 
 
-# Dataset rows as Unsloth Studio wrote them: a null there is data, and an all-null column is still a column.
-_VERBATIM = frozenset({"data_rows"})
-
-
-def _drop_nulls(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: item if key in _VERBATIM else _drop_nulls(item)
-            for key, item in value.items()
-            if item is not None
-        }
-    if isinstance(value, list):
-        return [_drop_nulls(item) for item in value]
-    return value
-
-
-def _without_nulls(result: Any) -> Any:
-    """The model pays for every ``"x":null`` the typed outputs carry, so its JSON text goes without them."""
-    content = []
-    for block in getattr(result, "content", None) or []:
-        text = getattr(block, "text", None) if getattr(block, "type", None) == "text" else None
-        if isinstance(text, str) and text[:1] in "{[":
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, (dict, list)):
-                block = block.model_copy(
-                    update = {
-                        "text": json.dumps(
-                            _drop_nulls(parsed), ensure_ascii = False, separators = (",", ":")
-                        )
-                    }
-                )
-        content.append(block)
-    if content:
-        result.content = content
-    structured = getattr(result, "structured_content", None)
-    if isinstance(structured, (dict, list)):
-        result.structured_content = _drop_nulls(structured)
-    return result
-
-
-# Renders earlier calls of a turn left running are stopped by a Stop during a later call of it.
+# A Stop during a later call also stops renders that earlier calls of the turn left running.
 _turn_tickets: "weakref.WeakKeyDictionary[Any, list[GenerationTicket]]" = (
     weakref.WeakKeyDictionary()
 )
@@ -253,7 +200,6 @@ def _load_still_running(result: Any) -> bool:
 
 
 def _watch_turn(cancel_event: Any, ticket: GenerationTicket) -> None:
-    """Stops a still-rendering video when chat stops; only a Stop or aborted turn sets it."""
     if not callable(getattr(cancel_event, "wait", None)):
         return
 
@@ -268,14 +214,14 @@ def _watch_turn(cancel_event: Any, ticket: GenerationTicket) -> None:
 
 
 def _stop(future: Any, ticket: Any) -> None:
-    # Cancelling the route alone leaves an image render running on the GPU; stop it and let the route unwind.
+    # Cancelling the route alone leaves an image render running on the GPU.
     if ticket.stop():
         concurrent.futures.wait([future], timeout = _STOP_WAIT_S)
     future.cancel()
 
 
 def _stop_scoped_loads(loop: Any, key: str) -> None:
-    """Ends the load jobs this call's key started, before the key is revoked."""
+    """Must run before the key is revoked."""
     from studio_mcp.loading import stop_scoped_loads
     try:
         asyncio.run_coroutine_threadsafe(stop_scoped_loads(key), loop).result(timeout = _STOP_WAIT_S)
@@ -294,7 +240,7 @@ def call(
     ui_resource_uri: Optional[str] = None,
     config_check: Any = None,
 ) -> str:
-    """Run one tool as the current account on the server loop. Never raises: failures are "Error: ..." text."""
+    """Never raises: failures are "Error: ..." text."""
     from core.inference.mcp_client import _flatten_result
     from core.inference.media_chat_tools import server_loop
     from studio_mcp.caller import Caller
@@ -330,7 +276,6 @@ def call(
         # Minting can outlast an edit or delete of the row.
         if config_check is not None and not config_check():
             return f"Error: MCP tool '{name}' failed: MCP server was updated or removed"
-        # A Stop during the mint must not still start the tool.
         if cancel_event is not None and cancel_event.is_set():
             _stop_turn(cancel_event)
             return f"Error: MCP tool '{name}' cancelled"
@@ -343,6 +288,7 @@ def call(
             hf_token = None,
             profile = CHAT,
             may_load = account.load_policy != "never",
+            temporary_chat = temporary_chat.get(),
         )
         # Empty context: another request's fastmcp HTTP request on this thread would outrank the bound caller.
         ticket = GenerationTicket()
@@ -383,13 +329,12 @@ def call(
         if name == "generate_video" and cancel_event is not None and _still_running(result):
             _watch_turn(cancel_event, ticket)
         if name == "load_model" and _load_still_running(result):
-            # Its job is stopped with the key below, so a job reference would never complete.
             return (
                 f"Error: MCP tool 'load_model' did not finish within {limit:g}s, so this call stopped waiting. "
                 "A download it started keeps running, and an image or video load already under way may still "
                 "finish; check list_models(loaded_only=true) before calling load_model again."
             )
-        return _flatten_result(_without_nulls(result), ui_resource_uri)
+        return _flatten_result(without_nulls(result), ui_resource_uri)
     finally:
         # Here, not on the loop: a cancelled or timed-out call still loses its key at once.
         forget_counted_parent(row["id"])

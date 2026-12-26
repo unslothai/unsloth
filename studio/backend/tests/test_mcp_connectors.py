@@ -2594,6 +2594,152 @@ def test_provider_file_previews():
         asyncio.run(extract(b"\x00", 0))
 
 
+def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monkeypatch):
+    import io
+    import zipfile
+    from collections import OrderedDict
+    from core.inference import mcp_provider_files as files, tools
+    from .fixtures.mcp_provider_api import http
+
+    def workbook(word):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            cells = "".join(
+                f'<c r="A{n}" t="inlineStr"><is><t>{word} {n}</t></is></c>' for n in range(1, 4001)
+            )
+            archive.writestr("xl/worksheets/sheet1.xml", f"<worksheet>{cells}</worksheet>")
+        return data.getvalue()
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    original = provider_api.handle
+    content, status, downloads, parses = workbook("first"), 200, [], []
+
+    def handle(request):
+        if request.url.path.endswith("/files/download"):
+            downloads.append(request)
+            return http.Response(status, content = content)
+        return original(request)
+
+    office_text = files._office_text
+    monkeypatch.setattr(provider_api, "handle", handle)
+    monkeypatch.setattr(files, "_office_text", lambda a: parses.append(1) or office_text(a))
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
+
+    def read(offset = 0):
+        return json.loads(_chat(server, "read_file", path = "/book.xlsx", offset = offset))
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = read(offset)
+        text, offset, reads = text + part["text"], part["next_offset"], reads + 1
+    assert text == "sheet1\n" + "".join(f"A{n} first {n}\n" for n in range(1, 4001))
+    # Dropbox decides on every part whether this account may still read the file.
+    assert reads > 3 and len(downloads) == reads and len(parses) == 1
+    status = 403
+    assert "Access denied" in _chat(server, "read_file", path = "/book.xlsx", offset = 0)
+    status, content = 200, workbook("second")
+    assert "A1 second 1" in read()["text"] and len(parses) == 2
+    for n in range(tools._WEB_PDF_TEXTS_MAX + 1):
+        content = workbook(f"file{n}")
+        assert f"A1 file{n} 1" in read()["text"]
+    assert len(tools._WEB_PDF_TEXTS) == tools._WEB_PDF_TEXTS_MAX
+
+
+def test_an_unreadable_office_file_fails_on_every_read():
+    import io
+    import zipfile
+    from core.inference import mcp_provider_files as files
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("ppt/presentation.xml", "<p/>")
+    for _ in range(2):
+        with pytest.raises(ValueError, match = "Could not read the file"):
+            asyncio.run(files.extract(data.getvalue(), 0))
+
+
+def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
+    import fitz
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    parses = []
+    real = parsers.parse_pdf_bytes
+    monkeypatch.setattr(
+        parsers,
+        "parse_pdf_bytes",
+        lambda *a, **k: parses.append(k["first_page"]) or real(*a, **k),
+    )
+
+    doc = fitz.open()
+    for n in range(1, 61):
+        doc.new_page().insert_text((72, 72), [f"Key fact #{n}."] * 30)
+    data = doc.tobytes()
+    doc.close()
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = asyncio.run(extract(data, offset))
+        if not reads:
+            assert parses == [0]
+        text += part["text"]
+        offset = part["next_offset"]
+        reads += 1
+    assert reads > 1 and parses == [0, 50]
+    assert all(f"## Page {n}\n" in text and f"Key fact #{n}." in text for n in (1, 50, 51, 60))
+    assert "capped" not in text
+
+    doc = fitz.open()
+    for _ in range(51):
+        doc.new_page()
+    scanned = doc.tobytes()
+    doc.close()
+    assert asyncio.run(extract(scanned, 0)) == {
+        "text": "(PDF contains no extractable text)",
+        "next_offset": None,
+    }
+
+
+def test_provider_pdf_without_text_parses_few_batches_and_stops(monkeypatch):
+    import threading
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    batches = []
+
+    def blank(data, *, first_page, max_pages):
+        batches.append((first_page, max_pages))
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", blank)
+    asyncio.run(extract(b"%PDF-blank", 0))
+    assert len(batches) < 10
+    assert all(a + n == b for (a, n), (b, _) in zip(batches, batches[1:]))
+    assert sum(batches[-1]) >= 5000
+
+    started, release, parses = threading.Event(), threading.Event(), []
+
+    def slow(data, *, first_page, max_pages):
+        parses.append(first_page)
+        started.set()
+        release.wait(10)
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", slow)
+
+    async def stop():
+        task = asyncio.create_task(extract(b"%PDF-stopped", 0))
+        await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(stop())
+    assert parses == [0]
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed):
     import base64
@@ -2992,6 +3138,54 @@ def test_claude_projects_can_share_a_name_and_oauth_endpoint(studio, tmp_path, m
         assert card["source"] not in {c["source"] for c in scan()}
     assert len({r["display_name"] for r in mcp_servers_db.list_servers()}) == 3
     assert not scan()
+
+
+@pytest.mark.parametrize(
+    "present, found",
+    [
+        (["data"], "data"),
+        (["package"], "package"),
+        (["store-data"], "store-data"),
+        (["store-package"], "store-package"),
+        (["roaming"], "roaming"),
+        (["package", "roaming"], "package"),
+        (["data", "package", "roaming"], "data"),
+        (["store-data", "store-package", "roaming"], "store-data"),
+        (["store-data", "package"], "store-data"),
+        (["empty data", "package", "roaming"], None),
+        (["empty data", "store-data"], "store-data"),
+        (["empty package", "roaming"], "roaming"),
+        ([], None),
+    ],
+)
+def test_claude_desktop_servers_are_found_in_every_windows_install(
+    tmp_path, monkeypatch, present, found
+):
+    from core.inference import mcp_local_configs
+
+    folders = {
+        "data": tmp_path / "Local/Claude-Data/Claude_pzs8sxrjxfjjc",
+        "package": tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        "store-data": tmp_path / "Local/Claude-Data/AnthropicPBC.Claude_fnn82j28hfe8t",
+        "store-package": tmp_path
+        / "Local/Packages/AnthropicPBC.Claude_fnn82j28hfe8t/LocalCache/Roaming/Claude",
+        "roaming": tmp_path / "Roaming/Claude",
+    }
+    monkeypatch.setattr(mcp_local_configs.sys, "platform", "win32")
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    for name in present:
+        folders[name.removeprefix("empty ")].mkdir(parents = True)
+        if name.startswith("empty "):
+            continue
+        (folders[name] / "claude_desktop_config.json").write_text(
+            json.dumps({"mcpServers": {name: {"url": f"https://{name}.example/mcp"}}})
+        )
+    warnings = []
+    text = mcp_local_configs.read_sources(warnings).get("claude-desktop")
+    assert (list(json.loads(text)["mcpServers"]) if text else []) == ([found] if found else [])
+    assert not warnings
 
 
 def test_local_profiles_auth_and_mid_probe_change(studio, tmp_path, monkeypatch):

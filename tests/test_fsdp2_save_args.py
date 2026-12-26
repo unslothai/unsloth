@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which FSDP2 saves gather (unsloth/save.py `_fsdp2_collective_save`). No GPU work."""
-
 import types
 
 import pytest
@@ -56,11 +54,9 @@ def no_gather(monkeypatch):
 def test_a_positional_state_dict_is_passed_through(no_gather):
     sd = {"w": torch.zeros(1)}
     merged = unsloth_save._fsdp2_collective_save(lambda *a: False)(_merged)
-    # (save_directory, tokenizer, save_method, push_to_hub, token, is_main_process, state_dict)
     assert merged(_Model(), "out", None, "merged_16bit", False, None, True, sd) == ("wrote", sd)
     assert merged(_Model(), "out", state_dict = sd) == ("wrote", sd)
     forwarding = unsloth_save._fsdp2_collective_save(lambda *a: False)(_forwarding)
-    # PreTrainedModel.save_pretrained(save_directory, is_main_process, state_dict, ...)
     assert forwarding(_Model(), "out", True, sd) == ("wrote", sd)
 
 
@@ -83,7 +79,6 @@ def test_peft_saves_gather_the_frozen_tensors_peft_writes():
     assert any(".other." in n for n in names), names
     assert any("embed_tokens" in n for n in names) and any("lm_head" in n for n in names), names
     assert not any("q_proj.base_layer" in n for n in names), names
-    # A biased output head: PEFT saves its bias with the weight.
     head = model.get_output_embeddings()
     head.bias = torch.nn.Parameter(torch.zeros(head.out_features), requires_grad = False)
     include = unsloth_save._fsdp2_peft_saved_frozen(model, {})
@@ -99,9 +94,7 @@ def test_peft_saves_gather_the_frozen_tensors_peft_writes():
 
 
 def test_peft_embedding_membership_survives_a_reshard():
-    """The gather reshards before it walks the parameters, and a parameter an eval forward left
-    unsharded is a different object from the DTensor the gather then sees: the embeddings must still be
-    selected (by module, not by parameter identity), or they stay sharded in the saved adapter."""
+    """Embeddings are selected by module: reshard makes new parameter objects."""
     from peft import LoraConfig, get_peft_model
     from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -117,7 +110,6 @@ def test_peft_embedding_membership_survives_a_reshard():
     include = unsloth_save._fsdp2_peft_saved_frozen(model, {})
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         module = getattr(model, getter)()
-        # What FSDPModule.reshard does: the module's parameter becomes a new object.
         module.weight = torch.nn.Parameter(module.weight.detach().clone(), requires_grad = False)
     names = {n for n, p in model.named_parameters() if include(n, p)}
     assert any("embed_tokens" in n for n in names), names
@@ -126,8 +118,6 @@ def test_peft_embedding_membership_survives_a_reshard():
 
 
 class _QLoraModel(torch.nn.Module):
-    """One LoRA layer over a packed 4-bit base, one over a plain Linear."""
-
     def __init__(self):
         super().__init__()
         for name, quantized in (("q4", True), ("plain", False)):
@@ -154,7 +144,7 @@ class _QLoraModel(torch.nn.Module):
     ],
 )
 def test_merged_4bit_keeps_gathered_weights_on_their_device(monkeypatch, entry, method, offload):
-    # PEFT's 4-bit merge runs on the packed weight's GPU: CPU-offloaded LoRA fails there (save and Hub).
+    # PEFT's 4-bit merge runs on the packed weight's GPU, so CPU-offloaded LoRA fails there.
     import contextlib
 
     seen = {}
@@ -187,8 +177,6 @@ def test_merged_4bit_keeps_gathered_weights_on_their_device(monkeypatch, entry, 
 
 
 def test_merged_4bit_keeps_only_merge_operands_on_the_gpu():
-    # Embeddings and LoRA on unquantized layers still go to the CPU; only the adapters of layers
-    # with a packed 4-bit base stay with it.
     class Quant(torch.nn.Parameter):
         pass
 

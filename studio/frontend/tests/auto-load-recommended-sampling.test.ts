@@ -29,7 +29,7 @@ const { loadedContextFields } = await import(
 const reasoningPin = await import(
   "../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts"
 );
-const { reasoningCapsFromLoad } = await import(
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 
@@ -173,6 +173,8 @@ function autoLoad(commit: string, modelId: string, response: object): boolean {
     localMaxTokensCeiling: policy.localMaxTokensCeiling,
     unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
     replayMaxTokensCap: policy.replayMaxTokensCap,
+    engineParamsFrom,
+    request: { load_in_4bit: true },
     loadedContextFields,
   });
   return reasoningEnabled;
@@ -286,7 +288,7 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
     assert.deepEqual(thinkOnAutoLoad(index, model, load), thinkWrites[index].map(() => true));
     autoLoad(commits[index], model, load);
     assert.deepEqual(sampling(), {
-      temperature: 0.6,
+      temperature: 1,
       topP: 0.95,
       topK: 20,
       minP: 0,
@@ -480,7 +482,7 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
+    /snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart, [^)]*\),\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
   );
 });
 

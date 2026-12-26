@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests for OpenAI Responses API Pydantic schemas and the
-_normalise_responses_input helper. No server or GPU required."""
-
 import sys
 import os
 import json
@@ -33,7 +30,6 @@ from models.inference import (
 
 
 def _normalise_responses_input(payload: ResponsesRequest) -> list:
-    """Convert a ResponsesRequest into ChatMessages for the completions backend."""
     messages = []
 
     if payload.instructions:
@@ -67,8 +63,6 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list:
 
 
 class TestResponsesRequest:
-    """Validate ResponsesRequest accepts the shapes the OpenAI SDK sends."""
-
     def test_minimal_string_input(self):
         req = ResponsesRequest(input = "Hello")
         assert req.input == "Hello"
@@ -146,8 +140,6 @@ class TestResponsesRequest:
 
 
 class TestResponsesResponse:
-    """Response models serialise correctly."""
-
     def test_basic_response(self):
         resp = ResponsesResponse(
             model = "test-model",
@@ -197,8 +189,6 @@ class TestResponsesResponse:
 
 
 class TestNormaliseResponsesInput:
-    """_normalise_responses_input converts Responses input to ChatMessages."""
-
     def test_string_input(self):
         payload = ResponsesRequest(input = "Hello world")
         msgs = _normalise_responses_input(payload)
@@ -294,10 +284,6 @@ class TestNormaliseResponsesInput:
 
 
 class TestResponsesReasoning:
-    """`/v1/responses` parsed `reasoning` and dropped it, and never relayed
-    llama-server's `reasoning_content` back -- so Codex could neither turn
-    thinking on nor see it. Mirrors the /v1/messages fix."""
-
     @staticmethod
     def _chat_req(reasoning):
         from routes.inference import _build_chat_request
@@ -320,7 +306,7 @@ class TestResponsesReasoning:
         assert req.enable_thinking is None
 
     def test_malformed_reasoning_is_ignored_not_fatal(self):
-        """Unknown shapes must not 400; this already regressed real Claude Code traffic."""
+        """Unknown reasoning shapes must not 400; this broke real Claude Code traffic."""
         for bad in ("high", {"effort": 3}, {}, {"summary": "auto"}, {"effort": "auto"}):
             req = self._chat_req(bad)
             assert req.enable_thinking is None

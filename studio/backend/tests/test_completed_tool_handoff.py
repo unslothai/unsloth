@@ -64,10 +64,6 @@ def test_result_fits_after_the_old_window_has_zero_room(monkeypatch, mode):
         )
     )
     assert len(seen) == 1
-    if mode == "threadless":
-        assert seen == [(0, 0)]
-        assert output not in str(payloads[-1])
-        return
     assert min(seen[0]) >= min(800, len(output))
     assert len(payloads) == 2
     messages = payloads[-1]["messages"]

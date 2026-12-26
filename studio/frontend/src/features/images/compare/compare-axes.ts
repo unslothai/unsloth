@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Compare grid (AUTOMATIC1111's X/Y/Z plot): which axes the loaded model can take, the cell plan, the order the
- *  cells run in, and each cell's generate request. Pure, so tests drive it without a page. */
-
 import type { DiffusionGenerateRequest, LoraSpecInput } from "../api.ts";
 import {
   AUTOMATIC_SCHEDULE as AUTOMATIC,
@@ -20,7 +17,6 @@ const GUIDANCE_MAX = 20;
 const LORA_WEIGHT_MAX = 2;
 const SEED_MAX = Number.MAX_SAFE_INTEGER;
 
-/** PR-gated SD controls, read structurally so axes appear once a backend reports them. */
 export interface CompareSdControls {
   clip_skip?: { min: number; max: number } | null;
   cfg_rescale?: { min: number; max: number } | null;
@@ -28,33 +24,29 @@ export interface CompareSdControls {
   vary_strength?: number;
 }
 
-/** What the page knows about the loaded model and the form. Compare runs only on a loaded local model. */
 export interface CompareContext {
   prompt: string;
   negativePrompt: string;
   negativeCapable: boolean;
-  // Guidance a negative prompt (and so the unconditional pass) needs; null = always engaged.
+  // Guidance above which a negative prompt is engaged; null = always.
   negativeMinGuidance: number | null;
   guidanceFixed: boolean;
-  // The form's effective guidance, which every cell runs at unless a CFG axis sets it.
   guidance: number;
   samplers: readonly SamplerOption[];
   samplerChoice: SamplerChoice;
   shift: ShiftControl | null;
   cfgInterval?: boolean;
   loraCapable: boolean;
-  // The form's active LoRA rows, in order; a weight axis targets one of them.
   loras: ReadonlyArray<{ id: string; weight: number; label: string }>;
   sdControls?: CompareSdControls | null;
   controlnetEngaged: boolean;
-  // Hires CFG makes the refine pass read the negative prompt at any base CFG; no axis varies Hires, so it is grid-wide.
+  // Hires CFG makes the refine pass read the negative prompt at any base CFG.
   hiresEngagesNegative?: boolean;
   detailerEngagesNegative?: boolean;
 }
 
 type Value = number | string;
 
-/** Everything a cell can override, folded into the request once every axis has applied. */
 export interface CellState {
   seed?: number | "random";
   steps?: number;
@@ -75,14 +67,13 @@ export interface AxisDef {
   type: AxisValueType;
   placeholder: string;
   choices?: ReadonlyArray<{ value: string; label: string }>;
-  // A1111 AxisOption.cost: costly axes run in the outer loop. Here cost = may change the denoiser's work shape.
+  // A1111 AxisOption.cost: costlier axes run in outer loops.
   cost: number;
   resolve(value: Value): { ok: true; value: Value } | { ok: false; error: string };
   apply(cell: CellState, value: Value, values: readonly Value[]): void;
   format(value: Value): string;
-  // Values with the same key run with the same tensor shapes; the plan keeps each key's cells together.
+  // Values with the same key run with the same tensor shapes.
   shapeKey?(value: Value): string;
-  // Keys that must run first, in this order; others follow in first-seen order.
   shapeOrder?: readonly string[];
 }
 
@@ -144,7 +135,6 @@ function choiceAxis(
   };
 }
 
-/** The axes the loaded model can take, in menu order. "Nothing" first, as in A1111. */
 export function availableAxes(ctx: CompareContext): AxisDef[] {
   const axes: AxisDef[] = [];
   axes.push({
@@ -167,7 +157,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
     const min = ctx.negativeMinGuidance;
     axes.push(
       numberAxis("guidance", "CFG", "float", 0, GUIDANCE_MAX, "3, 5, 7 or 3-7 [3]", (c, v) => (c.guidance = v), {
-        // Crossing the threshold adds or drops the unconditional pass (a batch-size change), so those cells group.
+        // Crossing the CFG threshold adds or drops the uncond pass (batch size), so cells group by side.
         cost: 1,
         shapeKey: (v) => (min === null || Number(v) > min ? "cfg" : "nocfg"),
       }),
@@ -210,8 +200,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
       const name = ctx.loras.length > 1 ? `LoRA weight: ${lora.label}` : "LoRA weight";
       axes.push(
         numberAxis(`lora:${index}`, name, "float", 0, LORA_WEIGHT_MAX, "0, 0.5, 1", (c, v) => (c.loraWeights[index] = v), {
-          // Weight 0 drops the adapter from the request. Every weighted cell runs before any of those, outermost
-          // of all axes: Speed Auto compiles on an adapter-free run, and a compiled load refuses LoRA after that.
+          // Weighted cells run first: Speed Auto compiles on an adapter-free run, and the compiled load then refuses LoRA.
           cost: 4,
           shapeKey: (v) => (Number(v) === 0 ? "off" : "on"),
           shapeOrder: ["on", "off"],
@@ -242,7 +231,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
     label: "Prompt S/R",
     type: "str",
     placeholder: "red, blue, green (first value is searched for)",
-    // A new text length can retrace a dynamic-shape denoiser: outermost, so each prompt is entered once.
+    // A new text length can retrace a dynamic-shape denoiser, so it is costly.
     cost: 3,
     resolve: (v) => ok(String(v)),
     apply: (cell, v, values) => cell.replacements.push([String(values[0]), String(v)]),
@@ -267,7 +256,7 @@ export interface ResolvedAxis {
 export interface CompareGridPlan {
   axes: [ResolvedAxis, ResolvedAxis, ResolvedAxis];
   cellCount: number;
-  // Linear cell indexes (ix + iy*nx + iz*nx*ny) in the order they run.
+  // Cell indexes (ix + iy*nx + iz*nx*ny) in run order.
   order: number[];
 }
 
@@ -281,8 +270,6 @@ export function cellCoords(plan: CompareGridPlan, index: number): [number, numbe
   return [index % nx, Math.floor(index / nx) % ny, Math.floor(index / (nx * ny))];
 }
 
-/** Costliest axis outermost (A1111), and a costly axis's values grouped by shape key so the model switches shape
- *  at most once per key. Cells are placed by index, not run order. */
 export function executionOrder(axes: readonly ResolvedAxis[]): number[] {
   const n = axes.map((a) => a.values.length);
   const total = n[0] * n[1] * n[2];
@@ -298,7 +285,6 @@ export function executionOrder(axes: readonly ResolvedAxis[]): number[] {
   });
   const cells = Array.from({ length: total }, (_, i) => i);
   const coord = (i: number) => [i % n[0], Math.floor(i / n[0]) % n[1], Math.floor(i / (n[0] * n[1]))];
-  // Shape keys of every axis first (outer to inner), then the nested-loop position.
   const key = (i: number) => {
     const c = coord(i);
     return [...priority.map((a) => rank[a][c[a]]), ...priority.map((a) => c[a])];
@@ -312,7 +298,6 @@ export function executionOrder(axes: readonly ResolvedAxis[]): number[] {
   });
 }
 
-/** Parse, validate and order the three axes. `rng` draws the fixed seeds for -1 seed values (A1111 fix_axis_seeds). */
 export function planCompare(
   inputs: readonly AxisInput[],
   ctx: CompareContext,
@@ -369,10 +354,6 @@ export function planCompare(
   return problem ? { ok: false, error: problem } : { ok: true, plan };
 }
 
-/** Combinations no cell may run: a Prompt S/R term a cell's text lacks once the earlier axes' substitutions ran
- *  (A1111 apply_prompt raises per cell; a negative prompt counts only where that cell's CFG, or Hires CFG, engages it), or a
- *  Schedule type, from an axis or the form, the cell's sampler does not take (the backend would run Automatic under a
- *  Karras label). */
 function cellProblem(plan: CompareGridPlan, ctx: CompareContext): string | null {
   const srAxes = plan.axes.flatMap((axis, a) => (axis.def.id === "prompt_sr" ? [a] : []));
   for (let i = 0; i < plan.cellCount; i++) {
@@ -387,8 +368,7 @@ function cellProblem(plan: CompareGridPlan, ctx: CompareContext): string | null 
       prompt = prompt.split(search).join(replace);
       negative = negative.split(search).join(replace);
     }
-    // The form's schedule counts too once a Sampler axis picks the sampler: falling back to Automatic for one cell
-    // would vary the schedule along with the labelled sampler.
+    // The form's schedule counts under a Sampler axis, avoiding a silent Automatic.
     const schedule = cell.schedule ?? (cell.sampler !== undefined ? ctx.samplerChoice.scheduleType : undefined);
     if (schedule !== undefined && schedule !== AUTOMATIC) {
       const sampler = cell.sampler ?? ctx.samplerChoice.sampler;
@@ -414,7 +394,6 @@ function negativeEngaged(ctx: CompareContext, guidance: number): boolean {
   );
 }
 
-/** The negative prompt the grid's recipe records: the form's text when any cell runs with it engaged. */
 export function gridNegativePrompt(plan: CompareGridPlan, ctx: CompareContext): string | undefined {
   const text = ctx.negativePrompt.trim();
   if (!text) return undefined;
@@ -424,7 +403,6 @@ export function gridNegativePrompt(plan: CompareGridPlan, ctx: CompareContext): 
   return undefined;
 }
 
-/** The cell's overrides, every axis applied in X, Y, Z order (so two Prompt S/R axes chain as in A1111). */
 export function cellState(plan: CompareGridPlan, index: number): CellState {
   const cell: CellState = { loraWeights: {}, replacements: [], extra: {} };
   const c = cellCoords(plan, index);
@@ -440,22 +418,18 @@ export function cellTitle(plan: CompareGridPlan, index: number): string {
     .join(", ");
 }
 
-/** `base` is the request Generate would send for the form (text-to-image). The cell runs it at batch size 1 with
- *  the prompt enhancer off (a rewrite per cell would change the thing being compared). */
+/** Prompt enhancer off: a per-cell rewrite would change the comparison. */
 export function buildCellRequest(
   plan: CompareGridPlan,
   index: number,
   base: DiffusionGenerateRequest,
   ctx: CompareContext,
-  // `variation`: the run's one variation seed, for cells that set a strength without one.
   seeds: { base: number; keepRandom: boolean; seedFieldEmpty: boolean; rng?: () => number; variation?: number },
 ): DiffusionGenerateRequest {
   const cell = cellState(plan, index);
   const rng = seeds.rng ?? Math.random;
   const req: DiffusionGenerateRequest & Record<string, unknown> = { ...base, batch_size: 1 };
   if (req.enhance_prompt !== undefined) req.enhance_prompt = false;
-  // Seed: the axis value, else one shared seed for every cell (A1111 fix_seed), unless "Keep -1 for seeds" with an
-  // empty seed box, when every cell draws its own.
   if (cell.seed === "random") req.seed = Math.floor(rng() * 2 ** 32);
   else if (typeof cell.seed === "number") req.seed = cell.seed;
   else req.seed = seeds.keepRandom && seeds.seedFieldEmpty ? Math.floor(rng() * 2 ** 32) : seeds.base;
@@ -471,7 +445,6 @@ export function buildCellRequest(
     delete req.sampler;
     delete req.schedule_type;
     if (sampler !== "default") req.sampler = sampler;
-    // planCompare refuses a Schedule axis value the sampler lacks; only the form's schedule can fall back here.
     if (schedule !== AUTOMATIC && option?.schedule_types.includes(schedule)) req.schedule_type = schedule;
   }
   if (cell.shift !== undefined) req.shift = cell.shift;
@@ -481,7 +454,7 @@ export function buildCellRequest(
     const loras: LoraSpecInput[] = ctx.loras
       .map((l, i) => ({ id: l.id.trim(), weight: cell.loraWeights[i] ?? l.weight }))
       .filter((l) => l.id && l.weight > 0);
-    // [] (not omitted) when every weight is 0: the server reads an omitted list as the load's adapters.
+    // [] (not omitted): the server reads an omitted list as the load's adapters.
     req.loras = loras;
   }
   if (cell.replacements.length > 0) {
@@ -495,13 +468,11 @@ export function buildCellRequest(
     req.negative_prompt = negative;
   }
   for (const [key, value] of Object.entries(cell.extra)) req[key] = value;
-  // Variation seed without a strength means nothing to the backend: use the model's Vary strength.
+  // Variation seed without a strength means nothing to the backend.
   if (cell.extra.variation_seed !== undefined && cell.extra.variation_strength === undefined && !req.variation_strength) {
     req.variation_strength = ctx.sdControls?.vary_strength ?? 0.15;
   }
-  // A strength with no variation seed draws a random one per request: fix one for the run (A1111 fix_seed on the
-  // subseed), so a Var. strength axis compares strengths over one noise source.
-  // Strength 0 cells get it too (the backend ignores it there), so the grid's recipe still shares one seed.
+  // Fix one Variation seed for the run, else each request draws its own.
   if (typeof req.variation_strength === "number" && req.variation_seed === undefined && seeds.variation !== undefined) {
     req.variation_seed = seeds.variation;
   }

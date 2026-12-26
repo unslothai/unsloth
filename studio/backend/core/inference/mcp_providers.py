@@ -74,7 +74,7 @@ async def _read(method, url, **kwargs):
 
 def _check(status):
     if status == 401:
-        raise ValueError("Authentication failed. Reconnect in Settings > Connected apps.")
+        raise ValueError("Authentication failed. Reconnect in Settings > Apps, MCP & Skills.")
     if status == 403:
         raise ValueError("Access denied. Check the app permissions and access to this item.")
     if status in (404, 409):
@@ -121,7 +121,9 @@ class _Bot:
         )
         from storage import mcp_servers_db
 
-        error = BotTokenRefused(401, f"Replace the {self.name} bot token in Connected apps.")
+        error = BotTokenRefused(
+            401, f"Replace the {self.name} bot token in Settings > Apps, MCP & Skills."
+        )
 
         # FastMCP flattens provider exceptions into tool results, so evict here too.
         def invalidate():
@@ -173,8 +175,7 @@ class _Discord(_Bot):
         }
 
 
-# Tool calls can run on different event loops. Overlapping getUpdates calls
-# for the same bot can return only the first message to one of the readers.
+# Overlapping getUpdates calls for one bot can return only the first message to one reader.
 _telegram_polls: dict[tuple[str, str], concurrent.futures.Future] = {}
 _telegram_polls_lock = threading.Lock()
 _RETRY_POLL = object()
@@ -249,9 +250,7 @@ class _Telegram(_Bot):
                 del _telegram_polls[key]
 
     async def messages(self):
-        """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
-        earlier updates, while without one it returns only the oldest 100 still waiting. No
-        allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
+        """No offset: Telegram would delete earlier updates. No allowed_updates: Telegram keeps it for later calls."""
         updates = await self._updates()
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
@@ -306,7 +305,7 @@ def provider_api(url, headers, use_oauth, oauth):
         return _Telegram(headers)
     if url == DROPBOX_URL and use_oauth and oauth.get("oauth_scopes"):
         return _Dropbox(oauth)
-    raise ValueError("Add this service from Settings > Connected apps.")
+    raise ValueError("Add this service from Settings > Apps, MCP & Skills.")
 
 
 def provider_server(url, headers, use_oauth, oauth):
@@ -398,8 +397,7 @@ def _discord_tools(api, read):
         limit: int = 20,
         before: str = "",
     ):
-        """Read recent Discord messages, newest first. For older messages, pass the oldest
-        message ID or the before value from a page without text as before."""
+        """Read recent messages, newest first; to page back, set before to the oldest ID or a textless page's before."""
         channel = _discord_id(channel_id)
         info = await api.request(f"/channels/{channel}")
         if not info.get("guild_id"):
@@ -543,7 +541,6 @@ def fit_page(
     *,
     oauth_session = None,
 ):
-    """Fit a complete native page, accounting for JSON escaping and the actual chat budget."""
     if tool_name not in ("read_file", "search_files", "list_files", "list_active_threads"):
         return fallback
     try:
@@ -592,8 +589,7 @@ def fit_page(
         else:
             hi = count - 1
     if best and key == "files":
-        # A fresh listing or search may be reordered, even for the same provider cursor.
-        # Release Dropbox's own cursor only after the remaining entries are delivered.
+        # Keep Dropbox's cursor until the rest is delivered: a fresh listing or search may be reordered.
         if tool_name == "list_files" and not arguments.get("cursor") and not data.get("cursor"):
             tags = [row.get(".tag") for row in rows]
             if all(tag in ("file", "folder") for tag in tags):

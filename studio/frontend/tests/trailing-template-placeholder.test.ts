@@ -9,7 +9,6 @@ import {
   stripTrailingTemplatePlaceholder,
 } from "../src/features/chat/utils/trailing-template-placeholder.ts";
 
-/** The old unbounded scan; the bounded one must agree on anything that fits the window. */
 const UNBOUNDED = /\s*\$\{[^}]*\}\s*$/;
 function stripUnbounded(text: string): string {
   return text.replace(UNBOUNDED, "");
@@ -53,7 +52,7 @@ test("bounded strip matches the unbounded pattern on fixed cases", () => {
   }
 });
 
-/** `seed * 1103515245` overflows 2^53, leaving constant low bits, so use mulberry32. */
+/** `seed * 1103515245` overflows 2^53, leaving constant low bits. */
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -106,7 +105,6 @@ test("bounded strip matches the unbounded pattern on random inputs", () => {
     if (reference !== input) stripped += 1;
   }
   assert.equal(checked, 20_000);
-  // Without this, an identity implementation would also pass.
   assert.equal(
     stripped > 2_000,
     true,

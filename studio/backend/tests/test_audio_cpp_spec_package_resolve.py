@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spec packages resolve to variants: a repo its runtime spec names is vouched for whatever
-architecture its headers say, and a repo no spec names is not."""
+"""A repo its runtime spec names is vouched for whatever architecture its headers say."""
 
 import json
 import sys
@@ -36,7 +35,6 @@ XTTS_Q8 = ("q8_0/xtts-v2-gpt-q8_0.gguf", "q8_0/xtts-v2-vocoder-f16.gguf", "q8_0/
 
 
 def _use_specs(monkeypatch, specs = SPECS):
-    """Runtime specs and release come from the fixture, so no installed runtime is read."""
     monkeypatch.setattr(acm, "runtime_specs", lambda: specs)
     monkeypatch.setattr(acm, "runtime_spec", lambda family: specs.get(family) if family else None)
     monkeypatch.setattr(
@@ -46,7 +44,6 @@ def _use_specs(monkeypatch, specs = SPECS):
 
 
 def _listing(monkeypatch, repo, sizes):
-    """The Hub listing of repo as {repo path: size}; any other repo lists nothing."""
     files = [RepoFile(path, size) for path, size in sizes.items()]
 
     def fake(
@@ -179,7 +176,6 @@ def test_picker_and_download_plan_offer_whole_spec_packages(hub, monkeypatch):
 
     answer = asyncio.run(gv._audio_cpp_variants_answer(XTTS_REPO, None, True)).response
     rows = {row.quant: row.filename for row in answer.variants}
-    # Packages, never their vocoder GGUF as a model of its own.
     assert rows == {"Q8_0": XTTS_Q8[0], "Q4_K_M": q4[0]}
     plans = build_gguf_variant_plans(
         [SimpleNamespace(rfilename = n, size = 10, lfs = {"sha256": n}) for n in listing]
@@ -210,14 +206,12 @@ def test_spec_package_plans_resume_with_and_without_hub_metadata(monkeypatch):
     assert plan_for_variant(zonos, "zonos3_mini_ptq").main_hashes == frozenset(ZONOS_PTQ)
     lfm = plan_for_variant(plans(LFM_SIZES), "Q8_0")
     assert len(lfm.target_filenames) == 4
-    # Hub metadata gone: the recorded manifest is rebuilt with every package member.
     rebuilt = plan_from_expected_files("Q8_0", lfm.expected_files)
     assert set(rebuilt.target_filenames) == set(lfm.target_filenames)
     assert rebuilt.main_hashes
 
 
 def test_a_partly_downloaded_package_is_not_a_downloaded_model(hub, monkeypatch):
-    # One GGUF of the three (a lone file fetched from the Model Hub page) is no model yet.
     _use_specs(monkeypatch)
     snap = _snapshot(hub, ZONOS_REPO)
     _put(snap, ZONOS_PTQ[0], _gguf_bytes(arch = "zonos3"))
