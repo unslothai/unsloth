@@ -3855,6 +3855,7 @@ export const ptBR = {
             matplotlib: "Cache de fontes do Matplotlib",
             vllm: "Cache do vLLM",
             unslothCompiled: "Módulos compilados do Unsloth",
+            mlxDiffusion: "Modelos de imagem convertidos para Mac",
             hfXet: "Cache de transferência do Hugging Face",
             hfAssets: "Cache de recursos do Hugging Face",
             hfDatasets: "Cache de conjuntos de dados do Hugging Face",

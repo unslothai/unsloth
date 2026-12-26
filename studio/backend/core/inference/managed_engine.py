@@ -1100,6 +1100,13 @@ class ManagedEngine:
                 self.thought_template = (options or {}).get("thought_template")
                 stdin = None
                 cwd = None
+                if sys.platform.startswith("linux"):
+                    from core._linux_cc import ensure_linux_c_compiler
+
+                    ensure_linux_c_compiler(warn = False)
+                    env = {k: v for k, v in env.items() if k != "CC"}
+                    if cc := os.environ.get("CC"):
+                        env["CC"] = cc
                 if self.server is not None:
                     command, child_env, cwd = self._server_command(
                         info, env, gpu_ids, options, model, model_path, port, cancel_event

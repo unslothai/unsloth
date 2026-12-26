@@ -816,8 +816,13 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
     elif sys.platform.startswith("linux"):
-        from core._linux_cc import ensure_linux_c_compiler
+        from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
         ensure_linux_c_compiler(logger)
+        tell_when_downloading(
+            lambda text: _send_response(
+                resp_queue, {"type": "status", "message": text, "ts": time.time()}
+            )
+        )
 
     # Before transformers/unsloth_zoo: real torchao shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub

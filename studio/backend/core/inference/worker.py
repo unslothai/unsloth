@@ -2698,8 +2698,11 @@ def run_inference_process(
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
         elif sys.platform.startswith("linux"):
-            from core._linux_cc import ensure_linux_c_compiler
+            from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
             ensure_linux_c_compiler(logger)
+            tell_when_downloading(
+                lambda text: _send_response(resp_queue, {"type": "status", "message": text})
+            )
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub

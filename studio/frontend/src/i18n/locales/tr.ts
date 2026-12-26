@@ -4082,6 +4082,7 @@ export const tr = {
             matplotlib: "Matplotlib yazı tipi önbelleği",
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
+            mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
