@@ -712,9 +712,8 @@ def _remote_etag(
 
 
 def _main_is_at(repo: str, commit: str) -> bool:
-    """Whether the last answer about main, for any file of the repo, came from this commit."""
     if not _is_content_hash(commit):
-        return False  # a mirror can send a branch name, which never changes
+        return False  # a mirror can send a branch name here, which proves nothing about main
     with _lock:
         hit = _REMOTE_MEMO.get((repo, None, "main"))
     return hit is not None and hit[1] == commit and time.monotonic() - hit[0] < _REMOTE_TTL_SECONDS

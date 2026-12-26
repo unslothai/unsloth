@@ -1222,10 +1222,10 @@ def test_a_blackholed_hub_costs_one_probe_per_process_not_one_per_shard_per_look
 @pytest.mark.parametrize(
     "main, third, requests, stale",
     [
-        ("c" * 40, "same", 1, False),  # main has not moved
-        ("d" * 40, "same", 4, False),  # moved, but not these files
+        ("c" * 40, "same", 1, False),
+        ("d" * 40, "same", 4, False),
         ("d" * 40, "changed", 3, True),
-        (None, "same", 4, False),  # a mirror that sends no commit
+        (None, "same", 4, False),
     ],
 )
 def test_an_unmoved_main_is_one_request_for_all_shards(
@@ -1257,10 +1257,8 @@ def test_an_unmoved_main_is_one_request_for_all_shards(
     monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
     assert C._hub_source_stale(shards) is stale
     assert sum(asked) == requests
-    # A copied file has no etag in its name, so a moved main costs it a second request.
     assert len(asked) == requests * (1 if links or requests == 1 else 2)
     if requests == 1:
-        # The answer counts for the repo's other files too, and only until it expires.
         assert C._hub_source_stale(shards[1:]) is False and len(asked) == 1
         now = C.time.monotonic()
         monkeypatch.setattr(
@@ -1302,7 +1300,6 @@ def test_a_late_answer_does_not_undo_a_newer_one_about_main(env, tmp_path, monke
     def metadata(url, **_k):
         if url.endswith(changed):
             return types.SimpleNamespace(etag = "f" * 64, commit_hash = "d" * 40)
-        # main moves, and another load asks and is answered, while this answer is on its way
         C._remote_etag(repo, changed)
         return types.SimpleNamespace(etag = blob, commit_hash = "c" * 40)
 
