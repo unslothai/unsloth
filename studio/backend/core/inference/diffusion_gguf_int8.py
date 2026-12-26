@@ -94,13 +94,9 @@ def takes(
     )
 
 
-def _fold(text: Optional[str]) -> str:
-    return "".join(c for c in (text or "").lower() if c.isalnum())
-
-
 def _named(keys: tuple[str, ...], *names: Optional[str]) -> bool:
     from .family_name_match import model_identity
-    return any(key in _fold(model_identity(n)) for n in names if n for key in keys)
+    return any(key in model_identity(name).lower() for name in names for key in keys)
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
@@ -109,9 +105,12 @@ def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
     if release is None:
         return True
 
-    model = _fold("qwen-image")
-    named = next((_fold(n) for n in names if model in _fold(n)), "")
-    return _fold(release) in named
+    def fold(text: Optional[str]) -> str:
+        return "".join(c for c in (text or "").lower() if c.isalnum())
+
+    model = fold("qwen-image")
+    named = next((fold(n) for n in names if model in fold(n)), "")
+    return fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:
