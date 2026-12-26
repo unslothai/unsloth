@@ -1008,54 +1008,6 @@ def release_all(residency: "H3Residency", *, logger: Any = None) -> None:
         torch.cuda.empty_cache()
 
 
-def h3_held_host_bytes(*modules: Any) -> dict[str, int]:
-    """Host bytes the given components hold (tensors and group-offload host copies), pinned vs pageable, de-duplicated
-    by storage; pinned bytes rounded up to a power of two as torch's host allocator reserves them."""
-    seen: set = set()
-    pinned = 0
-    pageable = 0
-
-    def _add(tensor: Any) -> None:
-        nonlocal pinned, pageable
-        flatten = getattr(tensor, "__tensor_flatten__", None)
-        if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
-            try:
-                for name in flatten()[0]:
-                    _add(getattr(tensor, name))
-                return
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            if tensor.device.type != "cpu":
-                return
-            storage = tensor.untyped_storage()
-            key = storage.data_ptr()
-            if key in seen or storage.nbytes() == 0:
-                return
-            seen.add(key)
-            nbytes = int(storage.nbytes())
-            if tensor.is_pinned():
-                pinned += 1 << (nbytes - 1).bit_length()
-            else:
-                pageable += nbytes
-        except Exception:  # noqa: BLE001
-            return
-
-    for module in modules:
-        if module is None:
-            continue
-        try:
-            for tensor in list(module.parameters()) + list(module.buffers()):
-                _add(tensor)
-            for sub in module.modules():
-                group = getattr(_group_hook(sub), "group", None)
-                for tensor in (getattr(group, "cpu_param_dict", None) or {}).values():
-                    _add(tensor)
-        except Exception:  # noqa: BLE001
-            continue
-    return {"pinned": pinned, "pageable": pageable}
-
-
 H3_COMPILE_BELOW_HOOKS_ENV = "UNSLOTH_H3_COMPILE_BELOW_HOOKS"
 
 
