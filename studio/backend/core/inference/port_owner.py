@@ -92,11 +92,28 @@ def listener_is_ours(
             tree_readable = False
             return False
 
+    def _named_holders() -> list[int]:
+        try:
+            # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
+            return [
+                conn.pid
+                for conn in psutil.net_connections(kind = "inet")
+                if _listens(conn) and conn.pid is not None and not (windows and conn.pid == 0)
+            ]
+        except Exception:  # noqa: BLE001 -- permissions / platform quirks
+            return []
+
+    holders = None
     try:
         root = psutil.Process(pid)
-        # The launched process first: listing children reads every process on the machine.
+        # The launched process first: its children cost a look at every process on the machine.
         if _member_listens(root):
             return True, ""
+        if windows:
+            # Here the socket table is quick (0.3 ms) and any question about parents slow (135 ms).
+            holders = _named_holders()
+            if not holders:
+                return True, ""
         children = root.children(recursive = True)
     except psutil.NoSuchProcess:
         return False, ""
@@ -106,17 +123,11 @@ def listener_is_ours(
         return True, ""
     tree_pids = {pid, *(child.pid for child in children)}
     foreign = None
-    try:
-        # Scan every listener: a foreign one listed before ours must not refuse our start.
-        for conn in psutil.net_connections(kind = "inet"):
-            # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
-            if not _listens(conn) or conn.pid is None or (windows and conn.pid == 0):
-                continue
-            if conn.pid in tree_pids or has_ancestor(conn.pid, pid):
-                return True, ""
-            foreign = conn.pid
-    except Exception:  # noqa: BLE001 -- permissions / platform quirks
-        pass
+    # Look at every holder: a foreign one listed before ours must not refuse our start.
+    for holder in _named_holders() if holders is None else holders:
+        if holder in tree_pids or has_ancestor(holder, pid):
+            return True, ""
+        foreign = holder
     if foreign is not None:
         return False, f"port {port} is held by pid {foreign}, not our child {pid}"
     if tree_readable and not windows:

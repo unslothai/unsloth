@@ -58,7 +58,7 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
 _START_ATTEMPTS = 3
 _READY_POLL_S = 0.05
 # Windows retries a refused loopback connect every 0.5 s: asking again finds a new listener sooner.
-_CONNECT_WAIT_S = 0.1
+_CONNECT_WAIT_S = 0.05
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
     # Never a bare 10048, which can be a port. 10013: the holder has the wildcard address on Windows.

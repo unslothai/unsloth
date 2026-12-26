@@ -244,17 +244,19 @@ def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
         return None
     try:
         import psutil
-        tree = {process.pid, *(c.pid for c in psutil.Process(process.pid).children(recursive = True))}
-        for conn in psutil.net_connections(kind = "tcp4"):
-            if (
-                # Windows can report a live listener as NONE.
-                conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
-                and not conn.raddr
-                and tuple(conn.laddr) == ("127.0.0.1", port)
-                and conn.pid
-                and conn.pid not in tree
-            ):
-                return conn.pid
+
+        others = {
+            conn.pid
+            for conn in psutil.net_connections(kind = "tcp4")
+            # Windows can report a live listener as NONE.
+            if conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
+            and not conn.raddr
+            and tuple(conn.laddr) == ("127.0.0.1", port)
+            and conn.pid
+        } - {process.pid}
+        if others:
+            others -= {c.pid for c in psutil.Process(process.pid).children(recursive = True)}
+        return min(others, default = None)
     except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
         log(f"Could not check who shares port {port}: {exc}")
     return None
@@ -466,7 +468,7 @@ def make_handler(
                     if client.get(
                         f"http://127.0.0.1:{port}/v1/models",
                         # Windows retries a refused loopback connect every 0.5 s: ask again sooner.
-                        timeout = httpx.Timeout(2.0, connect = 0.1),
+                        timeout = httpx.Timeout(2.0, connect = 0.05),
                     ).status_code == 200 and _is_ours(process, port):
                         sharer = _port_sharer(process, port)
                         if sharer is None:
