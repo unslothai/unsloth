@@ -440,6 +440,7 @@ def installer(tmp_path, monkeypatch):
         Path(destination).write_bytes(blob)
 
     monkeypatch.setattr(inst, "_download", fake_download)
+    monkeypatch.setattr(inst, "_qualcomm_npu", lambda: False)
     monkeypatch.setattr(inst, "direct_flm", lambda: True)
     monkeypatch.setattr(inst, "host_asset_key", lambda: key)
     inst.downloads, inst.test_pins = downloads, pins_path

@@ -222,18 +222,26 @@ def test_the_route_returns_the_table_without_starting_the_runtime(monkeypatch):
     assert asyncio.run(npu_routes.npu_compat()) == {"shapes": [], "fastflowlm_known": False}
 
 
-def test_without_a_supported_npu_nothing_is_installed_or_fetched(monkeypatch):
+@pytest.mark.parametrize(
+    "device",
+    [
+        {"present": False, "supported": False},
+        {"present": True, "supported": True, "vendor": "qualcomm"},
+    ],
+    ids = ["no-npu", "qualcomm-geniex"],
+)
+def test_without_fastflowlm_hardware_nothing_is_installed_or_fetched(monkeypatch, device):
     from core.export import q4nx
     from core.inference import npu_backend
 
-    class _NoNpu:
+    class _Backend:
         def hardware(self):
-            return {"present": False, "supported": False}
+            return device
 
         def _flm_binary(self):
-            pytest.fail("FastFlowLM must not be looked up without an NPU")
+            pytest.fail("FastFlowLM must not be looked up on this device")
 
-    monkeypatch.setattr(npu_backend, "get_npu_backend", lambda: _NoNpu())
+    monkeypatch.setattr(npu_backend, "get_npu_backend", lambda: _Backend())
     monkeypatch.setattr(q4nx, "_installer", lambda: pytest.fail("the converter must not install"))
     compat = nc.current()
     assert compat["fastflowlm_known"] is False and compat["converter_known"] is False

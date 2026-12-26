@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from ..qualcomm_npu import probe as _windows_qualcomm_probe
 from ..npu_runtime_config import custom_runtime_configured
 
 _AMD_VENDOR = "1022"
@@ -121,18 +122,21 @@ def _reg_value(key, name: str) -> Optional[str]:
 
 
 def detect_amd_npu() -> dict[str, Any]:
-    """Return NPU hardware details and whether FastFlowLM supports this platform."""
     try:
         if sys.platform.startswith("linux"):
             info = _linux_probe()
         elif sys.platform == "win32":
             info = _windows_probe()
+            if not info.get("present"):
+                info = _windows_qualcomm_probe()
         else:
             info = {"present": False}
     except Exception as exc:  # noqa: BLE001 -- detection must never break startup or /status
         info = {"present": False, "error": str(exc)}
+    if info.get("present") and "vendor" not in info:
+        info["vendor"] = "amd"
     info["enabled"] = npu_enabled()
-    known_npu = bool(info.get("present")) and info.get("family") == "XDNA2"
+    known_npu = bool(info.get("present")) and info.get("family") in ("XDNA2", "Hexagon")
     runtime_probe = (sys.platform.startswith("linux") or sys.platform == "win32") and (
         custom_runtime_configured()
     )

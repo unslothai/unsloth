@@ -4328,8 +4328,12 @@ def npu_load_percent() -> Optional[float]:
                 return cached[2]
             try:
                 if _npu_luid is None and now - _npu_luid_at >= _NPU_LUID_TTL_S:
-                    raw = (_rocm_windows_counter_stdout_uncached(_NPU_LUID_PS) or "").strip()
-                    _npu_luid = int(raw) if raw.isdigit() and int(raw) else None
+                    if _npu_hardware.get("vendor") == "qualcomm":
+                        from ..qualcomm_npu import adapter_luid
+                        _npu_luid = adapter_luid(_npu_hardware.get("device_node"))
+                    else:
+                        raw = (_rocm_windows_counter_stdout_uncached(_NPU_LUID_PS) or "").strip()
+                        _npu_luid = int(raw) if raw.isdigit() and int(raw) else None
                     _npu_luid_at = now
                 load = _npu_engine_load(_npu_luid) if _npu_luid is not None else None
             except Exception:

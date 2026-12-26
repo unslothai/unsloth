@@ -30,7 +30,12 @@ def _device(
     if driver:
         target = root / "drivers" / driver
         target.mkdir(parents = True, exist_ok = True)
-        (path / "driver").symlink_to(target)
+        if os.name == "nt":
+            # A directory junction works without Developer Mode or elevation.
+            import _winapi
+            _winapi.CreateJunction(str(target), str(path / "driver"))
+        else:
+            (path / "driver").symlink_to(target)
     return path
 
 
@@ -120,6 +125,7 @@ def test_detection_never_raises(monkeypatch):
 def test_custom_runtime_allows_probe_and_respects_disable_flag(monkeypatch):
     monkeypatch.setattr(npu.sys, "platform", "win32")
     monkeypatch.setattr(npu, "_windows_probe", lambda: {"present": False})
+    monkeypatch.setattr(npu, "_windows_qualcomm_probe", lambda: {"present": False})
     monkeypatch.setenv(FLM_BINARY_ENV, "custom-flm.exe")
     monkeypatch.setenv(npu.ENABLE_ENV, "1")
 

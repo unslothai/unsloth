@@ -334,7 +334,8 @@ def current(install_converter: bool = True) -> dict:
     from utils.paths.storage_roots import studio_root
 
     backend = get_npu_backend()
-    if not backend.hardware().get("supported"):
+    hardware = backend.hardware()
+    if not hardware.get("supported") or hardware.get("vendor") == "qualcomm":
         return build_compat(None, None)
     flm_binary = backend._flm_binary()
     root = studio_root() / "q4nx_converter"
