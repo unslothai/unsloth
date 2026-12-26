@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import stat
 import threading
@@ -936,7 +937,7 @@ def _shard_family_is_whole(family: tuple, indices: set) -> bool:
 def _weight_shard_family(snapshot_dir: Path, path: Path, match) -> tuple:
     """Suffix is in the key so .safetensors and .bin half sets never merge; bad indices still count."""
     return (
-        path.parent.relative_to(snapshot_dir).as_posix(),
+        relative_name(path, snapshot_dir).rpartition("/")[0] or ".",
         path.name[: match.start()],
         int(match.group(2)),
         path.suffix.lower(),
@@ -973,6 +974,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
     nested: set[str] = set()
     unreachable_root: set[str] = set()
     unreadable: set[str] = set()
+    root = os.fspath(snapshot_dir)
     for entry in tree_entries(snapshot_dir):
         path = entry.path
         name = path.name.lower()
@@ -984,7 +986,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             empty = entry.stat().st_size <= 0
         except OSError:
             continue
-        at_root = path.parent == snapshot_dir
+        at_root = os.path.dirname(path) == root
         if name in ("config.json", "adapter_config.json"):
             continue
         if empty:
@@ -1130,6 +1132,9 @@ def _index_cannot_serve_its_shards(
     return not family_files <= named and not named.isdisjoint(family_files)
 
 
+_PLAIN_NAME_RE = re.compile(r"\w[\w.-]*")
+
+
 def _read_index_shards(index_path: Path):
     try:
         if not scan_is_file(index_path) or scan_stat(index_path).st_size <= 0:
@@ -1153,6 +1158,9 @@ def _read_index_shards(index_path: Path):
     for shard in names:
         if not isinstance(shard, str) or not shard:
             return False
+        if _PLAIN_NAME_RE.fullmatch(shard):
+            shards.add(PurePosixPath(shard))
+            continue
         parts = PurePosixPath(shard.replace("\\", "/"))
         # PurePosixPath reads "C:/x" as relative, but on Windows the join would replace the index dir.
         windows = PureWindowsPath(shard)
