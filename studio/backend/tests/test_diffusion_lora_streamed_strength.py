@@ -35,22 +35,28 @@ def _flux(streamed = True):
         pooled_projection_dim = 32,
         axes_dims_rope = [4, 4, 8],
     )
-    for name in ("a", "b"):
+    for name, rank in (("a", 2), ("b", 3)):
         config = LoraConfig(
-            r = 2, lora_alpha = 4, init_lora_weights = False, target_modules = ["to_q", "to_v", "proj_mlp"]
+            r = rank,
+            lora_alpha = 4,
+            init_lora_weights = False,
+            target_modules = ["to_q", "to_v", "proj_mlp"],
         )
         inject_adapter_in_model(config, model, adapter_name = name)
     for m in model.modules():
         if isinstance(m.__dict__.get("scaling"), dict):
             m.set_adapter(["a", "b"])
     model.eval().requires_grad_(False)
-    if streamed:
-        model.enable_group_offload(
-            onload_device = torch.device("cpu"),
-            offload_device = torch.device("cpu"),
-            offload_type = "block_level",
-            num_blocks_per_group = 1,
-        )
+    return _stream(model) if streamed else model
+
+
+def _stream(model):
+    model.enable_group_offload(
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
     return model
 
 
@@ -83,7 +89,12 @@ class _Pipe:
                     m.set_scale(name, weight)
 
 
-def _load(monkeypatch, *, graph):
+def _load(
+    monkeypatch,
+    *,
+    graph,
+    start = (1.0, 1.0),
+):
     """What load_pipeline does with a streamed INT8 load after its LoRAs are attached: pin, then compile the blocks."""
     from torch._dynamo.testing import CompileCounter
 
@@ -110,8 +121,9 @@ def _load(monkeypatch, *, graph):
         else (),
     )
     pipe._unsloth_loras = backend._resolve_lora_set(
-        [("a", 1.0), ("b", 1.0)], family = "flux.1", hf_token = None
+        list(zip("ab", start)), family = "flux.1", hf_token = None
     )
+    pipe.set_adapters(["a", "b"], start)
     pipe._unsloth_loras_baked = True
     assert diff._denoiser_hooked(pipe)
     pinned = diff._pin_baked_lora_scales(pipe, "cpu")
@@ -161,6 +173,59 @@ def test_a_new_strength_runs_without_a_reload_or_a_compile(monkeypatch, graph):
             torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(wa, wb))
     assert counter.frame_count == frames
     assert resets == []
+
+
+@pytest.mark.parametrize("graph", [True, False], ids = ["recorded graph", "compiled blocks only"])
+def test_a_lora_loaded_at_strength_zero_can_be_turned_up(monkeypatch, graph):
+    backend, state, pipe, counter, resets, pinned = _load(
+        monkeypatch, graph = graph, start = (1.0, 0.0)
+    )
+    assert pinned
+    with torch.no_grad():
+        torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(1.0, 0.0))
+    frames = counter.frame_count
+    backend._apply_loras(state, [("a", 0.4), ("b", 0.9)], threading.Event())
+    with torch.no_grad():
+        torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(0.4, 0.9))
+    assert counter.frame_count == frames and resets == []
+
+
+def test_a_new_strength_after_a_stopped_picture(monkeypatch):
+    backend, state, pipe, counter, _resets, _pinned = _load(monkeypatch, graph = True)
+    with torch.no_grad():
+        pipe.transformer(**_inputs())
+    frames = counter.frame_count
+
+    def stop(*_args):
+        raise InterruptedError
+
+    hook = pipe.transformer.single_transformer_blocks[0].register_forward_pre_hook(stop)
+    with torch.no_grad(), pytest.raises(InterruptedError):
+        pipe.transformer(**_inputs())
+    hook.remove()
+    backend._apply_loras(state, [("a", 0.5), ("b", 1.5)], threading.Event())
+    with torch.no_grad():
+        torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(0.5, 1.5))
+    assert counter.frame_count == frames
+
+
+def test_off_and_on_again_without_a_graph(monkeypatch):
+    backend, state, pipe, _counter, _resets, _pinned = _load(monkeypatch, graph = False)
+    for loras, wa, wb in (([], 0.0, 0.0), ([("a", 0.5), ("b", 1.0)], 0.5, 1.0)):
+        backend._apply_loras(state, loras, threading.Event())
+        with torch.no_grad():
+            torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(wa, wb))
+
+
+def test_scales_held_before_the_model_starts_to_stream_stay_adjustable():
+    # A large picture can move a model that was whole on the card to block streaming.
+    pipe = _Pipe(_flux(streamed = False))
+    pipe._unsloth_loras_baked = True
+    assert diff._pin_baked_lora_scales(pipe, "cpu")
+    _stream(pipe.transformer)
+    assert diff._denoiser_hooked(pipe) and diff._set_pinned_lora_scales(pipe, {"a": 0.5, "b": 2.0})
+    with torch.no_grad():
+        torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(0.5, 2.0))
 
 
 def test_every_lora_off_on_a_recorded_graph_still_asks_for_a_reload(monkeypatch):
