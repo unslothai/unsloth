@@ -259,6 +259,23 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
     return needs_trimming
 
 
+def _slice_seq_lengths(lengths, start, stop):
+    """Intersect each packed document with the retained token span."""
+    if lengths is None:
+        return None
+    kept = []
+    offset = 0
+    for length in lengths:
+        end = offset + length
+        overlap = min(end, stop) - max(offset, start)
+        if overlap > 0:
+            kept.append(overlap)
+        if end >= stop:
+            break
+        offset = end
+    return kept
+
+
 def _trim_row(
     row_index,
     columns,
@@ -268,6 +285,8 @@ def _trim_row(
     """TRL collators rebuild the mask as all ones, so only trimming keeps pads unattended."""
     width = len(values[columns.index("input_ids")])
     for column, value in zip(columns, values):
+        if column == "seq_lengths":
+            continue
         if value is None and column not in masks:
             continue
         try:
@@ -296,7 +315,16 @@ def _trim_row(
             "Only leading or trailing padding can be masked; Studio's trainer attends every kept token, "
             "so remove the masked tokens from input_ids (and labels) instead."
         )
-    return [v[start:stop] if v is not None else v for v in values]
+    trimmed = []
+    for column, value in zip(columns, values):
+        if column == "seq_lengths":
+            # Some packers count only the non-padding tokens.
+            if value is not None and sum(value) != stop - start:
+                value = _slice_seq_lengths(value, start, stop)
+        elif value is not None:
+            value = value[start:stop]
+        trimmed.append(value)
+    return trimmed
 
 
 def _restore_format(out, fmt):
@@ -326,6 +354,8 @@ def prepare_pretokenized_dataset(
     )
     # A mask the trainer will not apply is left as is; it may not even be a list.
     columns = [c for c in _TOKEN_COLUMNS if (c in names and c not in _MASK_COLUMNS) or c in masks]
+    if "seq_lengths" in names:
+        columns.append("seq_lengths")
     table = getattr(dataset, "data", None)
 
     if table is None or not hasattr(table, "column"):
@@ -351,9 +381,12 @@ def prepare_pretokenized_dataset(
                     if low < 0 or (vocab_size and high >= vocab_size):
                         _raise_bad_label(low if low < 0 else high, vocab_size)
                 values = _trim_row(row_index, columns, [out[c][i] for c in columns], masks)
-                if max_seq_length:
-                    values = [v[:max_seq_length] if v is not None else v for v in values]
                 for c, v in zip(columns, values):
+                    if max_seq_length and v is not None:
+                        if c == "seq_lengths":
+                            v = _slice_seq_lengths(v, 0, max_seq_length)
+                        else:
+                            v = v[:max_seq_length]
                     out[c][i] = v
             return out
 
@@ -390,9 +423,16 @@ def prepare_pretokenized_dataset(
 
     def _truncate_arrow(batch):
         for c in columns:
-            batch = batch.set_column(
-                batch.column_names.index(c), c, pc.list_slice(batch.column(c), 0, max_seq_length)
-            )
+            column = batch.column(c)
+            if c == "seq_lengths":
+                import pyarrow as pa
+                sliced = pa.array(
+                    [_slice_seq_lengths(row, 0, max_seq_length) for row in column.to_pylist()],
+                    type = pa.list_(column.type.value_type),
+                )
+            else:
+                sliced = pc.list_slice(column, 0, max_seq_length)
+            batch = batch.set_column(batch.column_names.index(c), c, sliced)
         return batch
 
     out = dataset.with_format("arrow").map(

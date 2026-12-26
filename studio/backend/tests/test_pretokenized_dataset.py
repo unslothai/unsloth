@@ -723,6 +723,37 @@ def test_prepare_leaves_unpadded_rows_byte_identical(with_mask):
     assert out.data.table.equals(Dataset.from_dict(rows).data.table)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "lengths, mask, expected_ids, expected_lengths",
+    [
+        ([3, 3], [1] * 6, [1, 2, 3, 4], [3, 1]),
+        ([2, 2, 2], [1] * 6, [1, 2, 3, 4], [2, 2]),
+        ([3, 3], [0, 1, 1, 1, 1, 1], [2, 3, 4, 5], [2, 2]),
+        ([2, 3], [0, 1, 1, 1, 1, 1], [2, 3, 4, 5], [2, 2]),
+    ],
+)
+def test_prepare_preserves_packed_boundaries(
+    streaming, lengths, mask, expected_ids, expected_lengths
+):
+    ds = Dataset.from_dict(
+        {"input_ids": [[1, 2, 3, 4, 5, 6]], "attention_mask": [mask], "seq_lengths": [lengths]}
+    )
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    row = next(iter(prepare_pretokenized_dataset(ds, max_seq_length = 4)))
+    assert row["input_ids"] == expected_ids
+    assert row["seq_lengths"] == expected_lengths
+
+
+def test_trl_collator_resets_positions_after_packed_truncation():
+    collator_cls = pytest.importorskip("trl.trainer.sft_trainer").DataCollatorForLanguageModeling
+    ds = Dataset.from_dict({"input_ids": [[1, 2, 3, 4, 5, 6]], "seq_lengths": [[3, 3]]})
+    row = prepare_pretokenized_dataset(ds, max_seq_length = 4)[0]
+    batch = collator_cls(pad_token_id = 0, padding_free = True)([row])
+    assert batch["position_ids"].tolist() == [[0, 1, 2, 0]]
+
+
 def test_trl_collator_never_attends_or_trains_masked_padding():
     collator_cls = pytest.importorskip("trl.trainer.sft_trainer").DataCollatorForLanguageModeling
     ids = [[0, 0, 4, 5], [2, 3, 5, 0], [0, 4, 2, 5]]
