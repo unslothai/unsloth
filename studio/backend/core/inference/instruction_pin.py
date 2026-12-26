@@ -59,12 +59,11 @@ _CONTINUATIONS = frozenset(
     }
 )
 # Keyboards autocorrect "..." to U+2026.
-_PUNCTUATION = re.compile(r"[\s\.,!\?;:\-–—\u2025\u2026]+")
-
-# Enough words that the text cannot be one of the above, found without reading all of it.
+_MARKS = r"\s\.,!\?;:\-–—\u2025\u2026"
+_PUNCTUATION = re.compile(f"[{_MARKS}]+")
+# More words than any of the above has, found without reading the whole text.
 _MANY_WORDS = re.compile(
-    r"[^\s\.,!\?;:\-–—\u2025\u2026]+(?:[\s\.,!\?;:\-–—\u2025\u2026]+[^\s\.,!\?;:\-–—\u2025\u2026]+){%d}"
-    % max(len(phrase.split()) for phrase in _CONTINUATIONS)
+    f"[{_MARKS}]*(?:[^{_MARKS}]+[{_MARKS}]+){{{max(len(c.split()) for c in _CONTINUATIONS)}}}[^{_MARKS}]"
 )
 
 # Words that cannot name a request's subject. Negation left out, as in store._ARCHIVE_STOPWORDS.
@@ -119,7 +118,7 @@ def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> 
     text = _text_of(message).strip()
     if len(text) < min_chars:
         return False
-    if _MANY_WORDS.search(text):
+    if _MANY_WORDS.match(text):
         return True
     normalised = _PUNCTUATION.sub(" ", text.lower()).strip()
     return normalised not in _CONTINUATIONS
