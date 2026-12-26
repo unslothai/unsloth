@@ -1104,6 +1104,7 @@ def test_a_port_that_stays_taken_gives_up_after_the_attempts(tmp_path, monkeypat
         ("bind: EADDRINUSE", True),
         ("OSError: [WinError 10048] Normalerweise darf jede Socketadresse nur einmal", True),
         ("socket error 10048", True),
+        ("PermissionError: [WinError 10013] Der Zugriff auf einen Socket war unzulässig", True),
         ("Only one usage of each socket address is normally permitted", True),
         ("listening on port 10048", False),
         ("bind failed", False),

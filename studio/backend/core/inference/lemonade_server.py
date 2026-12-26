@@ -58,8 +58,8 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
 _START_ATTEMPTS = 3
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    # Never a bare 10048, which can be a port.
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    # Never a bare 10048, which can be a port. 10013: the holder has the wildcard address on Windows.
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 

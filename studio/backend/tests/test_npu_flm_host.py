@@ -536,6 +536,82 @@ def test_lemonade_server_runs_a_py_stand_in_on_studios_python(tmp_path, monkeypa
     assert seen[0][:3] == [sys.executable, str(host), str(tmp_path / "c")]
 
 
+def _lemonade_on_flm_host(tmp_path):
+    """What Studio runs on Windows. Neither a start nor a health check runs flm itself."""
+    from core.inference.lemonade_server import LemonadeServer
+
+    npu = tmp_path / "cache" / "bin" / "flm" / "npu"
+    npu.mkdir(parents = True)
+    (npu / ("flm.exe" if sys.platform == "win32" else "flm")).write_text("")
+    return LemonadeServer(
+        Path(fh.__file__),
+        cache_dir = tmp_path / "cache",
+        config_dir = tmp_path / "config",
+        flm_model_dir = tmp_path / "flm",
+    )
+
+
+def test_a_start_on_flm_host_accepts_its_own_listener(tmp_path):
+    """A venv's python.exe on Windows starts a child, and that child is the listener."""
+    server = _lemonade_on_flm_host(tmp_path)
+    try:
+        server.start(timeout = 60)
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert httpx.get(f"{server.base_url}/v1/health", trust_env = False).status_code == 401
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_a_start_on_flm_host_leaves_a_taken_port(tmp_path, monkeypatch, address):
+    """On Windows the bind fails with 10048, or with 10013 under an exclusive wildcard listener."""
+    seen = []
+
+    class Squatter(BaseHTTPRequestHandler):
+        def parse_request(self):
+            seen.append(self.raw_requestline)
+            return super().parse_request()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    class Holder(ThreadingHTTPServer):
+        allow_reuse_address = False
+
+        def server_bind(self):
+            if address == "0.0.0.0" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+    holder = Holder((address, 0), Squatter)
+    threading.Thread(target = holder.serve_forever, daemon = True).start()
+    server = _lemonade_on_flm_host(tmp_path)
+    free_port, handed = server._find_free_port, []
+
+    def next_port():
+        handed.append(free_port() if handed else holder.server_port)
+        return handed[-1]
+
+    monkeypatch.setattr(server, "_find_free_port", next_port)
+    try:
+        server.start(timeout = 60)
+        assert len(handed) == 2 and server.port == handed[1] != holder.server_port
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert seen == []
+    finally:
+        server.close()
+        holder.shutdown()
+        holder.server_close()
+
+
 def test_the_output_relay_keeps_draining_when_printing_fails(monkeypatch):
     class Proc:
         stdout = iter(["\U0001f517 Linking model\n", "Model loaded\n", "ready\n"])
