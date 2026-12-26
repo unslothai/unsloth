@@ -24,6 +24,15 @@ from test_trl_fake_train_cpu import (  # noqa: E402, F401
 STEPS = 4
 
 
+@pytest.fixture(autouse = True)
+def _keep_the_trainer_class(monkeypatch):
+    # Training an Unsloth model replaces these for the whole process; later tests read their source.
+    from transformers import Trainer
+    for name in ("training_step", "get_batch_samples"):
+        if hasattr(Trainer, name):
+            monkeypatch.setattr(Trainer, name, getattr(Trainer, name))
+
+
 def _load(checkpointing = True):
     """A tiny Llama with the training and inference modes that FastLanguageModel gives a loaded model."""
     import functools
