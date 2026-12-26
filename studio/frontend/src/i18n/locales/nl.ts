@@ -4125,6 +4125,7 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",

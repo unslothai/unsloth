@@ -4084,6 +4084,7 @@ export const vi = {
             matplotlib: "Bộ nhớ đệm phông chữ Matplotlib",
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
+            mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
