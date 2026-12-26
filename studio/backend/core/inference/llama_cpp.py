@@ -2852,8 +2852,13 @@ def _archive_and_recall(
         if not gone and not force_recall:
             return result
         if background:
-            # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
-            conversation_archive.note_branch(thread_id, before, cancel_check)
+            # Only for callers whose replies gate the idle-gap worker (`inference_running`).
+            conversation_archive.note_branch(
+                thread_id,
+                before,
+                cancel_check,
+                evicted = (gone, fitted, branch_messages or fitted) if gone else None,
+            )
         # `conversation` is the fitted prompt, so it says which repeats of a turn the model
         # can still read. Without it a twice-said turn is archived twice and spends two
         # recall slots on text already in the prompt.
@@ -2864,6 +2869,7 @@ def _archive_and_recall(
                 live = fitted,
                 branch = branch_messages or fitted,
                 cancel_check = cancel_check,
+                rest_later = background,
             )
             if gone
             else 0

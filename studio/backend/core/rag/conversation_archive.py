@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
+# A question embeds only what fits in this time; the gap worker does the rest.
+_QUESTION_EMBED_S = 0.25
+_QUESTION_MAX_CHUNKS = 64
+_STORE_EVERY = 256
 # Remote embedders only, billed by request; a local one gets single chunks so generation waits less.
 _PREWARM_BATCH = 16
 # Before a chat's first compaction, an embedder this slow for a chunk, twice in a row, is left alone.
@@ -492,6 +496,7 @@ def _embed_pending_chunks(
     expected_identity: Optional[str] = None,
     cached: Optional[list] = None,
     max_encode: Optional[int] = None,
+    within: Optional[float] = None,
 ):
     """Returns partial vectors after a cancel or late failure; a failing first batch raises."""
     # The caller's cap came from `cached`; a second lookup could see a later eviction.
@@ -501,11 +506,14 @@ def _embed_pending_chunks(
     restarted = cancelled = False
     error = None
     k = 0
+    size = _ARCHIVE_EMBED_BATCH if within is None else 4
+    until = None if within is None else time.monotonic() + within
     while k < len(misses):
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
-        idx = misses[k : k + _ARCHIVE_EMBED_BATCH]
+        began = time.monotonic()
+        idx = misses[k : k + size]
         try:
             out, batch_identity = embeddings.encode_with_identity(
                 [texts[i] for i in idx], model_name = model_name, normalize = True
@@ -527,7 +535,12 @@ def _embed_pending_chunks(
         for i, vector in zip(idx, out):
             vectors[i] = vector
         _remember_vectors(batch_identity, [texts[i] for i in idx], out)
-        k += _ARCHIVE_EMBED_BATCH
+        k += len(idx)
+        if until is not None:
+            now = time.monotonic()
+            if now + 2 * (now - began) > until:
+                break
+            size = min(2 * size, _ARCHIVE_EMBED_BATCH)
     prefix = []
     for vector in vectors:
         if vector is None:
@@ -584,8 +597,10 @@ def note_branch(
     messages: list[dict],
     cancel_check: Optional[Callable[[], bool]] = None,
     early: bool = False,
+    evicted: Optional[tuple] = None,
 ) -> None:
-    """``early``: nothing evicted yet, so the gap must last a moment and the embedder be cheap to load."""
+    """``evicted``: the arguments of this request's `archive_turns`, for the vectors it leaves out.
+    ``early``: nothing evicted yet, so the gap must last a moment and the embedder be cheap to load."""
     if not thread_id or not messages or not enabled():
         return
     from utils.account_context import current_account
@@ -609,6 +624,7 @@ def note_branch(
             list(messages),
             cancel_check,
             early,
+            evicted,
         )
 
 
@@ -741,7 +757,7 @@ def _requeue(jobs: list) -> None:
 
 def _prewarm_jobs(jobs: list) -> None:
     from utils.account_context import run_as
-    for index, (account, thread_id, messages, cancel_check, early) in enumerate(jobs):
+    for index, (account, thread_id, messages, cancel_check, early, evicted) in enumerate(jobs):
         if early:
             _prewarm_stop.wait(_EARLY_SETTLE_S)
         if _gap_closed():
@@ -750,7 +766,9 @@ def _prewarm_jobs(jobs: list) -> None:
         stopped = cancel_check or (lambda: False)
         if stopped():
             continue
-        warm = functools.partial(_prewarm_thread, early = True) if early else _prewarm_thread
+        warm = _prewarm_thread
+        if early or evicted:
+            warm = functools.partial(warm, early = early, evicted = evicted)
         try:
             run_as(account, warm, thread_id, messages, stopped)
         except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
@@ -767,6 +785,7 @@ def _prewarm_thread(
     messages: list[dict],
     stopped: Callable[[], bool] = lambda: False,
     early: bool = False,
+    evicted: Optional[tuple] = None,
 ) -> None:
     if _resting() or not can_archive(thread_id):
         return
@@ -779,7 +798,7 @@ def _prewarm_thread(
                     return
             finally:
                 _early_loading.clear()
-        _prewarm_turns(thread_id, messages, stopped, model, early)
+        _prewarm_turns(thread_id, messages, stopped, model, early, evicted)
     except embeddings.EmbedderTimeoutError as exc:
         _rest_embedder(exc, model)
 
@@ -790,6 +809,7 @@ def _prewarm_turns(
     stopped: Callable[[], bool],
     model: str,
     early: bool = False,
+    evicted: Optional[tuple] = None,
 ) -> None:
     from core.inference.context_window import group_turns
 
@@ -804,7 +824,7 @@ def _prewarm_turns(
     chunk_limit = embeddings.chunk_tokens(model)
     conn = rag_db.get_connection()
     try:
-        budget, todo, done, slow = _PREWARM_MAX_CHUNKS, [], 0, 0
+        budget, todo, done, slow, kept = _PREWARM_MAX_CHUNKS, [], 0, 0, 0
         size = _PREWARM_BATCH if config.is_connection_model(model) else 1
 
         def embed(least: int) -> None:
@@ -816,6 +836,13 @@ def _prewarm_turns(
                 slow = slow + 1 if time.monotonic() - began > _EARLY_MAX_CHUNK_S else 0
                 if early and slow == 2:
                     raise _GapClosed
+
+        def keep() -> None:
+            if evicted and wanted():
+                gone, live, branch = evicted
+                _archive_turns(
+                    thread_id, gone, live, branch, lambda: not wanted(), vectors_only = True
+                )
 
         for group in group_turns(messages):
             if _gap_closed() or stopped() or budget <= 0:
@@ -832,7 +859,11 @@ def _prewarm_turns(
             todo += misses[:budget]
             budget -= len(misses)
             embed(size)
+            if done - kept >= _STORE_EVERY:
+                kept = done
+                keep()
         embed(1)
+        keep()
     except _GapClosed:
         pass
     finally:
@@ -894,8 +925,10 @@ def archive_turns(
     live: Optional[list[dict]] = None,
     branch: Optional[list[dict]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    rest_later: bool = False,
 ) -> int:
-    """Returns how many evicted turns were newly written; idempotent by content hash."""
+    """rest_later: `note_branch` has the turns too, so vectors that take long are left to the gap worker.
+    Returns how many evicted turns were newly written; idempotent by content hash."""
     if not thread_id or not evicted or not enabled():
         return 0
     if not can_archive(thread_id):
@@ -903,7 +936,7 @@ def archive_turns(
         return 0
     # Stays marked busy: another slot's stream ending must not restart the gap worker under it.
     with _busy(restart = False):
-        return _archive_turns(thread_id, evicted, live, branch, cancel_check)
+        return _archive_turns(thread_id, evicted, live, branch, cancel_check, rest_later)
 
 
 def _message_key(message: dict) -> str:
@@ -971,6 +1004,8 @@ def _archive_turns(
     live: Optional[list[dict]],
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
+    rest_later: bool = False,
+    vectors_only: bool = False,
 ) -> int:
     # The branch check needs the span from before _archivable drops messages.
     superseded = []
@@ -982,7 +1017,9 @@ def _archive_turns(
     if not groups:
         return 0
     try:
-        return _archive_groups(thread_id, groups, live, branch, cancel_check)
+        return _archive_groups(
+            thread_id, groups, live, branch, cancel_check, rest_later, vectors_only
+        )
     finally:
         if superseded:
             _retire_superseded(thread_id, superseded, branch or live)
@@ -1026,7 +1063,10 @@ def _archive_groups(
     live: Optional[list[dict]],
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
+    rest_later: bool = False,
+    vectors_only: bool = False,
 ) -> int:
+    """vectors_only: only gives stored turns the vectors that are ready, so nothing new is stored."""
     model = config.effective_embedding_model()
     scope = store.conversation_archive_scope(thread_id)
     positions, replace_clipped = _transcript_positions(thread_id, branch or live)
@@ -1078,7 +1118,9 @@ def _archive_groups(
                 if any((copy["archive_messages"] or 0) < span for copy in copies):
                     _widen_span(conn, scope, digest, span)
                 continue
-            if collected >= max_chunks:
+            if vectors_only and not copies:
+                continue
+            if collected >= max_chunks or (rest_later and len(pending) >= _QUESTION_MAX_CHUNKS):
                 skipped += 1
                 continue
             if _resting():
@@ -1089,6 +1131,9 @@ def _archive_groups(
             if chunks:
                 hits = _cached_vectors(expected_identity, [chunk.text for chunk in chunks])
                 need = sum(v is None for v in hits)
+                if vectors_only and need:
+                    # The worker goes through the turns in this order.
+                    break
                 pending.append(
                     (
                         group,
@@ -1160,6 +1205,7 @@ def _archive_groups(
             expected_identity = expected_identity,
             cached = [vector for hits in snapshots for vector in hits],
             max_encode = max(max_chunks, sum(needs[: len(pending)])),
+            within = _QUESTION_EMBED_S if rest_later else None,
         )
         logger.info(
             "conversation_archive.embed_done thread_id=%s vectors=%s/%s cancelled=%s elapsed_ms=%s",
@@ -1182,6 +1228,7 @@ def _archive_groups(
             complete.append((entry, vectors[offset : offset + n]))
             offset += n
         if len(complete) < len(pending):
+            capped = capped or rest_later
             logger.info(
                 "conversation_archive.embed_partial thread_id=%s written_groups=%s/%s",
                 thread_id,
@@ -1191,6 +1238,8 @@ def _archive_groups(
 
         fts_rowids = None
         for (group, span, digest, chunks, seats, budget, legacy_hash), group_vectors in complete:
+            if vectors_only and cancel_check():
+                break
             roles = " + ".join(
                 dict.fromkeys(str(message.get("role") or "message") for message in group)
             )
@@ -1316,7 +1365,11 @@ def _archive_groups(
             except Exception:
                 pass
 
-    if (dense_failed or capped) and not (cancel_check is not None and cancel_check()):
+    if (
+        (dense_failed or capped)
+        and not vectors_only
+        and not (cancel_check is not None and cancel_check())
+    ):
         # Without any copy, search_conversation is never offered (#16706).
         written += _archive_turns_lexically(
             thread_id,
