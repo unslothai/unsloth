@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 packs 4-bit weights in a float dtype. The vision loader's dtype pass (unsloth_zoo's
-patch_model_and_tokenizer: `module.to(module._pre_set_compute_dtype)`, set on gpt-oss's 4-bit
-down_projs when loading in float16) would then cast the packed bytes as if they were weights.
-`packed_4bit_as_uint8` shows them as uint8 for that pass, as without FSDP2."""
-
 import ast
 import importlib.util
 from pathlib import Path
@@ -46,7 +41,7 @@ def _float_packed_linear4bit(storage):
 
 
 def _dtype_pass(model):
-    # unsloth_zoo.patching_utils.patch_model_and_tokenizer, "Upcast or downcast if explicitly set".
+    # Mirrors the dtype pass in unsloth_zoo.patching_utils.patch_model_and_tokenizer.
     for module in model.modules():
         if hasattr(module, "_pre_set_compute_dtype"):
             module.to(module._pre_set_compute_dtype)
@@ -66,7 +61,6 @@ def test_packed_bytes_survive_the_pre_set_compute_dtype_pass(storage):
     assert lin.weight is weight
     assert weight.dtype == storage and weight.quant_storage == storage
     assert torch.equal(weight.data.view(torch.uint8), before.view(torch.uint8))
-    # The rest of the module is still cast, as without FSDP2.
     assert lin.bias.dtype == torch.float32
 
 
@@ -81,7 +75,6 @@ def test_disabled_and_uint8_are_untouched():
 
 
 def test_without_it_the_pass_casts_packed_bytes():
-    # The failure the helper prevents: the packed float16 words are converted to float32 values.
     lin = _float_packed_linear4bit(torch.float16)
     lin._pre_set_compute_dtype = torch.float32
     _dtype_pass(torch.nn.Sequential(lin))

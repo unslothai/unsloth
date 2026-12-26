@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled Gemma 4 on one 8 GB NVIDIA card: the KV cache starts small and the expert cache gets the rest."""
-
 from __future__ import annotations
 
 import sys
@@ -158,7 +156,7 @@ def test_planned_launches(tmp_path):
     new = [r + "lend_auto" for r in (r32, r64, r16)] + [
         r64 + p for p in profiles if p != "lend_auto"
     ]
-    # 32 GB of RAM can only memory-map these experts: their uploads are too slow, so today's plan stays.
+    # 32 GB of RAM can only mmap these experts, whose uploads are too slow to change the plan.
     lends = (r64 + "lend_auto",)
     on, off = H.plan_variants(tmp_path, [(new, {}), (new, {SWITCH: "0"})], profiles)
     for cell in lends:
@@ -170,7 +168,6 @@ def test_planned_launches(tmp_path):
         assert (H.flag(argv, "--ubatch-size"), H.flag(argv, "--batch-size")) == ("1120", "2240")
         assert not H.flag(argv0, "--batch-size")
         assert H.flag(argv, "--fit-target") == str(lc._GEMMA_SMALL_CARD_FIT_TARGET_MIB), summ
-        # Same context and drafter, and a prompt cache that still holds a chat.
         assert H.flag(argv, "--moe-cache-mib") != H.flag(argv0, "--moe-cache-mib")
         assert LEND not in row0["env_added"]
         for name in ("-c", "--spec-type", "--ubatch-size", "--parallel"):

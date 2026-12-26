@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Source-contract guards that keep the fixes which got the predecessor PR reverted from regressing."""
-
 from __future__ import annotations
 
 import ast
@@ -24,7 +22,6 @@ def _read(rel: str) -> str:
 
 
 def _split_args(captured: str) -> list[str]:
-    """Split on top-level commas only, so `loadSpecFor(wanted, CATALOG)` survives."""
     args, depth, current = [], 0, ""
     for char in captured:
         if char in "([{":
@@ -41,14 +38,12 @@ def _split_args(captured: str) -> list[str]:
 
 
 def _code_only(source: str) -> str:
-    """Comments are stripped so a function named in a comment does not count as a call."""
     source = re.sub(r"/\*.*?\*/", " ", source, flags = re.S)
     source = re.sub(r"//[^\n]*", " ", source)
     return " ".join(source.split())
 
 
 def _call_arguments(text: str, callee: str) -> list[str]:
-    """Per call rather than whole-file, so a property elsewhere in the file cannot satisfy the contract."""
     calls = []
     for match in re.finditer(rf"\b{re.escape(callee)}\s*(?:<[^>]*>)?\s*\(", text):
         depth, start = 0, match.end() - 1
@@ -66,7 +61,6 @@ def _call_arguments(text: str, callee: str) -> list[str]:
 
 
 def _variant_select_meta(picker: str) -> str:
-    """The meta a GGUF quant row builds; its click and its gear both pass it on."""
     meta = re.search(r"const variantSelectMeta = useCallback\(.*?\n  \);", picker, re.S)
     assert meta, "variantSelectMeta not found"
     assert (
@@ -84,9 +78,7 @@ def _read_backend(rel: str) -> str:
     return path.read_text(encoding = "utf-8")
 
 
-# Backend rules are read from the parse tree; helpers raise rather than return empty.
 def _backend_function(rel: str, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
-    """The definition of ``name`` in backend file ``rel``."""
     tree = ast.parse(_read_backend(rel), filename = rel)
     found = [
         node
@@ -98,7 +90,6 @@ def _backend_function(rel: str, name: str) -> ast.FunctionDef | ast.AsyncFunctio
 
 
 def _backend_class(rel: str, name: str) -> ast.ClassDef:
-    """The definition of class ``name`` in backend file ``rel``."""
     tree = ast.parse(_read_backend(rel), filename = rel)
     found = [
         node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == name
@@ -108,7 +99,6 @@ def _backend_class(rel: str, name: str) -> ast.ClassDef:
 
 
 def _model_dump_exclusions(rel: str, function: str) -> set[str]:
-    """Demands exactly one model_dump(exclude=...) call, since a union could hide a dropped name."""
     excluded: list[set[str]] = []
     for node in ast.walk(_backend_function(rel, function)):
         if not isinstance(node, ast.Call):
@@ -135,7 +125,6 @@ def _model_dump_exclusions(rel: str, function: str) -> set[str]:
 
 
 def _annotated_field(rel: str, class_name: str, field: str) -> tuple[str, object]:
-    """``(annotation, default)`` for ``field: <annotation> = <default>`` on ``class_name``."""
     for statement in _backend_class(rel, class_name).body:
         if not isinstance(statement, ast.AnnAssign):
             continue
@@ -149,7 +138,6 @@ def _annotated_field(rel: str, class_name: str, field: str) -> tuple[str, object
 
 
 def _forwarded_keywords(rel: str, function: str, obj: str) -> set[str]:
-    """Keywords passed as name=obj.name under the same name, so the callee receives the value unchanged."""
     forwarded = set()
     for node in ast.walk(_backend_function(rel, function)):
         if not isinstance(node, ast.Call):
@@ -168,7 +156,6 @@ def _forwarded_keywords(rel: str, function: str, obj: str) -> set[str]:
 
 
 def _brace_matched_body(text: str, declaration: str) -> str:
-    """Stops at the body's own closing brace; a slice to end of file lets moved code pass ordering."""
     start = text.index(declaration)
     open_brace = text.index("{", text.index("=>", start))
     depth = 0
@@ -183,7 +170,6 @@ def _brace_matched_body(text: str, declaration: str) -> str:
 
 
 def _braced_block(text: str, declaration: str) -> str:
-    """Bounded to the block's own braces; a slice to end of file lets moved code still pass."""
     start = text.index(declaration)
     open_brace = text.index("{", start)
     depth = 0
@@ -198,7 +184,7 @@ def _braced_block(text: str, declaration: str) -> str:
 
 
 def _override_lookup_candidates(*args, **kwargs) -> list[str]:
-    """Imports the real ladder, not a grep: issue 8702 moved it unchanged and broke four tests."""
+    """Imports the real ladder, since a grep breaks when the code only moves (issue 8702)."""
     import sys
 
     backend = str(WORKDIR / "studio" / "backend")
@@ -217,7 +203,6 @@ def _override_lookup_candidates(*args, **kwargs) -> list[str]:
 
 
 def _override_load_kwargs(*args, **kwargs) -> dict:
-    """Imports the real builder; #16927 refactored flag stripping, changing nothing it strips."""
     import sys
 
     backend = str(WORKDIR / "studio" / "backend")
@@ -234,7 +219,6 @@ def _override_load_kwargs(*args, **kwargs) -> dict:
 
 
 def test_models_api_sends_token_via_header_not_query():
-    """HF tokens go in hubTokenHeader, not a ?hf_token= query param that leaks into logs."""
     src = _read("features/training/api/models-api.ts")
     assert src.count("hubTokenHeader(") >= 2
     assert "hf_token=" not in src
@@ -248,7 +232,6 @@ def test_model_metadata_probe_never_puts_token_in_query():
 
 
 def test_model_config_page_floors_the_context_ceiling():
-    """Native max context is floored, never rounded up, which could exceed the real ceiling."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"floorMaxSeqLength\(\s*targetIsNpu\s*\? target\.meta\.contextLength\s*"
@@ -259,7 +242,6 @@ def test_model_config_page_floors_the_context_ceiling():
 
 
 def test_the_auto_editor_seeds_no_guessed_offload_context():
-    """Before a load the backend has not fitted Auto, so the editor must not seed a stand-in like 8192."""
     frontend = _read("features/model-picker/components/model-config-page.tsx")
     backend = _read_backend("core/inference/llama_cpp.py")
     offload = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
@@ -270,7 +252,6 @@ def test_the_auto_editor_seeds_no_guessed_offload_context():
 
 
 def test_ui_safe_zone_anchor_tracks_the_auto_offload_context():
-    """Ceiling and Auto's offload context must share one constant, else every Auto load warns."""
     backend = _read_backend("core/inference/llama_cpp.py")
     anchor = re.search(
         r"max_available_ctx\s*=\s*min\(\s*([A-Za-z_0-9]+)\s*,\s*native_ctx_for_cap",
@@ -281,7 +262,6 @@ def test_ui_safe_zone_anchor_tracks_the_auto_offload_context():
 
 
 def test_auto_offload_context_is_not_below_the_fit_floor():
-    """Auto offload context must stay at or above the fit floor, else GPU residency returns."""
     backend = _read_backend("core/inference/llama_cpp.py")
     auto = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
     floor = re.search(r"\b_FIT_MIN_CTX\s*=\s*(\d+)", backend)
@@ -290,14 +270,12 @@ def test_auto_offload_context_is_not_below_the_fit_floor():
 
 
 def test_compare_load_clears_stale_native_lease():
-    """Compare loads skip the picker, so they must clear the prior lease token and expiry."""
     src = _read("features/chat/shared-composer.tsx")
     assert "activeNativePathToken: null" in src
     assert "activeNativePathExpiresAtMs: null" in src
 
 
 def test_autoload_records_backend_loaded_model_identity():
-    """Autoload keys by loaded model id, not repo id, since cache rows load by local path."""
     src = _read("features/chat/api/chat-adapter.ts")
     autoload = src.split("async function loadAutoLoadCandidate", 1)[1]
     autoload = autoload.split("\n  try {", 1)[0]
@@ -307,14 +285,13 @@ def test_autoload_records_backend_loaded_model_identity():
 
 
 def test_chat_autoload_toast_is_persistent_and_dismissible():
-    """Autoload toast persists until settled and is dismissible, like the explicit load toast."""
     src = _read("features/chat/api/chat-adapter.ts")
     auto_load = src.split("async function autoLoadSmallestModel", 1)[1]
     auto_load = auto_load.split("export function createOpenAIStreamAdapter", 1)[0]
     assert "toast.loading(" not in auto_load
     assert "const updateAutoLoadToast =" in auto_load
     assert "if (autoLoadToastDismissed) return;" in auto_load
-    # Progress + the terminal "download stopped" notice; success/error have their own helpers.
+    # The 3 counts progress and "download stopped"; success/error have their own helpers.
     assert auto_load.count("toast.message(") == 3
     assert auto_load.count("updateAutoLoadToast(") >= 2
     assert (
@@ -329,8 +306,6 @@ def test_chat_autoload_toast_is_persistent_and_dismissible():
     assert "icon: createLoadingToastIcon()" in auto_load
     assert "onDismiss:" in auto_load
     assert "showAutoLoadSuccess" in auto_load
-    # The call site must delegate to one helper (tested in mmproj-fallback.test.ts). Sliced to
-    # the helper body's end: the toast severity sits after the options literal.
     success_toast = auto_load.split("const showAutoLoadSuccess", 1)[1]
     success_toast = success_toast.split("if (autoLoadToastDismissed)", 1)[0]
     assert "loadFallbackNotice(" in success_toast, (
@@ -358,7 +333,6 @@ def test_chat_autoload_toast_is_persistent_and_dismissible():
 
 
 def test_a_recipe_restores_the_previous_model_at_the_context_it_asked_for():
-    """A recipe pins nothing, so restoring the model it displaced replays what it asked for."""
     src = _read("features/recipe-studio/hooks/use-recipe-executions.ts")
     assert src.count("requestedContextLength: status.requested_context_length ?? null,") == 2, src
     assert (
@@ -369,7 +343,6 @@ def test_a_recipe_restores_the_previous_model_at_the_context_it_asked_for():
 
 
 def test_recipe_model_load_toast_is_persistent_and_dismissible():
-    """Recipe loads match chat's persistent, dismissible toast; loadModel cannot be aborted."""
     src = _read("features/recipe-studio/hooks/use-recipe-executions.ts")
     model_load = src.split("async function loadLocalModelSelection", 1)[1]
     model_load = model_load.split("function getLocalModelLoadPlanForPayload", 1)[0]
@@ -392,7 +365,6 @@ def test_recipe_model_load_toast_is_persistent_and_dismissible():
 
 
 def test_rollback_restores_native_lease_expiry_with_token():
-    """Rollback restores expiry with its token; a token alone would look non-expiring."""
     src = _read("features/chat/hooks/use-chat-model-runtime.ts")
     assert "previousActiveNativePathExpiresAtMs" in src
     assert re.search(
@@ -401,13 +373,11 @@ def test_rollback_restores_native_lease_expiry_with_token():
 
 
 def test_default_caches_keyed_on_inventory_version():
-    """Template and max-position caches key on inventoryVersion, so updates invalidate them."""
     src = _read("features/model-picker/hooks/use-model-defaults.ts")
     assert src.count("${inventoryVersion}") >= 2
 
 
 def test_hidden_infra_model_needles_present():
-    """Frontend needles must keep hiding the RAG embedder and the llama.cpp validation probe."""
     src = _read("features/hub/lib/hidden-models.ts")
     assert '"bge-small-en-v1.5"' in src
     assert '"ggml-org/models"' in src
@@ -415,7 +385,6 @@ def test_hidden_infra_model_needles_present():
 
 
 def test_hidden_models_dynamic_exact_ids_wired():
-    """Dynamic exact_ids must match exactly; a substring like 'model' would hide chat models."""
     src = _read("features/hub/lib/hidden-models.ts")
     assert "toLowerStrings(data.exact_ids)" in src
     assert "dynamicExactIds.includes(lower)" in src
@@ -429,19 +398,16 @@ def test_hidden_model_matchers_refresh_with_inventory_version():
 
 
 def test_diffusion_capability_labeled_image_video_gen():
-    """Generators must not be labeled Image to text, which showed them to captioning users."""
     for rel in (
         "features/hub/lib/model-capabilities.ts",
         "features/hub/lib/model-type-filter.ts",
         "features/hub/lib/view-models.ts",
     ):
         assert "Image to text" not in _read(rel), rel
-    # The Hub filter splits the capability into its two generator kinds (#13749).
     hub = _read("features/hub/lib/view-models.ts")
     assert '{ value: "image-gen", label: "Image gen" }' in hub
     assert '{ value: "video-gen", label: "Video gen" }' in hub
     assert '"Video gen" : "Image gen"' in _read("features/hub/lib/model-capabilities.ts")
-    # On Device uses Discover's picks (issue 14083); own list must name diffusion generators.
     on_device = _read("features/hub/lib/model-type-filter.ts")
     if 'value: "diffusion"' in on_device:
         assert '{ value: "diffusion", label: "Image/video gen" }' in on_device
@@ -450,9 +416,6 @@ def test_diffusion_capability_labeled_image_video_gen():
 
 
 def test_active_model_config_round_trips_gpu_fields():
-    """The active model's config must carry the GPU Memory knobs (GGUF only) so a
-    sidebar reload cannot silently reset manual GPU settings, and "Remember
-    settings" cannot persist a GPU-less config over a saved one."""
     src = _read("features/model-picker/hooks/use-active-model-config.ts")
     for field in (
         "gpuMemoryMode",
@@ -492,7 +455,6 @@ def test_active_model_config_round_trips_gpu_fields():
 
 
 def test_deferred_gpu_pick_keeps_its_index_namespace():
-    """Deferred picks keep their index namespace until load, else Vulkan IDs read as physical."""
     store = _read("features/chat/stores/chat-runtime-store.ts")
     assert "selectedGpuIndexKind: GpuIndexKind | null;" in store
 
@@ -510,8 +472,6 @@ def test_deferred_gpu_pick_keeps_its_index_namespace():
 
 
 def test_gpu_picker_round_trips_requested_pool_not_fitted_subset():
-    """A GGUF fit may narrow [0, 1] to [0], but load/status hydration must keep
-    [0, 1] as the editable pool so a later reload can grow back onto GPU 1."""
     types = _read("features/chat/types/api.ts")
     assert types.count("requested_gpu_ids?: number[] | null") >= 2
 
@@ -559,7 +519,6 @@ def test_compare_load_uses_each_models_gpu_config():
 
 
 def test_diffusion_load_paths_disable_tensor_parallel():
-    """DiffusionGemma paths send tensor parallelism false, or an ignored value repeats reloads."""
     compare = _read("features/chat/shared-composer.tsx")
     compact_compare = " ".join(compare.split())
     assert "const effectiveTensorParallel = resolvedIsDiffusion ? false :" in compact_compare
@@ -581,13 +540,11 @@ def test_diffusion_load_paths_disable_tensor_parallel():
 
 
 def test_diffusion_load_keeps_the_standing_gpu_memory_mode():
-    """A sanitized diffusion auto must not reach the store, or a Manual preference is overwritten."""
     apply = " ".join(_read("features/model-picker/model-config/apply-per-model-config.ts").split())
     assert (
         "gpuMemoryMode: options.isDiffusion ? readPersistedGpuMemoryMode() : "
         "(config.gpuMemoryMode ?? readPersistedGpuMemoryMode())," in apply
     )
-    # The unconditional form leaked the sanitized mode into the store.
     assert "gpuMemoryMode: config.gpuMemoryMode ?? readPersistedGpuMemoryMode()," not in apply
 
     store = " ".join(_read("features/chat/stores/chat-runtime-store.ts").split())
@@ -611,7 +568,6 @@ def test_model_default_hooks_do_not_reset_state_in_effect():
 
 
 def test_variant_expander_refreshes_after_delete():
-    """Deleting a cached quant must bump the refresh key, else a removed file stays clickable."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     del_confirm = re.search(
         r"onConfirm: async \(\w*\) => \{\s*await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\b[^;]*\);"
@@ -623,7 +579,6 @@ def test_variant_expander_refreshes_after_delete():
 
 
 def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
-    """Variant metadata outranks the parent catalog row for GGUF vision, so each load path must carry it."""
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "const variantVisionHint = hasVision === false ? false : undefined;" in picker
     assert "hasVision: normalizeGgufVisionCapability(res?.has_vision)," in picker
@@ -631,8 +586,7 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "variantVisionHint," in picker
     assert "visionByRepo: ReadonlyMap<string, boolean>" in picker
     assert "pinnedQuantValidation.visionByRepo.get(entry.repoId) === false" in picker
-    # Both the pinned row's select and its configure carry the hint: as two literals, or (#22442) one shared
-    # configMeta that both calls pass.
+    # The hint may be two literals or one shared configMeta (#22442); both are accepted.
     shared = any(
         "isVision: pinnedVisionHint," in body
         for body in re.findall(
@@ -659,7 +613,6 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
 
 
 def test_local_picker_rows_require_chat_capability():
-    """Local inventory rows can be classified non-chat (canChat false, e.g."""
     src = _read("features/model-picker/inventory/use-chat-picker-inventory.ts")
     memo = re.search(r"const localModels = useMemo\(.*?\[\s*inventory\.localRows", src, re.S)
     assert memo, "localModels memo not found"
@@ -667,8 +620,6 @@ def test_local_picker_rows_require_chat_capability():
 
 
 def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
-    """A pinned cached row loads from the snapshot the cached listing pins when the default ref has
-    no loadable copy; the id stays the repo id, so only model_path changes."""
     inventory = _read("features/model-picker/inventory/use-chat-picker-inventory.ts")
     for mapper in ("toCachedGgufRepo", "toCachedModelRepo"):
         body = re.search(rf"function {mapper}\(.*?\n}}", inventory, re.S)
@@ -681,7 +632,6 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
 
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "loadId={c.load_id}" in picker, "the quant list cannot pass on a pin it never gets"
-    # Load-starting rows and their gear must carry the pin; the count fails if one forgets it.
     pins = re.findall(r"loadId:\s*(?:(\w+)\s*\?\s*undefined\s*:\s*)?c\.load_id", picker)
     downloaded_pins = re.findall(r"loadId:\s*(\w+)\s*\?\s*c\.load_id\s*:\s*undefined", picker)
     assert len(pins) + len(downloaded_pins) == 4, (
@@ -696,7 +646,6 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert downloaded_pins == [
         "isDownloaded"
     ], "the sole-quant row must carry the pin only after that quant is known complete"
-    # The row and its gear share one meta. A quant outside the pinned snapshot lands in a different one.
     assert "loadId: downloaded === true ? loadId : undefined," in _variant_select_meta(
         picker
     ), "the GGUF row drops the pin"
@@ -710,7 +659,6 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert "loadPickerGgufVariants(" in picker
     sole = re.search(r"async function readSoleQuant\(.*?\n}", picker, re.S)
     assert sole and "localOnly: true," in sole.group(0)
-    # Collapsed rows read disk only; the expander asks the Hub.
     assert "hubWithdrawsSoleQuant(" not in picker
     assert "soleQuantNeedsExpander(" not in picker
     sole_reader = re.search(r"function useSoleDownloadedQuants\(.*?\n}\n", picker, re.S)
@@ -736,7 +684,6 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert (
         '(typeof selection === "string" ? null : selection.loadId) || modelId' in runtime
     ), "loadPath must fall back to the id, so an unpinned pick is unchanged"
-    # Staged metadata reads the picked copy; validate, revalidate and load name what loadPathForEngine picks.
     assert runtime.count("model_path: loadPath,") == 1
     assert runtime.count("model_path: loadPathForEngine(") == 1
     assert "...loadRequest()," in runtime
@@ -747,16 +694,14 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
 
 
 def test_a_local_quant_short_a_shard_is_not_selectable():
-    """A local folder has no download to resume, so a partial quant is disabled and refused."""
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "const unusableLocal = isLocalPath && v.partial === true;" in picker
-    # Other reasons may disable the row too (#22442's Strata lookup tables); a partial local quant always does.
+    # Other reasons may disable the row too (#22442); a partial local quant always does.
     assert re.search(r"disabled=\{unusableLocal(\s*\|\|[^}]*)?\}", picker)
     assert "incomplete" in picker
 
 
 def test_model_picker_toolbar_reflows_before_crossing_picker_edge():
-    """Tabs and dropdowns reflow; an oversized tab group shrinks labels but keeps its icons."""
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert '"flex flex-wrap items-center gap-2"' in picker
     assert 'hasConnected ? "-mr-4" : "-mr-2"' in picker
@@ -767,14 +712,12 @@ def test_model_picker_toolbar_reflows_before_crossing_picker_edge():
     assert '<span data-pill-tab-label className="min-w-0 truncate">' in tabs
 
     selector = _read("features/model-picker/components/model-selector.tsx")
-    # Recommended wears Sparkles: the star now means Favorite in both pickers.
     assert 'icon={SparklesIcon} className="size-3.5 shrink-0"' in selector
     assert 'icon={Download01Icon} className="size-3.5 shrink-0"' in selector
     assert 'icon={CloudIcon} className="size-3.5 shrink-0"' in selector
 
 
 def test_native_picked_gguf_template_read_through_lease():
-    """A native GGUF's path lives only in its lease, so its template is read via the validate probe."""
     api = _read("features/model-picker/api/templates.ts")
     assert 'consumeNativePathToken(nativePathToken, "validate-model")' in api
     assert "include_chat_template: true" in api
@@ -792,12 +735,10 @@ def test_model_load_guard_uses_shared_store_state():
     assert "loadingModelPick" in eject_body.split("ejectModel,", 1)[0]
 
 
-# A changed pattern is an unknown token below, which fails loudly.
 _LOCAL_PATH_TEST = r"/^([/\\~.]|[A-Za-z]:)/.test(repoId)"
 
 
 def _menu_guard_truth(src):
-    """Evaluates the JSX guard as the browser would, so a regrouped or widened guard shows in the answer."""
     blanked = blank_literals_and_comments(src)
     before_menu = blanked.split("<QuantOptionsMenu", 1)[0]
     guard = before_menu[before_menu.rindex("{") + 1 :].strip()
@@ -807,7 +748,7 @@ def _menu_guard_truth(src):
     names = sorted({t for t in tokens if re.fullmatch(r"[A-Za-z_]\w*", t)} - {"true", "false"})
 
     def evaluate(env):
-        # Recursive descent with JavaScript's precedence: `||` < `&&` < `!` < atoms.
+        # JavaScript precedence, loosest first: `||`, `&&`, `!`, atoms.
         position = 0
 
         def take(expected = None):
@@ -859,7 +800,6 @@ def _menu_guard_truth(src):
 
 
 def test_partial_safetensors_download_keeps_delete_menu():
-    """Partial safetensors downloads keep Delete, else partials can only be finished or left."""
     src = _read("features/hub/catalog/safetensors-download-card.tsx")
     names, shows_menu = _menu_guard_truth(src)
     for required in ("isDownloaded", "isPartial", "downloading", "localPath"):
@@ -883,9 +823,6 @@ def test_partial_safetensors_download_keeps_delete_menu():
 
 
 def test_pinned_validation_uses_cached_local_variant_listing():
-    """Pinned-quant validation must use the TTL-cached hub client with preferLocalCache
-    (downloaded-ness is local state) instead of one uncached round-trip per pinned repo
-    on every picker open."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "listGgufVariantsCached(" in src
     assert "preferLocalCache: true" in src
@@ -898,7 +835,6 @@ def test_pinned_validation_uses_cached_local_variant_listing():
 
 
 def test_chat_autoload_scopes_variant_lookup_to_cached_repo_path():
-    """Chat GGUF repos span remembered roots; an explicit local row scans only its own folder."""
     src = _read("features/chat/api/chat-adapter.ts")
     sources = src.split("function buildAutoLoadSources", 1)[1]
     sources = sources.split("function rememberedMatch", 1)[0]
@@ -920,7 +856,6 @@ def test_chat_autoload_scopes_variant_lookup_to_cached_repo_path():
 
 
 def test_cache_location_update_invalidates_frontend_inventory():
-    """Cache switches refresh inventory rows and GGUF variants before stale identity is reused."""
     src = _read("features/settings/api/hugging-face-cache.ts")
     update_fn = src.split("export async function updateHuggingFaceCacheSettings", 1)[1]
     assert "bumpInventoryVersion();" in update_fn
@@ -928,13 +863,11 @@ def test_cache_location_update_invalidates_frontend_inventory():
 
 
 def test_downloaded_list_offsets_virtual_rows():
-    """Below Pinned in the same scroll element, On Device needs scrollMargin or rows go blank."""
     src = _read("features/hub/catalog/models-catalog-lists.tsx")
     assert "scrollMargin={scrollMargin}" in src
 
 
 def test_local_gguf_diagnostics_gate_on_broad_is_gguf():
-    """Warnings gate on broad isGguf, not isLoadedGguf, so direct-file and custom-folder loads keep them."""
     src = _read("features/chat/chat-settings-sheet.tsx")
     spec = re.search(r"const showSpecFallback =.*?;", src, re.S)
     vram = re.search(r"const showContextVramWarning =.*?;", src, re.S)
@@ -943,7 +876,6 @@ def test_local_gguf_diagnostics_gate_on_broad_is_gguf():
 
 
 def test_local_mtp_warning_covers_path_and_native_gguf_sources():
-    """Local MTP text covers files, folders and native-picker labels, not only .gguf suffixes."""
     src = _read("features/chat/chat-settings-sheet.tsx")
     local = re.search(r"const isLocalGguf =.*?;", src, re.S)
     assert local
@@ -954,14 +886,12 @@ def test_local_mtp_warning_covers_path_and_native_gguf_sources():
     assert "activeNativePathToken" not in local.group(0)
     assert ".gguf" not in local.group(0)
 
-    # A kept flag would classify the new model by the old one's provenance.
     store = _read("features/chat/stores/chat-runtime-store.ts")
     reset = store.split("setCheckpoint: (modelId, ggufVariant, options) =>", 1)[1].split(
         "setActiveThreadId:", 1
     )[0]
     assert "activeModelIsLocal: false" in reset
     assert "specFallbackReason: null" in reset
-    # The reason chain is a switch, so slice on the case label.
     assert "isLocalGguf" in src.split('case "drafter_not_found":', 1)[1]
 
 
@@ -988,13 +918,11 @@ def test_local_mtp_warning_uses_backend_source_metadata():
     assert route.count("is_local_model = config.is_local") >= 2
     # Re-deriving provenance from the filesystem would flip a local model once its dir vanishes.
     assert "llama_backend._is_local_model = bool(native_grant_backed or config.is_local)" in route
-    # Both the status poll and the already_loaded reply must use the recorded value.
     assert route.count("is_local_model = _loaded_is_local_model(") >= 2
     assert "is_local_model = bool(_active and is_local_path(_active))" in route
 
 
 def test_fixed_layer_gguf_pins_displayed_context():
-    """Fixed-layer GGUF must pin its shown context, else a fresh load sends native/0 and OOMs."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const fixedLayerPin = fixedLayerContextPin\(\{[^}]*"
@@ -1006,7 +934,6 @@ def test_fixed_layer_gguf_pins_displayed_context():
 
 
 def test_fixed_layer_pin_recomputed_after_committing_gpu_layers():
-    """Render-time pin runs before a same-click GPU Layers draft commits; Apply recomputes it."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const effectiveFixedLayerPin = fixedLayerContextPin\(\{[^}]*"
@@ -1018,8 +945,6 @@ def test_fixed_layer_pin_recomputed_after_committing_gpu_layers():
 
 
 def test_blur_cache_cleared_on_every_settled_render():
-    """The lastBlurCommittedRef bridge is valid only across the single synchronous
-    same-click gesture that set it."""
     src = _read("features/model-picker/components/numeric-value-input.tsx")
     assert not re.search(r"lastBlurCommittedRef\.current = null;\s*\}, \[value\]\);", src)
     assert re.search(
@@ -1029,7 +954,6 @@ def test_blur_cache_cleared_on_every_settled_render():
 
 
 def test_auto_defaults_not_persisted_as_overrides():
-    """Auto defaults must not persist as overrides, or a model stops following later global changes."""
     src = _read("features/model-picker/model-config/per-model-config.ts")
     assert 'if (partial.gpuMemoryMode === "manual") {' in src
     assert 'partial.gpuMemoryMode === "auto" || partial.gpuMemoryMode === "manual"' not in src
@@ -1042,23 +966,18 @@ def test_auto_defaults_not_persisted_as_overrides():
 
 
 def test_compare_pane_context_from_own_config_only():
-    """Own saved pin or null, never the shared snapshot, which would read as a pin and OOM."""
     src = _read("features/chat/shared-composer.tsx")
     assert "const effectiveCustomContextLength = ownConfig.customContextLength;" in src
     assert "compareLoadKnobs.customContextLength" not in src
 
 
 def test_reset_max_seq_length_falls_back_to_app_default():
-    """Non-GGUF Reset reverts to the app default, not the loaded snapshot, or overrides stick."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert "clampMaxSeqLength(DEFAULT_MAX_SEQ_LENGTH, nativeMaxSeqLength)" in src
     assert "clampMaxSeqLength(initialMaxSeqLength" not in src
 
 
 def test_reset_persists_null_max_length_and_substitutes_only_for_load():
-    """The persisted per-model record must keep config.maxSeqLength (null after
-    Reset) so isDefaultConfig can clear a remembered override; the concrete
-    fallback is substituted only into the load request, not the saved record."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert "maxSeqLength: effectiveMaxSeqLengthValue" in src
     # MLX and NPU pin via customContextLength, so substituting the default would pin "Auto".
@@ -1070,7 +989,6 @@ def test_reset_persists_null_max_length_and_substitutes_only_for_load():
 
 
 def test_initial_load_uses_staged_config_payload():
-    """Load sends the staged config even before React flushes NumericValueInput blur commits."""
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
     assert "const pendingLoadConfig =" in runtime
     assert "pendingLoadConfig?.kvCacheDtype" in runtime
@@ -1081,7 +999,6 @@ def test_initial_load_uses_staged_config_payload():
     numeric = _read("features/model-picker/components/numeric-value-input.tsx")
     assert "export type NumericValueInputHandle" in numeric
     assert "commit:" in numeric
-    # Commit returns null unless edited, so an untouched control pins nothing.
     assert "dirtyRef.current" in numeric
     assert "return null;" in numeric
     # Blur clears dirtyRef so a stale draft cannot overwrite Reset/slider on a later Load.
@@ -1101,7 +1018,6 @@ def test_initial_load_uses_staged_config_payload():
 
 
 def test_same_click_commit_covers_all_numeric_inputs():
-    """Same-click blur must flush every NumericValueInput setting, not just Context Length."""
     page = _read("features/model-picker/components/model-config-page.tsx")
     for ref in ("maxSeqLengthInputRef", "gpuLayersInputRef", "moeLayersInputRef"):
         assert f"const {ref} = useRef<NumericValueInputHandle>(null);" in page
@@ -1123,7 +1039,6 @@ def test_same_click_commit_covers_all_numeric_inputs():
 
 
 def test_load_always_runs_the_committed_config():
-    """Load has no save-only shortcut left: Save is its own button, so a committed edit always loads."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert "const effectiveConfig =" in src
     assert "const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();" in src
@@ -1131,7 +1046,6 @@ def test_load_always_runs_the_committed_config():
 
 
 def test_reset_enabled_for_explicit_context_pin_at_native():
-    """A customContextLength equal to the native ceiling is still an override; require it null."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert (
         "const contextAtDefault = !target.isGguf "
@@ -1147,14 +1061,12 @@ def test_reset_enabled_for_explicit_context_pin_at_native():
 
 
 def test_compare_pane_non_gguf_falls_back_to_app_default():
-    """Non-GGUF pane with no saved maxSeqLength uses app default 4096, not the snapshot (OOM)."""
     per_model = _read("features/model-picker/model-config/per-model-config.ts")
     assert "export const DEFAULT_MAX_SEQ_LENGTH = 4096;" in per_model
     barrel = _read("features/model-picker/index.ts")
     assert "DEFAULT_MAX_SEQ_LENGTH," in barrel
     src = " ".join(_read("features/chat/shared-composer.tsx").split())
     assert "DEFAULT_MAX_SEQ_LENGTH," in src
-    # Same helper as the single-view load, so a pane cannot load at a different size.
     assert (
         "const effectiveMaxSeqLength = savedContextPin(ownConfig) ?? "
         "unpinnedLoadContext( targetIsGguf, "
@@ -1167,7 +1079,6 @@ def test_compare_pane_non_gguf_falls_back_to_app_default():
 
 
 def test_every_load_path_asks_the_backend_before_it_asks_for_a_window():
-    """Load paths take the serving backend and its reported window, never a literal or raw context field."""
     load_paths = ("chat/hooks/use-chat-model-runtime.ts", "chat/api/chat-adapter.ts")
     derived_backend = (
         r"isMlx: isServedByMlx\(\s*[\w.=\" ]+,\s*platform\.deviceType,\s*platform\.chatOnlyReason,"
@@ -1196,14 +1107,12 @@ def test_every_load_path_asks_the_backend_before_it_asks_for_a_window():
         "localMaxTokensCeiling(\n    loadedContextLength,\n"
         "    unreportedWindowMaxTokens(response.is_gguf ?? false, current.maxTokens)," in policy
     )
-    # No reported window falls back to this load's request, not the app default.
     adapter = _read("features/chat/api/chat-adapter.ts")
     assert re.search(r"MaxTokensCeiling\(\s+loadedContextFields[^;]+loadedWindow,", adapter)
     assert re.search(r"ContextForParams\(\s+loadedContext[^,]+,\s+effectiveMaxSeqLength,", adapter)
 
 
 def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
-    """MLX sizes its own window: Context, not Max Seq Length, which would show an unsent pin."""
     page = _read("features/model-picker/components/model-config-page.tsx")
     assert (
         'const label = isMlx ? t("modelConfigPage.context.label") : '
@@ -1211,7 +1120,6 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     )
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
-    # A number, not a word: the placeholder is only for a window nobody has read.
     # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
     assert "formatValue={formatCount}" in page
@@ -1229,7 +1137,6 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # Typing the shown number is a choice even where it equals the value beneath it.
     assert "derived={isMlx && !pinned && !dragging}" in page
     assert "pinned={savedContextPin(config) != null}" in page
-    # An out-of-range value is no commit, which is why the slider stays inside it too.
     assert "const shown = parsed === value;" in numeric
     assert re.search(r"shown && \(\(max[^{]+parsed < min\)+ \{\n\s+return null;", numeric)
     assert "const final = commitDraft(draftRef.current);\n          dirtyRef" in numeric
@@ -1249,21 +1156,16 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert "if (isEdit(final)) {\n      onChange(final);\n    }\n    return final;" in numeric
     assert "lastBlurCommittedRef.current = isEdit(final) ? final : null;" in numeric
     assert "update(contextPinPatch(value, pinsContextLength, config.npuPrefillChunkLen))" in page
-    # "Anything not GGUF" would relabel CUDA; the platform decides.
     assert (
         "isServedByMlx(\n    target.isGguf,\n    platformDeviceType,\n    platformChatOnlyReason,\n"
         "    platformMlxInference,\n  )" in page
     )
     assert "const targetIsMlx = servedByMlx;" in page
-    # Both props are optional, so dropping either still typechecks.
     assert "isMlx={pinsContextLength}" in page
     assert "windowUnknown={" in page
 
 
 def test_default_gpu_mode_clears_manual_knobs():
-    """Switching GPU Memory back to Default must clear the Manual-only knobs
-    (gpuLayers/nCpuMoe/selectedGpuIds); otherwise a remembered config keeps stale
-    pins that a later load re-applies when the global preference is Manual."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert 'gpuMemoryMode: "auto",' in src
     assert "gpuLayers: undefined," in src
@@ -1320,7 +1222,6 @@ def test_compare_classifies_gguf_before_reconciling_gpu_ids():
 
 
 def test_model_config_prepares_hf_token_before_gguf_metadata_preflight():
-    """Settings classification must use the same stale-token recovery as load."""
     page = _read("features/model-picker/components/model-config-page.tsx")
     assert 'import { prepareHfTokenForUse } from "@/features/hf-auth";' in page
     effect = page.split("  const contextFetchKey = target.isGguf", 1)[1]
@@ -1337,12 +1238,10 @@ def test_model_config_prepares_hf_token_before_gguf_metadata_preflight():
 
 
 def test_chat_load_prepares_hf_token_before_gguf_metadata_preflight():
-    """The Hub returns 401 for an invalid token even on public repos; prepare the token before preflight."""
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
     prepare = runtime.index("prepareHfTokenForUse(")
     metadata = runtime.index("fetchGgufStagedMetadata({", prepare)
     assert prepare < metadata
-    # The raw store token must not reach the preflight; pin the assignment and its use.
     assert "hfToken = preparedToken.token" in runtime
     preflight = runtime.index("fetchGgufStagedMetadata({", prepare)
     assert "hf_token: hfToken" in runtime[preflight : preflight + 400]
@@ -1350,7 +1249,6 @@ def test_chat_load_prepares_hf_token_before_gguf_metadata_preflight():
     assert (
         "hf_token: useChatRuntimeStore.getState().hfToken" not in runtime
     ), "GGUF metadata preflight must not send the unprepared stored token"
-    # The decline branch must return before adopting the token; anchor on its last statement.
     decline = _braced_block(runtime, "if (!preparedToken.proceed) {")
     assert 'toast.error("Model load cancelled.");' in decline
     assert "throw" not in decline, "a declined pick is a cancellation, not a failed load"
@@ -1363,7 +1261,6 @@ def test_chat_load_prepares_hf_token_before_gguf_metadata_preflight():
 
 
 def test_chat_autoload_prepares_hf_token_before_gguf_metadata_preflight():
-    """Autoload shares the interactive GGUF probe, so it prepares the HF token first."""
     adapter = _read("features/chat/api/chat-adapter.ts")
     autoload = adapter.split("async function loadAutoLoadCandidate", 1)[1]
     autoload = autoload.split("async function autoLoadSmallestModel", 1)[0]
@@ -1371,7 +1268,6 @@ def test_chat_autoload_prepares_hf_token_before_gguf_metadata_preflight():
     metadata = autoload.index("fetchGgufStagedMetadata({", prepare)
     assert prepare < metadata
     assert "hf_token: preparedToken.token" in autoload
-    # The cancellation marker stops the sweep from reopening the dialog.
     assert 'new Error("Model load cancelled.")' in autoload
     assert "unslothUserCancelled: true" in autoload
     assert "recordCandidateFailure(failureLabel, cancelled)" in autoload
@@ -1424,20 +1320,16 @@ def _save_button_gate():
 
 
 def test_save_settings_waits_for_gguf_classification():
-    """Save without load waits for classification (#10216), or diffusion's sanitizer strips it."""
     gate = _save_button_gate()
     assert "stagedMetadataPending" in gate, gate
 
 
 def test_save_settings_waits_for_the_vram_budget_to_settle():
-    """A Save during a budget PUT would toast "Settings saved." while the in-flight load
-    carries the config captured before the click."""
     gate = _save_button_gate()
     assert "budgetSettling" in gate, gate
 
 
 def test_forget_settings_is_not_locked_by_unloadable_extra_args():
-    """Forgetting Default is never locked by invalid saved args; gates apply to set saves."""
     gate = " ".join(_save_button_gate().split())
     assert "((selectedSet !== null || customName !== null) && extraArgsBlocked)" in gate, gate
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
@@ -1448,7 +1340,6 @@ def test_forget_settings_is_not_locked_by_unloadable_extra_args():
 
 
 def test_the_run_settings_footer_does_not_reflow_under_the_pointer():
-    """A Save mounted on blur shifted Load ~30px mid-click, so the click was lost (#10216)."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     before = src.split("<RunSettingsPicker ", 1)[0]
     # Enclosing divs, nearest first; the sticky pin wrapper must not make the footer wrap.
@@ -1468,7 +1359,6 @@ def test_the_run_settings_footer_does_not_reflow_under_the_pointer():
 
 
 def test_save_settings_is_not_rendered_when_it_could_do_nothing():
-    """Save stays disabled until something is kept, so the footer does not move (#10216)."""
     gate = " ".join(_save_button_gate().split())
     assert "!canSave" in gate, gate
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
@@ -1476,7 +1366,6 @@ def test_save_settings_is_not_rendered_when_it_could_do_nothing():
 
 
 def test_save_settings_reflects_the_context_it_pinned():
-    """Save stays on the page, so a pinned context must show; a forget must not pin one."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     handler = src.split("const handleSave = (", 1)[1].split("const handleRun", 1)[0]
     assert (
@@ -1492,10 +1381,8 @@ def test_save_settings_reflects_the_context_it_pinned():
 
 
 def test_legacy_migration_is_idempotent_and_non_destructive():
-    """Migration runs on every read, so it must be idempotent and never overwrite a newer config."""
     raw = _read("features/model-picker/model-config/per-model-config.ts")
     src = " ".join(raw.split())
-    # Migration runs on every readMap, so it must be safe to repeat.
     assert (
         "function readMap(): StoredMap { migrateLegacyLoadSettingsOnce(); "
         "return readMapRaw(); }" in src
@@ -1510,10 +1397,8 @@ def test_legacy_migration_is_idempotent_and_non_destructive():
 
 
 def test_variant_expander_forwards_the_gguf_filename():
-    """Diffusion loads by filename, so quant picks need the .gguf name or silently do nothing."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "ggufFilename: filename," in _variant_select_meta(src)
-    # Matched structurally, since prettier wraps the call once it grows.
     call = re.search(r"variantSelectMeta\(([^)]*)\)", src)
     assert call, "variantSelectMeta call site not found"
     args = [a.strip() for a in call.group(1).split(",") if a.strip()]
@@ -1521,7 +1406,6 @@ def test_variant_expander_forwards_the_gguf_filename():
 
 
 def test_a_routed_local_single_file_pick_keeps_its_load_kind():
-    """Routed picks lack metadata, so local .gguf and .safetensors files must be recognised from path."""
     helper = _read("lib/diffusion-route-pick.ts")
     assert '"gguf"' in helper and '"single_file"' in helper
     assert 'lower.endsWith(".gguf")' in helper
@@ -1535,7 +1419,6 @@ def test_a_routed_local_single_file_pick_keeps_its_load_kind():
 
 
 def test_video_reapply_recovers_a_resident_pipeline_target_after_remount():
-    """Reapply after refresh rebuilds target, logical identity and H3 partition from status."""
     src = _read("features/video/video-page.tsx")
     assert 'status?.model_kind !== "pipeline"' in src
     assert "displayRepoId: status.display_repo_id ?? undefined," in src
@@ -1545,7 +1428,6 @@ def test_video_reapply_recovers_a_resident_pipeline_target_after_remount():
 
 
 def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
-    """Routed curated picks take the catalog spec's load kind; shape alone would load a pipeline."""
     helper = _read("lib/diffusion-route-pick.ts")
     assert re.search(r"spec\?:\s*\{\s*kind:", helper), "the helper takes no catalog spec"
     assert (
@@ -1557,10 +1439,9 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
         ("features/video/video-page.tsx", "VIDEO_CATALOG"),
     ):
         src = _read(rel)
-        # Only the third argument is load-bearing; the second has been respelled.
         call = re.search(r"diffusionRoutePick\(\s*wanted,\s*(.*?),?\s*\);", src, re.S)
         assert call, f"{rel}: the routed pick does not go through diffusionRoutePick"
-        # By position: a `??` in the middle argument would type-check and drop the spec.
+        # A `??` in the middle argument would type-check and drop the spec.
         args = _split_args(call.group(1))
         assert len(args) >= 2, f"{rel}: the routed pick passes no spec argument"
         assert (
@@ -1569,7 +1450,6 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
 
 
 def test_a_quantized_load_drops_a_lora_selection_it_cannot_bake():
-    """int8/fp8 builds take adapters only at load; keeping an unbaked LoRA makes Generate 400."""
     src = _read("features/images/images-page.tsx")
     assert "bakedLorasOnLoad.current = bakeLoras.length > 0;" in src
     guard = re.search(
@@ -1585,7 +1465,6 @@ def test_a_quantized_load_drops_a_lora_selection_it_cannot_bake():
 
 
 def test_diffusion_pages_never_drop_a_gguf_pick_silently():
-    """Every GGUF pick must act, since a silent return drops it; repos resolve their own .gguf."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         branch = re.search(
@@ -1599,7 +1478,6 @@ def test_diffusion_pages_never_drop_a_gguf_pick_silently():
 
 
 def test_diffusion_pages_stage_downloads_through_the_manager():
-    """Downloads use the manager, not the load: shared progress, cancel, preflight, manifests."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         assert "useStagedDownload" in src, f"{rel}: not wired to the download manager"
@@ -1618,20 +1496,17 @@ def test_diffusion_pages_stage_downloads_through_the_manager():
 
 
 def test_every_diffusion_planner_filters_the_cache_before_staging():
-    """Planners skip files already on disk, else a cached model re-stages its whole footprint."""
     root = WORKDIR / "studio" / "backend" / "core" / "inference"
     for name in ("diffusion.py", "sd_cpp_backend.py", "video.py"):
         src = (root / name).read_text(encoding = "utf-8")
         plan = re.search(r"def download_plan\(.*?\n    (?=@|def )", src, re.S)
         assert plan, f"{name}: download_plan not found"
-        # `_hub_file_is_loadable` is the stricter probe and may be used instead.
         assert "_hub_file_is_cached" in plan.group(0) or "_hub_file_is_loadable" in plan.group(
             0
         ), f"{name}: download_plan stages files without checking the cache"
 
 
 def test_image_load_fallback_names_requirements_instead_of_only_the_model():
-    """Fallback toast names the requirements: companion encoders and VAEs are fetched too."""
     src = _read("features/images/images-page.tsx")
     assert '"Downloading model requirements…"' in src
     assert '"Downloading model…"' not in src
@@ -1639,7 +1514,6 @@ def test_image_load_fallback_names_requirements_instead_of_only_the_model():
 
 
 def test_a_hidden_diffusion_page_does_not_load_when_its_download_lands():
-    """A load evicts the GPU holder, so staged downloads on hidden pages wait until visible."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         ready = re.search(r"onReady: \(\) => \{.*?\n    \},", src, re.S)
@@ -1664,13 +1538,11 @@ def test_a_hidden_diffusion_page_does_not_load_when_its_download_lands():
 
 
 def test_a_staged_download_that_ends_rolls_back_the_optimistic_quant():
-    """Staged downloads start no load, so the quant label must roll back where the plan dies."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         cancelled = re.search(r"onCancelled: \(\) => \{.*?\n    \},", src, re.S)
         assert cancelled, f"{rel}: staged-download onCancelled not found"
         region = cancelled.group(0)
-        # The pending pick must be cleared, or a late completion loads a model nobody asked for.
         assert "pendingStagedLoad.current = null" in region, f"{rel}: the dead pick is kept"
         assert "quantRevert.current" in region, f"{rel}: the pending quant rollback is ignored"
         assert re.search(
@@ -1680,7 +1552,6 @@ def test_a_staged_download_that_ends_rolls_back_the_optimistic_quant():
 
 
 def test_a_dying_staged_download_only_rolls_back_its_own_pick():
-    """Cancel reverts only its own pick, since quantRevert is one ref a newer pick may overwrite."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         # Captured before the plan await, or the newer pick's entry is stored.
@@ -1705,14 +1576,13 @@ def test_a_dying_staged_download_only_rolls_back_its_own_pick():
             r"if \(\s*quantRevert\.current &&\s*quantRevert\.current === stagedQuantRevert\.current\s*\)",
             region,
         ), f"{rel}: a dead job can roll back a newer pick's quant label"
-        # Cleared either way, or a later job reverts on this one's behalf.
         assert (
             "stagedQuantRevert.current = null" in region
         ), f"{rel}: the staged owner is never released"
 
 
 def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
-    """A stale plan reports started, not failed, so its rollback does not hit the newer pick's label."""
+    """A stale plan reports started, not failed, so rollback spares the newer pick's label."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         body = re.search(r"const loadOrStage = useCallback\(\n(.*?)\n  \);", src, re.S)
@@ -1724,7 +1594,6 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
             text,
         )
         assert sequence, f"{rel}: no pick sequence is taken"
-        # Before any real await, or two picks can share a number.
         seq = sequence.start()
         first_await = min(
             (
@@ -1735,12 +1604,10 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
             default = len(text),
         )
         assert seq < first_await, f"{rel}: the sequence is taken after the plan await"
-        # Before the non-hub return, so a local pick invalidates an in-flight hub plan.
         assert seq < text.index(
             'if (source !== "hub"'
         ), f"{rel}: a non-hub pick returns without invalidating an in-flight hub plan"
-        # The guard may release the pick first (dropReleasedPick, #18420); it must still return true.
-        # Images folds the check into superseded(), which must still compare the pick sequence.
+        # The guard may release the pick first (dropReleasedPick, #18420) but must still return true.
         helper = re.search(r"const superseded = \(\) =>([^;]*);", text)
         assert helper is None or "pick !== pickSeq.current || !owns()" in helper.group(1), rel
         guards = re.findall(
@@ -1762,7 +1629,6 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
 
 
 def test_a_pick_that_never_loads_restores_its_generation_recipe():
-    """Rollback restores the recipe with the quant label, or a distilled low-step recipe lingers."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         token = re.search(r"type PickRevert = \{(.*?)\n\};", src, re.S) or re.search(
@@ -1776,7 +1642,6 @@ def test_a_pick_that_never_loads_restores_its_generation_recipe():
         )
         assert revert, f"{rel}: no shared rollback helper"
         body = revert.group(1)
-        # Restore may be conditional (a later preset owns those fields), but reads the token.
         for setter in ("setQuant(r.prev)", "setSteps(", "r.steps", "setGuidance(", "r.guidance"):
             assert setter in body, f"{rel}: rollback does not restore {setter}"
         assert (
@@ -1785,13 +1650,11 @@ def test_a_pick_that_never_loads_restores_its_generation_recipe():
 
 
 def test_every_pick_replaces_the_rollback_it_leaves_behind():
-    """A pick that moves the selection must write its own rollback, or an older cancel matches it."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         select = re.search(r"const handleModelSelect = useCallback\(\n(.*?)\n  \);", src, re.S)
         assert select, f"{rel}: handleModelSelect not found"
         body = select.group(1)
-        # Counted per label move: forgotten branches have shipped without an entry before.
         moves = body.count("setQuant(")
         installs = body.count("quantRevert.current = revert;")
         assert moves == installs, (
@@ -1801,7 +1664,6 @@ def test_every_pick_replaces_the_rollback_it_leaves_behind():
 
 
 def test_every_pick_route_invalidates_the_staged_intent():
-    """Local picks skip loadOrStage, so one helper clears the staged intent at the top of every pick."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         helper = re.search(
@@ -1820,7 +1682,6 @@ def test_every_pick_route_invalidates_the_staged_intent():
         assert select, f"{rel}: handleModelSelect not found"
         pick = select.group(1)
         assert "beginPick();" in pick, f"{rel}: a pick can run without invalidating the last one"
-        # Before every branch, or the first-returning branch keeps the old intent armed.
         first_branch = min(
             pick.index(tok)
             for tok in ("const spec = loadSpecFor(", "if (meta.ggufVariant")
@@ -1832,7 +1693,6 @@ def test_every_pick_route_invalidates_the_staged_intent():
 
 
 def test_a_rejected_pick_hands_the_resident_state_back():
-    """Rejected picks must return the carried rollback, since beginPick already retired the staged one."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         helper = re.search(r"const abandonPick = useCallback\(\(\) => \{(.*?)\}, \[", src, re.S)
@@ -1853,7 +1713,6 @@ def test_a_rejected_pick_hands_the_resident_state_back():
 
 
 def test_a_new_pick_drops_the_previous_staged_intent():
-    """Drop the previous staged intent at the start of every pick, or its older job still loads."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
         body = re.search(r"const loadOrStage = useCallback\(\n(.*?)\n  \);", src, re.S)
@@ -1874,7 +1733,6 @@ def test_a_new_pick_drops_the_previous_staged_intent():
 
 
 def test_a_local_gguf_still_shows_its_remote_companion_footprint():
-    """Only the checkpoint is local, so companions keep their remote footprint and nothing is subtracted."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     effect = re.search(r"setCompanionBytesByKey\(new Map\(\)\);(.*?)\n  \}, \[", src, re.S)
     assert effect, "footprint resolution effect not found"
@@ -1890,9 +1748,7 @@ def test_a_local_gguf_still_shows_its_remote_companion_footprint():
 
 
 def test_staged_downloads_always_scope_their_files():
-    """Staged entries need scoped file lists: a plain snapshot drops *.gguf and is unloadable."""
     src = _read("features/hub/download-manager/use-staged-download.ts")
-    # A GGUF quant entry uses the standard variant download; every other is scoped.
     start = re.search(r"downloadManager\.requestStart\(.*?\n      \);", src, re.S)
     assert start, "requestStart call not found"
     body = start.group(0)
@@ -1905,7 +1761,6 @@ def test_staged_downloads_always_scope_their_files():
 
 
 def test_staged_downloads_use_one_actionable_download_surface():
-    """The Downloads panel owns progress and cancel; a second toast adds a dismiss-only X."""
     staged = _read("features/hub/download-manager/use-staged-download.ts")
     stage_fn = re.search(
         r"const stage = useCallback\(\(entries: StagedDownloadEntry\[\]\)(?:: number)? => \{.*?\n  \}, \[\]\);",
@@ -1922,7 +1777,6 @@ def test_staged_downloads_use_one_actionable_download_surface():
 
 
 def test_staged_plans_label_the_checkpoint_without_guessing_from_the_extension():
-    """Label by the plan entry holding the checkpoint file; a .safetensors extension proves nothing."""
     for page in ("images/images-page.tsx", "video/video-page.tsx"):
         assert "diffusionStagingEntries(plan.entries" in _read(
             f"features/{page}"
@@ -1960,7 +1814,6 @@ def test_staged_plans_label_the_checkpoint_without_guessing_from_the_extension()
 
 
 def test_local_model_sections_respect_the_task_filter():
-    """Local model sections must honour the picker's task filter, or chat GGUFs get listed under Images."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     for memo in ("sortedLmStudio", "sortedLocalDir", "sortedCustomFolderModels"):
         block = re.search(rf"const {memo} = useMemo\(.*?\n  \);", src, re.S)
@@ -1971,8 +1824,6 @@ def test_local_model_sections_respect_the_task_filter():
 
 
 def test_chat_picker_routes_diffusion_picks_to_their_page():
-    """Chat cannot load a diffusion or audio model. The unfiltered picker hides on-device diffusion
-    rows (Images / Video list them; #15336), and a pick that still reaches it routes to its page."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     gate = re.search(r"function passesTaskGate\(.*?\n\}", src, re.S)
     assert gate, "passesTaskGate not found"
@@ -1981,7 +1832,6 @@ def test_chat_picker_routes_diffusion_picks_to_their_page():
     assert (
         'task === "image-diffusion-unsupported"' in caps
     ), "the never-loadable tag must stay hidden"
-    # Memoized rows forward onSelect too; the routing wrapper is the one that maps the task.
     wrappers = [
         m.group(0)
         for m in re.finditer(r"const onSelect = useCallback\(.*?\n  \);", src, re.S)
@@ -1994,7 +1844,6 @@ def test_chat_picker_routes_diffusion_picks_to_their_page():
 
 
 def test_staged_download_callbacks_only_answer_their_own_variant():
-    """Listeners fire per repo, so each must check its variant, or a sibling job advances the queue."""
     src = _read("features/hub/download-manager/use-staged-download.ts")
     assert "(variant ?? null) === activeVariant &&" in src
     for callback in ("onComplete", "onError", "onCancelled"):
@@ -2004,17 +1853,14 @@ def test_staged_download_callbacks_only_answer_their_own_variant():
 
 
 def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
-    """Cards show stills; only the selected clip mints a playback link, avoiding a pipeline per clip."""
     src = _read("features/video/video-page.tsx")
     assert "new IntersectionObserver(" in src
     assert "ref={stripRef}" in src
-    # The card is the memoized VideoStripTile, which tags itself with its own video's id.
     tile = src[src.index("const VideoStripTile = memo(") :]
     assert "const id = video.id;" in tile and "data-clip-id={id}" in tile
     assert 'root.querySelectorAll("[data-clip-id]")' in src
     # rootMargin applies to the root box only, so the clipping strip must BE the root.
     assert '{ root, rootMargin: "0px 600px" }' in src
-    # No path may mint a whole page of playback links.
     assert not re.search(r"forEach\(\(video\) => void ensureSrc\(video\)\)", src)
     eager = list(re.finditer(r"forEach\(\(video\) => void ensureThumbnail\(video\)\)", src))
     assert eager, "the jsdom/old-webview fallback fetch is missing"
@@ -2031,7 +1877,6 @@ def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
 
 
 def test_on_device_rows_carry_the_task_the_pickers_filter_on():
-    """On Device rows must carry task through the hub inventory, or task-scoped pickers drop them all."""
     api = _read("features/hub/inventory/api.ts")
     assert api.count("task?: string | null;") >= 3, "the hub row response types carry no task"
     rows = _read("features/hub/inventory/types.ts")
@@ -2046,7 +1891,6 @@ def test_on_device_rows_carry_the_task_the_pickers_filter_on():
 
 
 def test_local_diffusion_routing_is_keyed_by_the_id_the_row_selects():
-    """Local rows pass m.id, not the HF-style m.model_id; key routing by the selected id."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     block = re.search(r"const diffusionTaskById = useMemo\(.*?\n  \}, \[", src, re.S)
     assert block, "diffusionTaskById not found"
@@ -2057,7 +1901,6 @@ def test_local_diffusion_routing_is_keyed_by_the_id_the_row_selects():
 
 
 def test_a_staged_download_that_never_starts_clears_the_queue():
-    """A refused requestStart (error, conflict, busy) must clear the queue and its pending auto-load."""
     src = _read("features/hub/download-manager/use-staged-download.ts")
     assert 'if (outcome === "started") return;' in src
     region = src[src.index('if (outcome === "started") return;') : src.index("return () => {")]
@@ -2068,9 +1911,7 @@ def test_a_staged_download_that_never_starts_clears_the_queue():
 
 
 def test_staged_download_callbacks_are_bound_to_the_started_file_set():
-    """Every scoped pick in a repo shares the "@diffusion" variant, so the variant alone cannot
-    tell two file sets in that repo apart: restaging while the first job finishes let its
-    completion pass for the new pick and load a checkpoint that had not downloaded."""
+    """Scoped picks in a repo share the "@diffusion" variant, so it cannot tell file sets apart."""
     src = _read("features/hub/download-manager/use-staged-download.ts")
     assert "const inFlight = useRef<{ key: string; generation: number } | null>(null);" in src
     assert "inFlight.current.key === entryKey(current)" in src
@@ -2083,7 +1924,6 @@ def test_staged_download_callbacks_are_bound_to_the_started_file_set():
 
 
 def test_a_lost_generate_post_must_prove_it_reached_the_backend():
-    """A rejected fetch hides whether the POST landed; idle progress is not proof of success."""
     src = _read("features/images/images-page.tsx")
     fn = src[src.index("async function settleLostGeneration") :]
     fn = fn[: fn.index("\n}\n")]
@@ -2111,14 +1951,11 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
     assert "return !baseline.knownIds.has(record.id);" in flags
-    # Inconclusive listings must refuse to claim proof.
     assert "if (!baseline.canJudgeUnpinned) return false;" in flags
 
 
 def test_parallel_slots_setting_wired_end_to_end():
-    """Parallel slots (llama-server --parallel) must flow through every hop, or the server default wins."""
     config = _read("features/model-picker/model-config/per-model-config.ts")
-    # null (server default) counts as default, so blank configs are not stored.
     assert '"nParallel",' in config
     assert "N_PARALLEL_MAX, Math.round(partial.nParallel)" in config
     assert "config.nParallel == null &&" in config
@@ -2132,9 +1969,7 @@ def test_parallel_slots_setting_wired_end_to_end():
     assert "n_parallel?: number | null;" in api_types
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
     assert "pendingLoadConfig?.nParallel" in runtime
-    # Both backends take a width: llama-server slots, or the MLX batch width.
     assert "n_parallel: loadNParallel," in runtime
-    # /validate is sent the load's own request, so the preflight sizes the same slots.
     assert "...loadRequest()," in runtime
     assert "loadNParallel = pendingLoadConfig?.nParallel ?? null;" in runtime
     assert "n_parallel: rollbackState.loadedNParallel," in runtime
@@ -2157,7 +1992,6 @@ def test_parallel_slots_setting_wired_end_to_end():
 
 
 def test_parallel_slots_reach_an_api_load_through_the_server_mirror():
-    """Per-model settings reach an OpenAI auto-switch load only through the server mirror."""
     api = " ".join(_read("features/model-picker/api/model-overrides.ts").split())
     assert "n_parallel?: number;" in api
     assert (
@@ -2179,15 +2013,11 @@ def test_parallel_slots_reach_an_api_load_through_the_server_mirror():
 
 
 def test_parallel_slots_control_cleared_when_the_load_never_sent_them():
-    """`nParallel` is the editable control ("blank = follow the server default") and
-    `loadedNParallel` the rollback baseline."""
     status = " ".join(_read("features/chat/lib/apply-inference-status-to-store.ts").split())
-    # A swap under this tab must reset the control, or model A's count follows onto model B.
     assert "...(seedLoadParams && slotsModelChanged && { nParallel: null })," in status
     assert "nParallel: status.requested_parallel_slots," not in status
 
     adapter = _read("features/chat/api/chat-adapter.ts")
-    # Bound the second branch at the shared tail so it cannot swallow the fresh-default path.
     candidate = adapter.split("async function loadAutoLoadCandidate", 1)[1]
     gguf_branch, non_gguf_rest = candidate.split('if (candidate.kind === "gguf") {', 1)[1].split(
         "} else {", 1
@@ -2208,7 +2038,6 @@ def test_parallel_slots_control_cleared_when_the_load_never_sent_them():
 
 
 def test_hydration_clears_the_slot_baseline_for_a_slotless_model():
-    """Rollback baseline must not carry the previous GGUF's slot count to a slotless model."""
     src = _read("features/chat/lib/apply-inference-status-to-store.ts")
     assert (
         "status.requested_parallel_slots === null && {" in src
@@ -2220,7 +2049,6 @@ def test_hydration_clears_the_slot_baseline_for_a_slotless_model():
 
 
 def test_adopting_a_resident_model_reseeds_the_slot_and_batch_controls():
-    """Adopting a resident model reseeds slot and batch controls, which still hold the model just left."""
     status = " ".join(_read("features/chat/lib/apply-inference-status-to-store.ts").split())
     assert "const slotsModelChanged = hydratingExistingModel;" in status
     assert "readoptingSameModel" not in status
@@ -2246,8 +2074,7 @@ def test_adopting_a_resident_model_reseeds_the_slot_and_batch_controls():
 
 
 def test_parallel_slots_are_never_recorded_for_a_diffusion_load():
-    """A DiffusionGemma GGUF answers ``is_gguf: true``, but its runner ignores
-    ``--parallel``, so ``_parallel_slot_echo`` reports null slots for it."""
+    """A DiffusionGemma GGUF is `is_gguf`, but its runner ignores `--parallel`."""
     runtime = " ".join(_read("features/chat/hooks/use-chat-model-runtime.ts").split())
     assert "(loadResponse.is_gguf ?? false) && !(loadResponse.is_diffusion ?? false)" in runtime
     assert "nParallel: committedSlots," in runtime
@@ -2268,7 +2095,6 @@ def test_parallel_slots_are_never_recorded_for_a_diffusion_load():
 
 
 def test_hydration_restores_a_remembered_slot_override():
-    """Restore a remembered slot via resolveResidentInitialConfig; the echo leaves it blank."""
     src = _read("features/chat/lib/apply-inference-status-to-store.ts")
     status = " ".join(src.split())
     assert (
@@ -2292,16 +2118,13 @@ def test_hydration_restores_a_remembered_slot_override():
         "rememberedNParallel != null && rememberedNParallel === "
         "status.requested_parallel_slots && { nParallel: rememberedNParallel, }" in status
     )
-    # Both cases trip the model-change clear, so the seed survives only by being spread after.
     assert src.index("slotsModelChanged && { nParallel: null }") < src.index(
         "nParallel: rememberedNParallel,"
     )
 
 
 def test_remembered_slots_are_read_through_the_cached_repo_alias():
-    """Look up saved slots by the repo alias too, since an auto-switch reports a snapshot path."""
     config = " ".join(_read("features/model-picker/model-config/per-model-config.ts").split())
-    # The raw identifier still wins, so a path-keyed record is never shadowed.
     assert (
         "const direct = resolveInitialConfig(modelId, standalone ? null : ggufVariant); "
         "if (direct.remembered) {" in config
@@ -2329,7 +2152,6 @@ def test_remembered_slots_are_read_through_the_cached_repo_alias():
 
 
 def test_failed_switch_rollback_restores_the_slot_intent_not_the_resolved_count():
-    """Roll back the slot intent, not loadedNParallel, which would pin the server default as an override."""
     runtime = " ".join(_read("features/chat/hooks/use-chat-model-runtime.ts").split())
     assert (
         # The inherited replacement's config: a superseded load's previousConfig is transient.
@@ -2339,7 +2161,6 @@ def test_failed_switch_rollback_restores_the_slot_intent_not_the_resolved_count(
     assert runtime.index("const previousNParallel") < runtime.index(
         "applyPerModelConfigToRuntime(pendingLoadConfig,"
     ), "a config staged on the selection must not replace it either"
-    # Ordering, not adjacency; selectWithConfig and the hub auto-load path share one snapshot.
     picker = " ".join(_read("features/chat/chat-page.tsx").split())
     handoff = _brace_matched_body(picker, "const selectWithConfig = async (")
     assert (
@@ -2356,9 +2177,6 @@ def test_failed_switch_rollback_restores_the_slot_intent_not_the_resolved_count(
 
 
 def test_batch_sizes_setting_wired_end_to_end():
-    """The per-load Batch / Micro-batch knobs (llama-server --batch-size / --ubatch-size)
-    follow the same hops as Parallel Slots; a lost hop silently reverts the model to the
-    llama.cpp defaults (2048 / 512)."""
     config = _read("features/model-picker/model-config/per-model-config.ts")
     assert '"nBatch",' in config and '"nUbatch",' in config
     assert "N_BATCH_MAX, Math.round(partial.nBatch)" in config
@@ -2378,9 +2196,7 @@ def test_batch_sizes_setting_wired_end_to_end():
     api_types = _read("features/chat/types/api.ts")
     assert "n_batch?: number | null;" in api_types
     assert "n_ubatch?: number | null;" in api_types
-    # Omit batch fields when blank on every load path: an explicit null reads as set and strips
-    # inherited -b / -ub; MLX reads the same two fields (#18426), so the gate may widen to MLX but
-    # must keep GGUF and must not send them to engines that ignore them.
+    # Omit blank batch fields: an explicit null reads as set and strips inherited -b / -ub.
     load_request = " ".join(_read("features/chat/lib/load-request.ts").split())
     for field, key in (("nBatch", "n_batch"), ("nUbatch", "n_ubatch")):
         assert re.search(
@@ -2424,7 +2240,6 @@ def test_batch_sizes_setting_wired_end_to_end():
 
 
 def test_batch_sizes_reach_an_api_load_through_the_server_mirror():
-    """Batch sizes reach a browserless OpenAI auto-switch load only via the stored override."""
     api = " ".join(_read("features/model-picker/api/model-overrides.ts").split())
     assert "n_batch?: number;" in api
     assert "n_ubatch?: number;" in api
@@ -2440,7 +2255,6 @@ def test_batch_sizes_reach_an_api_load_through_the_server_mirror():
     assert "n_ubatch = payload.n_ubatch," in route
     store = _read_backend("utils/openai_auto_switch_settings.py")
     assert '("n_batch", "n_ubatch")' in store
-    # Read through the builder: fields may be copied for GGUF alone or for GGUF and MLX (ref 18426).
     assert _override_load_kwargs({"n_batch": 1024, "n_ubatch": 256}, is_gguf = True) == {
         "n_batch": 1024,
         "n_ubatch": 256,
@@ -2459,9 +2273,7 @@ def test_batch_sizes_reach_an_api_load_through_the_server_mirror():
 
 
 def test_hydration_clears_the_batch_baselines_for_a_batchless_model():
-    """A batchless model must not inherit the previous GGUF's batch sizes into its rollback baseline."""
     seed = " ".join(_read("features/chat/lib/resolve-batch-size-seed.ts").split())
-    # An absent field on a gguf is an older backend saying nothing; a swap still drops the pair.
     assert "const effective = isGguf ? incoming : null;" in seed
     assert "if (effective === undefined) {" in seed
     assert "return modelChanged ? { value: null, loaded: null } : {};" in seed
@@ -2471,7 +2283,6 @@ def test_hydration_clears_the_batch_baselines_for_a_batchless_model():
     src = _read("features/chat/lib/apply-inference-status-to-store.ts")
     status = " ".join(src.split())
     assert "isGguf: status.is_gguf ?? true," in status
-    # The batch echo is the requested size, so a swap resets via the seed; check per call site.
     seed_args = _call_arguments(_code_only(src), "resolveBatchSizeSeed")
     assert len(seed_args) >= 2, "the batch pair alone should be two seeds"
     for args in seed_args:
@@ -2490,17 +2301,12 @@ def test_hydration_clears_the_batch_baselines_for_a_batchless_model():
 
 
 def test_vulkan_inference_devices_are_the_pickable_set():
-    """GGUF loads run through llama-server, so on a Vulkan build the picker must offer the
-    inference inventory (ggml ordinals, the space `--device Vulkan<i>` pins) rather than
-    the torch view, which can miss cards llama-server drives."""
     src = " ".join(_read("hooks/use-gpu-info.ts").split())
-    # Vulkan inventory wins even when empty (GGUF picker only); image/video loads run on torch.
     vulkan_gate = (
         "const inference = data?.inference_gpu; "
         'if (!forDiffusion && inference?.backend === "vulkan") {'
     )
     assert vulkan_gate in src
-    # Confirmed Vulkan with no devices yet returns none, not the torch/CUDA inventory.
     assert "if (!(inference.devices ?? []).length) return [];" in src
     assert "const picksAccepted = inference.gguf_gpu_ids_supported !== false;" in src
     assert 'pinnable: picksAccepted && d.index_kind === "vulkan",' in src
@@ -2524,7 +2330,6 @@ def test_vulkan_inference_devices_are_the_pickable_set():
 
 
 def test_chat_autoload_records_every_validation_failure():
-    """Auto-load must record every validation failure, or a bare catch reads as an empty device."""
     adapter = _read("features/chat/api/chat-adapter.ts")
     recorder = adapter.split("function recordCandidateFailure", 1)[1]
     recorder = recorder.split("async function canAutoLoadRecordingFailures", 1)[0]
@@ -2532,7 +2337,6 @@ def test_chat_autoload_records_every_validation_failure():
     assert recorder.index("noteLoadFailure(label, error)") < recorder.index(
         "unslothUserCancelled === true"
     ), "recording must not sit behind a marker test"
-    # A declined dialog halts the sweep (retrying reopens it); nothing else does.
     assert "unslothUserCancelled === true" in recorder
     assert recorder.count("autoLoadCancelled = true;") == 1
     assert recorder.index("unslothUserCancelled === true") < recorder.index(
@@ -2546,7 +2350,6 @@ def test_chat_autoload_records_every_validation_failure():
     autoload = autoload.split("async function autoLoadSmallestModel", 1)[0]
     assert "canAutoLoadRecordingFailures(failureLabel, request)" in autoload
     assert "recordCandidateFailure(failureLabel, error)" in autoload
-    # The preflight cancellation must also go through the helper, or it records without halting.
     assert "recordCandidateFailure(failureLabel, cancelled)" in autoload
     assert "noteLoadFailure(failureLabel, cancelled)" not in autoload
     assert_guard_holds(
@@ -2559,8 +2362,6 @@ def test_chat_autoload_records_every_validation_failure():
 
 
 def test_auth_retries_tag_transport_failures_like_the_first_attempt():
-    """noteLoadFailure keys on the tag, so an untagged TypeError from a retry reads as a
-    rejection: retries reissue through retryWithCurrentToken, so it tags like the first attempt."""
     src = (WORKDIR / "studio" / "frontend" / "src" / "features" / "auth" / "api.ts").read_text(
         encoding = "utf-8"
     )
@@ -2582,19 +2383,16 @@ def test_auth_retries_tag_transport_failures_like_the_first_attempt():
 
 
 def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
-    """Adoption writes its own pin before moving the checkpoint, as status polling skips pin clearing."""
     src = _read("features/chat/hooks/use-chat-model-runtime.ts")
     branch = src[src.index("const confirmedStatus = await readPickStatus()") :]
     branch = branch[: branch.index("void refreshContextUsage(")]
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
-    # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
         ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 
 def test_only_gguf_configs_are_mirrored_to_the_server():
-    """The auto-switch reads the server override map, and its resolver indexes GGUFs only."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert (
         "if ( saved && (keep || forgets) && (target.apiLoadable ?? target.isGguf) && "
@@ -2604,7 +2402,6 @@ def test_only_gguf_configs_are_mirrored_to_the_server():
 
 
 def test_a_native_leased_gguf_is_not_mirrored_to_the_server():
-    """Native-path GGUFs skip the mirror: model_identifier is null; the file name is the key."""
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "&& !nativePathToken ) { syncModelOverride(" in page
     assert (
@@ -2629,7 +2426,6 @@ def test_a_native_leased_gguf_is_not_mirrored_to_the_server():
 
 
 def test_evicted_local_configs_drop_their_server_overrides():
-    """savePerModelConfig evicts older models when the map exceeds its budget."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "const evicted: { modelId: string; ggufVariant: string | null }[] = [];" in src
     assert (
@@ -2638,7 +2434,6 @@ def test_evicted_local_configs_drop_their_server_overrides():
     )
     api = " ".join(_read("features/model-picker/api/model-overrides.ts").split())
     assert "keepLaunchFlags?: boolean;" in api
-    # The route re-supplies stored flags and drops an empty row.
     assert "remove: config === null && !options?.keepLaunchFlags," in api
     assert (
         "...(config === null && !options?.keepLaunchFlags ? { llama_extra_args: [] } : {}),"
@@ -2676,7 +2471,6 @@ def test_reasoning_resets_reach_the_server_without_making_backfill_destructive()
 
 
 def test_a_recipe_restores_the_previous_model_at_its_reasoning_budget():
-    """Captured from /status and replayed; a recipe target carries neither and uses defaults."""
     src = _read("features/recipe-studio/hooks/use-recipe-executions.ts")
     assert src.count("reasoningBudget: status.requested_reasoning_budget ?? -1,") == 2, src
     assert (
@@ -2691,7 +2485,6 @@ def test_a_recipe_restores_the_previous_model_at_its_reasoning_budget():
 
 
 def test_reasoning_settings_hydrate_from_a_server_authored_override():
-    """fromApiOverride must copy the pair, or the next save writes local defaults back."""
     api = _read("features/model-picker/api/model-overrides.ts")
     hydrate = api.split("export function fromApiOverride", 1)[1]
     hydrate = hydrate[: hydrate.index("\n}")]
@@ -2727,20 +2520,15 @@ def test_validate_sends_reasoning_controls_before_the_runtime_unloads():
 
 
 def test_backfill_compares_server_keys_by_normalized_identity():
-    """app_settings has no schema version; older installs hold rows keyed by typed ids."""
     src = " ".join(_read("features/model-picker/api/migrate-model-overrides.ts").split())
     assert "function normalizedOverrideKey(" in src
-    # Folded on both sides: the older `id::variant` local keys are not.
     assert "known.set(normalizedOverrideKey(storedKey), storedEntry);" in src
     assert "const stored = known.get(key);" in src
-    # A quant-aware split, so a Windows drive letter is not read as a separator.
     assert "const split = splitQuantSuffix(key);" in src
     assert "normalizeModelIdentity(" in src and "normalizeGgufVariantIdentity(" in src
 
 
 def test_monitor_stats_exclude_model_lifecycle_rows():
-    """A load, unload or download is recorded as a monitor entry but is not an HTTP call."""
-    # computeStats lives in stats.ts so it runs under `node --test`.
     src = " ".join(_read("features/api-monitor/stats.ts").split())
     assert 'if (entry.kind === "lifecycle") { continue; }' in src
     assert "total: requests," in src
@@ -2751,15 +2539,12 @@ def test_monitor_stats_exclude_model_lifecycle_rows():
 
 
 def test_backfill_includes_a_standalone_gguf_with_no_variant():
-    """Standalone .gguf picked directly has no quant, so it is stored with a null variant."""
     src = " ".join(_read("features/model-picker/api/migrate-model-overrides.ts").split())
-    # No GGUF clause: auto-switch resolves non-GGUF weights too.
     assert "cachedRepoConfigId(entry.modelId, entry.ggufVariant) === null &&" in src
     assert "entry.ggufVariant != null ||" not in src
 
 
 def test_monitor_overlay_does_not_pull_in_the_lazy_page():
-    """Importing the page would pull it into the eager bundle and undo lazyRouteComponent."""
     overlay = _read("features/api-monitor/api-monitor-overlay.tsx")
     assert 'from "./lifecycle"' in overlay
     assert "api-monitor-page" not in overlay, "the overlay must not reach the page"
@@ -2769,9 +2554,7 @@ def test_monitor_overlay_does_not_pull_in_the_lazy_page():
 
 
 def test_override_writes_are_ordered_per_model():
-    """Override writes use one in-flight promise per key, so an older save cannot commit last."""
     src = " ".join(_read("features/model-picker/api/model-overrides.ts").split())
-    # One in-flight promise per key is the ordering; what it resolves to is not.
     assert (
         "const writesByKey = new Map<string, Promise<" in src
     ), "writes are no longer serialised through one in-flight promise per model"
@@ -2779,26 +2562,20 @@ def test_override_writes_are_ordered_per_model():
         "const key = modelOverrideKey( normalizeModelIdentity(modelId), normalizeGgufVariantIdentity(ggufVariant), );"
         in src
     )
-    # Chained on the settled tails (allSettled), so one failed write cannot cancel the next.
     assert "Promise.allSettled([forgetBarrier, writesByKey.get(key)])" in src
-    # A forget clears every alias on the server, so it waits on every key's tail, not just its own.
     assert "Promise.allSettled([forgetBarrier, ...writesByKey.values()])" in src
     assert "const write = previous.then(() => sendModelOverride(" in src
-    # The tail is stored, or every writer chains on the same empty slot.
     assert "writesByKey.set(key, write);" in src
-    # Only the last writer clears the slot, or a queue still building loses order.
     assert "if (writesByKey.get(key) === write) { writesByKey.delete(key); }" in src
 
 
 def test_backfill_skips_future_schema_local_records():
-    """Newer-schema records are neither applied nor evicted; this client cannot parse them."""
     src = " ".join(_read("features/model-picker/model-config/per-model-config.ts").split())
     listing = src[src.index("export function listPerModelConfigs()") :]
     assert "storedConfigVersion(raw) > STORAGE_SCHEMA_VERSION" in listing[:900]
 
 
 def test_a_failed_detail_fetch_is_retried():
-    """Fetch failures retry up to DETAIL_FETCH_ATTEMPTS: terminal rows never bump updated_at."""
     src = " ".join(_read("features/api-monitor/api-monitor-page.tsx").split())
     assert "const DETAIL_FETCH_ATTEMPTS = 3;" in src
     assert "const detailInFlight = selectedId_ != null && loadingDetails.has(selectedId_);" in src
@@ -2806,7 +2583,6 @@ def test_a_failed_detail_fetch_is_retried():
 
 
 def test_model_config_keeps_storage_and_load_identities_separate():
-    """Settings store under the stable repo id, while probes use the concrete load id."""
     config_page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "const configId = target.configId ?? target.id;" in config_page
     for call in (
@@ -2821,7 +2597,6 @@ def test_model_config_keeps_storage_and_load_identities_separate():
 
 
 def _python_regex_source(source: str, name: str) -> str:
-    """The pattern string a module compiles into `name`, adjacent literals joined as Python joins them."""
     for node in ast.walk(ast.parse(source)):
         if (
             isinstance(node, ast.Assign)
@@ -2835,12 +2610,11 @@ def _python_regex_source(source: str, name: str) -> str:
 
 
 def test_backfill_splits_a_quant_suffix_the_way_the_backend_does():
-    """Split quant suffixes the way the backend does: a colon in a path is not a quant separator."""
     identity = " ".join(_read("features/model-picker/model-config/model-identity.ts").split())
     assert "export function splitQuantSuffix(" in identity
     assert 'if (tail.includes("/") || tail.includes("\\\\"))' in identity
     assert 'if (!head.toLowerCase().endsWith(".gguf")) { return null; }' in identity
-    # The suffix must be the scanner's label, or names with ".gguf:" fold two files onto one key.
+    # The suffix must be the scanner's label, or ".gguf:" names fold two files onto one key.
     assert "tail.toLowerCase() === ggufQuantLabel(filename).toLowerCase()" in identity
 
     migrate = " ".join(_read("features/model-picker/api/migrate-model-overrides.ts").split())
@@ -2851,9 +2625,7 @@ def test_backfill_splits_a_quant_suffix_the_way_the_backend_does():
     assert "def split_quant_suffix(" in backend, "the rule this mirrors"
     assert "_BPW_SUFFIX" in backend and "bpw" in identity
     assert "extract_quant_label(filename).casefold()" in backend, "the label rule"
-    # The known-quant pattern itself, not tokens from it: #13899 widened MXFP to (?:MX|NV)FP in all
-    # three places, which a literal "MXFP" check read as a drift. The frontend must spell the
-    # backend's pattern (utils/gguf_names.py) and still recognise each quant family.
+    # Compare the whole quant pattern: tokens miss widenings like (?:MX|NV)FP.
     patterns = {
         "gguf.py": _python_regex_source(_read_backend("utils/gguf_names.py"), "GGUF_QUANT_RE"),
         "model-identity.ts": re.search(r'const QUANT_TOKEN_SOURCE =\s*"([^"]+)";', identity).group(
@@ -2873,15 +2645,11 @@ def test_backfill_splits_a_quant_suffix_the_way_the_backend_does():
 
 
 def test_the_settings_page_judges_the_config_storage_actually_keeps():
-    """savePerModelConfig normalizes before deciding, and the runtime hands this page
-    Speculative Decoding "auto", which a GGUF model stores as null."""
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
-    # Load and Save (#10216) both go through persistConfig.
     assert (
         "const normalized = normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));"
         in src
     )
-    # Server hydration writes the same record, so a GGUF row's stored "auto" folds there too.
     assert "storedSpeculativeAuto(rememberedConfig, !target.isGguf)" in src
     assert "defaultConfig: isDefaultConfig(normalized)" in src
     assert "savePerModelConfig(configId, target.ggufVariant, normalized, evicted)" in src
@@ -2896,12 +2664,10 @@ def test_the_settings_page_judges_the_config_storage_actually_keeps():
 
 
 def test_the_chat_picker_marks_ollama_targets_unloadable_by_the_api():
-    """A settings target opened from the Chat model picker carried no apiLoadable field."""
     handoff = " ".join(_read("features/model-picker/model-config/model-config-handoff.ts").split())
     assert "apiLoadable: apiAutoSwitchMayLoad([id, loadId], meta.isLora)," in handoff
     assert "apiLoadable: apiAutoSwitchMayLoad([modelId], isLora)," in handoff
     predicate = " ".join(_read("features/model-picker/model-config/model-identity.ts").split())
-    # MLX tags are resolver-indexed; only a materialized .gguf link is API-unloadable (#18253).
     assert "return !isLora && !ids.some(isMaterializedOllamaLink);" in predicate
     backfill = " ".join(_read("features/model-picker/api/migrate-model-overrides.ts").split())
     assert "!isMaterializedOllamaLink(entry.modelId) &&" in backfill
@@ -2916,8 +2682,6 @@ def test_the_chat_picker_marks_ollama_targets_unloadable_by_the_api():
 
 
 def test_the_backfill_fills_in_fields_rather_than_skipping_known_keys():
-    """The backfill reads the override map once, so another tab's save during that pass must not be
-    overwritten; fillAbsentFields fills what the server lacks, not just by key presence."""
     backfill = " ".join(_read("features/model-picker/api/migrate-model-overrides.ts").split())
     assert "{ fillAbsentFields: true }," in backfill
     assert "const stored = known.get(key);" in backfill
@@ -2932,10 +2696,8 @@ def test_the_backfill_fills_in_fields_rather_than_skipping_known_keys():
     assert "options?.fillAbsentFields ? { fill_absent_fields: true } : {}" in api.replace(
         "// biome-ignore lint/style/useNamingConvention: API schema ", ""
     )
-    # Ordinary saves must stay unconditional, or a settings edit would never land.
     assert "syncModelOverride" in api and "fill_absent_fields: true" in api
 
-    # Read from the parse tree, so reflowed set literals are not a change.
     route = "routes/settings.py"
     handler = "update_openai_auto_switch_override"
     assert _annotated_field(route, "ModelOverridePayload", "fill_absent_fields") == (
@@ -2948,31 +2710,26 @@ def test_the_backfill_fills_in_fields_rather_than_skipping_known_keys():
 
     # Merged server-side in the write's transaction: a client-side merge reopens the race.
     db = _read_backend("storage/studio_db.py")
-    # `incoming` drops coupled groups the stored row states, so a pin's halves stay paired.
     assert "merged = {**incoming, **stored}" in db
     assert "BEGIN IMMEDIATE" in db
 
 
 def test_public_model_identity_matches_the_backend_for_path_loaded_models():
-    """Path-loaded models use the backend's public identity rule to match picker entries."""
     chat = " ".join(_read("features/chat/lib/apply-inference-status-to-store.ts").split())
     assert "return status.model_identifier ?? status.active_model;" in chat
     identity = _read("features/hub/lib/model-identity.ts")
     assert "export function publicModelId(" in identity
     assert "models--" in identity and "snapshots" in identity
-    # Only a namespaced repo id names one model; a bare stem must never stand in.
     assert 'return publicId.includes("/") && modelIdsMatch(active, publicId);' in identity
     backend = _read_backend("core/inference/model_ids.py")
     assert "def public_model_id(" in backend, "the rule this mirrors"
 
 
 def test_the_sidebar_settings_editor_reseeds_when_the_live_config_lands():
-    """ModelConfigPage primes the shared draft when loadedConfigSignature changes."""
     sidebar = " ".join(_read("features/model-picker/components/sidebar-model-config.tsx").split())
     assert "key={modelConfigInstanceKey(modelId, target.ggufVariant, loadedConfig)}" in sidebar
 
     signature = " ".join(_read("features/model-picker/model-config/config-signature.ts").split())
-    # "No live config yet" needs its own value: that transition must remount.
     assert 'if (!config) { return "none"; }' in signature
     for field in (
         "config.customContextLength",
@@ -2988,16 +2745,12 @@ def test_the_sidebar_settings_editor_reseeds_when_the_live_config_lands():
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "primeModelConfigDraft(" in page
     assert "loadedConfigSignature(loadedConfig)" in page
-    # LAYOUT: a live change remounts under the same key, so only a layout cleanup runs first.
+    # A live change remounts under the same key, so only a layout cleanup runs first.
     assert "useLayoutEffect(() => retainModelConfigDraft(draftKey), [draftKey])" in page
-    # By the DRAFT, never the candidate keys: hosts build differently shaped lists.
     assert "isExtraArgsHydratedForDraft(draftKey)" in page
-    # The sidebar stays mounted for the model's residency, so retain must retire it to re-read.
     assert "!isModelConfigDraftEdited(draftKey) &&" in page
     assert "markModelConfigDraftEdited(draftKey)" in page
-    # Only once the write landed, or the next read replaces values still on screen.
     assert re.search(r"if \(saved\) \{.*?clearModelConfigDraftEdited\(draftKey\);", page)
-    # Picking a saved setting fills the panel as an edit, so the read's guard does not overwrite it.
     assert (
         "const applyToPanel = (next: PerModelConfig) => { // As Reset: an edit that drops the raw "
         "arguments text. handleSharedConfigEdit(); markModelConfigDraftEdited(draftKey);" in page
@@ -3007,9 +2760,7 @@ def test_the_sidebar_settings_editor_reseeds_when_the_live_config_lands():
     assert "const liveDraftConfig = readModelConfigDraft(draftKey)?.config;" in page
     assert "const peerChanged = !perModelConfigsEqual(baseConfig, config);" in page
     assert "markExtraArgsHydratedForDraft(draftKey)" in page
-    # DEFAULT_PER_MODEL_CONFIG names no GPU field, so a merge could not clear a manual pick.
     assert 'typeof action === "function" ? action(current) : action' in page
-    # Only LOWERED by a row with no catalogue: before the probe every flag reads unknown.
     assert "if (catalog !== null || !loadable) {" in page
     assert "setExtraArgsEditLoadableForDraft(draftKey, loadable)" in page
     assert "sharedExtraArgsRefused" in page
@@ -3018,7 +2769,6 @@ def test_the_sidebar_settings_editor_reseeds_when_the_live_config_lands():
 
 
 def test_a_standalone_gguf_has_one_settings_identity_in_the_picker():
-    """llama_cpp falls back to _extract_quant_label if no variant is named; /status echoes it."""
     resident = " ".join(_read("features/model-picker/model-config/model-config-handoff.ts").split())
     assert (
         "const settingsGgufVariant = isStandaloneGgufPath(modelId) ? null : ggufVariant;"
@@ -3030,9 +2780,7 @@ def test_a_standalone_gguf_has_one_settings_identity_in_the_picker():
 
     identity = _read("features/hub/lib/model-identity.ts")
     assert "export function isStandaloneGgufPath(" in identity
-    # The suffix alone is not enough; see test_a_repo_id_ending_in_gguf_keeps_its_quant.
     assert "GGUF_SUFFIX_RE.test(modelId)" in identity
-    # Asserted on the real function, not inference.py's text, which has moved before.
     candidates = _override_lookup_candidates("/models/m-Q4_K_M.gguf", "org/repo", None)
     assert candidates == [
         "/models/m-Q4_K_M.gguf",
@@ -3042,7 +2790,6 @@ def test_a_standalone_gguf_has_one_settings_identity_in_the_picker():
 
 
 def test_monitor_unload_clears_only_the_model_it_freed():
-    """Delegate unload to the tested sequence: one pass reports success over a model auto-switched in."""
     page = " ".join(_read("features/api-monitor/api-monitor-page.tsx").split())
     assert (
         "aliases: [checkpoint, status.active_model].filter( (alias): alias is string "
@@ -3054,10 +2801,8 @@ def test_monitor_unload_clears_only_the_model_it_freed():
 
 
 def test_a_local_quant_folder_lists_its_variants_by_path():
-    """A plain folder of quants has no repo id, yet still needs a local variant listing."""
     card = " ".join(_read("features/hub/catalog/local-on-device-card.tsx").split())
     assert "repoId: modelId, hfToken, preferLocalCache: true, localPath: localGgufPath," in card
-    # The backend scans a path in the repo_id position before the validation that would 400.
     variants = _read_backend("hub/services/models/gguf_variants.py")
     scan = variants.split("if is_local_path(repo_id) or (", 1)
     assert len(scan) == 2, "the local-path branch this leans on"
@@ -3065,7 +2810,6 @@ def test_a_local_quant_folder_lists_its_variants_by_path():
 
 
 def test_a_repo_id_ending_in_gguf_keeps_its_quant():
-    """Repo ids may end in .gguf yet hold every quant; suffix-only tests would merge Q4 and Q8."""
     identity = " ".join(_read("features/hub/lib/model-identity.ts").split())
     assert "if (modelId == null || !GGUF_SUFFIX_RE.test(modelId)) { return false; }" in identity
     assert "PUBLIC_ID_PATH_PREFIX_RE.test(modelId) ||" in identity
@@ -3074,7 +2818,6 @@ def test_a_repo_id_ending_in_gguf_keeps_its_quant():
 
 
 def test_a_gpu_pin_is_mirrored_to_the_server_with_its_index_space():
-    """A GPU pin travels with its index space, since the same integers name different devices."""
     mirror = " ".join(_read("features/model-picker/api/model-overrides.ts").split())
     assert 'const gpuIndexKind = config.selectedGpuIndexKind ?? "physical";' in mirror
     assert "payload.gpu_ids = config.selectedGpuIds;" in mirror
@@ -3083,7 +2826,6 @@ def test_a_gpu_pin_is_mirrored_to_the_server_with_its_index_space():
 
 
 def test_a_cached_repo_moves_legacy_settings_to_the_current_key():
-    """A cached repo's legacy snapshot-path settings move to its current repo-id key."""
     config = " ".join(_read("features/model-picker/model-config/per-model-config.ts").split())
     assert "export function adoptLegacyConfigKey(" in config
     # Renamed in one write: saving the copy first can silently evict an unrelated model.
@@ -3101,7 +2843,6 @@ def test_a_cached_repo_moves_legacy_settings_to_the_current_key():
 
 
 def test_clearing_the_log_keeps_a_request_that_is_still_running():
-    """Dropping a running row zeroes active_count, leaving finish or fail no entry to land on."""
     monitor = " ".join(_read_backend("core/inference/api_monitor.py").split())
     assert (
         "if entry.shared or not self._attributed(entry, subject) or "
@@ -3109,12 +2850,11 @@ def test_clearing_the_log_keeps_a_request_that_is_still_running():
     )
 
 
-# Hooks tests/studio/playwright_model_config.py depends on; a rename fails only the browser job.
+# Hooks playwright_model_config.py depends on; a rename fails only the browser job.
 
 
 def test_picker_rows_keep_their_automation_attributes():
     pickers = _read("features/model-picker/components/model-selector/pickers.tsx")
-    # On the row button itself: the driver scopes row text to it.
     assert '"data-model-picker-option": true;' in pickers
     assert '"data-model-picker-option": true,' in pickers
     assert "data-model-picker-search-input" in pickers
@@ -3128,8 +2868,7 @@ def test_picker_rows_keep_their_automation_attributes():
 
 
 def test_picker_popover_and_trigger_keep_their_tour_hooks():
-    """Match tour props exactly: the trigger's value is a prefix of the popover's, so substrings mislead."""
-    # Chat's picker is the composer chip now; the tour and drivers still find it by these hooks.
+    """Match exactly: the trigger's tour value is a prefix of the popover's."""
     composer = _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx")
     # Only Chat's own chip: a Compare pane's would take the tour's model step.
     assert composer.count('data-tour={pane ? undefined : "chat-model-selector"}') >= 1
@@ -3137,9 +2876,7 @@ def test_picker_popover_and_trigger_keep_their_tour_hooks():
 
 
 def test_run_settings_gear_label_names_its_model():
-    """Driver matches this label: the row can't reach the gear; model name keeps it unique."""
     pickers = _read("features/model-picker/components/model-selector/pickers.tsx")
-    # The expander's own label is the only one naming both repo and quant.
     assert (
         "ariaLabel={`Inference settings for ${repoId} ${v.quant}`}" in pickers
     ), "the variant gear label no longer names both the repo and the quant"
@@ -3148,7 +2885,6 @@ def test_run_settings_gear_label_names_its_model():
 
 
 def _gutter_class_names(pickers: str) -> set[str]:
-    """ROW_ACTIONS_CLASS plus every `const X = ...;` whose value is built from it."""
     names = {"ROW_ACTIONS_CLASS"}
     for match in re.finditer(r"\bconst\s+(ROW_ACTIONS_\w+)\s*=\s*([^;]*);", pickers):
         if re.search(r"\bROW_ACTIONS_CLASS\b", match.group(2)):
@@ -3166,25 +2902,19 @@ def test_the_gutter_aliases_are_read_from_their_definitions():
 
 
 def test_a_multi_quant_parent_row_still_has_no_gear():
-    """The driver reads the absence of a gear as "this row expands rather than loads".
-    Give the parent row a gear and that inference silently inverts."""
+    """The driver reads a missing gear as "this row expands rather than loads"."""
     pickers = _read("features/model-picker/components/model-selector/pickers.tsx")
-    # A gear beside the spacer in DownloadedGgufDeviceRow would invert the driver's inference.
     start = pickers.index("const DownloadedGgufDeviceRow = memo(")
     parent = pickers[start : pickers.index("\n});", start)]
     parent_row = parent[: parent.index("{expanderOpen &&")]
-    # Partial repos use a row menu, not a gear; the gear check covers the expanding branch.
     split = parent_row.find("isPartialRepo ?")
     expandable = parent_row[parent_row.index(") : (", split) :] if split >= 0 else parent_row
-    # The gutter by reference, not pixel width: ROW_ACTIONS_CLASS or a constant built from it
-    # (ROW_ACTIONS_PINNED_CLASS holds the chevron in that same column).
     gutter = any(
         re.search(rf"\b{name}\b", expandable) for name in _gutter_class_names(pickers)
     ) or re.search(r"w-\[\d+px\]", expandable)
     assert (
         'aria-hidden="true"' in expandable and gutter
     ), "the multi-quant parent row lost the spacer that stands in for a gear"
-    # The driver finds gears by accessible name, so whatever fills this gutter must not have one.
     assert (
         "aria-label" not in expandable
     ), "the expandable parent row's gutter gained a labelled control"
@@ -3195,7 +2925,6 @@ def test_a_multi_quant_parent_row_still_has_no_gear():
 
 
 def test_a_sole_quant_row_keeps_its_gear_and_reaches_the_expander_from_its_menu():
-    """Enter loads the row, so run settings open from its gear; the expander from the menu."""
     pickers = _read("features/model-picker/components/model-selector/pickers.tsx")
     start = pickers.index("const SoleQuantGgufDeviceRow = memo(")
     sole = pickers[start : pickers.index("\n});", start)]
@@ -3209,11 +2938,9 @@ def test_run_settings_page_keeps_its_identifying_controls():
     page = _read("features/model-picker/components/model-config-page.tsx")
     assert 'aria-label={t("modelConfigPage.header.backToList")}' in page
     assert en_string("modelConfigPage.header.backToList") == "Back to model list"
-    # The Playwright drivers find the context field by this name (_playwright_robust.py).
     assert 'ariaLabel={t("modelConfigPage.context.label")}' in page
     assert 'aria-label={t("modelConfigPage.context.label")}' in page
     assert en_string("modelConfigPage.context.label") == RUN_SETTINGS_CONTEXT_LABEL
-    # Reset (the button, not the word) picks the pinned set, else DEFAULT_PER_MODEL_CONFIG.
     reset = any(
         "onClick={() => pickSet(pinnedSet)}" in el.group(0)
         and re.search(r'>\s*\{t\("modelConfigPage\.actions\.resetAll"\)\}\s*<', el.group(0))
@@ -3225,12 +2952,10 @@ def test_run_settings_page_keeps_its_identifying_controls():
 
 
 def test_the_primary_action_keeps_its_labels():
-    """The driver sweeps these names to find the one button the panel shows."""
     page = _read("features/model-picker/components/model-config-page.tsx")
     for key, label in (("reloadModel", "Reload model"), ("loadModel", "Load model")):
         assert f't("modelConfigPage.actions.{key}")' in page, label
         assert en_string(f"modelConfigPage.actions.{key}") == label
-    # Labels are computed, so match whole Button elements; other props contain braces.
     primary = any(
         "onClick={handleRun}" in el.group(0) and "{primaryActionLabel}" in el.group(0)
         for el in re.finditer(r"<Button\b.*?</Button>", page, re.S)
@@ -3239,7 +2964,6 @@ def test_the_primary_action_keeps_its_labels():
 
 
 def test_the_micro_batch_advisory_compares_against_the_emitted_batch():
-    """The micro-batch advisory judges the emitted batch, which the loader raises to max(slots, 2)."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     page = " ".join(src.split())
     assert "const batchFloor = Math.max(2, config.nParallel ?? 2);" in page
@@ -3253,7 +2977,6 @@ def test_the_micro_batch_advisory_compares_against_the_emitted_batch():
 
 
 def test_a_blank_batch_still_caps_the_micro_batch_at_the_llama_default():
-    """A blank batch still caps the micro-batch at llama.cpp's default, since no flag is emitted."""
     src = _read("features/model-picker/components/model-config-page.tsx")
     page = " ".join(src.split())
     assert "N_BATCH_LLAMA_DEFAULT," in page
@@ -3264,23 +2987,18 @@ def test_a_blank_batch_still_caps_the_micro_batch_at_the_llama_default():
 
 
 def test_autoload_sees_every_on_device_inventory_and_fails_closed():
-    """#7374: Send downloaded a model over a loadable local one. The cascade read
-    only the two managed-cache lists, both wrapped in `.catch(() => [])`, so a
-    flaky request also read as "device is empty"."""
     src = _read("features/chat/api/chat-adapter.ts")
     auto_load = src.split("async function autoLoadSmallestModel", 1)[1]
     discovery = auto_load.split("for (const source of sources)", 1)[0]
     assert "listLocalModels()" in discovery
     assert "listCachedGguf(options?.abortSignal)" in discovery
     assert "listCachedModels(hfToken, options?.abortSignal)" in discovery
-    # Fail closed: an inventory error must not read as an empty device.
     assert "listCachedGguf().catch(" not in src
     assert "listCachedModels().catch(" not in src
     assert "listLocalModels().catch(" not in src
 
 
 def test_autoload_local_rows_follow_the_picker_policy():
-    """Auto-load picks must be user-pickable, except formats that need an explicit action."""
     src = _read("features/chat/api/chat-adapter.ts")
     policy = src.split("function isAutoLoadableLocalRow", 1)[1]
     policy = policy.split("\n}", 1)[0]
@@ -3288,8 +3006,7 @@ def test_autoload_local_rows_follow_the_picker_policy():
     # Not `=== true`: normalizeCapabilities falls back when the backend sends no can_chat.
     assert "row.capabilities?.can_chat !== false" in policy
     assert "row.partial !== true" in policy
-    # An allowlist: adapters may fetch an uncached base and scan-folder checkpoints are
-    # unscanned pickles; the backend may say "unknown".
+    # An allowlist: adapters may fetch an uncached base, and scan-folder checkpoints are unscanned pickles.
     assert '(isGgufLocalRow(row) || row.model_format === "safetensors")' in policy
     assert "isHiddenModelId(row.model_id, row.id, row.path)" in policy
 
@@ -3302,7 +3019,6 @@ def test_autoload_local_rows_follow_the_picker_policy():
 
 
 def test_default_model_download_is_visible_and_cancellable():
-    """Empty-device default model: managed download with Cancel, never inline pull in /load."""
     src = _read("features/chat/api/chat-adapter.ts")
     helper = src.split("async function ensureDefaultModelDownloaded", 1)[1]
     helper = helper.split("async function autoLoadSmallestModel", 1)[0]
@@ -3326,7 +3042,6 @@ def test_default_model_download_is_visible_and_cancellable():
 
 
 def test_default_chat_model_is_gemma_4_e2b():
-    """The empty-device default, in one place so it cannot drift."""
     src = _read("features/chat/api/chat-adapter.ts")
     assert 'const DEFAULT_CHAT_MODEL_REPO = "unsloth/gemma-4-E2B-it-GGUF";' in src
     assert 'const DEFAULT_CHAT_MODEL_VARIANT = "UD-Q4_K_XL";' in src
@@ -3336,8 +3051,6 @@ def test_default_chat_model_is_gemma_4_e2b():
 
 
 def test_first_download_toast_is_informative_not_alarming():
-    """The old copy read as a warning about the user's machine ("No downloaded
-    models found") and named a raw repo/quant."""
     src = _read("features/chat/api/chat-adapter.ts")
     assert "No downloaded models found" not in src
     assert "Downloading a small model" not in src
@@ -3350,7 +3063,6 @@ def test_first_download_toast_is_informative_not_alarming():
 
 
 def test_indexed_local_loads_are_remembered_without_bypassing_leases():
-    """Re-pick indexed local loads first; never native file-picker paths, which need a signed lease"""
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
     block = runtime.split("const indexedLocalPick =", 1)[1]
     block = block.split("} catch (error) {", 1)[0]
@@ -3364,7 +3076,6 @@ def test_indexed_local_loads_are_remembered_without_bypassing_leases():
 
 
 def test_autoload_skips_rows_chat_cannot_answer():
-    """Audio tasks too: chat speaks the prompt through a speech model instead of refusing the turn."""
     src = _read("features/chat/api/chat-adapter.ts")
     tasks = src.split("const NON_CHAT_TASKS", 1)[1].split("]", 1)[0]
     assert '"text-to-image"' in tasks
@@ -3379,7 +3090,6 @@ def test_autoload_skips_rows_chat_cannot_answer():
 
 
 def test_remembered_matching_uses_the_same_case_rules_as_the_dedupe_key():
-    """Case-folding POSIX paths would mark models differing only by case as the remembered one."""
     src = _read("features/chat/api/chat-adapter.ts")
     remembered = src.split("function rememberedMatch", 1)[1].split("\n}", 1)[0]
     assert "normalizeTarget(remembered.id)" in remembered
@@ -3391,27 +3101,23 @@ def test_remembered_matching_uses_the_same_case_rules_as_the_dedupe_key():
 
 
 def test_cached_inventory_lookups_take_the_run_signal():
-    """Neither has a timeout of its own, unlike listLocalModels."""
     src = _read("features/chat/api/chat-adapter.ts")
     assert "listCachedGguf(options?.abortSignal)" in src
     assert "listCachedModels(hfToken, options?.abortSignal)" in src
 
 
 def test_download_cancel_survives_the_pending_start_window():
-    """cancel() no-ops without a job; a mid-preflight cancel is replayed once the job exists."""
     src = _read("features/chat/api/chat-adapter.ts")
     helper = src.split("async function ensureDefaultModelDownloaded", 1)[1]
     helper = helper.split("async function autoLoadSmallestModel", 1)[0]
     assert "let cancelRequested = false;" in helper
     assert "let cancelInFlight = false;" in helper
-    # In flight only: a failed cancel restores the job, so a later click retries.
     assert 'if (cancelInFlight || active.state === "cancelling") return true;' in helper
     assert "if (cancelRequested) {\n          if (!cancelEverIssued) issueCancel();" in helper
     assert 'if (cancelRequested && !issueCancel()) finish("cancelled");' in helper
 
 
 def test_a_failed_quant_is_marked_tried_so_the_repo_continues():
-    """One corrupt quant must not cost a repo that holds a valid one."""
     src = _read("features/chat/api/chat-adapter.ts")
     cascade = src.split("for (const source of sources)", 1)[1]
     cascade = cascade.split("    try {\n      const rt = useChatRuntimeStore.getState();", 1)[0]
@@ -3426,7 +3132,6 @@ def test_a_failed_quant_is_marked_tried_so_the_repo_continues():
 
 
 def test_local_safetensors_chat_capability_is_classified_not_assumed():
-    """Classify chat capability, not format: small embedding exports are tried first."""
     src = _read_backend("hub/services/models/common.py")
     assert "def _local_transformers_can_chat(" in src
     assert "can_chat_override" in src
@@ -3434,14 +3139,12 @@ def test_local_safetensors_chat_capability_is_classified_not_assumed():
     call = call.split("elif not rows:", 1)[0]
     assert "_local_transformers_can_chat(scan_path)" in call
     assert 'model_format in {"safetensors", "checkpoint"}' in call
-    # Fails open: an unfamiliar architecture must not be hidden.
     classifier = src.split("def _local_transformers_can_chat(", 1)[1]
     classifier = classifier.split("\ndef ", 1)[0]
     assert classifier.rstrip().endswith("return None")
 
 
 def test_sources_dedupe_on_the_load_target_alone():
-    """Dedupe on load target alone, since a GGUF/safetensors twin retries the same files."""
     src = _read("features/chat/api/chat-adapter.ts")
     key = src.split("function autoLoadSourceKey", 1)[1].split("\n}", 1)[0]
     assert "return normalizeTarget(source.loadId);" in key
@@ -3468,7 +3171,6 @@ def test_variant_scans_take_the_run_signal():
 
 
 def test_cached_rows_classify_chat_capability_too():
-    """Cached rows need the scan-folder encoder gate, read from the snapshot the load resolves to."""
     src = _read_backend("hub/services/models/cache_inventory.py")
     assert "_local_transformers_can_chat" in src
     fields = src.split("def _cache_inventory_fields", 1)[1].split("\ndef ", 1)[0]
@@ -3479,7 +3181,6 @@ def test_cached_rows_classify_chat_capability_too():
 
 
 def test_cached_codec_evidence_enriches_an_existing_hub_result():
-    """Search results beat cached metadata but must not erase a local tokenizer decoder."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     evidence = src.split("const hubEvidenceById = useMemo", 1)[1]
     evidence = evidence.split("const capsById = useMemo", 1)[0]
@@ -3488,7 +3189,6 @@ def test_cached_codec_evidence_enriches_an_existing_hub_result():
 
 
 def test_every_load_target_comparison_uses_the_same_case_rules():
-    """Load-target keys (source dedupe, remembered, tried-candidate) must agree on POSIX case."""
     src = _read("features/chat/api/chat-adapter.ts")
     for fn in ("autoLoadSourceKey", "rememberedMatch", "autoLoadCandidateKey"):
         body = src.split(f"function {fn}(", 1)[1].split("\n}", 1)[0]
@@ -3509,7 +3209,7 @@ def test_the_default_variant_lookup_takes_the_run_signal():
 
 
 def test_cached_rows_get_the_same_non_chat_gate_as_local_rows():
-    """Diffusion/speech repos report can_chat true by format; both inventories must gate them."""
+    """Diffusion and speech repos report can_chat true by format."""
     src = _read("features/chat/api/chat-adapter.ts")
     cached = src.split("function isChattableCachedRepo", 1)[1].split("\n}\n", 1)[0]
     assert 'NON_CHAT_TASKS.has(repo.task ?? "")' in cached
@@ -3521,7 +3221,6 @@ def test_cached_rows_get_the_same_non_chat_gate_as_local_rows():
 
 
 def test_the_default_download_prepares_the_token_first():
-    """startJob sends the stored token raw, so the default download must prepare it first."""
     src = _read("features/chat/api/chat-adapter.ts")
     helper = src.split("async function ensureDefaultModelDownloaded", 1)[1]
     helper = helper.split("async function autoLoadSmallestModel", 1)[0]
@@ -3534,7 +3233,6 @@ def test_the_default_download_prepares_the_token_first():
 
 
 def test_a_cancelled_download_is_never_handed_to_a_load():
-    """A cancel can fail and the transfer finish anyway."""
     src = _read("features/chat/api/chat-adapter.ts")
     helper = src.split("async function ensureDefaultModelDownloaded", 1)[1]
     helper = helper.split("async function autoLoadSmallestModel", 1)[0]
@@ -3542,7 +3240,6 @@ def test_a_cancelled_download_is_never_handed_to_a_load():
 
 
 def test_cached_classification_reads_the_snapshot_the_row_loads():
-    """_scan_cached_models passes only identity; snapshot_path alone made the gate a no-op."""
     src = _read_backend("hub/services/models/cache_inventory.py")
     fields = src.split("def _cache_inventory_fields", 1)[1].split("\ndef ", 1)[0]
     assert (
@@ -3553,7 +3250,7 @@ def test_cached_classification_reads_the_snapshot_the_row_loads():
 
 
 def test_non_chat_conditional_generation_is_excluded_before_the_suffix_check():
-    """Whisper ends in ForConditionalGeneration; the order decides the answer."""
+    """Whisper ends in ForConditionalGeneration, so the check order matters."""
     src = _read_backend("hub/services/models/common.py")
     classifier = src.split("def _local_transformers_can_chat(", 1)[1]
     classifier = classifier.split("\ndef ", 1)[0]
@@ -3568,14 +3265,12 @@ def test_non_chat_conditional_generation_is_excluded_before_the_suffix_check():
 
 
 def test_format_gates_wait_for_the_server_reported_platform():
-    """chatOnly starts as a browser guess, so gates wait for the server's reported platform."""
     src = _read("features/chat/api/chat-adapter.ts")
     gate = src.split("function runsOnThisPlatform", 1)[1].split("\n}", 1)[0]
     assert "if (platform.capabilitiesUnknown() || !platform.isChatOnly()) return true;" in gate
 
 
 def test_the_default_is_preflighted_before_the_managed_download():
-    """Preflight the training or placement guard so a refusal does not cost gigabytes first."""
     src = _read("features/chat/api/chat-adapter.ts")
     fallback = src.split("      return { loaded: false, blockedByTrustRemoteCode: false };", 1)[1]
     fallback = fallback.split("export function createOpenAIStreamAdapter", 1)[0]
@@ -3587,8 +3282,6 @@ def test_the_default_is_preflighted_before_the_managed_download():
 
 
 def test_cached_non_gguf_rows_get_the_chat_only_platform_gate():
-    """Chat-only platforms hide cached non-GGUF rows unless the Mac serves MLX; isServedByMlx, fed
-    mlx_inference, keeps auto-load and pickers in agreement (test_chat_autoload_failure_gate.py)."""
     src = _read("features/chat/api/chat-adapter.ts")
     gate = src.split("function cachedModelRunsOnThisPlatform", 1)[1].split("\n}", 1)[0]
     assert "if (platform.capabilitiesUnknown() || !platform.isChatOnly()) return true;" in gate
@@ -3603,7 +3296,6 @@ def test_cached_non_gguf_rows_get_the_chat_only_platform_gate():
 
 
 def test_bare_vision_and_audio_backbones_are_classified_non_chat():
-    """A ViTModel name has no task suffix, so only the model type identifies it."""
     src = _read_backend("hub/services/models/common.py")
     encoders = src.split("_ENCODER_ONLY_MODEL_TYPES = frozenset(", 1)[1]
     encoders = encoders.split(")", 1)[0]
@@ -3612,7 +3304,6 @@ def test_bare_vision_and_audio_backbones_are_classified_non_chat():
 
 
 def test_the_gguf_footprint_is_resolved_per_dependency_group_not_per_repo():
-    """Companion footprint is per dependency group, so one representative row cannot stand in for a repo."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "const [companionBytes, setCompanionBytes] = useState" not in src
     assert (
@@ -3639,20 +3330,17 @@ def test_the_gguf_footprint_is_resolved_per_dependency_group_not_per_repo():
 
 
 def test_every_footprint_group_gets_its_own_resolve_call():
-    """Each distinct footprint key gets its own resolve call; an ordinary repo stays at one."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     effect = src.split("const [companionBytesByKey, setCompanionBytesByKey]", 1)[1]
     effect = effect.split("const variantOptionKeys = useMemo(", 1)[0]
     assert "for (const footprintVariant of footprintVariants) {" in effect
     assert "resolveDownloadFootprint(repoId, {" in effect
-    # A fresh Map: mutating state in place keeps React on the old identity.
     assert "next.set(dependencyKey, companion);" in effect
     assert "const next = new Map(previous);" in effect
     assert "setCompanionBytesByKey(new Map());" in effect
 
 
 def test_the_footprint_asks_the_listing_whether_the_checkpoint_is_on_disk():
-    """Use the listing's resolved_locally, since a marker-less relative dir slips past a path regex."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "resolved_locally?: unknown;" in src
     assert "resolvedLocally: res?.resolved_locally === true," in src
@@ -3666,14 +3354,11 @@ def test_the_footprint_asks_the_listing_whether_the_checkpoint_is_on_disk():
 
 
 def test_a_refused_load_after_staging_rolls_the_pick_back():
-    """A refused staged load must roll back on both deferred paths, as staging already reported started."""
     for page in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(page)
         helper = src.split("const runStagedLoad = useCallback(", 1)[1].split("\n  );", 1)[0]
-        # Fire-and-forget is the defect: the boolean has to be observed.
         assert ".then((started) => {" in helper, page
         assert "if (started) return;" in helper, page
-        # A newer pick owns the label from the moment it is made.
         assert "const owned = stagedQuantRevert.current;" in helper, page
         assert "quantRevert.current === owned" in helper, page
         assert "revertPick(quantRevert.current);" in helper, page
@@ -3695,7 +3380,6 @@ def test_a_refused_load_after_staging_rolls_the_pick_back():
 
 
 def test_each_quant_row_reads_its_own_dependency_key():
-    """Each quant uses its own dependency key and falls back to compactBytes without a result."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     row = src.split("{displayVariants.map((v) => {", 1)[1]
     row = row.split("</TooltipContent>", 1)[0]
@@ -3708,7 +3392,6 @@ def test_each_quant_row_reads_its_own_dependency_key():
 
 
 def test_the_dependency_key_survives_the_variant_validator():
-    """Variant validator must keep dependency_key; older backends send none, which stays valid."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     guard = src.split("function isValidGgufVariant(", 1)[1].split("\n}", 1)[0]
     assert "candidate.dependency_key === undefined" in guard
@@ -3719,14 +3402,12 @@ def test_the_dependency_key_survives_the_variant_validator():
 
 
 def test_the_backend_keys_the_footprint_on_family_and_text_encoders():
-    """Footprint key needs family and text encoders, else klein-4B and klein-9B share one key."""
     src = _read_backend("hub/services/models/gguf_variants.py")
     helper = src.split("def _variant_dependency_key(", 1)[1].split("\ndef ", 1)[0]
     assert "detect_family_for_pick(repo_id, filename)" in helper
     assert "sd_cpp_text_encoders_for(" in helper
     assert "inner_dim = inner_dim" in helper
     assert "if fam is None:\n            return None" in helper
-    # Runs once per row inside the listing, so it must never fail it.
     assert "except Exception as e:" in helper
     assert helper.rstrip().endswith("return None")
     answer = src.split("async def get_gguf_variants_answer(", 1)[1]
@@ -3736,31 +3417,28 @@ def test_the_backend_keys_the_footprint_on_family_and_text_encoders():
 
 
 def test_the_diffusion_gpu_choices_are_memoized():
-    """A new array each render changes the footprint resolver, re-POSTing download plans on every poll."""
+    """A new array each render re-POSTs download plans on every poll."""
     src = " ".join(_read("hooks/use-gpu-info.ts").split())
     choices = src[src.index("export function useDiffusionGpuChoices") :]
     choices = choices[: choices.index("export function gpuDeviceCacheReady(")]
     assert "return useMemo(() => {" in choices
-    # useGpuDevices only replaces the list when the inventory changes.
     assert "}, [devices]);" in choices
 
 
 def test_the_media_gpu_pick_survives_a_reload():
-    """Media GPU pick must persist: status reports a device, not the card, so it cannot reseed it."""
+    """Status reports a device, not the card, so it cannot reseed the pick."""
     for page, key in (
         ("features/images/images-page.tsx", "unsloth_image_gpu_choice"),
         ("features/video/video-page.tsx", "unsloth_video_gpu_choice"),
     ):
         src = " ".join(_read(page).split())
         assert f'usePersistedChoice( "{key}", "auto", )' in src, page
-        # A stored id is only a hint: a card that has gone falls back to automatic.
         assert "gpuChoices.some((d) => String(d.index) === selectedGpu)" in src or (
             "controls.gpuChoices.some((d) => String(d.index) === controls.selectedGpu)" in src
         ), page
 
 
 def test_a_download_only_pick_does_not_strand_a_staged_load():
-    """Download-only picks must claim and clear nothing, or they strand a staged load."""
     src = _read("features/images/images-page.tsx")
     select = re.search(r"const handleModelSelect = useCallback\(\n(.*?)\n  \);", src, re.S)
     assert select, "handleModelSelect not found"
@@ -3799,10 +3477,8 @@ def test_a_download_only_pick_does_not_strand_a_staged_load():
 
 
 def test_every_optimistic_pick_hands_its_label_back_under_a_guard():
-    """quantRevert is one slot: unguarded rollbacks let a stale pick revert a newer label."""
     src = _read("features/images/images-page.tsx")
     start = src.index("const handleModelSelect = useCallback(")
-    # handleDeployAdapter rolls back a deploy, not a pick.
     pick = src[start : src.index("const handleDeployAdapter", start)]
     rollbacks = re.findall(r"if \(!started(.*?)\) \{\n\s*revertPick\(", pick, re.S)
     assert rollbacks, "no optimistic rollback found; this guard has gone stale"
@@ -3813,8 +3489,6 @@ def test_every_optimistic_pick_hands_its_label_back_under_a_guard():
 
 
 def test_a_repeated_download_only_pick_queues_one_download():
-    """Two picks of the same model planned the same files twice and downloaded every byte twice;
-    the second start could also come back "busy" against the first and be dropped silently."""
     src = " ".join(_read("features/images/images-page.tsx").split())
     assert (
         "if (queuedDownloadKeys().has(planKey(entries))) return true;" in src
@@ -3823,7 +3497,6 @@ def test_a_repeated_download_only_pick_queues_one_download():
 
 
 def test_a_download_only_pick_does_not_retire_the_pick_sequence():
-    """Download-only picks must not advance pickSeq, or an in-flight load pick is silently dropped."""
     src = _read("features/images/images-page.tsx")
     body = re.search(r"const loadOrStage = useCallback\(\n(.*?)\n  \);", src, re.S)
     assert body, "loadOrStage not found"
@@ -3833,7 +3506,6 @@ def test_a_download_only_pick_does_not_retire_the_pick_sequence():
 
 
 def test_a_download_only_pick_claims_no_label_rollback():
-    """Download-only picks must not touch quantRevert, the in-flight staged load's baseline."""
     src = _read("features/images/images-page.tsx")
     start = src.index("const handleModelSelect = useCallback(")
     pick = src[start : src.index("const handleDeployAdapter", start)]
@@ -3845,25 +3517,21 @@ def test_a_download_only_pick_claims_no_label_rollback():
 
 
 def test_a_routed_download_only_arrival_claims_nothing():
-    """Download-only ?model= arrivals claim nothing: claiming revokes a staging load's token."""
     src = _read("features/images/images-page.tsx")
     body = re.search(r"const handledRouteModel = useRef(.*?)\n  \]\);", src, re.S)
     assert body, "the routed-pick effect was not found; this guard has gone stale"
     text = body.group(1)
     assert 'const downloadOnlyPick = modelSelectionAction === "download";' in text
     assert "const token = downloadOnlyPick ? undefined : pickGuard.claim();" in text
-    # quantRevert is the staged load's slot, not this arrival's.
     assert "const revert: PickRevert | null = downloadOnlyPick" in text
 
 
 def test_a_refused_download_only_pick_leaves_the_staged_rollback_alone():
-    """Refused download-only picks must skip abandonPick, or they clear the staged load's baseline."""
     src = " ".join(_read("features/images/images-page.tsx").split())
     assert "if (!downloadOnlyPick) abandonPick();" in src
 
 
 def test_an_unresolvable_download_only_gguf_hands_nothing_back():
-    """Download-only GGUF picks that cannot resolve must not revert the staged load's baseline."""
     src = _read("features/images/images-page.tsx")
     body = re.search(r"onNotStarted: \(\) => \{\n(.*?)\n        \},", src, re.S)
     assert body, "the not-started callback was not found; this guard has gone stale"
@@ -3871,7 +3539,6 @@ def test_an_unresolvable_download_only_gguf_hands_nothing_back():
 
 
 def test_a_download_only_pick_is_allowed_while_the_page_is_busy():
-    """A Download-only pick submits no load, so refusing it while busy was a silent dead click."""
     src = _read("features/images/images-page.tsx")
     body = re.search(r"const handleModelSelect = useCallback\(\n(.*?)\n  \);", src, re.S)
     assert body, "handleModelSelect not found"
@@ -3881,7 +3548,6 @@ def test_a_download_only_pick_is_allowed_while_the_page_is_busy():
 
 
 def test_every_run_settings_gear_marks_saved_settings():
-    # A gear that opens run settings but skips savedFor saves settings the row never shows.
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     gears = [m.group(0) for m in re.finditer(r"<ModelLoadSettingsAction\b.*?/>", picker, re.S)]
     run_settings = [g for g in gears if "onConfigure(" in g or ".configure(" in g]
@@ -3891,7 +3557,6 @@ def test_every_run_settings_gear_marks_saved_settings():
 
 
 def test_a_quant_saved_before_download_still_offers_reset():
-    # The gear saves settings on a quant that is not on disk yet; such a row has no other menu.
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     gate = re.search(r"function SavedRunSettingsMenu\(.*?\n}\n", picker, re.S)
     assert gate, "the saved-only Reset menu was renamed"

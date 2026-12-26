@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Core zoo runs the unsloth_zoo suite as file shards (.github/scripts/pytest_file_shard.py): every test
-file lands in exactly one shard, every shard is in the matrix, and work that must run once per combo
-(serial reruns, the compiler.py test) runs on shard 1 only. Each shard compiles different kernels, so
-each keeps its own Inductor cache."""
+"""Every test file lands in exactly one shard; once-per-combo work runs on shard 1 only."""
 
 import importlib.util
 import subprocess

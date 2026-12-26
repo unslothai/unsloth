@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_REF_MODEL=1: full fine-tuning GRPO / RLOO keeps the frozen reference in pinned host memory
-and copies it bit for bit onto the GPU only for each reference scoring call.
-
-Declined (reference stays resident): DeepSpeed, FSDP, sync_ref_model, PEFT, multi-device or hooked
-dispatch, and non-dense / quantized / meta parameters."""
+"""UNSLOTH_OFFLOAD_REF_MODEL=1: full finetuning GRPO / RLOO keeps the reference in host memory between scorings."""
 
 from __future__ import annotations
 

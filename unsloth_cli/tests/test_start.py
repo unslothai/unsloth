@@ -5846,8 +5846,6 @@ def test_connect_explicit_key_skips_identity_check(fake_studio, monkeypatch):
 
 
 def _serve_identity(proof_for):
-    """Start a localhost HTTP server answering /api/auth/identity with
-    proof_for(nonce_bytes). Returns (base_url, shutdown)."""
     import base64
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -6590,8 +6588,6 @@ def test_http_json_raises_a_deferred_error_as_an_http_error(monkeypatch):
 
 
 def test_http_json_deferred_error_fails_like_an_http_failure(monkeypatch, capsys):
-    """With `error` set, a late failure exits 1 with the server's detail, as an early 507
-    does, via the same _fail path."""
     monkeypatch.setattr(
         start, "urlopen_no_redirect", lambda request, timeout: _padded(_DEFERRED_OOM)
     )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The -bf16 notice must not claim 16bit when a user quantization_config survives and still quantizes."""
-
 import ast
 import os
 import sys
@@ -157,8 +155,7 @@ print("PROBE_OK")
 
 
 def test_the_notice_on_a_real_bare_call():
-    """Out of process: importing unsloth patches the interpreter, and the probe
-    needs an offline environment that must not leak into the rest of the suite."""
+    """Runs out of process because importing unsloth patches the interpreter."""
     import subprocess
 
     env = dict(os.environ, PYTHONPATH = str(ROOT), HF_HUB_OFFLINE = "1")

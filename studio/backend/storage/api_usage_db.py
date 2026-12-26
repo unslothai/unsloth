@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Durable, content-free receipts for authenticated external API usage."""
-
 from __future__ import annotations
 
 import logging
@@ -19,7 +17,7 @@ from storage.studio_db import get_connection, is_sqlite_busy_error
 from utils.account_context import AccountContext, current_account, run_as
 
 
-# Aligned with the API monitor's bound; validated here too since callers can invoke directly.
+# Token bound matches the API monitor's; bounds are validated here since callers can invoke directly.
 MAX_TOKEN_COUNT = 1 << 40
 MAX_RECEIPT_ID_CHARS = 128
 MAX_SUBJECT_CHARS = 256
@@ -37,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen = True, slots = True)
 class ApiUsageReceipt:
-    """Terminal scalar usage only. Prompts, replies and credentials never enter it."""
+    """Prompts, replies and credentials never enter it."""
 
     id: str
     subject: str
@@ -83,17 +81,14 @@ def _canonical_text(value: object, limit: int) -> Optional[str]:
 
 
 def canonical_api_subject(subject: object) -> str:
-    """Stable database/cache key for an authenticated subject."""
     return _canonical_text(subject, MAX_SUBJECT_CHARS) or ""
 
 
 def canonical_api_model(model: object) -> str:
-    """Stable bounded model key that keeps long shared prefixes distinct."""
     return _canonical_text(model or "default", MAX_MODEL_CHARS) or "default"
 
 
 def _is_busy_error(exc: sqlite3.OperationalError) -> bool:
-    # One definition, in the module that owns the contended file.
     return is_sqlite_busy_error(exc)
 
 
@@ -138,7 +133,6 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
 
 
 def record_api_usage(receipt: ApiUsageReceipt) -> bool:
-    """Keyed by monitor id to dedupe repeats; invalid or zero-usage receipts are ignored."""
     if receipt.kind != "request" or receipt.via_api_key is not True:
         return False
     counts = (receipt.prompt_tokens, receipt.completion_tokens, receipt.total_tokens)
@@ -159,11 +153,10 @@ def record_api_usage(receipt: ApiUsageReceipt) -> bool:
         except sqlite3.OperationalError as exc:
             if not _is_busy_error(exc) or attempt + 1 == _WRITE_RETRIES:
                 raise
-            # Worker is the only receipt writer, so a short bounded backoff lets others finish without stalling.
             _sleep_after_busy(min(0.01 * (2**attempt), _WORKER_BUSY_RETRY_SECONDS))
 
     if inserted:
-        # Lazy import avoids making profile aggregation part of schema startup.
+        # Lazy import keeps profile aggregation out of schema startup.
         from storage.profile_stats_db import invalidate_profile_stats_cache
         invalidate_profile_stats_cache()
     return inserted
@@ -179,8 +172,6 @@ _STOP = object()
 
 
 class ApiUsageWriter:
-    """One serialized background writer for terminal API usage receipts."""
-
     def __init__(self, sink: Callable[[ApiUsageReceipt], bool] = record_api_usage):
         self._sink = sink
         self._queue: queue.Queue[object] = queue.Queue()
@@ -194,7 +185,6 @@ class ApiUsageWriter:
         self._thread.start()
 
     def submit(self, receipt: ApiUsageReceipt) -> bool:
-        """Enqueue without waiting for SQLite or running caller-controlled code."""
         with self._state_lock:
             if self._stopped:
                 return False
@@ -202,7 +192,7 @@ class ApiUsageWriter:
             return True
 
     def stop(self, timeout: float = _WORKER_DRAIN_TIMEOUT_SECONDS) -> bool:
-        """Stops intake; True once sentinel is read; on timeout, retries the head then drains."""
+        """On timeout, the writer thread keeps retrying accepted receipts."""
         with self._state_lock:
             if not self._stopped:
                 self._stopped = True
@@ -234,7 +224,7 @@ class ApiUsageWriter:
                         if not _is_busy_error(exc):
                             logger.warning("api usage receipt persistence failed", exc_info = True)
                             break
-                        # Keep the item at the head with the stop sentinel behind it so shutdown drains, not drops.
+                        # Keep the item at the head, ahead of the stop sentinel, so shutdown drains it.
                         busy_failures += 1
                         if busy_failures == 1 or busy_failures % 20 == 0:
                             logger.warning(
@@ -255,7 +245,6 @@ _writer_stopping = False
 
 
 def acquire_api_usage_writer() -> str:
-    """Lease the process writer; overlapping app lifespans share one worker."""
     global _writer
     lease = uuid.uuid4().hex
     with _writer_condition:
@@ -268,15 +257,13 @@ def acquire_api_usage_writer() -> str:
 
 
 def enqueue_api_usage(receipt: ApiUsageReceipt) -> None:
-    """Fast production monitor callback; it performs no database I/O."""
     with _writer_condition:
         if _writer is not None:
             _writer.submit(receipt)
 
 
 def release_api_usage_writer(lease: str) -> None:
-    """Drains boundedly after the last owner exits; the gate is always cleared so a successor
-    lifespan gets a fresh writer, and a timed-out daemon keeps its accepted queue"""
+    """The stopping gate is always cleared, so a successor lifespan gets a fresh writer."""
     global _writer, _writer_stopping
     writer = None
     with _writer_condition:

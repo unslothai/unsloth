@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sync_chat_messages skips rows the thread already stores unchanged.
-
-The client resends the whole thread on every run start and end, so the stored state after any
-sequence of syncs must match a sync that rewrites every accepted row.
-"""
+"""Skipping unchanged rows must leave stored state equal to a full rewrite."""
 
 import base64
 import copy
@@ -107,8 +103,6 @@ def _edit(rng: random.Random, message: dict) -> dict:
 
 
 def _ops(seed: int, steps: int) -> list[tuple]:
-    """A deterministic client session: syncs with edits, branches, prunes, duplicates, uploads deleted
-    through the Data tab, single-message saves and a dirty inventory."""
     rng = random.Random(seed)
     client: dict[str, dict] = {}
     ops: list[tuple] = []
@@ -290,7 +284,6 @@ def _thread_messages(count: int) -> list[dict]:
 
 
 def _row_write(sql: str) -> bool:
-    """A statement writing message or inventory rows (thread bump and inventory state excluded)."""
     words = " ".join(sql.split())
     return any(
         marker in words
@@ -393,7 +386,7 @@ def test_two_tabs_syncing_concurrently_keep_inventory_consistent(tmp_path, monke
         try:
             for _ in range(15):
                 studio_db.sync_chat_messages(_THREAD, copy.deepcopy(snapshot))
-        except BaseException as exc:  # surfaced below
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target = tab, args = (s,)) for s in (tab_a, tab_b)]

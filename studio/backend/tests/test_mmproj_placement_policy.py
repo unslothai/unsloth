@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Projector placement order: GPU, then CPU pin, then drop the drafter; vision off means no projector."""
-
 from __future__ import annotations
 
 import inspect
@@ -36,7 +34,7 @@ MIB = 1024 * 1024
 GIB = 1024**3
 _REAL_POPEN = subprocess.Popen
 
-# Fits at 4096 but not native: pricing residency at native length is the bug guarded here.
+# Fits at 4096 but not at native length: residency must not be priced at native length.
 NATIVE_CTX = 262144
 KV_PER_TOKEN = 64 * 1024  # 4096 ctx -> 256 MiB, NATIVE_CTX -> 16 GiB
 
@@ -77,7 +75,7 @@ def _backend(
     drafter_bytes: int = 0,
     native_ctx: int = NATIVE_CTX,
 ):
-    """Pinned fit inputs; drafter tests lower native_ctx so draft KV can't decide."""
+    """Drafter tests lower native_ctx so draft KV can't decide."""
     backend = LlamaCppBackend()
     gguf = _write_gguf(tmp_path / "model.gguf")
     mmproj = _write_gguf(tmp_path / "mmproj-F16.gguf")
@@ -104,7 +102,6 @@ def _backend(
     )
     backend._mmproj_vram_bytes = lambda _path: mmproj_bytes
     backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
-    # Only the speculative test wants a drafter; elsewhere MTP must not engage.
     backend._resolve_launch_mtp_path = lambda **_kw: str(drafter) if drafter_bytes else None
     backend._apu_ram_shortfall_message = lambda *_a, **_kw: None
     backend._amd_apu_wants_unified_memory = lambda *_a, **_kw: False
@@ -144,7 +141,7 @@ def _launch(backend, gguf, **load_kwargs):
 
     intent_kwargs = {
         "is_vision": True,
-        # Auto context (0): a pinned 4096 would hide the floor question.
+        # n_ctx 0 is Auto; a pinned 4096 would hide the floor question.
         "n_ctx": 0,
         **load_kwargs,
     }
@@ -160,7 +157,6 @@ def _launch(backend, gguf, **load_kwargs):
 
 
 def test_projector_stays_on_gpu_when_it_fits_at_the_floor(tmp_path):
-    """Shrinking context beats spilling layers; pinning the projector costs ~8.8x per image."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -172,7 +168,6 @@ def test_projector_stays_on_gpu_when_it_fits_at_the_floor(tmp_path):
 
 
 def test_projector_pinned_to_cpu_when_it_does_not_fit(tmp_path):
-    """_MMPROJ_VRAM_SAFETY alone decides the pin; --mmproj still goes out, only its offload is disabled."""
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -183,8 +178,7 @@ def test_projector_pinned_to_cpu_when_it_does_not_fit(tmp_path):
 
 
 def test_user_owns_the_placement_when_they_name_either_spelling(tmp_path):
-    """llama.cpp is last-wins on the placement pair, so an explicit
-    --mmproj-offload must not be raced by the automatic pin."""
+    """llama.cpp is last-wins, so an explicit --mmproj-offload must not be raced by the pin."""
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384)])
 
     cmd = _launch(backend, gguf, extra_args = ["--mmproj-offload"])["cmd"]
@@ -193,8 +187,7 @@ def test_user_owns_the_placement_when_they_name_either_spelling(tmp_path):
 
 
 def test_vision_switched_off_loads_no_projector_anywhere(tmp_path, monkeypatch):
-    """Not on the GPU, not on the CPU, and not through an inherited env var:
-    common/arg.cpp reads LLAMA_ARG_MMPROJ straight into params.mmproj.path."""
+    """common/arg.cpp reads LLAMA_ARG_MMPROJ straight into params.mmproj.path."""
     monkeypatch.setenv("LLAMA_ARG_MMPROJ", "/ambient/mmproj.gguf")
     monkeypatch.setenv("LLAMA_ARG_MMPROJ_URL", "https://example.invalid/mmproj.gguf")
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
@@ -252,8 +245,7 @@ def test_hub_projector_prefetch(tmp_path, monkeypatch, vision_off, capabilities,
     ],
 )
 def test_shared_memory_pools_are_not_charged_as_discrete(tmp_path, memory, label):
-    """Apple Silicon enumerates no GPU, and an APU or iGPU reports system RAM as free VRAM with
-    total 0; moving the encoder within one pool frees nothing, so these must not pin."""
+    """APUs and iGPUs report system RAM as free VRAM with total 0."""
     backend, gguf = _backend(tmp_path, memory = memory)
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -283,7 +275,6 @@ def _launch_with_drafter(backend, gguf, tmp_path):
 
 
 def test_the_projector_is_pinned_before_the_drafter_is_dropped(tmp_path):
-    """Pin the projector before dropping the drafter, since per-image cost is cheaper to concede."""
     backend, gguf = _drafter_backend(tmp_path, [(0, 12_470, 24_000)])
 
     cmd = _launch_with_drafter(backend, gguf, tmp_path)
@@ -293,8 +284,7 @@ def test_the_projector_is_pinned_before_the_drafter_is_dropped(tmp_path):
 
 
 def test_both_are_given_up_when_pinning_alone_is_not_enough(tmp_path):
-    """The drafter is dropped only after the projector is pinned and the load still does not fit:
-    8200 MiB budget against about 9250 for model plus drafter."""
+    """8200 MiB budget against about 9250 for model plus drafter."""
     backend, gguf = _drafter_backend(tmp_path, [(0, 8_692, 16_384)])
 
     cmd = _launch_with_drafter(backend, gguf, tmp_path)
@@ -304,7 +294,6 @@ def test_both_are_given_up_when_pinning_alone_is_not_enough(tmp_path):
 
 
 def test_the_drafters_vram_is_part_of_the_pin_decision(tmp_path):
-    """The pin runs with the drafter live, so its VRAM must be charged or the predicate is wrong."""
     memory = [(0, 12_000, 24_000)]
 
     with_drafter, gguf = _drafter_backend(tmp_path, memory)
@@ -330,7 +319,7 @@ def test_the_drafters_vram_is_part_of_the_pin_decision(tmp_path):
 def test_load_and_status_both_report_the_vision_toggle(
     tmp_path, is_vision, disable_vision, expect_disabled, expect_by_user
 ):
-    """Both fields must be on both responses; a missing one makes ?? false reseed the switch off."""
+    """A missing field on either response makes ?? false reseed the switch off."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
     _launch(backend, gguf, is_vision = is_vision, disable_vision = disable_vision)
 
@@ -348,8 +337,6 @@ def test_load_and_status_both_report_the_vision_toggle(
 
 
 def test_the_training_guard_does_not_charge_a_projector_the_load_will_not_open(tmp_path):
-    """Used on constrained machines, where this guard bites: charging VRAM the load never takes
-    would refuse a chat load over memory the user just freed."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     mmproj = tmp_path / "mmproj-F16.gguf"
@@ -374,7 +361,6 @@ def test_the_training_guard_does_not_charge_a_projector_the_load_will_not_open(t
 
 
 def test_the_training_guard_forwards_the_switch_to_its_estimator(tmp_path):
-    """Asserts the switch reaches the estimator keyword, not the verdict, so only wiring is tested."""
     seen = {}
 
     def capture(_config, **kwargs):
@@ -428,7 +414,7 @@ def test_the_training_guard_forwards_the_switch_to_its_estimator(tmp_path):
 def test_the_vision_switch_does_not_take_audio_only_projectors_away(
     tmp_path, has_audio, accepts_image, projector_expected, label
 ):
-    """Audio-only projectors (ultravox, Voxtral, Qwen3-ASR) are kept, since dropping one frees no VRAM."""
+    """Audio-only projectors are kept, since dropping one frees no VRAM."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (has_audio, accepts_image)):
         cmd = _launch(backend, gguf, disable_vision = True)["cmd"]
@@ -459,8 +445,6 @@ _TOPOLOGIES = [
 def test_the_platform_and_gpu_matrix_pins_only_where_memory_is_discrete(
     tmp_path, memory, expect_pin, label
 ):
-    """Moving the encoder out of a shared pool frees nothing, so only discrete memory is charged;
-    APUs, iGPUs and virtualised Metal report system RAM as VRAM."""
     backend, gguf = _backend(tmp_path, memory = memory)
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -477,8 +461,6 @@ def test_the_platform_and_gpu_matrix_pins_only_where_memory_is_discrete(
     ],
 )
 def test_a_heterogeneous_pair_is_ranked_before_the_projector_is_charged(tmp_path, memory, label):
-    """Enumeration order must not decide placement: the same two cards in either order must give the
-    same answer, or the pin reads the device list, not memory."""
     backend, gguf = _backend(tmp_path, memory = memory)
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -488,7 +470,7 @@ def test_a_heterogeneous_pair_is_ranked_before_the_projector_is_charged(tmp_path
 
 
 def test_a_remembered_mmproj_auto_does_not_survive_the_vision_switch(tmp_path):
-    """--mmproj-auto survives suppressing --mmproj and env, so the disable flag must come after extras."""
+    """--mmproj-auto survives dropping --mmproj and env, so the disable flag must follow extras."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
     cmd = _launch(backend, gguf, disable_vision = True, extra_args = ["--mmproj-auto"])["cmd"]
@@ -498,8 +480,6 @@ def test_a_remembered_mmproj_auto_does_not_survive_the_vision_switch(tmp_path):
 
 
 def test_an_audio_only_projector_is_not_taken_away_by_the_auto_override(tmp_path):
-    """The override exists to stop a projector coming back. An audio-only one is kept
-    on purpose, so --no-mmproj-auto must not follow it out the door."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, False)):
         cmd = _launch(backend, gguf, disable_vision = True, extra_args = ["--mmproj-auto"])["cmd"]
@@ -509,9 +489,7 @@ def test_an_audio_only_projector_is_not_taken_away_by_the_auto_override(tmp_path
 
 
 def test_an_audio_only_projector_does_not_blame_the_switch_for_images(tmp_path):
-    """vision_disabled_by_user drives the composer's "you turned it off" message, so
-    on a model with no image encoder it would promise a capability that turning the
-    switch back on cannot deliver."""
+    """vision_disabled_by_user drives the composer's "you turned it off" message."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, False)):
         _launch(backend, gguf, disable_vision = True)
@@ -521,7 +499,6 @@ def test_an_audio_only_projector_does_not_blame_the_switch_for_images(tmp_path):
 
 
 def test_the_training_guard_still_charges_an_audio_only_projector(tmp_path):
-    """Audio-only projectors are still charged: the loader keeps them, and under-charging over-admits."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     mmproj = tmp_path / "mmproj-F16.gguf"
@@ -549,7 +526,7 @@ def test_the_training_guard_still_charges_an_audio_only_projector(tmp_path):
 
 
 def test_the_download_interlock_is_not_relaxed_by_the_vision_switch(tmp_path):
-    """Interlock mirrors the download gate, not the switch: a vision-off load must still get the 409."""
+    """The download interlock mirrors the download gate, so a vision-off load must still get 409."""
     from core.inference.llama_cpp import GgufLoadIntent, _with_gguf_load_marker
 
     seen = {}
@@ -592,9 +569,6 @@ def test_the_download_interlock_is_not_relaxed_by_the_vision_switch(tmp_path):
 
 
 def test_a_user_pinned_projector_is_not_charged_against_vram(tmp_path):
-    """--no-mmproj-offload puts the projector in host RAM, so its bytes are not on
-    the card. Charging them anyway shrank the context and spilled layers to make
-    room for VRAM nothing occupies, which is worse placement than Unsloth's own."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
     cmd = _launch(backend, gguf, extra_args = ["--no-mmproj-offload"])["cmd"]
@@ -605,9 +579,6 @@ def test_a_user_pinned_projector_is_not_charged_against_vram(tmp_path):
 
 
 def test_a_user_demanding_gpu_offload_still_pays_for_it(tmp_path):
-    """The mirror: --mmproj-offload asks for the projector ON the card, so its bytes
-    stay in the budget and the context shrinks to fit them. Resolving the value is
-    what separates this from the case above; merely detecting ownership cannot."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
     cmd = _launch(backend, gguf, extra_args = ["--mmproj-offload"])["cmd"]
@@ -617,7 +588,6 @@ def test_a_user_demanding_gpu_offload_still_pays_for_it(tmp_path):
 
 
 def test_the_last_placement_spelling_is_what_gets_budgeted(tmp_path):
-    """llama.cpp keeps the last of the pair, so a list ending in disable budgets as disabled."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
     cmd = _launch(
@@ -630,7 +600,6 @@ def test_the_last_placement_spelling_is_what_gets_budgeted(tmp_path):
 
 
 def test_the_projector_probe_agrees_with_the_layer_loop_it_gates(tmp_path):
-    """Probe and layer loop must agree: the projector stays on GPU only if every model layer is placed."""
     backend, gguf = _backend(
         tmp_path,
         memory = [(0, 6_000, 8_192), (1, 6_000, 8_192)],
@@ -648,7 +617,6 @@ def test_the_projector_probe_agrees_with_the_layer_loop_it_gates(tmp_path):
 
 
 def test_a_remote_projector_of_unknown_kind_is_charged_to_the_guard(tmp_path):
-    """A remote projector of unknown kind is charged, since under-charging admits loads that need VRAM."""
     seen = {}
 
     def fake_companions(repo, *, hf_token, include_mmproj, **kw):
@@ -680,7 +648,7 @@ def test_a_remote_projector_of_unknown_kind_is_charged_to_the_guard(tmp_path):
 
 
 def test_the_training_guard_charges_a_hand_added_repo_root_projector(tmp_path):
-    """A hand-added projector is charged though the listing cannot see it."""
+    """The listing cannot see a hand-added projector."""
     projector = tmp_path / "mmproj-F16.gguf"
     projector.write_bytes(b"\x00" * (3 * MIB))
     seen = {}
@@ -734,7 +702,6 @@ def test_the_training_guard_charges_a_hand_added_repo_root_projector(tmp_path):
 def test_the_guard_asks_the_local_projector_whether_the_launch_opens_it(
     tmp_path, kwargs, accepts_image, charged, label
 ):
-    """A local projector the Vision switch suppresses is not charged."""
     projector = tmp_path / "mmproj-F16.gguf"
     projector.write_bytes(b"\x00" * (3 * MIB))
     seen = {}
@@ -778,7 +745,6 @@ def test_the_guard_asks_the_local_projector_whether_the_launch_opens_it(
 
 
 def test_gpu_ownership_reads_the_remote_configs_own_projector(tmp_path):
-    """A suppressed local image tower does not claim the GPU."""
     projector = tmp_path / "mmproj-F16.gguf"
     projector.write_bytes(b"\x00" * MIB)
     config = SimpleNamespace(
@@ -806,8 +772,6 @@ def _ambient_mmproj(tmp_path, monkeypatch):
 
 
 def test_the_vision_switch_does_not_record_an_inherited_audio_encoder(tmp_path, monkeypatch):
-    """Don't record audio from an inherited LLAMA_ARG_MMPROJ the switch scrubs, or the composer
-    offers it."""
     backend, gguf = _ambient_mmproj(tmp_path, monkeypatch)
 
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, True)):
@@ -818,7 +782,6 @@ def test_the_vision_switch_does_not_record_an_inherited_audio_encoder(tmp_path, 
 
 
 def test_the_vision_switch_keeps_an_inherited_audio_only_encoder(tmp_path, monkeypatch):
-    """Audio-only inherited projectors (ultravox, Voxtral, Qwen3-ASR) stay: scrubbing them frees no VRAM."""
     backend, gguf = _ambient_mmproj(tmp_path, monkeypatch)
 
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, False)):
@@ -832,7 +795,6 @@ def test_the_vision_switch_keeps_an_inherited_audio_only_encoder(tmp_path, monke
 
 
 def test_an_inherited_projector_that_reads_images_still_goes(tmp_path, monkeypatch):
-    """Keep only readable audio-only projectors; image-capable ones are what the switch drops."""
     backend, gguf = _ambient_mmproj(tmp_path, monkeypatch)
 
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (False, True)):
@@ -853,7 +815,6 @@ def test_a_diffusion_runtime_is_not_torn_down_over_the_vision_switch(tmp_path):
     backend._is_diffusion = True
     backend._disable_vision = False
     backend._gguf_path = str(tmp_path / "diffusion.gguf")
-    # Enough state for the comparison under test to be reached.
     backend._requested_n_ctx = 4096
     backend._cache_type_kv = None
 
@@ -870,7 +831,6 @@ def test_a_diffusion_runtime_is_not_torn_down_over_the_vision_switch(tmp_path):
 
 
 def test_an_advanced_argument_that_drops_the_projector_is_not_blamed_on_the_switch(tmp_path):
-    """--no-mmproj in extras suppresses the projector by argument, so the switch is not to blame."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
     _launch(backend, gguf, disable_vision = True, extra_args = ["--no-mmproj"])
@@ -880,7 +840,6 @@ def test_an_advanced_argument_that_drops_the_projector_is_not_blamed_on_the_swit
 
 
 def test_a_projector_the_resolve_rejected_is_not_blamed_on_the_switch(tmp_path):
-    """A None launch path is not the switch's doing; only a projector the switch itself dropped counts."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
     backend._resolve_launch_mmproj_path = lambda **_kw: None
 
@@ -891,7 +850,6 @@ def test_a_projector_the_resolve_rejected_is_not_blamed_on_the_switch(tmp_path):
 
 
 def test_an_explicit_context_is_priced_at_the_length_it_asked_for(tmp_path):
-    """An explicit context is honored verbatim, so it is priced at that length, not the floor."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
 
     cmd = _launch(backend, gguf, n_ctx = 65536)["cmd"]
@@ -903,7 +861,6 @@ def test_an_explicit_context_is_priced_at_the_length_it_asked_for(tmp_path):
 
 
 def test_an_explicit_context_that_fits_with_the_projector_keeps_it_on_the_gpu(tmp_path):
-    """A small explicit context that fits keeps the projector on GPU; pinning buys nothing there."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
 
     cmd = _launch(backend, gguf, n_ctx = 8192)["cmd"]
@@ -915,7 +872,7 @@ def test_an_explicit_context_that_fits_with_the_projector_keeps_it_on_the_gpu(tm
 
 
 def test_an_environment_owned_placement_is_not_reversed_by_the_pin(tmp_path, monkeypatch):
-    """Env applies before argv, so a user-set LLAMA_ARG_MMPROJ_OFFLOAD must not be reversed by the pin."""
+    """Env applies before argv, so the pin must not reverse a user-set env placement."""
     monkeypatch.setenv("LLAMA_ARG_MMPROJ_OFFLOAD", "1")
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384)])
 
@@ -926,9 +883,6 @@ def test_an_environment_owned_placement_is_not_reversed_by_the_pin(tmp_path, mon
 
 
 def test_an_environment_pinned_projector_is_not_charged_against_vram(tmp_path, monkeypatch):
-    """The mirror of the flag case: LLAMA_ARG_MMPROJ_OFFLOAD=0 puts the projector in
-    host RAM just as --no-mmproj-offload does, so budgeting its bytes shrinks the
-    context for VRAM nothing occupies."""
     monkeypatch.setenv("LLAMA_ARG_MMPROJ_OFFLOAD", "0")
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
@@ -940,8 +894,7 @@ def test_an_environment_pinned_projector_is_not_charged_against_vram(tmp_path, m
 
 
 def test_the_negative_environment_spelling_pins_on_presence_alone(tmp_path, monkeypatch):
-    """get_value_from_env checks LLAMA_ARG_NO_ first and forces falsey on any non-null getenv, so an
-    empty value still pins; other reads charge VRAM the child never allocates."""
+    """arg.cpp checks LLAMA_ARG_NO_ first; any set value, even empty, forces falsey."""
     monkeypatch.setenv("LLAMA_ARG_NO_MMPROJ_OFFLOAD", "")
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
 
@@ -969,14 +922,11 @@ def test_the_negative_environment_spelling_pins_on_presence_alone(tmp_path, monk
     ],
 )
 def test_the_resolved_placement_follows_arg_cpps_own_precedence(extras, env, expected):
-    """Environment is read first and argv overrides it; the negative spelling short-circuits on
-    presence. Otherwise Unsloth budgets for a placement the child does not run."""
     assert _resolved_mmproj_offload(extras, env) is expected
 
 
 def test_an_unparseable_environment_value_is_still_the_callers_placement(tmp_path, monkeypatch):
-    """No side to budget, but the variable is set, so Unsloth must not add its own flag:
-    common_params_parse throws and the load fails naming the caller's variable."""
+    """Unsloth adds no flag, so common_params_parse fails naming the caller's variable."""
     monkeypatch.setenv("LLAMA_ARG_MMPROJ_OFFLOAD", "yes")
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384)])
 
@@ -986,7 +936,6 @@ def test_an_unparseable_environment_value_is_still_the_callers_placement(tmp_pat
 
 
 def test_an_explicit_context_too_large_for_either_still_gives_the_projector_up_first(tmp_path):
-    """Even with the projector in host RAM the fit spills layers, so the projector is given up first."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
 
     cmd = _launch(backend, gguf, n_ctx = 131072)["cmd"]
@@ -997,7 +946,7 @@ def test_an_explicit_context_too_large_for_either_still_gives_the_projector_up_f
 
 
 # Context-compute buffer: linear in ctx, _CTX_COMPUTE_SPLIT_MULT larger per device when split.
-_CC_PER_TOKEN = 1536  # 6 MiB at 4096, the rate the bundled estimator produces
+_CC_PER_TOKEN = 1536  # 6 MiB at 4096 ctx
 
 
 def _split_rate_backend(tmp_path, *, memory, **kwargs):
@@ -1011,7 +960,6 @@ def _split_rate_backend(tmp_path, *, memory, **kwargs):
 
 
 def test_the_probe_prices_an_explicit_context_the_way_the_split_placement_does(tmp_path):
-    """Explicit context prices the compute buffer per device across two cards, as split does."""
     backend, gguf = _split_rate_backend(tmp_path, memory = [(0, 7_200, 8_200), (1, 7_200, 8_200)])
 
     cmd = _launch(backend, gguf, n_ctx = 65536)["cmd"]
@@ -1023,9 +971,7 @@ def test_the_probe_prices_an_explicit_context_the_way_the_split_placement_does(t
 
 
 def test_a_single_card_explicit_load_is_untouched_by_the_split_rate(tmp_path):
-    """No split, no replication, so the split-aware selector must reach the same
-    answer the plain one did. Guards the tightening from leaking onto one-GPU loads,
-    where `_select_gpus_split_aware` returns before its retry."""
+    """On one GPU, _select_gpus_split_aware returns before its retry."""
     backend, gguf = _split_rate_backend(tmp_path, memory = [(0, 12_000, 24_000)])
 
     cmd = _launch(backend, gguf, n_ctx = 8192)["cmd"]
@@ -1036,7 +982,6 @@ def test_a_single_card_explicit_load_is_untouched_by_the_split_rate(tmp_path):
 
 
 def test_auto_is_priced_at_the_split_rate_too_but_still_at_the_floor(tmp_path):
-    """Auto uses the split rate too; the floor keeps it honest, which shrinking cannot rescue."""
     backend, gguf = _split_rate_backend(tmp_path, memory = [(0, 4_900, 5_900), (1, 4_900, 5_900)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -1046,8 +991,6 @@ def test_auto_is_priced_at_the_split_rate_too_but_still_at_the_floor(tmp_path):
 
 
 def test_auto_still_leaves_a_roomy_split_alone(tmp_path):
-    """The floor stops the split rate becoming a blanket pin: with room at 4096 the projector stays
-    on GPU and Auto pays for the native context in context, as on one card."""
     backend, gguf = _split_rate_backend(tmp_path, memory = [(0, 12_000, 16_000), (1, 12_000, 16_000)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -1057,7 +1000,6 @@ def test_auto_still_leaves_a_roomy_split_alone(tmp_path):
 
 
 def test_the_probe_reserves_the_compute_buffer_on_every_split_device(tmp_path):
-    """Compute buffer counts per device as well as in the total, or an unfit split is accepted."""
     backend, gguf = _split_rate_backend(tmp_path, memory = [(0, 6_000, 7_000), (1, 6_000, 7_000)])
 
     cmd = _launch(backend, gguf, n_ctx = 32768)["cmd"]
@@ -1069,7 +1011,6 @@ def test_the_probe_reserves_the_compute_buffer_on_every_split_device(tmp_path):
 
 
 def test_the_predicted_pin_is_reported_through_both_responses(tmp_path):
-    """A projector moved to host RAM by the fit must be reported on the startup-recovery pin's channel."""
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384)])
     cmd = _launch(backend, gguf)["cmd"]
 
@@ -1086,8 +1027,6 @@ def test_the_predicted_pin_is_reported_through_both_responses(tmp_path):
 
 
 def test_a_load_that_keeps_the_projector_on_the_gpu_reports_nothing(tmp_path):
-    """The control: the reason is a report of something that happened, so a load that
-    never moved the projector must leave it None rather than always claiming CPU."""
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
     cmd = _launch(backend, gguf)["cmd"]
 
@@ -1109,7 +1048,6 @@ def test_a_load_that_keeps_the_projector_on_the_gpu_reports_nothing(tmp_path):
     ],
 )
 def test_the_recovery_retry_sees_every_environment_pin(env, expected_retry):
-    """A projector the environment already pinned to CPU gets no retry; re-pinning changes nothing."""
     cmd = ["llama-server", "-m", "/cache/model.gguf", "--mmproj", "/cache/mmproj.gguf"]
     retry = LlamaCppBackend._with_mmproj_offload_disabled(cmd, env)
 
@@ -1119,7 +1057,7 @@ def test_the_recovery_retry_sees_every_environment_pin(env, expected_retry):
 
 
 def test_the_speculative_reserve_is_normalized_before_anything_prices_it(tmp_path):
-    """Normalize CPU drafters before the projector probe prices the reserve; _mtp_bytes reads it lazily."""
+    """_mtp_bytes reads the reserve lazily, so normalize CPU drafters before the projector probe."""
     source = Path(inspect.getsourcefile(LlamaCppBackend)).read_text()
     normalize_at = source.index("if _draft_cpu_no_embedded and mtp_overhead_fn is not None:")
     probe_at = source.index("_mm_mtp_on_gpu = _mtp_will_engage and not _draft_cpu_no_embedded")
@@ -1129,7 +1067,7 @@ def test_the_speculative_reserve_is_normalized_before_anything_prices_it(tmp_pat
 
 
 def test_a_shared_device_beside_a_discrete_one_does_not_veto_the_pin(tmp_path):
-    """A shared device with total 0 beside a discrete card must not veto the projector pin."""
+    """A shared device reports total 0."""
     backend, gguf = _backend(tmp_path, memory = [(0, 8_692, 16_384), (1, 7_600, 0)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -1139,8 +1077,7 @@ def test_a_shared_device_beside_a_discrete_one_does_not_veto_the_pin(tmp_path):
 
 
 def test_a_host_that_is_only_shared_memory_still_never_pins(tmp_path):
-    """With no budgeted device anywhere, moving the projector frees nothing yet costs 8.8x per
-    image; this holds after the mixed-host relaxation."""
+    """Pinning on a shared-only host frees nothing yet costs 8.8x per image."""
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 0), (1, 7_600, 0)])
 
     cmd = _launch(backend, gguf)["cmd"]
@@ -1150,7 +1087,7 @@ def test_a_host_that_is_only_shared_memory_still_never_pins(tmp_path):
 
 
 def test_a_user_pinned_projector_still_costs_a_shared_pool(tmp_path):
-    """On a shared APU pool, --no-mmproj-offload frees nothing, so the projector still costs the pool."""
+    """On a shared APU pool, --no-mmproj-offload frees nothing, so the projector still costs it."""
     memory = [(0, 9_000, 0)]
 
     backend, gguf = _backend(tmp_path, memory = memory)
@@ -1165,7 +1102,7 @@ def test_a_user_pinned_projector_still_costs_a_shared_pool(tmp_path):
 
 
 def test_a_pinned_projector_costs_the_shared_pool_beside_a_discrete_card(tmp_path):
-    """Fit prefixes can start at a shared pool, so that pool must still be charged the pinned projector."""
+    """Fit prefixes can start at a shared pool, so it must be charged the pinned projector."""
     memory = [(0, 9_000, 0), (1, 100, 16_384)]
 
     backend, gguf = _backend(tmp_path, memory = memory)
@@ -1192,7 +1129,7 @@ def _estimator_config(model_path, mmproj_path = None):
 
 
 def test_the_guard_charges_a_projector_only_the_environment_names(tmp_path, monkeypatch):
-    """An inherited LLAMA_ARG_MMPROJ stays GPU-resident with Vision off, so the guard must charge it."""
+    """An inherited LLAMA_ARG_MMPROJ still loads with Vision off."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     ambient = tmp_path / "ambient-mmproj.gguf"
@@ -1213,8 +1150,7 @@ def test_the_guard_charges_a_projector_only_the_environment_names(tmp_path, monk
 
 
 def test_studios_own_projector_outranks_the_inherited_one_in_the_estimate(tmp_path, monkeypatch):
-    """argv beats the environment (arg.cpp applies set_env first), so exactly one projector loads;
-    charging both billed one file twice and refused loads that fit."""
+    """argv beats the environment (arg.cpp applies set_env first), so only one projector loads."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     resolved = tmp_path / "mmproj-F16.gguf"
@@ -1231,7 +1167,6 @@ def test_studios_own_projector_outranks_the_inherited_one_in_the_estimate(tmp_pa
 
 
 def test_a_suppressed_image_projector_hands_the_budget_to_the_inherited_one(tmp_path, monkeypatch):
-    """Suppressing the image projector leaves the inherited LLAMA_ARG_MMPROJ loading, so charge it."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     configured = tmp_path / "mmproj-F16.gguf"
@@ -1260,7 +1195,7 @@ def test_a_suppressed_image_projector_hands_the_budget_to_the_inherited_one(tmp_
 
 
 def test_the_extras_opt_out_does_not_excuse_an_inherited_projector(tmp_path, monkeypatch):
-    """The load gates on mmproj.path, not no_mmproj, so --no-mmproj does not excuse an inherited file."""
+    """The load gates on mmproj.path, not no_mmproj, so --no-mmproj keeps an inherited file."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     ambient = tmp_path / "ambient-mmproj.gguf"
@@ -1276,7 +1211,6 @@ def test_the_extras_opt_out_does_not_excuse_an_inherited_projector(tmp_path, mon
 
 
 def test_the_extras_opt_out_moves_the_charge_to_the_inherited_projector(tmp_path, monkeypatch):
-    """--no-mmproj skips the configured projector but not an inherited path, so charge that one instead."""
     model = tmp_path / "model.gguf"
     model.write_bytes(b"\x00" * (4 * MIB))
     configured = tmp_path / "mmproj-F16.gguf"
@@ -1306,7 +1240,7 @@ def _paravirtual(monkeypatch):
 
 
 def test_a_virtualised_metal_device_does_not_keep_the_inherited_projector(tmp_path, monkeypatch):
-    """A virtualised Metal device scrubs both projector env vars after the switch, so none survives."""
+    """A virtualised Metal device scrubs both projector env vars."""
     ambient = tmp_path / "ambient-mmproj.gguf"
     ambient.write_bytes(b"\x00" * (1 * MIB))
     monkeypatch.setenv("LLAMA_ARG_MMPROJ", str(ambient))
@@ -1323,8 +1257,6 @@ def test_a_virtualised_metal_device_does_not_keep_the_inherited_projector(tmp_pa
 
 
 def test_dropping_an_inherited_image_projector_points_at_the_switch(tmp_path, monkeypatch):
-    """Turning Vision back on restores an inherited image projector, so the composer
-    must name the switch rather than send the user hunting for a valid mmproj."""
     ambient = tmp_path / "ambient-mmproj.gguf"
     ambient.write_bytes(b"\x00" * (1 * MIB))
     monkeypatch.setenv("LLAMA_ARG_MMPROJ", str(ambient))
@@ -1338,8 +1270,6 @@ def test_dropping_an_inherited_image_projector_points_at_the_switch(tmp_path, mo
 
 
 def test_a_stale_inherited_path_does_not_blame_the_switch(tmp_path, monkeypatch):
-    """A path that names no file drops nothing, so turning Vision back on changes
-    nothing either. Blaming the switch there points at a control that cannot help."""
     monkeypatch.setenv("LLAMA_ARG_MMPROJ", str(tmp_path / "not-on-disk.gguf"))
     backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
     backend._resolve_launch_mmproj_path = lambda **_kw: None
@@ -1350,7 +1280,6 @@ def test_a_stale_inherited_path_does_not_blame_the_switch(tmp_path, monkeypatch)
 
 
 def test_a_cpu_recovery_records_the_vision_state_it_launched_with(tmp_path):
-    """CPU recovery must record the Vision state it launched with, or unchanged disable_vision reloads."""
     backend = LlamaCppBackend()
     backend._disable_vision = False
     backend._vision_disabled_by_user = False
@@ -1375,8 +1304,7 @@ def test_a_cpu_recovery_records_the_vision_state_it_launched_with(tmp_path):
 
 
 def test_both_cpu_recovery_call_sites_pass_the_vision_state(tmp_path):
-    """Two call sites reach the helper, one on the common path, so a keyword on only one is a silent
-    half-fix; source-checked since the other needs a replay crash."""
+    """Source-checked because the second call site needs a replay crash to reach."""
     source = inspect.getsource(LlamaCppBackend.load_model)
     calls = source.count("self._apply_cpu_fallback_state(")
     assert calls == 2, f"expected 2 recovery call sites, found {calls}"
@@ -1392,19 +1320,18 @@ def test_both_cpu_recovery_call_sites_pass_the_vision_state(tmp_path):
 def test_a_tensor_load_downgraded_to_layer_split_still_gives_the_projector_up(
     tmp_path, cache_type_kv
 ):
-    """A tensor load downgraded to layer split must apply the projector probe, moving the encoder to CPU."""
     backend, gguf = _backend(tmp_path, memory = [(0, 4_400, 8_192), (1, 4_400, 8_192)])
 
     cmd = _launch(backend, gguf, tensor_parallel = True, cache_type_kv = cache_type_kv)["cmd"]
 
-    # Reachable only via deferred application: tensor_parallel skips the probe-site verdict.
+    # Only deferred application gets here: tensor_parallel skips the probe-site verdict.
     assert "--no-mmproj-offload" in cmd
     assert "--mmproj" in cmd
     assert cmd[cmd.index("--fit") + 1] == "off"
 
 
 def test_a_surviving_tensor_load_keeps_its_projector(tmp_path):
-    """A surviving tensor load keeps its projector: layer-split probe numbers do not apply to it."""
+    """Layer-split probe numbers do not apply to a tensor load."""
     backend, gguf = _backend(tmp_path, memory = [(0, 4_800, 16_384), (1, 4_800, 16_384)])
 
     cmd = _launch(backend, gguf, tensor_parallel = True)["cmd"]
@@ -1414,7 +1341,6 @@ def test_a_surviving_tensor_load_keeps_its_projector(tmp_path):
 
 
 def test_a_gpu_drafter_holds_the_deferred_pin_back(tmp_path):
-    """A GPU drafter defers the projector pin: pinning first pays the encoder and still reaches --fit on."""
     backend, gguf = _drafter_backend(tmp_path, [(0, 4_400, 8_192), (1, 4_400, 8_192)])
 
     cmd = _launch(
@@ -1430,8 +1356,7 @@ def test_a_gpu_drafter_holds_the_deferred_pin_back(tmp_path):
 
 
 def test_an_unloadable_drafter_is_not_charged_before_it_is_dropped(tmp_path):
-    """Judged after the fit, the drafter's 2 GiB would push model + drafter + projector
-    past this 10550 MiB budget and pin the projector for a file that is dropped anyway."""
+    """The drafter's 2 GiB would overflow this 10550 MiB budget, but it is dropped anyway."""
     backend, gguf = _drafter_backend(tmp_path, [(0, 12_470, 24_000)])
     _write_drafter_gguf(tmp_path / "mtp.gguf", with_token_embd = False)
     del backend._resolve_launch_mtp_path
@@ -1827,7 +1752,6 @@ def test_inherited_owner_paths_get_the_same_managed_check(monkeypatch, tmp_path)
 
 
 def test_sycl_build_beside_an_nvidia_card_is_not_planned_against_it(tmp_path, monkeypatch):
-    """A SYCL Arc build beside an NVIDIA card must not be planned against nvidia-smi's 12 GB."""
     import sys
 
     from utils.hardware import gpu_query, mig, nvidia

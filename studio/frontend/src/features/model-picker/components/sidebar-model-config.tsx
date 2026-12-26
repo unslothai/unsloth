@@ -28,7 +28,7 @@ interface SidebarModelConfigProps {
   onReload: (config: PerModelConfig) => void;
 }
 
-// Memoized: the chat page re-renders it on every event, even with the panel collapsed.
+// The chat page re-renders on every event.
 export const SidebarModelConfig = memo(function SidebarModelConfig({
   modelId,
   ggufVariant,
@@ -72,7 +72,7 @@ interface SidebarFailedLoadConfigProps {
   onLoad: (config: PerModelConfig, isDiffusion?: boolean) => void;
 }
 
-// Keyed as the resident panel keys this model, so edits here save to its settings.
+// Keyed like the resident panel, so edits save to its settings.
 export const SidebarFailedLoadConfig = memo(function SidebarFailedLoadConfig({
   id,
   displayName,
@@ -83,7 +83,7 @@ export const SidebarFailedLoadConfig = memo(function SidebarFailedLoadConfig({
     const keyed = settingsKeyedPick(id, meta);
     return modelConfigTarget(keyed.id, keyed.meta, displayName);
   }, [id, meta, displayName]);
-  // Seeded as the loader seeds it; a bare snapshot is already keyed by repo, and resolving it would migrate records.
+  // Resolving a bare repo snapshot would migrate records.
   const initialConfig = useMemo(() => {
     if (cachedRepoConfigId(id, meta.ggufVariant)) {
       return null;

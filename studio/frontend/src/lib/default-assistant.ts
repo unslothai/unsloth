@@ -7,7 +7,7 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
 import type { RouterHistory } from "@tanstack/react-router";
 
-// Read directly, so the shell loads the characters feature only when New chat opens an assistant.
+// Avoids loading the characters feature.
 const ASSISTANT_PREFERENCES_KEY = "unsloth_assistant_preferences";
 
 function defaultAssistantId(): string | null {
@@ -20,7 +20,6 @@ function defaultAssistantId(): string | null {
   }
 }
 
-/** Replaces the page with itself, so one with unsaved changes asks before anything is created. */
 function onceFreeToLeave(history: RouterHistory, go: () => void): void {
   const leave = createNavigationNonce();
   const stop = history.subscribe(({ location }) => {
@@ -30,7 +29,7 @@ function onceFreeToLeave(history: RouterHistory, go: () => void): void {
   history.replace(history.location.href, { ...history.location.state, leave } as typeof history.location.state);
 }
 
-/** The callbacks navigate with `ignoreBlocker`: the page has already been asked. */
+/** Callbacks must pass `ignoreBlocker`. */
 export function newChatAsDefaultAssistant(
   history: RouterHistory,
   openThread: (threadId: string) => void,

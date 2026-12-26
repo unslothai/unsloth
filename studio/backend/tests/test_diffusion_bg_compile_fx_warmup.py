@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The background compile must not run inductor's first fx trace while a render calls modules on another thread.
-
-``InterpreterShim._dummy_gm()`` is a cached ``torch.fx.symbolic_trace``: while it traces, ``nn.Module.__call__`` is
-patched process-wide, so a module called on the render thread at that moment goes through the tracer and fails.
-The race is made deterministic by holding the trace open (a blocking ``identity``) until the render ran. CPU only."""
+"""The compile thread's first fx trace must not run while a render calls modules on another thread."""
 
 from __future__ import annotations
 
@@ -45,7 +41,7 @@ def _job_whose_compile_builds_the_shim():
 
     def run() -> None:
         try:
-            loop_body.InterpreterShim._dummy_gm()  # what inductor's lowering does on the compile thread
+            loop_body.InterpreterShim._dummy_gm()
         finally:
             done.set()
 
@@ -61,7 +57,7 @@ def test_render_during_first_fx_trace_is_not_hijacked(monkeypatch):
     real_identity = loop_body.identity
 
     def blocking_identity(x):
-        # Traced on the compile thread: hold the nn.Module patch open until the render ran.
+        # Holds the trace open until the main-thread render has run.
         if threading.current_thread() is not main:
             inside.set()
             rendered.wait(10)
@@ -73,7 +69,7 @@ def test_render_during_first_fx_trace_is_not_hijacked(monkeypatch):
     while not (inside.is_set() or done.is_set()):
         inside.wait(0.01)
     try:
-        out = torch.nn.Linear(2, 2)(torch.ones(1, 2))  # the render, on the main thread
+        out = torch.nn.Linear(2, 2)(torch.ones(1, 2))
     finally:
         rendered.set()
         job._thread.join(10)

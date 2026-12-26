@@ -31,10 +31,7 @@ export interface StagedDownloadEntry {
   bytes: number;
   ggufFilename?: string | null;
   checkpoint?: boolean;
-  /** A GGUF quant fetched as the standard variant download, as Chat does: the backend's variant
-   *  plan brings its companion files, and the row reads "<repo> · <quant>". `files` is unused. */
   ggufVariant?: string | null;
-  /** Download to folder pinned when the plan was staged, so one model never spans two folders. */
   downloadDir?: string | null;
 }
 
@@ -44,7 +41,6 @@ function entryKey(entry: StagedDownloadEntry): string {
     : `${entry.repoId}|${[...entry.files].sort().join(",")}`;
 }
 
-/** Runs a multi-repo plan through the download manager; calls onReady once every entry is on disk. */
 export function useStagedDownload({
   scopeId,
   onReady,
@@ -53,12 +49,11 @@ export function useStagedDownload({
   publishQueue = true,
 }: {
   scopeId: string;
-  /** The Hub publishes its full queue, including plans not started yet. */
   publishQueue?: boolean;
   onReady: () => void;
-  /** Clears a pending auto-load when the plan ends incomplete, so a later completion cannot load it. */
+  /** Clear pending auto-load here, or a later completion may load it. */
   onCancelled?: () => void;
-  /** A cross-tab session change dropped the plan's jobs. Not `onCancelled`: a consumer starting its next plan there would carry the old session's queue over. */
+  /** Cross-tab session change; a new plan from onCancelled would carry the old queue. */
   onReset?: () => void;
 }) {
   const [queue, setQueue] = useState<StagedDownloadEntry[] | null>(null);
@@ -71,7 +66,6 @@ export function useStagedDownload({
     return () => publishStagedQueue(queueOwner, null);
   }, [queueOwner, queue, scopeId, publishQueue]);
 
-  // Every other entry is scoped: the Hub snapshot ignore list drops *.gguf.
   const activeVariant = current
     ? (current.ggufVariant ?? scopedVariant(scopeId))
     : null;
@@ -84,7 +78,7 @@ export function useStagedDownload({
     });
   }, []);
 
-  // Keyed by entry and generation: scoped picks share the "@scope" variant.
+  // Scoped picks share the "@scope" variant, so key by entry and generation.
   const inFlight = useRef<{ key: string; generation: number } | null>(null);
   const generation = useRef(0);
   const noticedGeneration = useRef<number | null>(null);
@@ -99,7 +93,7 @@ export function useStagedDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: current?.repoId ?? "__staged_download_idle__",
     activeVariant,
-    // Listeners are per repo; ignore other variants or a sibling's completion advances the queue.
+    // Listeners are per repo; sibling variants must not advance the queue.
     onComplete: (variant) => {
       if (!isOurs(variant)) return;
       inFlight.current = null;
@@ -134,7 +128,6 @@ export function useStagedDownload({
   useEffect(
     () =>
       useStagedDownloadQueues.subscribe((state, previous) => {
-        // Opt-in: consumers without onReset keep their plan.
         if (
           state.resets === previous.resets ||
           queueRef.current === null ||
@@ -154,7 +147,7 @@ export function useStagedDownload({
     if (!current) return;
     let active = true;
     const started = { key: entryKey(current), generation: generation.current };
-    // Register ownership before the start request so an immediate cancel belongs to this plan.
+    // Set before the request, so an immediate cancel hits this plan.
     inFlight.current = started;
     const laterEntry = noticedGeneration.current === generation.current;
     noticedGeneration.current = generation.current;
@@ -185,7 +178,6 @@ export function useStagedDownload({
       if (!active) return;
       if (outcome === "started") return;
       if (inFlight.current === started) inFlight.current = null;
-      // A failed start never completes, so clear the queue instead of stalling the head.
       if (outcome === "error") {
         toast.error("Could not start the download", {
           description: "Check the connection, then select the model again.",
@@ -226,7 +218,6 @@ export function useStagedDownload({
   }, []);
 
   const remainingBytes = (queue ?? []).reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
-  // The last measured reading of the current entry, kept through a held sample (a transport switch or retry).
   const [lastMeasured, setLastMeasured] = useState<{
     entry: StagedDownloadEntry | null;
     bytes: number;

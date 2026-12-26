@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Set UNSLOTH_LLAMA_CPP_SCRIPTS_DIR for one conversion only: it outranks the converter tag."""
-
 from __future__ import annotations
 
 import contextlib
@@ -34,7 +32,7 @@ def _export_mod(monkeypatch, *, mlx = False):
     mod = _load_module(
         "test_core_export_backend_converter_pin", "core/export/export.py", monkeypatch
     )
-    # the stub unsloth is MLX; Studio pins on GPU hosts and leaves it to unsloth_zoo on Mac
+    # The stub unsloth is MLX; Studio pins only on GPU hosts.
     monkeypatch.setattr(mod, "_IS_MLX", mlx)
     return mod
 
@@ -45,7 +43,6 @@ def _zoo(
     internal_pin = True,
     incomplete = False,
 ):
-    """The installed unsloth_zoo, with the pieces the pin looks for."""
     llama_cpp = sys.modules["unsloth_zoo.llama_cpp"]
     calls = {"internal": [], "incomplete": []}
 
@@ -97,8 +94,7 @@ def test_pin_is_scoped_to_the_conversion(monkeypatch):
 
 
 def test_pin_goes_through_the_internal_helper(monkeypatch):
-    """Not a raw os.environ write: unsloth_zoo grants the strict-scan exemption to user-set pins, so
-    an internal mark keeps UNSLOTH_CONVERTER_SCAN_STRICT=1 refusing downloaded converters."""
+    """An internal mark keeps UNSLOTH_CONVERTER_SCAN_STRICT=1 refusing downloaded converters."""
     mod = _export_mod(monkeypatch)
     llama_cpp, calls = _zoo(monkeypatch)
 
@@ -108,8 +104,6 @@ def test_pin_goes_through_the_internal_helper(monkeypatch):
 
 
 def test_a_converter_tag_is_left_in_force(monkeypatch):
-    """The pin outranks the tag, so pinning at all made `UNSLOTH_LLAMA_CPP_CONVERTER_TAG=b9999`
-    a knob that changes nothing."""
     mod = _export_mod(monkeypatch)
     _llama_cpp, calls = _zoo(monkeypatch)
     monkeypatch.setenv(_CONVERTER_TAG, "b9999")
@@ -130,7 +124,6 @@ def test_a_pin_the_user_set_is_untouched(monkeypatch):
 
 
 def test_an_incomplete_install_is_not_pinned(monkeypatch):
-    """Entrypoints without conversion/ can't run; pinning blocks a co-versioned set that can."""
     mod = _export_mod(monkeypatch)
     _llama_cpp, calls = _zoo(monkeypatch, incomplete = True)
 
@@ -140,7 +133,6 @@ def test_an_incomplete_install_is_not_pinned(monkeypatch):
 
 
 def test_older_zoo_still_gets_a_scoped_pin(monkeypatch):
-    """Older zoo: scope the env var by hand; the exemption can't be avoided, but the leak can."""
     mod = _export_mod(monkeypatch)
     llama_cpp, _calls = _zoo(monkeypatch, internal_pin = False)
 
@@ -160,7 +152,6 @@ def test_the_pin_unwinds_when_the_conversion_raises(monkeypatch):
 
 
 def test_mlx_leaves_the_pinning_to_unsloth_zoo(monkeypatch):
-    """The MLX save path installs and pins llama.cpp itself, so this layer adds no pin."""
     mod = _export_mod(monkeypatch, mlx = True)
     _llama_cpp, calls = _zoo(monkeypatch)
 
@@ -170,7 +161,6 @@ def test_mlx_leaves_the_pinning_to_unsloth_zoo(monkeypatch):
 
 
 def test_mlx_export_does_not_nest_the_pin(monkeypatch):
-    """The pin's threading.Lock is not reentrant, so nesting it deadlocks a Mac GGUF export."""
     mod = _export_mod(monkeypatch, mlx = True)
     llama_cpp, _calls = _zoo(monkeypatch)
 
@@ -182,7 +172,6 @@ def test_mlx_export_does_not_nest_the_pin(monkeypatch):
 
 
 def test_a_gguf_export_leaves_no_pin_behind(tmp_path, monkeypatch):
-    """Pin is active only during conversion: the worker outlives the export and would leak it."""
     mod = _export_mod(monkeypatch)
     llama_cpp, calls = _zoo(monkeypatch)
     save_dir = tmp_path / "export"

@@ -592,9 +592,7 @@ def test_patch_is_called_from_patch_trl_async_distillation():
 def test_enclosing_compile_traces_the_chunk_loop_without_a_recompile_per_length(
     tmp_path, zoo_kernel, lengths
 ):
-    # A compiled call traces TRL's checkpointed chunks as one graph (fullgraph), guarding only the chunk count, so
-    # varying token counts reuse it. torch 2.12-2.14 fail tracing more than one chunk, so there a longer call stays a
-    # graph break running the fused loss eagerly.
+    # torch 2.12-2.14 fail tracing more than one TRL chunk, so longer calls graph-break there.
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
     real = head._chunked_jsd_loss
