@@ -53,6 +53,8 @@ def _code_tokenizer(folder):
     (folder / "README.md").write_text("x")
     (folder / "tokenizer-compat").mkdir()
     (folder / "tokenizer-compat" / "tokenizer.json").write_text("{}")
+    (folder / "additional_chat_templates").mkdir()
+    (folder / "additional_chat_templates" / "tool_use.jinja").write_text("x")
 
 
 def test_its_files_go_into_the_copy_as_they_are(source):
@@ -61,7 +63,8 @@ def test_its_files_go_into_the_copy_as_they_are(source):
     _code_tokenizer(source)
     copy = Path(loader_utils._offline_quantize_to_fp8(str(source), "row"))
     names = ("tokenizer_config.json", "tokenization_mine.py", "tiktoken.model")
-    for name in (*names, "tokenizer-compat/tokenizer.json"):
+    nested = ("tokenizer-compat/tokenizer.json", "additional_chat_templates/tool_use.jinja")
+    for name in (*names, *nested):
         assert (copy / name).read_bytes() == (source / name).read_bytes()
     assert not (copy / "README.md").exists()
     assert not loader_utils._fp8_copy_incomplete(str(copy))

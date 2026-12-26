@@ -3332,7 +3332,7 @@ def _copy_tokenizer_files(
         )
     count = 0
     # Qwen4 keeps a tokenizer that needs no code in tokenizer-compat/.
-    for sub in ("", "tokenizer-compat"):
+    for sub in ("", "tokenizer-compat", "additional_chat_templates"):
         here = os.path.join(source, sub)
         for name in sorted(os.listdir(here)) if os.path.isdir(here) else ():
             path = os.path.join(here, name)
