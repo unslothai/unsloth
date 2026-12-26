@@ -2535,6 +2535,7 @@ def _mistral_system_in_last_user_turn(template):
 
 
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
+# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
 _ENDS_THE_LAST_ANSWER = (
     (
         "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
@@ -2548,6 +2549,7 @@ _ENDS_THE_LAST_ANSWER = (
         "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
     ),
     (
+        # From the generation block on: Vicuna ends alike but already writes the end token.
         "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
         "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
         "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
