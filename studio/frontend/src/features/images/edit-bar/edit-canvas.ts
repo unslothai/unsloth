@@ -212,7 +212,7 @@ export function erasedFrom(
   const own = pixels(canvas);
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
-  if (!patchIn(own.data, pixelsOf(made), cover, ring, pixelsOf(seen))) return edited;
+  if (!patchIn(own.data, pixelsOf(made), cover, ring, picture.width, pixelsOf(seen))) return edited;
   keepClear(own.data, pixelsOf(picture), cover);
   context(canvas).putImageData(own, 0, 0);
   return canvas;

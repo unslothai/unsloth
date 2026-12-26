@@ -184,31 +184,122 @@ export function clearArea(data: Uint8ClampedArray, cover: Uint8ClampedArray, rin
   return true;
 }
 
+const TONE_CELLS = 128;
+/** A larger difference is a thing that was moved or removed, not the model's tone. */
+const TONE_FAR = 24;
+
+const middle = (counts: Uint32Array, half: number): number => {
+  let at = 0;
+  for (let seen = counts[0]; seen < half; seen += counts[at]) at += 1;
+  return at - 255;
+};
+
+/** How far the model's tones are off around the area, place by place, carried evenly across it. A model shifts the
+ * colours of a sky by a few steps, and differently from side to side: one shift for all of it leaves an outline. */
+function toneShift(
+  seen: Uint8ClampedArray,
+  made: Uint8ClampedArray,
+  around: Uint32Array,
+  width: number,
+  height: number,
+): (x: number, y: number, out: number[]) => void {
+  const cell = Math.max(1, Math.ceil(Math.max(width, height) / TONE_CELLS));
+  const [w, h] = [Math.ceil(width / cell), Math.ceil(height / cell)];
+  const counts = [0, 1, 2].map(() => new Uint32Array(511));
+  for (const i of around) for (let c = 0; c < 3; c++) counts[c][seen[i + c] - made[i + c] + 255] += 1;
+  const usual = counts.map((count) => (around.length > 0 ? middle(count, around.length / 2) : 0));
+  const sums = new Float32Array(w * h * 4);
+  for (const i of around) {
+    const [r, g, b] = [seen[i] - made[i], seen[i + 1] - made[i + 1], seen[i + 2] - made[i + 2]];
+    if (Math.max(Math.abs(r - usual[0]), Math.abs(g - usual[1]), Math.abs(b - usual[2])) > TONE_FAR) continue;
+    const pixel = i >> 2;
+    const at = (Math.floor(Math.floor(pixel / width) / cell) * w + Math.floor((pixel % width) / cell)) * 4;
+    sums[at] += r;
+    sums[at + 1] += g;
+    sums[at + 2] += b;
+    sums[at + 3] += 1;
+  }
+  const least = (cell * cell) / 8;
+  const grid = spread(sums, w, h, least, usual);
+  return (x, y, out) => {
+    const fx = clamp((x + 0.5) / cell - 0.5, 0, w - 1);
+    const fy = clamp((y + 0.5) / cell - 0.5, 0, h - 1);
+    const [left, top] = [Math.floor(fx), Math.floor(fy)];
+    const [dx, dy] = [fx - left, fy - top];
+    const at = (top * w + left) * 3;
+    const right = left < w - 1 ? 3 : 0;
+    const down = top < h - 1 ? w * 3 : 0;
+    for (let c = 0; c < 3; c++) {
+      const a = grid[at + c] * (1 - dx) + grid[at + right + c] * dx;
+      out[c] = a * (1 - dy) + (grid[at + down + c] * (1 - dx) + grid[at + down + right + c] * dx) * dy;
+    }
+  };
+}
+
+/** Fills the cells nothing was measured in from their neighbours, coarse to fine. */
+function spread(sums: Float32Array, w: number, h: number, least: number, usual: readonly number[]): Float32Array {
+  const out = new Float32Array(w * h * 3);
+  if (w === 1 && h === 1) {
+    for (let c = 0; c < 3; c++) out[c] = sums[3] > 0 ? sums[c] / sums[3] : usual[c];
+    return out;
+  }
+  const [cw, ch] = [Math.ceil(w / 2), Math.ceil(h / 2)];
+  const coarse = new Float32Array(cw * ch * 4);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i += 4) {
+      const at = ((y >> 1) * cw + (x >> 1)) * 4;
+      const share = sums[i + 3] > least ? least / sums[i + 3] : 1;
+      for (let c = 0; c < 4; c++) coarse[at + c] += sums[i + c] * share;
+    }
+  }
+  const below = spread(coarse, cw, ch, least, usual);
+  const open: number[] = [];
+  for (let at = 0; at < w * h; at++) {
+    const x = at % w;
+    const from = ((Math.floor(at / w) >> 1) * cw + (x >> 1)) * 3;
+    const count = sums[at * 4 + 3];
+    const sure = Math.min(1, count / least);
+    if (sure < 1) open.push(at);
+    for (let c = 0; c < 3; c++) out[at * 3 + c] = (count > 0 ? (sums[at * 4 + c] / count) * sure : 0) + below[from + c] * (1 - sure);
+  }
+  for (let round = 0; round < 24; round++) {
+    for (const at of open) {
+      const x = at % w;
+      const next = [x > 0 ? at - 1 : at, x < w - 1 ? at + 1 : at, at >= w ? at - w : at, at < w * (h - 1) ? at + w : at];
+      const sure = sums[at * 4 + 3] / least;
+      for (let c = 0; c < 3; c++) {
+        const mean = (out[next[0] * 3 + c] + out[next[1] * 3 + c] + out[next[2] * 3 + c] + out[next[3] * 3 + c]) / 4;
+        out[at * 3 + c] = sure > 0 ? (sums[at * 4 + c] / sums[at * 4 + 3]) * sure + mean * (1 - sure) : mean;
+      }
+    }
+  }
+  return out;
+}
+
 /** `seen` is the picture as coarse as the model's: fine grain alone must not count as a difference. */
 export function patchIn(
   own: Uint8ClampedArray,
   made: Uint8ClampedArray,
   cover: Uint8ClampedArray,
   ring: Uint8ClampedArray,
+  width: number,
   seen = own,
 ): boolean {
-  const shift = [0, 0, 0];
+  const isAround = ringAt(cover, ring);
   let count = 0;
-  const around = ringAt(cover, ring);
-  for (let i = 0; i < own.length; i += 4) {
-    if (!around(i)) continue;
-    for (let c = 0; c < 3; c++) shift[c] += seen[i + c] - made[i + c];
-    count += 1;
-  }
-  if (count > 0) for (let c = 0; c < 3; c++) shift[c] /= count;
+  for (let i = 0; i < own.length; i += 4) if (isAround(i)) count += 1;
+  const around = new Uint32Array(count);
+  for (let i = 0, at = 0; i < own.length; i += 4) if (isAround(i)) around[at++] = i;
+  const shift = [0, 0, 0];
+  for (const i of around) for (let c = 0; c < 3; c++) shift[c] += (seen[i + c] - made[i + c]) / count;
   let off = 0;
-  for (let i = 0; count > 0 && i < own.length; i += 4) {
-    if (around(i)) for (let c = 0; c < 3; c++) off += Math.abs(seen[i + c] - made[i + c] - shift[c]) / 3;
-  }
+  for (const i of around) for (let c = 0; c < 3; c++) off += Math.abs(seen[i + c] - made[i + c] - shift[c]) / 3;
   if (count > 0 && off / count > 26) return false;
+  const shiftAt = toneShift(seen, made, around, width, own.length / 4 / width);
   for (let i = 0; i < own.length; i += 4) {
     const share = cover[i + 3] / 255;
     if (share === 0) continue;
+    shiftAt((i >> 2) % width, Math.floor((i >> 2) / width), shift);
     for (let c = 0; c < 3; c++) own[i + c] += (made[i + c] + shift[c] - own[i + c]) * share;
   }
   return true;
