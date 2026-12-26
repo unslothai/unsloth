@@ -6,6 +6,14 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
+test("the reply stats card shows the absolute finish clock (#23269)", () => {
+  const timing = readSrc("components/assistant-ui/message-timing.tsx");
+  // Durations alone cannot say when a background reply landed; the card names it.
+  assert.match(timing, /replyFinishedTimestamp\(message\)/);
+  assert.match(timing, /generationStats\.timing\.finished/);
+  assert.match(timing, /finishedText !== null/);
+});
+
 test("the reply stats card stays open while the pointer moves onto it", () => {
   const timing = readSrc("components/assistant-ui/message-timing.tsx");
   const root = timing.match(/<Tooltip\b[^>]*>/);
