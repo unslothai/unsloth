@@ -5851,8 +5851,18 @@ def apply_checkpoint_inv_freq(model: Any, checkpoint: Any) -> str:
 
 
 _LORA_PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
-_LORA_A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
-_LORA_B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
+_LORA_A_SUFFIXES = (
+    ".lora_A.weight",
+    ".lora_A.default.weight",
+    ".lora_down.weight",
+    ".lora.down.weight",
+)
+_LORA_B_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora.up.weight",
+)
 _LORA_SUFFIXES = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
 
 
