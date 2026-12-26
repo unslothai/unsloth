@@ -3,6 +3,7 @@
 behind a graph break and they reassign weight.data each call, so with graphs on the next graphed
 region raised "storage data ptrs are not allocated in pool" on the third training step."""
 
+import sys
 import types
 
 import pytest
@@ -167,6 +168,7 @@ def _pack(linear, base):
 @pytest.mark.parametrize("dora", [True, False])
 @pytest.mark.parametrize("base", ["bnb-4bit", "gguf", "nvfp4", "fp8", "int8", "16-bit"])
 def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch):
+    monkeypatch.setattr(bc, "_cut_graphs_keep_results", lambda: True)
     from unsloth.models import fsdp2_native
 
     layer, notes = _lora_layer(base, dora).base_model.model, []
@@ -201,9 +203,32 @@ def test_a_block_used_before_it_has_adapters_is_asked_again():
     assert bc._graphs_unsafe_dora(peft.get_peft_model(layer, config).base_model.model)
 
 
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_4bit_dora_takes_graphs_only_with_a_zoo_that_keeps_cut_graphs_right(answer, monkeypatch):
+    """None: an unsloth_zoo from before the fix, without the module."""
+    from unsloth.models import fsdp2_native
+
+    name, notes = "unsloth_zoo.inductor_partition_outputs", []
+    module = types.ModuleType(name)
+    module.patch_inductor_partition_outputs = lambda: answer
+    monkeypatch.setitem(sys.modules, name, None if answer is None else module)
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append(message))
+    bc._cut_graphs_keep_results.cache_clear()
+    try:
+        layer = _lora_layer("bnb-4bit", True).base_model.model
+        assert bc._graphs_unsafe_dora(layer) is not bool(answer)
+        assert fsdp2_native._block_never_graphed(layer) is not bool(answer)
+        assert ["newer unsloth_zoo" in n for n in notes] == ([] if answer else [True])
+        assert bc._graphs_unsafe_dora(_lora_layer("gguf", True).base_model.model)
+        assert not bc._graphs_unsafe_dora(_lora_layer("bnb-4bit", False).base_model.model)
+    finally:
+        bc._cut_graphs_keep_results.cache_clear()
+
+
 @needs_block_compile
 def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
     """The compiled block itself, with UNSLOTH_BLOCK_CUDAGRAPHS=1: which copy a call takes."""
+    monkeypatch.setattr(bc, "_cut_graphs_keep_results", lambda: True)
     ran = []
 
     def fake_compile(fn, **kwargs):

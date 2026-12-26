@@ -2544,16 +2544,30 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+@functools.lru_cache(maxsize = None)
+def _cut_graphs_keep_results():
+    """Whether unsloth_zoo keeps apart what one piece of a cut graph hands to the next. Older versions do not have the
+    module: 4-bit DoRA with graphs trained with a NaN loss there."""
+    try:
+        from unsloth_zoo.inductor_partition_outputs import patch_inductor_partition_outputs
+        return bool(patch_inductor_partition_outputs())
+    except Exception:
+        return False
+
+
+def _nf4_base(module):
+    weight = getattr(module._modules.get("base_layer"), "_parameters", {}).get("weight")
+    return getattr(getattr(weight, "quant_state", None), "quant_type", None) == "nf4"
+
+
 def _packed_base(module):
-    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats or bitsandbytes NF4: packed GGUF, NVFP4 /
+    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
     MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
     base = module._modules.get("base_layer")
     weight = getattr(base, "_parameters", {}).get("weight")
-    quant_state = getattr(weight, "quant_state", None)
-    if quant_state is not None:
-        return getattr(quant_state, "quant_type", None) != "nf4"
     return (
         weight is None
+        or getattr(weight, "quant_state", None) is not None
         or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
         or "_unsloth_fp8_lora" in base.__dict__
     )
@@ -2589,16 +2603,22 @@ def _dora_block_input(layer, hidden_states):
 
 
 def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights that are not NF4. An NF4 weight stays packed until the norm op reads it
-    (kernels/dora.py). The other formats are unpacked in the graph for that op, which cuts it, and have not run so."""
-    dora = any(map(_packed_base, _dora_modules(layer)))
-    if dora and note:
+    """An active DoRA adapter on packed weights. NF4 takes graphs when unsloth_zoo keeps the pieces of a cut graph apart:
+    its weight stays packed until the norm op reads it (kernels/dora.py). The other formats have not run so."""
+    packed = [m for m in _dora_modules(layer) if _packed_base(m)]
+    nf4 = bool(packed) and all(map(_nf4_base, packed))
+    if not packed or (nf4 and _cut_graphs_keep_results()):
+        return False
+    if note:
         _rank0_note(
             "dora",
-            "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
+            "Unsloth: block CUDA graphs with DoRA on 4-bit weights need a newer unsloth_zoo "
+            "(pip install --upgrade unsloth_zoo); these blocks run compiled without graphs."
+            if nf4
+            else "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
             "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
         )
-    return dora
+    return True
 
 
 def _flex_block_mask_call(
