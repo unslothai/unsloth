@@ -199,9 +199,9 @@ def test_the_base_for_vllm(dtype, nested, N, K, rows):
     X = torch.randn(rows, K, generator = torch.Generator("cuda").manual_seed(0), device = "cuda")
     X = X.to(dtype)
     wide = torch.full((rows, N + 64), 7.0, dtype = dtype, device = "cuda")
-    launches = L.STATS["launch"]
+    launches = L.STATS["calls"]
     assert L.nf4_base_linear(X, w, w.quant_state, wide[:, 32 : 32 + N]) is not None
-    assert L.STATS["launch"] == launches + 1 and not L._FAILED
+    assert L.STATS["calls"] == launches + 1 and not L._FAILED
     exact = X.float() @ _float32(w).t()
     once = (exact.to(dtype).float() - exact).norm()
     assert (wide[:, 32 : 32 + N].float() - exact).norm() < 1.1 * once
