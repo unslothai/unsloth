@@ -1927,6 +1927,7 @@ async def _with_lookup_tables(
         mode = "auto"
 
         try:
+
             async def _read_local():
                 nonlocal arch, mode
                 # A host that reads the tables resident lists no discount: no header is worth reading.
@@ -1959,9 +1960,7 @@ async def _with_lookup_tables(
                     # Not on disk, or unreadable there: the Hub's header.
                     unresolved.append((index, v))
 
-            await asyncio.wait_for(
-                _read_local(), timeout = _LOOKUP_DEADLINE_S
-            )
+            await asyncio.wait_for(_read_local(), timeout = _LOOKUP_DEADLINE_S)
         except asyncio.TimeoutError:
             # Preserve completed lookups without waiting for remote headers.
             unresolved.clear()
@@ -2076,6 +2075,7 @@ async def _with_single_file_engram(
         found: dict[int, int] = {}
         remote = []
         try:
+
             async def _read_local():
                 for index, v in todo:
                     if v.downloaded:
@@ -2102,9 +2102,7 @@ async def _with_single_file_engram(
                             continue
                     remote.append((index, v))
 
-            await asyncio.wait_for(
-                _read_local(), timeout = _LOOKUP_DEADLINE_S
-            )
+            await asyncio.wait_for(_read_local(), timeout = _LOOKUP_DEADLINE_S)
 
         except asyncio.TimeoutError:
             # Keep completed lookups without starting another wait for remote headers.

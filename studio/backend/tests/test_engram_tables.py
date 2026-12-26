@@ -1328,7 +1328,7 @@ class TestSingleFileQuants:
             release.wait(5.0)
             return None
 
-        monkeypatch.delattr(asyncio, "timeout", raising=False)
+        monkeypatch.delattr(asyncio, "timeout", raising = False)
         monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.05)
         monkeypatch.setattr(gv, "_reused_variant_gguf", stalled_lookup)
 

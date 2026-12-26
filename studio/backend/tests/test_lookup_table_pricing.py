@@ -1612,7 +1612,7 @@ def test_stalled_local_lookup_does_not_block_listing(monkeypatch):
         release.wait(5.0)
         return None
 
-    monkeypatch.delattr(asyncio, "timeout", raising=False)
+    monkeypatch.delattr(asyncio, "timeout", raising = False)
     monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.05)
     monkeypatch.setattr(gv, "_local_variant_gguf", stalled_lookup)
     monkeypatch.setattr(gv, "_listing_lazy_mode", lambda: "auto")
@@ -1646,7 +1646,7 @@ def test_local_lookup_timeout_preserves_completed_metadata(monkeypatch):
         release.wait(5.0)
         return None
 
-    monkeypatch.delattr(asyncio, "timeout", raising=False)
+    monkeypatch.delattr(asyncio, "timeout", raising = False)
     monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.2)
     monkeypatch.setattr(gv, "_local_variant_gguf", local_lookup)
     monkeypatch.setattr(gv, "_listing_lazy_mode", lambda: "auto")
