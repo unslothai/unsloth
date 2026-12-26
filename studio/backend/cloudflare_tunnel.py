@@ -810,6 +810,9 @@ def get_studio_tunnel_status() -> dict:
         return {
             "state": _tunnel_state,
             "managed_by": _tunnel_owner,
+            "active_mode": ("named" if getattr(_active_tunnel, "named_tunnel", None) else "quick")
+            if _tunnel_state == "online"
+            else None,
             "url": _tunnel_url,
             "error": _tunnel_error,
             "port": _tunnel_port,

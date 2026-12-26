@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-import importlib
 import base64
+import importlib
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -66,18 +67,13 @@ def test_only_public_dns_hostnames_are_accepted(named, raw):
         named.normalize_hostname(raw)
 
 
-def test_mode_defaults_to_quick_and_does_not_hide_invalid_saved_data(named, monkeypatch):
+def test_mode_defaults_to_quick_and_does_not_hide_invalid_saved_data(named):
     from storage import studio_db
 
-    stored = {}
-    monkeypatch.setattr(
-        studio_db, "get_app_setting", lambda key, default = None: stored.get(key, default)
-    )
-    monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
     assert named.get_mode() == "quick"
     named.set_mode("named")
     assert named.get_mode() == "named"
-    stored[named.MODE_KEY] = "unknown"
+    studio_db.upsert_app_settings({named.MODE_KEY: "unknown"})
     with pytest.raises(named.NamedTunnelError, match = "configuration_invalid"):
         named.get_mode()
 
@@ -106,6 +102,27 @@ def test_unreadable_bundle_fails_closed(named, monkeypatch):
     monkeypatch.setattr(credential_secrets, "get_secret_with_presence", lambda *_: (None, True))
     with pytest.raises(named.NamedTunnelError, match = "credentials_unreadable"):
         named.load_bundle()
+
+
+@pytest.mark.parametrize("locked", ["secret", "key"])
+def test_failed_credential_read_does_not_allow_replacing_another_tunnel(named, monkeypatch, locked):
+    from unittest.mock import Mock
+
+    from auth import storage
+    from storage import credential_secrets
+
+    saved = named.save_token("old.example.com", "old-token")
+    error = sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as patch:
+        if locked == "key":
+            key = storage.get_or_create_credential_encryption_key()
+            patch.setattr(storage, "_credential_encryption_key_cache", None)
+            patch.setattr(storage, "_read_or_create_app_secret", Mock(side_effect = [error, key]))
+        else:
+            patch.setattr(credential_secrets, "get_secret_with_presence", Mock(side_effect = error))
+        with pytest.raises(named.NamedTunnelError, match = "credentials_unreadable"):
+            named.save_token("new.example.com", "new-token")
+    assert named.named_status()["configuration"] == saved
 
 
 @pytest.mark.parametrize("raw", [None, "not json"])
@@ -225,6 +242,55 @@ def test_automatic_setup_persists_identity_and_reuses_it(named, provisioner):
     wait_for_state(named, "ready")
     assert sum("create" in cmd for cmd in commands) == 1
     assert not any("--overwrite-dns" in cmd for cmd in commands)
+
+
+def test_password_reset_during_login_prevents_saving_the_certificate(
+    named, provisioner, monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    from auth import storage
+    from utils.account_context import OWNER, run_as
+
+    monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
+    monkeypatch.setattr(storage, "_bootstrap_password", None)
+    storage.create_initial_user(OWNER.username, "old-password", "initial-secret")
+    owner = replace(OWNER, credential_gen = storage.credential_generation("initial-secret"))
+    commands, command = provisioner
+
+    def reset_during_login(
+        operation,
+        binary,
+        args,
+        home,
+        timeout = 60,
+    ):
+        if "login" in args:
+            storage.update_password(OWNER.username, "new-password")
+        return command(operation, binary, args, home, timeout)
+
+    monkeypatch.setattr(named, "_run_command", reset_during_login)
+    run_as(owner, named.start_setup, "studio.example.com")
+    named._operation.thread.join(3)
+    assert named._operation.error == "setup_cancelled"
+    assert "certificate" not in named.load_bundle()
+    assert commands == [["login"]]
+
+
+def test_revoked_removal_cannot_clear_the_saved_configuration(named, provisioner, monkeypatch):
+    from dataclasses import replace
+
+    from utils.account_context import OWNER, run_as
+
+    named.start_setup("studio.example.com")
+    wait_for_state(named, "ready")
+    named._operation.thread.join(3)
+    bundle = named.load_bundle()
+    monkeypatch.setattr(named, "_tunnel_status", lambda *_: "deleted")
+    run_as(replace(OWNER, credential_gen = "revoked"), named.remove_named, bundle["configuration_id"])
+    named._operation.thread.join(3)
+    assert named._operation.error == "setup_cancelled"
+    assert named.load_bundle() == bundle
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -39,10 +40,20 @@ def isolate_named_credentials(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "_credential_encryption_key_cache", None)
 
 
-def test_named_configuration_and_start_use_existing_worker(monkeypatch):
+@pytest.mark.parametrize("failed_quick", [False, True])
+def test_named_configuration_and_start_use_existing_worker(
+    monkeypatch, tunnel_globals, failed_quick
+):
     _shared_setup_1(monkeypatch)
     cloudflare_tunnel.stop_studio_tunnel()
     cloudflare_tunnel.open_studio_tunnel_lifecycle()
+    if failed_quick:
+        # A failed startup can exit after stop timed out, before on_exit was installed.
+        connector = _Connector(None)
+        connector.stop()
+        _online(connector)
+        cloudflare_tunnel._tunnel_state = "error"
+        cloudflare_tunnel._tunnel_error = "cloudflared could not be stopped"
     state = _state(request_host = "::1")
     remote_access.configure_remote_access_tunnel(
         state, mode = "named", hostname = "studio.example.com", token = "secret-token"
@@ -87,6 +98,101 @@ def test_bad_named_configuration_blocks_start_without_quick_fallback(monkeypatch
     assert status["configuration_error"] == "named_setup_required"
     with pytest.raises(RuntimeError, match = "named_setup_required"):
         remote_access.start_remote_access(_state())
+
+
+def test_undecodable_tunnel_mode_cannot_auto_start_a_quick_tunnel(monkeypatch, tunnel_globals):
+    _shared_setup_1(monkeypatch)
+    cloudflare_tunnel.stop_studio_tunnel()
+    monkeypatch.setattr(cloudflare_tunnel, "_accepting_starts", True)
+    named.set_mode("named")
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE app_settings SET value_json = ? WHERE key = ?", ('"named', named.MODE_KEY)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setattr(remote_access, "get_remote_access_auto_start", lambda: True)
+    status = remote_access.remote_access_status(_state())
+    assert status["configuration_error"] == "configuration_invalid"
+    assert not status["can_start"]
+    assert not remote_access.maybe_auto_start_remote_access(_state())
+
+
+@pytest.mark.parametrize(
+    "mode,store,error",
+    [
+        ("quick", "mode", "configuration_invalid"),
+        ("named", "mode", "configuration_invalid"),
+        ("named", "credentials", "credentials_unreadable"),
+    ],
+)
+def test_unavailable_tunnel_storage_blocks_start_but_allows_stop(
+    monkeypatch, tunnel_globals, mode, store, error
+):
+    from storage import credential_secrets
+
+    _shared_setup_1(monkeypatch)
+    named.set_mode(mode)
+    if mode == "named":
+        named.save_token("studio.example.com", "secret-token")
+        connector = _Connector("https://studio.example.com")
+        connector.named_tunnel = named.load_bundle()
+    else:
+        connector = _Connector("https://live.trycloudflare.com")
+    _online(connector)
+    state = _state()
+
+    def unavailable(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        if store == "mode":
+            patch.setattr(studio_db, "get_app_settings", unavailable)
+        else:
+            patch.setattr(credential_secrets, "get_secret_with_presence", unavailable)
+        patch.setattr(remote_access, "_stop_response_admission_open", True)
+        status = remote_access.remote_access_status(state)
+        assert status["mode"] == mode
+        assert status["streaming_supported"] == (mode == "named")
+        assert status["can_stop"]
+        assert "database is locked" not in str(status)
+        remote_access.stop_remote_access(state)
+        remote_access._stop_worker.join(3)
+        assert connector.stopped.is_set()
+        status = remote_access.remote_access_status(state)
+        assert not status["can_start"]
+        assert status["configuration_error"] == error
+    assert remote_access.remote_access_status(state)["can_start"]
+
+
+def test_revoked_owner_session_cannot_change_a_tunnel(monkeypatch, tunnel_globals):
+    from dataclasses import replace
+
+    from utils.account_context import OWNER, run_as
+
+    _shared_setup_1(monkeypatch)
+    cloudflare_tunnel.stop_studio_tunnel()
+    monkeypatch.setattr(cloudflare_tunnel, "_accepting_starts", True)
+    named.set_mode("named")
+    saved = named.save_token("studio.example.com", "original-token")
+    owner = replace(OWNER, credential_gen = "revoked")
+    request = SimpleNamespace(app = SimpleNamespace(state = _state()))
+    config = routes.RemoteAccessConfigPayload(
+        mode = "named", hostname = saved["hostname"], token = "new-token"
+    )
+    removal = routes.NamedTunnelRemovePayload(configuration_id = saved["configuration_id"])
+    for route, payload in (
+        (routes.update_remote_access_config, routes.RemoteAccessConfigPayload(mode = "quick")),
+        (routes.update_remote_access_config, config),
+        (routes.remove_named_tunnel, removal),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            run_as(owner, route, request, payload, owner.username, None)
+        assert exc.value.status_code == 401
+        assert named.get_mode() == "named"
+        assert named.named_status()["configuration"] == saved
 
 
 def test_configuration_changes_require_confirmed_stop(monkeypatch):

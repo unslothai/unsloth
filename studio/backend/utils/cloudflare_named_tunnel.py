@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
-import ipaddress
 import base64
+import ipaddress
 import json
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,9 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from filelock import FileLock, Timeout
+
+from auth.storage import CredentialRotated, credential_generation_guard
+from utils.account_context import account_thread, current_account
 
 MODE_KEY = "remote_access_tunnel_mode"
 _SECRET_KIND = "cloudflare_named_tunnel"
@@ -54,9 +58,13 @@ def normalize_hostname(value: str) -> str:
 
 
 def get_mode() -> str:
-    from storage.studio_db import get_app_setting
+    from storage.studio_db import get_app_settings
 
-    mode = get_app_setting(MODE_KEY, "quick")
+    # Only a missing row defaults to Quick. An undecodable row must block auto-start.
+    try:
+        mode = get_app_settings([MODE_KEY]).get(MODE_KEY, "quick")
+    except (OSError, sqlite3.Error) as exc:
+        raise NamedTunnelError("configuration_invalid") from exc
     if not isinstance(mode, str) or mode not in {"quick", "named"}:
         raise NamedTunnelError("configuration_invalid")
     return mode
@@ -69,7 +77,8 @@ def set_mode(mode: str) -> None:
 
     lock = _acquire_lock()
     try:
-        upsert_app_settings({MODE_KEY: mode})
+        with _credential_write():
+            upsert_app_settings({MODE_KEY: mode}, read_back = False)
     finally:
         lock.release()
 
@@ -87,13 +96,21 @@ def _acquire_lock() -> FileLock:
     return lock
 
 
-def load_bundle() -> dict | None:
-    from storage.credential_secrets import get_secret_with_presence
+def load_bundle(*, replace_unreadable: bool = False) -> dict | None:
+    from storage import credential_secrets
 
-    raw, present = get_secret_with_presence(_SECRET_KIND, _SECRET_SCOPE)
+    try:
+        if replace_unreadable:
+            # The secret reader also reports a failed key lookup as unreadable ciphertext.
+            credential_secrets.get_or_create_credential_encryption_key()
+        raw, present = credential_secrets.get_secret_with_presence(_SECRET_KIND, _SECRET_SCOPE)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise NamedTunnelError("credentials_unreadable") from exc
     if not present:
         return None
     if raw is None:
+        if replace_unreadable:
+            return None
         raise NamedTunnelError("credentials_unreadable")
     try:
         bundle = json.loads(raw)
@@ -127,22 +144,21 @@ def load_bundle() -> dict | None:
             raise ValueError()
         return bundle
     except (ValueError, TypeError, KeyError, AttributeError):
+        if replace_unreadable:
+            return None
         raise NamedTunnelError("configuration_invalid") from None
 
 
-def _load_replaceable_bundle() -> dict | None:
-    # A secret that can no longer be read must not block re-entering the configuration.
-    try:
-        return load_bundle()
-    except NamedTunnelError as exc:
-        if str(exc) in {"credentials_unreadable", "configuration_invalid"}:
-            return None
-        raise
+def _credential_write():
+    # account_thread keeps the generation authenticated before the Cloudflare login.
+    account = current_account()
+    return credential_generation_guard(account.username, account.credential_gen)
 
 
 def _save_bundle(bundle: dict) -> None:
     from storage.credential_secrets import upsert_secret
-    upsert_secret(_SECRET_KIND, _SECRET_SCOPE, json.dumps(bundle))
+    with _credential_write():
+        upsert_secret(_SECRET_KIND, _SECRET_SCOPE, json.dumps(bundle))
 
 
 def _public_configuration(bundle: dict | None) -> dict | None:
@@ -162,7 +178,7 @@ def save_token(hostname: str, token: str | None) -> dict:
     hostname = normalize_hostname(hostname)
     lock = _acquire_lock()
     try:
-        bundle = _load_replaceable_bundle()
+        bundle = load_bundle(replace_unreadable = True)
         if bundle and (bundle["method"] != "token" or bundle["hostname"] != hostname):
             raise NamedTunnelError("remove_configuration_first")
         if token is None:
@@ -306,7 +322,7 @@ def _run_command(
     if "login" not in args:
         cmd += ["--origincert", str(home / ".cloudflared" / "cert.pem")]
     cmd += args
-    with _operation_lock:
+    with _operation_lock, _credential_write():
         _check_current(operation)
         proc = _spawn_child(
             lambda: subprocess.Popen(
@@ -588,6 +604,8 @@ def _setup_worker(
                 _remove_automatic(operation, binary, home, bundle)
             else:
                 _automatic_setup(operation, binary, home, bundle)
+    except CredentialRotated:
+        operation.state, operation.error = "error", "setup_cancelled"
     except NamedTunnelError as exc:
         operation.state, operation.error = "error", str(exc)
     except Exception:
@@ -613,7 +631,7 @@ def start_setup(hostname: str, *, reauthenticate: bool = False) -> dict:
             raise NamedTunnelError("server_shutting_down")
         lock = _acquire_lock()
         try:
-            bundle = _load_replaceable_bundle()
+            bundle = load_bundle(replace_unreadable = True)
             if bundle and (bundle["method"] != "automatic" or bundle["hostname"] != hostname):
                 raise NamedTunnelError("remove_configuration_first")
             if bundle is None:
@@ -635,7 +653,7 @@ def start_setup(hostname: str, *, reauthenticate: bool = False) -> dict:
                 tunnel_id = bundle.get("tunnel_id"),
             )
             _operation = operation
-            operation.thread = threading.Thread(
+            operation.thread = account_thread(
                 target = _setup_worker,
                 args = (operation, lock, bundle, False),
                 daemon = True,
@@ -675,7 +693,7 @@ def cancel_setup(operation_id: str | None = None) -> None:
 
 def _delete_bundle(operation: NamedTunnelOperation | None = None) -> None:
     from storage.credential_secrets import delete_secret
-    with _operation_lock:
+    with _operation_lock, _credential_write():
         if operation:
             _check_current(operation)
         delete_secret(_SECRET_KIND, _SECRET_SCOPE)
@@ -820,7 +838,7 @@ def remove_named(configuration_id: str) -> None:
                 tunnel_id = bundle.get("tunnel_id"),
             )
             _operation = operation
-            operation.thread = threading.Thread(
+            operation.thread = account_thread(
                 target = _setup_worker,
                 args = (operation, lock, bundle, True),
                 daemon = True,

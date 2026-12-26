@@ -37,7 +37,7 @@ from auth.authentication import (
     get_current_credential,
     get_current_subject,
 )
-from auth.storage import rotate_preview_link_secret
+from auth.storage import CredentialRotated, rotate_preview_link_secret
 from auth import policy
 from utils.account_context import (
     OWNER,
@@ -4773,6 +4773,8 @@ def update_remote_access_config(
             hostname = payload.hostname,
             token = payload.token.get_secret_value() if payload.token is not None else None,
         )
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(
             status_code = 409 if isinstance(exc, RuntimeError) else 422, detail = str(exc)
@@ -4791,6 +4793,8 @@ def setup_named_tunnel(
         status = setup_named_remote_access(
             request.app.state, payload.hostname, reauthenticate = payload.reauthenticate
         )
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(
             status_code = 409 if isinstance(exc, RuntimeError) else 422, detail = str(exc)
@@ -4841,6 +4845,8 @@ def remove_named_tunnel(
 ) -> RemoteAccessResponse:
     try:
         status = remove_named_remote_access(request.app.state, payload.configuration_id)
+    except CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     return RemoteAccessResponse(**status)

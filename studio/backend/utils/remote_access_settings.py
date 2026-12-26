@@ -270,7 +270,7 @@ def remote_access_status(app_state) -> dict:
     named_state = {"configuration": None, "setup": None}
     if not launch_managed and not is_colab:
         try:
-            mode = named.get_mode()
+            mode = status.get("active_mode") or named.get_mode()
         except named.NamedTunnelError as exc:
             mode, configuration_error = "named", str(exc)
         try:
