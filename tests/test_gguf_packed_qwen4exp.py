@@ -1244,8 +1244,8 @@ def _same_type_halves(tensors):
     return tensors
 
 
-@pytest.mark.parametrize("wide", [False, True])
-def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, wide):
+@pytest.mark.parametrize("wide, one_file", [(False, False), (True, False), (False, True)])
+def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, wide, one_file):
     """`attn_qkv_gate` holds in_proj_qkv and in_proj_z: the export writes it once, without a 16-bit copy of the model."""
     tmp, paths, config, model, state, tensors, kv = fixture
     import peft
@@ -1265,14 +1265,18 @@ def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, 
             target_modules = ["q_proj", "v_proj", "in_proj_qkv", "in_proj_z", "out_proj"],
             init_lora_weights = False,
         )
-        trained = peft.get_peft_model(
-            _gguf_load(_write_split(tmp_path, kv, source, stem)), lora
-        ).eval()
+        if one_file:
+            paths = [str(tmp_path / f"{stem}.gguf")]
+            _write_one(paths[0], kv, source, 0, 1, len(source))
+        else:
+            paths = _write_split(tmp_path, kv, source, stem)
+        trained = peft.get_peft_model(_gguf_load(paths), lora).eval()
         layers = [name for name, _ in sm._lora_layers(trained)]
         assert adapted in (None, layers) and any(name.endswith("in_proj_z") for name in layers)
         adapted = layers
         plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
         assert plan is not None, reason
+        assert bool(plan["layout"].get("shards")) == (not one_file)
         halves = [
             info for info, *_ in plan["targets"] if info["name"].endswith("attn_qkv_gate.weight")
         ]
