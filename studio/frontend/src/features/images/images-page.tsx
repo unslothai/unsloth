@@ -915,6 +915,8 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
+  // A provider counts no steps, and it does not say that it denoises.
+  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
