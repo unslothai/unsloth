@@ -63762,11 +63762,14 @@ async def end_image_run_sequence(
 
 @studio_router.post("/images/queue", response_model = ImageQueueJob)
 async def enqueue_diffusion_image(
-    request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionGenerateRequest,
+    current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
     each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
-    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
+    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading.
+    ``expect_model`` (an id from this Unsloth's capabilities) refuses the job when another model is loaded."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -63787,6 +63790,13 @@ async def enqueue_diffusion_image(
     load = _resident_load(status)
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
+    if expect_model is not None:
+        from core.inference.diffusion_engine_router import annotate_status
+        if remote_unsloth_images.model_id(annotate_status(status)) != expect_model:
+            raise HTTPException(
+                status_code = 409,
+                detail = "The image model changed before this image was queued. Pick the model again, then try again.",
+            )
     _note_image_account()
     queue = _get_image_queue()
     try:
