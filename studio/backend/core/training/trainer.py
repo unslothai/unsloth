@@ -1194,8 +1194,7 @@ class UnslothTrainer:
         }
 
     def _can_load_text_decoder(self, lookup_name, hf_token, full_finetuning) -> bool:
-        """A new LoRA on text needs no vision / audio weights. The rest keeps the full model: a full finetune
-        saves it, an existing LoRA may hold vision layers, vLLM and split models load it on their own."""
+        """Only a new LoRA on text loads the text decoder alone: an existing LoRA may hold vision layers."""
         if (
             full_finetuning
             or self._fast_inference_kwargs

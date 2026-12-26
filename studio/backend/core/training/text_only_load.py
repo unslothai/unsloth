@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text training of a vision model without its vision / audio weights (`text_only = True`).
-
-The text decoder names its layers `model.layers.*`, the full model `model.language_model.layers.*`.
-Checkpoints keep the decoder's names (a resume loads the same decoder); the finished LoRA gets the full
-model's names, so everything that loads it with the full model finds its layers.
-"""
+"""Text-only training: checkpoints keep the decoder's layer names; the finished LoRA gets the full model's."""
 
 import json
 import os
@@ -35,7 +30,6 @@ def _adapter_keys(folder: Path) -> list:
 
 
 def checkpoint_allows_text_only(checkpoint: Optional[str]) -> bool:
-    """False for a resume whose checkpoint was trained on the full model: its LoRA and optimizer fit only that."""
     if not checkpoint:
         return True
     from core.training.resume import get_resume_checkpoint_path
@@ -48,7 +42,6 @@ def checkpoint_allows_text_only(checkpoint: Optional[str]) -> bool:
 
 
 def loaded_text_decoder(model, text_only: bool) -> bool:
-    """Whether Core took the text decoder alone; it keeps the full model for families without their own decoder."""
     config = getattr(model, "config", None)
     return (
         text_only
@@ -87,7 +80,6 @@ def _full_target_modules(
 
 
 def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
-    """Rewrite a finished LoRA of the text decoder with the full model's layer names. Both files or neither."""
     folder = Path(folder)
     weights, config_path = folder / _LORA_FILES[0], folder / "adapter_config.json"
     if not weights.is_file() or not config_path.is_file():

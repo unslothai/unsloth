@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text training of a vision model loads its text decoder alone, and the finished LoRA still fits the full model."""
-
 from __future__ import annotations
 
 import importlib
@@ -23,7 +21,7 @@ def _stub_if_missing(name, attrs):
     try:
         importlib.import_module(name)
         return
-    except Exception:  # noqa: BLE001 - stub unusable imports
+    except Exception:  # noqa: BLE001
         pass
     _STUBBED.append(name)
     mod = types.ModuleType(name)
@@ -68,7 +66,6 @@ def _adapter(
 
 @pytest.fixture
 def load(monkeypatch):
-    """The real load_model with a recorded loader; returns the kwargs the text loader got."""
     seen = {}
 
     class _Loader:
@@ -231,7 +228,7 @@ def test_the_finished_lora_loads_on_the_full_model_with_plain_peft(tmp_path, mon
     peft = pytest.importorskip("peft")
     if not hasattr(peft, "PeftModel") or isinstance(peft, MagicMock):
         pytest.skip("needs a real peft")
-    # PEFT imports torchao for every Linear when it is installed; some pairs of releases do not fit, and none is used here.
+    # PEFT imports torchao for every Linear when installed; some release pairs do not fit, and none is used here.
     monkeypatch.setattr("peft.tuners.lora.torchao.is_torchao_available", lambda: False)
     from core.training.text_only_load import name_layers_as_full_model
 
