@@ -3,7 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import { refreshDeviceTypeAfterSystemInfo } from "@/config/env";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { disposableTimeoutSignal } from "../features/hub/lib/abort-signals";
 import {
   isReadingStale,
@@ -29,6 +29,7 @@ export interface GpuDevice {
   /** A unified host pool is not a VRAM ceiling. */
   unified_memory?: boolean;
   shared_memory_host_backed_gb?: number | null;
+  vram_dedicated_gb?: number | null;
   no_torch_kernels?: boolean;
   no_llama_kernels?: boolean;
   metal_working_set_gb?: number | null;
@@ -66,6 +67,7 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
+  media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,
     {
@@ -253,6 +255,7 @@ export async function fetchSystemInfo({
   gpuMaxAgeMs,
   probeMedia = false,
   probeLoraPrecision = false,
+  fresh = false,
 }: {
   force?: boolean;
   refreshMemory?: boolean;
@@ -260,6 +263,8 @@ export async function fetchSystemInfo({
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
   probeLoraPrecision?: boolean;
+  /** Never joins a read already under way: that one may predate the caller's change. */
+  fresh?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
     // A pending fetch with a looser GPU bound would hand a fast poll the 10 s cache.
@@ -268,6 +273,7 @@ export async function fetchSystemInfo({
       (systemFetchGpuMaxAgeMs === undefined || systemFetchGpuMaxAgeMs > gpuMaxAgeMs);
     if (
       !refreshMemory &&
+      !fresh &&
       !looser &&
       (!probeMedia || systemFetchProbesMedia) &&
       (!probeLoraPrecision || systemFetchProbesLoraPrecision)
@@ -276,7 +282,7 @@ export async function fetchSystemInfo({
     }
     await systemFetchPromise;
     return fetchSystemInfo({
-      force,
+      force: force || fresh,
       refreshMemory,
       gpuMaxAgeMs,
       probeMedia,
@@ -285,7 +291,7 @@ export async function fetchSystemInfo({
   }
   const wantsLoraPrecision =
     probeLoraPrecision && cachedSystem?.lora_precision_support === null;
-  if (!force && !refreshMemory && !probeMedia && !wantsLoraPrecision && cachedSystem) {
+  if (!force && !fresh && !refreshMemory && !probeMedia && !wantsLoraPrecision && cachedSystem) {
     refreshDeviceTypeAfterSystemInfo({ detectHardware: true });
     return cachedSystem;
   }
@@ -342,6 +348,7 @@ interface UseSystemInfoOptions {
   enabled?: boolean;
   gpuFollowsPoll?: boolean;
   probeLoraPrecision?: boolean;
+  revision?: number;
 }
 
 export function useSystemInfo({
@@ -349,9 +356,11 @@ export function useSystemInfo({
   enabled = true,
   gpuFollowsPoll = false,
   probeLoraPrecision = false,
+  revision = 0,
 }: UseSystemInfoOptions = {}): SystemInfoResponse {
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse>(cachedSystem ?? DEFAULT_SYSTEM);
   const [failedPolls, setFailedPolls] = useState(0);
+  const readRevision = useRef(revision);
 
   useEffect(() => {
     if (!enabled) return;
@@ -366,10 +375,11 @@ export function useSystemInfo({
       setSystemInfo((previous) => (previous.status === "ready" ? previous : info));
     });
 
-    const update = (force: boolean) => {
+    const update = (force: boolean, fresh = false) => {
       inFlight = true;
       void fetchSystemInfo({
         force,
+        fresh,
         gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined,
         probeLoraPrecision,
       })
@@ -404,7 +414,8 @@ export function useSystemInfo({
       update(true);
     };
 
-    update(Boolean(pollMs));
+    update(Boolean(pollMs), readRevision.current !== revision);
+    readRevision.current = revision;
     if (pollMs) document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
@@ -412,7 +423,7 @@ export function useSystemInfo({
       if (timeoutId !== null) window.clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [enabled, pollMs, gpuFollowsPoll, probeLoraPrecision]);
+  }, [enabled, pollMs, gpuFollowsPoll, probeLoraPrecision, revision]);
 
   const stale = enabled && isReadingStale(systemInfo.status, failedPolls, Boolean(pollMs));
   return useMemo(

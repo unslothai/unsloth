@@ -46,34 +46,60 @@ function isSecretName(name: string): boolean {
   return SECRET_NAME.test(plain) && !VOCABULARY_TOKEN.test(plain);
 }
 
+function looksGenerated(segment: string): boolean {
+  return (
+    segment.length >= 20 &&
+    (segment.match(/[a-z\d]{20,}/gi) ?? []).some(
+      (run) => /\d/.test(run) && /[a-z]/i.test(run),
+    )
+  );
+}
+
 function redactPath(url: string): string {
   return url.replace(
     /\/([\w~%=-]+)(?=[/?#]|$)/g,
     (match, segment: string, offset: number) =>
-      /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment) &&
+      looksGenerated(segment) &&
       !RESOURCE_PATH.test(url.slice(0, offset))
         ? `/${PLACEHOLDER}`
         : match,
   );
 }
 
+function runBefore(text: string, end: number, char: RegExp): string {
+  let start = end;
+  while (start > 0 && char.test(text[start - 1])) {
+    start -= 1;
+  }
+  return text.slice(start, end);
+}
+
+// Both name patterns start at the last character and read back, so a long run is read once.
 function redactText(text: string): string {
   return text
     .replace(/\bhttps?:\/\/[^\s"']+/gi, redactPath)
     .replace(
-      /([a-z][a-z0-9+.-]*):\/\/([^\s/?#"']+)@/gi,
-      (match, scheme: string, login: string) =>
-        (/ssh$/i.test(scheme) && !login.includes(":")) || REFERENCE.test(login)
+      /[a-z0-9+.-]:\/\/([^\s/?#"']+)@/gi,
+      (match, login: string, offset: number, whole: string) => {
+        const scheme = runBefore(whole, offset + 1, /[a-z0-9+.-]/i);
+        return !/[a-z]/i.test(scheme) ||
+          (/ssh$/i.test(scheme) && !login.includes(":")) ||
+          REFERENCE.test(login)
           ? match
-          : `${scheme}://${PLACEHOLDER}@`,
+          : `${match[0]}://${PLACEHOLDER}@`;
+      },
     )
     .replace(
-      /([?&]?)([\w.-]+)=("[^"]*"|'[^']*'|[^\s&;#"']+)/g,
-      (match, start: string, name: string, value: string) =>
-        !REFERENCE.test(value) &&
-        (isSecretName(name) || (start && name === "code"))
-          ? `${start}${name}=${PLACEHOLDER}`
-          : match,
+      /[\w.-]=("[^"]*"|'[^']*'|[^\s&;#"']+)/g,
+      (match, value: string, offset: number, whole: string) => {
+        const name = runBefore(whole, offset + 1, /[\w.-]/);
+        const before = whole[offset - name.length];
+        const isParameter = before === "?" || before === "&";
+        return !REFERENCE.test(value) &&
+          (isSecretName(name) || (isParameter && name === "code"))
+          ? `${match[0]}=${PLACEHOLDER}`
+          : match;
+      },
     )
     .replace(/\bBearer\s+[\w.~+/=-]{8,}/gi, `Bearer ${PLACEHOLDER}`)
     .replace(KNOWN_TOKEN, PLACEHOLDER);

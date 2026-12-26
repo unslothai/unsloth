@@ -26,6 +26,7 @@ from loggers import get_logger
 from utils import binary_scan, gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.rocm_blas_env import strip_torch_blas_env
+from utils.scan_memo import memoized
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
     adopt_pid,
@@ -133,6 +134,10 @@ def _layout_candidates(d: Path) -> list[Path]:
 
 
 def find_audio_cpp_server_binary() -> Optional[str]:
+    return memoized(("audio_cpp_server_binary",), _find_audio_cpp_server_binary)
+
+
+def _find_audio_cpp_server_binary() -> Optional[str]:
     env_path = os.environ.get("AUDIOCPP_SERVER_PATH")
     if env_path and _is_runnable(Path(env_path)):
         return str(Path(env_path))
@@ -172,7 +177,12 @@ def runtime_release_key(binary: Optional[str] = None) -> Optional[tuple[int, int
             return None
         from utils.audio_cpp_freshness import parse_release_version
 
-        key = parse_release_version(read_install_record(binary).get("release_tag"))
+        key = parse_release_version(
+            memoized(
+                ("audio_cpp_release_tag", binary),
+                lambda: read_install_record(binary).get("release_tag"),
+            )
+        )
     except Exception:  # noqa: BLE001 - an unknown runtime is not an old one
         return None
     return tuple(key[:3]) if key else None

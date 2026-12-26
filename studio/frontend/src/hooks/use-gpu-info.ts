@@ -51,6 +51,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
@@ -134,10 +135,23 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** vram_used_gb is system-wide on shared pools, so no unload is credited. */
+function dedicatedPoolFreeGb(devices: readonly GpuDevice[], afterUnload: boolean): number | null {
+  let poolGb = 0;
+  for (const device of devices) {
+    const freeGb = finiteNonNegative(device.vram_free_gb);
+    const usedGb = finiteNonNegative(device.vram_used_gb);
+    if (device.vram_dedicated_gb == null || freeGb === null || usedGb === null) return null;
+    poolGb += afterUnload ? freeGb + usedGb : freeGb;
+  }
+  return poolGb;
+}
+
+/** vram_used_gb is system-wide on shared pools, so only a dedicated part credits an unload. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
+  devices: readonly GpuDevice[],
+  afterUnload: boolean,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
@@ -146,6 +160,7 @@ function sharedPoolLoadBudgetGb(
   );
   const usableGb = Math.min(
     totals.total,
+    dedicatedPoolFreeGb(devices, afterUnload) ?? totals.total,
     totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
   );
   return Math.max(0, Math.floor(usableGb * 4) / 4);
@@ -213,6 +228,7 @@ function toGpuInfo(
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
+    mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -259,7 +275,7 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals)
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
   // Use raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
@@ -321,6 +337,7 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: picksAccepted && d.index_kind === "vulkan",
         diffusionPinnable: false,
@@ -342,6 +359,7 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: true,
         diffusionPinnable: false,
@@ -366,6 +384,7 @@ function toGpuDevices(
       ...deviceFreeMemory(d),
       sharedMemory: d.shared_memory === true,
       sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+      dedicatedMemoryReported: d.vram_dedicated_gb != null,
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
