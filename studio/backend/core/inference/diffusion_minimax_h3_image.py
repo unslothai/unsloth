@@ -7838,7 +7838,7 @@ def _place_text_encoder(
     if stager is not None and plan.placement in (PLACE_RESIDENT, PLACE_SEQUENTIAL):
         stager.move(encoder)
     if plan.placement == PLACE_RESIDENT:
-        with mapped_upload([encoder], device, logger = logger):
+        with mapped_upload([encoder], device, logger = logger, shared_radeon = not per_prompt):
             encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
         layers = encoder.model.language_model.layers
@@ -8480,13 +8480,11 @@ def load_minimax_h3_image_pipeline(
     if text_encoder is None and rdna_reason is None:
         from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
         plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
-    make_room_for_load(
-        (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20,
-        device,
-        (repo_id, te_repo),
-        logger,
-        check = check,
-    )
+
+    def _make_room(gb: float) -> None:
+        make_room_for_load(gb * 1e9 / 2**20, device, (repo_id, te_repo), logger, check = check)
+
+    _make_room(plan.dit_gb + plan.te_gb + plan.vae_gb)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -8807,8 +8805,12 @@ def load_minimax_h3_image_pipeline(
             dit_pin_bytes = dit_restream_pin_bytes(transformer, plan, early_streamer),
         )
     _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
+    if plan.placement == PLACE_RESIDENT:
+        # Ryzen AI Max, Windows: reading the files used up the free pages. A decoder and a picture's own memory out of
+        # the file cache cost 10 to 52% per picture (2048 px, gfx1151).
+        _make_room(plan.vae_gb + activation_gb(plan_width, plan_height))
     if plan.placement != PLACE_SEQUENTIAL:
-        with mapped_upload([vae], device, logger = logger):
+        with mapped_upload([vae], device, logger = logger, shared_radeon = True):
             vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         transformer.to(device)

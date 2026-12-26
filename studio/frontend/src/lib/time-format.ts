@@ -95,7 +95,7 @@ export function useTimeZone(): string | undefined {
 }
 
 export function useTimeFormat(): TimeFormat {
-  // A zone change redraws every clock too.
+  // A zone change redraws clocks too.
   useTimeZone();
   return useSyncExternalStore(subscribeTimeFormat, getTimeFormat, getTimeFormat);
 }
@@ -116,7 +116,6 @@ type HourCycle = "h12" | "h23";
 
 const language = (tag: string) => tag.split("-")[0].toLowerCase();
 
-// Resolved once: the runtime default locale is fixed for the page's lifetime.
 let browserClock: { language: string; hourCycle: HourCycle } | null | undefined;
 
 function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
@@ -139,7 +138,7 @@ function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
   return browserClock;
 }
 
-// The UI locale has no region (en-GB is "en"), so a shared language takes the browser's clock.
+// The UI locale lacks a region, so a shared language takes the browser's clock.
 function systemHourCycle(locale: string | undefined): HourCycle | undefined {
   if (!locale) {
     return undefined;
@@ -162,7 +161,7 @@ export function withTimeFormat(
       : format === "24h"
         ? "h23"
         : systemHourCycle(locale);
-  // A caller's own zone (a task's, or UTC for a bare clock time) is kept.
+  // A caller's own timeZone is kept.
   const zone = options.timeZone === undefined ? getTimeZone() : undefined;
   const zoned = zone ? { ...options, timeZone: zone } : options;
   if (!hourCycle) {
@@ -217,7 +216,7 @@ export function timeZoneChoices(
 
 const dayParts = new Map<string, Intl.DateTimeFormat>();
 
-/** Local noon on `ms`'s calendar day in the chosen zone; day math only. */
+/** Local noon of ms's day in the chosen zone; for day math only. */
 export function displayDay(ms: number): Date {
   const zone = getTimeZone();
   if (!(zone && Number.isFinite(ms))) {

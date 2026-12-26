@@ -7,13 +7,13 @@ import type { WorkflowId } from "../workflows";
 export interface AdapterDeployRequest {
   baseRepo: string;
   family: string;
-  /** Every family the adapter loads on (FLUX.3 Klein Base deploys on FLUX.3 Klein); absent = `family` only. */
+  /** Absent means `family`. */
   families?: string[];
   catalogPath: string;
   trigger: string;
 }
 
-/** `supported` null means nothing is loaded, so every workflow stays selectable. */
+/** `supported` null = nothing loaded: all selectable. */
 interface ImageWorkflowState {
   workflow: WorkflowId;
   pageMode: "create" | "train";
@@ -23,7 +23,6 @@ interface ImageWorkflowState {
   setWorkflow: (id: WorkflowId) => void;
   setPageMode: (mode: "create" | "train") => void;
   setSupported: (ids: WorkflowId[] | null) => void;
-  /** Video's Train tab hands Images its image-family adapters (video ones deploy on Video). */
   pendingDeploy: AdapterDeployRequest | null;
   requestDeploy: (request: AdapterDeployRequest) => void;
   takeDeploy: () => AdapterDeployRequest | null;

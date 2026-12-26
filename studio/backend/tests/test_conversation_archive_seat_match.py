@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seat matching (`_occurrences`) must pick the same transcript positions with or without its memo."""
-
 import os
 import random
 import sys
@@ -97,7 +95,6 @@ def _group(rng):
 
 
 def _stored_variant(rng, text):
-    """A transcript spelling of a live text: same, padded, one space dropped, or unrelated."""
     roll = rng.random()
     if roll < 0.35:
         return text

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`revision` must reach the config, weight and tokenizer loads, or they use the default branch."""
 
 import ast
 import types
@@ -64,7 +63,6 @@ def _revision_kwarg(call):
 
 
 def test_fast_llama_model_reads_its_revision_argument():
-    """The whole of #3544: the parameter existed but had zero reads."""
     function = _function(_tree(LLAMA), "from_pretrained", "FastLlamaModel")
     assert "revision" in _params(function)
     loads = [
@@ -99,7 +97,7 @@ def test_llama_loads_forward_revision(callee, minimum):
 
 
 def test_llama_does_not_pass_revision_to_load_vllm():
-    """load_vllm takes no revision and kwargs are not filtered, so the key raises TypeError."""
+    """load_vllm takes no revision and kwargs are unfiltered, so the key raises TypeError."""
     function = _function(_tree(LLAMA), "from_pretrained", "FastLlamaModel")
     dicts = [
         node.value
@@ -114,8 +112,7 @@ def test_llama_does_not_pass_revision_to_load_vllm():
 
 
 def test_fast_base_model_does_not_bind_revision():
-    """vision.py's weight load forwards **kwargs, so binding `revision` as a named
-    parameter would silently drop it from there and from kwargs.get('revision')."""
+    """Binding `revision` as a named parameter would drop it from the **kwargs weight load."""
     function = _function(_tree(VISION), "from_pretrained", "FastBaseModel")
     assert "revision" not in _params(function)
     assert function.args.kwarg is not None, "**kwargs is what carries revision here"
@@ -144,8 +141,7 @@ def test_vision_loads_forward_revision(callee, minimum):
 
 
 def _resolved_at_revision(function, call):
-    """A load from a local folder that revision-forwarding calls resolved (the tokenizer-compat/
-    folder, #21340) is already pinned: a revision passed to a local folder is ignored."""
+    """A folder resolved by revision-forwarding calls (#21340) is already pinned."""
     if not call.args or not isinstance(call.args[0], ast.Name):
         return False
     name = call.args[0].id
@@ -166,7 +162,6 @@ def _resolved_at_revision(function, call):
 
 
 def _outcomes(expr):
-    """The values an expression can evaluate to, through `a if c else b` and `a or b`."""
     if isinstance(expr, ast.IfExp):
         return _outcomes(expr.body) + _outcomes(expr.orelse)
     if isinstance(expr, ast.BoolOp):
@@ -195,7 +190,6 @@ def test_tokenizer_helpers_forward_revision():
 
 
 def _load_gate():
-    """Exec just _revision_for_resolved_repo, so no GPU-bound import is needed."""
     source = LOADER.read_text(encoding = "utf-8")
     function = _function(ast.parse(source), "_revision_for_resolved_repo")
     namespace = {"logger": types.SimpleNamespace(warning_once = lambda *a, **k: None)}
@@ -252,9 +246,7 @@ def test_the_gate_warns_exactly_once_when_it_drops_a_revision():
 
 
 def test_exact_name_mode_is_only_offered_when_it_would_help():
-    """It gates the mapper substitution alone. The ModelScope download, the
-    ALLOW_PREQUANTIZED_MODELS strip and fast_inference_setup all ignore it, so
-    recommending it there sends the caller round the same loop."""
+    """use_exact_model_name only gates the mapper substitution, so recommend it only there."""
     gate, warnings = _gate_with_warnings()
     gate("abc123", "unsloth/x-bnb-4bit", "org/x", True)
     assert "use_exact_model_name" in warnings[0]
@@ -280,8 +272,6 @@ def test_both_loader_paths_pass_the_mapper_flag():
 
 
 def test_both_loader_paths_gate_before_and_after_resolution():
-    """The gate has to run before the AutoConfig / PeftConfig probes, or a pinned 4bit
-    load fails against the mirror instead of warning, and again after the last remap."""
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
@@ -312,8 +302,6 @@ def test_both_loader_paths_gate_before_and_after_resolution():
 
 
 def test_the_late_gate_is_skipped_for_peft():
-    """On a PEFT load model_name is necessarily the base model, so the remap warning
-    would fire for every versioned adapter while PeftModel loads the ref correctly."""
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
@@ -353,8 +341,7 @@ def test_the_adapter_load_keeps_the_callers_revision():
 
 @pytest.mark.parametrize("path, flag", [(LLAMA, "revision"), (VISION, "_revision")])
 def test_a_pinned_load_does_not_mix_refs_with_vllm(path, flag):
-    """load_vllm takes no revision, so vLLM fetches the default branch. Pinning only the
-    config and tokenizer would put two refs in one model, so the pin is dropped instead."""
+    """load_vllm takes no revision, so pinning config and tokenizer would mix two refs."""
     source = path.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     name = "FastLlamaModel" if path is LLAMA else "FastBaseModel"
@@ -368,7 +355,6 @@ def test_a_pinned_load_does_not_mix_refs_with_vllm(path, flag):
         and n.value.value is None
     ]
     assert clears, f"{path.name} never drops the revision on the vLLM path"
-    # Must happen before the config load, or only the config is pinned.
     configs = [
         c
         for c in _calls(function, "from_pretrained")
@@ -379,8 +365,6 @@ def test_a_pinned_load_does_not_mix_refs_with_vllm(path, flag):
 
 
 def test_local_snapshot_resolution_takes_the_revision():
-    """A local snapshot dir cannot be re-pointed by a revision handed to from_pretrained,
-    so the cache resolution itself has to select the requested ref."""
     tree = _tree(LOADER_UTILS)
     for name in ("_resolve_hub_repo_local_dir", "_hub_repo_or_local_path"):
         function = _function(tree, name)
@@ -396,9 +380,7 @@ def test_local_snapshot_resolution_takes_the_revision():
 
 
 def test_the_vllm_drop_only_fires_when_vllm_owns_the_weights():
-    """fast_inference is turned off in that same block when vLLM is missing or the GPU
-    is too old, and a num_labels load goes through transformers regardless. Both of
-    those can honour the pin, so the drop must not be unconditional."""
+    """Without vLLM, on an old GPU or with num_labels, transformers loads and can honour the pin."""
     function = _function(_tree(LLAMA), "from_pretrained", "FastLlamaModel")
     clears = [
         n
@@ -424,7 +406,6 @@ def test_the_vllm_drop_only_fires_when_vllm_owns_the_weights():
 
 
 def test_the_tokenizer_revision_is_resolved_by_the_loader():
-    """The tokenizer repo can be the PEFT adapter, so the caller's ref is kept for it."""
     tree = _tree(LOADER)
     helper = _function(tree, "_revision_for_tokenizer_repo")
     assert helper, "the loader must resolve the tokenizer repo's revision"
@@ -453,8 +434,7 @@ def test_llama_uses_the_dispatched_tokenizer_revision():
 
 
 def test_vision_pops_the_tokenizer_revision_before_the_weight_load():
-    """FastBaseModel forwards **kwargs to the weight load, and transformers has no
-    tokenizer_revision argument, so it must be popped rather than read."""
+    """transformers has no tokenizer_revision argument, so it must be popped from **kwargs."""
     function = _function(_tree(VISION), "from_pretrained", "FastBaseModel")
     pops = [
         c
@@ -485,8 +465,6 @@ def _load_tokenizer_gate():
 
 
 def test_an_adapter_ref_never_reaches_the_base_tokenizer():
-    """On a PEFT load the late gate is skipped, so the gated value still names the
-    adapter. The base repo's tokenizer must take the model load's ref, which is None."""
     gate = _load_tokenizer_gate()
     assert gate(None, "org/base", "org/adapter", "v2", None) is None
 
@@ -498,8 +476,7 @@ def test_an_adapter_hosted_tokenizer_keeps_the_callers_ref():
 
 
 def test_a_remapped_plain_load_drops_the_tokenizer_pin_too():
-    """A remapped plain load drops the tokenizer pin even when tokenizer_name is the requested repo,
-    since its weights come off a default branch; only a PEFT adapter is a separate repo"""
+    """Only a PEFT adapter is a separate repo from the remapped weights."""
     gate = _load_tokenizer_gate()
     assert gate("org/model", "unsloth/model-bnb-4bit", "org/model", "v2", None) is None
 
@@ -517,8 +494,6 @@ def test_a_plain_load_gives_the_tokenizer_the_model_ref():
 
 
 def test_both_dispatches_share_one_model_revision():
-    """The value handed to the base load and the one the tokenizer resolution sees have
-    to be the same, or the PEFT case leaks the adapter ref into the base repo."""
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
@@ -540,8 +515,7 @@ def test_both_dispatches_share_one_model_revision():
 
 
 def test_a_direct_llama_call_still_pins_its_tokenizer():
-    """FastLlamaModel is exported and the architecture wrappers forward only `revision`,
-    so tokenizer_revision has to fall back to it when the repos are the same."""
+    """The architecture wrappers forward only `revision`, so tokenizer_revision must fall back to it."""
     function = _function(_tree(LLAMA), "from_pretrained", "FastLlamaModel")
     fallbacks = [
         n
@@ -561,7 +535,6 @@ def test_a_direct_llama_call_still_pins_its_tokenizer():
         )
     ]
     assert tokenizer_warms, "the tokenizer warm should use the same pin"
-    # The fallback must precede the warm, or the warm fetches the wrong ref.
     assert fallbacks[0].lineno < min(c.lineno for c in tokenizer_warms)
 
 
@@ -573,7 +546,6 @@ def test_a_direct_llama_call_still_pins_its_tokenizer():
     ],
 )
 def test_the_vllm_drop_clears_the_tokenizer_pin_too(path, cls, name):
-    """Clearing only the model pin left vLLM on the default branch; the tokenizer kept the ref."""
     function = _function(ast.parse(path.read_text(encoding = "utf-8")), "from_pretrained", cls)
     clears = [
         n
@@ -587,7 +559,6 @@ def test_the_vllm_drop_clears_the_tokenizer_pin_too(path, cls, name):
 
 
 def _simulate_loader():
-    """Run the loader's two revision decisions the way from_pretrained sequences them."""
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
     namespace = {"logger": types.SimpleNamespace(warning_once = lambda *a, **k: None)}
     functions = [
@@ -679,7 +650,6 @@ def test_the_revision_decision_matrix(
     expected_model,
     expected_tokenizer,
 ):
-    """One table for the whole contract: which repo each pin is allowed to reach."""
     run = _simulate_loader()
     model_revision, tokenizer_revision = run(
         old_model_name, model_name, is_peft, tokenizer_name, revision, mapper_moved_name
@@ -689,8 +659,6 @@ def test_the_revision_decision_matrix(
 
 
 def test_the_processor_fallback_carries_the_tokenizer_revision():
-    """get_auto_processor runs when AutoProcessor raises, so it is a real load path: an
-    unpinned one there hands back a default-branch processor beside pinned weights."""
     function = _function(_tree(VISION), "from_pretrained", "FastBaseModel")
     fallbacks = _calls(function, "get_auto_processor")
     assert fallbacks, "the processor fallback must still exist"
@@ -701,8 +669,7 @@ def test_the_processor_fallback_carries_the_tokenizer_revision():
 
 
 def test_the_fp8_quantizer_takes_the_requested_revision():
-    """Its output path replaces model_name, so the gate downstream drops the pin. If it
-    did not quantize the pinned ref itself, that ref never reaches the weights at all."""
+    """The FP8 output path replaces model_name, so the pin must apply while quantizing."""
     function = _function(_tree(LOADER_UTILS), "_offline_quantize_to_fp8")
     assert "revision" in _params(function)
     for callee in ("from_pretrained",):
@@ -713,7 +680,6 @@ def test_the_fp8_quantizer_takes_the_requested_revision():
 
 
 def test_the_fp8_cache_name_is_revision_specific():
-    """A temp dir keyed only on the repo name would serve one ref's artifact to another ref."""
     function = _function(_tree(LOADER_UTILS), "_offline_quantize_to_fp8")
     writes = [
         n
@@ -746,7 +712,6 @@ def test_both_loaders_hand_the_fp8_quantizer_the_revision():
 
 
 def test_the_vllm_drop_happens_before_the_config_probe():
-    """Config probe must run unpinned: reading it at a ref vLLM will not fetch picks the wrong dispatch."""
     function = _function(_tree(LOADER), "from_pretrained", "FastModel")
     drops = [
         n
@@ -784,8 +749,7 @@ def test_the_vllm_drop_happens_before_the_config_probe():
 
 
 def test_the_fp8_cache_key_survives_a_lossy_sanitization():
-    """The readable half replaces every unsafe character with the same one, so `a/b` and
-    `a.b` collapse together. Only a digest of the raw ref keeps them apart."""
+    """Sanitizing collapses `a/b` and `a.b`; only a digest of the raw ref keeps them apart."""
     function = _function(_tree(LOADER_UTILS), "_offline_quantize_to_fp8")
     source = ast.unparse(function)
     assert "sha256" in source or "blake2" in source, "the sanitized name alone collides"
@@ -797,8 +761,7 @@ def test_the_fp8_cache_key_survives_a_lossy_sanitization():
 
 
 def test_the_peft_probe_keeps_the_adapter_ref_under_vllm():
-    """The vLLM drop runs before is_peft is known, so the PEFT probe keeps the adapter ref; zeroing
-    it reads the default branch and may miss PEFT or resolve the wrong base model"""
+    """The vLLM drop runs before is_peft is known, so the PEFT probe keeps the adapter ref."""
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
@@ -817,7 +780,6 @@ def test_the_peft_probe_keeps_the_adapter_ref_under_vllm():
 
 
 def test_both_loaders_drop_the_vllm_pin_before_the_probe():
-    """The vLLM pin must go before the probe, or model_types picks the wrong architecture."""
     tree = _tree(LOADER)
     for class_name in ("FastLanguageModel", "FastModel"):
         function = _function(tree, "from_pretrained", class_name)
@@ -846,9 +808,6 @@ def test_both_loaders_drop_the_vllm_pin_before_the_probe():
 
 
 def test_llama_owns_the_vllm_predicate_the_loader_gates_on():
-    """FastLanguageModel also falls back in-process on pre-Volta GPUs and for a num_labels
-    load, so the loader cannot gate on `fast_inference and is_vLLM_available()` the way the
-    FastModel path does. One helper, used by both, or the two drift apart."""
     tree = _tree(LLAMA)
     helper = _function(tree, "_vllm_will_load_weights")
     source = ast.unparse(helper)
@@ -862,8 +821,7 @@ def test_llama_owns_the_vllm_predicate_the_loader_gates_on():
 
 
 def test_a_pinned_tokenizer_is_stamped_for_the_save_path():
-    """save.py restores tokenizer.model from tokenizer.name_or_path, which names the repo
-    but not the branch, so a merged export would copy the default branch's asset."""
+    """save.py restores tokenizer.model from name_or_path, which does not name the branch."""
     stamps = _calls(
         _function(_tree(TOKENIZER_UTILS), "load_correct_tokenizer"), "_mark_loaded_revision"
     )
@@ -897,9 +855,7 @@ def test_the_sentencepiece_restore_reads_the_stamped_ref(callee):
 
 
 def test_the_vision_path_stamps_its_pinned_tokenizer_too():
-    """FastBaseModel builds its processor without load_correct_tokenizer, so the stamp the
-    save path reads has to be applied here as well or a pinned VLM load saves the default
-    branch's tokenizer.model. At the return, so a patch fallback cannot lose it."""
+    """Stamp at the return, so a patch fallback cannot lose it."""
     function = _function(_tree(VISION), "from_pretrained", "FastBaseModel")
     stamps = _calls(function, "_mark_loaded_revision")
     assert stamps, "the vision path never stamps its loaded ref"

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gpt-oss with fast_inference = True loads on Unsloth inference instead of crashing in vLLM weight sharing (unslothai/unsloth#4541)."""
+"""gpt-oss crashes vLLM weight sharing (unsloth#4541)."""
 
 import importlib.util
 
 import pytest
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 pytestmark = pytest.mark.gpu
 

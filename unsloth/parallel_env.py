@@ -15,7 +15,7 @@ is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (
 default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
 UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
 ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts); with cp or with fsdp=1, not with tp / pp yet. If ep=N alone is short of memory, add
+block's routed experts, E / (N x tp) with tp=M); with tp, cp or fsdp=1, not with pp yet. If ep=N alone is short of memory, add
 offload_layers = N to from_pretrained before fsdp=1: on GPUs linked by PCIe it saves about as much, at no visible cost
 in time. transformers' DistributedConfig names are accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size);
 efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
@@ -274,16 +274,15 @@ def translate(spec, environ = None):
     ep = spec.get("ep", 1)
     if ep > 1:
         # Experts shard over every rank; experts are token-local, so cp shards dispatch like dp rows.
-        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k != "cp"]
+        # tp: they shard over ep data parallel rows x tp, so every rank keeps E / (ep x tp).
+        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k not in ("cp", "tp")]
+        if sizes["tp"] > 1:
+            others += [f"both tp={sizes['tp']} and {o}" for o in _ep_tp_extra(spec, sizes, environ)]
         if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
             others.append(f"both cp={sizes['cp']} and fsdp=1")
-        for key in ("tp", "pp"):
-            if key in spec:
-                continue  # the spec value is checked above; a disagreeing variable is refused below
-            current = _legacy_value(key, environ)
-            if current is None or current is False or (key in _SIZE_KEYS and current == 1):
-                continue
-            others.append(f"{_LEGACY[key]}={environ.get(_LEGACY[key])}")
+        current = None if "pp" in spec else _legacy_value("pp", environ)
+        if current is not None and current != 1:
+            others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
         if others:
             raise ValueError(
                 f'Unsloth: {FLAG}="{given}": expert parallel (ep) cannot be combined with {", ".join(others)} yet.'
@@ -291,8 +290,15 @@ def translate(spec, environ = None):
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
-        dp = spec.get("dp", None if world is None else world // cp)
+        tp = sizes["tp"]
+        dp = spec.get("dp", None if world is None else world // (cp * tp))
         ranks = None if dp is None else dp * cp
+        if tp > 1 and world is not None:
+            if world % tp:
+                raise ValueError(
+                    f'Unsloth: {FLAG}="{given}": tp={tp} must divide the number of ranks (WORLD_SIZE={world}).'
+                )
+            world //= tp  # ep counts data parallel rows of tp ranks
         if (world is not None and (world % ep or (ranks is not None and ranks != world))) or (
             ranks is not None and ranks % ep
         ):
@@ -347,20 +353,32 @@ def apply_parallel_env(environ = None):
     return spec
 
 
+def _ep_tp_extra(spec, sizes, environ):
+    out = [f"cp={sizes['cp']}"] if sizes["cp"] > 1 else []
+    if spec.get("fsdp") or _legacy_value("fsdp", environ):
+        out.append("fsdp=1")
+    return out
+
+
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE meets tp / pp, or cp together with UNSLOTH_FSDP2, before any model loads.
-    cp alone and FSDP2 alone compose (the capability
-    registry's ep x cp cells decide the backend and model)."""
+    """ValueError when UNSLOTH_EP_SIZE meets a refused layout, before any model loads; pp does not compose with ep."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:
         return  # ep_native.ep_env_size refuses a non-integer value
     others = []
-    for key in ("tp", "pp"):
-        value = _legacy_value(key, environ)
-        if value is None or value is False or (key in _SIZE_KEYS and value == 1):
-            continue
-        others.append(f"{_LEGACY[key]}={environ.get(_LEGACY[key])}")
+    if (_legacy_value("pp", environ) or 1) != 1:
+        others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
+    if (_legacy_value("tp", environ) or 1) != 1:
+        both = [
+            ("cp", (_legacy_value("cp", environ) or 1) != 1),
+            ("fsdp", _legacy_value("fsdp", environ)),
+        ]
+        others += [
+            f"both {_LEGACY['tp']}={environ.get(_LEGACY['tp'])} and {_LEGACY[k]}={environ.get(_LEGACY[k])}"
+            for k, on in both
+            if on
+        ]
     if (_legacy_value("cp", environ) or 1) != 1 and _legacy_value("fsdp", environ):
         others.append(f"both UNSLOTH_CP_SIZE={environ.get('UNSLOTH_CP_SIZE')} and UNSLOTH_FSDP2=1")
     if others:

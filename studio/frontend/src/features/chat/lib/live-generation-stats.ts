@@ -13,7 +13,7 @@ export const GENERATION_STATS_UPDATES: readonly GenerationStatsUpdates[] = [
 export const DEFAULT_GENERATION_STATS_UPDATES: GenerationStatsUpdates =
   "settled";
 
-// Under the server's 250 ms decode cadence, so throttling never drops a frame it sends, only bursts.
+// Below the server's 250 ms decode cadence; throttling drops only bursts.
 export const LIVE_STATS_INTERVAL_MS = 200;
 
 export function normaliseGenerationStatsUpdates(
@@ -35,7 +35,6 @@ const defaultClock: ThrottleClock = {
     globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** Leading and trailing: the last change always lands. */
 export function createTrailingThrottle(
   intervalMs: number,
   run: () => void,
@@ -69,7 +68,7 @@ export type LiveContextUsage = {
   cached: number;
 };
 
-/** Null when the stream has not said, so the meter keeps the last settled count. */
+/** Null keeps the last settled count. */
 export function liveContextUsage(
   live: LiveGenerationProgress | undefined,
 ): LiveContextUsage | null {

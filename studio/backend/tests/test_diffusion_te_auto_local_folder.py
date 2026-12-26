@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unset text-encoder request on a local folder named like the upstream repo keeps the folder's own encoder."""
-
 from __future__ import annotations
 
 import types
@@ -45,7 +43,6 @@ def test_unset_request_on_local_folder_takes_no_hosted_encoder(family, tmp_path)
         tpq.te_prequant_sources_for_base(fam, str(local), te_quant_mode = mode, target = CUDA_BF16)
         == {}
     )
-    # Neither does a request made inside a load whose raw request was unset (plain string mode).
     with tpq.auto_te_request(True):
         assert (
             tpq.te_prequant_sources_for_base(

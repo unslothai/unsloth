@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Linear attention carries its state from one packed document into the next. A model called with packed_seq_lengths and
-no trainer must install the hooks that stop it, or refuse."""
+"""Linear attention carries state across packed documents unless hooks stop it."""
 
 import pytest
 
@@ -96,7 +95,7 @@ def test_other_calls_stay_as_they_were(model, monkeypatch):
     assert len(model._forward_pre_hooks) == 1
     ids = _docs()[0][None]
     assert model(input_ids = ids).past_key_values is not None
-    model(**_packed((sum(LENGTHS),)), use_cache = False)  # one document
+    model(**_packed((sum(LENGTHS),)), use_cache = False)
     monkeypatch.setitem(packing.__dict__, "_PACKED", ["the installed hooks serve this call"])
     model(**_packed(), use_cache = False)
     monkeypatch.setitem(packing.__dict__, "_PACKED", [None])
