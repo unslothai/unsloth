@@ -138,10 +138,20 @@ def test_a_new_lora_on_text_skips_the_vision_weights(load):
         {"full_finetuning": True},
         {"base": "unsloth/gemma-4-E2B-it"},
         {"allow_text_only": False},
+        {"trust_remote_code": True},
         {"setup": lambda t: t._fast_inference_kwargs.update(fast_inference = True)},
         {"setup": lambda t: setattr(t, "qat_scheme", "int4")},
     ],
-    ids = ["text model", "images", "full finetune", "from a LoRA", "old checkpoint", "vllm", "qat"],
+    ids = [
+        "text model",
+        "images",
+        "full finetune",
+        "from a LoRA",
+        "old checkpoint",
+        "repo code",
+        "vllm",
+        "qat",
+    ],
 )
 def test_every_other_run_loads_the_model_as_before(load, case):
     trainer, text_only = load(**case)
@@ -153,10 +163,12 @@ def test_a_checkpoint_of_the_full_model_resumes_on_the_full_model(tmp_path):
     from core.training.text_only_load import checkpoint_allows_text_only
 
     full = _adapter(tmp_path / "full", ["model.language_model.layers.0.self_attn.q_proj"])
+    llama4 = _adapter(tmp_path / "llama4", ["language_model.model.layers.0.self_attn.q_proj"])
     text = _adapter(tmp_path / "text", ["model.layers.0.self_attn.q_proj"])
     assert checkpoint_allows_text_only(None)
     assert checkpoint_allows_text_only(str(text))
     assert not checkpoint_allows_text_only(str(full))
+    assert not checkpoint_allows_text_only(str(llama4))
     assert not checkpoint_allows_text_only(str(tmp_path / "missing"))
 
 
@@ -242,6 +254,88 @@ def test_the_finished_lora_loads_on_the_full_model_with_plain_peft(tmp_path, mon
     assert torch.allclose(loaded(x), trained, atol = 1e-5)
     assert not [n for n, _ in loaded.named_modules() if "visual" in n and "lora_" in n]
     assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".tmp") == []
+
+
+def _tiny(name):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, f"{name}ForCausalLM"):
+        pytest.skip(f"this Transformers release has no {name}")
+    text = dict(
+        vocab_size = 99,
+        hidden_size = 32,
+        intermediate_size = 48,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        pad_token_id = 0,
+    )
+    if name == "Llama4":
+        text.update(num_local_experts = 2, intermediate_size_mlp = 32)
+        vision = dict(
+            hidden_size = 16,
+            intermediate_size = 24,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            image_size = 28,
+            patch_size = 14,
+            vision_output_dim = 16,
+            projector_input_dim = 16,
+            projector_output_dim = 16,
+        )
+    else:
+        text.update(
+            layer_types = ["full_attention"] * 2,
+            moe_intermediate_size = 16,
+            shared_expert_intermediate_size = 16,
+            num_experts = 4,
+            num_experts_per_tok = 2,
+        )
+        vision = dict(
+            depth = 1, hidden_size = 16, intermediate_size = 24, num_heads = 2, out_hidden_size = 32
+        )
+    config = getattr(transformers, f"{name}Config")(text_config = text, vision_config = vision)
+    full = getattr(transformers, f"{name}ForConditionalGeneration")(config).float().eval()
+    decoder = getattr(transformers, f"{name}ForCausalLM")(config.text_config).float().eval()
+    if name == "Llama4":
+        decoder.load_state_dict(full.language_model.state_dict())
+    else:
+        decoder.model.load_state_dict(full.model.language_model.state_dict())
+        decoder.lm_head.load_state_dict(full.lm_head.state_dict())
+    return full, decoder
+
+
+@pytest.mark.parametrize("name", ["Llama4", "Qwen3_5Moe"])
+@pytest.mark.parametrize("targets", [["q_proj", "lm_head"], r"model\.layers\.0\..*q_proj"])
+def test_the_finished_lora_of_a_real_family_loads_with_plain_peft(tmp_path, name, targets):
+    peft = pytest.importorskip("peft")
+    if not hasattr(peft, "PeftModel") or isinstance(peft, MagicMock):
+        pytest.skip("needs a real peft")
+    from core.training.text_only_load import name_layers_as_full_model
+
+    full, decoder = _tiny(name)
+    experts = [
+        n.split(".", 3)[-1]
+        for n, _ in decoder.named_parameters()
+        if n.startswith("model.layers.0.mlp.experts.") and name == "Qwen3_5Moe"
+    ]
+    x = torch.arange(5, 20)[None]
+    config = peft.LoraConfig(r = 2, target_modules = targets, target_parameters = experts or None)
+    model = peft.get_peft_model(decoder, config)
+    for key, parameter in model.named_parameters():
+        if "lora_" in key:
+            torch.nn.init.normal_(parameter, std = 0.1)
+    with torch.no_grad():
+        trained, plain = model(input_ids = x).logits, full(input_ids = x).logits
+    assert not torch.allclose(trained, plain, atol = 1e-3)
+    model.save_pretrained(str(tmp_path))
+
+    assert name_layers_as_full_model(str(tmp_path), decoder.config.model_type)
+    loaded = peft.PeftModel.from_pretrained(full, str(tmp_path)).eval()
+    with torch.no_grad():
+        assert torch.allclose(loaded(input_ids = x).logits, trained, atol = 1e-4)
+    count = lambda m: sum("lora_" in key for key, _ in m.named_parameters())
+    assert count(loaded) == count(model)
 
 
 def test_target_names_stay_inside_the_language_model():

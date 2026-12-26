@@ -1213,7 +1213,7 @@ class UnslothTrainer:
     def _finish_adapter_files(self, output_dir: str) -> None:
         if self._text_decoder_only:
             try:
-                name_layers_as_full_model(output_dir)
+                name_layers_as_full_model(output_dir, self.model.config.model_type)
             except Exception as error:
                 # Core maps either layout, so the LoRA still loads in Studio and Unsloth.
                 logger.warning("Kept the text decoder's layer names in the LoRA: %s", error)
@@ -2205,6 +2205,7 @@ class UnslothTrainer:
                 text_only = (
                     allow_text_only
                     and vision
+                    and not trust_remote_code  # a repo's own class can name its layers anything
                     and self._can_load_text_decoder(lookup_name, hf_token, full_finetuning)
                 )
                 self.model, self.tokenizer = FastLanguageModel.from_pretrained(

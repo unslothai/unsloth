@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Optional
 
 _PEFT_PREFIX = "base_model.model."
-_FULL, _TEXT = "model.language_model.", "model."
+_FULL, _TEXT, _WRAPPER = "model.language_model.", "model.", "language_model."
+# Llama 4 wraps the whole causal LM, lm_head included.
+_WRAPS_CAUSAL_LM = ("llama4_text",)
 _LORA_FILES = ("adapter_model.safetensors", "adapter_model.bin")
 
 
@@ -42,7 +44,7 @@ def checkpoint_allows_text_only(checkpoint: Optional[str]) -> bool:
         keys = _adapter_keys(Path(get_resume_checkpoint_path(checkpoint) or checkpoint))
     except Exception:
         return False
-    return bool(keys) and not any(key.startswith(_PEFT_PREFIX + _FULL) for key in keys)
+    return bool(keys) and not any(_WRAPPER in key for key in keys)
 
 
 def loaded_text_decoder(model, text_only: bool) -> bool:
@@ -55,21 +57,36 @@ def loaded_text_decoder(model, text_only: bool) -> bool:
     )
 
 
-def _full_name(name: str) -> str:
+def _full_name(name: str, wrapped: bool = False) -> str:
+    if wrapped:
+        return _WRAPPER + name if name.startswith((_TEXT, "lm_head")) else name
     return _FULL + name[len(_TEXT) :] if name.startswith(_TEXT) else name
 
 
-def _full_target_modules(targets, keys) -> str:
+def _full_target_modules(
+    targets,
+    keys,
+    target_parameters = (),
+):
     """A PEFT regex: the same layers of the decoder only, since a bare `q_proj` is in a vision tower too."""
-    if isinstance(targets, str) or not targets:
-        targets = {key.split(".lora_", 1)[0].rsplit(".", 1)[-1] for key in keys if ".lora_" in key}
+    if isinstance(targets, str):
+        # PEFT refuses a module that `target_parameters` already trains.
+        stacks = tuple(name.rpartition(".")[0] for name in target_parameters or ())
+        paths = {
+            key.split(".lora_", 1)[0].split(".base_layer", 1)[0].removeprefix(_PEFT_PREFIX)
+            for key in keys
+            if ".lora_" in key
+        }
+        targets = {path for path in paths if not (stacks and path.endswith(stacks))}
+    if not targets:
+        return None if targets is None else []
     names = sorted({target.removeprefix(_TEXT) for target in targets})
     inner = "|".join(re.escape(name) for name in names if name != "lm_head")
     pattern = rf"(?:.*\.)?language_model\.(?:.*\.)?(?:{inner})"
     return f"{pattern}|(?:.*\\.)?lm_head" if "lm_head" in names else pattern
 
 
-def name_layers_as_full_model(folder: str) -> bool:
+def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
     """Rewrite a finished LoRA of the text decoder with the full model's layer names. Both files or neither."""
     folder = Path(folder)
     weights, config_path = folder / _LORA_FILES[0], folder / "adapter_config.json"
@@ -81,16 +98,20 @@ def name_layers_as_full_model(folder: str) -> bool:
     with safe_open(str(weights), framework = "pt") as state:
         metadata = state.metadata()
         tensors = {key: state.get_tensor(key) for key in state.keys()}
-    if any(key.startswith(_PEFT_PREFIX + _FULL) for key in tensors):
+    if any(_WRAPPER in key for key in tensors):
         return False
+    wrapped = model_type in _WRAPS_CAUSAL_LM
     renamed = {
-        _PEFT_PREFIX + _full_name(key.removeprefix(_PEFT_PREFIX)): value
+        _PEFT_PREFIX + _full_name(key.removeprefix(_PEFT_PREFIX), wrapped): value
         for key, value in tensors.items()
     }
     config = json.loads(config_path.read_text(encoding = "utf-8"))
-    config["target_modules"] = _full_target_modules(config.get("target_modules"), tensors)
-    if config.get("target_parameters"):
-        config["target_parameters"] = [_full_name(name) for name in config["target_parameters"]]
+    parameters = config.get("target_parameters")
+    config["target_modules"] = _full_target_modules(
+        config.get("target_modules"), tensors, parameters
+    )
+    if parameters:
+        config["target_parameters"] = [_full_name(name, wrapped) for name in parameters]
     new_weights, new_config = folder / "adapter_model.tmp", folder / "adapter_config.tmp"
     try:
         save_file(renamed, str(new_weights), metadata = metadata)
