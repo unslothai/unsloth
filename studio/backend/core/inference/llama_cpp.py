@@ -16632,15 +16632,18 @@ def _x86_64_windows() -> bool:
     return sys.platform == "win32" and _x86_64_linux_or_windows()
 
 
-def _qwen4_iq3_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The one launch these were timed on; UD-Q4_K_XL there missed a limit of the test."""
+def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The two launches these were timed on: UD-Q4_K_XL with MTP, UD-IQ3_XXS with DFlash."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    q4, iq3 = _QWEN4_LONG_CTX_QUANTS
     return (
-        model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        (
+            (model.startswith(q4) and _extra_args_requests_mtp(cmd, env))
+            or (model.startswith(iq3) and _extra_args_requests_dflash(cmd, env))
+        )
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
-        and _extra_args_requests_dflash(cmd, env)
         and "LLAMA_KV_LEND" not in env
     )
 
@@ -17582,7 +17585,7 @@ _PIN_OPT_INS = (
             _LLAMA_LIB_GLOBS,
             _QWEN4_ARCHS,
             requires = requires,
-            when = _qwen4_iq3_16gb_prompts,
+            when = _qwen4_16gb_prompts,
             host = _x86_64_windows,
             free_mib = _KV_LEND_FREE_MIB_16,
             cuda_sms = frozenset({120}),
