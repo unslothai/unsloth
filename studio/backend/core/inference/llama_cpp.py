@@ -14884,10 +14884,12 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
+_PROMPT_FREE_FLOOR_SWITCH = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+_CUDA_GRAPH_RESERVE_ENV = "GGML_CUDA_GRAPH_RESERVE_MIB"
 # Room for two staging buffers llama.cpp does not count; the CUDA graphs must leave as much, or they take it.
 _QWEN4_PROMPT_ROOM = {
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-    "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+    _CUDA_GRAPH_RESERVE_ENV: "384",
 }
 
 
@@ -14898,7 +14900,7 @@ def _qwen4_prompt_room_env(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
-        _moe_switch("UNSLOTH_MOE_PROMPT_FREE_FLOOR") == "off"
+        _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
@@ -15837,6 +15839,57 @@ def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+class _PromptFreeFloor(NamedTuple):
+    archs: frozenset
+    name: str
+    free_mib: tuple
+    floor_mib: int
+    graph_reserve_mib: Optional[int] = None
+    # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
+    launch: Optional[tuple] = None
+    pinned: bool = False
+    linux_only: bool = True
+    # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
+    fit_target: Optional[int] = None
+
+
+def _prompt_free_floor_launch(
+    cmd: Sequence[str], env: Mapping[str, str], *, row: _PromptFreeFloor
+) -> bool:
+    if not _moe_cache_on(cmd, env):
+        return False
+    if row.linux_only and not _x86_64_linux():
+        return False
+    if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if not model.startswith(row.name):
+        return False
+    if row.launch is not None:
+        ctx, ubatch, kv, spec = row.launch
+        drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+        if (
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
+            or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
+            or _effective_main_cache_types(cmd, env) != (kv, kv)
+            or drafts != ({spec} if spec else set())
+            or _LM_GROW_FLOOR_ENV in env
+        ):
+            return False
+    if row.fit_target:
+        target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
+        if target not in ("512", str(row.fit_target)):
+            return False
+        if not fit_is_effectively_on(cmd, env):
+            return False
+        # An older build gets a higher target below: not the launch that was measured.
+        if any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
+            return False
+    return row.graph_reserve_mib is None or _lib_reads_env(
+        _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV
+    )
+
+
 def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
         return False
@@ -16500,6 +16553,66 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
+_PROMPT_FREE_FLOORS = (
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_10,
+        128,
+        288,
+        launch = (32768, 1536, "q8_0", None),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        384,
+        384,
+        launch = (32768, 1536, "f16", "draft-mtp"),
+        pinned = True,
+    ),
+    # The higher floor without the higher --fit-target made long prompts 12% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+    ),
+    # 256 was 6% slower on 24 GB with a 2nd user.
+    _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+)
+
+
+def _prompt_free_floor_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
+    if switch == "off" or len(free_mib or ()) != 1:
+        return None
+    for row in _PROMPT_FREE_FLOORS:
+        if (
+            row.fit_target
+            and arch in row.archs
+            and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
+            and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+            and _prompt_free_floor_launch(cmd, env, row = row)
+        ):
+            out = list(cmd)
+            flags = ("--fit-target", "-fitt")
+            at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+            out[at] = str(row.fit_target)
+            return out if out != list(cmd) else None
+    return None
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -16602,15 +16715,20 @@ _PIN_OPT_INS = (
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # A 256 MiB pool floor was 6% slower on 24 GB with a second user.
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-        "UNSLOTH_MOE_PROMPT_FREE_FLOOR",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _moe_cache_on,
-        value = "192",
-        free_mib = _KV_LEND_FREE_MIB_16,
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+            _PROMPT_FREE_FLOOR_SWITCH,
+            _LLAMA_LIB_GLOBS,
+            row.archs,
+            when = functools.partial(_prompt_free_floor_launch, row = row),
+            value = str(row.floor_mib),
+            free_mib = row.free_mib,
+            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
+            if row.graph_reserve_mib
+            else (),
+        )
+        for row in _PROMPT_FREE_FLOORS
     ),
     _PinOptIn(
         "GGML_CPU_Q4K_ROUTE4",
@@ -41642,6 +41760,12 @@ class LlamaCppBackend:
         ):
             # A target the user set is not raised; at 512 the grouped prompts leave less than 256 MiB free.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
+        if margin is not None:
+            rows = tuple(
+                r
+                for r in rows
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -41810,6 +41934,7 @@ class LlamaCppBackend:
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
+                or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
             raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
@@ -73679,7 +73804,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
-_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),
