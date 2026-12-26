@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padded batches decode in one graph for every length: attention runs in a kernel that reads the cache length and the
-padding on the GPU. Its numbers against a float64 reference (Triton's interpreter), the decode path with a stand-in for
-the CUDA graph (CPU), and real models on a real card."""
-
 import os
 import subprocess
 import sys
@@ -86,7 +82,7 @@ class _OnGpu(torch.Tensor):
 
 @pytest.fixture
 def graphs(monkeypatch):
-    """decode_step() on the CPU: a "graph" runs the captured step again, with the buffers it was captured with."""
+    """On the CPU a "graph" reruns the captured step with the buffers it was captured with."""
     log = types.SimpleNamespace(captured = [], attended = 0, written = 0, fail = False)
 
     def attend(*args):
@@ -165,7 +161,6 @@ def test_one_graph_for_every_length(name, graphs, monkeypatch):
     assert (
         stats["replays"] >= 36 and stats["disabled"] is None and stats["padded_off"] is None
     ), stats
-    # The padding goes to the GPU once per call; another call with other padding writes its own.
     assert graphs.written == 1
     other = _batch(3, 0, 5)
     out = _generate(model, 40, **other)
@@ -208,7 +203,6 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 @cuda
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 def test_padded_rollouts_on_a_card(load_in_4bit, monkeypatch):
-    """Forced tokens: the logits of the one graph against the eager step, across a growth of the cache."""
     from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load
     for name in MODELS:
         model, tok = _load(name, load_in_4bit)

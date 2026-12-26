@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A load that leaves weights of a quantized repo random stops (transformers 5 changed the message the old check looked
-for). A 16-bit repo gets one warning, or stops when a kind of tensor is missing in every layer. New heads do neither."""
 
 import json
 import os

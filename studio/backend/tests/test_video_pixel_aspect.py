@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clips with non-square pixels (DV, HDV, AVCHD, DVD) are read in the shape a player shows."""
-
 from __future__ import annotations
 
 import io
@@ -43,7 +41,6 @@ def _clip(
     frames = 60,
     hdr = False,
 ):
-    """A dark clip with a bright disc that is round on screen: stored narrower or wider by the pixel aspect."""
     y, x = np.mgrid[:H, :W]
     disc = ((x - W / 2) * float(aspect or 1)) ** 2 + (y - H / 2) ** 2 < 100**2
     picture = np.where(disc[..., None], 220, 30).astype(np.uint8).repeat(3, axis = 2)
@@ -134,7 +131,6 @@ def test_square_pixels_are_untouched(tmp_path, monkeypatch, reader, aspect):
 
 
 def test_cached_training_latents_follow_the_pixel_aspect(tmp_path, monkeypatch):
-    """A clip cached squeezed is encoded again; entries of square clips stay valid."""
     from core.training.diffusion_h3_trainer import _h3_clip_key
     from core.training.diffusion_train_extras import PersistentConditioningCache
 
@@ -189,7 +185,6 @@ def test_restyle_fits_camcorder_and_dvd_sizes(size):
 
 
 def test_studio_clips_have_square_pixels(tmp_path):
-    """Gallery GIF, WebM and frame PNG read only Studio's own clips, so they need no correction."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("diffusers.utils.export_utils")
     from core.inference.video_encode import encode_x264

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Asserts model.training is still False at compute_loss, since generation flips eval batches."""
-
 from __future__ import annotations
 
 import ast
@@ -46,8 +44,6 @@ def _load_generate_wrapper():
 
 
 class _Model:
-    """Only the surface `_wrap_grpo_generate_and_score` touches."""
-
     def __init__(self, training):
         self.training = training
         self.calls = []
@@ -87,7 +83,6 @@ def _wrapped_trainer_cls(**kwargs):
 
 
 def test_eval_mode_survives_generation_so_the_divisor_is_one():
-    """The property the fix rests on, asserted end to end."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert trainer.model.training is False, "generation left the model in training mode"
@@ -102,7 +97,6 @@ def test_training_mode_survives_generation_so_the_window_is_kept():
 
 
 def test_generation_really_does_flip_the_flag_midway():
-    """Guard the guard: if the injection ever stops firing, this file proves nothing."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert "for_training" in trainer.model.calls

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-call HTTP proxy for sandboxed curl/wget: the sandbox's only way out, refusing metadata and local addresses."""
+"""Per-call HTTP proxy for sandboxed curl/wget: the only way out, refusing metadata and local addresses."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ _CONNECT_TIMEOUT_SECONDS = 15.0
 _IDLE_TIMEOUT_SECONDS = 600.0
 _MAX_CONNECTIONS = 64
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
-# RFC 8215 local-use translation: where the IPv4 sits depends on the site's prefix length, so refuse it all.
+# RFC 8215 local-use translation: the IPv4 position depends on the site's prefix length, so refuse it all.
 _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 _THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
 _HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-connection", "proxy-authorization"})
@@ -37,8 +37,7 @@ class EgressRefused(Exception):
 
 
 def write_empty_rc_files(directory: str) -> None:
-    # curl takes the first .curlrc it finds from CURL_HOME on, so an empty one here hides the workdir's.
-    # wget reads .netrc credentials unless told not to; curl only with -n, which is not allowlisted.
+    # An empty .curlrc in CURL_HOME hides the workdir's; wget reads .netrc credentials unless told not to.
     for name, text in ((".curlrc", ""), ("wgetrc", "netrc = off\n")):
         with open(os.path.join(directory, name), "w", encoding = "utf-8") as f:
             f.write(text)
@@ -93,7 +92,7 @@ def refused_address(address: str) -> bool:
 
 
 def resolve_allowed(host: str, port: int) -> list[tuple[int, tuple]]:
-    """Every address the name resolves to is checked; the caller dials exactly these, so DNS cannot change it."""
+    """The caller must dial exactly these checked addresses, so DNS cannot change them."""
     from .providers import _metadata_host
 
     if not host or _metadata_host(host.lower()):
@@ -302,7 +301,7 @@ class EgressProxy:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        # Closing the listener does not interrupt accept(), which waited out its 0.25 s timeout.
+        # Closing the listener does not interrupt accept().
         self._wake_listener()
         self._listener.close()
         self._thread.join(timeout = 2)

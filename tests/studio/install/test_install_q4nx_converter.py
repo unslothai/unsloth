@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test pin verification, atomic install and reuse of the Q4NX converter with a local server."""
-
 from __future__ import annotations
 
 import hashlib
@@ -152,13 +150,12 @@ def test_shipped_pins_are_full_commits_and_digests(name):
 
 
 def test_shipped_q4nx_pin_predates_the_q4_1_repack():
-    # d1d5232 repacked Q4_0/Q4_1 in an order FastFlowLM's aie2p engines misread; stay on dd0993c.
+    # d1d5232's Q4_0/Q4_1 repack is misread by FastFlowLM's aie2p engines; stay on dd0993c.
     assert qc.load_pins(name = "q4nx")["commit"].startswith("dd0993c")
-    # ROCm/FLM_Q4NX_Converter#26 (on 93b8398): writes the bf16 prefill copies and encodes Q4_K. Without
-    # them FastFlowLM 1.0.12 refuses a Qwen3.5 export (missing ssm_alpha_proj.bf16) or answers "////".
+    # ROCm/FLM_Q4NX_Converter#26 (on 93b8398) writes bf16 prefill copies and encodes Q4_K.
     q4k = qc.load_pins(name = "q4k")
     assert q4k["commit"].startswith("ea1df7e")
-    # Its 0.8B / 2B configs still pack ssm_out as Q4_1, which FastFlowLM's q4k Qwen3.5 engine aborts on.
+    # Its 0.8B/2B configs pack ssm_out as Q4_1, which FastFlowLM's q4k Qwen3.5 engine aborts on.
     assert q4k["config_overrides"] == {
         f"configs/qwen3.5_{size}.json": {"name_map.linear_out_proj.default_tensor_type": "Q4_K"}
         for size in ("0.8b", "2b")

@@ -65,7 +65,7 @@ def _run_with(parts):
 
 
 def _expected(run):
-    """python-docx's Run.text, with a page or column break read as a line break too."""
+    """python-docx's Run.text, with page and column breaks as line breaks."""
     element = copy.deepcopy(run._r)
     for line_break in element.findall(qn("w:br")):
         line_break.attrib.clear()

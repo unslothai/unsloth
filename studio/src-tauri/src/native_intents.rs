@@ -114,8 +114,7 @@ pub struct NativeIntakeState {
     lease_secret: Vec<u8>,
 }
 
-/// Per process, deliberately not persisted: spent nonces live only in memory, so a persisted key
-/// would let a consumed lease replay against a restarted backend.
+/// Not persisted: spent nonces are in memory, so a saved key would allow lease replay.
 pub fn new_native_intake_state() -> NativeIntakeState {
     NativeIntakeState {
         inner: Mutex::new(NativeIntakeInner::default()),
@@ -716,8 +715,7 @@ pub(crate) fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
             .open(path)
             .map_err(|_| unavailable())
     }
-    // Open the reparse point itself, then refuse it. Literals: windows-sys is built without
-    // Win32_Storage_FileSystem here.
+    // Literal flags: windows-sys is built without Win32_Storage_FileSystem here.
     #[cfg(windows)]
     {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -868,8 +866,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()

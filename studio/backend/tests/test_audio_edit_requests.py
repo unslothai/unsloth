@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The exact requests audio.cpp receives for an Edit run, per family. The golden cases share a
-fixture with the frontend, which builds each case's run body; a fake server records the calls."""
+"""Golden cases are shared with the frontend fixture; keep both in sync."""
 
 from __future__ import annotations
 
@@ -70,9 +69,6 @@ def _model(family, options = ()):
 
 
 class _Recorder:
-    """A fake server: each call answers with a distinct WAV (FireRed's JSON shape, with a ``text``
-    that is not the edited transcript), and checks a chained call reads the previous answer."""
-
     model_id, backend, cancel = MODEL_ID, "cpu", None
     alive = staticmethod(lambda: True)
     stop = staticmethod(lambda: None)

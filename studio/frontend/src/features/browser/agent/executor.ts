@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Runs the model's browser actions (core/inference/browser_agent.py) in the agent's tab and posts
- *  each result back. Every action goes through the gates in gate.ts first. */
-
 import { authFetch } from "@/features/auth";
 import { openChatItemById, useChatNavigationStore, visibleChatItems } from "@/features/chat";
 import { getLocale, translate } from "@/i18n";
@@ -63,12 +60,10 @@ export type BrowserAction = {
   newText?: string;
   replaceAll?: boolean;
   content?: string;
-  /** open_file (browser_agent._workspace_file_request). */
   name?: string;
   path?: string;
   contentType?: string;
   data?: string;
-  /** How long the server waits for this answer. */
   timeoutS?: number;
   policy: SitePolicy;
 };
@@ -94,7 +89,7 @@ const LOAD_TIMEOUT_MS = 30_000;
 const SETTLE_QUIET_MS = 350;
 const SETTLE_MAX_MS = 3_000;
 const FILL_QUIET_MAX_MS = 1_000;
-// A loaded page that opened no request has drawn what it will; content still on its way arrives by a request.
+// A loaded page with no open request is done drawing; late content needs a request.
 const FILL_IDLE_QUIET_MS = 120;
 const PAGE_READY_MS = 4_000;
 const FILE_FRAME_TRY_MS = 1_500;
@@ -116,7 +111,6 @@ const MAX_WORKSPACE_DATA_CHARS = Math.ceil((2 * 1024 * 1024) / 3) * 4;
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 100) : [];
 
-/** The `browser_action` of a tool_output event, checked: it reaches here off the chat stream. */
 export function parseBrowserAction(value: unknown): BrowserAction | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -161,18 +155,14 @@ export function parseBrowserAction(value: unknown): BrowserAction | null {
 
 type Session = {
   chat: string;
-  // Sites the user approved or named, where the model may open addresses it made up; every site the
-  // agent has been on (a page's link reaches its site, but the page chose it, not the user); and the
-  // links on the page the agent last read.
+  // knownHosts: user-approved or named; reachedHosts: visited, maybe page-chosen.
   knownHosts: Set<string>;
   reachedHosts: Set<string>;
   opaqueHosts: Set<string>;
   pageLinks: Set<string>;
-  // Where the agent's own moves landed: a native view's Back or Forward doesn't say where it goes,
-  // so this is how it is checked before it loads.
   trail: string[];
   at: number;
-  // A chat never saw another's screenshots: its x and y are CSS pixels until it takes one.
+  // pointScale: until a screenshot is taken, x and y are CSS pixels.
   pointScale: Map<string, ShotView & { scaleX: number; scaleY: number }>;
   shown: Map<string, string>;
   docs: Map<string, { doc: string; url: string }>;
@@ -222,7 +212,6 @@ onChatAdopted((from, to) => {
   adoptAgentChat(from, to);
 });
 
-// A chat's page stays open in the background only while its run lasts.
 onBrowserAgentRunEnd((chat) => {
   const tabId = agentChat(chat).tabId;
   if (tabId) releaseBackground(tabId);
@@ -248,7 +237,7 @@ function admit(url: string, gate: Gate, context: Run): void {
 
 const TEXT_ROLES = new Set(["textbox", "searchbox", "password", "combobox", "spinbutton"]);
 
-// A replayed frame must not click twice; ids are unguessable, so only recent ones are kept.
+// A replayed frame must not click twice.
 const seen = new Set<string>();
 const MAX_SEEN = 4_000;
 
@@ -262,16 +251,14 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
     if (seen.size <= MAX_SEEN) break;
     seen.delete(old);
   }
-  // The server's wait starts when it sends the action, not when an earlier one lets this one run.
+  // The server's wait starts when it sends the action, not when the queue runs it.
   const expires = action.timeoutS ? Date.now() + (action.timeoutS - 2) * 1000 : null;
   const next = session.queue.then(async () => {
-    // Ends with the chat run, with Stop, or when the server stops waiting: a question still open
-    // then must not be answerable, or a late Allow would act for nobody.
+    // Abort also on timeout: a late Allow must not act for nobody.
     const controller = new AbortController();
     const abort = () => controller.abort();
     context.signal?.addEventListener("abort", abort, { once: true });
     if (context.signal?.aborted) abort();
-    // Out of time is not "the user declined" or "the tab closed", which an abort reads as below.
     let expired = false;
     const expire = () => {
       expired = true;
@@ -307,7 +294,6 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
   return next;
 }
 
-/** Retried: a lost answer leaves the tool waiting for its whole timeout. */
 async function postResult(action: BrowserAction, result: Result): Promise<void> {
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
@@ -315,10 +301,9 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action_id: action.id, session_id: action.sessionId, result }),
-        // A request that never answers would hold every later action behind it.
+        // A hung request would hold every later action behind it.
         signal: AbortSignal.timeout(POST_TIMEOUT_MS),
       });
-      // 404: the server already gave up on this action; nothing to deliver.
       if (response.ok || (response.status >= 400 && response.status < 500)) return;
     } catch {
       // Network or auth refresh: try again.
@@ -336,7 +321,6 @@ function agentTab(context: Run): BrowserTab | null {
   return findTab(agentChat(context.session.chat).tabId ?? "") ?? null;
 }
 
-/** The run's chat is on screen with the panel beside it, so the user can watch and answer there. */
 function chatOnScreen(context: Run): boolean {
   return context.session.chat === useBrowserStore.getState().chat && browserPanelAvailable();
 }
@@ -346,24 +330,18 @@ function tabUrl(tab: BrowserTab): string {
   return entry.kind === "web" ? (tab.displayUrl ?? entry.url) : "";
 }
 
-/** The agent's tab in front when its chat is on screen, so the user sees what it does; else its
- *  page works on in the background, with the user's own tabs left where they were. */
 function showTab(tab: BrowserTab, context: Run): void {
-  // Kept from the start: the user can switch chats mid-run, and closing the panel then must leave it.
   if (useNativeBrowser.getState().enabled && currentEntry(tab).kind === "web") keepInBackground(tab.id);
-  // Off screen it shows when the user goes back to that chat; their tabs here stay put. A chat on
-  // screen without room for the panel isn't given one.
   const store = useBrowserStore.getState();
   if (context.session.chat !== store.chat || browserPanelAvailable()) store.revealIn(context.session.chat, tab.id);
 }
 
-// Tabs whose load outlasted a full wait, by address: a further action there waits only a second.
 const stalledAt = new Map<string, string>();
 const STALLED_WAIT_MS = 1_000;
 
 const NOT_ARRIVED = "that site has not answered yet and the last page is still showing; try again later, or browser_navigate somewhere else.";
 
-/** A slow site's native view keeps the last page up under the new address: it may not be read or used as that site. */
+/** A slow native view may show the last page under the new address: don't read or use it as that site. */
 function behind(tab: BrowserTab, session: Session, doc: string | undefined): boolean {
   const last = session.docs.get(tab.id);
   return last !== undefined && last.url !== tabUrl(tab) && (!doc || doc === last.doc);
@@ -371,7 +349,6 @@ function behind(tab: BrowserTab, session: Session, doc: string | undefined): boo
 
 async function waitForLoad(tabId: string, signal?: AbortSignal): Promise<BrowserTab | null> {
   const started = Date.now();
-  // A navigation marks the tab loading at once; a native one may report a beat later.
   await sleep(150);
   while (true) {
     if (signal?.aborted) return null;
@@ -389,8 +366,7 @@ async function waitForLoad(tabId: string, signal?: AbortSignal): Promise<Browser
   }
 }
 
-// The page agent's own error messages (page-agent.ts). Errors reach the model outside the
-// untrusted-content fence, and a page can answer in the agent's place, so nothing else passes.
+// Errors reach the model unfenced and pages can fake replies: only these pass.
 const AGENT_ERRORS = [
   /^r\d{1,9} is covered by an overlay; snapshot to find its close button, or scroll first\.$/,
   /^r\d{1,9} is not a text field\.$/,
@@ -473,24 +449,21 @@ function checkedAnswer(value: unknown): AgentAnswer | null {
   };
 }
 
-// Each newly installed page numbers its refs in its own range (page-agent.ts `base`, `span`),
-// within the server's 9 digits: r1, r100001, r200001...
+// Each page agent install numbers refs in its own range, within 9 digits.
 let nextBase = 1;
 const REF_SPAN = 100_000;
 const LAST_BASE = 9_000 * REF_SPAN;
 
-/** One command in the tab's page, installing the agent there first if this page lacks it. */
 let accentRaw = "";
 let accentColor = "";
 
-/** The theme's accent (toggles, badges; a custom Accent included) as rgb(), for the cursor's glow. */
 function cursorAccent(): string {
   if (typeof document === "undefined") return "";
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--control-accent").trim();
   if (raw !== accentRaw) {
     accentRaw = raw;
     accentColor = "";
-    // Painted, not read back from fillStyle, which keeps oklch() and color() as written.
+    // Painted, since reading fillStyle back keeps oklch() and color() as written.
     const canvas = document.createElement("canvas");
     canvas.width = 1;
     canvas.height = 1;
@@ -522,7 +495,6 @@ async function pageCall(tab: BrowserTab, request: Record<string, unknown>): Prom
     cursor,
     ...(cursor ? { cursorColor: cursorAccent(), cursorStill: reducedMotion() } : {}),
   };
-  // File previews are frames, never native views.
   const native = useNativeBrowser.getState().enabled && currentEntry(tab).kind === "web";
   const started = Date.now();
   const fresh = () => {
@@ -550,7 +522,6 @@ async function pageCall(tab: BrowserTab, request: Record<string, unknown>): Prom
     }
     const answer = reply?.installed ? checkedAnswer(reply.result) : null;
     if (answer) return answer;
-    // The page may still be mounting after a navigation.
     if (Date.now() - started > PAGE_READY_MS) {
       throw new Error("the page is not answering; it may still be loading, or it is not a web page. Try browser_snapshot again.");
     }
@@ -558,7 +529,6 @@ async function pageCall(tab: BrowserTab, request: Record<string, unknown>): Prom
   }
 }
 
-/** Requests started since `since` and a quiet DOM; `left` says the tab is on another page. */
 function waitOnPage(
   tabId: string,
   left: (tab: BrowserTab) => boolean,
@@ -581,7 +551,6 @@ function waitOnPage(
   });
 }
 
-/** Until the page settles after an action sent at `since`, following any navigation it started. */
 async function settle(tabId: string, urlBefore: string, since: number, signal?: AbortSignal): Promise<BrowserTab | null> {
   await sleep(120);
   const state = await waitOnPage(tabId, (tab) => tabUrl(tab) !== urlBefore, since, SETTLE_MAX_MS, signal);
@@ -589,8 +558,6 @@ async function settle(tabId: string, urlBefore: string, since: number, signal?: 
   return findTab(tabId) ?? null;
 }
 
-/** Until a loaded page fills itself in (lists fetched after load); true if requests were still open.
- *  A DOM that never rests gets only FILL_QUIET_MAX_MS. A router rewriting the address is still this page. */
 async function untilFilled(tab: BrowserTab, since: number, signal?: AbortSignal): Promise<boolean> {
   const entry = currentEntry(tab);
   return (await waitOnPage(tab.id, (now) => currentEntry(now) !== entry, since, FILL_QUIET_MAX_MS, signal, FILL_IDLE_QUIET_MS)) === "loading";
@@ -602,7 +569,7 @@ async function pass(gate: Gate, context: Run, remember = true, onAlways?: () => 
   const { ask, host, name, detail, text, grant } = gate;
   const allowed = await askInPanel({ ask, host, name, detail, ...(text ? { text } : {}), ...(grant === undefined ? {} : { grant }) }, context, remember, Boolean(onAlways));
   if (allowed === "always") onAlways?.();
-  // Not gate.prompt: it quotes the page's label, and errors reach the model outside the fence.
+  // Not gate.prompt: it quotes page labels, and errors reach the model unfenced.
   return allowed ? null : `The user declined ${DECLINED[ask]} on ${host || "this page"}. Do something else, or ask them.`;
 }
 
@@ -616,9 +583,7 @@ const DECLINED: Record<Question["ask"], string> = {
   pointer: "clicking where the page doesn't say what is there",
 };
 
-/** A question waits in a chat that isn't on screen: say so, with a way there. One toast per chat. */
 function notifyOffScreenQuestion(chat: string): void {
-  // A single chat's key is `single:<thread>`, a compare's `compare:<pair>`; the sidebar row has that id.
   const [type, id] = [chat.slice(0, chat.indexOf(":")), chat.slice(chat.indexOf(":") + 1)];
   const item =
     visibleChatItems(useChatNavigationStore.getState()).find((candidate) => candidate.id === id && candidate.type === type) ?? null;
@@ -628,13 +593,10 @@ function notifyOffScreenQuestion(chat: string): void {
   });
 }
 
-/** Questions show in the chat's agent bar: the panel opens for one in the chat on screen, and one
- *  from a chat off screen waits there, with a toast to go answer it. A script is never kept for the chat. */
 async function askInPanel(question: Question, context: Run, remember = true, offerAlways = false): Promise<Answer> {
-  // As askUser does: a stopped action isn't answered, even by Always allow.
   if (context.signal?.aborted) return false;
   const key = [question.ask, question.host, question.grant ?? (question.ask === "click" ? question.name : "")].join("\n");
-  // A "__default" first turn resolves to whichever chat is on screen, which may not be its own.
+  // A "__default" first turn resolves to the chat on screen, maybe not its own, so don't remember the answer.
   const keep = remember && question.ask !== "script" && Boolean(context.chat || (context.scope && context.scope !== "__default"));
   const granted = context.session.alwaysAllowed;
   if (keep && granted.has(key)) return "always";
@@ -663,18 +625,17 @@ async function observe(
   if (tab.pageError || tab.nativeError) {
     return {
       ok: false,
-      // The host only: an error is outside the untrusted-content fence, and a path is the page's words.
+      // Host only: errors are unfenced, and a path is the page's words.
       error: `${hostOfUrl(tabUrl(tab)) || "The page"} could not be loaded (the site refused, needs a check the panel can't pass, or is unreachable).`,
     };
   }
   const answer = await pageCall(tab, op);
   if (!answer.ok) return { ok: false, error: answer.error ?? "the page could not be read." };
   const fresh = findTab(tab.id) ?? tab;
-  // A page that moved during the read is one nobody checked: its words and links stay out.
+  // A page that moved during the read is unchecked: keep its words and links out.
   const stalled = fresh.loading && stalledAt.get(fresh.id) === tabUrl(fresh) && currentEntry(fresh) === entry;
   if (stalled && behind(fresh, context.session, answer.doc)) return { ok: false, error: NOT_ARRIVED };
   if ((fresh.loading && !stalled) || tabUrl(fresh) !== tabUrl(tab)) {
-    // A router rewriting the address on the same entry and site (Google's results pages) is read again there.
     const rewrote = !fresh.loading && currentEntry(fresh) === entry && siteOfUrl(tabUrl(fresh)) === siteOfUrl(tabUrl(tab));
     if (rereads > 0 && rewrote) return observe(fresh, context, note, op, rereads - 1, acted);
     return { ok: false, error: "the page changed while it was being read; take a snapshot again." };
@@ -695,7 +656,7 @@ async function observe(
   };
 }
 
-// By its entry, not the page shown: a granted page can show a data: or about:blank document.
+// Check the entry: a granted page can show a data: or about:blank document.
 function onGrantedOrigin(tab: BrowserTab): boolean {
   const entry = currentEntry(tab);
   return entry.kind === "web" && localOriginGranted(tab.id, entry.url);
@@ -725,10 +686,9 @@ async function open(url: string, context: Run): Promise<BrowserTab | null> {
     showTab(existing, context);
     return waitForLoad(existing.id, context.signal);
   }
-  // In its own chat's tabs: a chat off screen gets a tab there, and the panel on screen stays put.
   const tabId = store.openTabIn(context.session.chat, url, { temporary: context.temporary });
   if (!tabId) return null;
-  // Off screen the view opens a beat later: loading until it reports in, so the wait below doesn't read the blank view.
+  // Mark loading off screen, or the wait below reads the blank view.
   if (!chatOnScreen(context)) store.updateTab(tabId, { loading: true });
   moveRun(context, tabId);
   const tab = findTab(tabId);
@@ -790,7 +750,7 @@ function permissions(context: Pick<Run, "fullAccess" | "inFile">) {
     actions: "allow",
     downloads: rule.downloads === "block" ? "block" : "allow",
     unlabelled: "allow",
-    // Full access doesn't cover scripts: only Run scripts or the site's own Scripts rule skips that prompt.
+    // Full access deliberately doesn't cover scripts.
     scripts: rule.scripts,
   });
   return { defaults: allow(saved.defaults), sites: Object.fromEntries(Object.entries(saved.sites).map(([site, rule]) => [site, allow(rule)])) };
@@ -810,17 +770,12 @@ function navigationContext(action: BrowserAction, context: Run) {
   };
 }
 
-/** Where a search engine's redirect link lands: the tab opens that page, so that page is the one gated. */
-/** Every URL a redirect link passes through, the link first and its landing page last. */
 function redirectChain(url: string): string[] {
   const chain = [url];
-  // Each hop's target is a strictly shorter part of the link, so this ends.
   for (let next = unwrapRedirect(url); next !== chain[chain.length - 1]; next = unwrapRedirect(next)) chain.push(next);
   return chain;
 }
 
-/** A page's links, with each search-result redirect's landing page too: the tab opens that page,
- *  and the link to it is on the page, so following it is as linked as any other link there. */
 function linkedPages(links: string[]): string[] {
   return links.flatMap((link) =>
     redirectChain(link).flatMap((url) => {
@@ -843,7 +798,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const { chat, reachedHosts } = session;
   if (agentChat(chat).stoppedRun === context.runKey) return { ok: false, error: STOPPED };
   if (signal?.aborted) return { ok: false, error: "the action expired before it could run." };
-  // Off screen, only a native page can work on: a framed one runs in the panel.
+  // Off screen only a native page can work; a framed one runs in the panel.
   if (!PANEL_FREE.has(action.op) && !chatOnScreen(context) && !useNativeBrowser.getState().enabled) {
     return {
       ok: false,
@@ -883,7 +838,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     return { ok: false, error: "No page is open yet. Call browser_navigate first, or browser_tabs to work in a tab already open." };
   }
   showTab(shown, context);
-  // A kept page the cap closed reopens a beat later; its history flags are only good once it has.
+  // A reopened view's history flags are only valid once it is open.
   if (useNativeBrowser.getState().enabled && currentEntry(shown).kind === "web" && !hasNativeView(shown.id)) {
     await whenViewOpen(shown.id);
   }
@@ -905,7 +860,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
           : entry?.kind === "web"
             ? entry.url
             : "";
-    // A router's pushState / hash history lives in the page and comes first, as the toolbar's Back does.
+    // The page's own pushState/hash history comes first, as in the toolbar's Back.
     if (action.op !== "reload" && !nativeMove && tab.pageHistory?.[action.op]) {
       const since = Date.now();
       if (sendFrameCommand(tab.id, { command: "go", delta: action.op === "back" ? -1 : 1 })) {
@@ -932,14 +887,13 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
       if (refused) return { ok: false, error: refused };
       admit(destination, gate, context);
     } else if (nativeMove) {
-      // History from before this chat, or from the user browsing in the tab: where it leads is unknown.
       const where = action.op === "back" ? "the previous page" : "the next page";
-      // Not kept by Always allow: `where` names no site, so it would answer for wherever a later move leads.
+      // No Always allow: `where` names no site, so it would cover any later move.
       const refused = await pass({ kind: "ask", ask: "open", host: where, name: "", detail: "", prompt: `Open ${where}?` }, context, false);
       if (refused) return { ok: false, error: refused };
     }
     const since = Date.now();
-    // A native move starts when the view reports it; loading from now, so the wait below sees it.
+    // Set loading now: a native move reports late and the wait would miss it.
     if ((nativeMove || (native && action.op === "reload")) && hasNativeView(tab.id)) store.updateTab(tab.id, { loading: true });
     if (nativeMove) nativeAction(tab.id, action.op as "back" | "forward");
     else if (native && action.op === "reload") nativeAction(tab.id, "reload");
@@ -984,7 +938,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
       if (!moved.ok) return { ok: false, error: moved.error };
       const after = await settle(ready.id, here, since, signal);
       if (!after) return { ok: false, error: "the browser tab closed." };
-      // A page can navigate on scroll: the new address is checked like any other arrival.
       const now = tabUrl(after);
       if (now && now !== here) return arrive(after, here, action, context, since, moved.note);
       return observe(after, context, moved.note);
@@ -999,7 +952,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
       return runScript(ready, action, context, here);
   }
 
-  // Acting on an element: what it is decides whether the user is asked first.
   const ref = action.ref ?? "";
   const point = action.op === "click" ? await pagePoint(ready, session, action.x, action.y) : null;
   if (typeof point === "string") return { ok: false, error: point };
@@ -1018,50 +970,42 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const opaque = action.op === "click" || activates ? opaqueGate(info, here, context) : null;
   if (opaque) gates.push(opaque);
   if (action.op === "select") {
-    // The option the page will select: its value can differ from the label the user sees.
     const chosen = info.role === "combobox" ? { ...gated, name: info.option || action.value || "" } : gated;
-    // A card-expiry or other secret dropdown is the user's to fill, as its text field would be.
+    // Secret dropdowns are the user's to fill, like secret text fields.
     if (info.tag === "select" || info.role === "combobox") gates.push(gateElement("type", gated, here, action.policy, permissions(context)));
     gates.push(gateElement("select", chosen, here, action.policy, permissions(context)));
   }
-  // Enter or Space on a focused button or link is a click on it, so it asks what a click would.
-  // The frame would follow a pressed link unchecked.
+  // Enter or Space on a button or link is a click; a frame follows links unchecked.
   if (context.inFile && activates && info.role === "link") return { ok: false, error: "click the link instead of pressing a key on it." };
   if (activates && !TEXT_ROLES.has(info.role)) gates.push(gateElement("click", gated, here, action.policy, permissions(context)));
-  // Deleting is editing: a password or card field the agent can't type into it can't empty either.
+  // Deleting is editing, so it is gated like typing.
   if (action.op === "press" && (action.key === "Backspace" || action.key === "Delete")) {
     gates.push(gateElement("type", gated, here, action.policy, permissions(context)));
-    // Outside a text field it is an app's delete shortcut, asked like a Delete button.
     if (!TEXT_ROLES.has(info.role)) {
       gates.push(gateElement("click", { ...gated, name: `delete key on ${info.name || info.role}` }, here, action.policy, permissions(context)));
     }
   }
-  // Enter in a field sends its form, so it is held to what a submit button would be.
   const submits =
     (action.op === "type" && action.submit) ||
     (action.op === "press" && action.key === "Enter" && TEXT_ROLES.has(info.role)) ||
     ((action.op === "click" || activates) && info.submits);
-  // A link the page follows itself (a native view's click, Enter on a link) is gated before it
-  // loads; the proxied frame's clicks come back as `navigate` and are gated below.
+  // Links the page follows itself are gated before loading; frame clicks return as `navigate`, gated below.
   const followsLink =
     !context.inFile &&
     /^https?:/i.test(info.href) &&
     info.href.split("#")[0] !== here.split("#")[0] &&
     ((action.op === "click" && useNativeBrowser.getState().enabled) || (activates && info.role === "link"));
-  // A search engine's redirect link is gated at the page it lands on, as a navigate would be.
   const linkEnd = followsLink ? redirectEnd(info.href) : "";
   const linkGate = followsLink ? gateNavigation(linkEnd, navigationContext(action, context)) : null;
   if (linkGate) gates.push(linkGate);
-  // The page itself still loads the wrapper first, so the wrapper keeps its own checks too.
+  // The page loads redirect wrappers first, so gate them too.
   const wrappers = followsLink ? redirectChain(info.href).slice(0, -1) : [];
   const wrapperGates = wrappers.map((url) => gateNavigation(url, navigationContext(action, context)));
   gates.push(...wrapperGates);
-  // A form sending to another site carries what was typed there: a new site asks, as a navigation would.
   const formAction = submits && gated.formAction ? gated.formAction : "";
   const formGate =
     formAction && siteOfUrl(formAction) !== siteOfUrl(here) ? gateNavigation(formAction, navigationContext(action, context)) : null;
   if (formAction) {
-    // A submit button's own click gate already asks what a submit would.
     if (!info.submits) gates.push(gateElement("submit", info, here, action.policy, permissions(context)));
     if (formGate) gates.push(formGate);
   }
@@ -1087,7 +1031,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   if (linkGate) admit(linkEnd, linkGate, context);
   wrappers.forEach((url, index) => admit(url, wrapperGates[index], context));
 
-  // Before the action goes out, after any question: a request its handler starts at once is the action's too.
+  // Take `since` after any question but before the action, to catch its requests.
   const since = Date.now();
   let note: string | undefined;
   const framed = context.inFile === true || !useNativeBrowser.getState().enabled;
@@ -1104,27 +1048,25 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     if (clicked.navigate && context.inFile) return openFromFile(clicked.navigate, action, context);
     if (clicked.navigate) {
       const pressedAt = Date.now();
-      // A link: opened in this tab, under the same rules as any other address. Its href is read
-      // now, so it may not be one the last snapshot listed.
+      // The href is read now, so it may not be in the last snapshot.
       const end = redirectEnd(clicked.navigate);
       const gate = gateNavigation(end, navigationContext(action, context));
       const refused = await pass(gate, context);
       if (refused) return { ok: false, error: refused };
       admit(end, gate, context);
-      // The page goes the moment the tab navigates, taking the cursor with it: let its press show first.
       if (useBrowserAgentStore.getState().showCursor) {
         await sleep(Math.max(0, LINK_PRESS_MS - (Date.now() - pressedAt)));
         if (signal?.aborted) return { ok: false, error: STOPPED };
       }
       const sent = Date.now();
-      // Straight to the landing page that was gated: the store unwraps only one redirect hop.
+      // Navigate to the gated landing page: the store unwraps only one redirect hop.
       useBrowserStore.getState().navigate(ready.id, { url: end, from: here, temporary: context.temporary }, { replace: false });
       const loaded = await waitForLoad(ready.id, signal);
       return loaded ? arrive(loaded, end, action, context, sent) : { ok: false, error: "the browser tab closed." };
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
+    // Slate and Draft.js move the caret on focus; wait before typing.
     const focused = await pageCall(ready, { op: "focus", ref });
     if (!focused.ok) return { ok: false, error: focused.error };
     await sleep(FOCUS_SETTLE_MS);
@@ -1132,7 +1074,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
-    // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
+    // A separate Enter call lets the page process the typing first.
     if (action.submit === true) {
       if (signal?.aborted) return { ok: false, error: STOPPED };
       const pressed = await pageCall(ready, { op: "press", key: "Enter", ref, framed });
@@ -1377,7 +1319,6 @@ async function sameBytes(blob: Blob | undefined, bytes: Uint8Array): Promise<boo
   return shown.every((byte, index) => byte === bytes[index]);
 }
 
-/** A workspace file the server sent, shown as a file tab in the same sandboxed preview as a chat page. */
 async function openWorkspaceFile(action: BrowserAction, context: Run): Promise<Result> {
   const { name, data } = action;
   if (!name || data === undefined) return { ok: false, error: "the file did not arrive; open it again." };
@@ -1393,7 +1334,7 @@ async function openWorkspaceFile(action: BrowserAction, context: Run): Promise<R
   const key = `workspace:${action.sessionId}:${action.path ?? name}`;
   useBrowserStore.getState().openFile({ blob: new Blob([bytes], { type: contentType }), name, contentType, key });
   const opened = () => useBrowserStore.getState().tabs.find((tab) => tab.chat === context.session.chat && tab.openKey === `file:${key}`);
-  // Reopening a changed file swaps its bytes in a beat later, so wait for these bytes, not the old ones.
+  // A reopened file swaps bytes late, so wait for the new bytes.
   const started = Date.now();
   let tab = opened();
   while (tab && Date.now() - started < 2_000) {
@@ -1419,7 +1360,6 @@ function openFromFile(url: string, action: BrowserAction, context: Run): Promise
   return navigateTo(url, action, context);
 }
 
-/** `since`: when the action went out, so the wait covers the requests it started. */
 async function afterward(
   tab: BrowserTab,
   before: string,
@@ -1435,7 +1375,6 @@ async function afterward(
   return observe(after, context, note);
 }
 
-// CSS px per screenshot px, per tab; only valid for the page and viewport it was taken of.
 type ShotView = {
   url: string;
   width?: number;
@@ -1489,7 +1428,6 @@ async function moveTo(tab: BrowserTab, action: BrowserAction, context: Run, befo
 const DRAG_STEP_PX = 20;
 const DRAG_FRAME_MS = 16;
 
-/** browser_drag: both ends are asked about as clicks, since a drop can delete, send or buy too. */
 async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run, before: string): Promise<Result> {
   const { signal } = context;
   const scroll = Boolean(action.ref && action.toRef);
@@ -1528,7 +1466,7 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
     if (!again) return { ok: false, error: CHANGED_UNDER_POINT };
     sigs[0] = again.sig ?? "";
   }
-  // A handler can navigate mid-drag: the rest must not act on a page nobody gated.
+  // A handler can navigate mid-drag; never act on an ungated page.
   const doc = docs[0];
   const sameTab = () => {
     const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
@@ -1537,7 +1475,6 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
   const since = Date.now();
   const down = await pageCall(tab, { op: "pointer", phase: "down", ...from, expect: hits[0], sig: sigs[0] });
   if (!down.ok) return { ok: false, error: down.error };
-  // Paced like a hand: pages often take one move per frame, or wait for a distance before a drag starts.
   const steps = Math.min(25, Math.max(5, Math.round(Math.hypot(end.x - from.x, end.y - from.y) / DRAG_STEP_PX)));
   let at = from;
   let sent = performance.now();
@@ -1545,7 +1482,6 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
     await sleep(Math.max(0, DRAG_FRAME_MS - (performance.now() - sent)));
     if (!sameTab()) break;
     sent = performance.now();
-    // The last step lands on `end` exactly: interpolated floats can miss it by an ulp.
     const next = step === steps ? end : { x: from.x + ((end.x - from.x) * step) / steps, y: from.y + ((end.y - from.y) * step) / steps };
     const moved = await pageCall(tab, { op: "pointer", phase: "move", ...next }).catch(() => null);
     if (!moved?.ok) break;
@@ -1555,7 +1491,7 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
     await pageCall(tab, { op: "pointer", phase: "cancel", ...from }).catch(() => null);
     return { ok: false, error };
   };
-  // A new document gets nothing; the same one (a hash or pushState move) has its drag cancelled.
+  // Send a new document nothing; cancel the drag if it is the same one.
   const left = async (current?: string): Promise<Result> => {
     const error = "the page changed during the drag, so it was not finished; take a snapshot.";
     const now = current ?? (await pageCall(tab, { op: "status" }).catch(() => null))?.doc;
@@ -1563,8 +1499,6 @@ async function dragBetween(tab: BrowserTab, action: BrowserAction, context: Run,
   };
   if (signal?.aborted) return cancel(STOPPED);
   if (!doc || !sameTab()) return left();
-  // Drop zones can appear or relabel once a drag starts: re-ask unless the end is unchanged. Its doc
-  // says whether this is still the document the drag began on.
   const target = await pageCall(tab, { op: "describe", ref: "", ...end }).catch(() => null);
   if (target?.doc !== doc) return left(target?.doc);
   if (at.x !== end.x || at.y !== end.y) return cancel("the drag stopped short; take a snapshot to see where things are.");
@@ -1590,7 +1524,6 @@ function gateable(info: ElementInfo, context: Run): ElementInfo {
   return context.inFile ? { ...info, formAction: "" } : info;
 }
 
-/** An unlabelled point (a canvas) or icon button may be a Buy button nothing can read: ask once per site per chat. */
 function opaqueGate(info: ElementInfo, pageUrl: string, context: Run): (Gate & { kind: "ask" }) | null {
   if ((info.role !== "element" && info.role !== "button") || info.name.trim() || info.href) return null;
   const host = siteOfUrl(pageUrl);
@@ -1602,7 +1535,7 @@ function opaqueGate(info: ElementInfo, pageUrl: string, context: Run): (Gate & {
 const CHANGED_UNDER_POINT = "the page changed under that point; take a screenshot to see it again.";
 
 const CHANGED_WHILE_ASKED = "the page changed while the user was asked, so nothing was done; take a snapshot and look again.";
-// Only a countdown on the button may tick while the user reads; an amount or a time running any other way is a change.
+// Only a countdown may tick while the user reads; other changes count.
 const COUNTDOWN = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b|\b(\d{1,3}) ?(s|sec|secs|seconds?|min|mins|minutes?)\b/g;
 function sameOrTicking(before: string, now: string, elapsedMs: number): boolean {
   if (before === now) return true;
@@ -1637,16 +1570,13 @@ function scriptAllowed(url: string, context: Pick<Run, "fullAccess" | "inFile">)
   return scriptRunsWithoutAsking(useBrowserAgentStore.getState().scriptAccess, url, permissions(context));
 }
 
-/** A script bypasses every rule above, so it is shown verbatim and asked unless Run scripts or the site's Scripts rule allows it. */
 async function runScript(tab: BrowserTab, action: BrowserAction, context: Run, before: string): Promise<Result> {
   const { signal } = context;
   const script = action.script ?? "";
   if (!script.trim()) return { ok: false, error: "the script is empty." };
-  // The document the user sees as they approve: a reload or a page at the same address is another one.
   const doc = (await pageCall(tab, { op: "status" })).doc;
   if (!doc) return { ok: false, error: "the page is not answering; take a snapshot." };
   if (!scriptAllowed(before, context)) {
-    // Always allow saves the site's Scripts rule, as Settings would: no chat keeps a script answer.
     const agent = useBrowserAgentStore.getState;
     const save = () => {
       const saved = scriptSiteRule(before, agent().permissions);
@@ -1706,8 +1636,6 @@ async function runScript(tab: BrowserTab, action: BrowserAction, context: Run, b
   return { ok: true, url: now, title: after.customTitle ?? after.title, text: outcome };
 }
 
-/** Where a navigation ended up, checked before the model reads it: a redirect or a script can land
- *  on a blocked site, or on a new one the user never approved. */
 async function arrive(
   tab: BrowserTab,
   requested: string,
@@ -1730,13 +1658,10 @@ async function arrive(
     if (host && context.fullAccess !== true) context.session.reachedHosts.add(host);
     record(context.session, action.op, url);
   }
-  // The last page's links don't vouch for addresses once the tab has moved.
   context.session.pageLinks = new Set();
   return observeLoaded(tab, context, since, note);
 }
 
-/** The page the tab shows now, before the model reads or acts on it: the page may have moved on
- *  its own, or the user declined where a redirect landed and it is still loaded. */
 async function stillAllowed(tab: BrowserTab, action: BrowserAction, context: Run): Promise<string | null> {
   const url = tabUrl(tab);
   const host = siteOfUrl(url);
@@ -1764,7 +1689,6 @@ async function observeLoaded(tab: BrowserTab, context: Run, since: number, note?
   if (entry.kind === "web" && !tab.pageError && !tab.nativeError && (await untilFilled(tab, since, context.signal))) {
     note = [note, "The page still had requests open when read; snapshot again if something is missing."].filter(Boolean).join(" ");
   }
-  // Read at the address its router (same site, shell-checked) moved to while it filled in.
   const fresh = findTab(tab.id);
   return observe(fresh && !fresh.loading && currentEntry(fresh) === entry ? fresh : tab, context, note);
 }
@@ -1775,12 +1699,11 @@ async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
   if (entry.kind === "file" && kind === "image") return imageFile(entry);
   if (entry.kind === "file" && !chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   if (!isTauri) return { ok: false, error: "screenshots of the browser panel need the desktop app; use browser_snapshot." };
-  // A page at work off screen is captured on its own; one on screen as the panel shows it.
   const hidden = !chatOnScreen(context) && hasNativeView(tab.id);
   const pages = document.querySelectorAll<HTMLElement>("[data-browser-page]");
   const element = pages[pages.length - 1];
   if (!hidden && !element) return { ok: false, error: "the browser panel is not on screen." };
-  // What the user typed into card, code and password fields stays out of the picture, as out of the text.
+  // Mask typed card, code and password fields out of the screenshot.
   const page = entry.kind === "web" || kind === "preview";
   const masked: AgentAnswer | null = page ? await pageCall(tab, { op: "mask", on: true }).catch(() => null) : { ok: true };
   if (!masked?.ok) return { ok: false, error: "the page could not be prepared for a screenshot; use browser_snapshot." };
@@ -1792,7 +1715,7 @@ async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
     if (page) await pageCall(tab, { op: "mask", on: false }).catch(() => null);
   }
   if (!blob) return { ok: false, error: "the screenshot failed." };
-  // A page that moved during the capture is one nobody checked or masked: no picture of it.
+  // A page that moved during capture is unchecked and unmasked.
   const now = findTab(tab.id);
   if (!now || now.loading || tabUrl(now) !== tabUrl(tab) || currentEntry(now) !== entry) {
     return { ok: false, error: "the page changed while the screenshot was taken; take a snapshot first." };
@@ -1836,7 +1759,6 @@ async function imageFile(entry: FileEntry): Promise<Result> {
   }
 }
 
-/** At CSS size within mcp_images.MAX_IMAGE_EDGE, so x and y read off it map back exactly. */
 async function toPointScale(tab: BrowserTab, session: Session, blob: Blob, size: AgentAnswer): Promise<Blob> {
   let bitmap: ImageBitmap;
   try {
@@ -1866,7 +1788,6 @@ async function toPointScale(tab: BrowserTab, session: Session, blob: Blob, size:
     canvas.height = height;
     canvas.getContext("2d")?.drawImage(bitmap, 0, 0, width, height);
     const scaled = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    // Width and height round apart, so each axis keeps its own scale.
     if (scaled) session.pointScale.set(tab.id, { ...at, scaleX: cssWidth / width, scaleY: cssHeight / height });
     return scaled ?? blob;
   } finally {
@@ -1876,7 +1797,6 @@ async function toPointScale(tab: BrowserTab, session: Session, blob: Blob, size:
 
 const HISTORY_LIMIT = 50;
 
-/** The browser_history tool: the user's visits, by their Settings choice (never, ask, allow). */
 async function readHistory(action: BrowserAction, context: Run): Promise<Result> {
   const saved = useBrowserAgentStore.getState().historyAccess;
   const access = context.fullAccess && saved === "ask" ? "allow" : saved;

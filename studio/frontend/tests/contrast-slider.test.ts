@@ -373,8 +373,7 @@ test("a resting wash and its hover twin share the gain", () => {
 });
 
 test("a light wash follows the slider as its dark twin does", () => {
-  // Sweeps every fixed-alpha wash spelling: /alpha, Tailwind shorthand, @apply black/white,
-  // and arbitrary values with the colour and alpha inside the brackets.
+  // Must match every spelling of a fixed-alpha wash.
   const FIXED_WASH =
     /(bg-foreground\/(\[[\d.]+\]|\d+)|bg-(white|black)\/(\[0?\.\d+\]|\d+)|bg-\[rgba?\([^\]]*[\s,\/]0?\.\d+\s*\)\])/;
   const RAW_WASH =

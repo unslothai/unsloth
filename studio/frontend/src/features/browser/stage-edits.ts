@@ -5,7 +5,6 @@ import { useChatArtifactsStore } from "@/features/chat";
 import { browserPanelAvailable } from "./panel-availability";
 import { useBrowserStore } from "./store";
 
-/** Without a chat wired to the browser (an overlay), stage the prompt for the visible composer. */
 export function stageEditsPrompt(prompt: string): void {
   useChatArtifactsStore.getState().stageFixPrompt(prompt);
   if (!browserPanelAvailable()) useBrowserStore.getState().closePanel();

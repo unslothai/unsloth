@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Read from source: the node suite has no DOM.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -38,6 +36,6 @@ test("the agent bar reads Stop, then Deny, Allow, Always allow", () => {
 test("Allow and Always allow wait until a script or a message was shown to its end", () => {
   assert.match(BAR, /const unread = Boolean\(question && \(script \|\| question\.text\) && readId !== question\.id\);/);
   assert.equal(BAR.match(/disabled=\{unread\}/g)?.length, 2);
-  // Not only on scroll: a text that fits after the panel widened can't be scrolled.
+  // A text that fits after the panel widens cannot be scrolled.
   assert.match(BAR, /new ResizeObserver\(check\)/);
 });

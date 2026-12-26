@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for Gated DeltaNet hybrids (Qwen3.5, Qwen3-Next), on CPU gloo ranks."""
-
 import os
 import tempfile
 import types
@@ -57,7 +55,6 @@ def _config(kind, **overrides):
 
 
 def _vlm(**overrides):
-    # Shipped Qwen3.5 checkpoints carry a vision_config even for text-only training.
     torch.manual_seed(0)
     text_config, _ = _config("qwen3_5", **overrides)
     config = transformers.Qwen3_5Config(
@@ -81,8 +78,7 @@ def _model(kind, **overrides):
 
 
 def _force_torch_kernels(model):
-    # The parity check is about the exchange, not the kernels: fla / Triton would touch CUDA in a
-    # forked CPU worker whenever a GPU is visible. Only called inside the worker process.
+    # fla / Triton would touch CUDA in a forked CPU worker when a GPU is visible.
     import inspect
 
     from unsloth.utils.packing import _hub_closure
@@ -168,7 +164,7 @@ def _parity_worker(rank, world, kind, control):
         grad = torch.zeros_like(param) if param.grad is None else param.grad
         dist.all_reduce(grad)
         if name not in reference:
-            # The vision tower gets no gradient from text-only batches, on either side.
+            # The vision tower gets no gradient from text-only batches.
             assert not grad.any(), name
             continue
         torch.testing.assert_close(grad, reference[name], rtol = 1e-4, atol = 1e-6, msg = name)
@@ -250,7 +246,6 @@ def _ddp_text_only_worker(rank, world, freeze_vision):
     not hasattr(transformers, "Qwen3_5Config"), reason = "transformers without Qwen3.5"
 )
 def test_ddp_text_only_fails_at_step_two_with_a_trainable_vision_tower():
-    # The unused vision tower means DDP's reduction never finishes.
     with pytest.raises(Exception, match = "finished reduction in the prior iteration"):
         _spawn(_ddp_text_only_worker, 2, False)
     _spawn(_ddp_text_only_worker, 2, True)
@@ -281,7 +276,7 @@ def test_ddp_refuses_a_trainable_vision_tower_but_not_fsdp2_frozen_or_one_proces
     trainer = _cp_trainer(model, "MULTI_CPU")
     with pytest.raises(NotImplementedError, match = "finetune_vision_layers = False"):
         cp._check_cp_trainer(trainer, 2, "ulysses", [model], allow_fsdp2 = True)
-    # FSDP2 reduces unused parameters as zeros; no DDP reducer runs without several processes.
+    # FSDP2 reduces unused parameters as zeros.
     fsdp2 = _cp_trainer(model, "FSDP", fsdp_version = 2)
     assert cp._check_cp_trainer(fsdp2, 2, "ulysses", [model], allow_fsdp2 = True)
     for single in (_cp_trainer(model, "NO"), _cp_trainer(model, "MULTI_CPU", num_processes = 1)):
@@ -300,13 +295,11 @@ def test_batches_with_image_or_video_inputs_are_refused(key):
     with pytest.raises(ValueError, match = "image / video"):
         with _manager(2, 0).apply(dict(inputs)):
             pass
-    # A collator's None placeholder is a text-only batch.
     inputs[key] = None
     _manager(2, 0)._prepare_inputs(inputs)
 
 
 def test_shard_local_gated_delta_is_wrong():
-    # Negative control: the stock forward on a sequence shard restarts the scan at the shard seam.
     with pytest.raises(Exception, match = "AssertionError"):
         _spawn(_parity_worker, 2, KINDS[0], True)
 
@@ -336,7 +329,6 @@ def test_hybrid_gates():
 
 
 def test_flex_attention_is_refused():
-    # Eager is routed through the modeling module's eager_attention_forward now (test_cp_ulysses_generic_gloo.py).
     model = _model(KINDS[0])
     attn = model.model.layers[1].self_attn
     with pytest.raises(NotImplementedError, match = "attn_implementation"):
@@ -344,7 +336,7 @@ def test_flex_attention_is_refused():
 
 
 def test_bidirectional_attention_is_refused():
-    # The rebuilt mask is causal: a bidirectional layer (Gemma3 use_bidirectional_attention) would train causal.
+    # The rebuilt mask is causal, so a bidirectional layer would train causal.
     model = _model(KINDS[0])
     attn = model.model.layers[1].self_attn
     attn.is_causal = False
@@ -368,7 +360,7 @@ def test_hybrid_packing_metadata_is_off_under_context_parallelism():
     assert packing._hybrid_varlen_metadata(kwargs) is not None
     manager = _manager(2, 0)
     with manager.apply({"input_ids": torch.ones(1, 8, dtype = torch.long)}):
-        # The shard sees 4 tokens: local boundaries would split documents at the wrong places.
+        # The shard sees 4 tokens, so local boundaries would split documents wrongly.
         assert packing._hybrid_varlen_metadata(kwargs) is None
 
 
@@ -390,14 +382,13 @@ def test_ulysses_accepts_right_padding_with_mask_derived_positions():
         "position_ids": torch.tensor([[0, 1, 2, 3, 4, 5], [0, 1, 2, 0, 0, 0]]),
     }
     _manager(2, 0)._prepare_inputs(inputs)
-    # A restart between real tokens is still packing.
     inputs["position_ids"] = torch.tensor([[0, 1, 2, 0, 1, 2], [0, 1, 2, 0, 0, 0]])
     with pytest.raises(ValueError, match = "packed_seq_lengths"):
         _manager(2, 0)._prepare_inputs(inputs)
 
 
 def test_hybrid_refuses_router_aux_loss_but_not_a_vision_config(monkeypatch):
-    # On transformers 4.x KINDS[0] is Qwen3-Next, whose router aux cp allows; force the refusal path.
+    # transformers 4.x KINDS[0] is Qwen3-Next, whose router aux cp allows; force refusal.
     monkeypatch.setenv("UNSLOTH_CP_ROUTER_AUX", "0")
     model = _model(KINDS[0])
     assert cp._supports_context_parallel(model, "ulysses")
@@ -409,7 +400,7 @@ def test_hybrid_refuses_router_aux_loss_but_not_a_vision_config(monkeypatch):
     assert cp._hybrid_config_blocker(model) is None
     assert cp._supports_context_parallel(model, "ulysses")
     model.config.vision_config = None
-    # transformers 4.x Qwen3-Next: per-expert modules, each run only when routed on that rank.
+    # transformers 4.x Qwen3-Next: per-expert modules run only when routed on that rank.
     model.mlp_holder = torch.nn.Module()
     model.mlp_holder.experts = torch.nn.ModuleList([torch.nn.Linear(2, 2)])
     assert "sparse MoE" in cp._hybrid_config_blocker(model)
@@ -440,6 +431,5 @@ def test_linear_attn_gets_packed_lengths_the_decoder_did_not_forward(monkeypatch
     uh.wrap_gated_delta_forward(module, lambda: manager)
     module(torch.zeros(1, 4, 2))
     assert torch.equal(seen["packed_seq_lengths"], torch.tensor([3, 5]))
-    # Lengths the decoder did forward win.
     module(torch.zeros(1, 4, 2), packed_seq_lengths = torch.tensor([8]))
     assert torch.equal(seen["packed_seq_lengths"], torch.tensor([8]))

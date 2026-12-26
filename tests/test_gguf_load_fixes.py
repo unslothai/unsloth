@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`from_pretrained(..., gguf_file = ...)` on the MLX, CPU and GPU entry points.
-
-1. MLX (Apple Silicon): mlx-lm reads safetensors only, and the loader used to drop `gguf_file` silently: a GGUF repo
-   failed with "No safetensors found", a .gguf path with NotADirectoryError, and a repo holding both loaded the
-   safetensors instead of the GGUF. It now refuses with one error that names the options.
-2. A GGUF repo with no tokenizer files: the tokenizer load ignored `gguf_file`, so transformers 5 built an empty
-   tokenizer (vocab 1, every forward fails on 0 tokens) and 4.57 raised. The tokenizer is now read from the GGUF.
-3. The `gguf` package is not an Unsloth dependency: a missing one is named, with the install command, before any
-   download instead of transformers' ImportError after the weights.
-"""
-
 import ast
 import importlib.util
 import inspect
@@ -57,13 +46,11 @@ def write_tiny_gguf_repo(
     rope_freqs = None,
     rope_base = 10000.0,
 ):
-    """config.json + a float32 GGUF whose metadata holds a byte-level BPE tokenizer: a GGUF repo with no tokenizer
-    files. Returns the vocabulary size."""
     gguf = pytest.importorskip("gguf")
     import numpy as np
 
     hidden, inter, heads, kv = 16, 32, 2, 1
-    # transformers reads no qwen3 key_length from a GGUF, so its head_dim stays at the default 128.
+    # transformers reads no qwen3 key_length from a GGUF, so head_dim stays 128.
     head_dim = 128 if arch == "qwen3" else hidden // heads
     tokens = _bytes_to_unicode() + ["Ġt", "he", "<|endoftext|>"]
     vocab = len(tokens)
@@ -142,7 +129,6 @@ def _as_hub_cache(
     cache_dir,
     repo_id = "unsloth-test/tiny-GGUF",
 ):
-    """The folder as a cached Hub snapshot of `repo_id`, so a repo-id load resolves offline."""
     repo = Path(cache_dir) / ("models--" + repo_id.replace("/", "--"))
     snapshot = repo / "snapshots" / ("0" * 40)
     snapshot.mkdir(parents = True)
@@ -153,9 +139,6 @@ def _as_hub_cache(
     return repo_id
 
 
-# ---------------------------------------------------------------- 1. MLX
-
-
 def _mlx_from_pretrained(stub):
     tree = ast.parse(INIT.read_text(encoding = "utf-8"))
     node = next(
@@ -163,7 +146,7 @@ def _mlx_from_pretrained(stub):
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "_mlx_from_pretrained"
     )
-    # The relative import resolves against a stand-in package holding the module under test.
+    # The relative import resolves against a stand-in package.
     package = types.ModuleType("_gguf_mlx_pkg")
     package.__path__ = []
     sys.modules["_gguf_mlx_pkg"] = package
@@ -228,13 +211,10 @@ def test_mlx_without_gguf_loads_as_before():
     assert _StubMLX.calls == [("unsloth/Qwen3-0.6B", {})]
 
 
-# ---------------------------------------------------------------- 3. the gguf package
-
-
 def test_missing_gguf_package_names_the_install(monkeypatch):
     module = _gguf_load()
     monkeypatch.setitem(sys.modules, "gguf", None)  # find_spec("gguf") is None
-    module.require_gguf_package(None)  # no GGUF asked for: nothing to check
+    module.require_gguf_package(None)
     with pytest.raises(ImportError, match = r'pip install "gguf>=0\.10\.0"') as error:
         module.require_gguf_package("model-Q4_K_M.gguf")
     assert "unsloth[gguf]" in str(error.value)
@@ -312,9 +292,6 @@ def test_cpu_backend_names_the_missing_gguf_package(tmp_path):
     assert 'pip install "gguf>=0.10.0"' in probe["error"]
 
 
-# ---------------------------------------------------------------- 2. the tokenizer of a GGUF-only repo
-
-
 @pytest.mark.parametrize("arch", ["qwen3", "llama"])
 def test_tokenizer_comes_from_the_gguf_when_the_folder_has_none(tmp_path, arch):
     pytest.importorskip("transformers")
@@ -327,7 +304,6 @@ def test_tokenizer_comes_from_the_gguf_when_the_folder_has_none(tmp_path, arch):
     assert len(tokenizer) >= vocab - 1
     assert len(tokenizer("hello there").input_ids) > 0
     assert tokenizer.padding_side == "right"
-    # No gguf_file: nothing to read it from.
     assert module.load_gguf_tokenizer_if_missing(str(tmp_path), None) is None
 
 
@@ -438,7 +414,6 @@ def test_real_mlx_backend_refuses_gguf(tmp_path):
 
 @pytest.mark.parametrize("adapter", (False, True))
 def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
-    # Without gguf_file the load failed inside a download: "incomplete snapshot ... check your network connection".
     import json
 
     base = tmp_path / "base"
@@ -456,7 +431,6 @@ def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
     assert "gguf_file" in hint and "gguf_packed" in hint and "m-Q4_K_M.gguf" in hint
     assert "mmproj" not in hint
     assert ("was trained on" in hint) == adapter
-    # A repo with weights of its own, and one without any GGUF, keep their own error.
     (base / "model.safetensors").write_bytes(b"x")
     assert _gguf_load().gguf_only_base_hint(str(name)) is None
     (base / "model.safetensors").unlink()
@@ -466,7 +440,7 @@ def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
 
 @pytest.mark.parametrize("used_as", (None, "eos_token"))
 def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
-    # Llama 3 GGUFs got GPT-2's `<|endoftext|>`, so every LoRA carried a resized embedding llama.cpp refused.
+    # Llama 3 GGUFs got GPT-2's `<|endoftext|>`, resizing LoRA embeddings llama.cpp refused.
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
 
@@ -477,13 +451,13 @@ def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
     eos = "<|endoftext|>" if used_as else "<|eot_id|>"
     tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, eos_token = eos)
     tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
-    # A token the tokenizer uses for a role is kept; the file's own special tokens always are.
+    # A token used for a role is kept; the file's own special tokens always are.
     assert len(tokenizer) == (4 if used_as else 3)
     assert tokenizer.encode("a<|eot_id|>") == [0, 2]
 
 
 def test_special_tokens_the_caller_asked_for_stay(tmp_path):
-    # `extra_special_tokens = [...]` is past the file's vocabulary too, and was dropped: "<|task|>" became 8 tokens.
+    # Caller-requested special tokens past the GGUF vocabulary must not be dropped.
     tokenizers = pytest.importorskip("tokenizers")
     import transformers
     from packaging.version import Version
@@ -535,7 +509,6 @@ print("PROBE " + json.dumps(out))
 
 
 def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope_scaling(tmp_path):
-    # A config-less GGUF folder: the adapter reload failed ("Unrecognized model"), RoPE was unscaled.
     from real_accelerator import has_real_cuda
 
     if not has_real_cuda():
@@ -582,7 +555,6 @@ def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope
 def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_share_base(
     monkeypatch, tmp_path
 ):
-    # A pinned adapter read main's adapter_config.json; a UNC base made the hint touch a path the loader refuses.
     import huggingface_hub
 
     module = _gguf_load()
@@ -619,7 +591,6 @@ def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_shar
 
 
 def test_the_gguf_hint_lists_the_files_of_the_requested_revision(monkeypatch):
-    # The hint for a pinned model repo listed main's files, naming a GGUF that revision does not have.
     import huggingface_hub
 
     module = _gguf_load()

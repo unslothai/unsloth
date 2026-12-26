@@ -388,7 +388,7 @@ def test_the_data_url_history_is_capped_too():
 
 
 def test_a_live_image_turn_merges_into_a_trailing_nudge():
-    """append_deferred_nudges leaves a user turn; strict VLM templates reject two in a row."""
+    """Strict VLM templates reject two user turns in a row."""
     conversation = [
         {"role": "user", "content": "take a screenshot"},
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c"}]},
@@ -481,8 +481,7 @@ def test_image_parts_are_dropped_for_a_text_only_fallback():
 
 
 def test_a_replay_only_turn_takes_the_vision_render():
-    """Reasoning-channel markers follow the vision render, which #10092 made unconditional; a
-    replay-only turn must still reach that path with no attachment to trigger it."""
+    """#10092 made the vision render unconditional; replay-only turns must reach it."""
     import inspect
 
     from core.inference import inference as inference_module
@@ -496,8 +495,6 @@ def test_a_replay_only_turn_takes_the_vision_render():
 
 
 def test_a_named_non_mcp_tool_result_is_not_promoted_on_replay():
-    """The live loop checks the call's tool name, while replay reads the message's own name;
-    terminal output ending in a valid envelope must not become image input on replay."""
     history = [
         {
             "role": "tool",
@@ -580,7 +577,6 @@ def test_an_imported_pi_read_image_reaches_the_model():
 
 
 def test_an_unnamed_tool_result_keeps_working():
-    """Older turns carry no name; an absent name is no evidence against a genuine envelope."""
     history = [{"role": "tool", "content": _envelope("[1 image returned]", _image())}]
 
     out = promote_history(history, vision = True)
@@ -590,7 +586,6 @@ def test_an_unnamed_tool_result_keeps_working():
 
 
 def test_stripping_is_unconditional_and_only_promotion_is_gated():
-    """Stripping is unconditional; only trusted provenance decides whether an image promotes to input."""
     from core.inference.mcp_images import promote_history
     from core.inference.tool_loop_controller import (
         ToolCallCompletion,
@@ -651,7 +646,7 @@ def test_a_parallel_batch_still_stops_at_the_conversation_cap():
 
 
 def test_an_emptied_image_turn_is_dropped_not_left_blank():
-    """Emptied turns are dropped: content [] is an empty user message strict providers reject."""
+    """Strict providers reject an empty user message (content [])."""
     conversation = [
         {"role": "user", "content": [{"type": "image"}]},
         {"role": "user", "content": [{"type": "image"}]},
@@ -665,7 +660,7 @@ def test_an_emptied_image_turn_is_dropped_not_left_blank():
 
 
 def test_replayed_markers_sit_ahead_of_the_attachment_marker():
-    """Replayed pixels come before the attachment; positional VLMs bind in document order."""
+    """Positional VLMs bind images in document order."""
     messages = [
         {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "this one"}]},
     ]
@@ -683,9 +678,7 @@ def test_replayed_markers_sit_ahead_of_the_attachment_marker():
 
 
 def test_the_attachment_is_marked_on_the_turn_that_supplied_it():
-    """_extract_content_parts takes the newest user image from anywhere in the
-    thread, so marking the newest TURN tells a text-only latest question that it
-    carried an older picture."""
+    """_extract_content_parts takes the newest user image from anywhere in the thread."""
     conversation = [
         {"role": "user", "content": "here is the screenshot"},
         {"role": "assistant", "content": "noted"},
@@ -711,7 +704,6 @@ def test_without_an_ordinal_the_newest_user_turn_still_takes_it():
 
 
 def test_the_provenance_name_survives_local_extraction():
-    """Provenance is message['name'] in promote_history; dropping the name bypasses the check."""
     import inspect
 
     import routes.inference as inference_route
@@ -723,8 +715,6 @@ def test_the_provenance_name_survives_local_extraction():
 
 
 def test_a_parallel_batch_survives_the_replay_too():
-    """The live loops kept result boundaries; the replay still flattened them, so
-    a conversation resumed after two parallel calls lost the second call's images."""
     history = [
         {
             "role": "tool",
@@ -755,15 +745,13 @@ def test_the_local_replay_keeps_markers_and_payloads_in_step_across_results():
 
     messages, payloads = mcp_images.promote_history_local(history, vision = True)
 
-    # A local placeholder turn on a non-GGUF model takes one picture; parity is the invariant.
+    # A local placeholder turn on a non-GGUF model takes one picture.
     assert len(payloads) == mcp_images.LOCAL_MAX_IMAGES_PER_TURN
     assert mcp_images.count_image_parts(messages, "image") == len(payloads)
 
 
 def test_the_ordinal_skips_the_turns_promotion_inserted():
-    """The ordinal is counted on the ORIGINAL history, but applied to the promoted
-    one, which has synthetic image turns in it. Counting those would put the
-    attachment's marker on a historical picture's turn."""
+    """The ordinal counts original turns, so inserted synthetic image turns must be skipped."""
     promoted = [
         {"role": "user", "content": "here is the shot"},
         mcp_images.placeholder_turn(1, 1),
@@ -786,7 +774,6 @@ def test_a_synthetic_image_turn_is_recognised():
 
 
 def test_undecodable_entries_are_not_counted_as_images():
-    """Undecodable formats are dropped by promotion, so charging them reserves KV for nothing."""
     svg = {
         "data": base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg"/>').decode(),
         "mimeType": "image/svg+xml",
@@ -800,7 +787,6 @@ def test_undecodable_entries_are_not_counted_as_images():
 
 
 def test_the_replay_cap_never_deletes_a_callers_own_attachments():
-    """The replay cap must never delete the caller's own attachments, even when many are sent."""
     attachments = [
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_png()}"}}
         for _ in range(mcp_images.MAX_TOTAL_MODEL_IMAGES + 4)
@@ -828,8 +814,7 @@ def test_the_replay_cap_still_bounds_what_promotion_adds():
 
 
 def test_the_sniff_charges_every_format_promotion_can_decode():
-    """A deny list, not an allow list: a format Pillow gains that an allow list missed would be
-    promoted unreserved, overcommitting KV; guessing the other way only over-reserves."""
+    """A deny list: a format an allow list missed would be promoted unreserved, overcommitting KV."""
     for fmt in ("PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP", "ICO"):
         buffer = io.BytesIO()
         Image.new("RGB", (8, 8), (1, 2, 3)).save(buffer, format = fmt)
@@ -842,7 +827,6 @@ def test_the_sniff_charges_every_format_promotion_can_decode():
 
 
 def test_the_live_cap_also_leaves_callers_attachments_alone():
-    """Live loops must scope the cap too, or caller attachments get deleted by the tool loop."""
     attachments = [
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_png()}"}}
         for _ in range(6)
@@ -870,9 +854,6 @@ def test_the_live_cap_also_leaves_callers_attachments_alone():
 
 
 def test_pixels_follow_the_markers_when_the_attachment_came_first():
-    """ "History first, attachment last" only holds when the attachment is on the
-    newest turn. It is not when an earlier question carried it and a tool returned
-    pictures afterwards, and a positional VLM binds the Nth pixel to the Nth marker."""
     conversation = [
         {"role": "user", "content": "look at this"},
         {"role": "tool", "content": "[1 image returned]"},
@@ -901,7 +882,6 @@ def test_pixels_stay_history_first_when_the_attachment_is_newest():
 
 
 def test_the_vision_streamer_resolves_markers_for_a_replay_only_turn():
-    """Resolve markers for replay-only turns too, or native reasoning output leaks into the answer text."""
     import inspect
 
     from core.inference import inference as inference_module
@@ -914,8 +894,6 @@ def test_the_vision_streamer_resolves_markers_for_a_replay_only_turn():
 
 
 def test_the_gguf_loop_caps_images_across_iterations_not_per_batch():
-    """The ownership list must span iterations; a per-batch one lets three sequential four-image
-    results leave twelve images against a cap of eight."""
     import inspect
 
     from core.inference import llama_cpp
@@ -930,7 +908,6 @@ def test_the_gguf_loop_caps_images_across_iterations_not_per_batch():
 
 
 def test_promotion_reports_the_parts_it_created():
-    """A resumed chat carries images already; a cap starting at zero admits the whole history."""
     history = [
         {"role": "tool", "name": "mcp__a__s", "content": _envelope("[1]", _image())},
         {"role": "assistant", "content": "noted"},
@@ -951,8 +928,6 @@ def test_promotion_reports_the_parts_it_created():
 
 
 def test_the_plain_vision_path_marks_the_turn_that_supplied_the_attachment():
-    """messages_with_attached_image returns early when markers exist, so the top-up put the
-    attachment marker on the newest turn, showing an older image on a later text question."""
     conversation = [
         {"role": "user", "content": "here it is"},
         {"role": "assistant", "content": "ok"},
@@ -969,8 +944,6 @@ def test_the_plain_vision_path_marks_the_turn_that_supplied_the_attachment():
 
 
 def test_the_attachment_is_not_the_one_the_cap_drops():
-    """Trimming the combined list removes whatever is first, and the attachment is
-    first whenever its turn precedes the replayed pictures."""
     conversation = [mcp_images.placeholder_turn(1, 1) for _ in range(8)]
     payloads = [f"mcp{i}" for i in range(8)]
 
@@ -982,8 +955,6 @@ def test_the_attachment_is_not_the_one_the_cap_drops():
 
 
 def test_a_client_marked_attachment_still_gets_its_pixel():
-    """A pre-existing marker belongs to history only while history has pixels left; when the client
-    marked the attachment itself, the top-up adds nothing and the marker is its."""
     conversation = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "x"}]}]
     prior = mcp_images.image_marker_parts(conversation)
 
@@ -1005,8 +976,6 @@ def test_history_still_takes_its_own_markers_first():
 
 
 def test_the_gguf_loop_starts_its_cap_from_the_replayed_parts():
-    """The list is seeded from the conversation, not zero: a resumed chat whose history already
-    carries the allowance would otherwise get a second one and send both."""
     import inspect
 
     from core.inference import llama_cpp
@@ -1032,8 +1001,7 @@ def test_the_gguf_route_hands_the_loop_what_promotion_created():
 
 
 def test_a_replayed_history_is_not_decoded_past_what_the_cap_can_keep():
-    """A permitted raster is 40 megapixels, and a few hundred base64 bytes can request one, so
-    decoding every envelope before the trim let the request choose the Pillow cost."""
+    """A few hundred base64 bytes can request a 40 MP raster, so don't decode past what the cap keeps."""
     decoded: list = []
     real = _png()
 
@@ -1074,7 +1042,6 @@ def test_a_replayed_history_is_not_decoded_past_what_the_cap_can_keep():
 
 
 def test_the_eligible_pass_keeps_candidates_behind_an_undecodable_result():
-    """A newest result in formats Pillow rejects must not starve valid pictures behind it."""
     history = [
         {
             "role": "tool",
@@ -1105,7 +1072,6 @@ def test_the_eligible_pass_keeps_candidates_behind_an_undecodable_result():
 
 
 def test_an_oversized_parallel_batch_keeps_its_newest_results():
-    """Like every other bound, an oversized batch keeps the newest results, not the first."""
     results = [
         [{"data": _png(size = (4 + index, 4 + index)), "mimeType": "image/png"} for _ in range(4)]
         for index in range(3)
@@ -1123,8 +1089,6 @@ def test_an_oversized_parallel_batch_keeps_its_newest_results():
 
 
 def test_a_partially_trimmed_turn_stops_claiming_the_images_it_lost():
-    """The note exists to say which of the returned pictures the model was really
-    shown, so a turn left holding two while still reading "first 4 of 8" defeats it."""
     conversation = [
         {
             "role": "user",
@@ -1152,7 +1116,7 @@ def test_a_partially_trimmed_turn_stops_claiming_the_images_it_lost():
 
 
 def test_the_owned_list_drops_evicted_parts_before_it_counts():
-    """Rolling-context fitters evict turns unseen; counting evicted parts over-trims the rest."""
+    """Rolling-context fitters evict turns unseen."""
     owned: list = []
     conversation: list = []
     mcp_images.append_image_turn(
@@ -1189,8 +1153,7 @@ def test_the_owned_list_drops_evicted_parts_before_it_counts():
 
 
 def test_a_live_result_of_unreadable_entries_bounds_its_decode_attempts():
-    """The payload-byte budget caps result size, not entry count, so thousands of tiny unreadable
-    entries could hold a worker on Pillow for a turn that shows four pictures at most."""
+    """The payload-byte budget caps result size, not entry count."""
     attempts: list = []
 
     def _counting_url(data, as_taken = False):
@@ -1213,7 +1176,6 @@ def test_a_live_result_of_unreadable_entries_bounds_its_decode_attempts():
 
 
 def test_the_allowance_still_looks_past_a_run_of_rejects():
-    """The bound must still look past rejects: valid PNGs sit behind formats Pillow rejects."""
     seen: list = []
 
     def _url(data, as_taken = False):
@@ -1236,7 +1198,6 @@ def test_the_allowance_still_looks_past_a_run_of_rejects():
 
 
 def test_the_note_never_claims_the_survivors_are_the_first_ones():
-    """An oversized batch keeps its newest results, so a note must not say 'first 8 of 12'."""
     results = [
         [{"data": _png(size = (4 + index, 4 + index)), "mimeType": "image/png"} for _ in range(4)]
         for index in range(3)
@@ -1257,7 +1218,6 @@ def test_the_note_never_claims_the_survivors_are_the_first_ones():
 
 
 def test_a_parallel_batch_shares_one_decode_attempt_budget():
-    """Decode attempts share one budget across a parallel batch, so malformed results cannot multiply it."""
     attempts: list = []
     original = mcp_images._png_data_url
     mcp_images._png_data_url = lambda data, as_taken = False: (attempts.append(data), None)[1]
@@ -1275,8 +1235,6 @@ def test_a_parallel_batch_shares_one_decode_attempt_budget():
 
 
 def test_the_shared_budget_still_reaches_a_good_result_behind_bad_ones():
-    """The shared decode budget must still reach real pictures behind a failing newest result."""
-
     def _url(data, as_taken = False):
         return None if data.startswith("bad") else "data:image/png;base64," + _png()
 
@@ -1295,9 +1253,7 @@ def test_the_shared_budget_still_reaches_a_good_result_behind_bad_ones():
 
 
 def test_a_complete_turn_keeps_its_total_when_the_cap_first_trims_it():
-    """A turn that arrived complete carries no "(n of m)" suffix. Falling back to the
-    post-trim count there told the model nothing had been dropped -- the one thing
-    the note exists to say."""
+    """A turn that arrived complete carries no "(n of m)" suffix."""
     conversation = [
         mcp_images.placeholder_turn(4, 4),
         mcp_images.placeholder_turn(4, 4),
@@ -1314,8 +1270,7 @@ def test_a_complete_turn_keeps_its_total_when_the_cap_first_trims_it():
 
 
 def test_a_transparent_screenshot_is_composited_rather_than_flattened_to_black():
-    """convert('RGB') keeps the colour under the alpha, which is black when a tool never painted a
-    background, so transparent screenshots must be composited, not flattened."""
+    """convert('RGB') keeps the colour under the alpha, which may be black."""
     import base64 as _b64
     import io as _io
 
@@ -1344,7 +1299,6 @@ def test_a_transparent_screenshot_is_composited_rather_than_flattened_to_black()
 
 
 def test_replay_leaves_room_for_the_pictures_the_caller_attached():
-    """Replay must leave image-cap room for the caller's own attachments; providers drop later images."""
     attachment = {
         "type": "image_url",
         "image_url": {"url": "data:image/png;base64," + _png()},
@@ -1394,7 +1348,7 @@ def test_replay_leaves_room_for_the_pictures_the_caller_attached():
 
 
 def test_the_replay_trim_runs_before_the_attachment_marker_exists():
-    """Trim replayed pictures before the attachment marker exists, since trimming is by marker ordinal."""
+    """Trimming is by marker ordinal, so it must run before the attachment marker exists."""
 
     def _scene():
         return [
@@ -1436,8 +1390,6 @@ def test_the_route_trims_replay_before_marking_the_attachment():
 
 
 def test_a_live_result_leaves_room_for_the_pictures_the_caller_attached():
-    """owned holds only what the loop appended, so the cap allowed the attachment plus eight tool
-    images; a provider keeping the first eight in document order drops the newest result."""
     conversation = [
         {
             "role": "user",
@@ -1475,7 +1427,6 @@ def test_a_live_result_leaves_room_for_the_pictures_the_caller_attached():
 
 
 def test_the_local_loop_keeps_its_own_allowance_beside_an_attachment():
-    """Each loop reserves its own image allowance; reserving here would starve the tool results."""
     attachments = [
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_png()}"}}
         for _ in range(6)
@@ -1505,7 +1456,6 @@ def test_the_local_loop_keeps_its_own_allowance_beside_an_attachment():
 
 
 def test_an_unnamed_tool_result_is_judged_by_the_call_that_made_it():
-    """An unnamed tool result is judged by its originating call, not trusted as legacy MCP history."""
     for tool, promotes in (("read_file", False), ("mcp__shot__capture", True)):
         history = [
             {
@@ -1535,8 +1485,6 @@ def test_an_unnamed_tool_result_is_judged_by_the_call_that_made_it():
 
 
 def test_the_note_reports_what_the_tool_returned_not_what_admission_allowed():
-    """Admission slices candidates before promotion sees them, so summing those made a 100-image
-    result read as a handful; the note must describe the tool's result, not admission."""
     history = [
         {
             "role": "tool",
@@ -1558,7 +1506,6 @@ def test_the_note_reports_what_the_tool_returned_not_what_admission_allowed():
 
 
 def test_the_caller_attachment_is_composited_on_the_way_to_the_worker():
-    """Attachments are composited before the worker, since plain RGB conversion turns transparency black."""
     import base64 as _b64
     import io as _io
 
@@ -1586,8 +1533,7 @@ def _call(call_id, name):
 
 
 def test_repeated_call_ids_pair_each_result_with_its_own_call():
-    """The backend restarts ids like call_0 every response, so a conversation-wide last-wins lookup
-    let a later non-MCP call_0 rename an earlier MCP result, and the reverse."""
+    """The backend restarts ids like call_0 every response."""
     history = [
         _call("call_0", "mcp__shot__capture"),
         {"role": "tool", "tool_call_id": "call_0", "content": _envelope("[1]", _image())},
@@ -1611,8 +1557,6 @@ def test_repeated_call_ids_pair_each_result_with_its_own_call():
 
 
 def test_a_batch_with_a_later_text_result_does_not_say_the_tool_call_above():
-    """pending stays open across a later image-free result of the same batch, so the
-    image turn lands after it and 'the tool call above' named the wrong call."""
     history = [
         {"role": "tool", "name": "mcp__s__shot", "content": _envelope("[1]", _image())},
         {"role": "tool", "name": "mcp__s__list", "content": "three files"},
@@ -1650,8 +1594,6 @@ def test_the_note_honours_a_returned_count_the_frontend_left_on_the_envelope():
 
 
 def test_the_local_rebuild_names_an_unnamed_result_from_its_call():
-    """_extract_content_parts drops tool_call_id and the calls, so the local path
-    could not run the provenance gate on an unnamed result at all."""
     from models.inference import ChatMessage
     from routes.inference import _extract_content_parts
 
@@ -1704,8 +1646,6 @@ def test_the_monitor_prompt_never_retains_envelope_bytes():
 
 
 def test_eligibility_is_not_spent_on_results_a_non_mcp_call_produced():
-    """Preselection read only the explicit name, so newer unnamed results correlated to non-MCP
-    calls took the allowance and a genuine older MCP result got zero eligibility."""
     history = [
         _call("call_0", "mcp__shot__capture"),
         {
@@ -1734,7 +1674,6 @@ def test_eligibility_is_not_spent_on_results_a_non_mcp_call_produced():
 
 
 def test_a_detached_image_turn_is_synthetic_too():
-    """A detached image turn is synthetic, so counting it as a user turn misplaces the marker."""
     detached = mcp_images.placeholder_turn(1, 1, mcp_images.DETACHED_IMAGE_TURN_TEXT)
     assert mcp_images.is_synthetic_image_turn(detached)
 
@@ -1751,7 +1690,6 @@ def test_a_detached_image_turn_is_synthetic_too():
 
 
 def test_a_local_placeholder_turn_carries_one_picture():
-    """Non-GGUF targets take one image per message; promotion must not build multi-image turns for them."""
     results = [[_image() for _ in range(4)], [_image() for _ in range(4)]]
 
     payloads = mcp_images.png_payloads_per_result(results)
@@ -1778,8 +1716,6 @@ def promote_history_local_for_test(messages):
 
 
 def test_a_named_non_mcp_result_between_the_images_and_their_turn_detaches_the_note():
-    """The early continue for a named non-MCP result skipped the interruption flag, so
-    the block landed after web_search or read_file still saying 'the tool call above'."""
     history = [
         {"role": "tool", "name": "mcp__s__shot", "content": _envelope("[1]", _image())},
         {"role": "tool", "name": "web_search", "content": "three results"},
@@ -1822,7 +1758,6 @@ def test_the_external_loop_detaches_the_note_for_a_multi_result_batch():
 
 
 def test_the_attachment_displaces_a_replay_marker_merged_into_its_turn():
-    """A replayed picture merged into the attachment's turn is dropped, so non-GGUF gets one marker."""
     replay = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "and this?"}]}
     conversation = [{"role": "user", "content": "first"}, replay]
     prior = mcp_images.image_marker_parts(conversation)
@@ -1837,7 +1772,6 @@ def test_the_attachment_displaces_a_replay_marker_merged_into_its_turn():
 
 
 def test_pixels_follow_their_own_marker_not_a_queue():
-    """A displaced marker's payload must vanish, not bind to the second replay marker."""
     a = {"type": "image"}
     b = {"type": "image"}
     conversation = [{"role": "user", "content": [b, {"type": "text", "text": "x"}]}]
@@ -1862,8 +1796,7 @@ def test_the_local_batch_shares_one_decode_attempt_budget():
 
 
 def test_the_dispatch_check_never_parses_the_envelope():
-    """has_images json-loads the whole array, but async wrappers only need to know whether to leave
-    the event loop; a 12 MB parse there stalls everything beside it."""
+    """A 12 MB JSON parse on the event loop stalls everything beside it."""
     import inspect
 
     from routes import inference
@@ -1881,9 +1814,6 @@ def test_the_dispatch_check_never_parses_the_envelope():
 
 
 def test_the_promotable_check_correlates_an_unnamed_result():
-    """chat_count_tokens refuses a prompt it reads as carrying a promotable image. An
-    unnamed result whose call was read_file is never promoted, so refusing on it
-    turned away a countable text prompt."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _request_has_promotable_mcp_images
 
@@ -1901,8 +1831,6 @@ def test_the_promotable_check_correlates_an_unnamed_result():
 
 
 def test_the_server_tool_route_placement_also_displaces_a_merged_replay_marker():
-    """mark_last_user_turn is the server-tool route's placement; it has to follow the
-    same one-image rule as the top-up or that path keeps building two-image turns."""
     conversation = [
         {"role": "user", "content": "first"},
         {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "and this?"}]},
@@ -1952,8 +1880,6 @@ def _one_marker_per_turn(conversation: list) -> list[int]:
 
 
 def test_local_replay_keeps_every_picture_the_live_loop_kept():
-    """The live loop keeps one picture per round; budgeting four per result on a path sending one
-    spent the allowance on the newest two rounds and replayed three of eight."""
     history = _rounds(8, 4)
     live = min(
         sum(
@@ -1977,7 +1903,6 @@ def test_local_replay_keeps_every_picture_the_live_loop_kept():
 
 
 def test_local_replay_charges_a_parallel_batch_once():
-    """A parallel batch is one turn with one picture, so it is charged once, not per result."""
     history = _rounds(8, 2, parallel = 3)
     out, payloads = mcp_images.promote_history_local(history, vision = True)
     assert len(payloads) == 8
@@ -2094,8 +2019,6 @@ def _no_adjacent_user_turns(messages: list) -> None:
 
 
 def test_the_client_tool_rebuild_keeps_one_picture_per_turn(monkeypatch):
-    """Rebuilt client-tool history keeps one image marker per result at its own position, never two
-    on the final user message, the shape the route refuses on non-GGUF targets."""
     call = _client_tool_route(
         monkeypatch,
         [
@@ -2117,7 +2040,6 @@ def test_the_client_tool_rebuild_keeps_one_picture_per_turn(monkeypatch):
 
 
 def test_the_client_tool_rebuild_leaves_the_attachment_to_the_backend(monkeypatch):
-    """Client-tool rebuild adds no synthetic turn; the backend places the attachment's marker by ordinal."""
     attachment = f"data:image/png;base64,{_png()}"
     question = {
         "role": "user",
@@ -2144,8 +2066,7 @@ def test_the_client_tool_rebuild_leaves_the_attachment_to_the_backend(monkeypatc
 
 
 def test_a_gguf_replay_keeps_its_allowance_beside_the_attachment():
-    """llama-server's limit is its context window, not an image cap; the live GGUF loop never
-    reserved the attachment's slot, so replay must not lose a picture to it."""
+    """llama-server's limit is its context window, so GGUF replay reserves no slot for the attachment."""
     history = [{"role": "user", "content": "start"}]
     for r in range(mcp_images.MAX_TOTAL_MODEL_IMAGES):
         history += [
@@ -2185,8 +2106,6 @@ def test_a_gguf_replay_keeps_its_allowance_beside_the_attachment():
 
 
 def test_a_legacy_attachment_displaces_a_merged_replay_marker():
-    """With no ordinal (a top-level image has no part to locate) and a replay marker merged into the
-    newest user turn, appending built two images; the attachment takes that turn."""
     conversation = [
         {"role": "user", "content": "read a.png"},
         {"role": "tool", "content": "[1 image returned]"},
@@ -2207,7 +2126,6 @@ def test_a_legacy_attachment_displaces_a_merged_replay_marker():
 
 
 def test_a_legacy_attachment_skips_a_synthetic_turn():
-    """The newest user turn may be a replay placeholder, so attach to the real question."""
     conversation = [
         {"role": "user", "content": "the question"},
         {"role": "tool", "content": "[1 image returned]"},
@@ -2219,7 +2137,6 @@ def test_a_legacy_attachment_skips_a_synthetic_turn():
 
 
 def test_the_catalog_predicate_never_parses_the_envelope():
-    """Dispatch predicate runs on the event loop: its substring form must never json-parse."""
     import routes.inference as inference_route
     from models.inference import ChatCompletionRequest, ChatMessage
 
@@ -2249,7 +2166,6 @@ def test_the_catalog_predicate_never_parses_the_envelope():
 
 
 def test_the_client_tool_rebuild_decodes_each_picture_once(monkeypatch):
-    """Each picture is decoded once per request, even though history is promoted on two paths."""
     decoded: list = []
     original = mcp_images._png_data_url
 
@@ -2276,8 +2192,6 @@ def test_the_client_tool_rebuild_decodes_each_picture_once(monkeypatch):
 
 
 def test_the_local_loops_detach_the_note_for_a_multi_result_batch():
-    """Same rule as the external loop: a batch of several results gets the wording
-    that claims no adjacency, since "the tool call above" names whichever ran last."""
     import inspect
 
     from core.inference import llama_cpp, safetensors_agentic
@@ -2298,8 +2212,6 @@ def test_the_local_loops_detach_the_note_for_a_multi_result_batch():
 
 
 def test_the_caller_reservation_is_taken_before_any_replay_decode(monkeypatch):
-    """Eight attachments leave no room for replay; the eligibility budget must say so before any
-    candidate is decoded, not decode eight rasters just for the trim to drop them."""
     decoded: list = []
     original = mcp_images._png_data_url
 
@@ -2328,7 +2240,7 @@ def test_the_caller_reservation_is_taken_before_any_replay_decode(monkeypatch):
 
 
 def test_every_async_promotion_wrapper_hops_on_the_marker_alone():
-    """Stripping parses the 12 MB array as promotion does, so the hop cannot depend on vision."""
+    """Stripping parses the array as promotion does, so the hop cannot depend on vision."""
     import inspect
 
     import routes.inference as inference_route
@@ -2347,8 +2259,6 @@ def test_every_async_promotion_wrapper_hops_on_the_marker_alone():
 
 
 def test_live_image_extraction_is_gated_on_the_target_reading_them():
-    """mcp_images() json-loads the whole envelope; a text-only target discards the
-    result, and the external loop runs on the event loop, so it parses in a thread."""
     import inspect
 
     import routes.inference as inference_route
@@ -2371,8 +2281,7 @@ def test_live_image_extraction_is_gated_on_the_target_reading_them():
 
 
 def test_an_entry_with_an_unbounded_mime_type_is_not_an_image():
-    """A token subtype has no length bound, and metadata is not where megabytes may
-    hide from the byte budgets. Mirrors the frontend's MAX_MCP_IMAGE_MIME_CHARS."""
+    """Mirrors the frontend's MAX_MCP_IMAGE_MIME_CHARS."""
     long_mime = "image/" + "x" * mcp_images.MAX_MCP_IMAGE_MIME_CHARS
     text, images = split_images(_envelope("[2]", _image(mime = long_mime), _image()))
     assert len(images) == 2
@@ -2382,8 +2291,6 @@ def test_an_entry_with_an_unbounded_mime_type_is_not_an_image():
 
 
 def test_the_monitor_prompt_never_parses_the_envelope(monkeypatch):
-    """The monitor row is built on the event loop from the raw messages; cutting at
-    the marker shows the same text as the parsed strip without json-loading 12 MB."""
     import routes.inference as inference_route
 
     content = _envelope("what the tool said", _image())
@@ -2400,8 +2307,7 @@ def test_the_monitor_prompt_never_parses_the_envelope(monkeypatch):
 
 
 def test_the_gguf_admission_estimate_parses_off_the_loop():
-    """reserve() binds a waiter to the running loop, so only the estimate can move off the loop;
-    route reservations take the async form, which hops on the marker."""
+    """reserve() binds a waiter to the running loop, so only the estimate can move off the loop."""
     import inspect
 
     import routes.inference as inference_route
@@ -2421,7 +2327,7 @@ def test_the_gguf_admission_estimate_parses_off_the_loop():
 
 
 def test_a_sixteen_bit_picture_is_scaled_not_clipped():
-    """convert('RGB') on I;16 clips 0..65535 to 8 bits, so 16-bit imagery must be scaled."""
+    """convert('RGB') on I;16 clips to 8 bits, so 16-bit imagery must be scaled."""
     from PIL import Image
 
     source = Image.new("I;16", (4, 4))
@@ -2441,8 +2347,6 @@ def test_a_sixteen_bit_picture_is_scaled_not_clipped():
 
 
 def test_gguf_admission_charges_replay_beside_the_attachments():
-    """The GGUF paths keep the full replay allowance beside the caller's pictures, so one
-    attachment plus eight replayed pictures sends nine and must be charged nine."""
     import routes.inference as inference_route
 
     messages = [
@@ -2470,8 +2374,7 @@ def test_gguf_admission_charges_replay_beside_the_attachments():
 
 
 def test_the_anthropic_server_tool_gate_reads_caller_attachments_only():
-    """A promoted replay sets _has_image too; gating on it routed a follow-up away from
-    the server tools it selected because an earlier tool had returned a picture."""
+    """A promoted replay sets _has_image too, so the server tool gate must not read it."""
     import inspect
 
     import routes.inference as inference_route
@@ -2482,7 +2385,6 @@ def test_the_anthropic_server_tool_gate_reads_caller_attachments_only():
 
 
 def test_the_safetensors_loop_stamps_a_round_id_on_every_decision():
-    """Replay batches consecutive results; cards need a shared round_id to stay consecutive."""
     import inspect
 
     from core.inference import safetensors_agentic
@@ -2492,8 +2394,7 @@ def test_the_safetensors_loop_stamps_a_round_id_on_every_decision():
 
 
 def test_a_merge_into_a_trailing_nudge_still_says_where_the_pictures_came_from():
-    """A deferred nudge is a trailing user turn that pictures merge into, and strict templates
-    reject two user turns in a row; the note names the source tool."""
+    """Strict templates reject two user turns in a row, so pictures merge into the nudge."""
     nudge = {"role": "user", "content": "Tool `lookup` is not available; continue."}
 
     conversation = [dict(nudge)]
@@ -2514,7 +2415,6 @@ def test_a_merge_into_a_trailing_nudge_still_says_where_the_pictures_came_from()
 
 
 def test_a_replay_merged_into_the_question_still_says_where_the_pictures_came_from():
-    """Replayed pictures merged into the question must name their source tool, not read as user-attached."""
     history = [
         {"role": "tool", "name": "mcp__s__shot", "content": _envelope("[1]", _image())},
         {"role": "tool", "name": "web_search", "content": "three results"},
@@ -2539,8 +2439,7 @@ def test_a_replay_merged_into_the_question_still_says_where_the_pictures_came_fr
 
 
 def test_a_camera_jpeg_is_shown_the_way_up_its_exif_says():
-    """The coded raster of a portrait photo is landscape with orientation 6 in EXIF;
-    re-encoding it as PNG without the transpose showed the model a sideways picture."""
+    """EXIF tag 0x0112 is orientation; 6 is a portrait photo whose coded raster is landscape."""
     from PIL import Image
 
     source = Image.new("RGB", (8, 4), (10, 120, 200))
@@ -2555,8 +2454,7 @@ def test_a_camera_jpeg_is_shown_the_way_up_its_exif_says():
 
 
 def test_the_content_part_extractor_keeps_marker_text_and_hops_the_split(monkeypatch):
-    """An MCP tool's text can contain the marker line with no envelope, so the strip is the exact
-    split; awaited callers use the async form, which hops when the marker is present."""
+    """MCP tool text can contain the marker line with no envelope, so the strip must be the exact split."""
     import asyncio
     import inspect
 
@@ -2606,7 +2504,6 @@ def test_the_content_part_extractor_keeps_marker_text_and_hops_the_split(monkeyp
 
 
 def test_the_note_counts_only_the_tools_pictures_in_a_mixed_turn():
-    """Caller attachments are not the tool's, so the note must read (3 of 4), not (8 of 9)."""
     attachments = [
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,A{i}"}} for i in range(5)
     ]
@@ -2646,8 +2543,6 @@ def _first_note(conversation: list) -> str:
 
 
 def test_a_replay_batch_of_two_picture_results_is_detached():
-    """Two parallel calls both returned pictures and share the turn; "the tool call
-    above" would hand every picture to whichever ran last."""
     history = [
         {"role": "tool", "name": "mcp__s__a", "content": _envelope("[1]", _image())},
         {"role": "tool", "name": "mcp__s__b", "content": _envelope("[1]", _image())},
@@ -2664,8 +2559,6 @@ def test_a_replay_batch_of_two_picture_results_is_detached():
     "mark, count", [(mcp_images.top_up_image_markers, 2), (mcp_images.mark_last_user_turn, 1)]
 )
 def test_a_displaced_replay_marker_takes_its_note_with_it(mark, count):
-    """A displaced replay marker takes its note with it, or the note claims the tool returned the
-    caller's own picture."""
     question = {
         "role": "user",
         "content": [
@@ -2688,8 +2581,7 @@ def test_a_displaced_replay_marker_takes_its_note_with_it(mark, count):
 
 
 def test_the_note_counts_a_result_the_allowance_left_nothing_of():
-    """Three results of three on the marker path show one picture, so the note must say (1 of 9),
-    not (1 of 6); a result with no admitted candidate still counts toward the batch."""
+    """A result with no admitted picture still counts toward the batch, hence (1 of 9)."""
     history = [
         {
             "role": "tool",
@@ -2774,7 +2666,6 @@ def _screenshot_chain(
     name: str = "computer",
     limit = mcp_images.MAX_TOTAL_MODEL_IMAGES,
 ):
-    """The live GGUF loop over a chain of one-screenshot calls, and the history a follow-up replays."""
     conversation = [{"role": "user", "content": "do the task"}]
     history = [{"role": "user", "content": "do the task"}]
     owned: list = []
@@ -2812,8 +2703,7 @@ def test_stepped_keep_drops_a_step_at_a_time():
 
 
 def test_a_screenshot_chain_stays_append_only_between_drops():
-    """#18231: dropping the oldest picture per call shifted the prompt from the first image on,
-    so llama-server re-prefilled the whole chain on every call past the cap."""
+    """#18231: dropping the oldest picture per call made llama-server re-prefill the whole chain."""
     _conversation, _history, prompts = _screenshot_chain(20)
     shifted = [
         index + 1
@@ -2843,7 +2733,6 @@ def test_a_frontend_bounded_replay_keeps_the_loop_cut():
 
 
 def test_a_parallel_batch_past_the_cap_replays_what_the_loop_admitted():
-    """Replay must cap each parallel batch like the live loop, or a follow-up steps from an unheld count."""
     results = [[_distinct_image(3 * r + i) for i in range(3)] for r in range(3)]
     call = {
         "role": "assistant",
@@ -2872,7 +2761,6 @@ def test_a_parallel_batch_past_the_cap_replays_what_the_loop_admitted():
 
 
 def test_a_full_history_replay_keeps_the_tail_of_a_partly_trimmed_result():
-    """A trimmed middle result keeps its last picture live, so the replay keeps that one, not its first."""
     history = [{"role": "user", "content": "go"}]
     conversation = [{"role": "user", "content": "go"}]
     owned: list = []
@@ -2903,8 +2791,6 @@ def test_a_full_history_replay_keeps_the_tail_of_a_partly_trimmed_result():
 
 
 def test_a_plain_non_raster_does_not_shift_the_replay_cut():
-    """Eight screenshots and then an SVG: the loop admits no picture for the SVG, so replay must not
-    count it and step down to five."""
     svg = {
         "data": base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").decode(),
         "mimeType": "image/svg+xml",
@@ -2964,8 +2850,7 @@ def test_a_leading_svg_does_not_cost_a_raster_its_replay_slot():
 
 
 def test_a_compacting_chain_keeps_every_screenshot_append_only():
-    """With compaction on the loop passes limit None: no picture is dropped, so every request
-    extends the last one and the fit, not a picture count, makes room (#18231)."""
+    """#18231: with compaction on, limit is None and no picture is dropped, so prompts stay append-only."""
     _conversation, _history, prompts = _screenshot_chain(30, limit = None)
     assert all(
         prompts[index][: len(prompts[index - 1])] == prompts[index - 1]

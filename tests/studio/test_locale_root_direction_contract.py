@@ -1,4 +1,4 @@
-"""Regression guard for locale changes affecting the entire Unsloth layout."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from pathlib import Path
 
@@ -19,7 +19,7 @@ def test_locale_changes_do_not_force_document_direction():
 
 
 def _locales_block():
-    """The `LOCALES` table's source, from whichever i18n module defines it (messages.ts re-exports it)."""
+    """messages.ts re-exports LOCALES, so find the module that defines it."""
     marker = "export const LOCALES = {"
     owners = [
         path for path in sorted(I18N.rglob("*.ts")) if marker in path.read_text(encoding = "utf-8")
