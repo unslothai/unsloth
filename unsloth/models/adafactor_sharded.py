@@ -139,8 +139,12 @@ def _begin(optimizer, group, p, axes):
         state["RMS"] = 0
     else:
         for key in ("exp_avg", "exp_avg_sq_row", "exp_avg_sq_col", "exp_avg_sq"):
-            if key in state and (state[key].dtype != wide or state[key].device != part.grad.device):
-                moved = _local(state[key]).to(device = part.grad.device, dtype = wide)
+            if key not in state:
+                continue
+            # A DTensor's own `device` is the mesh's, also when its local tensor is in RAM.
+            local = _local(state[key])
+            if local.dtype != wide or local.device != part.grad.device:
+                moved = local.to(device = part.grad.device, dtype = wide)
                 state[key] = _state_like(part, moved, key)
     part.state = state
     state["step"] += 1

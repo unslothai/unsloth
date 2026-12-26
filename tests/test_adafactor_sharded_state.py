@@ -96,3 +96,22 @@ def test_new_state_stays_where_the_weight_is(monkeypatch):
     for key, shape in (("exp_avg", (3, 4)), ("exp_avg_sq_row", (3,)), ("exp_avg_sq_col", (4,))):
         local = torch.zeros(shape)
         assert adafactor_sharded._state_like(part, local, key)._local_tensor is local, key
+
+
+def test_a_later_step_keeps_the_state_it_has():
+    # With FSDP2's CPU offload the state's DTensor reports the mesh's GPU while its local tensor is in RAM.
+    from types import SimpleNamespace
+
+    p = torch.nn.Parameter(torch.zeros(6, 4, dtype = torch.bfloat16))
+    p.grad = torch.ones_like(p)
+    shapes = {"exp_avg": (6, 4), "exp_avg_sq_row": (6,), "exp_avg_sq_col": (4,)}
+    kept = {
+        key: SimpleNamespace(
+            _local_tensor = torch.zeros(shape), device = torch.device("cuda:0"), dtype = torch.float32
+        )
+        for key, shape in shapes.items()
+    }
+    optimizer = SimpleNamespace(state = {p: {"step": 1, **kept}})
+    group = {"beta1": 0.9, "eps": (1e-30, 1e-3)}
+    adafactor_sharded._begin(optimizer, group, p, shard_axes.ShardAxes([], p.shape, False))
+    assert all(optimizer.state[p][key] is value for key, value in kept.items())
