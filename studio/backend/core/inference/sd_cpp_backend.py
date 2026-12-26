@@ -3558,6 +3558,9 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
+    if sys.platform == "win32" and spare >= 0:
+        # The weights fit without mapping, which on Windows counts them a second time.
+        mapped = _SHARED_GPU_FLAGS
     return mapped + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
 
 

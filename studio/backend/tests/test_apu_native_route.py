@@ -346,7 +346,9 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
         assert engine_host(13000) == WINDOWS + _tile(256)
         assert engine_host(16466) == WINDOWS + _tile(1024)
     else:
-        assert engine_host(13000) == SHARED + _tile(256)
+        # Mapped only when the weights would not fit without it.
+        assert engine_host(12000) == SHARED + _tile(256)
+        assert engine_host(13000) == WINDOWS + _tile(256)
         assert engine_host(16466) == ()
 
 
