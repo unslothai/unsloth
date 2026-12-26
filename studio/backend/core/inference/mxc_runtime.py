@@ -432,7 +432,7 @@ _machine_cache: tuple = (None, None)
 
 
 def _expected_architecture() -> str:
-    """The OS architecture, not the interpreter's: an x64 Python on an ARM64 PC still needs the ARM64 build."""
+    """The OS architecture: an x64 Python on an ARM64 PC still needs the ARM64 build."""
     global _machine_cache
     from . import wsl_host
 
@@ -502,7 +502,7 @@ def builtin_container_api_present() -> bool | None:
         else:
             return None
         function.argtypes = [ctypes.c_char_p]
-        function.restype = ctypes.c_int  # BOOL
+        function.restype = ctypes.c_int
         return bool(function(SECURITY_ENVIRONMENT_API_SET.encode("ascii")))
     except (OSError, AttributeError, ValueError, TypeError):
         return None
@@ -516,7 +516,7 @@ def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | 
         return False
     if build in BUILTIN_CONTAINER_MIN_UBR:
         if ubr < 0:
-            return None  # The update revision decides here but is unreadable, so the installer's probe has to decide.
+            return None
         return ubr >= BUILTIN_CONTAINER_MIN_UBR[build]
     if build < min(BUILTIN_CONTAINER_MIN_UBR):
         return False
@@ -602,7 +602,6 @@ def choose_pin(
             f"the built-in container API set is {'present' if api_present else 'absent'} on {where}"
         )
     else:
-        # Unknown builds try the newest pin; its probe has the last word.
         builtin = builtin_container_supported(release)
         verdict = {False: "is below", True: "meets"}.get(builtin, "has no entry for")
         source = f"{where} {verdict} the documented built-in container floor"
@@ -650,7 +649,7 @@ def _installed_pin() -> MxcPin | None:
 
 try:
     from utils.scan_memo import memoized as _per_launch
-except ImportError:  # installer / probe children lack the backend's utils
+except ImportError:
 
     def _per_launch(_key, compute):
         return compute()
@@ -665,7 +664,6 @@ def selected_pin() -> MxcPin:
 def _selected_pin_uncached() -> MxcPin:
     target = target_pin()
     if target in BASE_CONTAINER_PINS and forced_pin() is None and sys.platform == "win32":
-        # An approved pin already installed runs until the installer replaces it.
         installed = _installed_pin()
         if installed is LEGACY_PIN or installed in BASE_CONTAINER_PINS:
             return installed
@@ -997,7 +995,7 @@ def probe_host_prep_steps(
     replay_journal: bool = True,
 ) -> tuple[str, ...] | None:
     if not selected_pin().has_host_prep:
-        return ()  # MXC 1.1.0 and newer have no AppContainer + DACL tier.
+        return ()
     try:
         completed = _run_wxc_probe(package_root, env, replay_journal = replay_journal)
         warnings = json.loads(completed.stdout).get("warnings")

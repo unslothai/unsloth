@@ -20,7 +20,7 @@ _DOMINANCE_RATIO = 0.5
 
 _MAX_TRACKED_WINDOWS = 100_000
 
-# Characters of one exact cycle in a row before a reply counts as an endless loop.
+# Characters of one exact cycle in a row that count as an endless loop.
 THOUGHT_LOOP_CHARS = 32_768
 ANSWER_LOOP_CHARS = 262_144
 
@@ -34,22 +34,17 @@ _OFF = frozenset({"0", "false", "no", "off"})
 
 
 def ends_in_cycle(text: str, limit: int) -> bool:
-    """The last ``limit`` characters are one exact cycle, seen at least _LOOP_MIN_COPIES times."""
     size = len(text)
     longest = limit // _LOOP_MIN_COPIES
     if size < limit or text.rfind(text[-_LOOP_PROBE:], size - longest - _LOOP_PROBE, size - 1) < 0:
         return False
-    # A probe as long as the longest cycle: a shorter one also matches a phrase repeated inside the cycle.
-    # Reversed because str.rfind is quadratic on near repeats and str.find is not.
+    # Probe as long as the longest cycle, or inner phrases match; reversed: str.rfind is quadratic on near repeats.
     tail = text[size - 2 * longest :][::-1]
     period = tail.find(tail[:longest], 1)
-    # Every character equals the one a period before it, so the first period of the run is free.
     return period > 0 and text.endswith(text[size - limit : size - period])
 
 
 class LoopDetector:
-    """Trips when a stream writes ``limit`` characters of one exact cycle. Costs microseconds per 1,024 characters."""
-
     def __init__(self, limit: int):
         self.limit = limit
         self._tail = ""
@@ -102,7 +97,6 @@ def is_repetition_dominated(text: str) -> bool:
     counts: dict[int, int] = {}
     # Overlapping windows of one short run would trip the threshold falsely.
     covered_to: dict[int, int] = {}
-    # Guards against counting a hash collision as a repeat.
     first_at: dict[int, int] = {}
     for index in range(length - _REPEAT_WINDOW + 1):
         key = hash(text[index : index + _REPEAT_WINDOW])

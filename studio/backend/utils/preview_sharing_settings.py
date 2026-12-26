@@ -14,7 +14,7 @@ DEFAULT_PREVIEW_SHARING_ENABLED = True
 
 
 def get_preview_sharing_enabled() -> bool:
-    """A read failure fails closed: this is a kill switch."""
+    """Read errors fail closed: a kill switch."""
     try:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as

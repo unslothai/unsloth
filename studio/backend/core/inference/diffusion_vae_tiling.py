@@ -86,7 +86,6 @@ def free_for_whole_map(vae: Any, z: Any) -> bool:
         area, whole = decode_tile_budget(vae, z), int(z.shape[-2]) * int(z.shape[-1])
         if free is None or free[0] <= 0 or area is None or area >= whole:
             return False
-        # the tile budget scales with free memory
         if area * (free[0] + releasable_mib(vae, z.device)) / free[0] < whole:
             return False
     except Exception:  # noqa: BLE001 - unknown figures: decode as before
@@ -362,7 +361,6 @@ def host_budget_disabled() -> bool:
 
 
 def _host_free_mib(vae: Any, z: Any) -> Optional[tuple[float, float]]:
-    """Net of the planner reserve and the fp32 output accumulator."""
     kind = getattr(getattr(z, "device", None), "type", None)
     if kind not in ("cpu", "mps") or host_budget_disabled():
         return None
@@ -413,9 +411,7 @@ def _strips(vae: Any) -> bool:
 
 
 def _strips_slope(vae: Any) -> float:
-    """Scaled up for a decoder whose largest pass per latent exceeds the measured one's."""
     from .diffusion_vae_strips import _REF_PASS_ELEMS_PER_LATENT, largest_pass_elems
-
     slope = DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS[type(vae).__name__]
     return slope * max(1.0, largest_pass_elems(vae.decoder, 1, 1) / _REF_PASS_ELEMS_PER_LATENT)
 
@@ -486,7 +482,7 @@ def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
 
 
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
-    # CUDA-calibrated coefficients under-predict the Qwen-Image-2.1 decode on ROCm, so oversized tiles OOM.
+    # CUDA coefficients under-predict the Qwen-Image-2.1 decode on ROCm, so oversized tiles OOM.
     import torch
     if (
         getattr(getattr(z, "device", None), "type", None) == "cuda"
@@ -699,7 +695,6 @@ def floor_tiles(vae: Any) -> tuple[int, int]:
     return max(TILE_LATENTS, stock[0]), max(OVERLAP_LATENTS, stock[1])
 
 
-# Class name -> measured reason to keep diffusers' tiles.
 KEEP_STOCK: dict[str, str] = {}
 
 
@@ -722,7 +717,6 @@ def _wants_wide_tiles(vae: Any) -> bool:
 
 
 def _wide_encode(vae: Any) -> bool:
-    """AutoencoderKL-style VAEs tile their encode in a private _tiled_encode."""
     return (
         hasattr(vae, "tile_sample_stride_height")
         and callable(getattr(vae, "tiled_encode", None))
@@ -806,7 +800,7 @@ def _row_plan(vae: Any, z: Any) -> Optional[tuple[bool, tuple[int, int]]]:
         return None
 
 
-# MPS decodes the whole map in the stock forward when its estimated peak fits; 0 prefers the row strips.
+# MPS runs the whole-map stock decode when its estimated peak fits; 0 prefers the row strips.
 MPS_STOCK_DECODE_ENV = "UNSLOTH_VAE_MPS_STOCK_DECODE"
 
 
@@ -966,7 +960,7 @@ def install(vae: Any, logger: Any = None) -> bool:
             for i in range(z.shape[0]):
                 row = z[i : i + 1]
                 if solo is not None and len(rows) > parked and _row_plan(self, row) != solo:
-                    # Earlier rows on the card would shrink this row's tiles and change its pixels: park them in host RAM.
+                    # Earlier rows on the card would shrink this row's tiles and change its pixels.
                     rows[parked:] = [r.to("cpu", copy = True) for r in rows[parked:]]
                     parked = len(rows)
                     _release_cache(row)

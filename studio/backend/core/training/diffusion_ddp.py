@@ -69,7 +69,7 @@ class DistContext:
     def batch_slice(self, batch_size: int) -> slice:
         return slice(self.rank * batch_size, (self.rank + 1) * batch_size)
 
-    # Rank 0 releases a stage once its cache or base is ready; other ranks wait before using it.
+    # Rank 0 releases a stage once its cache or base is ready; other ranks wait.
     def release(self, stage: str) -> None:
         if self.is_main and self.store is not None:
             self.store.set(f"{_GATE_PREFIX}{stage}", "1")

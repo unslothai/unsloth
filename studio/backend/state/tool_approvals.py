@@ -319,7 +319,7 @@ def tool_decision_is_pending(approval_id, session_id = None) -> bool:
 
 
 def abort_tool_decision(slot, approval_id) -> None:
-    """The generator close path must call this if wait_tool_decision was never entered."""
+    """Generator close must call this if wait_tool_decision never ran."""
     with _lock:
         if _pending.get(approval_id) is slot:
             _pending.pop(approval_id, None)

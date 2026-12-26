@@ -47,7 +47,6 @@ def _cached_setting(key: str) -> Any:
             if _generation.get(cache_key, 0) == generation:
                 _cache[cache_key] = (time.monotonic(), stored)
                 return stored
-        # A write landed mid-read, so read again.
     return stored
 
 
@@ -131,7 +130,6 @@ def set_model_memory_settings(
 
 
 def memlock_limit_bytes() -> Optional[int]:
-    """The Linux 8 MB default makes llama.cpp mlock fail silently."""
     try:
         import resource
     except ImportError:

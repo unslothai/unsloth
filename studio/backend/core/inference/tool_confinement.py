@@ -24,7 +24,7 @@ _LANDLOCK_CREATE_RULESET_VERSION = 1
 _LANDLOCK_RULE_PATH_BENEATH = 1
 _LANDLOCK_RULE_NET_PORT = 2
 _NET_CONNECT_TCP = 1 << 1
-# Blender MCP runs any Python sent to it unauthenticated; Landlock filters by port only, so deny it on all hosts.
+# Blender MCP runs unauthenticated Python; Landlock filters by port only, so deny it on all hosts.
 _OWNER_BRIDGE_PORTS = frozenset({9876})
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_CAPBSET_DROP = 24

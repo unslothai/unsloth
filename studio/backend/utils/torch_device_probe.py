@@ -146,7 +146,6 @@ def _unknown_verdict(
     *,
     exc_info: bool = True,
 ) -> bool:
-    """No verdict: accelerators are unusable, but CPU cannot fault a driver."""
     usable = device == "cpu"
     logger.warning(
         "torch allocation probe on %s %s; treating the device as %s",

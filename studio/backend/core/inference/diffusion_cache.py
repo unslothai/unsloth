@@ -468,7 +468,7 @@ def _first_block_cache_is_hooked(transformer: Any) -> bool:
 
 
 def _restore_hooked_block_inners(transformer: Any) -> None:
-    """Must run before disable_cache, or a stale compiled wrapper stays on the forward path."""
+    """Must run before disable_cache, or a stale compiled wrapper stays."""
     try:
         modules = list(transformer.modules())
     except Exception:  # noqa: BLE001 -- not a torch module (tests/fakes): nothing armed
@@ -594,7 +594,7 @@ def install_fbcache_counter() -> bool:
         if counts is None:
             counts = {"computed": 0, "skipped": 0}
             self.__dict__[_FBC_COUNTS_ATTR] = counts
-        # A non-bool decision is not coerced: that would sync on a device tensor.
+        # Coercing a non-bool would sync on a device tensor.
         if compute is True:
             counts["computed"] += 1
         elif compute is False:
@@ -707,7 +707,7 @@ def _first_device(obj: Any) -> Any:
 
 
 def install_fbcache_split_guard() -> bool:
-    """Must run before enable_cache, which binds new_forward at hook registration."""
+    """Must run before enable_cache, which binds new_forward."""
     try:
         from diffusers.hooks.first_block_cache import FBCBlockHook
     except Exception:  # noqa: BLE001 - no FBCache in this diffusers
@@ -770,7 +770,7 @@ def _split_mixed_stream_tail_residuals(tail_hidden: Any, head_output: Any) -> Op
 
 
 def _rebind_fbcache_block_hooks(transformer: Any) -> None:
-    """register_hook binds new_forward at registration, so adopted hooks must be rebound."""
+    """register_hook binds new_forward, so adopted hooks must be rebound."""
     try:
         import functools
 
@@ -914,7 +914,6 @@ def apply_step_cache(
             logger, mode, RuntimeError("pipeline __call__ opens no cache_context; running uncached")
         )
         return None
-    # Prefix-KV shortens the sequence after step 1, which would fail at step 2.
     if _reuses_prefix_kv(pipe, transformer) and not (
         length_changes_ok and install_fbcache_length_guard()
     ):

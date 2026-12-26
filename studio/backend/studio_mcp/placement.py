@@ -197,7 +197,7 @@ def llm_placement(answer: Any, device: Optional[str]) -> Optional[Placement]:
     elif offloaded is not None:
         placed = "gpu" if offloaded > 0 else "cpu"
     else:
-        # Native audio runs on CPU without a GPU, so asking for one proves nothing.
+        # Native audio falls back to CPU, so asking for a GPU proves nothing.
         placed = "cpu" if device == "cpu" else None
     return Placement(device = placed) if placed else None
 
@@ -355,7 +355,6 @@ def predict(
             if alongside is not None
             else (mode == "always" and device == "cpu" and bool(chat))
         )
-        # A held, non-serving model may stay: upper bound.
         if set(strings(as_dict(status).get("loaded"))) - set(
             strings(as_dict(status).get("serving"))
         ):
@@ -366,7 +365,7 @@ def predict(
         if joins:
             holders = [s for s in upper if s.kind != "llm"]
     else:
-        # Under Always, only another build of the same repo may replace the resident; another model is refused.
+        # Under Always, only a same-repo build may replace the resident; another model is refused.
         same = same_repo
         held = chat
         if chat and _cpu_primary(status):
