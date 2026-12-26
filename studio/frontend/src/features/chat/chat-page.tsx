@@ -396,12 +396,14 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { isQueryDraftId, isUnsentTemporaryChat, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { settleCarriedDraft } from "./utils/draft-project-pick";
+import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -3129,22 +3131,44 @@ export function ChatPage({
   const toggleIncognito = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const wasIncognito = store.incognito;
-    store.setIncognito(!store.incognito);
-    // On an empty scratch chat flip in place: navigating would remount the thread. Otherwise start a
-    // clean chat so the temporary session cannot inherit or leave a persisted thread.
-    const onEmptyScratchChat =
+    const unsent =
       !search.thread &&
       !search.compare &&
-      !search.project &&
-      store.activeThreadId == null;
+      (store.activeThreadId == null || isPendingNewThread(store.activeThreadId));
+    const nonce = (unsent && search.new) || crypto.randomUUID();
+    const sharing = useChatPreferencesStore.getState().shareComposerDraft && !isQueryDraftId(nonce);
     if (wasIncognito) {
       requestTemporaryPromptQueueStop();
     }
-    if (onEmptyScratchChat) return;
-    store.setActiveThreadId(null);
+    const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
+    store.setIncognito(!wasIncognito);
+    // On an empty scratch chat flip in place: navigating would remount the thread. Otherwise start a
+    // clean chat so the temporary session cannot inherit or leave a persisted thread.
+    const inPlace = sameChat && Boolean(search.new) && !search.project;
+    if (!inPlace) store.setActiveThreadId(null);
+    // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
+    if (unsent && !wasIncognito && !sharing) takeDraftIntoMemory(nonce);
+    if (inPlace) return;
+    if (sameChat) carryDraftToNewChat(nonce);
     store.setActiveProjectId(null);
-    navigate({ to: "/chat", search: { new: crypto.randomUUID() } });
+    navigate({
+      to: "/chat",
+      search: { new: sameChat ? nonce : crypto.randomUUID() },
+      replace: sameChat,
+    });
   }, [navigate, search]);
+  // Leaving ends the flag, and an unsent chat has no thread to remember it: the draft in memory does.
+  const newChatsShown = useRef<(string | undefined)[]>([]);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const left = newChatsShown.current.at(-1);
+    if (isUnsentTemporaryChat(search.new)) setIncognito(true);
+    // Back or Forward: everything else opens a new address and sets the flag itself.
+    else if (isUnsentTemporaryChat(left) && newChatsShown.current.includes(search.new)) {
+      setIncognito(newChatsStartTemporary());
+    }
+    newChatsShown.current.push(search.new);
+  }, [active, search.new, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );

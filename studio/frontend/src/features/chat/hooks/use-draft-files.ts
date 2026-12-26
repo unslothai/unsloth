@@ -8,7 +8,7 @@ import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void): void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, queryChat = false): void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
@@ -22,9 +22,9 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         .getState()
         .attachments.flatMap((attachment) => {
           const { file } = attachment as { file?: File };
-          return file && draftPasteOf(file) === undefined ? [file] : [];
+          return file && draftPasteOf(file, queryChat) === undefined ? [file] : [];
         }),
-    [aui],
+    [aui, queryChat],
   );
   useEffect(
     () => () => {
@@ -46,6 +46,12 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       return;
     }
     if (!composer.getState().isEditing) return;
+    // A chat turned temporary while its files were still being added gets them from both passes.
+    const once = new Set<File>();
+    for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
+      if (file && once.has(file)) void composer.attachment({ id }).remove().catch(() => undefined);
+      else if (file) once.add(file);
+    }
     if (restored.current === scope) {
       save(key);
       return;

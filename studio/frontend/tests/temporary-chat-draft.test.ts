@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { afterEach, test } from "node:test";
+
+import * as accept from "../src/features/chat/open-document-accept.ts";
+import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
+import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
+import { createPastedTextFile, draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+import ts from "./helpers/typescript.mjs";
+
+type Row = { key: string; files: { name: string; file?: File }[] };
+const rows = new Map<string, Row>();
+const written: string[] = [];
+let databaseBusy: Promise<void> | undefined;
+Object.assign(globalThis, {
+  FakeDexie: class {
+    drafts = {
+      // As in Safari, a file read from the database is gone with its record.
+      get: async (key: string) => {
+        await databaseBusy;
+        const row = rows.get(key);
+        const files = row?.files.map((saved) => {
+          if (!saved.file) return saved;
+          const { file } = saved;
+          const arrayBuffer = async () => (rows.get(key) === row ? file.arrayBuffer() : assert.fail("the record is gone"));
+          return { ...saved, file: Object.assign(new File([file], file.name, file), { arrayBuffer }) };
+        });
+        return row && { ...row, files };
+      },
+      put: async (row: Row) => {
+        written.push(...row.files.map(({ name }) => name));
+        rows.set(row.key, row);
+      },
+      delete: async (key: string) => void rows.delete(key),
+      bulkDelete: async () => {},
+      orderBy: () => ({ reverse: () => ({ primaryKeys: async () => [...rows.keys()] }) }),
+    };
+    version = () => ({ stores: () => undefined });
+  },
+});
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "dexie") return { url: "data:text/javascript,export default globalThis.FakeDexie", shortCircuit: true };
+    const resolved = next(specifier, context);
+    const tab = context.parentURL?.match(/\?tab=\d+$/)?.[0];
+    return tab && resolved.url.endsWith("/draft-files.ts") ? { ...resolved, url: resolved.url + tab } : resolved;
+  },
+});
+const storage = () => {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      written.push(value);
+      items.set(key, value);
+    },
+    removeItem: (key: string) => void items.delete(key),
+  };
+};
+const [local, session] = [storage(), storage()];
+Object.assign(globalThis, { window: { localStorage: local, sessionStorage: session, setTimeout, clearTimeout } });
+const stored = () => [
+  ...local.items.values(),
+  ...session.items.values(),
+  ...[...rows.values()].flatMap(({ files }) => files.map(({ name }) => name)),
+];
+afterEach(() => {
+  for (const kept of [local.items, session.items, rows]) kept.clear();
+});
+
+const compiled = (code: string) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const slice = (source: string, from: string, to: string, after = 0) => {
+  const start = source.indexOf(from, after);
+  return start < 0 ? "" : source.slice(start, source.indexOf(to, start) + to.length);
+};
+const thread = readSrc("components/assistant-ui/thread.tsx");
+const composerStart = thread.lastIndexOf("  const detached = useInDetachedChat();", thread.indexOf("  const draftThreadId ="));
+const composerCode = compiled(`return function render(props) {
+  const {runtimeId: threadListItemId, remoteId: threadListItemRemoteId, text: composerText} = props;
+  const composerAttachmentSignature = props.attachments.map(({id}) => id).join(',');
+  const useChatRuntimeStore = (select) => select({incognito: props.incognito});
+  useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
+  const useInDetachedChat = () => false, useContext = () => props.search.new ?? null, NewChatNonceContext = null;
+  const useChatPreferencesStore = (select) => select({shareComposerDraft: props.share});
+  const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
+  const setIsWritingExpanded = () => {}, setDraftFilesRestoring = () => {}, cancelHeldSend = () => {};
+  ${thread.slice(composerStart, thread.indexOf("  // react-textarea-autosize re-measures", composerStart))}
+  return () => { armJustSent(props.text); clearStoredDraft(); props.attachments = []; aui.composer().setText(''); };
+}`);
+const page = readSrc("features/chat/chat-page.tsx");
+const toggleCode = compiled(`${slice(page, "const toggleIncognito = useCallback(", "  }, [navigate, search]);")}
+const shown = () => { ${slice(page, "  const newChatsShown = useRef", "setIncognito]);")} };
+return { toggleIncognito, shown };`);
+
+type Shown = { id: string; file: File };
+type Search = { new?: string; thread?: string; project?: string };
+let tabs = 0;
+
+async function openTab(initial: { search?: Search; share?: boolean; later?: boolean } = {}) {
+  const tab = `?tab=${(tabs += 1)}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const draftFiles = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const props = {
+    search: { new: "nonce-1" } as Search,
+    runtimeId: "local-new",
+    remoteId: undefined as string | undefined,
+    incognito: false,
+    keepsChat: false,
+    share: false,
+    text: "",
+    attachments: [] as Shown[],
+    ...initial,
+  };
+  const notices: string[] = [];
+  const slots: unknown[] = [];
+  const timers = new Map<number, () => void>();
+  let [cursor, ids, dirty] = [0, 0, true];
+  let reading: Promise<void> | undefined;
+  let address: Search | undefined;
+  const newChatsShown = { current: [] };
+  let effects: { slot: { deps: unknown[]; cleanup?: () => void }; setup: () => void | (() => void) }[] = [];
+  const show = (attachments: Shown[]) => {
+    props.attachments = attachments;
+    dirty = true;
+  };
+  const composer = {
+    getState: () => ({ isEditing: true, text: props.text, attachments: props.attachments.map((shown) => ({ ...shown, name: shown.file.name })) }),
+    setText(text: string) {
+      dirty ||= props.text !== text;
+      props.text = text;
+    },
+    async addAttachment(file: File) {
+      await reading;
+      show([...props.attachments, { id: String((ids += 1)), file }]);
+    },
+    attachment: ({ id }: { id: string }) => ({
+      remove: async () => {
+        await null;
+        show(props.attachments.filter((shown) => shown.id !== id));
+      },
+    }),
+    clearAttachments: async () => show([]),
+  };
+  const react = {
+    useRef: (value: unknown) => (slots[cursor++] ??= { current: value }),
+    useState: (value: unknown) => [(slots[cursor++] ??= typeof value === "function" ? value() : value)],
+    useCallback: (fn: unknown) => fn,
+    useEffect(setup: () => void | (() => void), deps: unknown[]) {
+      const at = cursor++;
+      const before = slots[at] as { deps: unknown[]; cleanup?: () => void } | undefined;
+      if (before && deps.every((value, index) => typeof value === "function" || Object.is(value, before.deps[index]))) return;
+      effects.push({ slot: (slots[at] = { deps, cleanup: before?.cleanup }), setup });
+    },
+  };
+  const aui = { composer: () => composer, threadListItem: () => ({ getState: () => ({ remoteId: props.remoteId }) }) };
+  const { useDraftFiles } = loadWithStubs<{ useDraftFiles: unknown }>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => aui },
+    react,
+    "../utils/draft-files": draftFiles,
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const scope = {
+    ...drafts,
+    ...draftFiles,
+    ...guards,
+    ...accept,
+    ...draftPick,
+    ...react,
+    aui,
+    useDraftFiles,
+    draftPasteOf,
+    createPastedTextFile,
+    INCOGNITO_DRAFT_SCOPE: "\0incognito",
+    temporaryQueryDraft: () => "",
+    clearTemporaryQueryDraft() {},
+    flushResourcesSync: (run: () => unknown) => run(),
+    toast: { error: (notice: string) => void notices.push(notice) },
+    setTimeout: (run: () => void) => (timers.set((ids += 1), run), ids),
+    clearTimeout: (id: number) => void timers.delete(id),
+  };
+  const run = (code: string, extra = {}) => {
+    const all: Record<string, unknown> = { ...scope, ...extra };
+    return new Function(...Object.keys(all), code)(...Object.values(all));
+  };
+  const render = run(composerCode);
+  let send: () => void;
+  async function update(changes: Partial<typeof props> = {}) {
+    if (changes.share && !props.share) drafts.adoptCurrentDraft();
+    Object.assign(props, changes);
+    if (props.search !== address) {
+      address = props.search;
+      chatPage().shown();
+    }
+    let quiet = 0;
+    for (let pass = 0; quiet < 3; pass++) {
+      assert.ok(pass < 60, "draft effects did not settle");
+      dirty = false;
+      cursor = 0;
+      effects = [];
+      const now = { ...props };
+      send = render(now);
+      for (const { slot } of effects) slot.cleanup?.();
+      for (const { slot, setup } of effects) slot.cleanup = setup() || undefined;
+      await new Promise(setImmediate);
+      quiet = dirty ? 0 : quiet + 1;
+    }
+  }
+  const setIncognito = (incognito: boolean, keepsChat = false) => void Object.assign(props, { incognito, keepsChat });
+  const chatPage = () =>
+    run(toggleCode, {
+      search: props.search,
+      active: true,
+      setIncognito,
+      useLayoutEffect: (effect: () => void) => effect(),
+      useRef: () => newChatsShown,
+      requestTemporaryPromptQueueStop() {},
+      newChatsStartTemporary: () => false,
+      isPendingNewThread: (id: string) => id === "local-new",
+      useChatPreferencesStore: { getState: () => ({ shareComposerDraft: props.share }) },
+      navigate: ({ search }: { search: Search }) => void (props.search = search),
+      useChatRuntimeStore: {
+        getState: () => ({
+          incognito: props.incognito,
+          activeThreadId: props.search.new ? (props.remoteId ?? null) : props.runtimeId,
+          setIncognito,
+          setActiveThreadId() {},
+          setActiveProjectId() {},
+        }),
+      },
+    });
+  if (!initial.later) await update();
+  // The box moves from the middle of an empty chat to the bottom of one with messages.
+  const rebuild = () => {
+    for (const slot of slots as ({ cleanup?: () => void } | null)[]) slot?.cleanup?.();
+    slots.length = 0;
+    return update();
+  };
+  return {
+    rebuild,
+    props,
+    notices,
+    readSlowly() {
+      let finish = () => {};
+      reading = new Promise((resolve) => (finish = resolve));
+      return finish;
+    },
+    update,
+    type: (text: string) => update({ text }),
+    async attach(...files: File[]) {
+      for (const file of files) await composer.addAttachment(file);
+      await update();
+    },
+    /** What is typed is saved 300 ms later. */
+    save() {
+      for (const timer of [...timers.values()]) timer();
+      timers.clear();
+    },
+    async press() {
+      chatPage().toggleIncognito();
+      await update();
+    },
+    /** Another page, chat or Compare: leaving it ends the flag, and the unsent chat keeps its thread for New chat. */
+    async open(search: Search, saved?: string) {
+      props.search = search;
+      await update();
+      await update({ incognito: false });
+      if (saved) await update({ runtimeId: saved, remoteId: saved, text: "", attachments: [] });
+    },
+    /** The browser's Back and Forward. */
+    async back(search: Search) {
+      props.search = search;
+      await update();
+      await update({ runtimeId: "local-new", remoteId: undefined });
+    },
+    async send() {
+      send();
+      show([]);
+      await update();
+    },
+    shown: () => [props.text, ...props.attachments.map(({ file }) => file.name)].sort(),
+  };
+}
+
+const file = (name: string) => new File(["x"], name, { lastModified: 1 });
+const PASTE = "private paste ".repeat(400);
+const PRIVATE = ["private question", "private.pdf", createPastedTextFile(PASTE).name].sort();
+const isPrivate = (value: string) => value.includes("private");
+
+async function withPrivateDraft(initial: Parameters<typeof openTab>[0] = {}) {
+  const tab = await openTab(initial);
+  await tab.type("private question");
+  await tab.attach(createPastedTextFile(PASTE), file("private.pdf"));
+  tab.save();
+  assert.deepEqual(tab.shown(), PRIVATE);
+  return tab;
+}
+
+for (const [address, search] of [
+  ["a new chat", { new: "nonce-1" }],
+  ["the first page", {}],
+  ["a project", { project: "p" }],
+  ["a link's chat", { new: "query-1" }],
+] as [string, Search][])
+  test(`turning on Temporary in ${address} keeps the draft on screen and takes it out of storage`, async () => {
+    const tab = await withPrivateDraft({ search });
+    const before = stored().sort();
+    assert.ok(before.some(isPrivate));
+    await tab.press();
+    assert.equal(tab.props.incognito, true);
+    assert.deepEqual([tab.shown(), stored()], [PRIVATE, []]);
+
+    written.length = 0;
+    await tab.type("private question, longer");
+    await tab.attach(file("added.txt"));
+    tab.save();
+    assert.deepEqual(written, []);
+
+    await tab.press();
+    tab.save();
+    assert.deepEqual([tab.props.incognito, tab.shown(), stored().sort()], [false, PRIVATE, before], "nothing typed while temporary is stored");
+  });
+
+test("text typed just before the button is not left behind, nor is what was saved of it", async () => {
+  const tab = await withPrivateDraft();
+  await tab.type("private question, and more");
+  await tab.press();
+  tab.save();
+  assert.deepEqual([tab.props.text, stored()], ["private question, and more", []]);
+});
+
+test("pressing the button twice while the saved files are still being read stores them again", async () => {
+  await withPrivateDraft();
+  const before = stored().sort();
+  let ready = () => {};
+  databaseBusy = new Promise((resolve) => (ready = resolve));
+  const tab = await openTab();
+  await tab.press();
+  await tab.press();
+  ready();
+  await tab.update();
+  tab.save();
+  assert.deepEqual([tab.props.incognito, tab.shown(), stored().sort()], [false, PRIVATE, before]);
+});
+
+test("turning on Temporary while the saved files are still being added shows each once", async () => {
+  await withPrivateDraft();
+  const tab = await openTab({ later: true });
+  const finish = tab.readSlowly();
+  await tab.update();
+  await tab.press();
+  finish();
+  await tab.update();
+  assert.deepEqual([tab.shown(), stored()], [PRIVATE, []]);
+  for (const { file } of tab.props.attachments) assert.ok((await file.arrayBuffer()).byteLength > 0, "readable without its record");
+});
+
+for (const [place, search, saved] of [
+  ["another page or Compare", {}, undefined],
+  ["an older chat", { thread: "old" }, "old"],
+  ["New chat", { new: "nonce-2" }, undefined],
+] as [string, Search, string | undefined][])
+  test(`an unsent temporary chat waits in memory while ${place} is open`, async () => {
+    const tab = await withPrivateDraft();
+    await tab.press();
+    const address = tab.props.search;
+    written.length = 0;
+    for (let visit = 0; visit < 2; visit++) {
+      await tab.open(search, saved);
+      tab.save();
+      assert.deepEqual([tab.props.incognito, tab.shown()], [false, [""]]);
+      await tab.back(address);
+      assert.deepEqual([tab.props.incognito, tab.shown()], [true, PRIVATE]);
+    }
+    assert.deepEqual(written, [], "a visit never stores it, not even for a moment");
+  });
+
+test("what another tab saved for New chat stays saved", async () => {
+  const [mine, other] = [await withPrivateDraft(), await openTab()];
+  await other.type("the other tab's question");
+  await other.attach(file("other.pdf"));
+  other.save();
+  await mine.press();
+  assert.deepEqual(stored().filter((value) => !isPrivate(value)).sort(), ["other.pdf", "the other tab's question"]);
+  assert.deepEqual(mine.shown(), PRIVATE);
+});
+
+for (const search of [{ new: "nonce-1" }, {}] as Search[])
+  test(`a draft shared across chats keeps its file when Temporary is turned on and off, address=${search.new}`, async () => {
+    const tab = await withPrivateDraft({ share: true, search });
+    const before = stored().sort();
+    await tab.press();
+    assert.equal(tab.props.text, "");
+    await tab.press();
+    tab.save();
+    assert.deepEqual([tab.shown(), stored().sort()], [PRIVATE, before]);
+  });
+
+test("a file only the python tool can open leaves the box with a notice, and is back when Temporary is off", async () => {
+  const tab = await withPrivateDraft();
+  const zip = file("private.zip");
+  (accept as { markToolOnlyFile?: (file: File) => void }).markToolOnlyFile?.(zip);
+  await tab.attach(zip);
+  await tab.press();
+  assert.deepEqual(tab.shown(), PRIVATE);
+  assert.equal(tab.notices.length, 1);
+  assert.match(tab.notices[0]!, /Temporary chats save no files.*private\.zip/);
+  await tab.press();
+  assert.deepEqual(tab.shown(), [...PRIVATE, "private.zip"].sort());
+});
+
+test("turning Temporary off next to a newer New chat draft loses neither", async () => {
+  const tab = await withPrivateDraft();
+  await tab.press();
+  const address = tab.props.search;
+  await tab.open({ new: "nonce-2" });
+  await tab.type("newer");
+  tab.save();
+  await tab.back(address);
+  await tab.press();
+  assert.deepEqual([tab.props.incognito, tab.shown(), stored()], [false, ["newer"], ["newer"]]);
+  await tab.back(address);
+  assert.deepEqual([tab.props.incognito, tab.shown()], [true, PRIVATE]);
+});
+
+test("Back and Forward between a temporary chat and New chat show each as it was", async () => {
+  const tab = await withPrivateDraft();
+  await tab.press();
+  const [temporary, ordinary] = [tab.props.search, { new: "nonce-2" }];
+  await tab.open(ordinary);
+  await tab.type("ordinary");
+  tab.save();
+  for (let round = 0; round < 2; round++) {
+    await tab.back(temporary);
+    assert.deepEqual([tab.props.incognito, tab.shown()], [true, PRIVATE]);
+    await tab.back(ordinary);
+    assert.deepEqual([tab.props.incognito, tab.shown()], [false, ["ordinary"]]);
+  }
+  assert.deepEqual(stored(), ["ordinary"]);
+});
+
+test("sharing turned on while Temporary is on does not share the private draft", async () => {
+  const tab = await withPrivateDraft();
+  await tab.press();
+  await tab.update({ share: true });
+  tab.save();
+  assert.deepEqual([tab.shown(), stored()], [PRIVATE, []]);
+  await tab.press();
+  assert.deepEqual(tab.shown(), PRIVATE);
+});
+
+test("a follow-up typed while the first temporary message is sent stays, and New chat is empty", async () => {
+  const tab = await withPrivateDraft();
+  await tab.press();
+  written.length = 0;
+  await tab.send();
+  await tab.type("private follow-up");
+  await tab.update({ remoteId: "local-new" });
+  assert.deepEqual(tab.shown(), ["private follow-up"]);
+  await tab.rebuild();
+  assert.deepEqual(tab.shown(), ["private follow-up"]);
+  await tab.open({ new: "nonce-2" });
+  tab.save();
+  assert.deepEqual([tab.props.incognito, tab.shown(), written], [false, [""], []]);
+});
+
+test("in a chat with messages the button starts a clean one and leaves the New chat draft alone", async () => {
+  const tab = await withPrivateDraft();
+  const before = stored().sort();
+  await tab.open({ thread: "old" }, "old");
+  await tab.press();
+  assert.ok(tab.props.search.new && tab.props.search.new !== "nonce-1");
+  assert.deepEqual([tab.props.incognito, stored().sort()], [true, before]);
+});
+
+test("an archive, a document without text and a scanned PDF are known as files only the python tool can open", async () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const { addWhileReading, dropReading } = loadWithStubs<Record<string, unknown>>(new URL("../src/features/chat/add-while-reading.ts", import.meta.url), {
+    sonner: { toast: { error() {}, warning() {} } },
+    "./attachment-failure": { failedAttachment: () => assert.fail("refused") },
+    "./attachment-length": { noteAttachmentLength() {} },
+  });
+  let incognito = false;
+  const scope: Record<string, unknown> = {
+    ...accept,
+    addWhileReading,
+    dropReading,
+    text: "",
+    noText: Object.assign(new Error("no text"), { name: "NoDocumentTextError" }),
+    useChatRuntimeStore: { getState: () => ({ incognito }) },
+    pythonToolRunsInStudio: () => true,
+    pythonToolOpensAttachments: () => true,
+    getDocumentAttachmentSizeError: () => null,
+    getPdfAttachmentTextError: () => null,
+    pdfPassword: async () => undefined,
+    extractPdfAttachmentText: async (scanned: File) => (scanned.name === "text.pdf" ? "text" : ""),
+    translate: (key: string) => key,
+    uploadChatAttachmentOriginal: async () => ({}),
+    reuseStagedUpload: () => true,
+    toolOnlyPlaceholder: String,
+    documentText: () => ({}),
+    toast: { error: (reason: string) => assert.fail(reason) },
+  };
+  const adapters = ["PDFAttachmentAdapter", "ServerDocumentAttachmentAdapter", "ToolOnlyAttachmentAdapter"];
+  const code = ["const MAX_TOOL_ONLY_ATTACHMENT_BYTES", ...adapters.map((name) => `class ${name} `)]
+    .map((from, index) => slice(provider, from, index ? "\n}\n" : ";\n"))
+    .join("\n")
+    .replace('import("./server-document").then((m) => m.extractServerDocumentText(file))', "Promise.reject(noText)")
+    .replace("SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS", '""');
+  const [Pdf, Server, ToolOnly] = new Function(...Object.keys(scope), `${compiled(code)}; return [${adapters}];`)(...Object.values(scope));
+  for (const [Adapter, name, only] of [
+    [Pdf, "scan.pdf", true],
+    [Pdf, "text.pdf", false],
+    [Server, "empty.epub", true],
+    [ToolOnly, "data.zip", true],
+  ]) {
+    const added = file(name);
+    let last;
+    for await (const attachment of new Adapter().add({ file: added })) last = attachment;
+    assert.equal(last.status.type, "requires-action");
+    assert.equal(accept.isToolOnlyFile(added), only, name);
+  }
+  const zip = new ToolOnly();
+  const { value } = await zip.add({ file: file("data.zip") }).next();
+  incognito = true;
+  assert.equal((await zip.send(value)).original, undefined, "sent as the button is pressed, it is not uploaded");
+});
