@@ -48,7 +48,7 @@ def _base(kind, seed = 0):
         dense = U.fast_dequantize(codes, scale, dtype = torch.bfloat16)
         return codes, scale, dense
     if U.Float8Tensor is type(None):
-        pytest.skip("this torchao has no Float8Tensor")
+        pytest.skip(reason = "this torchao has no Float8Tensor")
     row = kind == "torchao_row"
     kwargs = torch.ones(1)  # any value: only "is the activation quantized" is read here
     base = U.Float8Tensor(
@@ -236,6 +236,40 @@ def test_the_compiled_fp8_product_adds_the_lora_before_the_rounding(monkeypatch)
     base = (codes_x.float() @ codes.float().t()) * scale_x * scale.view(1, -1)
     want = (base + (XA @ Bt).float() * 0.5).bfloat16()
     assert torch.equal(fp8.fp8_linear_add(x, codes, scale, XA, Bt, 0.5), want)
+
+
+@pytest.mark.parametrize("gemm", [False, True])
+def test_a_compiled_step_keeps_bf16_under_an_fp16_autocast(gemm, monkeypatch):
+    from unsloth.kernels import fp8
+
+    if gemm:  # the GPU branch
+        product = lambda a, b, scale_a, scale_b, out_dtype, use_fast_accum: a.float() @ b.float()
+        monkeypatch.setattr(torch, "_scaled_mm", product)
+        monkeypatch.setattr(fp8, "_fp8_row_add_kernel_ok", lambda *_: True)
+    W, state, dense = _base("row")
+    x, _, A, B = (t.detach() for t in _tensors(dense))
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    with torch.autocast("cpu", dtype = torch.float16):
+        out = fp8.fp8_linear_add(x[0], W, state, x[0] @ A.t(), B.t(), 0.5)
+    assert out.dtype == torch.bfloat16
+
+
+def test_every_product_of_a_chain_of_layers_sums_once(monkeypatch):
+    calls = []
+    real = U.fp8_linear_add
+    monkeypatch.setattr(U, "fp8_linear_add", lambda X, *a: calls.append(1) or real(X, *a))
+    W, state, dense = _base("row")
+    x, _, A, B = (t.detach() for t in _tensors(dense))
+    amax = W.t().float().mul(state.t()).abs().amax(1, keepdim = True)
+    down_scale = (amax / 448).bfloat16().float()
+    down = (W.t().float() * state.t() / down_scale).to(E4M3).contiguous()
+    up, down = (W, state, A, B, 1.0), (down, down_scale, B.t(), A.t(), 1.0)
+    glu = lambda e, g: torch.nn.functional.silu(e) * g
+    for layer in range(1, 4):
+        q, k, v = FL._apply(FL.LoRA_QKV, x, *up, *up, *up)
+        x = x + FL._apply(FL.LoRA_W, q + k + v, *down)
+        x = x + FL._apply(FL.LoRA_MLP, x, *up, *up, *down, glu, None)
+        assert len(calls) == 7 * layer and x.dtype == torch.bfloat16
 
 
 @pytest.mark.skipif(

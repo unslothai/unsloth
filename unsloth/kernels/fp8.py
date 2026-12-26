@@ -3272,7 +3272,7 @@ def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
     if not _fp8_row_add_kernel_ok(X, weight):
         W = weight_dequant(weight, weight_scale, X.dtype).t()
         out = torch.addmm(delta, X, W, beta = s if traced else 1)
-        return out if out.dtype == delta.dtype else out.to(delta.dtype)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
     one = _fp8_unit_scale(X.device)
     scale = weight_scale.float().view(1, -1)
     if not traced:
@@ -3288,7 +3288,8 @@ def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
         out_dtype = torch.float32,
         use_fast_accum = True,
     )
-    return (base * x_scale * scale + delta.float() * s).to(delta.dtype)
+    # Not delta's dtype: the traced matmul follows an autocast.
+    return (base * x_scale * scale + delta.float() * s).to(X.dtype)
 
 
 _FP8_WEIGHT_DTYPES = tuple(
