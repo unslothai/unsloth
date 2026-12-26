@@ -40,6 +40,7 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
+import { guidanceNote, negativePromptHint, usesNegativePrompt } from "@/features/video/guidance-notes";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
@@ -1905,6 +1906,7 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
+  const distilledNote = guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -4305,7 +4307,7 @@ function VideoGenerator({
         prompt: prompt.trim(),
         // Sent only when guidance uses it, so the recipe records no ignored prompt.
         negative_prompt:
-          status?.supports_cfg !== false && guidance > 0
+          status?.supports_cfg !== false && usesNegativePrompt(guidance)
             ? negativePrompt.trim() || undefined
             : undefined,
         ...generateCanvas,
@@ -4864,7 +4866,7 @@ function VideoGenerator({
               onChange={setNegativePrompt}
               open={negativeOpen}
               onOpenChange={setNegativeOpen}
-              hint="What to steer the video away from. Only used when guidance is above 0."
+              hint={negativePromptHint(defaultGuidance)}
             />
           )}
 
@@ -5433,6 +5435,11 @@ function VideoGenerator({
               step={0.5}
               onChange={setGuidance}
             />
+          )}
+          {status?.supports_cfg !== false && distilledNote && (
+            <p className="text-xs text-muted-foreground" data-testid="video-guidance-note">
+              {distilledNote}
+            </p>
           )}
           {defaultFlowShift != null && (
             <SliderField
