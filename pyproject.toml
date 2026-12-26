@@ -30,8 +30,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    # typer 0.29 imports pydantic, so the running `unsloth studio setup` would hold pydantic_core's
-    # .pyd open on Windows while the Studio requirements re-pin pydantic, and the swap fails.
+    # typer 0.29 imports pydantic, locking pydantic_core on Windows during `unsloth studio setup`.
     "typer>=0.19.0,<0.29",
     "rich",
     "pydantic",
@@ -46,8 +45,7 @@ dependencies = [
     "structlog>=24.1.0",
     # unsloth_cli imports click via commands/start.py; typer stopped supplying it in 0.27.
     "click>=8.0",
-    # CA trust store floor: 2026.10.19 removes the distrusted emSign ECC Root CA - G3, and an
-    # existing older certifi is upgraded in place by pip install unsloth.
+    # Drops emSign ECC Root CA - G3; pip install unsloth upgrades an older certifi.
     "certifi>=2026.10.19",
     # Smart App Control can refuse files of pyarrow 25 to 27; datasets 5.1 needs 24+. No ARM64 wheel on PyPI.
     "pyarrow<25 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
@@ -127,13 +125,10 @@ exclude = [
     "*.node_modules.*",
 ]
 
-# include-package-data re-ships excluded test packages as parent data (pypa/setuptools#3260);
-# only exclude-package-data outranks it.
+# Only exclude-package-data drops these test packages (pypa/setuptools#3260).
 [tool.setuptools.exclude-package-data]
 "studio.backend" = ["tests/*"]
 "studio.backend.hub" = ["tests/*"]
-# Same for the frontend source tree: setuptools-scm ships every tracked file, but only
-# frontend/dist is read at runtime. Keep src-tauri/icons: install.sh reads icons from it.
 "studio" = [
     "frontend/public/**",
     "frontend/src/**",
@@ -216,8 +211,7 @@ gguf = ["gguf>=0.10.0"]
 # Linux ARM64, where PyTorch's GPU indexes have no current torchao: with uv, install it there without --torch-backend.
 torchao = ["torchao>=0.13.0"]
 triton = [
-    # Not raised past 3.0.0: torch 2.6.0 pins triton==3.2.0, so a higher floor makes it unresolvable.
-    # Known triton defects are gated in unsloth_zoo/loss_utils.py and unsloth/import_fixes.py.
+    # Floor stays 3.0.0: torch 2.6.0 pins triton==3.2.0.
     "triton>=3.0.0 ; ('linux' in sys_platform)",
     # triton-windows has win_arm64 wheels from 3.8.0.post28, so a floor works here, not a marker.
     "triton-windows ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
@@ -239,19 +233,15 @@ huggingfacenotorch = [
     "accelerate>=0.34.1",
     "peft>=0.18.0,!=0.11.0",
     "huggingface_hub>=0.34.0",
-    # 0.39 is the floor the diffusion stack assumes (Krea2Pipeline, Flux2, Z-Image).
-    # Conditional because diffusers dropped Python 3.9 in 0.37.
     "diffusers>=0.39.0 ; python_version >= '3.10'",
     "diffusers ; python_version < '3.10'",
-    # Ceiling = newest release the version matrix ran. Each `!=` was tested and rejected: keep them.
-    # Apple Silicon stays at 5.5.0 via unsloth_zoo's marker-split requirement.
+    # `<=` cap is the newest matrix-tested release; keep each `!=`. unsloth_zoo holds Apple Silicon at 5.5.0.
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "trl>=0.18.2,!=0.19.0,<=1.20.0",
     "sentence-transformers",
     "unsloth[windows-limits] ; sys_platform == 'win32'",
 ]
-# torchcodec ships wheels only for manylinux x86_64 (aarch64 from 0.11), macOS arm64 and win_amd64;
-# markers mirror PLATFORM_LACKS_TORCHCODEC_WHEEL in studio/install_python_stack.py.
+# Markers mirror PLATFORM_LACKS_TORCHCODEC_WHEEL in studio/install_python_stack.py.
 audio-torch211 = [
     "torchcodec>=0.11.0,<0.12.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "soundfile>=0.12.1 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
@@ -278,9 +268,7 @@ huggingface = [
     "torchvision",
     "unsloth[triton]",
 ]
-# Packages with native files that the extras above bring to Windows, not newer than Smart App Control was seen to accept.
-# It refuses files it does not know yet, and then the feature stops. Studio's exact versions, and how to raise them:
-# studio/backend/requirements/single-env/constraints.txt.
+# Windows caps so Smart App Control accepts native files; see studio's constraints.txt.
 windows-limits = [
     "charset-normalizer<=3.5.3 ; sys_platform == 'win32'",
     "markupsafe<=3.0.4 ; sys_platform == 'win32'",
@@ -312,8 +300,7 @@ studio-windows-limits = [
     "websockets<=17.4 ; sys_platform == 'win32'",
     "yarl<=1.25.1 ; sys_platform == 'win32'",
 ]
-# xFormers win_amd64 wheels link one exact (torch, CUDA) pair and PyPI's Windows torch is CPU-only,
-# so this extra stays CUDA-agnostic and uncapped. For a CUDA match use a cuXXX-torchYYY extra:
+# PyPI's Windows torch is CPU-only; for CUDA use a cuXXX-torchYYY extra:
 #     pip install --index-url https://download.pytorch.org/whl/cu130 "unsloth[cu130-torch2100]"
 #     pip install --index-url https://download.pytorch.org/whl/cu128 "unsloth[cu128-torch2100]"
 windows = [
@@ -565,8 +552,7 @@ cu130onlytorch2100 = [
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.34-cp39-abi3-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
 cu126onlytorch2110 = [
-    # Pin the trio to +cuNNN: torch 2.11+ defaults to a CUDA-13 wheel and xformers 0.0.35
-    # does not pin torch. == not a range (+cu126 wins, PEP 440) and not === (force-replaces).
+    # Pin +cuNNN with ==: torch 2.11+ defaults to CUDA 13 and xformers does not pin torch.
     "torch==2.11.0+cu126",
     "torchvision==0.26.0+cu126",
     "torchaudio==2.11.0+cu126",
@@ -660,9 +646,7 @@ cu130onlytorch2141 = [
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-manylinux_2_28_x86_64.whl ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "xformers @ https://download.pytorch.org/whl/cu130/xformers-0.0.35-py39-none-win_amd64.whl ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
-# CUDA 13.2+: torchaudio 2.11.1 is one build for every Python. torch 2.15+ needs Python 3.11.
-# These indexes only have xformers 0.0.36, which needs an mslk built for the same torch. The CUDA 13.0 build of
-# 0.0.35 loads with torch 2.13 to 2.16 on every CUDA 13 build.
+# The cu130 xformers 0.0.35 is deliberate: 0.0.36 needs an mslk built for the same torch.
 cu132onlytorch2130 = [
     "torch==2.13.0+cu132",
     "torchvision==0.28.0+cu132",

@@ -3213,14 +3213,26 @@ def matmul_lora(
         and not (_functorch_active() or _forward_ad_active())
     ):
         # Decode inside the opaque NVFP4 op: AOTAutograd would save a dense weight for backward in every layer.
-        if lora_first and not torch.is_grad_enabled() and type(s) in (int, float):
-            # No backward for nvfp4_lora_first: grad-enabled callers take the else branch.
+        from .nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
+        if (
+            lora_first
+            and type(s) in (int, float)
+            and (not torch.is_grad_enabled() or X.shape[0] > LORA_ADD_FEW_ROWS)
+        ):
             if XA is None:
                 XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
             Bt = B.t() if B.dtype is dtype else B.t().to(dtype)
-            out = nvfp4_lora_first(
-                X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
-            )
+            if not torch.is_grad_enabled():
+                out = nvfp4_lora_first(
+                    X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
+                )
+            else:
+                delta = torch.addmm(
+                    XA.new_zeros(1, dtype = dtype), XA.to(dtype), Bt, beta = 0, alpha = float(s)
+                )
+                out = nvfp4_linear_add(delta, X, W, W_quant.scale, W_quant.global_scale)
+                if out.dtype != dtype:
+                    out = out.to(dtype)
             A = None
         else:
             out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
