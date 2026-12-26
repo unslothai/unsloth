@@ -322,7 +322,6 @@ def test_lora_change_between_generations_recaptures(name, stale_control, monkeyp
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_generate_decodes_a_hotswapped_adapter(enabled, load_in_4bit, monkeypatch, tmp_path):
-    """hotswap_adapter writes through `.data`: the next generate() decodes the new adapter."""
     from peft.utils.hotswap import hotswap_adapter
 
     model, tok = _load(MODELS[0], load_in_4bit, lora = True)

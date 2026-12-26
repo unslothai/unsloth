@@ -127,7 +127,6 @@ def test_cast_cache_follows_data_writes_on_the_next_generate_call(mode):
     with mode():
         A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
     versions = A._version, B._version
-    # As PEFT's hotswap_adapter writes a same-rank adapter.
     A.data.copy_(torch.randn_like(A))
     B.data.copy_(torch.randn_like(B))
     assert (A._version, B._version) == versions
@@ -135,7 +134,6 @@ def test_cast_cache_follows_data_writes_on_the_next_generate_call(mode):
     with mode():
         A2, B2 = U._fast_lora_weights(A, B, torch.bfloat16)
         again = U._fast_lora_weights(A, B, torch.bfloat16)
-    # In place: a kept decode graph reads the casts by address.
     assert A2 is A16 and B2 is B16
     assert again[0] is A16 and again[1] is B16
     assert torch.equal(A2, A.detach().to(torch.bfloat16))

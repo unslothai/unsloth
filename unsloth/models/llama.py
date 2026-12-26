@@ -3672,7 +3672,6 @@ def unsloth_fast_generate(self, *args, **kwargs):
         kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
     )
 
-    # The decode LoRA casts are checked against the adapters once per call.
     _count_generate_call()
     # Decided once per call so the prefill and every decode step agree.
     with _decode_graphs.generate_scope():
