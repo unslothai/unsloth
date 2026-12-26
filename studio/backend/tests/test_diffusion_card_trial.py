@@ -10,6 +10,7 @@ if getattr(diffusers, "WanTransformer3DModel", None) is None:
 
 import test_diffusion_sequence_parallel as wan  # noqa: E402
 from core.inference import diffusion_card_trial as card_trial  # noqa: E402
+from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_sequence_parallel as sp  # noqa: E402
 
 
@@ -85,6 +86,7 @@ def clocked(monkeypatch):
         r._primary = primary
         return r
 
+    times["now"] = now
     return times, ran, router
 
 
@@ -134,3 +136,33 @@ def test_new_weights_are_timed_again(clocked):
             p.mul_(1.01)
     wan._loop(model, steps = 8)
     assert ran.count("two") == 2
+
+
+def test_a_changed_lora_is_timed_again_without_a_replica(clocked, monkeypatch):
+    _times, ran, make = clocked
+    model = wan._model()
+    router = make(model)
+    wan._loop(model, steps = 8)
+    router.drop_replica()
+    pipe = object()
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: router})
+    mg.invalidate_cfg_replica(pipe, "the LoRA adapters changed")
+    ran.clear()
+    wan._loop(model, steps = 8)
+    assert ran.count("two") == 2
+
+
+def test_the_copies_to_the_other_card_count(clocked, monkeypatch):
+    times, ran, make = clocked
+    times["shared"] = 0.6
+    model = wan._model()
+    router = make(model)
+    now, copy = times["now"], router._to_replica
+
+    def slow(kwargs):
+        now[0] += 0.6
+        return copy(kwargs)
+
+    router._to_replica = slow
+    wan._loop(model, steps = 8)
+    assert ran.count("two") == 2 and ran[-1] == "one"

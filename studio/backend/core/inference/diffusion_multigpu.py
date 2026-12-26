@@ -5212,6 +5212,7 @@ class CfgParallelRouter:
             return None
         if size is not None and not self.step_trial.share_next(size):
             return self._whole_step(size, work, latent, kwargs)
+        begin = 0.0 if size is None else card_trial.finished(self.primary)
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5226,7 +5227,6 @@ class CfgParallelRouter:
             self.next_carry = []
             self.prefetched.clear()
         worker = self.worker
-        begin = 0.0 if size is None else card_trial.finished(self.primary)
         try:
             out = sp.run(
                 module,
@@ -6732,7 +6732,11 @@ def invalidate_cfg_replica(
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
         return False
-    if router is None or router.replica is None:
+    if router is None:
+        return False
+    # before the replica check: a size that lost has none
+    router.step_trial = card_trial.StepTrial()
+    if router.replica is None:
         return False
     if logger is not None:
         logger.info(
