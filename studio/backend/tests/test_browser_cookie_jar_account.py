@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The browser panel's site cookies belong to the account, not to its (reusable) username."""
-
 import asyncio
 
 import pytest
@@ -15,6 +13,8 @@ PAGE = "https://mail.example.com/"
 
 
 class _Client:
+    headers: dict = {}
+
     async def is_disconnected(self):
         return False
 
@@ -70,7 +70,7 @@ def _cookie_sent(sent, account_id, username):
 def test_a_recreated_username_does_not_inherit_the_deleted_accounts_cookies(_site):
     _sign_in("a" * 32, "alice", "old-account-session")
     assert _cookie_sent(_site, "a" * 32, "alice") == "sid=old-account-session"
-    # The owner deletes alice, then creates a new account that reuses the name.
+    # A new account reusing a deleted name must not get the old cookies.
     assert _cookie_sent(_site, "b" * 32, "alice") is None
 
 

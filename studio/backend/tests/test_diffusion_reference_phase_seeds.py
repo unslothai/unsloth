@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 Klein places from its measured phase seed on the first load; a reference request sizes from the flat estimate.
-
-The phase seed was refused to every reference family the request guard cannot price (Klein's source image), so an
-automatic int8 Klein on a 12 / 16 GB card had no headroom figure on its first load and streamed every block every
-step (klein-9B at 16 GB: 0.18 s/step at a 6 GB peak, vs 0.041 resident). The guard already sizes an unpriced reference
-from the flat estimate for the dense tier seeds; the phase seeds now take the same path. CPU only.
-"""
-
 from __future__ import annotations
 
 import types
@@ -25,7 +17,7 @@ ENVS = (
     "UNSLOTH_DIFFUSION_RESIDENT_DIT",
     "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY",
 )
-# klein-9B auto at a 16 GiB cap (outputs/low_vram_audit): int8 DiT, streamed Qwen3-8B encoder, bf16 VAE, MiB.
+# klein-9B int8 loaded at a 16 GiB cap; values are (MiB, component kind).
 KLEIN9_INT8_LOADED = {
     "transformer": (8745, "dit"),
     "text_encoder": (10900, "text_encoder"),
@@ -92,7 +84,6 @@ def test_first_load_klein_int8_on_16gb_keeps_the_transformer_resident(monkeypatc
     )
     assert seeded.estimates["measured_runtime_headroom_mib"] == 3072
     assert seeded.resident_transformer_mib == 8745
-    # without the phase seed (main) there is no headroom figure: the plan streams every block
     plan = _plan_16gb()
     assert (
         dm.refine_plan_from_loaded_weights(
@@ -111,7 +102,6 @@ def test_unpriced_reference_on_a_phase_seeded_placement_sizes_from_the_flat_esti
     extra = dm.measured_request_extra_mib
     assert extra(pipe, width = 1024, height = 1024, unpriced_references = True) == flat - 3072 > 0
     assert extra(pipe, width = 1024, height = 1024) == 0
-    # a placement without the phase seed (static / learned) is unchanged
     learned = types.SimpleNamespace(
         _unsloth_measured_reserve = (3072, "z-image", "default", None, None),
         _unsloth_phase_seeds = False,

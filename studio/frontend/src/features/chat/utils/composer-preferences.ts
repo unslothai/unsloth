@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "mod-enter-multiline" is Enter until the draft has a line break, then "mod-enter".
 export type ComposerSendShortcut = "enter" | "mod-enter-multiline" | "mod-enter";
 export type ComposerFollowUpBehavior = "queue" | "steer";
 export type ComposerSubmitIntent = "default" | "opposite";
@@ -17,10 +16,10 @@ export type ComposerKeyEvent = {
   keyCode?: number;
 };
 
-// WebKit fires compositionend before the committing keydown (keyCode 229, WebKit bug 165004).
+// WebKit fires compositionend before the committing keydown (bug 165004).
 const IME_COMMIT_KEYDOWN_MS = 500;
 
-/** False only for a plain IME-marked Enter outside any composition, e.g. idle macOS Pinyin (#12137). */
+/** A plain IME-marked Enter outside composition doesn't block submit (#12137). */
 export function imeKeydownBlocksComposerSubmit(
   event: ComposerKeyEvent,
   imeSessionOpen: boolean,
@@ -30,9 +29,17 @@ export function imeKeydownBlocksComposerSubmit(
     event.key !== "Enter" ||
     event.metaKey ||
     event.ctrlKey ||
+    event.repeat === true ||
     imeSessionOpen ||
     msSinceCompositionEnd < IME_COMMIT_KEYDOWN_MS
   );
+}
+
+export function enterClosesImeSession(event: {
+  key: string;
+  nativeEvent: { isComposing?: boolean };
+}): boolean {
+  return event.key === "Enter" && !event.nativeEvent.isComposing;
 }
 
 export type InputImeState = {
@@ -52,7 +59,7 @@ export function resetInputIme(ime: InputImeState) {
 }
 
 export function inputImeHandlers(ime: InputImeState) {
-  // compositionend can go missing (#5546); a focus change always ends the composition.
+  // compositionend may not fire (#5546), so focus changes reset.
   const reset = () => resetInputIme(ime);
   return {
     onFocus: reset,
@@ -82,11 +89,11 @@ export function imeOwnsInputKeydown(
   }
   const msSinceCompositionEnd = event.timeStamp - ime.endedAt;
   ime.endedAt = -Infinity;
-  // A held candidate Enter repeats past compositionend: same press, never the submit.
+  // A held candidate Enter repeats; never submit it.
   if (event.key === "Enter" && event.repeat) return true;
   if (event.nativeEvent.isComposing) return true;
   if (event.keyCode !== 229) {
-    // Candidate-confirming Enter can arrive as keyCode 13 mid-composition; swallow it once.
+    // A candidate Enter can be keyCode 13, so swallow it once.
     const confirmsCandidate = ime.open && event.key === "Enter";
     ime.open = false;
     return confirmsCandidate;
@@ -94,7 +101,9 @@ export function imeOwnsInputKeydown(
   const candidate = options?.modifiedEnterSubmits
     ? { ...event, metaKey: false, ctrlKey: false }
     : event;
-  return imeKeydownBlocksComposerSubmit(candidate, ime.open, msSinceCompositionEnd);
+  const open = ime.open;
+  if (enterClosesImeSession(event)) ime.open = false;
+  return imeKeydownBlocksComposerSubmit(candidate, open, msSinceCompositionEnd);
 }
 
 export function composerKeyEventForImeSubmit(
@@ -206,16 +215,13 @@ export function steeringInsertionIndex(
 
 export type ParkedSendSteerState = {
   behavior: ComposerFollowUpBehavior;
-  /** held behind a response, queue or pre-stream send. */
   parkedBehindResponse: boolean;
-  /** an upload or chat settings still hold the send. */
   otherHoldActive: boolean;
   promptQueueActive: boolean;
   researchActive: boolean;
   threadRunning: boolean;
 };
 
-/** Binary attachments cannot be queued, so steer cancels the response instead; null keeps waiting. */
 export function parkedSendSteer(
   state: ParkedSendSteerState,
 ): { cancelRun: boolean } | null {

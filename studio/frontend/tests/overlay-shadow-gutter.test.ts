@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The rail clips at its padding box, so a shadow gutter costs bottom padding, not the cards.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -25,16 +23,15 @@ const CARDS_INSET = 16;
 const CARDS_BAND_TRIM = 32;
 
 test("the gutters clear the shadows the rail carries", () => {
-  // Dark-mode shadow 0 8px 28px -6px reaches 22px sideways and 14px above a card.
+  // Dark-mode shadow reaches 22px sideways and 14px above a card.
   assert.ok(GUTTER_BOTTOM >= 16, "the shadow below is clipped");
   assert.ok(GUTTER_TOP >= 14, "the shadow above is clipped");
   assert.ok(GUTTER_LEFT >= 22, "the shadow to the left is clipped");
 });
 
 test("the rail's edge drops by the gutter, so the cards keep their inset", () => {
-  // Bottom/right padding are the cards' insets: no gutter there, the screen edge clips.
   const rails = PROVIDER.match(
-    /pointer-events-none fixed bottom-(\d+) right-(\d+)/g,
+    /pointer-events-none modal-pe-live fixed bottom-(\d+) right-(\d+)/g,
   );
   assert.equal(rails?.length, 2, "a rail left its bottom-right corner");
   for (const rail of rails ?? []) {
@@ -54,7 +51,6 @@ test("the rail's edge drops by the gutter, so the cards keep their inset", () =>
 });
 
 test("the cap grows by both gutters, so the cards' band is unchanged", () => {
-  // Cap is 100dvh minus trim less gutters (and window chrome); past 100dvh the top goes off screen.
   const caps = PROVIDER.match(
     /max-h-\[(?:calc\()?100dvh(?:_-_(\d+)px\)|-var\(--studio-window-chrome-top,0px\)\))?\]/g,
   );
@@ -70,7 +66,7 @@ test("the cap grows by both gutters, so the cards' band is unchanged", () => {
 });
 
 test("the gutter is applied in px, not a rem utility", () => {
-  // pb-4/pt-2 are rem-based, so at a non-16px root they would drift from the px insets.
+  // pb-4/pt-2 are rem-based and would drift at a non-16px root.
   assert.match(PROVIDER, /paddingTop: STACK_SHADOW_GUTTER_TOP/);
   assert.match(PROVIDER, /paddingBottom: STACK_SHADOW_GUTTER_BOTTOM/);
   assert.match(PROVIDER, /paddingLeft: STACK_SHADOW_GUTTER_LEFT/);

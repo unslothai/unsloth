@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -43,8 +43,7 @@ test("leaving a pinned bottom as the page changes height, with no key or pointer
 });
 
 test("a distant row skipped or released at a pinned bottom is a clamp, even when scrollHeight reads unchanged", () => {
-  // Row swaps move scrollTop but not scrollHeight; without the clamp check that reads as scrolling
-  // up.
+  // Row swaps move only scrollTop.
   assert.match(HOOK, /import \{ ROW_DISTANT_ATTRIBUTE \} from "@\/components\/assistant-ui\/distant-rows";/);
   const observe = between("mutationObserver.observe(el, {", "});");
   assert.match(observe, /attributeFilter: \[[^\]]*ROW_DISTANT_ATTRIBUTE,?\s*\]/, "the toggle reaches the hook");
@@ -82,13 +81,13 @@ test("the first pin waits for the messages, then gives way to any later detach",
   const tick = between("const tick = (): void => {", "const following =");
   assert.match(
     tick,
-    /if \(pendingInitialPin && el\.querySelector\("\[data-role\]"\) !== null\) \{\s*pendingInitialPin = false;\s*if \(el\.scrollHeight > el\.clientHeight\) \{\s*parked = false;\s*userDetachedRef\.current = false;\s*extendFollow\(\);\s*\}\s*\}/,
+    /if \(pendingInitialPin && el\.querySelector\("\[data-role\]"\) !== null\) \{\s*pendingInitialPin = false;\s*if \(el\.scrollHeight > el\.clientHeight\) \{\s*parkedRef\.current = false;\s*userDetachedRef\.current = false;\s*extendFollow\(\);\s*\}\s*\}/,
     "a thread that opens without overflowing has nothing to pin, so opening a card by hand in it later keeps the view where the reader put it",
   );
 });
 
-test("a block collapsing a frame at a time mid-run keeps the stream followed", () => {
-  // Runs the hook itself on a viewport that clamps scrollTop whenever layout is read, as a browser does.
+/** Runs the hook itself on a viewport that clamps scrollTop whenever layout is read, as a browser does. */
+function followedViewport() {
   const source = ts.createSourceFile("hook.tsx", HOOK, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const names = [
     "AT_BOTTOM_THRESHOLD_PX", "RE_ATTACH_THRESHOLD_PX", "TOUCH_MOVE_THRESHOLD_PX", "UPWARD_DETACH_THRESHOLD_PX",
@@ -143,6 +142,7 @@ test("a block collapsing a frame at a time mid-run keeps the stream followed", (
   const runHook = new Function(...Object.keys(globals), code)(...Object.values(globals));
 
   const clientHeight = 800;
+  const page = { hidden: false, addEventListener: noop, removeEventListener: noop };
   let content = 4000;
   let stabilizer = 0;
   let top = 0;
@@ -178,10 +178,10 @@ test("a block collapsing a frame at a time mid-run keeps the stream followed", (
     querySelector: (selector: string) => (selector.includes("aui-scroll-stabilizer") ? spacer : {}),
     addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
     removeEventListener: noop,
-    ownerDocument: { hidden: false, addEventListener: noop, removeEventListener: noop },
+    ownerDocument: page,
   };
   // One rendering step in the browser's order: timers, the scroll event, animations, then rAF.
-  const frame = (animate = noop) => {
+  const frame = (animate: () => void = noop) => {
     now += 16;
     for (const [id, timer] of [...timers]) {
       if (timer.at <= now) {
@@ -207,22 +207,53 @@ test("a block collapsing a frame at a time mid-run keeps the stream followed", (
     frame();
   }
   assert.equal(distance(), 0, "the run starts pinned");
+  return {
+    page,
+    frame,
+    distance,
+    mutate: (attributeName: string | null) => mutate([{ attributeName }]),
+    grow: (px: number) => { content += px; },
+    spacer: () => stabilizer,
+  };
+}
 
+test("a block collapsing a frame at a time mid-run keeps the stream followed", () => {
+  const view = followedViewport();
   // A reasoning block or tool card collapsing animates its height away with no further mutation.
-  mutate([{ attributeName: "data-state" }]);
+  view.mutate("data-state");
   for (let i = 0; i < 6; i++) {
-    frame(() => {
-      content -= 2;
-    });
+    view.frame(() => view.grow(-2));
   }
   // The stream goes on below it.
-  content += 300;
-  mutate([{ attributeName: null }]);
+  view.grow(300);
+  view.mutate(null);
   for (let i = 0; i < 4; i++) {
-    frame();
+    view.frame();
   }
   assert.ok(
-    distance() <= 2,
-    `the new text stayed ${distance()}px below the fold: the stabilizer's refill hid the clamp, so it read as a scroll up`,
+    view.distance() <= 2,
+    `the new text stayed ${view.distance()}px below the fold: the stabilizer's refill hid the clamp, so it read as a scroll up`,
   );
+});
+
+test("a reply that settles shorter on a hidden page leaves no blank space under it", () => {
+  const view = followedViewport();
+  view.grow(-10);
+  view.mutate(null);
+  view.frame();
+  assert.equal(view.spacer(), 10, "a page someone watches is held still");
+  // Hidden pages run no frames, so only the mutation itself can take the spacer out.
+  view.page.hidden = true;
+  view.mutate(null);
+  assert.equal(view.spacer(), 0);
+  view.grow(-10);
+  view.mutate(null);
+  assert.equal(view.spacer(), 0);
+  assert.equal(view.distance(), 0, "still at the end of the reply");
+  view.page.hidden = false;
+  for (let i = 0; i < 60; i++) {
+    view.frame();
+  }
+  assert.equal(view.spacer(), 0);
+  assert.equal(view.distance(), 0);
 });

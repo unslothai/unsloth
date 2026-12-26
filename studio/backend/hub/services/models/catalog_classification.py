@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dependency-light task classification for model inventory rows."""
-
 from __future__ import annotations
 
 import re
@@ -10,11 +8,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_mmproj_filename,
     _iter_gguf_paths,
     _local_path_can_chat,
+    _read_local_json_object,
 )
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
@@ -37,7 +37,7 @@ _VIDEO_GEN_TASK = "text-to-video"
 # Shared definition: chat gate, this classifier and media preflight must agree.
 _SPEECH_GGUF_ARCHS = SPEECH_GGUF_ARCHS
 _SPEECH_TASK = "text-to-speech"
-# An audio.cpp GGUF of a kind Studio has no page for (separation, diarization, ...): not chat either.
+# An audio.cpp GGUF of a kind Studio has no page for is not chat either.
 _AUDIO_CPP_UNSUPPORTED_TASK = "audio-to-audio"
 _UNSUPPORTED_ASR_TASK = "speech-recognition-unsupported"
 _UNSUPPORTED_DIFFUSION_TASK = "image-diffusion-unsupported"
@@ -46,7 +46,7 @@ _LOADABLE_MEDIA_GGUF_TASKS = frozenset({"text-to-image", _VIDEO_GEN_TASK})
 _MAX_TASK_CLASSIFY_GGUFS = 64
 _TASK_CLASSIFY_WALK_SECONDS = 0.75
 _TASK_CLASSIFY_READ_SECONDS = 1.5
-# ":" separates an Ollama size tag ("qwen3-asr:0.6b"), where a filename would use "-".
+# Ollama size tags use ":" (qwen3-asr:0.6b) where filenames use "-".
 _QWEN3_ASR_HINT = re.compile(
     r"(?<![a-z0-9])qwen3[-_. ]*asr[-_. :]*(?:0[._]6|1[._]7)b(?![a-z0-9])",
     re.IGNORECASE,
@@ -123,7 +123,7 @@ def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
 
 
 def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
+    """sd.cpp writes MiniMax-H3-Image GGUFs with the unrunnable arch hyvid."""
     try:
         from core.inference.diffusion_families import detect_family_for_pick
         for hint in name_hints:
@@ -141,7 +141,6 @@ def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[
 def _diffusion_gguf_family_hints(
     arch: Optional[str], name_hints: tuple[Optional[str], ...]
 ) -> tuple[Optional[str], ...]:
-    """``name_hints`` led by the architecture when it alone names the family."""
     normalized = (arch or "").strip().lower()
     if normalized in _FAMILY_NAMING_DIFFUSION_GGUF_ARCHS:
         return (normalized, *name_hints)
@@ -157,26 +156,25 @@ def _video_family_buildable(family) -> bool:
 
 
 def _pipeline_only_video_family(family) -> bool:
-    """A family (Cosmos3) whose name alone lists nothing: only its pipeline loads, so the artifact must be one."""
+    """Cosmos3-like families load only as a pipeline, so the name alone lists nothing."""
     from core.inference.video_families import PIPELINE_ONLY_VIDEO_FAMILIES
     return getattr(family, "name", None) in PIPELINE_ONLY_VIDEO_FAMILIES
 
 
 def _hint_leaf(hint: str) -> str:
-    """The last path segment of *hint*, leaving a bare name or repo id untouched."""
     return str(hint).strip().rstrip("/\\").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
 
 
 def _name_hint_media_task(
     name_hints: tuple[Optional[str], ...], unmatched: Optional[str]
 ) -> Optional[str]:
-    """Last, so a real asset wins: unserved engine endpoints must 404, not render the app shell, which a status-first client reads as supported."""
+    """Media task guessed from name hints alone."""
     from core.inference.video_families import detect_video_family
     from core.inference.video_moe_pair import moe_pick_pairs
 
     for hint in name_hints:
         family = detect_video_family(hint) if hint else None
-        # A GGUF is never a Cosmos3 generator (pipeline only): Cosmos3-Nano-Q4_K_M.gguf is its reasoner.
+        # A GGUF is never a Cosmos3 generator: Cosmos3-Nano-Q4_K_M.gguf is its reasoner.
         if family is not None and not _pipeline_only_video_family(family):
             if moe_pick_pairs(family, *name_hints) and _video_family_buildable(family):
                 return _VIDEO_GEN_TASK
@@ -191,14 +189,14 @@ def _name_hint_media_task(
 
 
 def _unhydrated_gguf_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """Name-only task for a cloud placeholder; speech is never guessed, since a wrong tag hides the row."""
+    """Speech is never guessed from a name, since a wrong tag hides the row."""
     if any(_is_h3_bundle_gguf_hint(hint) for hint in name_hints):
         return _VIDEO_GEN_TASK
     from core.inference.video_families import detect_video_family
 
     # Leaves only: family keywords in parent segments misclassified chat GGUFs.
     leaves = tuple(_hint_leaf(hint) for hint in name_hints if hint)
-    # H3 denoisers matched by prefix above; any other H3 name (qwen3vl_32b_minimax_h3-*) is the conditioner.
+    # Any other H3 name, not a denoiser prefix, is the conditioner (qwen3vl_32b_minimax_h3-*).
     if any(getattr(detect_video_family(leaf), "name", None) == "minimax-h3" for leaf in leaves):
         return None
     return _name_hint_media_task(leaves, None)
@@ -232,8 +230,6 @@ def _audio_cpp_classification(
 def _audio_cpp_workflows(
     path: Optional[str | Path], name_hints: tuple[Optional[str], ...]
 ) -> Optional[list[str]]:
-    """The Audio page workflows an audio.cpp GGUF serves (a clone-only family lists ``clone``
-    alone), from the same family policy the loader uses; None when it is not a runnable one."""
     try:
         from core.inference import audio_cpp_models as acm
     except Exception:
@@ -252,8 +248,7 @@ def _audio_cpp_workflows(
 def _gguf_path_audio_workflows(
     path: str | Path, id_hints: tuple[Optional[str], ...] = ()
 ) -> Optional[list[str]]:
-    """The union of ``_audio_cpp_workflows`` over the audio.cpp GGUFs at ``path`` (a file or a
-    folder): the umbrella repo is one row holding every downloaded family."""
+    """Union over all GGUFs: the umbrella repo is one row holding every downloaded family."""
     from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
 
     model_path = Path(path)
@@ -269,7 +264,6 @@ def _gguf_path_audio_workflows(
 
 
 def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """``_arch_to_task`` for a file on disk, which can also read an audio.cpp family."""
     arch = _gguf_architecture(str(path))
     if is_audio_cpp_gguf_architecture(arch):
         return _audio_cpp_classification(path, name_hints)[0]
@@ -281,7 +275,7 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
 
 
 def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:
-    """Images task: sd.cpp convert writes no architecture, so the name fallback says chat."""
+    """sd.cpp convert writes no architecture, so the name fallback would say chat."""
     try:
         from core.inference.diffusion_content import whole_pipeline_gguf_family
 
@@ -302,7 +296,7 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
     if any(_is_h3_bundle_gguf_hint(hint) for hint in name_hints):
         return _VIDEO_GEN_TASK
     if arch is None:
-        # unsloth/Qwen-Image-2.1-GGUF has kv_count 0 (others declare "qwen_image21"): the name is the only evidence.
+        # Some GGUFs (unsloth/Qwen-Image-2.1-GGUF) have no KV metadata, leaving only the name.
         return _unhydrated_gguf_task(name_hints)
     normalized = arch.lower()
     if is_audio_cpp_gguf_architecture(normalized):
@@ -365,7 +359,6 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
 def _arch_to_audio_type(
     arch: Optional[str], name_hints: tuple[Optional[str], ...] = ()
 ) -> Optional[str]:
-    """Decoder provenance for a GGUF classified as speech."""
     if arch is None:
         return None
     normalized = arch.strip().lower()
@@ -397,6 +390,24 @@ def _task_classify_sort_key(root: Path, path: Path) -> tuple[str, str]:
     return (relative.lower(), relative)
 
 
+def _decoder_task(task: Optional[str], id_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """audio.cpp ASR packages can keep their decoder's architecture (nemotron_h_moe), which reads as chat."""
+    if task != "text-generation":
+        return task
+    try:
+        from core.inference import audio_cpp_models as acm
+        for repo_id in id_hints:
+            family = acm.spec_vouched_family(repo_id)
+            if not family:
+                continue
+            policy = acm.family_policy(family, acm.runtime_spec(family))
+            if policy.task == "asr" and not policy.unsupported:
+                return acm.HUB_TASKS["asr"]
+    except Exception:
+        return task
+    return task
+
+
 def _gguf_folder_task(
     root: Path,
     id_hints: tuple[Optional[str], ...],
@@ -420,7 +431,7 @@ def _gguf_folder_task(
                 overflowed = True
         scored.sort(key = lambda item: item[0])
         paths = [path for _, path in scored[:_MAX_TASK_CLASSIFY_GGUFS]]
-        # The walk gives up at its own deadline and the cap drops the tail, so either can leave a sibling unseen.
+        # The walk deadline or the cap can leave a sibling unseen.
         complete = (
             not overflowed
             and len(scored) <= _MAX_TASK_CLASSIFY_GGUFS
@@ -440,14 +451,13 @@ def _gguf_folder_task(
             if file_contents_available_locally(path):
                 task = _gguf_file_task(path, hints)
             else:
-                # Unread header: a name that says nothing stays unclassified instead of voting text-generation.
+                # Unread header: a name that says nothing stays unclassified, not text-generation.
                 task = _unhydrated_gguf_task(hints)
         except Exception:
-            # Unread, so unranked: this file might have been the runnable sibling.
+            # This unread file might have been the runnable sibling.
             complete = False
             continue
         if task is None:
-            # No architecture and a name that says nothing: unclassified.
             complete = False
             continue
         if task in _LOADABLE_MEDIA_GGUF_TASKS:
@@ -460,8 +470,8 @@ def _gguf_folder_task(
             unsupported = unsupported or task
         elif task is not None and fallback is None:
             fallback = task
-    # Speech only on a whole folder: it is the one answer that HIDES a row rather than filing it.
-    return unsupported or fallback or (speech if complete else None)
+    # Speech only if the whole folder was ranked: it is the one answer that HIDES a row.
+    return _decoder_task(unsupported or fallback or (speech if complete else None), id_hints)
 
 
 def _repo_gguf_task(repo_info, selected: Optional[Path] = None) -> Optional[str]:
@@ -508,7 +518,7 @@ def _gguf_path_task(path: str | Path, id_hints: tuple[Optional[str], ...] = ()) 
             hints = id_hints + (model_path.name,)
             if not file_contents_available_locally(model_path):
                 return _unhydrated_gguf_task(hints)
-            return _gguf_file_task(model_path, hints)
+            return _decoder_task(_gguf_file_task(model_path, hints), id_hints)
         return _gguf_folder_task(model_path, id_hints)
     except Exception:
         return None
@@ -525,7 +535,6 @@ def _hf_cache_snapshot_repo_id(path: Optional[str]) -> Optional[str]:
 
 
 def _local_name_needles(model) -> list[Optional[str]]:
-    """The names a local row goes by: model id, display name, folder name, and an HF-cache snapshot's repo id."""
     needles = [model.model_id, model.display_name, Path(model.id).name]
     try:
         needles.append(
@@ -642,6 +651,12 @@ def _local_model_audio_type(model) -> Optional[str]:
         pass
     try:
         from utils.audio_tokens import detect_local_tts_audio_type
+
+        root = Path(path)
+        if any((root / name).is_dir() for name in ("audio_tokenizer", "audio_detokenizer")):
+            config = _read_local_json_object(root / "config.json")
+            if has_lfm3_codec(root, config.get("model_type")):
+                return "audio_vlm"
         return detect_local_tts_audio_type(path)
     except Exception:
         return None
@@ -650,10 +665,9 @@ def _local_model_audio_type(model) -> Optional[str]:
 def _local_model_classification_for_task(
     model, task: Optional[str]
 ) -> tuple[Optional[str], Optional[str]]:
-    """Add decoder provenance to an already classified local-row task."""
     probe = task is None or task in (_SPEECH_TASK, "audio-to-audio")
     audio_type = _local_model_audio_type(model) if probe else None
-    # As for cached rows: only a separation GGUF is an audio-to-audio row Studio has a page for.
+    # Only a separation GGUF is an audio-to-audio row Studio has a page for.
     if task == "audio-to-audio" and audio_type != "audiocpp_sep":
         audio_type = None
     if task is None and audio_type is not None:
@@ -664,7 +678,8 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """audio.cpp family's workflows; clone-only is not Speak; None keeps the task default."""
+    if audio_type == "audio_vlm":
+        return ["speak"]
     if audio_type != "audiocpp_tts":
         return None
     model = _local_probe_model(model)
@@ -672,7 +687,6 @@ def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str
 
 
 def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:
-    """Return picker task and decoder provenance from one local-row probe."""
     return _local_model_classification_for_task(model, _local_model_task(model))
 
 
@@ -722,7 +736,7 @@ def _repo_is_diffusers(repo_info, selected: Optional[Path] = None) -> bool:
             return True
     except Exception:
         pass
-    # Unbuildable video repos get no task, so guard against reaching the text loader.
+    # Unbuildable video repos get no task, so this keeps them from the text loader.
     try:
         from core.inference.video_families import detect_video_family
         family = detect_video_family(repo_id)
@@ -740,8 +754,7 @@ def _is_sd_cpp_companion_repo(repo_id: str) -> bool:
 
 
 def _untrusted_repo_single_files_loadable(repo_info, selected: Optional[Path] = None) -> bool:
-    """An untrusted cached repo of single ``.safetensors`` files (no pipeline index) still loads per
-    file; mirrors ``single_file_load_allowed``."""
+    """Mirrors single_file_load_allowed."""
     try:
         if _repo_has_pipeline_index(repo_info, selected):
             return False

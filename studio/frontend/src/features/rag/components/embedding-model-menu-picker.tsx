@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { PinIcon, PinOffIcon, RemoveCircleIcon } from "@hugeicons/core-free-icons";
+import { PinIcon, RemoveCircleIcon } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
@@ -34,11 +35,10 @@ import { toastEmbeddingModelSaved } from "./reembed-store";
 const HEADING_LINK_CLASS =
   "my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60";
 
-// Fixed width, so the pin sits in the same place on every row, ticked or not.
+// Fixed width keeps the pin aligned, ticked or not.
 const TRAILING_SLOT_CLASS =
   "flex w-[calc(var(--ui-icon-size)+2px)] shrink-0 items-center justify-center";
 
-/** The model item of the row after (else before) the one holding `el`. */
 function neighbourRowItem(el: HTMLElement): HTMLElement | null {
   const row = el.closest(".menu-row-with-action");
   for (const step of ["nextElementSibling", "previousElementSibling"] as const) {
@@ -50,7 +50,6 @@ function neighbourRowItem(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** "Model <name> ›" chip in the RAG menu heading. Swaps the menu to the model list. */
 export function EmbeddingModelMenuChip({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   const settings = useEmbeddingModelStore((s) => s.settings);
@@ -64,11 +63,9 @@ export function EmbeddingModelMenuChip({ onOpen }: { onOpen: () => void }) {
   return (
     <DropdownMenuPrimitive.Item
       onSelect={(event) => {
-        // Keep the menu open; it shows the list instead.
         event.preventDefault();
         onOpen();
       }}
-      // Pill edge stays put; slim right padding sets the text close to it.
       className="menu-heading-chip -my-1 -mr-2 flex min-w-0 shrink cursor-pointer items-center gap-1 rounded-full border-0 py-1 pr-1 pl-2.5 text-ui-12 font-medium outline-none transition-colors"
     >
       <span className="shrink-0 text-foreground">{t("settings.general.rag.menuChip")}</span>
@@ -87,7 +84,6 @@ export function EmbeddingModelMenuChip({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-/** Model list shown in place of the RAG menu: current, default and pinned models. */
 export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
   const t = useT();
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
@@ -97,7 +93,7 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
   const [switching, setSwitching] = useState<string | null>(null);
   const [ejecting, setEjecting] = useState(false);
-  // A slow switch can land after the menu closed and reopened; only the live list may navigate.
+  // A slow switch can land after a reopen; only the live list may navigate.
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -107,7 +103,6 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
   }, []);
   const listRef = useWheelScrollRef<HTMLDivElement>();
 
-  // Fresh residency, so Eject reflects a model indexing just loaded.
   useEffect(() => {
     void useEmbeddingModelStore.getState().load();
   }, []);
@@ -141,7 +136,7 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
           },
         });
       } else if (result.status === "saved" && result.needsDownload === null) {
-        // Saved, but the resolve failed, so whether the files are on disk is unknown.
+        // The resolve failed, so whether the files are on disk is unknown.
         toast.info(t("settings.general.rag.switched", { model: name }), {
           description: t("settings.general.rag.switchedUncheckedDescription"),
           action: {
@@ -164,7 +159,7 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
     try {
       await ejectEmbeddingModel();
       toast.success(t("settings.general.rag.ejected"));
-      // The Eject row goes with the model and took focus with it; land on the first model row.
+      // Eject removes the focused row, so move focus to the first model.
       requestAnimationFrame(() =>
         menu?.querySelector<HTMLElement>('.menu-row-with-action [role^="menuitem"]')?.focus(),
       );
@@ -178,11 +173,8 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
   };
 
   return (
-    // Capped to the menu's room, so the rows scroll inside it instead of the whole menu.
+    // Capped so the rows scroll, not the whole menu.
     <div className="flex max-h-[calc(var(--radix-dropdown-menu-content-available-height)-1rem*var(--ui-space-scale,1))] flex-col">
-      {/* Header and Eject stay put; only the model rows scroll. */}
-      {/* A page header, not a label: the back button returns to the source list, and the title
-          names this page, so the arrow never reads as "go back to <title>". */}
       <div className="flex shrink-0 items-start gap-2 px-2 pt-2 pb-2">
         <Tooltip>
           <TooltipTrigger asChild={true}>
@@ -237,12 +229,11 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
           ].join(" · ");
           const pinLabel = t(isPinned ? "settings.general.rag.unpin" : "settings.general.rag.pin");
           return (
-            // The pin is its own menu item, so arrow keys reach it; it is laid over the row's spacer.
+            // The pin is its own menu item so arrow keys reach it.
             <div key={model} className="menu-row-with-action group/row has-[[data-highlighted]]:[--row-pin-opacity:1] relative">
               <DropdownMenuItem
                 disabled={switching !== null && switching !== model}
                 onSelect={(event) => {
-                  // Stay open while it switches; the list goes back once it lands.
                   event.preventDefault();
                   void pick(model);
                 }}
@@ -287,11 +278,10 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
                         togglePin(model);
                         if (neighbour) requestAnimationFrame(() => neighbour.focus());
                       }}
-                      // As on Recents: grey, unpin glyph once pinned. Shown on row hover or focus, always on touch.
                       className="pointer-events-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-[var(--row-pin-opacity,0)] outline-hidden transition-colors group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] data-[highlighted]:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[highlighted]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
                     >
                       <HugeiconsIcon
-                        icon={isPinned ? PinOffIcon : PinIcon}
+                        icon={isPinned ? PinSolidIcon : PinIcon}
                         strokeWidth={1.75}
                         className="size-3.5!"
                       />
@@ -307,7 +297,7 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
         {pinned.length === 0 ? (
           <DropdownMenuPrimitive.Item
             className={cn(HEADING_LINK_CLASS, "mx-3 mt-1 mb-2 inline-flex w-fit text-xs")}
-            // Deferred past the menu's focus restore, as More models is.
+            // Deferred past the menu's focus restore.
             onSelect={() =>
               setTimeout(() => openSettings("general", { scrollTarget: "general-rag-embedding" }), 0)
             }
@@ -322,7 +312,6 @@ export function EmbeddingModelMenuList({ onBack }: { onBack: () => void }) {
           <DropdownMenuItem
             disabled={switching !== null}
             onSelect={(event) => {
-              // Stay open; the row goes away once the model is out.
               event.preventDefault();
               void eject((event.currentTarget as HTMLElement).closest('[role="menu"]'));
             }}

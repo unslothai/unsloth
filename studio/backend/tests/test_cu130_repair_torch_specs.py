@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`studio update` torch repairs on the cu130 torch 2.13 route keep the resident release.
-
-install.sh and install.ps1 give new Linux x86_64 and Windows x64 cu130 Python 3.13 installs
-torch 2.13; a repair on that route must not move an existing install to another torch, and every
-other route must get exactly the specs it got before.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -69,12 +62,77 @@ def test_a_resident_release_is_kept(monkeypatch, mod, resident, expected, host):
     assert mod._cuda_repair_torch_specs(CU130, mod._TORCH_FLAVOR_REPAIR_PKG_SPEC) == expected
 
 
-# 2.4-2.8 predate anything the cu130 index serves, so pinning them would fail the repair.
+# Releases 2.4 to 2.8 predate the cu130 index; pinning them would fail the repair.
 @pytest.mark.parametrize("resident", [None, "2.15.0", "2.3.1", "2.6.0", "2.8.0"])
 def test_no_keepable_release_repairs_to_the_default_range(monkeypatch, mod, resident):
     _route(monkeypatch, mod, torch = resident)
     for default in (mod._CUDA_TORCH_PKG_SPEC, mod._TORCH_FLAVOR_REPAIR_PKG_SPEC):
         assert mod._cuda_repair_torch_specs(CU130, default) is default
+
+
+VISION_215 = "torchvision>=0.29.2,<0.30.0"
+
+
+@pytest.mark.parametrize(
+    "leaf, resident, expected",
+    [
+        ("cu132", "2.16.0", ("torch==2.16.0", VISION_215, "torchaudio==2.11.*")),
+        ("cu134", "2.15.0", ("torch==2.15.0", VISION_215, "torchaudio==2.11.*")),
+        ("cu132", "2.13.0", ("torch==2.13.0", "torchvision==0.28.*", "torchaudio==2.11.*")),
+        (
+            "cu132",
+            "2.11.0",
+            ("torch>=2.14.1,<2.15.0", "torchvision>=0.29.0,<0.30.0", "torchaudio==2.11.*"),
+        ),
+        ("cu134", "2.14.1", ("torch>=2.15.0,<2.17.0", VISION_215, "torchaudio==2.11.*")),
+        ("cu134", None, ("torch>=2.15.0,<2.17.0", VISION_215, "torchaudio==2.11.*")),
+    ],
+)
+def test_a_newer_cuda_index_gets_specs_it_serves(monkeypatch, mod, leaf, resident, expected):
+    # cu132 starts at torch 2.12 and cu134 at 2.15: the default <2.12 range has no solution there.
+    _route(monkeypatch, mod, torch = resident)
+    url = f"https://download.pytorch.org/whl/{leaf}"
+    assert mod._cuda_repair_torch_specs(url, mod._CUDA_TORCH_PKG_SPEC) == expected
+
+
+@pytest.mark.parametrize(
+    "version", ["2.15.0+cu132", "2.16.0+cu132", "2.16.0+cu134", "2.16.0+cu135"]
+)
+def test_windows_update_keeps_torch_215_and_216(monkeypatch, mod, version):
+    monkeypatch.setattr(mod, "NO_TORCH", False)
+    monkeypatch.setattr(mod, "_TORCH_BACKEND", "")
+    monkeypatch.setattr(mod, "_RECORDED_TORCH_TAG", "cu130")
+    monkeypatch.setattr(mod, "_is_win_arm64_interpreter", lambda: False)
+    monkeypatch.setattr(
+        mod, "_probe_torch_runtime", lambda *a, **k: (True, True, version, "", "13.2")
+    )
+    for name in (
+        "UNSLOTH_TORCH_INDEX_URL",
+        "UNSLOTH_TORCH_INDEX_FAMILY",
+        "UNSLOTH_EXPECTED_TORCH_TAG",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    installs = []
+    monkeypatch.setattr(mod, "pip_install", lambda *a, **k: installs.append(a))
+    assert mod._ensure_expected_torch_flavor("cu130") is True
+    assert installs == []
+
+
+@pytest.mark.parametrize(
+    "version, expected, pin, kept",
+    [
+        ("2.16.0+cu132", "cu130", None, True),
+        ("2.16.0+cu132", "cu130", "cu130", False),
+        ("2.16.0+cu132", "cu128", None, False),
+        ("2.14.1+cu132", "cu130", None, False),
+        ("2.17.0+cu134", "cu130", None, False),
+        ("2.16.0.dev20261126+cu135", "cu130", None, False),
+        ("2.16.0+cpu", "cu130", None, False),
+    ],
+)
+def test_which_newer_builds_are_left_alone(monkeypatch, mod, version, expected, pin, kept):
+    monkeypatch.setattr(mod, "_explicit_torch_index_family", lambda: pin)
+    assert mod._keeps_newer_cuda13_torch(version, expected) is kept
 
 
 @pytest.mark.parametrize("machine", ["aarch64", "arm64"])
@@ -168,8 +226,7 @@ def test_core_update_freezes_only_torch_past_the_released_ceiling(
     monkeypatch, tmp_path, mod, platform, resident, pinned
 ):
     monkeypatch.setattr(mod.sys, "platform", platform)
-    # x64 hosts: the darwin row is Intel macOS. Apple Silicon keeps its torch at any release
-    # (test_macos_core_update_torch_freeze.py), so the real machine must not leak in from an arm64 runner.
+    # Pins x86_64 so an arm64 runner cannot leak Apple Silicon into the Intel macOS row.
     monkeypatch.setattr(mod.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(mod, "_is_win_arm64_interpreter", lambda: False)
     monkeypatch.setattr(mod, "_restrict_to_current_user", lambda path: True)

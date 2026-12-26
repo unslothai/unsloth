@@ -14,6 +14,7 @@ import {
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   describeAudioSlot,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
@@ -585,7 +586,7 @@ test("the refresh passes the page's completeness into the merge", () => {
 test("generating waits for the transcribe release the mode switch started", () => {
   assert.match(
     audioPageSource,
-    /const handleGenerate = useCallback\(async \(\) => \{[\s\S]{0,1100}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
+    /if \(busyRef\.current\) return;[\s\S]{0,500}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
   );
 });
 
@@ -622,11 +623,11 @@ test("a gguf selection served by Transformers still reads as resident", () => {
 test("generation is claimed before the transcribe release is awaited", () => {
   assert.match(
     audioPageSource,
-    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);\s*updateGenerationPhase\("preparing"\);\s*const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
+    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);[\s\S]{0,400}?const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
   );
   assert.match(
     audioPageSource,
-    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*setMode\("transcribe"\);/,
+    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*release\(\);\s*setMode\("transcribe"\);/,
   );
 });
 
@@ -1192,8 +1193,6 @@ test("reconcile keeps the same repo id when only the resident engine changed", (
   );
 });
 
-// The Audio page with a speech model loaded beside the chat model: it shows, generates with and
-// ejects the speech model, never the chat model.
 const chatPrimary = {
   active_model: "unsloth/Qwen3-1.7B-GGUF",
   model_identifier: "unsloth/Qwen3-1.7B-GGUF",
@@ -1289,8 +1288,7 @@ test("a kept local speech model is routed by its path, not its short name", asyn
 });
 
 test("a local speech model is replaced by its path, not its short name", () => {
-  // Loaded first with the chat model kept beside it, it is the active model: its status shows the
-  // file stem and model_identifier holds the path the unload needs.
+  // Loaded first, it is the active model: model_identifier holds the path unload needs.
   const local = {
     ...kokoroSlot,
     active_model: "MyVoice",
@@ -1451,4 +1449,65 @@ test("a kept speech model sharing the chat model's short name is still found", a
   });
   assert.deepEqual(probed, ["/models/tts/Voice.gguf"]);
   assert.equal(view.slotModel, "/models/tts/Voice.gguf");
+});
+
+test("Speak can use an MLX chat decoder without replacing the chat or a dedicated voice", async () => {
+  const chat = {
+    ...chatPrimary,
+    active_model: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    model_identifier: "LiquidAI/LFM3-Audio-2B-MLX-4bit",
+    is_mlx: true,
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: [],
+    serving_checkpoints: [],
+  };
+  assert.equal(chatModelReadsAloud(chat), true);
+  assert.equal(chatModelReadsAloud({ ...chat, audio_workflows: [] }), false);
+  assert.equal(chatModelReadsAloud({ ...chat, speaks: false }), false);
+  assert.equal(audioModelToReplace(chat, "another voice"), null);
+  const primary = await describeAudioSlot(chat, async () => assert.fail());
+  assert.equal(primary.status.active_model, chat.active_model);
+  assert.equal(primary.slotModel, null);
+  const kept = await describeAudioSlot(
+    { ...chatPrimary, serving: [chat.active_model], serving_checkpoints: [] },
+    async () => chat,
+  );
+  assert.equal(kept.slotModel, chat.active_model);
+  const dedicated = await describeAudioSlot(
+    { ...chat, serving: [kokoroSlot.active_model] },
+    async () => kokoroSlot,
+  );
+  assert.equal(dedicated.slotModel, kokoroSlot.active_model);
+  const pick = { isMac: true, isGguf: false, ggufSibling: null };
+  assert.equal(macTtsPickAction({ ...pick, mlxSpeech: true }), "allow");
+  assert.equal(macTtsPickAction(pick), "reject");
+});
+
+test("Speak routes to the selected chat decoder even when the primary also speaks", async () => {
+  const primary = {
+    ...chatPrimary,
+    active_model: "LFM3-Audio",
+    model_identifier: "LFM3-Audio",
+    audio_type: "audio_vlm",
+    speaks: true,
+    audio_workflows: ["speak"],
+    serving: ["LFM3-Audio", "LFM3-Omni"],
+    serving_checkpoints: ["LFM3-Audio", "/models/LFM3-Omni"],
+  };
+  const omni = {
+    ...primary,
+    active_model: "LFM3-Omni",
+    model_identifier: "/models/LFM3-Omni",
+  };
+  const selected = await describeAudioSlot(primary, async () => omni, omni.model_identifier);
+  assert.equal(selected.status, omni);
+  assert.equal(selected.slotModel, omni.model_identifier);
+  assert.equal(selected.slotLabel, omni.active_model);
+  const switchedBack = await describeAudioSlot(primary, async () => omni, primary.model_identifier);
+  assert.equal(switchedBack.slotModel, null);
+  assert.equal(switchedBack.status, primary);
+  const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
+  assert.equal(gone.slotModel, null);
 });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Verifies `unsloth studio update --local` is idempotent and keeps the validated prebuilt.
-
 name: Unsloth Update CI
 
 on:
@@ -52,11 +50,11 @@ on:
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       - 'tests/studio/install/conftest.py'
       - '.github/scripts/retry-with-apt-lock.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -81,7 +79,6 @@ on:
       - 'studio/setup.ps1'
       - 'install.ps1'
       - 'studio/backend/requirements/**'
-      # setup.sh/setup.ps1 run npm against these trees on every update.
       - 'studio/frontend/package.json'
       - 'studio/frontend/package-lock.json'
       - 'studio/backend/core/data_recipe/oxc-validator/package.json'
@@ -94,7 +91,6 @@ on:
       - 'unsloth_cli/_system_dir_guard.py'
       - 'pyproject.toml'
       - '.github/workflows/studio-update-smoke.yml'
-      # Modules that decide whether the second update reports the prebuilt as validated.
       - 'studio/backend/__init__.py'
       - 'studio/backend/utils/__init__.py'
       - 'studio/backend/utils/auth_safe.py'
@@ -108,11 +104,11 @@ on:
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       - 'tests/studio/install/conftest.py'
       - '.github/scripts/retry-with-apt-lock.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -122,7 +118,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on PR; on main cancel-in-progress is false, so running runs are never killed.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -139,8 +134,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps for llama.cpp prebuilt
-        # Bounded and retried: a hung apt step is reported as `cancelled` with no reason.
-        # update + install retry as one unit; two long attempts, since slow mirrors are common.
+        # A hung apt step is reported as `cancelled` with no reason, so bound and retry it.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -149,8 +143,7 @@ jobs:
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev jq || { apt-get update && apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev jq; }'
 
-      # Node 24 ships npm 11, which meets setup.sh's floor (Node ^20.19 or >=22.12, with npm >= 11),
-      # so this job takes the system-Node path; Node 22 ships npm 10 and takes the bundled path.
+      # Node 24 ships npm 11, which meets setup.sh's floor, so this job takes the system-Node path.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
@@ -168,9 +161,7 @@ jobs:
           hf-token: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
 
       - name: A second update does nothing, and proves it
-        # Measured updates: a CONNECT proxy is the only route out, so "downloaded nothing" is a
-        # byte count, and the install is diffed. Damage-and-repair cases run BEFORE the
-        # manifest-removal step.
+        # A CONNECT proxy is the only route out, so "downloaded nothing" is a byte count; run before manifest removal.
         timeout-minutes: 30
         env:
           UNSLOTH_IDEMPOTENCY_E2E: '1'
@@ -186,7 +177,6 @@ jobs:
             2>&1 | tee logs/idempotency.log
 
       - name: First update should be a no-op (prebuilt already validated)
-        # The second run must take the "prebuilt up to date and validated" path.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
@@ -278,7 +268,6 @@ jobs:
           echo "update repaired the incomplete install"
 
       - name: Uninstall and verify clean
-        # Round-trip through scripts/uninstall.sh to catch new install locations it misses.
         run: |
           set -o pipefail
           if [ ! -f scripts/uninstall.sh ]; then
@@ -342,11 +331,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Below setup.sh's floor (Node ^20.19 || >=22.12 with npm >= 11) on purpose: with
-      # it, setup takes the bundled Node path desktop users without a toolchain take, so
-      # the harness's Node marker snapshot and its "nothing from nodejs.org" assertion
-      # measure a managed Node rather than pass vacuously over a system one. The Linux
-      # job keeps a qualifying system Node (Node 24, npm 11), the developer path.
+      # Below setup.sh's Node floor on purpose, else the "nothing from nodejs.org" assertion passes vacuously.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '20.18.0'
@@ -422,7 +407,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path logs | Out-Null
           # A child process, so install.ps1's [Console]::Out output reaches Tee-Object.
           $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
-          # Timestamps go to the step log only; logs/install.log keeps raw output.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           pwsh -NoProfile -ExecutionPolicy Bypass -Command $child 2>&1 |
             Tee-Object -FilePath logs/install.log |

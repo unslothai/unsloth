@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 (transformers >= 5.24): the usual LoRA names land on the Linears inside the wrapped attention
-projections, PEFT accepts them, and the released checkpoints' "modelopt" marker skips the generic ModelOpt rewrite."""
 
 import importlib.util
 import os
@@ -18,7 +16,7 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _inkling2():
-    # By path: the helpers are plain Python, so the test needs no `import unsloth`.
+    # Loaded by path so the test needs no `import unsloth`.
     spec = importlib.util.spec_from_file_location(
         "_unsloth_inkling2", _ROOT / "unsloth" / "models" / "inkling2.py"
     )
@@ -27,7 +25,7 @@ def _inkling2():
     return mod
 
 
-def _tiny(loop = True):
+def _tiny(loop = True, experts = 4):
     from transformers import AutoModelForImageTextToText
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
@@ -46,7 +44,7 @@ def _tiny(loop = True):
         d_rel = 4,
         rel_extent = 8,
         sliding_window_size = 4,
-        n_routed_experts = 4,
+        n_routed_experts = experts,
         num_experts_per_tok = 2,
         moe_intermediate_size = 32,
     )
@@ -84,7 +82,6 @@ def test_default_targets_are_attention_linears(loop):
         "self_attn.o_proj.linear",
         "self_attn.o_proj.gate_proj",
     }
-    # Every language layer, nothing from the vision tower, the message gates or the small bias / sink / conv heads.
     assert len(targets) == 5 * 12
     assert not any(
         "vision_tower" in t
@@ -101,7 +98,7 @@ def test_aliases_scoping_and_passthrough():
     model = _tiny()
     only_q = ink.inkling2_lora_target_modules(model, ["q_proj"])
     assert only_q and all(t.endswith("self_attn.q_proj.linear") for t in only_q)
-    # Experts are 3D parameters: the MLP aliases add no module targets (get_peft_model trains them by parameter).
+    # Experts are 3D parameters, so MLP aliases add no module targets; they train by parameter.
     assert ink.inkling2_lora_target_modules(model, ["gate_proj", "up_proj", "down_proj"]) == []
     assert ink.inkling2_lora_target_modules(model, ["q_proj"], attention = False) == []
     # An unknown name stays a PEFT suffix; a regex string is the caller's.
@@ -155,10 +152,8 @@ def test_modelopt_marker_is_inkling_owned():
     assert ink.inkling2_owns_modelopt_quantization(cfg)
     ink.drop_inkling2_quantization_config(cfg, verbose = False)
     assert getattr(cfg, "quantization_config", None) is None
-    # A real ModelOpt checkpoint of another architecture still goes through the generic rewrite.
     other = SimpleNamespace(model_type = "llama", quantization_config = dict(quant))
     assert not ink.inkling2_owns_modelopt_quantization(other)
-    # An Inkling 2 config without the marker, or with a bitsandbytes one, is left alone.
     bnb = SimpleNamespace(
         model_type = "inkling2", quantization_config = {"quant_method": "bitsandbytes"}
     )
@@ -167,7 +162,6 @@ def test_modelopt_marker_is_inkling_owned():
 
 
 def test_expert_dequantization_probe_sees_installed_transformers():
-    # The module skips below 5.24, which is where the converters first ship.
     assert _inkling2().inkling2_expert_dequantization_available()
 
 
@@ -188,7 +182,7 @@ _E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 
 def _nvfp4(w):
-    """The released ModelOpt layout: E2M1 pairs (low nibble = even element), e4m3 scale per 16, amax / denominator."""
+    """ModelOpt layout: E2M1 pairs (low nibble = even element), e4m3 scale per 16, amax / denominator."""
     E, R, C = w.shape
     w = w.float()
     amax = w.abs().amax(dim = (1, 2))
@@ -216,9 +210,39 @@ def _mxfp8(w):
     ).to(torch.uint8)
 
 
+def test_expert_stacks_unpack_to_the_bytes_of_the_transformers_op():
+    from transformers.core_model_loading import Inkling2LoopDequantizeExperts
+
+    unpack = _inkling2()._unpack_expert_stack
+    names = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
+
+    def check(*parts):
+        found = {n: p for n, p in zip(names, parts) if p is not None}
+        want = Inkling2LoopDequantizeExperts().convert(found, names, ["out"], model = None)["out"]
+        got = unpack(*parts)
+        assert got.shape == want.shape and got.dtype == want.dtype
+        numbers = ~want.isnan()
+        assert torch.equal(got.isnan(), want.isnan()) and numbers.any()
+        assert torch.equal(got.view(torch.int16)[numbers], want.view(torch.int16)[numbers])
+
+    # 260 rows, so the 16-row chunks end on a short one.
+    byte = torch.arange(256, dtype = torch.uint8)
+    codes = byte.expand(3, 260, 256)
+    scales = torch.cat([byte, byte[:4]])[None, :, None]
+    amax = torch.tensor([0.21, 3e-4, 17.0])
+    fp8 = torch.float8_e4m3fn
+    check(codes, scales.expand(3, 260, 32).contiguous().view(fp8), amax, torch.tensor([2688.0]))
+    check(codes.contiguous().view(fp8), scales.expand(3, 260, 8), None, None)
+    weights = torch.randn(3, 20, 64) * 0.05
+    check(*_nvfp4(weights))
+    check(*_mxfp8(weights), None, None)
+    packed = _nvfp4(weights)
+    assert unpack(packed[0].float(), *packed[1:]) is None
+    assert unpack(packed[0], packed[1][..., :1], *packed[2:]) is None
+
+
 @pytest.mark.parametrize("loop", [True, False])
 def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
-    """Mini (loop) decodes upstream; Small (inkling2) only once its text mapping gets the loop's expert transforms."""
     import json
     from safetensors.torch import load_file, save_file
     from transformers import AutoModelForImageTextToText
@@ -472,8 +496,7 @@ def test_merged_16bit_dequantizes_experts_that_carry_lora(tmp_path):
 
 
 def test_4bit_keeps_mini_message_gates_out_of_bitsandbytes():
-    # MessageGate.forward casts its input to `down_proj.weight.dtype`, uint8 once bitsandbytes packs it, and its two
-    # gate projections are fp32-strict: none of the three may become Linear4bit. Everything else still quantizes.
+    # MessageGate casts input to down_proj's dtype (uint8 under bnb); its gate projections are fp32-strict.
     from transformers.quantizers.quantizers_utils import should_convert_module
     from unsloth.models.vision import _architecture_skip_modules
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
@@ -504,14 +527,12 @@ def test_4bit_keeps_mini_message_gates_out_of_bitsandbytes():
 
 
 def test_fastmodel_keeps_inkling2_eager_unless_told_otherwise(monkeypatch):
-    # Compiled, Inkling 2 recompiled per sequence length (A100 Mini QLoRA: 85-840 s per step vs 4.4 s eager). The
-    # branch must cover both model types, sit in the model-type chain, and leave an explicit user choice alone.
+    # Compiled, Inkling 2 recompiles per sequence length, so both model types stay eager by default.
     import unsloth.models.loader as loader_module
 
     source = pathlib.Path(loader_module.__file__).read_text(encoding = "utf-8")
     branch = re.search(r'elif "inkling2" in model_types_all:(.*?)\n        else:\n', source, re.S)
     assert branch
-    # The shared helper (#19073) sets "partial" and keeps a full disable full.
     assert re.search(r"^\s*_set_partial_compile_disable\(\)\s*$", branch.group(1), re.M)
     for before, after in (
         (None, "partial"),
@@ -537,8 +558,7 @@ def test_fastmodel_keeps_inkling2_eager_unless_told_otherwise(monkeypatch):
     ],
 )
 def test_all_linear_trains_every_family_through_the_remap(monkeypatch, flags):
-    # "all-linear" turns every family flag on; the Inkling remap must see those flags, not the caller's, or it
-    # returns a narrower list and get_peft_model's own all-linear handling never runs.
+    # The Inkling remap must see the flags "all-linear" turns on, not the caller's.
     import unsloth  # noqa: F401
     import unsloth.models.vision as vision
     from unsloth.models.inkling2 import patch_inkling2_model
@@ -579,7 +599,7 @@ def test_fast_inference_switches_inkling2_to_unsloth_inference(loop, vllm_versio
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_fast_inference_keeps_inkling2_on_vllm_035(loop, monkeypatch):
-    # unsloth_zoo.vllm_inkling2 shares its weights with training, so it is still required on vLLM >= 0.35.
+    # unsloth_zoo.vllm_inkling2 shares weights with training, so vLLM >= 0.35 still needs it.
     import importlib.metadata
     import importlib.util
     from unsloth.models import loader
@@ -607,8 +627,7 @@ def test_fast_inference_keeps_inkling2_on_vllm_035(loop, monkeypatch):
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_inkling2_export_methods(loop):
-    # merged_16bit and GGUF go through save_inkling2_merged_16bit; the generic merges (merged_4bit) re-read the
-    # checkpoint under the wrong names and must still refuse. The adapter save is untouched.
+    # Generic merges re-read the checkpoint under the wrong names, so they must refuse.
     inkling2 = _inkling2()
     model = _tiny(loop)
     for method in ("merged_4bit", "forced_merged_4bit", "mxfp4"):
@@ -619,22 +638,17 @@ def test_inkling2_export_methods(loop):
     inkling2.raise_if_merging_inkling2(
         SimpleNamespace(config = SimpleNamespace(model_type = "llama")), "merged_4bit"
     )
-    # Each export entry point runs it right after the Mistral-format guard.
     source = (_ROOT / "unsloth" / "save.py").read_text(encoding = "utf-8")
     sites = re.findall(
         r"raise_if_merging_mistral_format_view\((\w+), ([^)]+)\)[^\n]*\n\s*raise_if_merging_inkling2\(\1, \2\)",
         source,
     )
     assert len(sites) == 4, sites
-    # Both merged_16bit entry points route Inkling 2 to its own writer before the generic merge.
     assert source.count("save_inkling2_merged_16bit(") == 2
 
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_merged_16bit_matches_the_adapter(loop, tmp_path):
-    # Colab A100, real Mini 4-bit + LoRA r 8: the generic merge wrote the released checkpoint back bit for bit
-    # (0 of 1244 tensors changed). The Inkling 2 writer must place every LoRA weight, attention and experts, keep the
-    # checkpoint's own names, and reload in transformers to the same logits as base + adapter.
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForImageTextToText
 
@@ -679,8 +693,6 @@ def test_merged_16bit_matches_the_adapter(loop, tmp_path):
     [["o_proj"], ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]],
 )
 def test_vision_only_training_maps_the_vision_tower(monkeypatch, targets):
-    # finetune_language_layers = False must still run the remap for the vision tower (its leaves are out_proj /
-    # fc1 / fc2), and must not add language attention or the routed experts.
     import unsloth  # noqa: F401
     import unsloth.models.vision as vision
     from unsloth.models.inkling2 import patch_inkling2_model
@@ -735,19 +747,22 @@ def _checkpoint(path):
 
 @pytest.mark.parametrize("init", ["pissa", "olora"])
 def test_residual_init_export_before_training_is_the_checkpoint(tmp_path, init):
-    # PiSSA / OLoRA subtract the initial adapter from the live base. The writer rereads the original checkpoint, so
-    # it must add the delta relative to it (zero before training), not the adapter's full contribution.
+    # PiSSA / OLoRA change the live base, so the export delta is relative to the original checkpoint.
     import unsloth  # noqa: F401
-    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
     model = _export_setup(tmp_path, init_lora_weights = init)
     snapshot_residual_lora_init(model, init)
+    # Check exact zero before the bf16 cast: this host's rounding may hide a GEMM rounding residue.
+    deltas = _inkling2()._inkling2_lora_deltas(model)
+    with lora_relative_to_original_base(model):
+        residue = {k: float(f().abs().max()) for k, f in deltas.items()}
+    assert residue and not any(residue.values()), max(residue.items(), key = lambda kv: kv[1])
     _inkling2().save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     original, merged = _checkpoint(tmp_path / "base"), _checkpoint(tmp_path / "merged")
     assert original.keys() == merged.keys()
     worst = max((merged[k].float() - original[k].float()).abs().max().item() for k in original)
     assert worst == 0.0, worst
-    # The live factors are restored after the export.
     assert all(
         m.lora_A["default"].weight.shape[0] == 4
         for m in model.modules()
@@ -812,8 +827,7 @@ def test_unsupported_lora_exports_still_refuse(tmp_path):
 
 
 def test_trainable_token_rows_are_merged(tmp_path):
-    # LoRA `trainable_token_indices` keeps the trained rows in PEFT's TrainableTokensLayer, not in the embedding the
-    # writer rereads; the export must carry them (merge_and_unload replaces those rows) instead of the originals.
+    # trainable_token_indices rows live in PEFT's TrainableTokensLayer, not the embedding the writer rereads.
     import copy
 
     from transformers import AutoModelForImageTextToText
@@ -844,7 +858,7 @@ def test_trainable_token_rows_are_merged(tmp_path):
 
 
 def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
-    # PEFT 0.18 (Studio pins 0.18.1) has no _did_swap_in_out_features and always contracts "o r e, e r i -> e i o".
+    # PEFT 0.18 (Studio pins 0.18.1) lacks _did_swap_in_out_features and always contracts "o r e, e r i -> e i o".
     from peft.tuners.lora.layer import ParamWrapper
 
     model = _export_setup(
@@ -872,9 +886,171 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         assert torch.allclose(got, expected), name
 
 
+def test_expert_merge_in_blocks(tmp_path, monkeypatch):
+    # Ten experts: the merge goes eight at a time, so the second block is shorter than the first.
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    _tiny(True, 10).to(torch.bfloat16).save_pretrained(tmp_path / "base")
+    base = AutoModelForImageTextToText.from_pretrained(tmp_path / "base", dtype = torch.float32)
+    inkling2 = _inkling2()
+    targets = inkling2.inkling2_lora_target_modules(base, ["q_proj"])
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, target_parameters = stacks)
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
+    assert deltas
+    whole, scratch = {k: f() for k, f in deltas.items()}, {}
+    copied, to_float = [], torch.Tensor.float
+    monkeypatch.setattr(torch.Tensor, "float", lambda t: (copied.append(t.shape), to_float(t))[1])
+    for key, delta in deltas.items():
+        for block in (slice(0, 8), slice(8, 16)):
+            copied.clear()
+            assert torch.equal(delta(block, scratch = scratch), whole[key][block]), key
+            assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
+        assert len(scratch) == 1
+    monkeypatch.undo()
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        for key, delta in deltas.items():
+            assert torch.equal(delta(slice(0, 8), scratch = {}), whole[key][:8]), key
+    finally:
+        torch.set_default_dtype(default)
+
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    load = AutoModelForImageTextToText.from_pretrained
+    before = load(tmp_path / "base", dtype = torch.float32).state_dict()
+    after = load(tmp_path / "merged", dtype = torch.float32).state_dict()
+    checked = 0
+    for key, value in after.items():
+        delta = next((d for k, d in whole.items() if k.endswith(key) or key.endswith(k)), None)
+        if delta is not None:
+            checked += 1
+            assert delta.abs().max() > 0.01
+            assert torch.equal(value, (before[key] + delta).to(torch.bfloat16).float()), key
+    assert checked == len(whole)
+
+
+@pytest.mark.parametrize("room", [8, 2, 0])
+def test_expert_merge_on_the_card_equals_the_cpu_merge(tmp_path, monkeypatch, room):
+    """`room` is the number of experts that fit on the card."""
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    inkling2 = _inkling2()
+    assert inkling2.register_inkling2_expert_dequantization()
+    tiny = _tiny
+    monkeypatch.setitem(globals(), "_tiny", lambda loop: tiny(loop, 10))
+    q, _ = _quantized_checkpoint(tmp_path, True)
+    base = AutoModelForImageTextToText.from_pretrained(q, dtype = torch.bfloat16)
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = inkling2.inkling2_lora_target_modules(base, ["q_proj"]),
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "cpu"))
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    collect, merge, steps = inkling2._inkling2_lora_deltas, inkling2._merge_experts_on_card, []
+
+    def on_the_card(model):
+        deltas = collect(model)
+        for delta in deltas.values():
+            if hasattr(delta, "device"):
+                delta.device = torch.device("cuda")
+        return deltas
+
+    def merge_here(unpack, found, delta, _, *rest):
+        def small(part):
+            if len(part["weight"]) > room:
+                raise torch.OutOfMemoryError("no room")
+            return unpack(part)
+
+        result = merge(small, found, delta, device, *rest)
+        steps.append((rest[-1]["step"], result is not None))
+        return result
+
+    monkeypatch.setattr(inkling2, "_inkling2_lora_deltas", on_the_card)
+    monkeypatch.setattr(inkling2, "_merge_experts_on_card", merge_here)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "card"))
+    assert set(steps) == {(room, room > 0)}
+    assert len(steps) == 1 if room == 0 else len(steps) > 2  # a full card is asked only once
+    want, got = _checkpoint(tmp_path / "cpu"), _checkpoint(tmp_path / "card")
+    assert want.keys() == got.keys()
+    for key, value in want.items():
+        if device.type == "cpu" or not value.is_floating_point():
+            assert torch.equal(got[key], value), key
+        else:  # a product on the card may differ in its last float32 bit
+            assert torch.allclose(got[key].float(), value.float(), rtol = 2**-7, atol = 1e-6), key
+
+
+def test_expert_delta_relative_to_residual_snapshot(tmp_path):
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    torch.manual_seed(5)
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        for factor in (module.lora_A["default"].weight, module.lora_B["default"].weight):
+            factor.data.normal_(0, 0.1)
+        module._unsloth_initial_lora = {
+            "default": (
+                module.lora_A["default"].weight.detach().clone(),
+                module.lora_B["default"].weight.detach().clone(),
+                module.scaling["default"],
+            )
+        }
+    from unsloth.models._utils import lora_relative_to_original_base
+
+    inkling2 = _inkling2()
+    deltas = inkling2._inkling2_lora_deltas(model)
+    keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
+    # Evaluated inside the swap, as the writer does: expert terms are bound before it.
+    with lora_relative_to_original_base(model):
+        assert all(not deltas[k]().any() for k in keys.values())
+    for name, module in wrappers.items():
+        A0, B0, s0 = module._unsloth_initial_lora["default"]
+        module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
+        module.lora_B["default"].weight.data.add_(torch.randn_like(B0) * 0.01)
+        module.scaling["default"] = s0 * 1.5
+        E = module.num_experts
+        pattern = (
+            "o r e, e r i -> e o i"
+            if getattr(module, "_did_swap_in_out_features", False)
+            else "o r e, e r i -> e i o"
+        )
+
+        def product(A, B):
+            A, B = A.detach().double(), B.detach().double()
+            return torch.einsum(
+                pattern, B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+
+        expected = (
+            product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
+            - product(A0, B0) * s0
+        )
+        bound = inkling2._inkling2_lora_deltas(model)[keys[name]]
+        with lora_relative_to_original_base(model):
+            got, sliced = bound().double(), bound([0]).double()
+        assert expected.abs().max() > 1e-4
+        assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
+        assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
+
+
 def test_float32_export_writes_float32_merge(tmp_path):
-    # save_pretrained_merged(dtype = torch.float32) documents float32 safetensors with the merged delta unrounded;
-    # the Inkling 2 writer must honour it (default stays bf16) and refuse dtypes it does not write.
     import copy
 
     from transformers import AutoModelForImageTextToText
@@ -908,7 +1084,6 @@ def test_float32_export_writes_float32_merge(tmp_path):
         .item()
         for k in reference
     )
-    # Rounding the merge to bf16 (the old behaviour) would cost `rounding`; float32 matches the fp32 merge.
     assert rounding > 1e-4 and worst < 1e-6, (worst, rounding)
     with pytest.raises(NotImplementedError, match = "dtype"):
         ink.save_inkling2_merged_16bit(model, None, str(tmp_path / "f16"), dtype = torch.float16)
@@ -922,8 +1097,7 @@ def test_save_pretrained_merged_forwards_dtype_to_inkling2():
 
 
 def test_merged_export_replaces_an_earlier_save(tmp_path):
-    # transformers loads model.safetensors ahead of an index, so weights from an earlier unsharded save
-    # left in the directory would silently shadow the new merged shards on reload.
+    # transformers loads model.safetensors before an index, so an old one would shadow the merged shards.
     from safetensors.torch import save_file
     from transformers import AutoModelForImageTextToText
 
@@ -961,8 +1135,7 @@ def test_merged_export_replaces_an_earlier_save(tmp_path):
 
 
 def test_merged_export_removes_an_earlier_lora_save(tmp_path):
-    # transformers auto-loads adapter_config.json found next to the weights, so a LoRA save left in
-    # the directory would be applied a second time on top of the merged export.
+    # transformers auto-loads a leftover adapter_config.json, applying the LoRA twice.
     from transformers import AutoModelForImageTextToText
 
     model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
@@ -1010,8 +1183,8 @@ def _saved_bytes_and_grads(model, ids):
 
 
 def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeypatch):
-    """The loop message residual runs between the checkpointed layers: without its own checkpoint everything its
-    fp32 attention saves stays on the GPU for the whole step (1.4 GB on Inkling-2-Mini at 1024 tokens)."""
+    # With folding off, the messages are an input of the next layer's checkpoint.
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1019,27 +1192,137 @@ def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeyp
     ids = torch.randint(0, 250, (2, 16))
     loss0, saved0, grads0 = _saved_bytes_and_grads(model, ids)
     assert m.checkpoint_inkling2_message_inputs(model) == 1
-    assert m.checkpoint_inkling2_message_inputs(model) == 0  # idempotent
+    assert m.checkpoint_inkling2_message_inputs(model) == 0
     loss1, saved1, grads1 = _saved_bytes_and_grads(model, ids)
     assert loss1 == loss0
     assert grads1.keys() == grads0.keys()
     for n in grads0:
         assert torch.equal(grads0[n], grads1[n]), n
-    # 2 passes x 6 loop layers -> 6 message calls; each saved its fp32 norm, queries, keys and values before.
     assert saved1 < saved0
-    # The opt-out restores the stock residual exactly.
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "0")
     loss2, saved2, grads2 = _saved_bytes_and_grads(model, ids)
     assert loss2 == loss0 and saved2 == saved0
     for n in grads0:
         assert torch.equal(grads0[n], grads2[n]), n
     monkeypatch.delenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT")
-    # Without gradient checkpointing (or in eval) the wrapper is a pass-through.
     model.gradient_checkpointing_disable()
     _, saved_off, grads_off = _saved_bytes_and_grads(model, ids)
     for n in grads0:
         torch.testing.assert_close(grads_off[n], grads0[n])
     assert saved_off > saved0
+
+
+def _fold_steps(
+    model,
+    ids,
+    monkeypatch,
+    fold,
+    steps = 3,
+):
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "1" if fold else "0")
+    torch.manual_seed(0)
+    optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
+    out = []
+    for _ in range(steps):
+        out.append(_saved_bytes_and_grads(model, ids))
+        optimizer.step()
+    return out
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_loop_messages_fold_into_the_consuming_layers_checkpoint(monkeypatch, reentrant):
+    import copy
+
+    m = _inkling2()
+    base = _tiny(loop = True)
+    base.train()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(base) == 1
+    folded = copy.deepcopy(base)
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    stats = getattr(m, "FOLD_MESSAGES_STATS", {"folded": 0})
+    want = _fold_steps(base, ids, monkeypatch, fold = False)
+    before = stats["folded"]
+    got = _fold_steps(folded, ids, monkeypatch, fold = True)
+    hidden = base.config.text_config.hidden_size
+    message_bytes = ids.numel() * 4 * hidden * 4  # q / k / v / mlp messages, fp32
+    for (loss0, saved0, grads0), (loss1, saved1, grads1) in zip(want, got):
+        assert loss1 == loss0
+        assert grads1.keys() == grads0.keys()
+        for n in grads0:
+            assert torch.equal(grads0[n], grads1[n]), n
+        assert saved0 - saved1 >= 6 * message_bytes, (saved0, saved1)
+    # 3 steps x 1 later pass x 6 loop layers
+    assert stats["folded"] - before == 18
+    before = stats["folded"]
+    _fold_steps(folded, ids, monkeypatch, fold = False, steps = 1)
+    assert stats["folded"] == before
+
+
+def test_loop_messages_fold_only_under_the_layers_checkpoint(monkeypatch):
+    m = _inkling2()
+    model = _tiny(loop = True)
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    owner = model.model.language_model
+    states = torch.randn(2, 5, 1, 32, requires_grad = True)
+    partial = torch.randn(2, 5, 32, requires_grad = True)
+    model.train()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    deferred = owner.message_input(states, partial, 1)
+    assert isinstance(deferred, m._DeferredMessages)
+    assert isinstance(owner.layers[7]._gradient_checkpointing_func, m._FoldedMessagesCheckpoint)
+    want = m._message_input_math(
+        owner.message_input.query,
+        m._message_norm(owner.message_input.norm),
+        32**-0.5,
+        states,
+        partial,
+        1,
+    )
+    assert torch.equal(torch.stack(deferred.unbind(-2), -2), want)
+    with torch.no_grad():
+        assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.eval()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.train()
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    monkeypatch.delenv("UNSLOTH_INKLING2_FOLD_MESSAGES")
+    # Block swap wraps the layers' checkpoints itself.
+    owner.layers._unsloth_block_swap = object()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    del owner.layers._unsloth_block_swap
+    func = owner.layers[7]._gradient_checkpointing_func
+    owner.message_input(states, partial, 1)
+    assert owner.layers[7]._gradient_checkpointing_func is func
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_folding_leaves_the_layers_checkpoint_function_in_place(reentrant):
+    """A folding checkpoint left on the layer makes routing replay record that layer twice."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    layer = model.model.language_model.layers[7]
+    inner, calls = layer._gradient_checkpointing_func, []
+
+    def recording(function, *args, **kwargs):
+        calls.append((set(function.keywords), all(isinstance(a, torch.Tensor) for a in args)))
+        return inner(function, *args, **kwargs)
+
+    layer._gradient_checkpointing_func = recording
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    for _ in range(2):
+        calls.clear()
+        _saved_bytes_and_grads(model, ids)
+        assert layer._gradient_checkpointing_func is recording
+        (first, first_tensors), (later, later_tensors) = calls
+        assert first_tensors and later_tensors
+        assert "attention_mask" in first and first <= later
+    assert m.FOLD_MESSAGES_STATS["folded"] == 12
 
 
 def test_message_input_checkpoint_skips_inkling2_small():
@@ -1048,15 +1331,14 @@ def test_message_input_checkpoint_skips_inkling2_small():
 
 
 def _message_grad(model, ids):
-    # autograd.grad (not .backward) on the hidden states the loop message residual reads.
     out = model.model.language_model(input_ids = ids, use_cache = False).last_hidden_state
     params = [p for n, p in model.named_parameters() if "message_input.query" in n]
     return torch.autograd.grad(out.square().sum(), params)
 
 
-def test_message_checkpoint_follows_the_models_reentrant_setting():
-    # transformers 5.24 checkpoints the layers non-reentrant by default, where autograd.grad works; a reentrant message
-    # checkpoint inside that forward raised "torch.utils.checkpoint is incompatible with .grad()".
+def test_message_checkpoint_follows_the_models_reentrant_setting(monkeypatch):
+    # A reentrant message checkpoint inside a non-reentrant forward breaks autograd.grad.
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1072,13 +1354,11 @@ def test_message_checkpoint_follows_the_models_reentrant_setting():
 
     import unittest.mock
 
-    # The wrapper binds checkpoint when it is installed; the layers keep the one transformers bound at enable.
+    # The wrapper binds checkpoint at install; layers keep the one transformers bound at enable.
     with unittest.mock.patch("torch.utils.checkpoint.checkpoint", spy):
         assert m.checkpoint_inkling2_message_inputs(model) == 1
     got = _message_grad(model, ids)
-    assert (
-        calls.count(False) >= 6 and True not in calls
-    ), calls  # the 6 message calls took the checkpoint
+    assert calls.count(False) >= 6 and True not in calls, calls
     for a, b in zip(got, want):
         assert torch.equal(a, b)
     assert m._checkpoint_use_reentrant(model.model.language_model) is False
@@ -1087,8 +1367,7 @@ def test_message_checkpoint_follows_the_models_reentrant_setting():
 
 
 def test_message_checkpoint_keeps_accelerate_offload_hook():
-    # accelerate CPU offload keeps the residual's query on meta until the hook's pre_forward loads it: the checkpoint
-    # path computed on meta. An offloaded module keeps its hooked forward.
+    # accelerate CPU offload keeps the query on meta until pre_forward, so keep the hooked forward.
     accelerate = pytest.importorskip("accelerate")
     m = _inkling2()
     model = _tiny(loop = True)
@@ -1105,12 +1384,12 @@ def test_message_checkpoint_keeps_accelerate_offload_hook():
     assert torch.equal(got.logits, out.logits)
     got.loss.backward()
     assert m._weights_offloaded(message_input)
-    # Not offloaded: the checkpoint path engages.
     assert not m._weights_offloaded(_tiny(loop = True).model.language_model.message_input)
 
 
 def _residual_grads(model, monkeypatch, enabled):
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1" if enabled else "0")
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     owner = model.model.language_model
     hidden = owner.config.hidden_size
     gen = torch.Generator().manual_seed(1)
@@ -1123,8 +1402,6 @@ def _residual_grads(model, monkeypatch, enabled):
 
 
 def test_message_checkpoint_calls_the_residuals_norm_module(monkeypatch):
-    # transformers calls `self.norm(stacked_states)`: a forward hook on that norm (or a replaced norm) must apply on the
-    # checkpointed path too, on the original forward and on the recomputation. An inline RMSNorm skipped it.
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1147,39 +1424,38 @@ def test_message_checkpoint_calls_the_residuals_norm_module(monkeypatch):
     math = m._message_input_math
     monkeypatch.setattr(m, "_message_input_math", lambda *a: recomputed.append(1) or math(*a))
     got, got_grads = _residual_grads(model, monkeypatch, enabled = True)
-    assert recomputed == [1, 1]  # the checkpoint path ran (forward + recompute)
-    assert len(calls) == 2  # the norm hook fired on both
+    assert recomputed == [1, 1]
+    assert len(calls) == 2
     assert torch.equal(got, want)
     for a, b in zip(got_grads, want_grads):
         assert torch.equal(a, b)
 
 
 def test_message_checkpoint_inlines_only_the_stock_norm(monkeypatch):
-    # The stock unweighted norm stays plain tensor ops in the recompute (a module call there gave run-to-run different
-    # gradients on a model split over two GPUs); a hooked or replaced norm is called as a module.
+    # A norm module call in recompute gave nondeterministic gradients across two GPUs.
     m = _inkling2()
     model = _tiny(loop = True)
     norm = model.model.language_model.message_input.norm
-    assert m._message_norm(norm) == float(norm.eps)
+    # transformers 5.24 stores it as eps, later releases as variance_epsilon.
+    eps = float(getattr(norm, "eps", getattr(norm, "variance_epsilon", None)))
+    assert m._message_norm(norm) == eps
     handle = norm.register_forward_hook(lambda *_: None)
     assert m._message_norm(norm) is norm
     handle.remove()
     monkeypatch.setattr(norm, "forward", lambda x: x)
     assert m._message_norm(norm) is norm
     monkeypatch.delattr(norm, "forward")
-    assert m._message_norm(norm) == float(norm.eps)
-    # The inlined eps and the module call give the same values bit for bit.
+    assert m._message_norm(norm) == eps
     x = torch.randn(2, 3, 4, 8, generator = torch.Generator().manual_seed(0))
     q = torch.randn(1, 3, 1, 8, generator = torch.Generator().manual_seed(1))
     args = (x[..., :3, :], x[..., 3, :], 0)
     assert torch.equal(
-        m._message_input_math(q, float(norm.eps), 8**-0.5, *args),
+        m._message_input_math(q, eps, 8**-0.5, *args),
         m._message_input_math(q, norm, 8**-0.5, *args),
     )
 
 
 def test_message_checkpoint_follows_a_deepcopy_and_pickles(monkeypatch):
-    # The installed forward captured the original residual: a deepcopied model read the original's query.
     import copy
     import pickle
     import sys
@@ -1189,7 +1465,7 @@ def test_message_checkpoint_follows_a_deepcopy_and_pickles(monkeypatch):
     model = _tiny(loop = True)
     model.train()
     assert m.checkpoint_inkling2_message_inputs(model) == 1
-    # Pickled before enabling gradient checkpointing: its input-grad hook is a local function that never pickles.
+    # Pickle before enabling checkpointing: its input-grad hook is a local function.
     pickled = pickle.loads(pickle.dumps(model))
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     pickled.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
@@ -1210,8 +1486,7 @@ def test_message_checkpoint_follows_a_deepcopy_and_pickles(monkeypatch):
 
 @pytest.mark.parametrize("public", [True, False])
 def test_private_push_refuses_an_existing_public_repo(tmp_path, monkeypatch, public):
-    # create_repo(private = True) leaves an existing public repo public, so the merged Inkling 2 upload must refuse
-    # before merging or uploading anything, as the staged Hub export does.
+    # create_repo(private = True) leaves an existing public repo public.
     import types
     import unittest.mock
 
@@ -1236,8 +1511,7 @@ def test_private_push_refuses_an_existing_public_repo(tmp_path, monkeypatch, pub
 
 
 def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
-    # upload_folder only adds files: an older model.safetensors or LoRA adapter already on the Hub would shadow the
-    # merged shards on reload, so the push must delete them in the same commit and keep everything else.
+    # upload_folder only adds files, so stale remote weights must be deleted.
     import types
     import unittest.mock
 
@@ -1273,3 +1547,37 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "model.safetensors",
         "pytorch_model.bin",
     ]
+
+
+def test_a_failed_push_leaves_no_merge_beside_a_temp_folder_in_ram(tmp_path, monkeypatch):
+    import gc
+    import os
+    import types
+    import unittest.mock
+
+    import huggingface_hub
+
+    import unsloth.save
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setattr(unsloth.save, "_temporary_merge_parent", lambda: str(disk))
+    seen = []
+
+    def upload(folder_path, **kwargs):
+        seen.append(folder_path)
+        assert os.path.isfile(os.path.join(folder_path, "config.json"))
+        raise OSError("upload failed")
+
+    api = unittest.mock.MagicMock()
+    api.create_repo.return_value = types.SimpleNamespace(repo_id = "someone/inkling-merged")
+    api.upload_folder = upload
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
+    with pytest.raises(OSError, match = "upload failed"):
+        _inkling2().save_inkling2_merged_16bit(
+            model, None, "inkling-merged", push_to_hub = True, token = "hf_x"
+        )
+    gc.collect()
+    assert os.path.dirname(seen[0]) == str(disk)
+    assert os.listdir(disk) == []

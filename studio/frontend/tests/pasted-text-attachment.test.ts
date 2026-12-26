@@ -20,7 +20,6 @@ const { fallbackTitleFromUserText } = await import(
 );
 import {
   PASTED_TEXT_DEFAULT_MIN_CHARS,
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   PASTED_TEXT_THRESHOLD_CHOICES,
   PASTED_TEXT_THRESHOLD_OFF,
   attachmentContentSample,
@@ -36,10 +35,11 @@ import {
   plainPasteStillCounts,
   pastedTextContentBody,
   pastedTextContentBytes,
-  pastedTextContentPreview,
   pastedTextFileName,
+  draftPasteOf,
   pastedTextOf,
-  pastedTextPreview,
+  pastedTextOpening,
+  pastedTextTitle,
   shouldAttachPastedText,
   unwrapPastedTextContent,
 } from "../src/features/chat/utils/pasted-text.ts";
@@ -189,7 +189,6 @@ test("the pasted text is kept beside the file, not re-read from it", () => {
 });
 
 test("a file the paste check accepts always has its body, byte for byte", async () => {
-  // Both records are written together, so a passing identity check means the body is there.
   for (const text of [
     "x".repeat(4000),
     `${"é中🚀".repeat(500)}\r\n\ttrailing  `,
@@ -238,33 +237,27 @@ test("the chip size is read off the header, never measured", () => {
   );
 });
 
-test("previewing sent content never materialises the body", () => {
-  const body = "line one\nline two";
-  const pasted = attachmentContentText("a.txt", body, true, 17);
-  assert.deepEqual(pastedTextContentPreview(pasted), {
-    text: body,
-    remaining: 0,
-  });
-  assert.deepEqual(
-    pastedTextContentPreview(attachmentContentText("a.txt", body, false)),
-    { text: body, remaining: 0 },
-  );
+test("a paste is titled by its first line that says something", () => {
+  for (const [text, title] of [
+    ["PR: not opened | sets  B\nmore", "PR: not opened | sets B"],
+    ["###\n---\n```py\n## Real title\n", "Real title"],
+    ["\n///\n", ""],
+  ]) assert.equal(pastedTextTitle(text), title);
+  const sent = attachmentContentText("Fix.txt", "Fix: it\n".repeat(9000), true);
+  assert.equal(pastedTextTitle(pastedTextOpening(undefined, sent)), "Fix: it");
+});
 
-  const huge = "z".repeat(PASTED_TEXT_PREVIEW_MAX_CHARS + 40);
-  const cut = pastedTextContentPreview(
-    attachmentContentText("a.txt", huge, true, huge.length),
-  );
-  assert.equal(cut.text.length, PASTED_TEXT_PREVIEW_MAX_CHARS);
-  assert.equal(cut.remaining, 40);
+test("a formatted paste attaches as its Markdown", () => {
+  const markdown = `[guide](https://docs.example.org)\n${"a".repeat(PASTED_TEXT_DEFAULT_MIN_CHARS)}`;
+  let added: File | undefined;
+  pasteLongTextAsFile(pasteEvent(clipboard("guide")), (file) => void (added = file), undefined, undefined, () => markdown);
+  assert.equal(pastedTextOf(added), markdown);
+});
 
-  assert.deepEqual(pastedTextContentPreview("bare text"), {
-    text: "bare text",
-    remaining: 0,
-  });
-  assert.deepEqual(pastedTextContentPreview("<pasted_text name=a.txt>\nbody"), {
-    text: "body",
-    remaining: 0,
-  });
+test("only a small paste is kept with the draft's text", () => {
+  const kept = [4000, 300_000].map((size) => draftPasteOf(createPastedTextFile("a".repeat(size)))?.length);
+  assert.deepEqual(kept, [4000, undefined]);
+  assert.equal(draftPasteOf(createPastedTextFile("a".repeat(300_000)), true)?.length, 300_000);
 });
 
 test("a paste-only message still has something to name the thread with", () => {
@@ -304,8 +297,6 @@ test("chat search still finds what the paste moved out of the message", () => {
   const body = `Fix the retry backoff\n${"detail\n".repeat(500)}closing line`;
   const sent = attachmentContentText("Fix.txt", body, true, body.length);
 
-  // The whole body, not the opening: a term late in a paste has to stay
-  // findable or the paste is searchable only by its first line.
   assert.equal(pastedTextContentBody(sent), body);
   assert.equal(
     attachmentsPastedText([{ content: [{ type: "text", text: sent }] }]),
@@ -357,18 +348,6 @@ test("a sample of unwrapped content is left as it is", () => {
   assert.equal(attachmentContentSample("plain", 3), "pla");
 });
 
-test("the preview is capped, and says how much it is holding back", () => {
-  const short = pastedTextPreview("all of it");
-  assert.equal(short.text, "all of it");
-  assert.equal(short.remaining, 0);
-
-  const long = pastedTextPreview(
-    "a".repeat(PASTED_TEXT_PREVIEW_MAX_CHARS + 25),
-  );
-  assert.equal(long.text.length, PASTED_TEXT_PREVIEW_MAX_CHARS);
-  assert.equal(long.remaining, 25);
-});
-
 test("a long text paste is swallowed and handed over as a file", async () => {
   const text = "a".repeat(PASTED_TEXT_DEFAULT_MIN_CHARS);
   const added: File[] = [];
@@ -393,7 +372,6 @@ test("normal pastes and file pastes fall through untouched", () => {
   );
   assert.equal(shortPaste.defaultPrevented, false);
 
-  // A clipboard image goes to the file-paste path even with a long text/plain rendering.
   const withFile = pasteEvent(
     clipboard("a".repeat(PASTED_TEXT_DEFAULT_MIN_CHARS), [
       new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" }),
@@ -437,7 +415,6 @@ test("an attachment that throws on the spot reports instead of vanishing", () =>
     },
   );
 
-  // The paste is already swallowed, so the toast is the only signal to the user.
   assert.equal(handled, true);
   assert.equal(event.defaultPrevented, true);
   assert.equal(errors, 1);
@@ -624,8 +601,7 @@ test("the chord follows the layout, not the board", () => {
 });
 
 test("the Option chord follows the layout too", () => {
-  // macOS routes the menu chord by letter; Option turns `key` into a glyph, so code and keyCode
-  // disagree on Dvorak.
+  // Option turns `key` into a glyph, so code and keyCode disagree on Dvorak.
   const optionOnDvorak = {
     code: "Period",
     key: "\u25ca",
@@ -750,7 +726,7 @@ test("every locale keeps the shortcut in the threshold description", async () =>
   const files = (await readdir(dir)).filter((name) => name.endsWith(".ts"));
   assert.ok(files.length >= 12, "every shipped locale is read");
   for (const name of files) {
-    // Import the resolved value: slicing source text broke when Prettier wrapped a locale.
+    // Import the resolved value: Prettier wrapping breaks source-text slicing.
     const module = (await import(new URL(name, dir).href)) as Record<
       string,
       unknown

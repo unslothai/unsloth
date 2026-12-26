@@ -227,7 +227,7 @@ def test_save_thread_message_does_not_mask_an_unrelated_integrity_error(monkeypa
 
 
 def test_save_thread_distinguishes_a_tombstone_from_an_unknown_id(monkeypatch):
-    def reject_deleted_thread(_thread):
+    def reject_deleted_thread(_thread, **_kwargs):
         raise chat_history.ChatThreadDeletedError("thread-1")
 
     monkeypatch.setattr(chat_history, "upsert_chat_thread", reject_deleted_thread)
@@ -406,9 +406,7 @@ def test_chat_settings_payload_accepts_fast_mode_presets():
 
 
 def test_chat_settings_payload_carries_per_model_params():
-    """The payload is extra="forbid", so per-model memory only reaches the DB if the
-    schema names both keys. A patch also has to survive exclude_unset with just the
-    one model it touched, since that is what keeps other models' settings intact."""
+    """The payload is extra="forbid", so the schema must name both keys."""
     payload = chat_history.ChatSettingsPayload.model_validate(
         {
             "rememberParamsPerModel": True,
@@ -1371,8 +1369,6 @@ def test_a_replay_finishes_a_reap_the_original_clear_died_before_running(monkeyp
 
 
 def test_a_plain_replay_with_nothing_outstanding_still_reaps_nothing(monkeypatch, tmp_path):
-    """The ordinary retry. The first attempt completed its reap, so the replay must stay out
-    of the global registry entirely -- that is what the replay branch is for."""
     from core.inference import search_images
     from storage import studio_db
 
@@ -1452,8 +1448,7 @@ def test_the_two_conflicts_are_distinguishable_on_the_wire(monkeypatch, error, k
 
 
 def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
-    # json.loads accepts a bare NaN so it reaches validation; echoing it back would hit Starlette's
-    # allow_nan = False and turn a refused request into a 500.
+    # Echoing a NaN back would hit Starlette's allow_nan=False and 500.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -1770,3 +1765,40 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     conn.close()
     studio_db.reclaim_free_space()
     assert path.stat().st_size < before // 3
+
+
+def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
+    from storage import studio_db
+
+    created = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "project_only", createdAt = 1, updatedAt = 1
+        ),
+        current_subject = "test-user",
+    )
+    assert created.memoryMode == "project_only"
+    # A resave or reimport keeps the chosen mode, even one that names another.
+    studio_db.upsert_chat_project(
+        {"id": "memory-mode", "name": "Renamed", "createdAt": 1, "updatedAt": 2}
+    )
+    chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "default", createdAt = 1, updatedAt = 3
+        ),
+        current_subject = "test-user",
+    )
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "project_only"
+    patched = chat_history.patch_project(
+        "memory-mode", chat_history.ChatProjectPatch(memoryMode = "off"), current_subject = "test-user"
+    )
+    assert patched.memoryMode == "off"
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "memory-mode",
+            chat_history.ChatProjectPatch(memoryMode = None),
+            current_subject = "test-user",
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(ValidationError):
+        chat_history.ChatProjectPatch(memoryMode = "personal")
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "off"

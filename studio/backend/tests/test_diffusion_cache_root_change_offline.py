@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline loads after the Hugging Face cache folder is changed in Settings.
-
-huggingface_hub reads HF_HUB_CACHE once at import, so a running server keeps that root as its default while
-Studio's own lookups move to the new Settings root. Files cached before the change stay in the original root.
-These tests build tiny real pipelines there, switch Settings to an empty root, and load through
-DiffusionBackend.begin_load with local_files_only, as an offline reload does."""
-
 import time
 from pathlib import Path
 
@@ -60,7 +53,6 @@ def _qwen_text_config(hidden: int) -> dict:
 
 
 def _tiny_qwen21():
-    """The diffusers test fixture for Qwen-Image-2.1, with a local tokenizer."""
     from transformers import (
         Qwen2VLImageProcessor,
         Qwen3VLConfig,
@@ -139,7 +131,6 @@ def _tiny_qwen21():
 
 
 def _tiny_krea2():
-    """The diffusers test fixture for Krea-2, with a local tokenizer."""
     from transformers import Qwen3VLConfig, Qwen3VLModel
 
     torch.manual_seed(0)
@@ -261,7 +252,7 @@ def _load_offline(repo: str, **kwargs):
 
 
 def _qwen21_cache(base_root: Path, hosted_root: Path):
-    """A hosted-decoder plan's cache: the base without dense VAE weights, the bf16 decoder in ``hosted_root``."""
+    """The base has no dense VAE weights; the bf16 decoder lives in hosted_root."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion as d
@@ -337,3 +328,61 @@ def test_krea2_offline_snapshot_assembles_after_a_cache_change(two_roots, snapsh
         assert actual and all(
             torch.equal(v, expected[k].to(v.dtype)) for k, v in actual.items()
         ), name
+
+
+@pytest.mark.parametrize("case", ["current", "stale", "partial", "disabled"])
+def test_krea_online_reuses_only_the_complete_listed_snapshot(two_roots, monkeypatch, case):
+    import json
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+
+    original, active = two_roots
+    mirror = d.prefer_ungated_mirror(KREA2_BASE, None)
+    base = _snapshot(original, mirror, "a" * 40)
+    source = _tiny_krea2()
+    source.save_pretrained(base)
+    if case == "partial":
+        # Krea still opens the VAE even when the manifest does not declare it.
+        (base / "vae" / "diffusion_pytorch_model.safetensors").unlink()
+        index = base / "model_index.json"
+        content = json.loads(index.read_text())
+        del content["vae"]
+        index.write_text(json.dumps(content))
+    sha = "b" * 40 if case == "stale" else base.name
+    # A commit-pinned index lookup in the active folder does not create refs/main there.
+    listed = active / base.parent.parent.name / "snapshots" / sha
+    listed.mkdir(parents = True)
+    (listed / "model_index.json").write_bytes((base / "model_index.json").read_bytes())
+    files = [
+        SimpleNamespace(rfilename = f.relative_to(base).as_posix(), size = f.stat().st_size)
+        for f in base.rglob("*")
+        if f.is_file()
+    ]
+    # Exercise online planning while the Hub transport itself stays offline.
+    info = SimpleNamespace(sha = sha, siblings = files, gated = False)
+    monkeypatch.setattr(d.hub_reachability, "offline_mode", lambda: False)
+    monkeypatch.setattr(d.hub_reachability, "model_info", lambda *a, **kw: info)
+    monkeypatch.setenv("UNSLOTH_KREA2_STAGED_ONLINE", "0" if case == "disabled" else "1")
+    seen = []
+
+    def assemble(repo, *args, **kwargs):
+        seen.append((repo, kwargs["local_files_only"]))
+        return source
+
+    monkeypatch.setattr(d, "load_krea2_pipeline", assemble)
+    loader = d.DiffusionBackend()
+    loader._pick_device_and_dtype = lambda *a, **kw: ("cpu", torch.bfloat16)
+    try:
+        loader.begin_load(KREA2_BASE, model_kind = "pipeline", text_encoder_quant = "off")
+        deadline = time.monotonic() + 60
+        while (
+            loader.load_progress()["phase"] not in ("error", "ready")
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        progress = loader.load_progress()
+        assert progress["phase"] == "ready", progress.get("error")
+        assert seen == [(str(base) if case == "current" else mirror, False)]
+    finally:
+        loader.unload()

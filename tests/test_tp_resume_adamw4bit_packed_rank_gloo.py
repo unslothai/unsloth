@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tensor parallel (gloo, 2 CPU ranks) same-layout resume of an AdamW4bit SFT run from its rank files.
-
-The rank file stored the dense float32 export of the 4-bit moments and the same-layout resume quantized them
-again, so the resumed optimizer state differed from the one that was saved (new scales) and every rank file
-held 8 bytes of moments per trainable element. The rank file now keeps the rank's own 4-bit codes: the
-resumed state equals the saved state bit for bit, the next steps match the uninterrupted run exactly, and the
-file shrinks. Dense rank files written before still resume, and so does the portable optimizer.pt fallback."""
+"""Same-layout AdamW4bit resume must keep each rank's 4-bit codes, not requantize dense moments."""
 
 from __future__ import annotations
 
@@ -68,10 +62,11 @@ def local(x):
 
 
 def trial(tag, kind, ckpt = None, legacy = False):
+    os.environ["UNSLOTH_TP_VOCAB_PARALLEL"] = "1" if kind == "vocab8" else "0"
     torch.manual_seed(601)
     model, tok = FastLanguageModel.from_pretrained(
         str(fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = False,
-        full_finetuning = kind == "full", use_gradient_checkpointing = False, local_files_only = True,
+        full_finetuning = kind != "lora", use_gradient_checkpointing = False, local_files_only = True,
     )
     if kind == "lora":
         model = FastLanguageModel.get_peft_model(
@@ -83,6 +78,7 @@ def trial(tag, kind, ckpt = None, legacy = False):
     args = trl.SFTConfig(
         output_dir = str(out / tag), use_cpu = True, bf16 = False, fp16 = False,
         optim = "adamw_4bit_unsloth", max_steps = 5,
+        optim_args = "embedding_bits=8" if kind == "vocab8" else None,
         per_device_train_batch_size = 2, gradient_accumulation_steps = 2, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-3, weight_decay = 0.01, report_to = "none", logging_steps = 1,
         save_strategy = "steps" if ckpt is None else "no", save_steps = 2, disable_tqdm = True,
@@ -135,7 +131,7 @@ def trial(tag, kind, ckpt = None, legacy = False):
 
 
 results = {}
-for kind in ("full", "lora"):
+for kind in ("full", "lora", "vocab8"):
     src = f"{kind}_save"
     results[src] = trial(src, kind)
     ck = out / src / "checkpoint-2"
@@ -221,7 +217,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
         res = json.loads(f.read_text())
         for tag, r in res.items():
             assert "error" not in r, (rank, tag, r)
-        for kind in ("full", "lora"):
+        for kind in ("full", "lora", "vocab8"):
             save = res[f"{kind}_save"]
             summary = {
                 "rank_bytes": save["rank_bytes"],
@@ -246,7 +242,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
                 "loss_resume": res[f"{kind}_resume"]["loss"],
             }
             print("SUMMARY", rank, kind, json.dumps(summary), flush = True)
-            # Dense rank files and the portable fallback still resume; their moments are requantized (lossy).
+            # Dense rank files and the portable fallback requantize moments, so they are lossy.
             assert max(summary["legacy_diff"] + summary["portable_diff"]) < 1e-3, (
                 rank,
                 kind,
@@ -262,6 +258,7 @@ def test_tp_adamw4bit_same_layout_resume_keeps_packed_moments(tmp_path):
                         summary["resume_diff"],
                     )
                 )
-            if summary["opt_bytes"] * 4 > summary["trainable_bytes"] * 2:
+            # vocab8 keeps dense moments in the rank file; a negative block peak must not shrink their scale.
+            if kind != "vocab8" and summary["opt_bytes"] * 4 > summary["trainable_bytes"] * 2:
                 failures.append((rank, kind, "dense moments in rank file", summary["opt_bytes"]))
     assert not failures, failures

@@ -1,25 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep each GGUF linear's dequantised weight after its first forward on Apple MPS, so later steps and images skip
-the per-step dequant. The kept tensor is the one the layer's own forward handed to ``F.linear`` (captured, not
-recomputed), so every later output is bit-identical.
-
-Memory: on MPS the llama.cpp-exact dequant computes each weight in fp32 (2x the kept bf16) beside uint8 code
-temporaries, and the fill interleaves one long-lived weight per layer with that short-lived scratch, so the MPS
-caching allocator pooled about one more kept-size of freed scratch (M5 Max: footprint +2x kept on torch 2.10,
-+1.2-1.35x on 2.14.1). Each kept layer therefore hands the pool back with ``torch.mps.empty_cache()``, and the guard
-prices a fill at the measured footprint per kept byte (``footprint_multiplier``) against available memory, keeping
-max(8 GiB, 25% of RAM) free. Auto turns the cache off with a status reason when the whole priced fill does not fit.
-UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE: auto (MPS only) / 0 / 1 (any device, fills layer by layer while it fits);
-UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE_GB caps the kept bytes; ..._FOOTPRINT overrides the multiplier;
-..._TRIM=0 keeps the pool (no empty_cache)."""
+"""Keeps GGUF linears' dequantised weights after first forward (auto: MPS only); outputs stay bit-identical."""
 
 from __future__ import annotations
 
 import os
 import threading
+import time
 import types
+import weakref
 from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -29,17 +19,26 @@ FOOTPRINT_ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE_FOOTPRINT"
 TRIM_ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE_TRIM"
 MODE_OFF, MODE_ON, MODE_AUTO = "off", "on", "auto"
 _GIB = 1024**3
-# Unified memory left free after a fill: decode, activations and other apps live there.
+# Unified memory left free after a fill for decode, activations and other apps.
 _RESERVE_MIN_BYTES = 8 * _GIB
 _RESERVE_FRACTION = 0.25
 _ENTRY = "_unsloth_gguf_dense"
 _STATE_ATTR = "_unsloth_gguf_dense_state"
 _FORWARD_ATTR = "forward_native"
-# Process footprint added per kept byte on MPS, worst measured arm (M5 Max, task 0042, before the pool trim):
-# torch 2.10 klein +18.3 GB / 7.36 GB kept = 2.49, Z-Image 2.18; torch 2.14.1 klein 1.36, Z-Image 1.22.
+# Process footprint added per kept byte on MPS, worst measured, by minimum torch version.
 _MPS_FOOTPRINT = ((2, 14), 1.4)
 _MPS_FOOTPRINT_OLD = 2.5
 _WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"
+
+# A partial fill is released until reload once free memory falls under this share of its reserve.
+_GUARD_FRACTION = 0.5
+_GUARD_INTERVAL_S = 1.0
+# Free memory a 1280x704x121 clip decode needs at start, else the kept weights are released.
+_DECODE_ROOM_BYTES = 24 * _GIB
+_DECODE_ROOM_VOXELS = 1280 * 704 * 121
+
+_GUARDED: weakref.WeakSet = weakref.WeakSet()
+_GUARDED_LOCK = threading.Lock()
 
 COUNTS = {"installs": 0, "layers": 0, "cached": 0, "hits": 0, "declined": 0, "bytes": 0, "trims": 0}
 STATUS: dict = {}
@@ -65,7 +64,6 @@ def _cap_bytes() -> Optional[int]:
 
 
 def footprint_multiplier(device: Any = "mps", torch_version: Optional[str] = None) -> float:
-    """Footprint per kept byte: measured on MPS per torch version, 1.0 elsewhere; the env overrides."""
     raw = (os.environ.get(FOOTPRINT_ENV) or "").strip()
     if raw:
         try:
@@ -91,8 +89,7 @@ def trim_enabled() -> bool:
 
 
 def mps_budget_bytes(recommended: int, ratio: Optional[str] = None) -> int:
-    """The MPS allocator's limit: the recommended working set, lowered by a high-watermark ratio below 1
-    (``set_per_process_memory_fraction`` / the env); 0 means no limit, above 1 the working set binds first."""
+    """A ratio of 0 means no limit; above 1 the recommended working set binds first."""
     raw = os.environ.get(_WATERMARK_ENV) if ratio is None else ratio
     try:
         r = float(raw) if raw not in (None, "") else None
@@ -116,7 +113,6 @@ def _device_kind(device: Any) -> str:
 
 
 def device_memory(device: Any) -> Optional[tuple[int, int]]:
-    """(free, total) of a discrete CUDA / ROCm / XPU device; None for MPS / CPU or when unreadable."""
     kind = _device_kind(device)
     if kind not in ("cuda", "xpu"):
         return None
@@ -132,9 +128,8 @@ def device_memory(device: Any) -> Optional[tuple[int, int]]:
         return None
 
 
-def free_bytes(device: Any = None) -> Optional[int]:
-    """Memory a fill may still use: a discrete device's own free memory, else available RAM capped by Metal and
-    chat-worker headroom. None when unreadable (nothing is kept)."""
+def free_bytes(device: Any = None, *, shared: bool = True) -> Optional[int]:
+    """``shared = False`` skips the chat-worker reading, which starts subprocesses; None means nothing is kept."""
     if _device_kind(device) in ("cuda", "xpu"):
         reading = device_memory(device)
         return None if reading is None else reading[0]
@@ -153,14 +148,43 @@ def free_bytes(device: Any = None) -> Optional[int]:
                 readings.append(budget - int(mps.driver_allocated_memory()))
     except Exception:  # noqa: BLE001
         pass
+    if shared:
+        beside_chat = _chat_headroom_bytes()
+        if beside_chat is not None:
+            readings.append(beside_chat)
+    return min(readings) if readings else None
+
+
+def _chat_headroom_bytes() -> Optional[int]:
+    """Starts two subprocesses."""
     try:
         from core.inference.gpu_residency import shared_metal_headroom_bytes
         shared = shared_metal_headroom_bytes()
-        if shared is not None:
-            readings.append(int(shared))
+        return None if shared is None else int(shared)
     except Exception:  # noqa: BLE001
-        pass
-    return min(readings) if readings else None
+        return None
+
+
+class _FillReader:
+    """The reading beside chat models is slow, so it is taken once a second and adjusted in between."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.shared: Optional[int] = None
+        self.free_then = 0
+        self.next_read = 0.0
+
+    def __call__(self) -> Optional[int]:
+        free = free_bytes(self.device, shared = False)
+        if free is None or _device_kind(self.device) in ("cuda", "xpu"):
+            return free
+        now = time.monotonic()
+        if now >= self.next_read:
+            self.shared, self.free_then = _chat_headroom_bytes(), free
+            self.next_read = time.monotonic() + _GUARD_INTERVAL_S
+        if self.shared is None:
+            return free
+        return min(free, self.shared - max(0, self.free_then - free))
 
 
 def reserve_bytes(total: Optional[int] = None) -> int:
@@ -177,8 +201,6 @@ def plan_fill(
     cap: Optional[int] = None,
     reserve: Optional[int] = None,
 ) -> dict:
-    """Whether keeping every weight (``dense_bytes``) fits: ``available - dense_bytes * multiplier`` must stay at or
-    above the reserve (max(8 GiB, 25% of ``total`` RAM)). Pure, so a smaller Mac can be emulated."""
     reserve = reserve_bytes(total) if reserve is None else int(reserve)
     want = dense_bytes if cap is None else min(dense_bytes, cap)
     priced = int(want * multiplier)
@@ -208,8 +230,6 @@ def plan_fill(
 
 
 class _State:
-    """Shared by one transformer's layers: the byte count kept and the gate a fill must pass."""
-
     def __init__(
         self,
         *,
@@ -218,22 +238,27 @@ class _State:
         reserve: int,
         multiplier: float = 1.0,
         dense_bytes: Optional[int] = None,
+        target_bytes: Optional[int] = None,
+        auto: bool = False,
         total: Optional[int] = None,
         logger: Any = None,
+        guard: Optional[Callable[[], Optional[int]]] = None,
     ) -> None:
+        self.guard = guard
+        self.next_guard = 0.0
         self.cap = cap
         self.free = free
         self.reserve = reserve
         self.multiplier = multiplier
-        # set in auto: the whole priced fill must fit at the first forward, else nothing is kept
+        # in auto, the whole priced fill must fit at the first forward, else nothing is kept
         self.dense_bytes = dense_bytes
+        self.target_bytes = dense_bytes if target_bytes is None else target_bytes
+        self.auto = auto
         self.total = total
         self.logger = logger
         self.kept = 0
         self.full = False
-        self.refused = (
-            False  # the auto plan said off: nothing is kept on this load, invalidate() included
-        )
+        self.refused = False  # the auto plan said off: invalidate() does not re-enable it
         self.lock = threading.Lock()
 
     def _plan_once(self) -> bool:
@@ -277,6 +302,21 @@ class _State:
                 STATUS["state"] = "on"
             return True
 
+    def tight(self) -> bool:
+        if self.guard is None or not self.kept:
+            return False
+        free = self.guard()
+        return free is not None and free < int(self.reserve * _GUARD_FRACTION)
+
+    def guard_due(self) -> bool:
+        if self.guard is None:
+            return False
+        now = time.monotonic()
+        if now < self.next_guard:
+            return False
+        self.next_guard = now + _GUARD_INTERVAL_S
+        return True
+
     def _stop(self, why: str) -> bool:
         self.full = True
         if self.kept:
@@ -290,8 +330,7 @@ class _State:
 
 
 def _release_pool(device: Any) -> None:
-    """Hands the fill's freed dequant scratch back to Metal, so the next layer's weight and scratch reuse it instead
-    of the pool growing by about one kept-size (MPS only; one sync per kept layer, first forward only)."""
+    """Returns freed dequant scratch to Metal, else the MPS pool grows by about one kept-size."""
     if getattr(device, "type", None) != "mps" or not trim_enabled():
         return
     import torch
@@ -308,7 +347,6 @@ def _storage_bytes(t: Any) -> int:
 
 
 def _capture_linear(call: Callable[[], Any]) -> tuple[Any, list]:
-    """Runs ``call`` and records the arguments of every ``F.linear`` it makes (thread-local mode)."""
     import torch
     from torch.overrides import TorchFunctionMode
 
@@ -330,7 +368,10 @@ def _capture_linear(call: Callable[[], Any]) -> tuple[Any, list]:
 
     with _Capture():
         out = call()
-    return out, seen
+    # The mode's class is a reference cycle holding ``seen``; clear it or released weights linger.
+    captured = seen[:]
+    seen.clear()
+    return out, captured
 
 
 _TABLE: dict = {}
@@ -350,7 +391,7 @@ def _dequant_table() -> Any:
 
 
 def _version(t: Any) -> Optional[int]:
-    """The autograd version, or None for an inference tensor (it has no version counter and raises on read)."""
+    """Inference tensors have no version counter and raise on read."""
     if t is None:
         return None
     try:
@@ -369,8 +410,7 @@ def _data_ptr(t: Any) -> Optional[int]:
 
 
 def _key(module: Any) -> tuple:
-    """Weight / bias objects, storages, versions, dtype, forward and dequant fn. In-place writes the version cannot see
-    (``.data.copy_``, inference tensors) are not detected: such paths must call ``invalidate``."""
+    """``.data.copy_`` and inference-tensor writes are not detected: such paths must call ``invalidate``."""
     weight, bias = module.weight, module.bias
     return (
         type(module).__dict__.get(_FORWARD_ATTR),
@@ -386,8 +426,7 @@ def _key(module: Any) -> tuple:
 
 
 def invalidate(model: Any) -> int:
-    """Drops every kept weight; returns the count. Required after any in-place GGUF weight rewrite (``.data.copy_``,
-    LoRA bake, inference-tensor write): the key cannot see those."""
+    """Required after any in-place GGUF weight rewrite the key cannot see (``.data.copy_``, LoRA bake)."""
     dropped = 0
     for module in getattr(model, "modules", lambda: ())():
         d = getattr(module, "__dict__", {})
@@ -404,23 +443,101 @@ def invalidate(model: Any) -> int:
     return dropped
 
 
+def release_kept(reason: str, *, refill: bool = True) -> int:
+    """``refill = False`` keeps the cache off until the model is reloaded."""
+    with _GUARDED_LOCK:
+        models = list(_GUARDED)
+    freed = 0
+    for model in models:
+        state = _installed_state(model)
+        if state is None:
+            continue
+        if not refill:
+            with state.lock:
+                state.full = state.refused = True
+        nbytes = kept_bytes(model)
+        if not nbytes:
+            continue
+        invalidate(model)
+        freed += nbytes
+        STATUS.update(state = "pending" if refill else "off", reason = f"released: {reason}")
+        if state.logger is not None:
+            state.logger.info(
+                "diffusion.gguf_dense_cache: released %.1f GiB (%s)%s",
+                nbytes / _GIB,
+                reason,
+                "" if refill else "; off until the model is reloaded",
+            )
+    if freed:
+        _empty_mps_cache()
+    return freed
+
+
+def _empty_mps_cache() -> None:
+    try:
+        import torch
+        if torch.backends.mps.is_available():
+            from .diffusion_vae_oom import _empty_cache
+            _empty_cache(torch.device("mps"))
+    except Exception:  # noqa: BLE001 - the weights are dropped either way
+        pass
+
+
+def release_if_tight(reason: str) -> int:
+    with _GUARDED_LOCK:
+        models = list(_GUARDED)
+    states = [state for state in map(_installed_state, models) if state is not None]
+    return release_kept(reason) if any(state.tight() for state in states) else 0
+
+
+def decode_room_bytes(vae: Any, z: Any) -> int:
+    shape = tuple(int(v) for v in getattr(z, "shape", ()))
+    if len(shape) != 5:
+        return _DECODE_ROOM_BYTES
+    config = getattr(vae, "config", None)
+    space = getattr(vae, "spatial_compression_ratio", None) or getattr(
+        config, "scale_factor_spatial", None
+    )
+    frames = getattr(vae, "temporal_compression_ratio", None) or getattr(
+        config, "scale_factor_temporal", None
+    )
+    space, frames = int(space or 8), int(frames or 4)
+    batch, _, t, height, width = shape
+    voxels = batch * ((t - 1) * frames + 1) * height * width * space * space
+    return int(_DECODE_ROOM_BYTES * max(1.0, voxels / _DECODE_ROOM_VOXELS))
+
+
+def make_room_for_decode(vae: Any, z: Any) -> int:
+    try:
+        if _device_kind(getattr(z, "device", None)) != "mps" or not _GUARDED:
+            return 0
+        free = free_bytes("mps", shared = False)
+        if free is not None and free >= decode_room_bytes(vae, z):
+            return 0
+        return release_kept("the video decode needs the memory")
+    except Exception:  # noqa: BLE001 - the decode has its own out-of-memory ladder
+        return 0
+
+
 def _forward_native(self: Any, inputs: Any) -> Any:
     import torch
 
     stock = type(self).forward_native
     entry = self.__dict__.get(_ENTRY)
     if _thread_compiling() or inputs.requires_grad:
-        # compiled: the graph fuses the dequant itself; autograd: a kept inference tensor cannot be saved for backward
+        # compiled graphs fuse the dequant; autograd cannot save a kept inference tensor for backward
         return stock(self, inputs)
     if entry is not None:
         key, dense, bias = entry
         if key == _key(self) and dense.device == inputs.device:
             COUNTS["hits"] += 1
+            state = self.__dict__.get(_STATE_ATTR)
+            if state is not None and state.guard_due() and state.tight():
+                release_kept("free memory is low", refill = False)
             return torch.nn.functional.linear(inputs, dense, bias)
         self.__dict__.pop(_ENTRY, None)
         stale = self.__dict__.get(_STATE_ATTR)
         if stale is not None:
-            # the stale weight is released, so its bytes no longer count against the cap
             with stale.lock:
                 stale.kept = max(0, stale.kept - _storage_bytes(dense))
     state = self.__dict__.get(_STATE_ATTR)
@@ -499,8 +616,9 @@ def install(
     free: Optional[Callable[[], Optional[int]]] = None,
     reserve: Optional[int] = None,
     offloaded: bool = False,
+    partial: bool = False,
 ) -> int:
-    """Marks ``model``'s GGUF linears to keep their dequantised weight; returns how many. Idempotent."""
+    """``partial``: auto keeps layers one at a time while the reserve holds, not pricing the whole fill first."""
     requested = mode()
     reason = decline_reason(device, requested, offloaded = offloaded)
     if reason is not None:
@@ -515,16 +633,23 @@ def install(
     total = _total_ram_bytes()
     reading = device_memory(device)
     if reading is not None:
-        # kept weights live on the discrete device: price against its memory, not the host's
+        # price against the discrete device's memory, not the host's
         total = reading[1]
     multiplier = footprint_multiplier(device)
+    full_dense = dense_bytes(layers)
+    guard = None
+    if partial and _device_kind(device) == "mps":
+        guard = free or (lambda: free_bytes(device, shared = False))
     state = _State(
+        guard = guard,
         cap = _cap_bytes(),
-        free = free or (lambda: free_bytes(device)),
+        free = free or _FillReader(device),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
-        # auto prices the whole fill at the first forward (the pipeline is placed by then)
-        dense_bytes = dense_bytes(layers) if requested == MODE_AUTO else None,
+        # auto prices the fill at the first forward, when the pipeline is placed
+        dense_bytes = full_dense if requested == MODE_AUTO and not partial else None,
+        target_bytes = full_dense,
+        auto = requested == MODE_AUTO,
         total = total,
         logger = logger,
     )
@@ -535,6 +660,9 @@ def install(
             continue
         module.__dict__[_STATE_ATTR] = state
         module.__dict__[_FORWARD_ATTR] = types.MethodType(_forward_native, module)
+    if guard is not None:
+        with _GUARDED_LOCK:
+            _GUARDED.add(model)
     COUNTS["installs"] += 1
     COUNTS["layers"] += len(layers)
     if logger is not None:
@@ -549,7 +677,6 @@ def install(
 
 
 def dense_bytes(layers: list) -> int:
-    """Bytes the kept weights and biases take once every layer is filled, in each layer's compute dtype."""
     import torch
 
     total = 0
@@ -562,7 +689,6 @@ def dense_bytes(layers: list) -> int:
 
 
 def uninstall(model: Any) -> int:
-    """Drops every kept weight and restores the class forward. Returns how many layers it touched."""
     touched = 0
     for module in getattr(model, "modules", lambda: ())():
         d = getattr(module, "__dict__", {})
@@ -571,6 +697,8 @@ def uninstall(model: Any) -> int:
         for attr in (_ENTRY, _STATE_ATTR, _FORWARD_ATTR, "_unsloth_gguf_dense_declined"):
             d.pop(attr, None)
         touched += 1
+    with _GUARDED_LOCK:
+        _GUARDED.discard(model)
     return touched
 
 
@@ -581,3 +709,73 @@ def kept_bytes(model: Any) -> int:
         if entry is not None:
             total += _storage_bytes(entry[1])
     return total
+
+
+def _installed_state(model: Any) -> Optional[_State]:
+    for module in getattr(model, "modules", lambda: ())():
+        state = getattr(module, "__dict__", {}).get(_STATE_ATTR)
+        if isinstance(state, _State):
+            return state
+    return None
+
+
+def has_installed_cache(model: Any) -> bool:
+    return _installed_state(model) is not None
+
+
+def needs_extra_bytes(model: Any, extra_bytes: int) -> tuple[bool, str]:
+    state = _installed_state(model)
+    extra = int(extra_bytes or 0)
+    if state is None or extra <= 0:
+        return False, ""
+    with state.lock:
+        if state.refused:
+            return False, ""
+        avail = state.free()
+        if avail is None:
+            return False, ""
+        if state.kept > 0:
+            if avail < state.reserve:
+                return (
+                    True,
+                    f"kept GGUF dense cache ({state.kept / _GIB:.1f} GiB) leaves "
+                    f"{avail / _GIB:.1f} GiB free, below the {state.reserve / _GIB:.1f} GiB reserve",
+                )
+            return False, ""
+        if state.full:
+            return False, ""
+        target = state.dense_bytes if state.dense_bytes is not None else state.target_bytes
+        if not target:
+            return False, ""
+        without = plan_fill(
+            target,
+            available = avail,
+            total = state.total,
+            multiplier = state.multiplier,
+            cap = state.cap,
+            reserve = state.reserve,
+        )
+        if without["on"]:
+            return False, ""
+        with_extra = plan_fill(
+            target,
+            available = avail + extra,
+            total = state.total,
+            multiplier = state.multiplier,
+            cap = state.cap,
+            reserve = state.reserve,
+        )
+        if with_extra["on"]:
+            return (
+                True,
+                f"priced GGUF dense cache ({with_extra['priced_bytes'] / _GIB:.1f} GiB + "
+                f"{state.reserve / _GIB:.1f} GiB reserve) fits with {extra / _GIB:.1f} GiB freed "
+                f"({avail / _GIB:.1f} -> {(avail + extra) / _GIB:.1f} GiB available)",
+            )
+        if not state.auto and avail + extra > state.reserve:
+            return (
+                True,
+                f"forced GGUF dense cache gains {extra / _GIB:.1f} GiB above the "
+                f"{state.reserve / _GIB:.1f} GiB reserve",
+            )
+        return False, ""

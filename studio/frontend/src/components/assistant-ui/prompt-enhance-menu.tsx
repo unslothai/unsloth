@@ -22,6 +22,7 @@ import {
   PromptEnhanceError,
   type PromptEnhanceOption,
   enhancePrompt,
+  enhanceTyped,
   orderEnhanceOptions,
   usePromptEnhanceOptions,
   usePromptEnhanceRun,
@@ -41,13 +42,15 @@ import {
 import {
   composerPastes,
   draftWithPastes,
+  isTypedPart,
+  splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { type TranslationKey, translate, useT } from "@/i18n";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
-  ArrowLeft01Icon,
   ArrowShrink02Icon,
   Delete02Icon,
   Edit03Icon,
@@ -59,6 +62,7 @@ import {
   Refresh01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type KeyboardEvent,
@@ -87,24 +91,28 @@ async function runEnhance(
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
+  keepPastes = false,
 ) {
   const before = shown.getState().text;
   const pastes = composerPastes(shown.getState().attachments);
+  const parts = splitInlinePastes(before);
+  const typedOnly =
+    keepPastes &&
+    parts.some(isTypedPart) &&
+    (pastes.length > 0 || parts.some((part) => part.pasted));
   const draft = draftWithPastes(before, pastes);
   if (!draft.trim() || usePromptEnhanceRun.getState().running) return;
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
-  // `own` stays on the starting chat; `shown` follows the open one.
   const target = (): Composer | null => own ?? (sameChat() ? shown : null);
   const controller = new AbortController();
-  // Composer state can trail setText by a few writes; keeping every streamed prefix grows quadratically.
+  // setText lands late; keeping every streamed prefix would grow quadratically.
   const ours = [before];
   const remember = (text: string) => {
     ours.push(text);
     if (ours.length > 8) ours.splice(1, 1);
   };
   let settled = false;
-  // Another writer won: stop and keep its text.
   const write = (text: string) => {
     const composer = target();
     if (!composer) return;
@@ -141,14 +149,16 @@ async function runEnhance(
     cancel: { label: translate("common.cancel"), onClick: () => controller.abort() },
   });
   try {
-    const after = await enhancePrompt(
-      draft,
-      instruction,
-      controller.signal,
-      stream,
-    );
+    const after = typedOnly
+      ? await enhanceTyped(parts, instruction, controller.signal, stream)
+      : await enhancePrompt(
+          draft,
+          instruction,
+          controller.signal,
+          stream,
+        );
     stream(after);
-    const left = settled ? [] : shown.getState().attachments;
+    const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>
       left.some((a) => a.id === paste.id),
     );
@@ -193,7 +203,7 @@ async function runEnhance(
   }
 }
 
-// Radix menus treat letters as typeahead and arrows as navigation; text fields need them.
+// Radix menus take letters as typeahead and arrows as navigation.
 function keepKeys(event: KeyboardEvent) {
   if (event.key !== "Escape") event.stopPropagation();
 }
@@ -246,7 +256,6 @@ export function PromptEnhanceSubmenu({
   inputRef: RefObject<HTMLTextAreaElement | null>;
   disabled: boolean;
   disabledHint?: string;
-  /** Closes the + menu: Enter in a field is not a menu selection. */
   onClose: () => void;
 }) {
   const t = useT();
@@ -277,7 +286,7 @@ export function PromptEnhanceSubmenu({
   const instructionRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const run = (instruction: string, label: string) => {
+  const run = (instruction: string, label: string, keepPastes = false) => {
     setDescribe("");
     const threadId = aui.threads().getState().mainThreadId;
     let own: Composer | null = null;
@@ -291,7 +300,6 @@ export function PromptEnhanceSubmenu({
       own = null;
     }
     const item = aui.threadListItem().getState();
-    // Same slot as thread.tsx's draftKey.
     const queryId =
       !item.remoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
     const shared =
@@ -319,6 +327,7 @@ export function PromptEnhanceSubmenu({
       inputRef.current,
       instruction,
       label,
+      keepPastes,
     );
   };
   const runDescribed = () => {
@@ -343,7 +352,7 @@ export function PromptEnhanceSubmenu({
       <DropdownMenuItem
         key={o.id}
         onSelect={() =>
-          run(o.instruction, t(look?.verb ?? "chatExtras.promptEnhance.enhancing"))
+          run(o.instruction, t(look?.verb ?? "chatExtras.promptEnhance.enhancing"), true)
         }
       >
         <HugeiconsIcon icon={look?.icon ?? SparklesIcon} strokeWidth={2} />
@@ -402,7 +411,7 @@ export function PromptEnhanceSubmenu({
         <span className="relative flex shrink-0 items-center gap-1">
           {o.pinned ? (
             <HugeiconsIcon
-              icon={PinIcon}
+              icon={PinSolidIcon}
               strokeWidth={1.75}
               className="absolute right-0 size-[calc(14px*var(--ui-space-scale,1))] text-muted-foreground transition-opacity group-hover/enhance:opacity-0 group-data-[highlighted]/enhance:opacity-0"
             />
@@ -414,7 +423,7 @@ export function PromptEnhanceSubmenu({
               aria-label={action.labelFor}
               title={action.label}
               className={ROW_ACTION}
-              // Radix selects the row on pointerup when it saw no pointerdown, so stop both.
+              // Radix selects the row on a pointerup without a pointerdown.
               onPointerDown={(event) => event.stopPropagation()}
               onPointerUp={(event) => event.stopPropagation()}
               onClick={(event) => {
@@ -468,7 +477,6 @@ export function PromptEnhanceSubmenu({
     >
       {disabled && disabledHint ? (
         <Tooltip>
-          {/* A disabled row takes no pointer events. */}
           <TooltipTrigger asChild={true}>
             <div>{trigger}</div>
           </TooltipTrigger>
@@ -481,7 +489,6 @@ export function PromptEnhanceSubmenu({
       )}
       <PlusSubContent
         collisionPadding={16}
-        // Two-line rows: rounded rectangles, not the other submenus' pills.
         className="unsloth-plus-menu plus-sub-rect w-[calc(296px*var(--ui-space-scale,1))]"
       >
         {draft ? (
@@ -492,7 +499,7 @@ export function PromptEnhanceSubmenu({
                 setDraft(null);
               }}
             >
-              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+              <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} />
               {t(
                 draft.id
                   ? "chatExtras.promptEnhance.editTitle"

@@ -14,8 +14,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import get_current_subject
-from core.inference import skills
+from auth.authentication import authenticated_via_api_key, get_current_subject
+from core.inference import skill_links, skills
 from routes.skills import router
 from .test_skills import _BOB_ID, _write_skill, isolated_skills, managed_accounts  # noqa: F401
 
@@ -180,12 +180,7 @@ def test_import_takes_skill_md_at_the_top_or_inside_one_folder(isolated_skills, 
         pytest.param(
             _zip(("SKILL.md", _MANIFEST), (_symlink("link.md"), b"/etc")), "symbolic", id = "symlink"
         ),
-        pytest.param(
-            _zip(("one/SKILL.md", _MANIFEST), ("README.md", b"x")),
-            "'README.md' has none",
-            id = "stray-file",
-        ),
-        pytest.param(_zip(("README.md", b"x")), "'README.md' has none", id = "no-manifest"),
+        pytest.param(_zip(("README.md", b"x")), "a skill folder", id = "no-manifest"),
         pytest.param(_zip(), "a skill folder", id = "empty"),
         pytest.param(b"not a zip", "ZIP file", id = "not-a-zip"),
         pytest.param(
@@ -308,8 +303,7 @@ def test_import_refuses_frontmatter_whose_merge_keys_explode(isolated_skills, fr
 
 @pytest.mark.parametrize("frontmatter", [_nested_merges, _wide_merge])
 def test_merge_key_bound_does_not_depend_on_the_pyyaml_version(frontmatter):
-    # PyYAML 6.0.4 de-duplicates repeated merges, so the flattened size alone no longer
-    # shows the expansion; the bound must read the composed nodes.
+    # PyYAML 6.0.4 de-duplicates repeated merges.
     loader = skills._FrontmatterLoader(frontmatter())
     try:
         mappings = [
@@ -460,6 +454,7 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
     assert anonymous.get("/api/skills/packed/export").status_code in (401, 403)
     assert not (home / ".agents").exists()
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {None: (float("inf"), [])})
@@ -473,6 +468,7 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
     assert response.json() == {
         "imported": [],
         "failed": [{"name": "packed", "error": "Skill 'packed' already exists."}],
+        "found": [],
     }
     bad = {"file": ("bad.zip", b"not a zip", "application/zip")}
     assert client.post("/api/skills/import", files = bad).status_code == 400
@@ -487,3 +483,108 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
 
     monkeypatch.setattr(skills_routes, "MAX_SKILL_ARCHIVE_BYTES", 8)
     assert client.post("/api/skills/import", files = upload).status_code == 413
+
+
+_REPOSITORY = _zip(
+    ("repo-main/README.md", b"x"),
+    (_symlink("repo-main/CLAUDE.md"), b"AGENTS.md"),
+    ("repo-main/skills/pdf/SKILL.md", _manifest("pdf")),
+    ("repo-main/skills/pdf/scripts/fill.py", b"print(1)\n"),
+    ("repo-main/skills/pdf/examples/SKILL.md", _manifest("example")),
+    ("repo-main/.claude/skills/review/SKILL.md", _manifest("review")),
+    ("repo-main/skills/bad/SKILL.md", b"nope"),
+)
+
+
+def test_a_downloaded_repository_offers_every_skill_in_it(isolated_skills):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "pdf")
+
+    found = skills.preview_skill_archive(_REPOSITORY, home = home)
+    assert [(r["name"], r["files"], r["scripts"], r["exists"]) for r in found] == [
+        ("bad", 0, 0, False),
+        ("pdf", 2, 1, True),
+        ("review", 0, 0, False),
+    ]
+    only = skills.preview_skill_archive(_REPOSITORY, within = "skills/pdf", home = home)
+    assert [r["name"] for r in only] == ["pdf"]
+    result = skills.import_skill_archive(_REPOSITORY, names = ["review", "gone"], home = home)
+    assert [r["name"] for r in result["imported"]] == ["review"]
+    assert result["failed"] == [{"name": "gone", "error": "Not found in the archive."}]
+    assert skills.import_skill_archive(_manifest("plain"), home = home)["imported"]
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("github.com/acme/skills.git", ("acme", "skills", "HEAD", "")),
+        ("acme/skills", ("acme", "skills", "HEAD", "")),
+        ("https://github.com/a/b/tree/main/skills/pdf", ("a", "b", "main", "skills/pdf")),
+        ("https://github.com/a/b/blob/main/pdf/SKILL.md", ("a", "b", "main", "pdf")),
+        ("https://evil.example/acme/skills", None),
+        ("http://github.com/acme/skills", None),
+        ("https://github.com@evil.example/a/b", None),
+        ("https://github.com/acme", None),
+        ("https://github.com/a/b/tree/main/%2e%2e/x", None),
+        ("https://github.com/a/..%2f..%2fb", None),
+    ],
+)
+def test_only_github_links_name_a_repository_and_folder(url, expected):
+    if expected:
+        assert tuple(skill_links.parse_skill_link(url)) == expected
+    else:
+        with pytest.raises(skills.SkillError):
+            skill_links.parse_skill_link(url)
+
+
+@pytest.mark.parametrize(
+    "path,branch,folder,asked",
+    [
+        ("tree/main/skills/pdf", "main", "skills/pdf", 1),
+        ("tree/feature/new-skill/my-skill", "feature/new-skill", "my-skill", 2),
+        ("blob/feature/x/SKILL.md", "feature/x", "", 2),
+        ("tree/gone/skills", None, None, 2),
+        ("tree/gone/" + "/".join("abcdefghij"), None, None, 6),
+    ],
+)
+def test_a_branch_name_with_slashes_is_told_from_the_folder(
+    monkeypatch, path, branch, folder, asked
+):
+    import httpx
+
+    seen = []
+
+    def answer(request):
+        seen.append(request.url.path)
+        found = branch and request.url.path == f"/a/b/zip/{branch}"
+        return httpx.Response(200, content = b"zip") if found else httpx.Response(404)
+
+    client = httpx.Client(transport = httpx.MockTransport(answer))
+    monkeypatch.setattr(httpx, "stream", client.stream)
+    link = skill_links.parse_skill_link(f"https://github.com/a/b/{path}")
+    if branch:
+        resolved, data = skill_links.download_skill_link(link)
+        assert (resolved.ref, resolved.folder, data) == (branch, folder, b"zip")
+    else:
+        with pytest.raises(skills.SkillError, match = "no public repository or branch"):
+            skill_links.download_skill_link(link)
+    assert len(seen) == asked
+
+
+def test_a_failed_replace_brings_the_old_skill_back(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    old = _write_skill(home, "agents", "pdf", body = "Old")
+    skills.set_skill_enabled("pdf", False, home = home)
+    before = _files(old)
+
+    def replace():
+        return skills.import_skill_archive(_REPOSITORY, names = ["pdf"], replace = True, home = home)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skills, "_install_new_skill", lambda *a, **k: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            replace()
+    assert _files(old) == before
+    assert replace()["imported"][0]["enabled"] is False
+    assert sorted(_files(old)) == ["SKILL.md", "examples/SKILL.md", "scripts/fill.py"]
+    assert [p.name for p in old.parent.iterdir()] == ["pdf"]

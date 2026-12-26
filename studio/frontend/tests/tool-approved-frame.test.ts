@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A call approved in another tab or device: the backend sends tool_approved, and every follower drops
-// its Allow / Deny (and the sidebar's waiting dot) then, instead of at tool_end after the tool has run.
+// Followers must drop Allow / Deny at tool_approved, not at tool_end.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -34,12 +33,11 @@ test("the live stream routes tool_approved off the transcript", () => {
   const src = readSrc("features/chat/api/chat-api.ts");
   assert.match(
     src,
-    /parsed\.type === "tool_approved"\)\s*\) \{\s*yield \{ _toolEvent: parsed \}/,
+    /chunk = normalizeChatGenerationChunkPayload\(parsed\);\s*if \(chunk !== parsed\) \{\s*yield chunk as OpenAIChatChunk;\s*continue;/,
   );
 });
 
-// The adapter's handler runs as written: its block is cut out of chat-adapter.ts and run against the
-// same maps the tool_start branch fills.
+// Runs the tool_approved block cut from chat-adapter.ts as written.
 function liveHandler() {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   const startAt = adapter.indexOf('if (toolEvent.type === "tool_approved") {');

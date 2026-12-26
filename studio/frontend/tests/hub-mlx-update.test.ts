@@ -15,18 +15,16 @@ test("a downloaded MLX copy offers the Update GGUF quants do, written into its o
   const section = read("download-section.tsx");
   for (const [source, pin] of [
     [action, /\.\.\.\(cachePath\s*\? \{ updateCachePath: cachePath \}\s*: \{ downloadDir: null \}\)/],
-    // A finished download invalidates the listing, so the verdict is read again; unknown is no Update.
     [action, /useGgufVariantsCacheVersion\(repoId\)[\s\S]*checking = enabled && online;[\s\S]*return checking && answer\?\.key === key && answer\.stale;/],
-    // That refetch keeps the card and the picked folder; another repo's listing never shows.
     [folders, /\}, \[repoId, hfToken, version, scope\]\);/],
     [folders, /fetched\?\.scope === scope \? fetched\.listing : null/],
-    [folders, /picked\?\.scope === scope \? picked\.quant : listing\.default_variant/],
+    [folders, /picked\?\.scope === scope \? picked\.quant : listing\?\.default_variant/],
     [folders, /fetched\?\.version === version &&\s*online &&\s*chosen\.downloaded === true &&\s*chosen\.update_available === true &&\s*!jobActive &&\s*!runPending &&\s*!isLoadingThisModel &&/],
     [folders, /activeQuant\?\.toLowerCase\(\) !== chosen\.quant\.toLowerCase\(\)/],
     [folders, /variant=\{chosen\.quant\}[\s\S]{0,120}cachePath=\{cachePath\}/],
     [root, /useMlxRootUpdate\(\s*repoId,\s*loadId,\s*checkMlxUpdate && installed && !checkpoint && !isPartial,\s*\)/],
     [root, /mlxRootStale &&\s*!hubPlan &&\s*!downloading &&\s*!repoPeerActive &&\s*!cancelling &&\s*!downloadAction\.starting &&\s*!isActive &&\s*!isLoadingThisModel &&\s*!runPending;/],
-    // A folder-only copy is not installed as a root checkpoint, so its folder load id is never checked.
+    // A folder-only copy is not a root checkpoint, so its load id is never checked.
     [section, /isDownloaded=\{isDownloaded && !foldersOnly\}[\s\S]*checkMlxUpdate=\{isMlx\}\s*loadId=\{loadId\}/],
     [section, /cachePath=\{cachePath\}\s*activeQuant=\{activeQuant\}\s*isLoadingThisModel=\{isLoadingThisModel\}/],
     [read("model-inspector.tsx"), /onRunPrecision=\{precisionRunAction\}\s*loadId=\{model\.loadId\}/],

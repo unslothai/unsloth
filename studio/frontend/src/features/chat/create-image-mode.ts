@@ -3,14 +3,18 @@
 
 import { isExternalModelId } from "./external-providers.ts";
 import type { McpServerConfig } from "./api/mcp-servers-api";
-import type {
-  CatalogGroup,
-  LoadKind,
-} from "../model-picker/components/model-selector/model-catalog";
+import {
+  type CatalogGroup,
+  type LoadKind,
+  pinnedGroupsFor,
+} from "../model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
+import { generatorName } from "./stores/create-image-store.ts";
+import type { ChatImageModel } from "../images/api";
 
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
@@ -29,7 +33,7 @@ export type CreateImageMcpApi = {
   enable: (serverId: string) => Promise<McpServerConfig>;
 };
 
-// Single-flight: two compare panes sending at once would add the row twice.
+// Single-flight: two compare panes would add the row twice.
 let inFlight: Promise<string> | null = null;
 
 export function ensureUnslothToolsServer(
@@ -57,8 +61,7 @@ async function ensureOnce(api: CreateImageMcpApi): Promise<string> {
   return existing.id;
 }
 
-/** Fit mode can evict chat too, so it defers as well. A resident image is replaced
- * now: the tool refuses to switch an existing generator. */
+/** A resident image model is replaced now: the tool refuses to switch generators. */
 export function deferImageLoadToTurn(
   checkpoint: string | null | undefined,
   replacingImage: boolean,
@@ -77,9 +80,6 @@ export function deferImageLoadToTurn(
   );
 }
 
-/** The media tools a Create image turn sends. The MCP path brings its own generate_image and a turn
- * with no image model is text only, so both drop the built-in one; the swap path adds it before the
- * image model is resident. A resident video model's generate_video always stays. */
 export function createImageTurnTools(
   resident: readonly string[],
   turn: { serverId: string | null; modelMissing: boolean; generator: string | null },
@@ -89,8 +89,6 @@ export function createImageTurnTools(
   return [...resident];
 }
 
-/** Names the picked generator so the swap can load it; the chat model still decides whether to
- * call generate_image (never a forced tool_choice), like Gemini's image mode. */
 export function withLocalCreateImage<
   T extends {
     enable_tools?: boolean | null;
@@ -112,20 +110,42 @@ export type ImageModelChoice = {
   format: "gguf" | "checkpoint";
   kind: LoadKind;
   filename?: string;
+  displayRepoId?: string;
+  localLoaded?: boolean;
 };
+
+export function deviceModelChoices(
+  models: readonly ChatImageModel[],
+  catalog: readonly CatalogGroup[],
+): ImageModelChoice[] {
+  const catalogIds = new Set(
+    catalog.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
+  );
+  return models
+    .filter((model) => !model.repo_id || !catalogIds.has(model.repo_id.toLowerCase()))
+    .map((model) => ({
+      repoId: model.model_path,
+      name: model.name.split("/").pop() || model.name,
+      tags: model.quant ? [model.quant] : [],
+      description: generatorName(model.repo_id ?? model.model_path, model.gguf_filename),
+      format: model.model_kind === "gguf" ? "gguf" : "checkpoint",
+      kind: model.model_kind,
+      filename: model.gguf_filename ?? undefined,
+      displayRepoId: model.repo_id ?? undefined,
+      localLoaded: model.loaded,
+    }));
+}
 
 export function imageModelChoices(
   catalog: readonly CatalogGroup[],
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
+  host: HostClass = "unknown",
 ): ImageModelChoice[] {
-  const groups = [
-    ...catalog.filter((g) => g.pinToTop),
-    ...catalog.filter((g) => !g.pinToTop),
-  ];
+  const pinned = pinnedGroupsFor(catalog, host);
+  const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
-    // Edit-only models need an input image a chat prompt never carries.
     if (
       group.scope !== "image" ||
       !group.description.startsWith("Text-to-image")
@@ -139,8 +159,7 @@ export function imageModelChoices(
         name: row?.name ?? group.displayName,
         tags: row?.tags ?? [],
         description: group.description,
-        // The artifact's own count, as the Images selector reads it (curatedTotalParamsFor): a GGUF's
-        // quantized transformer is not its group's full pipeline.
+        // The artifact's own count: a GGUF's quantized transformer is not its group's full pipeline.
         totalParams: artifact.totalParams,
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
@@ -155,7 +174,8 @@ export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
-  const has = (c: ImageModelChoice) => downloaded.has(c.repoId.toLowerCase());
+  const has = (c: ImageModelChoice) =>
+    c.localLoaded !== undefined || downloaded.has(c.repoId.toLowerCase());
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),
@@ -192,8 +212,4 @@ export function imageQuantRows(
         ]
       : [],
   );
-}
-
-export function stagingBytes(entries: readonly { bytes: number }[]): number {
-  return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
 }

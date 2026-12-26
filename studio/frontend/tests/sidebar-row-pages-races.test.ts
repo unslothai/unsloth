@@ -7,6 +7,7 @@ import type * as RowPagesModule from "../src/features/chat/hooks/use-sidebar-row
 import { RowPager } from "../src/features/chat/utils/sidebar-row-pager.ts";
 import * as rowQuery from "../src/features/chat/utils/sidebar-row-query.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 type Row = { id: string; projectId?: string | null; updatedAt: number };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -119,7 +120,7 @@ function hookHarness(fetchSidebarRows: (request: { limit: number; cursor: string
     at = 0;
     return mod.useSidebarRowPages(slots as never, true).lists.recents;
   };
-  return { render };
+  return { render, onSidebarRowsDrawn: mod.onSidebarRowsDrawn };
 }
 
 function sidebarRows(ids: string[]) {
@@ -132,6 +133,26 @@ function sidebarRows(ids: string[]) {
     updatedAt: 0,
   }));
 }
+
+test("an empty first page can recover from the sidebar without a history event", async () => {
+  let attempts = 0;
+  const { render } = hookHarness(async () => {
+    if (++attempts === 1) throw new TypeError("Failed to fetch");
+    return offsetPage(sidebarRows(["saved"]), 20, null);
+  });
+  render();
+  await tick();
+  const failed = render();
+  assert.ok(failed.error);
+  assert.equal(failed.hasMore, false);
+  await failed.retry();
+  assert.equal(render().error, null);
+  assert.deepEqual(render().rows.map((row) => row.id), ["saved"]);
+  const sidebar = readSrc("components/app-sidebar.tsx");
+  assert.ok(sidebar.includes("renderChatListStatus(recentsPages)"));
+  assert.ok(sidebar.includes("onClick={pages.retry}"));
+  assert.ok(sidebar.includes("onClick={retryProjects}"));
+});
 
 test("a history change during a list's first load is not lost", async () => {
   let server = ["old"];
@@ -200,3 +221,26 @@ test("Select All's full read rejects when a page fails, so no partial list is ta
   await new Promise((resolve) => setTimeout(resolve, 10));
   await assert.rejects(render().loadAll());
 });
+
+for (const outcome of ["answers", "fails"]) {
+  test(`a reload waits for the sidebar's lists, until the read ${outcome}`, async () => {
+    let settle = () => {};
+    const gate = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const { render, onSidebarRowsDrawn } = hookHarness(async () => {
+      await gate;
+      if (outcome === "fails") throw new Error("offline");
+      return offsetPage(sidebarRows(["saved"]), 20, null);
+    });
+    render();
+    const calls: string[] = [];
+    onSidebarRowsDrawn(() => calls.push("shown"));
+    onSidebarRowsDrawn(() => calls.push("cancelled"))();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(calls, []);
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(calls, ["shown"]);
+  });
+}

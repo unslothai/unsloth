@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Runs the embedded NVIDIA probe against a fake NVML/CUDA library; text parity misses shared defects."""
+"""Fake libraries exercise the embedded probe; text parity misses shared defects."""
 
 from __future__ import annotations
 
@@ -77,8 +77,6 @@ def _run(
     hints = ("", ""),
     loaded = None,
 ) -> str:
-    """Execute the probe with ctypes.CDLL replaced, and return what it wrote to stdout."""
-
     def fake_cdll(name):
         if loaded is not None:
             loaded.append(name)
@@ -116,8 +114,6 @@ def _nvml(
     bad_cap = -1,
     init = 0,
 ):
-    """A fake libnvidia-ml. bad_handle / bad_cap make that device index fail."""
-
     def get_handle(index, out):
         if index == bad_handle:
             return 999
@@ -249,7 +245,6 @@ def test_the_capability_attributes_are_75_and_76():
 
 @POSIX_ONLY
 def test_the_output_matches_what_the_powershell_side_parses():
-    """Get-NvidiaLibraryInventory splits on ';' and wants exactly four fields."""
     parts = _run({LINUX_NVML: _nvml()}).split(";")
     assert len(parts) == 4
     assert parts[0] in ("nvml", "cuda")
@@ -277,7 +272,7 @@ def test_windows_loads_only_the_driver_paths_it_is_handed(monkeypatch):
 
 
 def test_a_cuda_stand_in_beside_python_is_not_an_nvidia_gpu(monkeypatch):
-    # ZLUDA ships nvcuda.dll and nvml.dll on AMD hosts; with no System32 driver, report nothing.
+    # ZLUDA ships nvcuda.dll and nvml.dll on AMD hosts.
     order: list[str] = []
     stand_in = {"nvml.dll": _nvml(), "nvcuda.dll": _cuda()}
     assert _run_windows(monkeypatch, stand_in, (SYSTEM32_NVML, SYSTEM32_CUDA), order) == ""

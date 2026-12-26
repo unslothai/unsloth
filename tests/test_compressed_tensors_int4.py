@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Packed INT4/INT8 decode kernels must match compressed-tensors' own decompress bit for bit."""
 
@@ -311,9 +301,7 @@ def _repacked_linear():
 @needs_gpu
 @needs_ct
 def test_weight_property_traces_without_a_graph_break():
-    """PEFT's LoRA forward reads base_layer.weight inside Unsloth's compiled block, under the gradient
-    checkpoint's higher-order op. The property read the packed parameter's __dict__, which Dynamo cannot put in
-    that subgraph: one graph break per LoRA layer (compressed-tensors QLoRA, transformers 5.x)."""
+    """Dynamo can't put a parameter __dict__ read inside checkpoint's higher-order op."""
     import torch.utils.checkpoint as cp
     from torch._dynamo.utils import counters
 
@@ -784,6 +772,100 @@ def test_a_mixed_packed_layout_refuses_a_full_save():
         model.save_pretrained("out")
     layer.__class__ = nn.Linear  # what a LoRA merge's densify leaves behind
     assert model.save_pretrained("out") == "saved"
+
+
+def test_dora_reads_the_dequantized_weight_of_a_packed_linear(monkeypatch):
+    from torch import nn
+    import peft
+    from peft.tuners.lora import dora as peft_dora
+    from peft.utils import integrations as peft_integrations
+    from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
+
+    torch.manual_seed(0)
+    dense = torch.randn(32, 64, dtype = torch.bfloat16)
+    monkeypatch.setattr(Int4PackedLinear, "dequantize_weight", lambda self, dtype = None: dense)
+    layer = Int4PackedLinear.__new__(Int4PackedLinear)
+    nn.Module.__init__(layer)
+    layer.in_features, layer.out_features = 64, 32
+    packed = nn.Parameter(torch.zeros(32, 8, dtype = torch.int32), requires_grad = False)
+    packed.quant_state = object()
+    layer.register_parameter("weight_packed", packed)
+    layer.register_parameter("bias", None)
+    for owner in (peft_integrations, peft_dora):
+        assert torch.equal(owner.dequantize_module_weight(layer), dense)
+        plain = nn.Linear(64, 32, bias = False)
+        assert owner.dequantize_module_weight(plain) is plain.weight
+
+    net = nn.Sequential(layer)
+    cfg = peft.LoraConfig(
+        r = 4, lora_alpha = 8, use_dora = True, target_modules = ["0"], init_lora_weights = False
+    )
+    lora = peft.get_peft_model(net, cfg).base_model.model[0]
+    A = lora.lora_A["default"].weight.float()
+    B = lora.lora_B["default"].weight.float()
+    expected = (dense.float() + lora.scaling["default"] * (B @ A)).norm(p = 2, dim = 1)
+    magnitude = lora.lora_magnitude_vector["default"].weight
+    torch.testing.assert_close(magnitude.float(), expected, msg = lambda m: f"DoRA magnitude: {m}")
+
+
+@needs_gpu
+@pytest.mark.skipif(
+    not (HAS_CT and HAS_CONVERTERS), reason = "needs compressed-tensors and the transformers 5 loader"
+)
+@pytest.mark.usefixtures("restore_llama_patches")
+def test_packed_route_dora_matches_the_dequantized_checkpoint(tmp_path, monkeypatch):
+    from unsloth import FastLanguageModel
+    from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
+    from test_compressed_tensors_bnb import _tokenizer_free_load, _write_tiny_packed_llama
+
+    monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_INT4", "packed")
+    packed_dir, bf16_dir = _write_tiny_packed_llama(str(tmp_path), asymmetric = True)
+    for d in (packed_dir, bf16_dir):
+        _tokenizer_free_load(d, str(tmp_path))
+    targets = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    kw = dict(max_seq_length = 64, dtype = torch.bfloat16)
+    lora = dict(r = 4, lora_alpha = 8, target_modules = targets, use_dora = True, random_state = 0)
+    packed, _ = FastLanguageModel.from_pretrained(packed_dir, load_in_4bit = True, **kw)
+    assert sum(isinstance(m, Int4PackedLinear) for m in packed.modules()) == 14
+    packed = FastLanguageModel.get_peft_model(packed, **lora)
+    dense, _ = FastLanguageModel.from_pretrained(
+        bf16_dir, load_in_4bit = False, load_in_16bit = True, **kw
+    )
+    dense = FastLanguageModel.get_peft_model(dense, **lora)
+    adapters = {n: p for n, p in dense.named_parameters() if p.requires_grad}
+    n_magnitude = 0
+    with torch.no_grad():
+        for name, layer in packed.named_modules():
+            base = getattr(layer, "base_layer", None)
+            if isinstance(base, Int4PackedLinear) and hasattr(layer, "lora_magnitude_vector"):
+                # lora_B starts at zero, so the magnitude is the row norm of the dequantized weight.
+                expected = base.dequantize_weight().float().norm(p = 2, dim = 1)
+                got = layer.lora_magnitude_vector["default"].weight.float()
+                torch.testing.assert_close(
+                    got, expected, rtol = 2e-3, atol = 1e-5, msg = lambda m: f"{name}: {m}"
+                )
+                n_magnitude += 1
+        for name, p in packed.named_parameters():
+            if not p.requires_grad:
+                continue
+            if "lora_B" in name:
+                p.normal_(std = 0.02)
+            adapters[name].copy_(p)
+    assert n_magnitude == 14, n_magnitude
+    ids = torch.randint(0, 256, (2, 16), device = "cuda:0")
+    packed.train()
+    dense.train()
+    loss_p = packed(input_ids = ids, labels = ids).loss
+    loss_d = dense(input_ids = ids, labels = ids).loss
+    loss_p.backward()
+    loss_d.backward()
+    torch.testing.assert_close(loss_p.float(), loss_d.float(), rtol = 1e-2, atol = 1e-2)
+    for name, p in packed.named_parameters():
+        if p.requires_grad and ("lora_B" in name or "lora_magnitude_vector" in name):
+            g, ref = p.grad.float(), adapters[name].grad.float()
+            assert torch.isfinite(g).all() and g.abs().sum() > 0, name
+            cos = torch.nn.functional.cosine_similarity(g.flatten(), ref.flatten(), dim = 0)
+            assert cos > 0.99, (name, float(cos))
 
 
 @needs_gpu

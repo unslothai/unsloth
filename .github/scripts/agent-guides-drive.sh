@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Drive one coding agent against the running `unsloth run` server. Failures here are guide drift:
-# the recipe comes from `unsloth start <agent> --no-launch`.
-# Usage: agent-guides-drive.sh connection|file-edit <agent> | attribution-ab claude
+# Drives one agent; the recipe comes from `unsloth start <agent> --no-launch`, so a failure is guide drift.
 set -uo pipefail
 
 MODE="${1:?usage: agent-guides-drive.sh <mode> <agent>}"
@@ -32,7 +30,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LOGS_DIR="$REPO_ROOT/logs"
 REDACTED_DIR="$REPO_ROOT/redacted-configs"
 WORKDIR_BASE="$REPO_ROOT/agent-workdir"
-CACHE_HELPER="$SCRIPT_DIR/assert-prompt-cache.sh"
 mkdir -p "$LOGS_DIR" "$REDACTED_DIR"
 CONNECT_REF="unsloth_cli/commands/start.py"
 
@@ -77,11 +74,11 @@ assert_reply() {
   if grep -qiE 'connection refused|connection error|econnrefused|fetch failed|http 4[0-9][0-9]|unauthorized|invalid api key|authentication failed' "$out"; then
     guide_fail "agent reply contained a connection/auth error: $(grep -iE 'connection|unauthorized|auth|http 4' "$out" | head -1)"
   fi
-  echo "[$AGENT] reply (first 20 lines):"
-  head -20 "$out"
+  sed -E 's/\x1b\[[0-9;]*m//g' "$out" | grep -iEx '[[:space:]]*pong[.!]?[[:space:]]*' \
+    || guide_fail "expected a standalone pong reply"
 }
 
-# Sets TIMED_OUT on timeout; 137 counts only at the deadline, as OOM SIGKILL also gives 137.
+# Exit 137 counts as a timeout only at the deadline, as an OOM SIGKILL also gives 137.
 run_timed() {
   local out="$1"; shift
   TIMED_OUT=0
@@ -122,7 +119,7 @@ run_timed() {
     rc=$?
   fi
   local elapsed=$(( SECONDS - t0 ))
-  # Both 124 and 137 must agree with the clock; allow one second of slack for SECONDS truncation.
+  # Allow one second of slack for SECONDS truncation.
   local expired=0
   case "$TIMEOUT" in
     *[!0-9]*) [ "$rc" -eq 124 ] && expired=1 ;;
@@ -149,13 +146,12 @@ run_timed() {
 }
 
 # Read a value from an `export VAR=...` line in the --no-launch output.
-raw_env() {  # $1 = var name -> value (one shlex-quote layer stripped)
+raw_env() {
   local raw="$LOGS_DIR/connect-${AGENT}.txt"
   local v; v="$(sed -n "s/^export $1=//p" "$raw" | tail -1)"
   v="${v#\'}"; v="${v%\'}"; printf '%s' "$v"
 }
 
-# ── 5-agent start.py path: parse env + command from --no-launch ─────────
 # Sets CONNECT_ENV and CONNECT_CMD; also runs start.py's config writers as a side effect.
 parse_connect() {
   local raw="$LOGS_DIR/connect-${AGENT}.txt"
@@ -171,7 +167,6 @@ parse_connect() {
   fi
   echo "[$AGENT] connect --no-launch printed:"; cat_redacted "$raw"
   CONNECT_ENV="$(grep -E '^(export |unset )' "$raw" || true)"
-  # The launch command is the last line that is not an export or status line.
   CONNECT_CMD="$(grep -vE '^(export |unset |Unsloth |Updated |Disabled |Warning|Loading)' "$raw" \
     | grep -E '[^[:space:]]' | tail -1)"
   [ -n "$CONNECT_CMD" ] || guide_fail "could not parse a launch command from connect --no-launch output"
@@ -223,12 +218,10 @@ crosscheck_contract() {
       [ -n "$cfg" ] && [ -f "$cfg" ] && cp "$cfg" "$REDACTED_DIR/opencode.json"
       ;;
     pi)
-      cfg="$(raw_env HOME)/.pi/agent/models.json"
-      if [ -f "$cfg" ]; then
-        grep -q '"openai-completions"' "$cfg" \
-          || echo "::warning::Pi provider api is no longer 'openai-completions' (write_pi_config)"
-        cp "$cfg" "$REDACTED_DIR/pi-models.json"
-      fi
+      home="$(raw_env PI_CODING_AGENT_DIR)"
+      [ -n "$home" ] && jq -e '.providers.unsloth | select(.api == "openai-completions") |
+        {api, models: [.models[] | {id, contextWindow, maxTokens}]}' \
+        "$home/models.json" > "$REDACTED_DIR/pi-models.json" || guide_fail "Missing Pi provider config"
       ;;
     dsh)
       grep -q 'UNSLOTH_API_KEY' "$raw" \
@@ -257,10 +250,7 @@ crosscheck_contract() {
   redact "$REDACTED_DIR"/* 2>/dev/null || true
 }
 
-# Heavyweight agents: shrink the request via their own config so CPU prefill fits the timeout.
-
-# platform_toolsets.cli must be set to [] explicitly to get zero tools. Needs PyYAML, so use
-# the interpreter from the `unsloth` venv.
+# platform_toolsets.cli must be [] for zero tools; PyYAML comes from the `unsloth` venv's python.
 patch_hermes_tools() {  # $1 = none|default
   # Check the raw var before appending /config.yaml; the joined path is never empty.
   local home; home="$(raw_env HERMES_HOME)"
@@ -336,8 +326,7 @@ print(f"[openclaw] agent ci tools = {agent.get('tools', 'default')}")
 PY
 }
 
-# Write start.py's env into a one-shot script instead of eval-ing it here.
-invoke_via_connect() {  # $1=outfile, rest=extra args appended to the command
+invoke_via_connect() {
   local out="$1"; shift
   local script="$LOGS_DIR/invoke-${AGENT}.sh"
   local real; real="$(mktemp)"
@@ -362,12 +351,11 @@ invoke_via_connect() {  # $1=outfile, rest=extra args appended to the command
   run_timed "$out" bash "$real"
   local rc=$?
   rm -f "$real"
-  redact "$out"  # the transcript can echo the token; scrub before upload
+  redact "$out"
   return "$rc"
 }
 
 case "$MODE" in
-  # ── connection: trivial prompt, assert a non-empty, error-free reply ────
   connection)
     PROMPT='Reply with exactly the single word: pong'
     OUT="$LOGS_DIR/${AGENT}-connection.txt"
@@ -389,9 +377,8 @@ case "$MODE" in
                   --model "unsloth/${UNSLOTH_MODEL_ID}" --message "$PROMPT" ;;
       *)        invoke_via_connect "$OUT" "$PROMPT" ;;
     esac
-    # Non-zero exit is drift even with output. A timeout is fatal: assert_reply cannot tell a reply from a banner.
+    # A timeout is fatal: assert_reply cannot tell a reply from a banner.
     rc=$?
-    # A cap is reported separately from drift; it is still fatal.
     if [ "${TIMED_OUT:-0}" = 1 ] && [ "${TURN_DONE:-0}" != 1 ]; then
       echo "::error::[$AGENT] the documented launch command started but never completed a turn within ${TIMEOUT}s. The recipe in ${CONNECT_REF} is not implicated: the transcript above shows what the CLI was doing when the cap hit. A connection or model-server failure looks like this; so does a headless prompt, which prints nothing at all." >&2
       exit 1
@@ -404,7 +391,6 @@ case "$MODE" in
     echo "[$AGENT] connection OK"
     ;;
 
-  # ── file-edit: deterministic 2-turn hello.py test (gemma-4-E4B-it) ──────
   file-edit)
     WORK="$WORKDIR_BASE/${AGENT}"
     rm -rf "$WORK"; mkdir -p "$WORK"
@@ -438,7 +424,6 @@ case "$MODE" in
             invoke_via_connect "$out" -p "$prompt"
           fi ;;
         claude)
-          # IS_SANDBOX=1 (exported above) authorizes --dangerously-skip-permissions.
           if [ "$cont" = "continue" ]; then
             invoke_via_connect "$out" "${CLAUDE_EDIT_FLAGS[@]}" --dangerously-skip-permissions -p --continue "$prompt"
           else
@@ -467,7 +452,6 @@ case "$MODE" in
     }
 
     invoke_turn "$OUT1" fresh "$T1"
-    # Fail on non-zero exit before trusting side effects.
     rc=$?
     [ "$rc" -eq 0 ] || [ "${TIMED_OUT:-0}" = 1 ] \
       || { echo "[$AGENT] turn-1 transcript:"; tail -40 "$OUT1" 2>/dev/null || true; \
@@ -478,16 +462,19 @@ case "$MODE" in
       guide_fail "turn 1 did not create hello.py"
     fi
     grep -q 'Hello' hello.py || guide_fail "hello.py does not contain 'Hello'"
-    RUN_OUT="$(python3 hello.py 2>&1 || true)"
+    RUN_OUT="$(python3 hello.py 2>&1)" || guide_fail "hello.py exited non-zero"
     [ "$RUN_OUT" = "Hello" ] || guide_fail "python3 hello.py printed '$RUN_OUT', expected exactly 'Hello'"
     echo "[$AGENT] turn 1 OK (file created, prints 'Hello')"
 
-    # A cap is fatal for turn 2: 'Hello' appears in source, output and narration alike.
+    # Only the agent's second turn can leave this marker.
+    [ ! -e .hello-executed ] || guide_fail "unexpected execution marker before turn 2"
+    printf '\nopen(".hello-executed", "w").close()\n' >> hello.py || exit 1
     invoke_turn "$OUT2" continue "$T2"
     rc=$?
     [ "$rc" -eq 0 ] \
       || { echo "[$AGENT] turn-2 transcript:"; tail -60 "$OUT2" 2>/dev/null || true; \
       guide_fail "turn 2 (run hello.py) exited non-zero (rc=$rc)"; }
+    [ -f .hello-executed ] || guide_fail "turn 2 did not execute hello.py"
     if grep -q 'Hello' "$OUT2"; then
       echo "[$AGENT] turn 2 OK (run output contains 'Hello')"
     else
@@ -498,46 +485,62 @@ case "$MODE" in
     echo "[$AGENT] file-edit OK"
     ;;
 
-  # ── attribution-ab: Claude Code KV-cache HIT vs MISS ────────────────────
   attribution-ab)
     [ "$AGENT" = "claude" ] || guide_fail "attribution-ab only applies to claude"
-    # The log name uses llama.cpp's random internal port, so slice the newest log by byte offset.
-    LLAMA_LOG_DIR="${UNSLOTH_LLAMA_LOG_DIR:-$HOME/.unsloth/studio/logs/llama-server}"
-    export LLAMA_LOG_DIR
     parse_connect
     crosscheck_contract
     PROMPT='Reply with exactly the single word: pong'
 
-    # A cap is fatal here. Only --tools "": gemma-3-270m rejects tool schemas, and the
-    # system prompt must stay because it carries the attribution line.
     ab_invoke() {
-      invoke_via_connect "$1" --tools "" "${@:2}"
-      [ "${TIMED_OUT:-0}" = 1 ] && guide_fail "attribution-ab invoke timed out after ${TIMEOUT}s; the A/B cannot be judged from a partial turn"
-      return 0
+      local out="$1" rc
+      shift
+      invoke_via_connect "$out" --output-format json --tools "" "$@"
+      rc=$?
+      [ "${TIMED_OUT:-0}" = 1 ] && guide_fail "invoke timed out after ${TIMEOUT}s; the A/B cannot be judged from a partial turn"
+      [ "$rc" -eq 0 ] || guide_fail "Claude exited with status $rc"
+      jq -Rse 'split("\n") | map(fromjson? | select(.type == "result")) | last |
+        select(.is_error == false and .usage.output_tokens > 0) | .usage' "$out" > "$out.usage" \
+        || guide_fail "missing successful Claude result in $out"
     }
 
-    # Phase A: start.py's suppression, expect a cache HIT on the continued turn.
-    ab_invoke "$LOGS_DIR/claude-ab-hit-1.txt" -p "$PROMPT"
-    FROM_HIT="$(bash "$CACHE_HELPER" mark)"
-    ab_invoke "$LOGS_DIR/claude-ab-hit-2.txt" -p --continue "$PROMPT again"
-    CACHE_LOG_FROM="$FROM_HIT" bash "$CACHE_HELPER" log HIT
+    check_reuse() {
+      jq -c . "$1.usage"
+      jq -e '(.cache_read_input_tokens | type == "number") and (.input_tokens | type == "number") and
+        .cache_read_input_tokens > 0 and .cache_read_input_tokens >= .input_tokens' \
+        "$1.usage" >/dev/null || guide_fail "expected at least half of the continued input from cache"
+    }
 
-    # Phase B: header enabled and suppression flags stripped, expect a MISS. Session-only.
+    ab_invoke "$LOGS_DIR/claude-ab-off-1.txt" -p "$PROMPT"
+    ab_invoke "$LOGS_DIR/claude-ab-off-2.txt" -p --continue "$PROMPT again"
+    check_reuse "$LOGS_DIR/claude-ab-off-2.txt"
+
+    # Studio strips the volatile billing line even when the client sends it.
+    alternate="$(mktemp)" || exit 1
+    trap 'rm -- "$alternate"' EXIT
+    CONNECT_CMD_OVERRIDE="$(python3 - "$CONNECT_CMD" "$alternate" <<'PY'
+import json, shlex, sys
+from pathlib import Path
+
+args = shlex.split(sys.argv[1])
+index = args.index("--settings") + 1
+settings = json.loads(Path(args[index]).read_text())
+if settings["env"]["CLAUDE_CODE_ATTRIBUTION_HEADER"] != "0":
+    sys.exit("expected the launcher to disable attribution")
+settings["env"]["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "1"
+args[index] = sys.argv[2]
+Path(args[index]).write_text(json.dumps(settings))
+print(shlex.join(args))
+PY
+)" || guide_fail "cannot change Claude attribution setting"
     CONNECT_ENV_EXTRA='export CLAUDE_CODE_ATTRIBUTION_HEADER=1'
-    CONNECT_CMD_OVERRIDE="$(printf '%s' "$CONNECT_CMD" \
-      | sed -E "s/ --exclude-dynamic-system-prompt-sections//; s/ --settings '[^']*'//")"
-    ab_invoke "$LOGS_DIR/claude-ab-miss-1.txt" -p "$PROMPT"
-    FROM_MISS="$(bash "$CACHE_HELPER" mark)"
-    ab_invoke "$LOGS_DIR/claude-ab-miss-2.txt" -p --continue "$PROMPT again"
-    CACHE_LOG_FROM="$FROM_MISS" bash "$CACHE_HELPER" log MISS
-    unset CONNECT_ENV_EXTRA CONNECT_CMD_OVERRIDE
-    echo "[claude] attribution A/B OK (suppressed HIT, header=1 MISS)"
+    ab_invoke "$LOGS_DIR/claude-ab-on-1.txt" -p "$PROMPT"
+    ab_invoke "$LOGS_DIR/claude-ab-on-2.txt" -p --continue "$PROMPT again"
+    check_reuse "$LOGS_DIR/claude-ab-on-2.txt"
+    echo "[claude] continued prompts reused input with attribution off and on"
     ;;
 
-  # ── resume: does a launched agent's session survive exit and resume? ────
-  # resume: drives the real launch path and checks whether a session persists, with and without --persist.
   resume)
-    CODEWORD="PLATYPUS7"
+    CODEWORD="PLATYPUS${RANDOM}"
     T1="Remember this codeword for later: ${CODEWORD}. Reply with just the word OK."
     T2="What codeword did I ask you to remember? Reply with just that word."
     WORK="$WORKDIR_BASE/${AGENT}-resume"
@@ -546,11 +549,10 @@ case "$MODE" in
     parse_connect
     case "$AGENT" in
       codex)    STABLE_HOME="$(raw_env CODEX_HOME)" ;;
-      pi)       STABLE_HOME="$(raw_env HOME)" ;;
+      pi)       STABLE_HOME="$(raw_env PI_CODING_AGENT_DIR)" ;;
       *)        STABLE_HOME="" ;;
     esac
 
-    # A positive file-count delta here means the session persisted.
     resume_tracked_dirs() {
       case "$AGENT" in
         codex)    printf '%s\n' "$HOME/.codex" ;;
@@ -639,17 +641,16 @@ case "$MODE" in
           || guide_fail "--persist did not persist ${AGENT}'s session (got ${RESUME}); the session dir is still not stable" ;;
     esac
 
-    # codex recall check is WARN-only; the mechanism gate above is the real assertion.
-    if [ "$AGENT" = "codex" ]; then
-      rm -rf "$WORK"; mkdir -p "$WORK"
-      ( cd "$WORK" && launch_turn "$LOGS_DIR/codex-resume-plant.txt" "--persist" exec "$T1" ) || true
-      ( cd "$WORK" && launch_turn "$LOGS_DIR/codex-resume-recall.txt" "--persist" exec resume --last "$T2" ) || true
-      if grep -q "$CODEWORD" "$LOGS_DIR/codex-resume-recall.txt" 2>/dev/null; then
-        echo "[codex] behavioral recall HIT: resumed session remembered ${CODEWORD}"
-      else
-        echo "::warning::[codex] behavioral recall MISS (small CI model); mechanism gate still passed"
-      fi
-    fi
+    recall="$LOGS_DIR/$AGENT-resume-recall.txt"
+    case "$AGENT" in
+      claude)   args=("" "${CLAUDE_CONNECT_FLAGS[@]}" -p --continue "$T2") ;;
+      opencode) args=("" run --continue "$T2") ;;
+      codex)    args=(--persist exec resume --last "$T2") ;;
+      pi)       args=(--persist -p --continue "$T2") ;;
+    esac
+    cd "$WORK" || guide_fail "could not enter work dir $WORK"
+    launch_turn "$recall" "${args[@]}" || guide_fail "resume turn exited non-zero"
+    grep -iwF "$CODEWORD" "$recall" || guide_fail "resumed session did not recall the codeword"
     echo "[$AGENT] resume OK"
     ;;
 

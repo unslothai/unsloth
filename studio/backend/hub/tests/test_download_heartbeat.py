@@ -8,6 +8,7 @@ import time
 from hub.services import download_lifecycle
 from hub.utils import download_heartbeat, download_registry
 from hub.workers import hf_download
+from utils import hf_xet_fallback
 
 VERDICT = "Download appears stalled (xet transport) -- no progress for 30s"
 
@@ -82,7 +83,7 @@ def test_a_verdict_is_overruled_while_the_worker_still_receives(monkeypatch, tmp
     assert not proc.killed
     assert stalled == []
     assert len(started) == 2
-    _age(beat, download_lifecycle._XET_DATA_PATIENCE + 1)
+    _age(beat, hf_xet_fallback.XET_DATA_PATIENCE + 1)
     started[1][0](VERDICT)
     assert proc.killed
     assert stalled == [VERDICT]
@@ -105,7 +106,7 @@ def test_a_short_silence_after_data_does_not_throw_the_partial_away(monkeypatch,
     assert stalled == []
     assert len(started) == 3
     assert "last data 120s ago, waiting up to 300s" in caplog.text
-    _age(beat, download_lifecycle._XET_DATA_PATIENCE + 1)
+    _age(beat, hf_xet_fallback.XET_DATA_PATIENCE + 1)
     started[2][0](VERDICT)
     assert proc.killed
     assert stalled == [VERDICT]

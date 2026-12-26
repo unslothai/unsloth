@@ -124,10 +124,7 @@ def _routed_top_k(module, parent, default_top_k):
 
 
 def _stacked_projections(model):
-    """(module, parameter, per token size) for matmul weights held outside a linear leaf: fused 3-D expert
-    stacks (`gate_up_proj` [E, out, in]: each token runs top_k of the E slices; shared stacks run them all)
-    and routers that keep a raw 2-D `weight` beside their `top_k`. Floating weights only: packed
-    quantized stacks are left out."""
+    """Matmul weights outside linear leaves; packed quantized stacks are left out."""
     config = _text_config(_model_config(model))
     # Gemma 4 names its routed count top_k_experts.
     default_top_k = _int_attr(config, ("num_experts_per_tok", "top_k_experts"))
@@ -234,8 +231,7 @@ def _non_text_leaves(model):
 
 
 def _post_pooling_leaves(model):
-    """ids of a SentenceTransformer's modules after the transformer (Pooling, Dense, Normalize):
-    they run once per sequence, not per token, so they are left out (negligible per sequence)."""
+    """Ids of modules after the transformer (Pooling, Dense, Normalize): they run once per sequence, not per token."""
     if not isinstance(model, torch.nn.Sequential) or len(model) < 2:
         return set()
     if getattr(model[0], "auto_model", None) is None:
@@ -404,6 +400,32 @@ def _runs_unsloth_head_window(model):
     return getattr(forward, "__module__", "").startswith("unsloth.")
 
 
+def _causal_window_counts(config, unsloth_forward = False):
+    """(width, local layers, total layers) for causal decoders with uniform attention dimensions."""
+    config = _text_config(config)
+    width = getattr(config, "sliding_window", None)
+    layers = getattr(config, "num_hidden_layers", None)
+    if not isinstance(width, int) or width <= 0 or not isinstance(layers, int) or layers <= 0:
+        return None
+    kind = getattr(config, "model_type", None)
+    if kind == "mistral":
+        return width, layers, layers
+    # Unsloth's Qwen2 / Qwen3 fast forward trains unpadded batches with full causal attention.
+    if (
+        unsloth_forward
+        or kind not in ("qwen2", "qwen3")
+        or getattr(config, "use_bidirectional_attention", False)
+    ):
+        return None
+    types = getattr(config, "layer_types", None)
+    if not isinstance(types, (list, tuple)) or len(types) != layers:
+        return None
+    local = types.count("sliding_attention")
+    if local and local + types.count("full_attention") == layers:
+        return width, local, layers
+    return None
+
+
 def _gradient_checkpointing_on(model, args):
     if getattr(args, "gradient_checkpointing", False):
         return True
@@ -441,8 +463,7 @@ def _sequence_lengths(kwargs, args):
         return attention_mask.sum(dim = -1)
     position_ids = kwargs.get("position_ids")
     if torch.is_tensor(position_ids) and position_ids.dim() == 2 and position_ids.shape[0] == 1:
-        # Padding free packing: each document restarts its positions at 0. Fixed shape [N] with
-        # zero padding (no nonzero / data dependent branch): no host sync, and fullgraph compiles.
+        # Documents restart positions at 0; fixed shape [N] avoids a host sync and lets fullgraph compile.
         position_ids = position_ids[0]
         starts = position_ids == 0
         doc = starts.cumsum(0) - 1
@@ -460,8 +481,6 @@ def _unsupported_setup(
     args,
     trainer_name = "",
 ):
-    """True for diffusion and single-process DataParallel steps, where the per-token count misleads,
-    so nothing is reported."""
     model_type = str(getattr(_model_config(model), "model_type", "") or "")
     if "diffusion" in model_type.lower() or "Diffusion" in trainer_name:
         return True
@@ -555,8 +574,7 @@ def _collective_device():
 
 
 class UnslothMFUCallback(TrainerCallback):
-    """Adds `train_tflops_per_gpu` / `train_mfu` (model FLOPs) and `train_hw_tflops_per_gpu` /
-    `train_hfu` (recompute included) to training logs. Prefer `add_mfu_callback`."""
+    """hw_tflops / hfu metrics include recompute. Prefer `add_mfu_callback`."""
 
     def __init__(
         self,
@@ -572,6 +590,7 @@ class UnslothMFUCallback(TrainerCallback):
         self._hw_linear_per_token = 0
         self._hw_attention_per_pair = 0
         self._bidirectional = False
+        self._causal_window = None
         self._num_devices = 1
         self._devices = []
         self._unsloth_head_window = False
@@ -606,8 +625,7 @@ class UnslothMFUCallback(TrainerCallback):
         self._tokens = self._tokens + lengths.sum()
         keep = kwargs.get("logits_to_keep")
         if self._unsloth_head_window:
-            # Unsloth's Llama / Mistral forwards take the larger int spelling and run the full
-            # head when either spelling is a tensor (models/llama.py CausalLM_fast_forward).
+            # As in CausalLM_fast_forward (models/llama.py): the larger int wins, a tensor in either runs the full head.
             legacy = kwargs.get("num_logits_to_keep")
             if torch.is_tensor(keep) or torch.is_tensor(legacy):
                 keep = 0
@@ -621,6 +639,14 @@ class UnslothMFUCallback(TrainerCallback):
             self._head_tokens = self._head_tokens + lengths.sum()
         if self._bidirectional:
             self._pairs = self._pairs + (lengths * lengths).sum()
+        elif self._causal_window is not None:
+            # Count pairs across layers. Each local layer omits a triangle of side max(L - W, 0).
+            width, local, layers = self._causal_window
+            tail = (lengths - width).clamp_min(0)
+            self._pairs = (
+                self._pairs
+                + ((layers * lengths * (lengths + 1) - local * tail * (tail + 1)) // 2).sum()
+            )
         else:
             self._pairs = self._pairs + (lengths * (lengths + 1) // 2).sum()
 
@@ -655,6 +681,16 @@ class UnslothMFUCallback(TrainerCallback):
         self._hw_attention_per_pair = (
             count_attention_flops_per_pair(config, checkpointing) if config is not None else 0
         )
+        self._causal_window = (
+            None
+            if self._bidirectional
+            else _causal_window_counts(config, self._unsloth_head_window)
+        )
+        if self._causal_window is not None:
+            # For mixed windows _pairs sums over layers, so use one layer's FLOPs per pair.
+            layers = self._causal_window[2]
+            self._attention_per_pair //= layers
+            self._hw_attention_per_pair //= layers
         devices = sorted(
             {p.device.index for p in model.parameters() if p.device.type == "cuda"},
             key = lambda index: -1 if index is None else index,

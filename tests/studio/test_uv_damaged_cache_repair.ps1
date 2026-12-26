@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Invoke-InstallCommandRetry clears wheels uv calls invalid from its cache (#17375).
+# Invoke-InstallCommandRetry clears wheels uv calls invalid or cannot read from its cache (#17375, #22078).
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -33,7 +33,7 @@ function Check($name, $cond) {
 Write-Host "=== Repair-UvDamagedWheels ==="
 $script:UvExe = { param([Parameter(ValueFromRemainingArguments)]$a) $script:Cleans.Add(($a -join ' ')); $global:LASTEXITCODE = 0 }
 $script:Cleans = [System.Collections.Generic.List[string]]::new()
-# Verbatim from #17375 (CRLF, as Windows collects it), plus the older "Caused by:" spelling.
+# Verbatim from #17375 and #22078, CRLF.
 $issue = (@(
         'Resolved 87 packages in 227ms',
         'error: Failed to install: tqdm-4.70.1-py3-none-any.whl (tqdm==4.70.1)',
@@ -41,14 +41,54 @@ $issue = (@(
         'error: Failed to install: Nest_Asyncio-1.6.0-py3-none-any.whl (Nest-Asyncio==1.6.0)',
         '  Caused by: The wheel is invalid: Metadata field Name not found',
         'error: Failed to install: torch-2.10.0-cp313-cp313-win_amd64.whl (torch==2.10.0)',
-        '  cause: failed to hardlink file: Access is denied. (os error 5)'
+        '  cause: failed to hardlink file: Access is denied. (os error 5)',
+        'error: Failed to install: pydantic-2.14.4-py3-none-any.whl (pydantic==2.14.4)',
+        '  cause: failed to open file `.unsloth\studio\cache\uv\archive-v0\cVMggkNy48YH4iMm\pydantic-2.14.4.dist-info/WHEEL`: Access is denied. (os error 5)'
     ) -join "`r`n")
 $cleaned = @{}
 Check "repairs what uv called invalid wheels" (Repair-UvDamagedWheels -Output $issue -Cleaned $cleaned)
-Check "cleans exactly tqdm and nest-asyncio" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean tqdm nest-asyncio')
+Check "cleans exactly tqdm, nest-asyncio and pydantic" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean tqdm nest-asyncio pydantic')
 Check "a package already cleaned is not cleaned again" (-not (Repair-UvDamagedWheels -Output $issue -Cleaned $cleaned) -and $script:Cleans.Count -eq 1)
 Check "a network failure is not a damaged wheel" (-not (Repair-UvDamagedWheels -Output 'error: Request failed after 3 retries: error sending request for url (https://pypi.org/simple/tqdm/)' -Cleaned @{}))
 Check "empty output is not a damaged wheel" (-not (Repair-UvDamagedWheels -Output '' -Cleaned @{}))
+$venvOpen = (@(
+        'error: Failed to install: gamma-1.0-py3-none-any.whl (gamma==1.0)',
+        '  cause: failed to open file `.unsloth\studio\unsloth_studio\Lib\site-packages\gamma\__init__.py`: Access is denied. (os error 5)'
+    ) -join "`r`n")
+Check "a venv file uv cannot open is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $venvOpen -Cleaned @{}))
+$copyFail = (@(
+        'error: Failed to install: beta_pkg-1.0-py3-none-any.whl (beta-pkg==1.0)',
+        '  cause: Failed to copy to `/tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD`',
+        '  cause: failed to copy file from /tmp/cache/archive-v0/def456/beta_pkg-1.0.dist-info/RECORD to /tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD: Permission denied (os error 13)'
+    ) -join "`r`n")
+Check "a destination copy failure is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $copyFail -Cleaned @{}))
+$unreadable = (@(
+        'error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)',
+        '  cause: Failed to read directory `/tmp/cache/archive-v0/abc123`',
+        '  cause: IO error for operation on /tmp/cache/archive-v0/abc123/alpha_pkg: Permission denied (os error 13)'
+    ) -join "`r`n")
+$script:Cleans.Clear()
+Check "repairs cached archives uv cannot read" (Repair-UvDamagedWheels -Output $unreadable -Cleaned @{})
+Check "cleans exactly alpha-pkg" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean alpha-pkg')
+$entryPoint = (@(
+        'error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)',
+        '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'
+    ) -join "`r`n")
+Check "an invalid entry point is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $entryPoint -Cleaned @{}))
+
+$script:Calls = 0
+$script:UvExe = {
+    $script:Calls++
+    'error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)'
+    '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'
+    $global:LASTEXITCODE = 2
+}
+$env:UNSLOTH_INSTALL_RETRIES = '3'
+$script:Substeps.Clear()
+$code = Invoke-InstallCommandRetry -Label "install PyTorch" { & $script:UvExe pip install x }
+Check "an invalid entry point is not retried (exit $code after $script:Calls call(s))" ($code -eq 2 -and $script:Calls -eq 1)
+Check "an invalid entry point is not cache-cleaned" (@($script:Substeps | Where-Object { $_ -like 'clearing damaged uv cache entries*' }).Count -eq 0)
+Check "the hint names uv 0.13.x" (@($script:Substeps | Where-Object { $_ -like '*uv 0.13.x*' }).Count -eq 1)
 
 Write-Host "=== real uv, damaged cache archive ==="
 $script:UvExe = 'uv'

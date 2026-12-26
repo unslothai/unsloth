@@ -46,16 +46,23 @@ test("Chat defaults holds the minor composer rows, Share drafts and Plain text c
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
-test("Composer keeps behavior and formatting; Customization holds layout and the picker's icon style", () => {
+test("Composer keeps behavior and formatting; Appearance holds layout, then the model picker's size and icon style", () => {
   const settings = section("composerSettings.title");
   assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
   assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
   assert.match(settings, /<GenerationStatsUpdatesRow \/>\s*$/, "scrolling and reply stats sit in Composer");
-  assert.deepEqual(labels(section("settings.chat.groups.customization.title")), [
+  assert.ok(!tab.includes("settings.chat.groups.customization.title"), "layout rows live in Appearance");
+  const appearance = readSrc("features/settings/tabs/appearance-tab.tsx");
+  const composerStart = appearance.indexOf('<SettingsSection title={t("settings.appearance.composer.title")}>');
+  assert.ok(composerStart !== -1 && composerStart < appearance.indexOf('<SettingsSection title={t("settings.appearance.code.title")}>'), "Composer sits just above Code");
+  assert.deepEqual(labels(appearance.slice(composerStart, appearance.indexOf("</SettingsSection>", composerStart))), [
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
-    "settings.chat.modelSelection.pickerMonochromeIcons",
   ]);
+  assert.match(
+    appearance.slice(composerStart),
+    /^<SettingsSection[^]*?<\/SettingsSection>\s*<ModelPickerSizeSection \/>\s*<SettingsSection title=\{t\("settings\.appearance\.code\.title"\)\}>/,
+  );
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
@@ -94,8 +101,10 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.rememberParamsPerModel",
       "settings.chat.currentDate.label",
       "settings.chat.projectAttachments",
+      "settings.chat.temporaryByDefault",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
+      "settings.chat.autoCompactAt",
     ],
   );
 });
@@ -119,6 +128,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.followUpQuestions",
       "settings.chat.webSearch.images",
     ],
   );
@@ -221,4 +231,12 @@ test("the draft preview switch reads as the preview it turns on, over the stored
   const rows = composerBody("ComposerFormatRows");
   assert.match(rows, /checked=\{!prefs\.plainTextComposer\}/);
   assert.match(rows, /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/);
+});
+
+test("managed accounts can restore the GPU memory tip without access to System", () => {
+  assert.match(
+    section("settings.chat.modelSelection.title"),
+    /\{!isOwner \? <IgpuCarveoutTipRow \/> : null\}/,
+  );
+  assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /<IgpuCarveoutTipRow \/>/);
 });

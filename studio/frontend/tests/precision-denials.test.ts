@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Wan NVFP4 (and FP8 on a card whose rowwise kernel probe failed) was offered, then refused at load (NVIDIA feedback
-// p.8, p.39). The backend now reports each scheme's refusal; Precision disables it with the reason on both pages.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -38,7 +35,7 @@ test("a failed FP8 kernel probe disables FP8", () => {
 });
 
 test("a measured family failure replaces the NVFP4 switch hint, and no denials changes nothing", () => {
-  // Turning the switch on would not help Wan, so its reason wins; a family the backend leaves null keeps the hint.
+  // The switch would not help Wan, so its reason wins; a null family keeps the hint.
   assert.equal(withPrecisionDenials(withNvfp4Option(OPTIONS, false), WAN)[2][2], WAN_NVFP4);
   assert.equal(withPrecisionDenials(withNvfp4Option(OPTIONS, false), { nvfp4: null })[2][2], NVFP4_DISABLED_HINT);
   assert.deepEqual(withPrecisionDenials(OPTIONS, null), OPTIONS);
@@ -73,7 +70,6 @@ test("picking another GPU drops the resident card's probe verdicts", () => {
   const resident = { loaded: true, precision_options: { fp8: "FP8 failed this GPU's kernel probe" }, precision_options_card: 0 };
   assert.equal(activePrecisionDenials(resident, null, "0"), resident.precision_options);
   assert.equal(activePrecisionDenials(resident, null, "1"), null);
-  // A plan made for card 1 describes it; one made for another selection does not.
   const forCard1 = { gpu: "1", options: { fp8: null } };
   assert.equal(activePrecisionDenials(resident, forCard1, "1"), forCard1.options);
   assert.equal(activePrecisionDenials(resident, { gpu: "0", options: { fp8: "y" } }, "1"), null);
@@ -97,18 +93,15 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
       src,
       /setPlannedPrecisionOptions\(\{\s*gpu: gpuSelectionKey\(advanced\.gpu_ids\),\s*options: plan\.precision_options \?\? null,\s*repos: \[repoId, opts\.displayRepoId\],\s*\}\);/,
     );
-    // A failed load abandons the pick, so its plan goes too.
     assert.match(src, /useEffect\(\(\) => \{\s*if \(failedLoadReseed > 0\) setPlannedPrecisionOptions\(null\);\s*\}, \[failedLoadReseed\]\);/);
   });
 }
 
-// NVIDIA feedback follow-up: after loading Qwen-Image and ejecting it, its plan kept MXFP8 disabled for the next pick.
 test("a plan's denials are dropped whenever the resident build changes", () => {
   assert.equal(precisionResidentKey(null), "none");
   assert.equal(precisionResidentKey({ loaded: false, repo_id: "Qwen/Qwen-Image" }), "none");
   const qwen = precisionResidentKey({ loaded: true, repo_id: "Qwen/Qwen-Image", family: "qwen-image" });
   assert.notEqual(qwen, "none");
-  // Eject changes the key, as does a different model or a reload at another precision.
   assert.notEqual(precisionResidentKey({ loaded: true, repo_id: "black-forest-labs/FLUX.1-dev" }), qwen);
   assert.notEqual(
     precisionResidentKey({ loaded: true, repo_id: "Qwen/Qwen-Image", family: "qwen-image", transformer_quant: "int8" }),
@@ -126,8 +119,6 @@ test("a plan's denials are dropped whenever the resident build changes", () => {
   }
 });
 
-// Recheck r10: with Wan resident (NVFP4 refused) a plan for FLUX on the same GPU, which permits NVFP4, lost to Wan's
-// status, so NVFP4 stayed disabled and a held NVFP4 reset to Auto.
 test("a plan for a different model wins over the resident family's refusals on the same GPU", () => {
   const wan = {
     loaded: true,
@@ -141,11 +132,9 @@ test("a plan for a different model wins over the resident family's refusals on t
   // The display id counts as the same model.
   const viaDisplay = { ...flux, repos: ["unsloth/Wan-mirror", "Wan-AI/Wan2.2-TI2V-5B-Diffusers"] };
   assert.equal(activePrecisionDenials(wan, viaDisplay, "auto"), WAN);
-  // A plan for another selection does not describe this target.
   assert.equal(activePrecisionDenials(wan, { ...flux, gpu: "1" }, "auto"), WAN);
 });
 
-// Codex: canceling a staged Qwen-Image download with FLUX resident left Qwen's plan (MXFP8 disabled) over FLUX.
 test("canceling a staged download drops the plan its pick made, on both pages", () => {
   for (const path of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
     const src = readSrc(path);
@@ -154,7 +143,6 @@ test("canceling a staged download drops the plan its pick made, on both pages", 
     const handler = src.slice(start, src.indexOf("usePickToastProgress(pickToast, stagedProgress);", start));
     assert.match(handler, /pendingStagedLoad\.current = null;[\s\S]*setPlannedPrecisionOptions\(null\);/, path);
   }
-  // With the plan gone the resident's own status applies again.
   const flux = { loaded: true, repo_id: "black-forest-labs/FLUX.1-dev", precision_options: { mxfp8: null } };
   assert.equal(activePrecisionDenials(flux, null, "auto"), flux.precision_options);
 });

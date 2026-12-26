@@ -119,8 +119,7 @@ def run_without_native_path_secret(
         except Exception:
             pass
 
-    # Bind the child to parent death (no preexec_fn here). Two try blocks: allow_child_processes
-    # is newer, and a combined import would lose the binding on old versions.
+    # Two try blocks: a combined import would lose parent-death binding on old versions.
     try:
         from utils.process_lifetime import bind_current_process_to_parent_lifetime
         bind_current_process_to_parent_lifetime()
@@ -132,6 +131,11 @@ def run_without_native_path_secret(
         allow_child_processes()
     except Exception:
         pass
+    try:
+        from utils.windows_power import full_speed_without_window
+        full_speed_without_window()
+    except Exception:
+        pass
 
     global _CACHED_LEASE_SECRET, _SCRUB_SAVED_SECRET
     os.environ.pop(LEASE_SECRET_ENV, None)
@@ -141,6 +145,16 @@ def run_without_native_path_secret(
         function_name, environment, *args = args
         for key, value in environment.items():
             os.environ[key] = value
+
+    try:
+        from utils.subprocess_compat import (
+            run_without_science_packages,
+            survive_refused_windows_libraries,
+        )
+        survive_refused_windows_libraries()
+        run_without_science_packages()
+    except Exception:
+        pass
 
     # Before transformers is imported: a late sentencepiece sentinel breaks tokenizer loads.
     try:
@@ -180,8 +194,6 @@ def verify_native_path_lease(
     allowed_suffixes: Iterable[str] | None = None,
     consume: bool = True,
 ) -> NativePathGrant:
-    """Check a grant and use it up. ``consume = False`` only checks it, for a caller that verifies
-    a whole batch before reading any of it, and verifies each again (consuming) when it reads."""
     if not lease:
         raise NativePathLeaseError("Native path grant is required.")
 
@@ -247,8 +259,7 @@ def verify_native_path_lease(
 
 
 def release_native_path_lease(lease: str) -> None:
-    """Makes a consumed grant usable again once the caller undid what it read, so a failed batch's
-    retry is not a replay; only for a self-verified lease; expiry is unchanged."""
+    """Only for a self-verified lease, after the caller undid what it read."""
     payload = _decode_payload(_split_lease(lease)[0])
     with _REPLAY_LOCK:
         _USED_NONCES.pop(str(payload.get("nonce")), None)
@@ -279,8 +290,8 @@ def _native_path_log_spellings(path: str) -> tuple[str, ...]:
 
 
 def redact_native_paths(value: str) -> str:
-    with _REDACTION_LOCK:
-        paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
+    # No lock: a finalizer that logs may need it on this thread. sorted() copies in one step; writers only append/trim.
+    paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
     redacted = value
     for path in paths:
         for variant in _native_path_log_spellings(path):

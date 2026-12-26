@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pytest config for studio/install tests: add studio/ to sys.path so `backend` imports work from the repo root."""
-
 from __future__ import annotations
 
 import functools
@@ -20,25 +18,22 @@ if str(_STUDIO_DIR) not in sys.path:
 
 _STACK_FILE = _STUDIO_DIR / "install_python_stack.py"
 
-# The module is loaded once per test file, so per-pass state must be reset.
+# Loaded once per test file, so reset per-pass state.
 _PASS_STATE_DEFAULTS = {
     "_INSTALL_ACTIONS": 0,
     "_PASS_EVIDENCE": None,
     "_CONSTRAINTS_CACHE": None,
     "_CLOSURE_INDEX_CACHE": None,
     "_BNB_ROCM_PASS_PROVENANCE": None,
-    "_BNB_ROCM_PASS_ASSET": None,
 }
 
 
 @functools.lru_cache(maxsize = None)
 def _realpath(path: str) -> str:
-    """Cached: a module's __file__ never changes, so each path is resolved once, not per test."""
     return os.path.realpath(path)
 
 
 def _loaded_stacks(test_module):
-    """Finds every loaded install_python_stack copy, not just the one sys.modules still points at."""
     target = _realpath(str(_STACK_FILE))
     found = {}
     candidates = list(sys.modules.values())
@@ -73,7 +68,6 @@ def _reset_pass_state(test_module) -> None:
 
 @pytest.fixture(autouse = True)
 def reset_install_pass_state(request):
-    """Resets install_python_stack pass state around each test, so it cannot leak between files."""
     _reset_pass_state(request.module)
     yield
     _reset_pass_state(request.module)
@@ -81,7 +75,6 @@ def reset_install_pass_state(request):
 
 @pytest.fixture(autouse = True)
 def pin_installer_torch_vendor(request, monkeypatch):
-    """Pin the installer's torch-vendor probe so a ROCm-torch dev box answers like CI."""
     monkeypatch.delenv("UNSLOTH_FORCE_ROCM_TORCH", raising = False)
     for module in [*sys.modules.values(), *vars(request.module).values()]:
         # __dict__: hasattr would trip a lazy __getattr__.

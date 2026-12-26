@@ -38,6 +38,27 @@
       "reason": "Rebuilds the installed diffusers HunyuanImage forward from its own inspect.getsource with one fixed block swapped; the source is the imported library's code, not user or network input."
     },
     {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "compile",
+      "digest": "31625666ab054509",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "compile",
+      "digest": "79b60b880c94095f",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
+      "file": "studio/backend/core/inference/sandbox_site/_unsloth_last_value.py",
+      "sink": "exec",
+      "digest": "4a75831d59bd0eaf",
+      "count": 1,
+      "reason": "Runs the script file of the python tool call inside that call's own sandboxed process, exactly the file `python script.py` would run; nothing else reaches it."
+    },
+    {
       "file": "studio/backend/core/inference/sandbox_site/sitecustomize.py",
       "sink": "compile",
       "digest": "b120629e5fedabc3",
@@ -52,6 +73,20 @@
       "reason": "Builds setuptools' editable-install finder inside the chat sandbox from the _FINDER_TEMPLATE of the setuptools in Studio's own site-packages; the chat file's MAPPING / NAMESPACES are read with ast.literal_eval, checked to be str to str, and only reach the code through the template's own repr formatting."
     },
     {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "compile",
+      "digest": "4c5e903bd1348b2a",
+      "count": 1,
+      "reason": "Backport of transformers 5.27.1's gradient-accumulation window-end sync: compiles transformers' own Trainer._run_epoch, read with inspect.getsource from the installed transformers package (applied only to transformers.trainer.Trainer at import), with the single written-out do_sync_step line (_SYNC_LINE) extended by ` or i == len(batch_samples) - 1`; refused unless that line matches exactly once, the window loop is present, the fix is not already upstream, and the result still starts with `def _run_epoch(`. Never user input or a network fetch. Off with UNSLOTH_GA_WINDOW_SYNC=0."
+    },
+    {
+      "file": "unsloth/models/_ga_window_sync.py",
+      "sink": "exec",
+      "digest": "0f02e5cb089849dd",
+      "count": 1,
+      "reason": "Executes the code object compiled on the line above (transformers' own Trainer._run_epoch from inspect.getsource with one do_sync_step condition extended) into that method's own transformers.trainer module globals; never sees user or model input."
+    },
+    {
       "file": "unsloth/models/_utils.py",
       "sink": "eval",
       "digest": "6f65bd10ad34f535",
@@ -63,13 +98,6 @@
       "sink": "exec",
       "digest": "02c93361a59d02a7",
       "count": 1,
-      "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
-    },
-    {
-      "file": "unsloth/models/_utils.py",
-      "sink": "exec",
-      "digest": "16b70ffbbdbad15f",
-      "count": 2,
       "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
     },
     {
@@ -131,9 +159,9 @@
     {
       "file": "unsloth/models/_utils.py",
       "sink": "exec",
-      "digest": "ffa18102ffbe15dd",
+      "digest": "e9369725d8fe8f41",
       "count": 2,
-      "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
+      "reason": "Runs the source of the installed transformers Trainer, read with inspect and edited by fixed rules, in a copy of the module's names."
     },
     {
       "file": "unsloth/models/cohere.py",
@@ -236,16 +264,9 @@
     {
       "file": "unsloth/models/llama.py",
       "sink": "exec",
-      "digest": "bf2e8c51f0f6c2ed",
+      "digest": "3f80b11dbae225c9",
       "count": 1,
-      "reason": "Installs the patched inner training loop and attention this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/models/llama.py",
-      "sink": "exec",
-      "digest": "ffa18102ffbe15dd",
-      "count": 1,
-      "reason": "Installs the patched inner training loop and attention this file generates from a fixed template."
+      "reason": "Runs the source of the installed transformers Trainer, read with inspect and edited by fixed rules, in a copy of the module's names."
     },
     {
       "file": "unsloth/models/mistral.py",
@@ -559,62 +580,6 @@
       "file": "unsloth/tokenizer_utils.py",
       "sink": "eval",
       "digest": "5dfbb61217ed565e",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "eval",
-      "digest": "876b82a666155684",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "eval",
-      "digest": "bb2efe71038ee862",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "0531bad2da0f6ae6",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "16b70ffbbdbad15f",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "334b23e645ea4deb",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "5af2e964be736252",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "82ee463f140c695e",
-      "count": 1,
-      "reason": "Installs tokenizer helpers this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/tokenizer_utils.py",
-      "sink": "exec",
-      "digest": "f9d16814a82a1e43",
       "count": 1,
       "reason": "Installs tokenizer helpers this file generates from a fixed template."
     },

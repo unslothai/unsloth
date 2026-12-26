@@ -40,7 +40,7 @@ test("both composers take @ mentions in the + menu, not a separate popover", () 
     );
     assert.match(
       src,
-      /usePlusSkillMatches\(\s*query,\s*supportsTools && skillsSwitchOn,?\s*\)/,
+      /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/,
       file,
     );
     assert.match(src, /<PlusSkillRows skills=\{skillMatches\}/, file);
@@ -49,7 +49,7 @@ test("both composers take @ mentions in the + menu, not a separate popover", () 
   }
   assert.match(
     read("components/assistant-ui/plus-menu-skills.tsx"),
-    /rankMentionSkills\(mentionableSkills\(skills\), query, MAX_SKILL_ROWS\)/,
+    /rankMentionSkills\(usable, query, MAX_SKILL_ROWS\)/,
   );
 });
 
@@ -58,4 +58,10 @@ test("Tab picks the + menu's active row, as Enter does, only when there is one",
     read("components/assistant-ui/plus-menu-parts.tsx"),
     /event\.key === "Tab" && !event\.shiftKey && \(current \|\| query\)\) \{[\s\S]*?\(current \?\? list\[0\]\)\?\.click\(\);/,
   );
+});
+
+test("picking a skill in the + menu turns the Skills switch back on", () => {
+  const rows = read("components/assistant-ui/plus-menu-skills.tsx");
+  const select = rows.slice(rows.indexOf("onSelect={() => {"), rows.indexOf("setText(next);"));
+  assert.match(select, /useSkillsSwitchStore\.getState\(\)\.on === false\) useSkillsSwitchStore\.getState\(\)\.setOn\(true\)/);
 });

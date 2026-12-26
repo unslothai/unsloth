@@ -1,23 +1,14 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Utilities for enabling packed (padding-free) batches across Unsloth."""
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import inspect
 import types
 import logging
+import math
 import os
 import sys
 import threading
@@ -51,7 +42,6 @@ _XFORMERS_MASK_CACHE: OrderedDict[Tuple[torch.device, Tuple[int, ...], int, bool
     OrderedDict()
 )
 
-# Cache per device for get_packed_info_from_kwargs to avoid repeated D2H sync across layers
 _PACKED_INFO_CACHE: dict = {}
 
 # Set by prepare_packed_block instead of packed_seq_lengths: (cu_seqlens, max_seqlen-length tensor).
@@ -67,15 +57,12 @@ class PackedVarlen(NamedTuple):
 # Per device: (lengths, cu_seqlens, host tuple) from the one D2H read in get_packed_info_from_kwargs
 _PACKED_HOST_LENGTHS_CACHE: dict = {}
 
-# Cache per device for build_sdpa_packed_attention_mask to avoid repeated D2H sync across layers
 _SDPA_MASK_CACHE: dict = {}
 
 _SEGMENT_LENGTHS_CACHE: dict = {}
 
-# Cache per device for build_xformers_block_causal_mask to avoid repeated D2H sync across layers
 _XFORMERS_BLOCK_MASK_CACHE: dict = {}
 
-# Cache per device for cover_padded_cu_seqlens to avoid repeated D2H sync across layers
 _PADDED_CU_SEQLENS_CACHE: dict = {}
 
 
@@ -86,7 +73,6 @@ def _window_cache_key(sliding_window: Optional[int]) -> int:
 
 
 def move_xformers_attention_bias(attn_bias: Any, device: torch.device):
-    """Return an xFormers attention bias whose tensor metadata is on ``device``."""
     if attn_bias is None:
         return None
 
@@ -103,8 +89,7 @@ def move_xformers_attention_bias(attn_bias: Any, device: torch.device):
         ):
             return attn_bias
 
-        # Move the metadata, not the mask: older xFormers demote causal masks in `to`, and copies keep
-        # later shards from rewriting masks retained for backward.
+        # Older xFormers demote causal masks in `to`, and later shards must not rewrite masks retained for backward.
         moved_bias = copy.copy(attn_bias)
         moved_seqinfos = {}
         for name, seqinfo in seqinfos:
@@ -120,7 +105,6 @@ def move_xformers_attention_bias(attn_bias: Any, device: torch.device):
             setattr(moved_bias, name, moved_seqinfos[source_id])
         return moved_bias
 
-    # Biases without sequence metadata can safely use their own move protocol.
     moved_bias = copy.copy(attn_bias)
     move = getattr(moved_bias, "to", None)
     if callable(move):
@@ -199,7 +183,6 @@ def mark_allow_overlength(module):
 
 
 def configure_sample_packing(config):
-    """Mutate an ``SFTConfig`` so TRL prepares packed batches."""
     _ensure_trl_warning_filter()
     setattr(config, "packing", True)
     setattr(config, "padding_free", True)
@@ -225,8 +208,7 @@ def _longest_document(model, trainer) -> Optional[int]:
 
 
 def _packed_row_tokens(model, trainer) -> Optional[int]:
-    """Tokens in one flattened row: the padding-free collator joins a whole device batch, the eval
-    batch too when there is an eval dataset (transformers' default eval batch is 8)."""
+    """Tokens in one flattened row: the padding-free collator joins a whole device batch."""
     longest = _longest_document(model, trainer)
     if longest is None:
         return None
@@ -246,8 +228,7 @@ def _enable_hf_packed_attention(model = None, trainer = None) -> None:
     try:
         from .hf_packed_attention import enable_hf_packed_attention
 
-        # A whole-model torch.compile (torch_compile=True, or an already compiled model) inlines the
-        # blocks, where the varlen wrapper falls back to dense-mask SDPA: those keep flex.
+        # Whole-model torch.compile inlines the blocks, where the varlen wrapper falls back to dense-mask SDPA.
         outer_compile = bool(getattr(getattr(trainer, "args", None), "torch_compile", False)) or (
             hasattr(model, "_orig_mod")
         )
@@ -289,7 +270,7 @@ def _mask_padding_free_boundary_labels(batch) -> None:
 
 
 def _host_lengths(batch):
-    """Host tuple of a CPU `packed_seq_lengths`, read before the move (BatchEncoding.to() moves in place)."""
+    """Read `packed_seq_lengths` before the batch is moved: BatchEncoding.to() moves in place."""
     if not isinstance(batch, Mapping):
         return None
     src = batch.get("packed_seq_lengths")
@@ -363,6 +344,7 @@ def enable_sample_packing(
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -399,7 +381,6 @@ def enable_sample_packing(
 
 
 def enable_padding_free_metadata(model, trainer):
-    """supply sequence lengths for padding-free batches without packing."""
     collator = getattr(trainer, "data_collator", None)
     if collator is None or not getattr(collator, "padding_free", False):
         return
@@ -407,6 +388,7 @@ def enable_padding_free_metadata(model, trainer):
     _scope_flash_attention_impl(model, trainer)
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
+    _install_packed_forward_no_cache(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -462,7 +444,7 @@ _HYBRID_WARNED: set = set()
 
 
 def _hybrid_packing_mode() -> str:
-    """ "on" / "off" / "auto"; read at call time so setting the flag after import still works."""
+    """Read at call time so setting the flag after import still works."""
     value = os.environ.get(_HYBRID_PACKING_ENV_VAR, "").strip().lower()
     if value in {"1", "true", "yes", "on"}:
         return "on"
@@ -475,7 +457,7 @@ def _hybrid_packing_enabled() -> bool:
     return _hybrid_packing_mode() == "on"
 
 
-# Auto-packed mixers (CUDA, and ROCm with a working flash varlen). MoE router aux loss is computed over the whole packed row, not per document.
+# Mixers auto-packed on CUDA, and ROCm with working flash varlen; MoE aux loss spans the whole packed row.
 _HYBRID_AUTO_KINDS = ("gated_delta", "ple")
 
 HYBRID_PACKING_STATS = {
@@ -489,7 +471,6 @@ HYBRID_PACKING_STATS = {
 
 
 def _hybrid_reject(reason: str) -> bool:
-    # One deduped diagnostic explaining why hybrid packing stayed on the padded path.
     HYBRID_PACKING_STATS["rejected"] += 1
     if reason not in _HYBRID_WARNED:
         _HYBRID_WARNED.add(reason)
@@ -517,12 +498,18 @@ def _names_param(
 
 
 _QKV_CONVS = ("q_conv1d", "k_conv1d", "v_conv1d")
+# transformers >= 5.22 hides seq_idx in these convs' **kwargs; match by name, lookalikes have no boundary path.
+_KWARGS_SHORT_CONVS = ("Lfm2ShortConv", "Lfm2MoeShortConv", "Lfm3ShortConv")
+# Unsloth's compiled module has its own causal_conv1d_fn but not the class, so namespaces go by name.
+_KWARGS_SHORT_CONV_NAMESPACES = tuple(
+    f"{prefix}_{package}"
+    for prefix in ("modeling", "unsloth_compiled_module")
+    for package in ("lfm2", "lfm2_moe", "lfm3")
+)
 
 
 def _stateful_mixer_kind(module) -> Optional[str]:
-    """How a token mixer carries state across positions: "gated_delta" / "ssd" (Mamba2-style
-    chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
-    fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
+    """ "unsupported" mixers leak state across documents with no kernel fix; None is stateless."""
     name = type(module).__name__
     if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
@@ -540,13 +527,17 @@ def _stateful_mixer_kind(module) -> Optional[str]:
         return "unsupported"
     if "ShortConv" in name:
         methods = ("forward", "cuda_kernels_forward", "slow_forward")
-        return "short_conv" if _names_param(module, "seq_idx", methods) else "unsupported"
+        if _names_param(module, "seq_idx", methods) or (
+            name in _KWARGS_SHORT_CONVS and _uses_hub_conv(module)
+        ):
+            return "short_conv"
+        return "unsupported"
     if "LightningAttention" in name or (name.startswith("Rwkv") and hasattr(module, "time_decay")):
         return "unsupported"
     return None
 
 
-# Pool / recur over the whole row (V4 compressed entries numbered row-wide), ignoring position_ids.
+# These pool or recur over the whole row, ignoring position_ids.
 _PACKING_BOUNDARY_BLIND_MODULES = (
     "DeepseekV4CSACompressor",
     "DeepseekV4HCACompressor",
@@ -558,17 +549,13 @@ _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
     "zaya",
     "recurrent_gemma",
 )
-# DeepSeek-V4.1: the engram n-gram hash and the compressors run over the whole row they get. Unsloth's native port
-# (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
-# _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
+# Packing is exact only where the model sets _unsloth_packed_rows_per_document, as Unsloth's native port does.
 _PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
-_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text", "nemochonk")
 
 
 def packs_rows_per_document(model) -> bool:
-    """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
-    n-gram hash then sees one document only). Off under GRPO routing replay: its per-token route table follows the
-    input layout, not the relaid-out rows."""
+    """Off under GRPO routing replay: its per-token route table follows the input layout, not the relaid-out rows."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str) or _routing_replay_requested():
         return False
@@ -601,8 +588,7 @@ def _native_deepseek_v41_loads() -> bool:
         return False
 
 
-# A relayout forward always holds this many documents at full width: a padding-free batch of a usual per-device
-# batch size stays one forward (every forward reads the touched expert weights again), like its padded batch would.
+# Keeps usual padding-free batches in one forward: every forward reads the touched expert weights again.
 RELAYOUT_MIN_ROWS = 8
 
 
@@ -615,9 +601,11 @@ def _ranks_run_collectives() -> bool:
 
 
 def splits_rows_per_document(model, model_types = ()) -> bool:
-    """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
+    """For a model given by name, tells whether the native port loads."""
     if callable(getattr(model, "modules", None)) and not isinstance(model, str):
         return packs_rows_per_document(model)
+    if "nemochonk" in (model_types or ()):
+        return not _routing_replay_requested()
     return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
         _native_deepseek_v41_loads()
     )
@@ -641,8 +629,7 @@ def _packer_keeps_document_lengths(strategy) -> bool:
 
 
 def set_relayout_min_rows(model, dataset_packed) -> None:
-    """Dataset-packed rows are full already: cap every relayout forward at the input's tokens (min_rows 1), else a
-    long document beside short ones would widen to RELAYOUT_MIN_ROWS full-width rows."""
+    """Dataset-packed rows are full: min_rows 1 stops a long document widening short ones to full-width rows."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str):
         return
@@ -655,10 +642,7 @@ def set_relayout_min_rows(model, dataset_packed) -> None:
 
 
 def per_document_packing_blocker(config) -> Optional[str]:
-    """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
-    packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
-    document of a batch goes into one relayout forward, so packed rows of short documents would pad past memory.
-    Padding-free batches stay bounded (the documents of one device batch)."""
+    """Why dataset packing stays off for a model that splits packed rows per document, else None."""
     try:
         world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
     except ValueError:
@@ -670,16 +654,17 @@ def per_document_packing_blocker(config) -> Optional[str]:
     return None
 
 
+def relayout_shares_graphs() -> bool:
+    """Lay rows out so that batches of other lengths reuse the compiled graphs."""
+    return os.environ.get("UNSLOTH_RELAYOUT_SHARE_GRAPHS", "1") != "0"
+
+
 def relayout_groups(
     lengths,
     budget,
     min_rows = RELAYOUT_MIN_ROWS,
 ):
-    """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
-    max(budget, min_rows * its longest) tokens, kept in input order inside a group (routing replay and the
-    expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
-    every batch under torch.distributed: ranks with other document lengths would run another number of forwards
-    and desync the expert all-to-all / FSDP all-gathers."""
+    """One group under torch.distributed: differing forward counts would desync expert all-to-all / FSDP all-gathers."""
     if _ranks_run_collectives():
         return [list(range(len(lengths)))] if lengths else []
     order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
@@ -693,7 +678,20 @@ def relayout_groups(
         group.append(k)
     if group:
         groups.append(group)
+    # torch.compile builds a second set of graphs for one-row batches, so a leftover document takes a row (3+1 -> 2+2).
+    if len(groups) > 1 and len(groups[-1]) == 1 and len(groups[0]) > 1 and relayout_shares_graphs():
+        donor = next((k for k in range(len(groups) - 2, -1, -1) if len(groups[k]) > 2), None)
+        if donor is not None:
+            for k in range(donor, len(groups) - 1):
+                groups[k + 1].insert(0, groups[k].pop())
     return [sorted(g) for g in groups]
+
+
+def report_relayout(model, lengths, groups):
+    """Tell the gradient checkpointing planner how many padded tokens this forward's document groups hold."""
+    hook = getattr(model, "_unsloth_on_relayout", None)
+    if hook is not None:
+        hook(sum(len(group) * max(lengths[k] for k in group) for group in groups))
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
@@ -727,9 +725,218 @@ def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     return None
 
 
+def uncompiled():
+    """For a forward that runs once: compiling it takes longer than running it."""
+    block_compile = sys.modules.get("unsloth.models._block_compile")
+    if block_compile is None or not hasattr(torch.compiler, "set_stance"):
+        return contextlib.nullcontext()
+    return block_compile.graphs_quiet(stock = True)
+
+
+# Uncompiled flex attention holds rows x rows scores per head, so longer rows are not scored uncompiled.
+_UNCOMPILED_ROW_MAX_TOKENS = 2048
+
+
+def packing_reference_forward(model, input_ids, **kwargs):
+    """One row alone, the reference a packed GRPO batch is checked against."""
+    if input_ids.shape[-1] <= _UNCOMPILED_ROW_MAX_TOKENS:
+        try:
+            with uncompiled():
+                return model(input_ids = input_ids, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            raise  # the caller turns packing off
+        except Exception as exc:
+            logging.getLogger(__name__).info(f"Unsloth: uncompiled packing check failed ({exc})")
+    return model(input_ids = input_ids, **kwargs)
+
+
+def first_packed_batch_diff(model, rows, targets, row_logps):
+    """Largest log-prob difference, packed against alone; 0.0 for rounding noise only, None where it cannot run."""
+    block_compile = sys.modules.get("unsloth.models._block_compile")
+    if block_compile is None or os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") in ("1", "partial"):
+        return None  # nothing compiles
+    keep = [i for i, row in enumerate(rows) if len(row) > 1]
+    rows, targets = [rows[i] for i in keep], [min(targets[i], len(rows[i]) - 1) for i in keep]
+    lengths = [len(row) for row in rows]
+    if len(rows) < 2 or not any(targets) or max(lengths) > _UNCOMPILED_ROW_MAX_TOKENS:
+        return None
+    device = rows[0].device
+
+    def scores(ids, sizes, **packed):
+        positions = torch.cat([torch.arange(n, device = device) for n in sizes])[None]
+        return model(input_ids = ids, position_ids = positions, use_cache = False, **packed).logits
+
+    shape = len(rows), max(max(targets), 1)
+    together, alone = (torch.zeros(shape, device = device) for _ in range(2))
+    try:
+        with torch.no_grad(), uncompiled():
+            psl = torch.tensor(lengths, dtype = torch.int32, device = device)
+            states = scores(torch.cat(rows)[None], lengths, packed_seq_lengths = psl)
+            for i, (row, states_i, n) in enumerate(zip(rows, states.split(lengths, 1), targets)):
+                if n:
+                    ids = row[None, -n:]
+                    together[i, :n] = row_logps(states_i[:, -n - 1 : -1], ids).float()
+                    alone[i, :n] = row_logps(
+                        scores(row[None], [len(row)])[:, -n - 1 : -1], ids
+                    ).float()
+    except Exception as exc:
+        logging.getLogger(__name__).info(
+            f"Unsloth: packed batch not checked before compiling ({exc})"
+        )
+        return None
+    scored = (
+        torch.arange(shape[1], device = device)[None] < torch.tensor(targets, device = device)[:, None]
+    )
+    from ..models.rl_replacements import (
+        _unsloth_seq_packing_moe_noise,
+        _unsloth_seq_packing_shape_noise,
+    )
+
+    diff = float((together - alone).abs().max())
+    if diff >= 0.7 and any(
+        noise(model, together, alone, scored)
+        for noise in (_unsloth_seq_packing_moe_noise, _unsloth_seq_packing_shape_noise)
+    ):
+        return 0.0
+    return diff
+
+
+_WINDOW_CHECK_MAX_TOKENS = 4096
+# Their own attention code, never checked on packed rows longer than the window.
+_WINDOW_UNCHECKED_MODEL_TYPES = ("gemma2", "gpt_oss")
+
+
+class _LayersDone(Exception):
+    pass
+
+
+def _last_token_of_every_layer(model, layers, **inputs):
+    """Every layer gets the first layer's input, else a full attention layer before it leaks tokens past the window."""
+    first, last = [], []
+
+    def same_input(module, args, kwargs):
+        if args:
+            first or first.append(args[0])
+            return (first[0], *args[1:]), kwargs
+        first or first.append(kwargs["hidden_states"])
+        return args, {**kwargs, "hidden_states": first[0]}
+
+    def keep_last(module, args, output):
+        output = output[0] if isinstance(output, (tuple, list)) else output
+        last.append(output[0, -1].float())
+        if len(last) == len(layers):
+            raise _LayersDone
+
+    hooks = [layer.register_forward_pre_hook(same_input, with_kwargs = True) for layer in layers]
+    hooks += [layer.register_forward_hook(keep_last) for layer in layers]
+    try:
+        model(**inputs, use_cache = False)
+    except _LayersDone:
+        pass
+    finally:
+        for hook in hooks:
+            hook.remove()
+    return torch.stack(last)
+
+
+def packed_rows_keep_window(model) -> bool:
+    """True when a document in a packed row sees exactly the model's sliding window, in every layer."""
+    driver = sys.modules.get("unsloth.models.pp_driver")
+    if driver is not None and driver.driver_of(model) is not None:
+        return False  # the check breaks a forward off halfway, and the other pipeline stages wait in it
+    config = getattr(model, "config", None)
+    window = getattr(config, "sliding_window", None)
+    if (
+        isinstance(window, bool)
+        or not isinstance(window, int)
+        or not 0 < window <= _WINDOW_CHECK_MAX_TOKENS
+        or getattr(config, "model_type", None) in _WINDOW_UNCHECKED_MODEL_TYPES
+        or getattr(config, "_attn_implementation", None) not in ("sdpa", "flex_attention")
+    ):
+        return False
+    layers = [m for m in model.modules() if hasattr(m, "self_attn")]
+    kinds = getattr(config, "layer_types", None) or ["sliding_attention"] * len(layers)
+    if not layers or len(kinds) != len(layers):
+        return False
+    embedding = model.get_input_embeddings().weight
+    vocab, device = int(embedding.shape[0]), embedding.device
+    if vocab < 16 or device.type == "meta":
+        return False
+    first, outside, edge = 8, 64, 8
+    second = window + outside
+    generator = torch.Generator().manual_seed(3407)
+    ids = torch.randint(vocab // 8, vocab, (1, first + second), generator = generator)
+    positions = torch.cat([torch.arange(first), torch.arange(second)])[None].to(device)
+    lengths = torch.tensor([first, second], dtype = torch.int32, device = device)
+
+    def last_token(start, end):
+        row = ids.clone()
+        row[0, start:end] = (row[0, start:end] + 1) % vocab
+        return _last_token_of_every_layer(
+            model,
+            layers,
+            input_ids = row.to(device),
+            position_ids = positions,
+            packed_seq_lengths = lengths,
+        )
+
+    training = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        with torch.no_grad(), uncompiled():
+            alone = last_token(0, 0)
+            before = last_token(first, first + outside)
+            inside = last_token(first + outside, first + outside + edge)
+        before, inside = ((x - alone).abs().amax(-1).tolist() for x in (before, inside))
+        # Without the window both changes are of one size. Exactly 0 before it, but for int8's shared scales.
+        limited = [i > 0 and b <= 0.01 * i for b, i in zip(before, inside)]
+        return limited == [kind == "sliding_attention" for kind in kinds] and any(limited)
+    finally:
+        # Through train() first: some modules sync state there. Then every flag as it was.
+        for module, mode in training:
+            module.train(mode)
+        for module, mode in training:
+            module.training = mode
+
+
+def _flash_takes_window(config, device, dtype) -> bool:
+    """Without flash attention each long document needs its own mask, not measured faster than a padded batch."""
+    from .attention_dispatch import _torch_varlen_takes
+
+    if not torch.backends.cuda.flash_sdp_enabled():
+        return False
+    head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+    query = torch.empty(1, 2, 1, head_dim, device = device, dtype = dtype)
+    key = query[:, :1]
+    return _torch_varlen_takes(query, key, key, {}, True, config.sliding_window)
+
+
+def pack_rows_past_window(model, trainer) -> None:
+    """Only for the attention implementation checked here: switching it later goes back to padded batches."""
+    if os.environ.get("UNSLOTH_GRPO_PACK_PAST_WINDOW", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    keeps = False
+    try:
+        weight = model.get_input_embeddings().weight
+        dtype = getattr(trainer, "_autocast_dtype", torch.bfloat16)
+        enabled = bool(getattr(trainer, "_autocast_enabled", False))
+        with torch.autocast(weight.device.type, dtype = dtype, enabled = enabled):
+            if _flash_takes_window(
+                model.config, weight.device, dtype if enabled else weight.dtype
+            ) and packed_rows_keep_window(model):
+                keeps = model.config._attn_implementation
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: sliding window check could not run ({exc})")
+    model._unsloth_packed_rows_keep_window = keeps
+
+
 def _iter_stateful_mixers(model):
-    """(module, kind) for every stateful mixer, outermost first; submodules of a gated-delta
-    mixer (its own short convs) are owned by that mixer's shim."""
+    """Outermost first; a gated-delta mixer's own short convs are owned by that mixer's shim."""
     found, owned = [], set()
     for module in model.modules():
         if id(module) in owned:
@@ -794,8 +1001,7 @@ def _force_install_mamba2_fused(
     wrapped,
     source = None,
 ) -> None:
-    # unsloth_compiled_cache imported the kernel globals before the mixer's __init__ loaded them, so sync
-    # them from source; forcing is_fast_path_available on would call a missing decode kernel.
+    # Sync kernel globals from source: forcing is_fast_path_available on would call a missing decode kernel.
     if wrapped is None or not isinstance(namespace, dict):
         return
     for name in _MAMBA2_FUSED_NAMES:
@@ -831,6 +1037,9 @@ def _iter_mamba2_install_namespaces(mamba2_modules):
         ns = getattr(modeling, "__dict__", None)
         if take(ns):
             yield ns
+        home = _conv_home(ns) if isinstance(ns, dict) else None
+        if take(home):
+            yield home
     for name, mod in list(sys.modules.items()):
         lname = (name or "").lower()
         if not any(s in lname for s in _MAMBA2_NAMESPACE_SUBSTR):
@@ -857,7 +1066,6 @@ def _mamba2_handshake_debug(modules) -> str:
 
 
 def _call_as_packed_mamba2_prefill(fn, args, kwargs):
-    # transformers <= 5.15 takes the fused kernel only with an all-ones mask and no cache.
     # Only binding sits in the try: a TypeError from inside fn must not re-run fn.
     try:
         sig = inspect.signature(fn)
@@ -884,8 +1092,7 @@ def _is_mamba2_mask_clear_name(name: str, classes = ()) -> bool:
     return any(name in (f"{c}_cuda_kernels_forward", f"{c}_forward") for c in classes)
 
 
-# Shared kernel wrappers live on module globals and outlive any one model, so they read the running
-# packed batch and SSD mixer from here instead of closing over a model.
+# Shared kernel wrappers outlive any one model, so they read the running packed batch and mixer from here.
 _PACKED: list = [None]
 _ACTIVE_MIXER: list = [None]
 
@@ -964,15 +1171,7 @@ def _resolve_mamba2_fused(module):
 
 
 def _hybrid_varlen_kernels_available(gated_delta_modules) -> Optional[str]:
-    """None if every module can use the accelerated varlen path, else a short
-    reason string. All modules are validated before any are mutated; signatures
-    are read off the captured originals when already wrapped.
-
-    Dispatch (the mixer actually calling self.causal_conv1d_fn /
-    self.chunk_gated_delta_rule) is verified at RUNTIME by the forward-wrapper
-    handshake, not statically: Unsloth's compile-disable shim hides it from
-    inspect.getsource, and every supported transformers release dispatches
-    through the instance attribute."""
+    """None if every module can use the varlen path, else a reason; dispatch is verified at runtime."""
     if not gated_delta_modules:
         return "no gated-delta modules found"
     for module in gated_delta_modules:
@@ -1067,7 +1266,7 @@ def _varlen_input(args, kwargs):
 
 
 def _varlen_on(varlen, args, kwargs):
-    """Move varlen to this call's input device (multi-GPU splits run mixers away from input ids)."""
+    """Move varlen to this call's input device: multi-GPU splits run mixers away from input ids."""
     tensor = _varlen_input(args, kwargs)
     if tensor is None or varlen[1].device == tensor.device:
         return varlen
@@ -1082,8 +1281,7 @@ def _varlen_seq_idx_applies(seq_idx, args, kwargs) -> bool:
     tensor = _varlen_input(args, kwargs)
     if tensor is None or tensor.dim() < 2 or seq_idx.shape[0] != tensor.shape[0]:
         return False
-    # causal_conv1d_fn takes (batch, dim, seqlen), the others (batch, seqlen, ...). Compared with ==:
-    # after a dynamic-shape recompile Dynamo evaluated `total in (...)` False for a matching row.
+    # causal_conv1d_fn takes (batch, dim, seqlen). Not `total in (...)`: Dynamo may evaluate it False on a match.
     return total == tensor.shape[1] or total == tensor.shape[-1]
 
 
@@ -1168,8 +1366,7 @@ def _wrap_mamba2_mixer_forward(module):
     module._unsloth_mamba2_forward_wrapped = True
 
 
-# transformers >= 5.16 mixers splat **kwargs into module-level kernels wrapped by
-# use_kernel_func_from_hub_with_fallback; each must bind an accelerated kernel taking this boundary.
+# Boundary argument each kernel that transformers >= 5.16 mixers splat **kwargs into must accept.
 _KWARGS_KERNELS = {
     "causal_conv1d_fn": "seq_idx",
     "mamba2_split_conv1d_scan_combined": "seq_idx",
@@ -1195,7 +1392,7 @@ def _kernels_func_target(fn):
 
 
 def _hub_closure(fn) -> dict:
-    """Kernel-hub wrapper closure nonlocals, unwrapping Unsloth's probes and pass-through wrappers; {} if none."""
+    """Kernel-hub wrapper closure nonlocals, looking through Unsloth's probes and wrappers; {} if none."""
     for _ in range(8):
         if fn is None:
             break
@@ -1214,6 +1411,29 @@ def _hub_closure(fn) -> dict:
     return {}
 
 
+def _conv_home(namespace):
+    """transformers >= 5.26 `causal_conv1d_forward` reads `causal_conv1d_fn` from its defining module."""
+    forward = namespace.get("causal_conv1d_forward")
+    if forward is None or callable(namespace.get("causal_conv1d_fn")):
+        return None
+    if not inspect.isfunction(forward):
+        # `kernels` turns the function into a module that holds it in a closure cell.
+        from ..models._block_compile import _hub_func_cell
+        cell = _hub_func_cell(getattr(type(forward), "forward", None))
+        try:
+            forward = cell.cell_contents if cell is not None else None
+        except ValueError:
+            forward = None
+    home = getattr(inspect.unwrap(forward), "__globals__", None) if callable(forward) else None
+    return home if home is not namespace else None
+
+
+def _mixer_globals(module) -> dict:
+    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    home = _conv_home(globs)
+    return globs if home is None else {**home, **globs}
+
+
 def _is_kwargs_mixer(module) -> bool:
     if hasattr(module, "cuda_kernels_forward") or "causal_conv1d_fn" in vars(module):
         return False
@@ -1223,8 +1443,7 @@ def _is_kwargs_mixer(module) -> bool:
         return False
     if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
         return False
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 # unsloth-zoo's Triton GDN conv looks like the hub "torch function" but honours seq_idx on all paths.
@@ -1241,9 +1460,50 @@ def _is_unsloth_seq_idx_conv(fn) -> bool:
         return False
 
 
+def _zoo_seq_idx_conv():
+    try:
+        from unsloth_zoo.temporary_patches.gdn_causal_conv1d import _causal_conv1d_any
+        return _causal_conv1d_any
+    except Exception:
+        return None
+
+
+def _seq_idx_short_conv(fn):
+    """Packed calls go to unsloth-zoo's conv, as the hub's torch path raises on or drops seq_idx."""
+    zoo_conv = _zoo_seq_idx_conv()
+    if zoo_conv is None:
+        return fn
+    # Traced calls under folded is_exporting() cannot keep the causal_conv1d kernel: torch drops seq_idx.
+    closure = _hub_closure(fn)
+    package = closure.get("implementation") is not closure.get(
+        "torch_function"
+    ) and "seq_idx" in closure.get("applicable_params", ())
+    folds = package and _dynamo_folds_is_exporting()
+
+    @wraps(fn)
+    def causal_conv1d_fn(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        **kwargs,
+    ):
+        seq_idx = kwargs.get("seq_idx")
+        if seq_idx is None or (
+            package and hidden_states.is_cuda and not (folds and torch.compiler.is_compiling())
+        ):
+            return fn(hidden_states, weight, bias, activation = activation, **kwargs)
+        dilation = kwargs.get("dilation", 1)
+        return zoo_conv(hidden_states, weight, bias, activation, seq_idx, dilation = dilation)
+
+    return causal_conv1d_fn
+
+
 def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
     for module in modules:
-        globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+        if type(module).__name__ in _KWARGS_SHORT_CONVS and _zoo_seq_idx_conv() is not None:
+            continue
+        globs = _mixer_globals(module)
         kernels = {n: globs[n] for n in _KWARGS_KERNELS if callable(globs.get(n))}
         if "causal_conv1d_fn" not in kernels:
             return f"{type(module).__name__}: no module-level conv kernel"
@@ -1264,7 +1524,7 @@ def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
 
 
 def _kwargs_alias_namespace(namespace):
-    """The namespace Dynamo resolves `namespace`'s globals through (sys.modules[__name__]), when it differs."""
+    """The namespace Dynamo resolves globals through (sys.modules[__name__]), when it differs."""
     name = namespace.get("__name__") if isinstance(namespace, dict) else None
     alias = getattr(sys.modules.get(name), "__dict__", None) if isinstance(name, str) else None
     return alias if isinstance(alias, dict) and alias is not namespace else None
@@ -1273,6 +1533,8 @@ def _kwargs_alias_namespace(namespace):
 def _install_kwargs_probes(namespace) -> None:
     if not isinstance(namespace, dict):
         return
+    leaf = str(namespace.get("__name__")).rpartition(".")[2]
+    short_conv = leaf in _KWARGS_SHORT_CONV_NAMESPACES
     for name, param in _KWARGS_KERNELS.items():
         fn = namespace.get(name)
         if not callable(fn) or getattr(fn, "_unsloth_varlen_probe_of", None) is not None:
@@ -1281,7 +1543,7 @@ def _install_kwargs_probes(namespace) -> None:
         @wraps(fn)
         def probe(
             *args,
-            _fn = fn,
+            _fn = _seq_idx_short_conv(fn) if short_conv and name == "causal_conv1d_fn" else fn,
             _name = name,
             _param = param,
             **kwargs,
@@ -1292,9 +1554,7 @@ def _install_kwargs_probes(namespace) -> None:
 
         probe._unsloth_varlen_probe_of = fn
         namespace[name] = probe
-        # Dynamo reads an inlined function's globals through sys.modules[__name__]; Unsloth's compiled
-        # modules import transformers' __name__, so both namespaces must hold the same probe or the
-        # block compile guards one object and traces the other.
+        # Both namespaces must hold the same probe, or the block compile guards one object and traces the other.
         alias = _kwargs_alias_namespace(namespace)
         if alias is not None and callable(alias.get(name)):
             alias[name] = probe
@@ -1304,8 +1564,7 @@ _FOLDS_IS_EXPORTING = []
 
 
 def _dynamo_folds_is_exporting() -> bool:
-    # torch 2.10 / 2.11 Dynamo constant-folds torch.compiler.is_exporting() to True inside any
-    # compiled region; 2.12+ reads the real flag. Probed once, eagerly, outside any trace.
+    # torch 2.10 / 2.11 Dynamo folds torch.compiler.is_exporting() to True inside any compiled region.
     if not _FOLDS_IS_EXPORTING:
 
         def probe(x):
@@ -1348,8 +1607,7 @@ def _wrap_kwargs_mixer_forward(module) -> None:
         return out
 
     if _dynamo_folds_is_exporting():
-        # Dynamo folds is_exporting() to True, so this stays eager: the traced reference drops
-        # seq_idx; newer torch traces real kernels, where eager costs 6-20% per step.
+        # Stays eager: with is_exporting() folded to True, the traced torch reference drops seq_idx.
         _packed_forward = torch.compiler.disable(_packed_forward)
 
     module.forward = forward
@@ -1369,8 +1627,7 @@ def _packed_position_ids(varlen):
 
 
 def _install_packed_mask_positions(namespace, varlen_getter) -> None:
-    """Some hybrids (GraniteMoeHybrid) build the attention mask without position_ids, so attention
-    would span packed sequences; hand the builder per-sequence positions while packed."""
+    """Some hybrids (GraniteMoeHybrid) build the mask without position_ids, so attention would span documents."""
     if not isinstance(namespace, dict):
         return
     for name in _MASK_BUILDERS:
@@ -1536,7 +1793,7 @@ def _blind_mask_builder_calls(cls) -> tuple:
 
 
 def legacy_causal_mask_blocker(model) -> Optional[str]:
-    """Name of a class whose forward builds its causal mask without position_ids (packed rows leak under SDPA/eager)."""
+    """Name of a class whose causal mask ignores position_ids (packed rows leak under SDPA/eager), else None."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str):
         return None
@@ -1639,7 +1896,7 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
 
 
 def install_packed_mask_position_ids(model) -> int:
-    """Pass a forward's position_ids to the mask builders it calls without them; idempotent, returns hooked count."""
+    """Pass a forward's position_ids to the mask builders it calls without them; returns the hooked count."""
     modules = getattr(model, "modules", None)
     if not callable(modules) or isinstance(model, str):
         return 0
@@ -1680,6 +1937,138 @@ def _install_packed_mask_position_ids(model) -> None:
         logging.getLogger(__name__).info(f"Unsloth: packed mask position_ids not installed ({exc})")
 
 
+def _packed_forward_no_cache(module, args, kwargs):
+    # If a packed forward builds a DynamicCache, transformers drops the per-document mask and documents leak.
+    if kwargs.get("packed_seq_lengths") is None:
+        return None
+    use_cache = kwargs.get("use_cache")
+    if use_cache is False or (use_cache is True and not module.training):
+        return None
+    kwargs["use_cache"] = False
+    return args, kwargs
+
+
+def _forward_takes_use_cache(module) -> bool:
+    try:
+        params = inspect.signature(module.forward).parameters
+    except (TypeError, ValueError):
+        return False
+    return "use_cache" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def install_packed_forward_no_cache(model) -> int:
+    """Packed forwards run without a cache unless use_cache=True is asked for in eval; returns the hooked count."""
+    if not isinstance(model, torch.nn.Module):
+        return 0
+    modules = [model]
+    get_base_model = getattr(model, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            base = None
+        if isinstance(base, torch.nn.Module) and base is not model:
+            modules.append(base)
+    hooked = 0
+    for module in modules:
+        if not getattr(module, "_unsloth_packed_no_cache_hooked", False):
+            if not _forward_takes_use_cache(module):
+                continue
+            module.register_forward_pre_hook(_packed_forward_no_cache, with_kwargs = True)
+            module._unsloth_packed_no_cache_hooked = True
+        hooked += 1
+    return hooked
+
+
+def _packed_forward_boundaries(module, args, kwargs):
+    """Direct packed calls get the boundary hooks or an error: without them each document reads the one before it."""
+    lengths = kwargs.get("packed_seq_lengths")
+    if lengths is None or _PACKED[0] is not None or _is_compiling():
+        return None  # not packed, or the installed hooks serve this call
+    if (lengths.numel() if isinstance(lengths, torch.Tensor) else len(lengths)) < 2:
+        return None
+    if getattr(module, "_unsloth_varlen_forward_wrapped", False):
+        return None  # the trainer installed the hooks around this model's forward, which runs next
+    from ..context_parallel import get_cp_manager
+
+    # Context parallelism builds the borders of its shards itself.
+    if get_cp_manager() is not None or packs_rows_per_document(module):
+        return None
+    # This module's forward is already running, so the hooks go around the backbone it calls next.
+    get_base_model = getattr(module, "get_base_model", None)
+    causal = get_base_model() if callable(get_base_model) else module
+    backbone = getattr(causal, getattr(causal, "base_model_prefix", "") or "model", None)
+    if not isinstance(backbone, torch.nn.Module) or not patch_hybrid_linear_attention_varlen(
+        backbone
+    ):
+        raise RuntimeError(
+            f"Unsloth: {type(module).__name__} got packed_seq_lengths, but its linear attention, SSM or convolution "
+            "layers cannot keep the packed documents apart here (the warning above says why). Pass one document "
+            "per row with an attention_mask instead."
+        )
+    if _forward_takes_use_cache(module):
+        kwargs["use_cache"] = False  # the hooks leave cached calls alone
+    return args, kwargs
+
+
+def install_packed_forward_boundaries(model) -> bool:
+    """A PEFT wrapper is hooked too: PEFT before 0.22 calls the base forward directly, past that model's hooks."""
+    if not _iter_stateful_mixers(model):
+        return False
+    # Not getattr: a PEFT wrapper answers with its base model's mark.
+    if "_unsloth_packed_boundaries_hooked" not in model.__dict__:
+        model.register_forward_pre_hook(_packed_forward_boundaries, with_kwargs = True)
+        model._unsloth_packed_boundaries_hooked = True
+    return True
+
+
+def _install_packed_forward_no_cache(model) -> None:
+    try:
+        install_packed_forward_no_cache(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(
+            f"Unsloth: packed forward cache guard not installed ({exc})"
+        )
+
+
+def _raise_packed_neftune_alpha(module, args, kwargs):
+    # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
+    lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
+    if lengths is None or input_ids is None or not module.training or _is_compiling():
+        return
+    embeddings = module.get_input_embeddings()
+    alpha = getattr(embeddings, "neftune_noise_alpha", None)
+    # A PEFT wrapper around this module already raised alpha for this forward.
+    if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
+        return
+    lengths = _host_segment_lengths(lengths)
+    longest = max(lengths)
+    blocks = sys.modules.get("unsloth.models._block_compile")
+    if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
+        longest = max(lengths[:-1])
+
+    def restore(*_):
+        for handle in handles:
+            handle.remove()
+        embeddings.neftune_noise_alpha = alpha
+        del embeddings._unsloth_neftune_raised
+
+    embeddings._unsloth_neftune_raised = True
+    embeddings.neftune_noise_alpha = alpha * math.sqrt(input_ids.shape[1] / longest)
+    # Registered last: runs after the noise; the module hook covers a forward that fails before the embeddings.
+    handles = [m.register_forward_hook(restore, always_call = True) for m in (embeddings, module)]
+
+
+def install_packed_neftune_alpha(model) -> None:
+    """Install on the model the trainer calls: PEFT can run its base model's forward directly, skipping its hooks."""
+    # vars, not getattr: on a PEFT wrapper, getattr finds the base model's mark.
+    if "_unsloth_packed_neftune" not in vars(model):
+        model._unsloth_packed_neftune = True
+        model.register_forward_pre_hook(_raise_packed_neftune_alpha, with_kwargs = True)
+
+
 def _wrap_qkv_conv_forward(conv, owner) -> None:
     # fla ShortConvolution resets at cu_seqlens; the owning mixer holds the packed boundaries.
     forward_orig = conv.forward
@@ -1699,6 +2088,7 @@ def _wrap_qkv_conv_forward(conv, owner) -> None:
 
 def _wrap_short_conv_forward(module) -> None:
     forward_orig = module.forward
+    hub_conv = _uses_hub_conv(module)
 
     @wraps(forward_orig)
     def forward(*args, **kwargs):
@@ -1708,14 +2098,18 @@ def _wrap_short_conv_forward(module) -> None:
             and kwargs.get("seq_idx") is None
             and _varlen_seq_idx_applies(varlen[1], args, kwargs)
         ):
-            kwargs["seq_idx"] = varlen[1]
+            kwargs["seq_idx"] = _varlen_on(varlen, args, kwargs)[1]
         outer, _KWARGS_TRACE[0] = _KWARGS_TRACE[0], []
         try:
             out = forward_orig(*args, **kwargs)
         finally:
             trace, _KWARGS_TRACE[0] = _KWARGS_TRACE[0], outer
-        # A probed (hub) conv kernel must itself have received seq_idx; the torch fallback drops it.
-        if kwargs.get("seq_idx") is not None and all(ok for _, ok in trace):
+        # A hub conv must itself run and receive seq_idx; its torch fallback drops it.
+        if (
+            kwargs.get("seq_idx") is not None
+            and (trace or not hub_conv)
+            and all(ok for _, ok in trace)
+        ):
             module._unsloth_varlen_conv_hit = True
         return out
 
@@ -1752,7 +2146,7 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
-    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
+    # The gapped call drops transformers >= 5.25 decoder kwargs: their rows no longer match the layout.
     @wraps(conv_orig)
     def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
@@ -1786,17 +2180,11 @@ def _wrap_ple_boundaries(module) -> None:
 
 
 def _uses_hub_conv(module) -> bool:
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
-    return "implementation" in _hub_closure(globs.get("causal_conv1d_fn"))
+    return "implementation" in _hub_closure(_mixer_globals(module).get("causal_conv1d_fn"))
 
 
 def _varlen_from_position_ids(position_ids):
-    """(cu_seqlens int32[n+1], seq_idx int32[1,T]) for a flattened padding-free
-    batch, else None. Padding-free position_ids reset to 0 at each sequence start;
-    accepts only a validated single-row pack (normal batch or single sequence ->
-    None). Fallback used only when packed_seq_lengths is absent: it assumes
-    right-packed reset position_ids and would mis-segment a left-padded row, which
-    is why packed_seq_lengths is always preferred."""
+    """(cu_seqlens int32[n+1], seq_idx int32[1,T]) or None; would mis-segment a left-padded row."""
     if position_ids is None:
         return None
     pos = position_ids
@@ -1819,16 +2207,14 @@ def _varlen_from_position_ids(position_ids):
 
 
 def _seq_idx_from_cu_seqlens(cu_seqlens, total):
-    """(cu_seqlens int32[n+1], seq_idx int32[1,total]) partitioning [0, total),
-    else None. Appends a trailing segment for pad_to_multiple_of zero tokens so the
-    boundaries always cover the full flattened length the kernels see."""
+    """(cu_seqlens int32[n+1], seq_idx int32[1,total]) covering [0, total), pad tail included, else None."""
     if cu_seqlens is None or cu_seqlens.numel() < 2 or int(cu_seqlens[0].item()) != 0:
         return None
     boundaries = cu_seqlens.to(torch.int32)
     last = int(boundaries[-1].item())
     if last > total:
         return None
-    if last < total:  # trailing pad tokens -> one final segment
+    if last < total:
         boundaries = torch.cat(
             [
                 boundaries,
@@ -1853,18 +2239,14 @@ def _mark_varlen_dynamic(varlen):
 
 
 def _hybrid_varlen_metadata(kwargs):
-    """Boundary metadata (cu_seqlens, seq_idx) for one flattened packed forward,
-    else None. Prefers the authoritative packed_seq_lengths, falls back to
-    reset-style position_ids. Returns None for cached forwards and non-packed
-    batches so decode / eval / normal batches are a strict no-op."""
+    """Returns None for cached forwards; packed_seq_lengths is preferred over reset-style position_ids."""
     if kwargs.get("use_cache"):
         return None
     if kwargs.get("past_key_values") is not None or kwargs.get("cache_params") is not None:
         return None
     from ..context_parallel import get_cp_manager
 
-    # Under context parallelism the model sees one sequence shard, so shard-local boundaries are wrong;
-    # the Ulysses mixer forward builds global ones from packed_seq_lengths itself.
+    # Under context parallelism the model sees one shard; the Ulysses mixer forward builds global boundaries.
     if get_cp_manager() is not None:
         return None
     total, device = None, None
@@ -1939,7 +2321,7 @@ def _auto_hybrid_device_ok(module) -> bool:
         return False
     if torch.version.hip is None:
         return True
-    # ROCm: without flash varlen the full-attention layers run a dense T x T mask and packing is a wash (#17738).
+    # On ROCm without flash varlen, attention runs a dense T x T mask and packing is a wash (#17738).
     from .hf_packed_attention import _torch_varlen
 
     return _torch_varlen(weight.device) is not None
@@ -1961,12 +2343,20 @@ def hybrid_packing_opt_in_device(model) -> Optional[str]:
     return getattr(model, "_unsloth_hybrid_opt_in_device", None)
 
 
+def _probe_conv_weight(module):
+    # LFM2 names its depthwise conv `conv`; its channels are the hidden size.
+    return getattr(getattr(module, "conv1d", None) or getattr(module, "conv", None), "weight", None)
+
+
 def _probe_target(modules):
     for module in modules:
-        if _stateful_mixer_kind(module) != "gated_delta":
+        weight = _probe_conv_weight(module)
+        if type(module).__name__ in _KWARGS_SHORT_CONVS:
+            hidden = getattr(weight, "shape", (None,))[0]
+        elif _stateful_mixer_kind(module) == "gated_delta":
+            hidden = getattr(module, "hidden_size", None)
+        else:
             continue
-        hidden = getattr(module, "hidden_size", None)
-        weight = getattr(getattr(module, "conv1d", None), "weight", None)
         if isinstance(hidden, int) and hidden > 0 and isinstance(weight, torch.Tensor):
             if weight.device.type != "meta" and weight.dtype in _HYBRID_PROBE_RTOL:
                 return module
@@ -1975,8 +2365,9 @@ def _probe_target(modules):
 
 def _hybrid_exactness_probe(module) -> Optional[str]:
     """Packed vs per-document mixer output: None if exact, else the reason. Eval mode, forked RNG."""
-    weight = module.conv1d.weight
+    weight = _probe_conv_weight(module)
     dtype, device = weight.dtype, weight.device
+    hidden_size = getattr(module, "hidden_size", None) or weight.shape[0]
     lengths = torch.tensor(_HYBRID_PROBE_LENGTHS, dtype = torch.int32)
     cu_seqlens = torch.cat(
         [torch.zeros(1, dtype = torch.int32), lengths.cumsum(0, dtype = torch.int32)]
@@ -1986,7 +2377,7 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
         torch.arange(len(_HYBRID_PROBE_LENGTHS), dtype = torch.int32), lengths
     )
     generator = torch.Generator().manual_seed(0)
-    hidden = torch.randn(1, total, module.hidden_size, generator = generator)
+    hidden = torch.randn(1, total, hidden_size, generator = generator)
     hidden = hidden.to(device = device, dtype = dtype)
     varlen = (cu_seqlens.to(device), seq_idx[None].to(device))
 
@@ -2017,10 +2408,7 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
         return f"exactness probe failed to run ({type(exc).__name__}: {str(exc)[:200]})"
     finally:
         _restore_mixers(saved)
-        # Through each module's train(), not its flag, on every exit (accepted, rejected or raised): a module may
-        # sync state there (Int4PackedLinear sets its quant_state.training, which gates the fast inference kernel).
-        # modules() is parent-first, so each recursive call is undone by the children's own; the flags are then
-        # set directly for a child shared by two parents, which a later parent's recursive train() can flip again.
+        # train() syncs module state (Int4PackedLinear); flags are then reset for children shared by two parents.
         for m, training in modes:
             m.train(training)
         for m, training in modes:
@@ -2077,18 +2465,21 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     gated_delta_modules = [m for m in gated_delta_modules if id(m) not in kwargs_ids]
     mamba2_modules = [m for m in mamba2_modules if id(m) not in kwargs_ids]
 
-    # Idempotency: an already fully-patched model stays active without re-validation.
     if getattr(model, "_unsloth_varlen_forward_wrapped", False) and all(
         getattr(m, "_unsloth_varlen_wrapped", False) for m in hybrid_modules
     ):
         return True
 
     hub_short_convs = [m for m in short_conv_modules if _uses_hub_conv(m)]
-    probe_target = _probe_target(gated_delta_modules + kwargs_modules)
+    probe_target = _probe_target(gated_delta_modules + kwargs_modules + hub_short_convs)
+    if probe_target is None and any(
+        type(m).__name__ in _KWARGS_SHORT_CONVS for m in hub_short_convs
+    ):
+        return _hybrid_reject("no short conv the exactness probe can run")
     if mode == "auto" and not torch_varlen_only:
         if probe_target is None:
             return _hybrid_reject("no gated-delta mixer the exactness probe can run")
-        # Every stateful mixer, kwargs-mode ones included (transformers 5.16+ Qwen mixers move there).
+        # Includes kwargs-mode mixers: transformers 5.16+ Qwen mixers move there.
         if not all(_auto_hybrid_device_ok(m) for m in hybrid_modules):
             return _hybrid_reject(
                 f"default-on only on CUDA, or ROCm whose flash varlen passes its self-check "
@@ -2110,7 +2501,6 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         if reason is not None:
             return _hybrid_reject(reason)
 
-    # Transactional: every module validated above, now wrap each and stash originals.
     for module in gated_delta_modules:
         if getattr(module, "_unsloth_varlen_wrapped", False):
             continue
@@ -2133,7 +2523,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         ):
             varlen = getattr(_module, "_unsloth_varlen", None)
             if varlen is not None and _varlen_seq_idx_applies(varlen[1], args, kwargs):
-                _module._unsloth_varlen_conv_hit = True  # runtime dispatch handshake
+                _module._unsloth_varlen_conv_hit = True
                 if kwargs.get("seq_idx") is None:
                     kwargs["seq_idx"] = _varlen_on(varlen, args, kwargs)[1]
             return _orig(*args, **kwargs)
@@ -2269,8 +2659,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             if isinstance(value, torch.Tensor) and value.requires_grad:
                 value.register_hook(_hook)
 
-    # Refresh the boundary stash on the outermost forward, once per step and outside gradient-checkpoint
-    # recompute so it stays valid for recomputed inner forwards.
+    # Stash boundaries on the outermost forward, so gradient-checkpoint recompute of inner forwards sees them.
     if not getattr(model, "_unsloth_varlen_forward_wrapped", False):
         forward_orig = model.forward
         try:
@@ -2282,9 +2671,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in forward_sig.parameters.values())
         )
 
-        # A bound method with no __wrapped__: accelerate's unwrap_model(keep_fp32_wrapper = False),
-        # run by TRL every step, rebinds the forward it finds with MethodType(forward, model), which
-        # passes the model as input_ids to a plain function. The self check covers a double bind.
+        # Bound, no __wrapped__: accelerate's unwrap_model rebinds it; a plain function gets the model as input_ids.
         def forward_with_varlen(self, *args, **kwargs):
             if args and args[0] is self:
                 args = args[1:]
@@ -2302,10 +2689,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 "_unsloth_varlen_handshake_done",
                 False,
             )
-            # A call without grad has no backward to replay, so it hands the stash back afterwards: a pending
-            # gradient-checkpoint recompute of the packed forward (GRPO's per-row verify runs in between) still
-            # needs those boundaries, as with generate below. Every mixer holds the same stash, so the first one
-            # tells when there is nothing to hand back (an unpacked call on an empty stash: each decode step).
+            # A no-grad call restores the stash: a pending gradient-checkpoint recompute still needs those boundaries.
             saved = None
             if not torch.is_grad_enabled() and (
                 varlen is not None or hybrid_modules[0].__dict__.get("_unsloth_varlen") is not None
@@ -2333,7 +2717,6 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             if torch.is_grad_enabled():
                 # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
                 _restore_varlen_on_backward(out, hybrid_modules, varlen)
-            # Handshake: on the first packed forward every module must have hit its boundary kernels.
             # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
                 missing = [
@@ -2390,9 +2773,7 @@ def _builds_compression_mask(cls) -> bool:
 
 
 def _install_compression_mask_varlen(model) -> None:
-    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
-    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
-    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    """On transformers >= 5.26, create_compression_mask separates packed documents only through cu_seq_lens_q."""
     for module in model.modules():
         if getattr(module, "_unsloth_compression_varlen_hook", False):
             continue
@@ -2446,7 +2827,7 @@ def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:
 
 
 def _stage_packed_metadata(seq_lengths: torch.Tensor) -> Tuple[torch.Tensor, Tuple[int, ...]]:
-    """Host int32 [2n+1] = lengths ++ cu_seqlens (same cumsum as the device path), plus the lengths as ints."""
+    """Host int32 [2n+1] = lengths ++ cu_seqlens, plus the lengths as ints."""
     host_lengths = seq_lengths.reshape(-1).to(torch.int32)
     n = host_lengths.numel()
     staged = torch.zeros(2 * n + 1, dtype = torch.int32, device = "cpu")
@@ -2514,7 +2895,6 @@ def _cache_hit(entry) -> bool:
 
 
 def _pinned_to_device(tensor: torch.Tensor, device) -> torch.Tensor:
-    """non_blocking copy from pinned memory; a plain (blocking) copy when pinning fails."""
     try:
         pinned = tensor.pin_memory()
     except RuntimeError:
@@ -2560,8 +2940,6 @@ def get_packed_info_from_kwargs(
     device: torch.device,
     position_ids: Optional[torch.Tensor] = None,
 ) -> Optional[Tuple[torch.Tensor, torch.Tensor, int]]:
-    """Return packed metadata, optionally inferring a mask-free prefill's boundaries."""
-
     prepared = kwargs.get(PACKED_BLOCK_KWARG)
     if prepared is not None:
         cu_seqlens, carrier = prepared
@@ -2582,8 +2960,7 @@ def get_packed_info_from_kwargs(
         return entry["result"]
 
     if _is_compiling():
-        # Under a user torch.compile, a host tuple of lengths specializes the graph on the segment
-        # count (one recompile per count under dynamic = True) and pin_memory cannot be traced.
+        # Under torch.compile, a host tuple would specialize on segment count, and pin_memory cannot be traced.
         lengths = seq_lengths.to(device = device, dtype = torch.int32, non_blocking = True)
         cu_seqlens = torch.zeros(lengths.numel() + 1, dtype = torch.int32, device = device)
         torch.cumsum(lengths, dim = 0, dtype = torch.int32, out = cu_seqlens[1:])
@@ -2616,8 +2993,7 @@ def get_packed_info_from_kwargs(
             host = tuple(lengths.tolist())
 
     max_seqlen = max(host)
-    # Compiled callers (Ulysses attention in a compiled block) read this eager cache entry: the document
-    # count changes every packed batch, so without the mark each new count recompiled them.
+    # Compiled callers read this cache entry; without the mark each new document count recompiles them.
     torch._dynamo.maybe_mark_dynamic(lengths, 0)
     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
     result = (lengths, cu_seqlens, max_seqlen)
@@ -2643,8 +3019,7 @@ def _attached_host_lengths(seq_lengths) -> Optional[Tuple[int, ...]]:
 
 
 def _cached_host_lengths(seq_lengths, cu_seqlens = None) -> Optional[Tuple[int, ...]]:
-    """Host copy of the lengths get_packed_info_from_kwargs built (no device read), else None.
-    With cu_seqlens, also requires that it is the cumsum built beside those lengths."""
+    """Host lengths from get_packed_info_from_kwargs, without a device read; None if the tensors differ."""
     entry = _PACKED_HOST_LENGTHS_CACHE.get(getattr(seq_lengths, "device", None))
     if entry is None or entry[0] is not seq_lengths:
         return None
@@ -2663,7 +3038,7 @@ def _host_segment_lengths(seq_lengths) -> Tuple[int, ...]:
 
 
 def _with_padding_segment(lengths: Tuple[int, ...], total_tokens: Optional[int]) -> Tuple[int, ...]:
-    # TRL pads the flattened row to pad_to_multiple_of after lengths are taken; the tail gets its own block or a softmax row goes NaN.
+    # TRL pads the row after lengths are taken; without its own segment the tail makes a softmax row NaN.
     if total_tokens is None:
         return lengths
     padding = total_tokens - sum(lengths)
@@ -2743,7 +3118,6 @@ def build_xformers_block_causal_mask(
         return None
     if seq_info is not None:
         seq_lengths, _, _ = seq_info
-        # Cache the mask to avoid repeated D2H sync across layers
         device = seq_lengths.device
         params = (sliding_window, total_tokens, is_causal)
         entry = _XFORMERS_BLOCK_MASK_CACHE.get(device)
@@ -2791,11 +3165,7 @@ def packed_block_mask(
     sliding_window: Optional[int] = None,
     is_causal: bool = True,
 ) -> torch.Tensor:
-    """Additive (length, length) mask of one packed segment: causal and / or sliding window.
-
-    q attends k when k <= q (causal) and q - k < sliding_window (only once length > sliding_window).
-    One in-place bool band keeps the transient at 1 byte per element on top of the result.
-    """
+    """Additive mask: q attends k when k <= q (causal) and q - k < sliding_window (only if length exceeds it)."""
     windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
     if not is_causal and not windowed:
         return torch.zeros((length, length), dtype = dtype, device = device)
@@ -2916,22 +3286,7 @@ def mask_packed_boundary_labels(
     *,
     ignore_index: int = -100,
 ) -> Optional[torch.Tensor]:
-    """Same guard as :func:`mask_packed_sequence_boundaries`, but on RAW (unshifted)
-    labels and out-of-place, for fused cross-entropy paths that shift internally.
-
-    The shift maps target slot ``i`` to ``labels[i + 1]``, so masking shift slot
-    ``cumsum - 1`` is exactly masking ``labels[cumsum]``, the first token of each
-    following document.
-
-    Returns ``labels`` unchanged when ``seq_lengths`` is absent or empty, else a NEW
-    tensor; the caller's batch is never mutated. Idempotent, and a no-op on TRL's
-    padding-free collator output (``labels[position_ids == 0] = -100``).
-
-    Contract: ``sum(seq_lengths) <= labels.numel()``. Out-of-range entries (the final
-    cumsum, or malformed lengths) redirect to index 0, which the shift discards and so
-    is never a CE target; this avoids device syncs and data-dependent shapes in the
-    compiled fused-CE path.
-    """
+    """Masks packed boundaries in unshifted labels, out-of-place; needs sum(seq_lengths) <= labels.numel()."""
     if labels is None or not isinstance(labels, torch.Tensor):
         return labels
     lengths = _normalize_packed_lengths(seq_lengths, device = labels.device)
@@ -2953,7 +3308,6 @@ def mask_packed_boundary_labels(
 
 
 def clear_packed_caches():
-    """Release cached masks/metadata to free device memory."""
     _XFORMERS_MASK_CACHE.clear()
     _PACKED_INFO_CACHE.clear()
     _PACKED_HOST_LENGTHS_CACHE.clear()

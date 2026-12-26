@@ -106,8 +106,7 @@ test("connected pins are a separate list from the On Device ones", () => {
   assert.doesNotMatch(pickers, /togglePinned\(model\.id\)/);
   assert.doesNotMatch(pickers, /pinKey\(model\.id\)/);
   assert.match(pickers, /onToggle: \(\) => togglePinnedConnected\(model\.id\)/);
-  // Toggles and drag commits rebase on the stored list, since writes replace it whole.
-  // Behaviour is tested in pinned-connected-models-reorder.test.ts.
+  // Writes replace the stored list whole.
   assert.match(
     connectedPins,
     /const next = rebaseOnStored\(state\.pinned\);\s*writePinned\(next\);/,
@@ -169,7 +168,7 @@ test("the deep link waits for the provider and fires once", () => {
   assert.match(providersDialog, /if \(!providersReady\) return;/);
   assert.match(
     providersDialog,
-    /toast\.error\(`Failed to load connections: \$\{message\}`\);\s*\}\s*(\/\/[^\n]*\n\s*)*if \(isMounted\) setProvidersReady\(true\);/,
+    /toast\.error\(`Failed to load providers: \$\{message\}`\);\s*\}\s*(\/\/[^\n]*\n\s*)*if \(isMounted\) setProvidersReady\(true\);/,
   );
   assert.match(providersDialog, /\[\s*openProviderId,\s*providers,\s*providersReady,\s*onOpenProviderConsumed,\s*registry,?\s*\]/);
   assert.match(providersDialog, /if \(!provider\) return;/);
@@ -195,7 +194,7 @@ test("the row menu carries the connected actions", () => {
   assert.doesNotMatch(pickers, /navigator\.clipboard\s*\n?\s*\.?writeText/);
   assert.doesNotMatch(pickers, /Use by default in new chats/);
   assert.doesNotMatch(pickers, /Hide from this list/);
-  assert.doesNotMatch(pickers, /label: "Connection settings",/);
+  assert.doesNotMatch(pickers, /label: "Provider settings",/);
   assert.doesNotMatch(
     pickers,
     /onSelect: \(\) => onConfigureConnection\(model\.providerId\),/,
@@ -227,7 +226,7 @@ test("the connection's own settings hang off the group heading", () => {
   );
   assert.match(
     pickers,
-    /aria-label=\{configureLabel \?\? "Connection settings"\}/,
+    /aria-label=\{configureLabel \?\? "Provider settings"\}/,
   );
   assert.match(
     pickers,
@@ -235,7 +234,7 @@ test("the connection's own settings hang off the group heading", () => {
   );
   assert.match(
     pickers,
-    /configureLabel=\{`\$\{group\.providerName\} connection settings`\}/,
+    /configureLabel=\{`\$\{group\.providerName\} provider settings`\}/,
   );
   assert.match(
     pickers,
@@ -313,7 +312,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     chatPage,
-    /reasoningFieldsAfterCatalogRefresh\(useChatRuntimeStore\.getState\(\), caps\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
+    /reasoningFieldsAfterCatalogRefresh\(\s*useChatRuntimeStore\.getState\(\),\s*caps,\s*reasoningEffortSaved\(\),\s*\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
   );
   assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), /if \(!pinned && !pinHoldsLiveEffort\(\)\) return;/);
   assert.match(
@@ -475,7 +474,7 @@ test("the store write merges per key and reaches the live params", () => {
   );
   assert.match(
     runtime,
-    /const liveParams = live\s*\? restoreThreadScopedParams\(\{ \.\.\.state\.params, \.\.\.patch \}\)\s*: null;/,
+    /const liveParams = live\s*\? restoreThreadScopedParams\(\s*capParamsToLoadedContext\(state, \{ \.\.\.state\.params, \.\.\.patch \}\),\s*\)\s*: null;/,
   );
   assert.match(
     runtime,
@@ -580,7 +579,7 @@ test("reasoning is read through the resolver the composer uses", () => {
   for (const source of [infoDialog, settingsDialog]) {
     assert.match(
       source,
-      /getExternalReasoningCapabilities\(providerType, modelId, \{\s*isReasoningProvider,\s*reasoningConfig,\s*baseUrl,\s*apiType,\s*\}\)/,
+      /getExternalReasoningCapabilities\(providerType, modelId, \{\s*id: (?:providerId|connectionId),\s*isReasoningProvider,\s*reasoningConfig,\s*baseUrl,\s*apiType,\s*\}\)/,
     );
     assert.match(source, /\(level\) => level !== "none"/);
   }
