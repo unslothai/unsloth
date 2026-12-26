@@ -84,3 +84,34 @@ def test_an_older_unsloth_zoo_keeps_the_old_route(calls, monkeypatch, tmp_path):
     with pytest.raises(_Reached):
         _load(_checkpoint(tmp_path, "qwen3"), offload_layers = 1)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "free, device_map, expected",
+    [
+        ([300], "auto", None),
+        ([150], "auto", 0),
+        ([150, 150], "auto", None),
+        ([90, 90], "auto", 1),
+        ([300, 90], {"": 1}, 1),
+        ([90, 300], {"": 1}, None),
+    ],
+)
+def test_conversion_goes_through_host_ram_only_when_the_cards_are_too_small(
+    monkeypatch, free, device_map, expected
+):
+    torch = pytest.importorskip("torch")
+    loader_utils = pytest.importorskip("unsloth.models.loader_utils", exc_type = ImportError)
+    monkeypatch.setattr(loader_utils, "DEVICE_TYPE_TORCH", "cuda")
+    monkeypatch.setattr(
+        loader_utils, "_fp8_meta_model", lambda *a, **k: torch.nn.Linear(10, 10, bias = False)
+    )
+    monkeypatch.setattr(_utils, "block_swap_takes_torchao", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(free))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card: (free[card], 1000))
+    # 100 weights: 200 bytes in 16 bit.
+    assert loader_utils._fp8_convert_in_host_ram(device_map, None, None, "m", False) == expected
+    monkeypatch.setattr(_utils, "block_swap_takes_torchao", lambda: False)
+    assert loader_utils._fp8_convert_in_host_ram(device_map, None, None, "m", False) is None
