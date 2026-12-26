@@ -1609,15 +1609,3 @@ def native_quant_reason(module: Any, scheme: str) -> str:
         f"weight-only: {scheme} weights, bf16 compute "
         "(torchao-free, a memory saving rather than a speed-up)"
     )
-
-
-def native_weight_error(linear: Any, scheme: str) -> Optional[float]:
-    try:
-        import torch
-
-        layer = native_linear_class()(linear, scheme)
-        ref = linear.weight.detach().float()
-        rec = layer.dequantized_weight(torch.float32)
-        return float((rec - ref).norm() / ref.norm().clamp(min = 1e-12))
-    except Exception:  # noqa: BLE001
-        return None
