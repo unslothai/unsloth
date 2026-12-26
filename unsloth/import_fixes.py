@@ -2177,6 +2177,65 @@ def _text_blocks_as_the_template_reads(conversations, chat_template, render, wit
     return result
 
 
+_READS_CHANNEL = re.compile(r"""(?:\.|[\[(]\s*["'])channel\b""")
+
+
+def _reads_harmony_thinking(chat_template):
+    """gpt-oss: reasoning is the `thinking` field of the answer, and only the first message can hold instructions."""
+    return (
+        "<|channel|>analysis<|message|>" in chat_template
+        and "message.thinking" in chat_template
+        and not _READS_CHANNEL.search(chat_template)
+    )
+
+
+def _harmony_messages_as_fields(turns):
+    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
+    the analysis message as one more final answer, and leaves the second instruction message out."""
+
+    def set_fields(turn):
+        return {key for key, value in turn.items() if value is not None and value != []}
+
+    def is_text(
+        turn,
+        role,
+        channel = None,
+    ):
+        if not isinstance(turn, dict) or turn.get("role") != role or turn.get("channel") != channel:
+            return False
+        return isinstance(turn.get("content"), str) and set_fields(turn) <= {
+            "role",
+            "channel",
+            "content",
+        }
+
+    def is_call(turn):
+        # The template refuses a call that has both content and thinking.
+        return (
+            isinstance(turn, dict)
+            and turn.get("role") == "assistant"
+            and bool(turn.get("tool_calls"))
+            and not turn.get("content")
+            and set_fields(turn) <= {"role", "channel", "content", "tool_calls"}
+        )
+
+    if not isinstance(turns, (list, tuple)):
+        return turns
+    result = []
+    for turn in turns:
+        last = result[-1] if result else None
+        if len(result) == 1 and is_text(last, "system") and is_text(turn, "developer"):
+            texts = filter(None, (last["content"], turn["content"]))
+            result[0] = {**last, "content": "\n\n".join(texts)}
+        elif is_text(last, "assistant", "analysis") and (
+            is_text(turn, "assistant", "final") or is_call(turn)
+        ):
+            result[-1] = {**turn, "thinking": last["content"]}
+        else:
+            result.append(turn)
+    return result
+
+
 # Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
 _CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
 _RESULT_ROLES = ("tool", "tool_results")
@@ -2538,6 +2597,8 @@ def fix_gemma4_string_tool_arguments():
                 conversations = _text_blocks_as_the_template_reads(
                     conversations, chat_template, original, bool(tools)
                 )
+            if isinstance(chat_template, str) and _reads_harmony_thinking(chat_template):
+                conversations = [_harmony_messages_as_fields(turns) for turns in conversations]
             check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
             if check:
                 conversations = [
