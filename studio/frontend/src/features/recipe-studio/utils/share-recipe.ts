@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Saving drops blank arguments, so a value removed there leaves this in its place.
+// Saving drops blank args, so this placeholder must stay non-empty.
 const PLACEHOLDER = "YOUR_VALUE";
 
-// Header names are free-form, so only values known to be harmless are kept.
 const HARMLESS_HEADERS = new Set([
   "accept",
   "accept-encoding",
@@ -40,7 +39,6 @@ function isSecretName(name: string): boolean {
   return SECRET_NAME.test(plain) && !VOCABULARY_TOKEN.test(plain);
 }
 
-// Hosted tool servers often carry the key as a path segment. Slugs and UUIDs stay.
 function redactPath(url: string): string {
   return url.replace(/\/([\w~%=-]+)(?=[/?#]|$)/g, (match, segment: string) =>
     /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment)
@@ -103,7 +101,6 @@ function redactArg(arg: string, flag: string): string {
   if (flag === "--header" || flag === "-H") {
     const [, name, value] = arg.match(/^([^:]+):\s*(.*)$/s) ?? [];
     if (name && !HARMLESS_HEADERS.has(name.trim().toLowerCase())) {
-      // mcp-remote reads ${NAME} from env, so a reference holds no secret.
       return /^(Bearer\s+)?\$\{\w+\}$/i.test(value)
         ? arg
         : `${name}: ${PLACEHOLDER}`;
@@ -312,7 +309,6 @@ function sanitizeSeedForShare(payload: unknown): unknown {
   return root;
 }
 
-/** The recipe as Copy recipe shares it: names stay, credentials do not. */
 export function recipeForSharing(payload: unknown): unknown {
   return sanitizeSeedForShare(stripApiKeys(redactConnections(payload)));
 }

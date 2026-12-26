@@ -46,7 +46,6 @@ function rebuild(input: unknown): Shared {
   return JSON.parse(JSON.stringify(built.payload));
 }
 
-// Built by the editor's own code, so the test shares what Studio would.
 function studioPayload(parts: {
   provider?: Entry;
   extraBody?: Entry;
@@ -125,7 +124,6 @@ test("provider headers keep their names, and only harmless values", () => {
   assert.equal(provider.api_key, undefined);
   assert.equal(provider.api_key_env, "GATEWAY_KEY");
   assert.equal(provider.endpoint, "https://llm.example/v1");
-  // Pasted back, the names are still there to fill in.
   assert.deepEqual(
     rebuild(shared).recipe.model_providers[0].extra_headers,
     headers,
