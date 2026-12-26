@@ -277,7 +277,7 @@ elif kind == "dpo":
 else:
     from trl import GRPOConfig, GRPOTrainer
 
-    rewarded, generated = [], []
+    rewarded, generated, answers = [], [], {}
 
     def reward(prompts, completions, completion_ids, **kwargs):
         rewarded.append(len(completion_ids))
@@ -313,6 +313,9 @@ else:
         # completion is then replaced by one its prompt and its place in the generation group decide.
         out = list(single_turn(prompts, *args, **kwargs))
         completions, seen_prompts = out[place], {}
+        for i, answer in enumerate(completions):
+            prompt = str(prompts[i * len(prompts) // len(completions)])
+            answers.setdefault(prompt, []).append([int(token) for token in answer])
         for i in range(len(completions)):
             prompt = str(prompts[i * len(prompts) // len(completions)])
             nth = seen_prompts[prompt] = seen_prompts.get(prompt, -1) + 1
@@ -331,10 +334,14 @@ class Grab(transformers.TrainerCallback):
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
         if grads:
             return
+        layouts = tp_native._param_layouts(trainer.model)
         for name, p in trainer.model.named_parameters():
             if p.requires_grad and p.grad is not None:
                 g = p.grad
-                g = g.full_tensor() if hasattr(g, "full_tensor") else g
+                if hasattr(
+                    g, "full_tensor"
+                ):  # in the one-process order: a shard of a fused layer holds parts of both halves
+                    g = tp_native._full(g, p, layouts.get(id(p)))
                 grads[name.replace("module.", "").replace("_orig_mod.", "")] = g.detach().clone()
 
 
@@ -396,6 +403,30 @@ if run.get("save"):  # the files a user writes after training, from every rank
     trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
     if dist.is_initialized():
         dist.barrier()
+after = None
+if run.get("generate_after"):  # generate() alone, then between for_inference and a training forward
+    batch = {k: torch.tensor([[104, 204, 304]]) for k in ("input_ids",)}
+    batch["attention_mask"] = torch.ones(1, 3, dtype = torch.long)
+    greedy = dict(max_new_tokens = 8, do_sample = False)
+    after = dict(plain = trainer.model.generate(**batch, **greedy).tolist())
+    Loader.for_inference(trainer.model)
+    after["inference"] = trainer.model.generate(**batch, **greedy).tolist()
+    saved = os.path.join(out, f"saved_{world}")
+    from unsloth.save import patch_saving_functions
+
+    patch_saving_functions(trainer.model)  # as every GPU load does
+    trainer.model.save_pretrained(saved)  # with the whole model still in place
+    if dist.is_initialized():
+        dist.barrier()
+    from safetensors.torch import load_file
+
+    after["saved"] = load_file(os.path.join(saved, "adapter_model.safetensors"))
+    after["loss"] = []
+    for _ in range(2):  # the first forward finds the whole model still in place
+        loss = trainer.model(**batch, labels = batch["input_ids"]).loss
+        loss.backward()
+        after["loss"].append(float(loss))
+        trainer.model.zero_grad()
 is_tp = tp_native.is_tensor_parallel(trainer.model)
 if is_tp:
     state = tp_native.tp_full_state_dict(trainer.model, adapters_only = not full)
@@ -434,6 +465,8 @@ torch.save(
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),
         generated = generated if kind == "grpo" else None,
         rewarded = rewarded if kind == "grpo" else None,
+        answers = answers if kind == "grpo" else None,
+        after = after,
         metrics = {
             k: v
             for h in trainer.state.log_history

@@ -4339,6 +4339,10 @@ def _generate_gather_plan(model, request_bytes = None):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not is_native_fsdp2(model):
         return False, 0
+    from .tp_native import is_tensor_parallel
+
+    if is_tensor_parallel(model):  # tp_replica gathers whole layers from whole shards
+        return False, 0
     mode = _generate_gather_mode()
     if mode == "all":
         return False, 0

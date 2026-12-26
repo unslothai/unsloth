@@ -6934,6 +6934,9 @@ def save_tp_adapter(model, save_directory, **kwargs):
     """Write the standard 1-GPU PEFT adapter. Collective (tp mesh = whole world in v1); rank 0 writes."""
     import torch.distributed as dist
 
+    from .tp_replica import split_for_save
+
+    split_for_save(model)
     mesh = dp_mesh = None
     for level in _tp_chain(model):
         mesh = mesh or level.__dict__.get("_unsloth_tp_mesh")
