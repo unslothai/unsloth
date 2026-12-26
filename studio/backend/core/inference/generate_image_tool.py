@@ -696,6 +696,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
+def _own_computer(provider_id: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+    from storage import providers_db
+
+    row = providers_db.get_provider(provider_id)
+    return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
+
+
 def _run_connected(
     connected: tuple[str, str],
     arguments: dict,
@@ -715,7 +723,9 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
-    ordered = connected_orders.get()
+    # The user's own computer charges nothing, and Stop reaches it.
+    paid = not _own_computer(provider_id)
+    ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:
         value = arguments.get(name)
@@ -749,7 +759,7 @@ def _run_connected(
         cancel_event,
         timeout,
         account,
-        late = STILL_DRAWING,
+        late = STILL_DRAWING if paid else None,
     )
     if ordered is not None:
         ordered[turn] = text.startswith("Generated")
@@ -806,7 +816,9 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
+    # A cloud model reports no seed; another computer running Unsloth does.
+    unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
+    seed = "" if unknown else f" (seed {image.seed})"
     text = (
         f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"

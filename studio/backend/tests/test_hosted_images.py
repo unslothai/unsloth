@@ -296,6 +296,30 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
     assert said == generate_image_tool.ERR_NOT_LOADED
 
 
+def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
+    from core.inference import chat_media_swap, generate_image_tool
+    from storage import providers_db
+
+    run, calls, workdir = chat
+    monkeypatch.setattr(
+        providers_db, "get_provider", lambda _id: {"provider_type": "unsloth_studio"}
+    )
+    token = chat_media_swap.connected_orders.set([])
+    try:
+        assert all(run({"prompt": "a fox"}).startswith("Generated") for _ in range(12))
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+
+    async def slow(_body, _request):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("routes.inference._external_image_generation", slow)
+    late = generate_image_tool.run_generate_image(
+        {"prompt": "a fox"}, workdir = str(workdir), timeout = 1
+    )
+    assert len(calls) == 12 and late == generate_image_tool.ERR_TIMEOUT
+
+
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
     from core.inference import generate_image_tool, image_gallery
     from routes import inference as routes
