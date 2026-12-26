@@ -223,6 +223,7 @@ function newChatSwitch(
   activeNonce: string | null,
   nonceThread: { nonce: string; threadId: string } | null = null,
   ended: unknown[] = [],
+  arrives = async () => {},
 ) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const scope = {
@@ -230,7 +231,7 @@ function newChatSwitch(
       composer: () => ({ clearAttachments: async () => undefined }),
       threads: () => ({
         getState: () => threads,
-        switchToNewThread: async () => undefined,
+        switchToNewThread: arrives,
         switchToThread: async () => undefined,
         __internal_getAssistantRuntime: () => ({
           threads: { getItemById: (remoteId: string) => ({ getState: () => ({ remoteId }) }) },
@@ -350,19 +351,23 @@ test("Back from another chat gives a temporary chat its settings back", async ()
   assert.deepEqual(chat.shown(), OWN);
 });
 
-test("a chat ends when another new chat replaces it, not while Back can still open it", async () => {
+test("a chat ends when another new chat replaces it, not while Back can still open it or the switch failed", async () => {
   const chat = await open("temporary-ends");
   const store = Object.assign(() => undefined, { getState: chat.state });
   const own = { nonce: "n1", threadId: "t12" };
-  const ends = (from: string | null, nonceThread: typeof own | null, to: string) => {
+  const ends = async (from: string | null, nonceThread: typeof own | null, to: string, arrives?: () => Promise<void>) => {
     const ended: unknown[] = [];
-    newChatSwitch(store, from, nonceThread, ended)(to);
+    newChatSwitch(store, from, nonceThread, ended, arrives)(to);
+    assert.deepEqual(ended, []);
+    await settle();
     return ended.filter(Boolean);
   };
-  assert.deepEqual(ends(null, own, "n1"), [], "Back");
+  assert.deepEqual(await ends(null, own, "n1"), [], "Back");
   // "local" is the chat on screen.
-  assert.deepEqual(ends("n1", own, "n2"), ["t12", "local"]);
-  assert.deepEqual(ends(null, null, "n3"), ["local"]);
+  assert.deepEqual(await ends("n1", own, "n2"), ["t12", "local"]);
+  assert.deepEqual(await ends(null, null, "n3"), ["local"]);
+  assert.deepEqual(await ends("n1", { nonce: "n1", threadId: "local" }, "n2"), ["local"], "once");
+  assert.deepEqual(await ends("n1", own, "n2", () => Promise.reject(new Error("offline"))), []);
 });
 
 test("opening a saved chat ends the temporary one, unless that failed or Back can still open it", async () => {

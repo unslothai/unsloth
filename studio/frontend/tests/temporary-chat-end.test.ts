@@ -175,6 +175,31 @@ test("a kept chat is asked for again later, and stays on record until it is gone
   assert.equal(b.data.size, 0);
 });
 
+test("a chat whose reply outlives its page is asked for again by the next page, once per round", async (t) => {
+  const b = browser(t);
+  const page = b.open();
+  page.holdTemporaryChat("a");
+  page.holdTemporaryChat("b");
+  await b.settle();
+  b.state.kept = ["a", "b"];
+  page.die();
+  const next = b.open();
+  next.endLeftTemporaryChats();
+  next.endLeftTemporaryChats();
+  await b.settle();
+  b.asked.length = 0;
+  t.mock.timers.tick(15_000);
+  await b.settle();
+  assert.deepEqual(b.asked, [["a"], ["b"]]);
+  b.state.kept = [];
+  t.mock.timers.tick(30_000);
+  await b.settle();
+  t.mock.timers.tick(10 ** 7);
+  await b.settle();
+  assert.equal(b.asked.length, 4);
+  assert.equal(b.data.size, 0);
+});
+
 test("a failed request or a signed-out page keeps the record for the next start", async (t) => {
   const b = browser(t);
   const page = b.open();

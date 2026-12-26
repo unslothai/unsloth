@@ -9,6 +9,7 @@ const FIRST_RETRY_MS = 15_000;
 const LAST_RETRY_MS = 30 * 60_000;
 
 const open = new Set<string>();
+let leftRetry: ReturnType<typeof setTimeout> | undefined;
 
 const keyOf = (id: string) => `${TEMPORARY_CHAT_PREFIX}${browserAccountKey()}:${id}`;
 
@@ -57,14 +58,20 @@ export async function endTemporaryChat(id: string | undefined, retryMs = FIRST_R
 }
 
 /** For chats whose page went away without a sign; one open in another window keeps its lock. */
-export function endLeftTemporaryChats(): void {
+export function endLeftTemporaryChats(retryMs = FIRST_RETRY_MS): void {
+  clearTimeout(leftRetry);
   const prefix = keyOf("");
   for (const key of Object.keys(localStorage)) {
     if (!key.startsWith(prefix)) continue;
     void navigator.locks
-      ?.request(key, { ifAvailable: true }, (lock) =>
-        lock ? removeOutputs([key.slice(prefix.length)]) : undefined,
-      )
+      ?.request(key, { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        await removeOutputs([key.slice(prefix.length)]).catch(() => undefined);
+        // Its reply can outlive the page.
+        if (localStorage.getItem(key) === null || retryMs > LAST_RETRY_MS) return;
+        clearTimeout(leftRetry);
+        leftRetry = setTimeout(endLeftTemporaryChats, retryMs, retryMs * 2);
+      })
       .catch(() => undefined);
   }
 }

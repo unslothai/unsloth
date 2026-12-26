@@ -3608,9 +3608,9 @@ function ThreadNewChatSwitch({
     const returningToOwnChat = Boolean(
       recorded && recordedRemoteId && !isChatThreadDeleted(recordedRemoteId),
     );
+    const left = new Set<string | undefined>();
     if (!returningToOwnChat) {
-      void endTemporaryChat(switchState.nonceThread?.threadId);
-      void endTemporaryChat(aui.threads().getState().mainThreadId);
+      left.add(switchState.nonceThread?.threadId).add(aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
@@ -3668,6 +3668,7 @@ function ThreadNewChatSwitch({
     ).then(
       () => {
         settleReopenClaim();
+        for (const id of left) void endTemporaryChat(id);
         {
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {

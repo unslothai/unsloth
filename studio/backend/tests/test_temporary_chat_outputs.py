@@ -108,6 +108,48 @@ def test_a_reply_or_tool_still_running_keeps_the_outputs_until_it_ends():
     assert ended(CHAT) == [] and not saved.exists()
 
 
+def test_a_tool_that_starts_during_the_cleaning_leaves_nothing_behind(monkeypatch):
+    first, late = output(), []
+    resolve, owned, digest = (
+        tools.resolve_sandbox_workdir,
+        tools._owned_by_session,
+        tools._digest_and_head,
+    )
+    resolved, writing, cleaned = threading.Event(), threading.Event(), threading.Event()
+
+    def tool():
+        with tools._session_in_flight(CHAT):
+            late.append(output(text = LONG + "late"))
+
+    worker = threading.Thread(target = tool)
+
+    def resolving(session_id):
+        workdir = resolve(session_id)
+        resolved.set()
+        return workdir
+
+    def checking(*args):
+        if resolved.is_set() and worker.ident is None:
+            worker.start()
+            writing.wait(1)
+        return owned(*args)
+
+    def midway(*args):
+        writing.set()
+        cleaned.wait(10)
+        return digest(*args)
+
+    with monkeypatch.context() as during:
+        during.setattr(tools, "resolve_sandbox_workdir", resolving)
+        during.setattr(tools, "_owned_by_session", checking)
+        during.setattr(tools, "_digest_and_head", midway)
+        ended(CHAT)
+        cleaned.set()
+        worker.join(10)
+    assert late and not first.exists()
+    assert ended(CHAT) == [] and not late[0].exists()
+
+
 def test_a_file_that_cannot_be_deleted_yet_is_kept_for_another_try(monkeypatch):
     saved = output()
     with monkeypatch.context() as locked:
