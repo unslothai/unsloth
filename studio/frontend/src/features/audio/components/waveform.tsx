@@ -8,6 +8,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
   useCallback,
@@ -279,6 +280,13 @@ export function WaveformBars({
 }) {
   const bars = peaks && peaks.length > 0 ? peaks : null;
   const [hover, setHover] = useState<number | null>(null);
+  const dragging = useRef(false);
+  const fractionAt = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    return box.width > 0
+      ? Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
+      : null;
+  };
   return (
     <div
       role="slider"
@@ -291,31 +299,49 @@ export function WaveformBars({
       aria-disabled={disabled}
       style={style}
       className={cn(
-        "relative h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "relative h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 cursor-pointer touch-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onKeyDown={onKeyDown}
-      onPointerMove={(event) => {
-        if (disabled || !onSeek || event.pointerType === "touch") return;
-        const box = event.currentTarget.getBoundingClientRect();
-        if (box.width > 0)
-          setHover(Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)));
-      }}
-      onPointerLeave={() => setHover(null)}
-      onClick={(event) => {
+      onPointerDown={(event) => {
         if (disabled || !onSeek) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        if (box.width <= 0) return;
-        onSeek(
-          Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
-        );
+        const at = fractionAt(event);
+        if (at === null) return;
+        dragging.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setHover(at);
+        onSeek(at);
+      }}
+      onPointerMove={(event) => {
+        if (disabled || !onSeek || (event.pointerType === "touch" && !dragging.current)) return;
+        const at = fractionAt(event);
+        if (at === null) return;
+        setHover(at);
+        if (dragging.current) onSeek(at);
+      }}
+      onPointerUp={(event) => {
+        dragging.current = false;
+        if (event.currentTarget.hasPointerCapture(event.pointerId))
+          event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={() => {
+        dragging.current = false;
+        setHover(null);
+      }}
+      onPointerLeave={() => {
+        if (!dragging.current) setHover(null);
       }}
     >
       <WaveformBarGlyphs
         peaks={bars}
         barWidth={barWidth}
+        // White played bars stay; bars between playhead and hover turn greyish either way.
         isPlayed={(at) => fraction > 0 && at <= fraction}
-        isHovered={(at) => hover !== null && at <= hover}
+        isHovered={(at) =>
+          hover !== null &&
+          Math.min(hover, fraction) < at &&
+          at <= Math.max(hover, fraction)
+        }
       />
     </div>
   );
@@ -401,10 +427,10 @@ export function WaveformBarGlyphs({
             style={{ width: barWidth }}
             className={cn(
               "relative h-full shrink-0",
-              isPlayed(at)
-                ? "text-foreground"
-                : isHovered?.(at)
-                  ? "text-foreground opacity-70"
+              isHovered?.(at)
+                ? "text-foreground/45"
+                : isPlayed(at)
+                  ? "text-foreground"
                   : cn(
                       "text-muted-foreground",
                       peaks ? "opacity-50" : "opacity-25",
