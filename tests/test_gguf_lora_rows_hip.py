@@ -168,6 +168,7 @@ def test_a_layer_without_lora_and_the_output_head_take_it(monkeypatch, head):
         seen.append((tuple(X.shape), state.packed is layer.weight_packed, A, B, bias))
         return torch.zeros(X.shape[0], 1, 64, dtype = X.dtype)
 
+    monkeypatch.setattr(P, "_ON_ROCM", True)
     monkeypatch.setattr(U, "_gguf_lora_linear", kernel)
     monkeypatch.setattr(H_, "_chunked_logits", lambda head, x: None)
     monkeypatch.setattr(P, "_cached_matmul", lambda *args: None)
@@ -182,8 +183,11 @@ def test_a_layer_without_lora_and_the_output_head_take_it(monkeypatch, head):
         layer.eval()
     assert layer(X.requires_grad_()) is None if not head else True  # a gradient is asked for
     X.requires_grad_(False)
-    monkeypatch.setattr(U, "_gguf_lora_linear", None)  # no Radeon
     with torch.no_grad():
+        monkeypatch.setattr(P, "_ON_ROCM", False)  # NVIDIA: not even asked
+        assert layer(X) is None
+        monkeypatch.setattr(P, "_ON_ROCM", True)
+        monkeypatch.setattr(U, "_gguf_lora_linear", None)  # the kernel does not build
         assert layer(X) is None
     assert len(seen) == 1
 

@@ -276,8 +276,13 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+_ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+
 def _token_in_one_launch(module, x, bias):
     """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
+    if not _ON_ROCM:
+        return None
     if (
         x.dim() != 3
         or x.shape[1] != 1
