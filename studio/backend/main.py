@@ -122,6 +122,9 @@ if sys.platform == "win32":
     from utils.windows_power import full_speed_without_window
 
     full_speed_without_window()
+else:
+    from utils.subprocess_compat import run_without_science_packages
+    run_without_science_packages()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
@@ -444,6 +447,11 @@ from utils.hub_settings import apply_hub_settings as _apply_hub_settings
 
 _apply_hub_settings()
 del _apply_hub_settings
+
+from utils.hub_http_timeout import install as _bound_hub_reads
+
+_bound_hub_reads()
+del _bound_hub_reads
 
 from utils.security.hub_data_files import install as _guard_hub_data_files
 
