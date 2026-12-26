@@ -9841,6 +9841,20 @@ export const de = {
     folderName: "Ordnername",
     confirm: "Diesen Ordner verwenden",
   },
+  recipePackages: {
+    title: "Data Recipes wird eingerichtet",
+    body: "Data Recipes braucht noch einige Pakete. Das passiert nur einmal und dauert etwa eine halbe Minute, danach geht es mit deinem Rezept weiter.",
+    preparing: "Wird vorbereitet...",
+    waiting: "Eine andere Installation muss erst fertig werden...",
+    downloading: "{packages} wird heruntergeladen...",
+    installing: "Wird installiert...",
+    failedTitle: "Data Recipes konnte nicht eingerichtet werden",
+    offline: "Unsloth konnte den Paketserver nicht erreichen. Prüfe deine Internetverbindung.",
+    diskFull: "Es ist nicht genug Speicherplatz frei.",
+    failed: "Die Installation wurde nicht fertig. Einzelheiten stehen im Serverprotokoll.",
+    retry: "Erneut versuchen",
+    notInstalled: "Die Pakete für Data Recipes sind noch nicht installiert.",
+  },
   projectDialog: {
     removeItem: "{name} entfernen",
     create: {

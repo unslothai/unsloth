@@ -9796,6 +9796,20 @@ export const en = {
     folderName: "Folder name",
     confirm: "Use this folder",
   },
+  recipePackages: {
+    title: "Setting up Data Recipes",
+    body: "Data Recipes needs a few more packages. This happens only once and takes about half a minute; then your recipe goes on.",
+    preparing: "Preparing...",
+    waiting: "Waiting for another installation to finish...",
+    downloading: "Downloading {packages}...",
+    installing: "Installing...",
+    failedTitle: "Data Recipes could not be set up",
+    offline: "Unsloth could not reach the package server. Check your internet connection.",
+    diskFull: "There is not enough free disk space.",
+    failed: "The installation did not finish. The server log has the details.",
+    retry: "Try again",
+    notInstalled: "The Data Recipes packages are not installed yet.",
+  },
   projectDialog: {
     removeItem: "Remove {name}",
     create: {

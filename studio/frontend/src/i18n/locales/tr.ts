@@ -10136,6 +10136,20 @@ export const tr = {
     folderName: "Klasör adı",
     confirm: "Bu klasörü kullan",
   },
+  recipePackages: {
+    title: "Data Recipes hazırlanıyor",
+    body: "Data Recipes için birkaç paket daha gerekiyor. Bu yalnızca bir kez olur ve yaklaşık yarım dakika sürer; ardından tarifiniz devam eder.",
+    preparing: "Hazırlanıyor...",
+    waiting: "Başka bir kurulumun bitmesi bekleniyor...",
+    downloading: "{packages} indiriliyor...",
+    installing: "Kuruluyor...",
+    failedTitle: "Data Recipes hazırlanamadı",
+    offline: "Unsloth paket sunucusuna ulaşamadı. İnternet bağlantınızı kontrol edin.",
+    diskFull: "Diskte yeterli boş alan yok.",
+    failed: "Kurulum tamamlanmadı. Ayrıntılar sunucu günlüğünde.",
+    retry: "Tekrar dene",
+    notInstalled: "Data Recipes paketleri henüz kurulu değil.",
+  },
   projectDialog: {
     removeItem: "{name} öğesini kaldır",
     create: {

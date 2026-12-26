@@ -10243,6 +10243,20 @@ export const es419 = {
     folderName: "Nombre de la carpeta",
     confirm: "Usar esta carpeta",
   },
+  recipePackages: {
+    title: "Preparando Data Recipes",
+    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    preparing: "Preparando...",
+    waiting: "Esperando a que termine otra instalación...",
+    downloading: "Descargando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "No se pudo preparar Data Recipes",
+    offline: "Unsloth no pudo conectarse al servidor de paquetes. Revisa tu conexión a internet.",
+    diskFull: "No hay suficiente espacio libre en el disco.",
+    failed: "La instalación no terminó. Los detalles están en el registro del servidor.",
+    retry: "Intentar de nuevo",
+    notInstalled: "Los paquetes de Data Recipes aún no están instalados.",
+  },
   projectDialog: {
     removeItem: "Quitar {name}",
     create: {

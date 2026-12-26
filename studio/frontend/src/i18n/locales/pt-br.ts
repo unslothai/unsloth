@@ -9779,6 +9779,20 @@ export const ptBR = {
     folderName: "Nome da pasta",
     confirm: "Usar esta pasta",
   },
+  recipePackages: {
+    title: "Preparando o Data Recipes",
+    body: "O Data Recipes precisa de mais alguns pacotes. Isso acontece só uma vez e leva cerca de meio minuto; depois, sua receita continua.",
+    preparing: "Preparando...",
+    waiting: "Aguardando o término de outra instalação...",
+    downloading: "Baixando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "Não foi possível preparar o Data Recipes",
+    offline: "O Unsloth não conseguiu acessar o servidor de pacotes. Verifique sua conexão com a internet.",
+    diskFull: "Não há espaço livre suficiente no disco.",
+    failed: "A instalação não terminou. Os detalhes estão no log do servidor.",
+    retry: "Tentar novamente",
+    notInstalled: "Os pacotes do Data Recipes ainda não estão instalados.",
+  },
   projectDialog: {
     removeItem: "Remover {name}",
     create: {

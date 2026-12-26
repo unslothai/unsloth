@@ -9743,6 +9743,20 @@ export const zhTW = {
     folderName: "資料夾名稱",
     confirm: "使用此資料夾",
   },
+  recipePackages: {
+    title: "正在準備 Data Recipes",
+    body: "Data Recipes 還需要幾個套件。這只會進行一次，大約需要半分鐘，之後你的配方會繼續執行。",
+    preparing: "正在準備...",
+    waiting: "正在等待另一個安裝完成...",
+    downloading: "正在下載 {packages}...",
+    installing: "正在安裝...",
+    failedTitle: "無法準備 Data Recipes",
+    offline: "Unsloth 無法連線到套件伺服器。請檢查網路連線。",
+    diskFull: "磁碟可用空間不足。",
+    failed: "安裝未完成。詳細資訊請查看伺服器記錄。",
+    retry: "重試",
+    notInstalled: "Data Recipes 的套件尚未安裝。",
+  },
   projectDialog: {
     removeItem: "移除 {name}",
     create: {

@@ -9726,6 +9726,20 @@ export const ar = {
     folderName: "اسم المجلد",
     confirm: "استخدام هذا المجلد",
   },
+  recipePackages: {
+    title: "جارٍ إعداد Data Recipes",
+    body: "تحتاج Data Recipes إلى بضع حزم إضافية. يحدث هذا مرة واحدة فقط ويستغرق نحو نصف دقيقة، ثم تتابع وصفتك.",
+    preparing: "جارٍ التحضير...",
+    waiting: "في انتظار انتهاء عملية تثبيت أخرى...",
+    downloading: "جارٍ تنزيل {packages}...",
+    installing: "جارٍ التثبيت...",
+    failedTitle: "تعذّر إعداد Data Recipes",
+    offline: "تعذّر على Unsloth الوصول إلى خادم الحزم. تحقق من اتصالك بالإنترنت.",
+    diskFull: "لا توجد مساحة كافية على القرص.",
+    failed: "لم يكتمل التثبيت. التفاصيل في سجل الخادم.",
+    retry: "إعادة المحاولة",
+    notInstalled: "لم تُثبَّت حزم Data Recipes بعد.",
+  },
   projectDialog: {
     removeItem: "إزالة {name}",
     create: {

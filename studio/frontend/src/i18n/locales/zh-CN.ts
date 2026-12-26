@@ -9569,6 +9569,20 @@ export const zhCN = {
     folderName: "文件夹名称",
     confirm: "使用此文件夹",
   },
+  recipePackages: {
+    title: "正在准备 Data Recipes",
+    body: "Data Recipes 还需要几个软件包。此操作只进行一次，大约需要半分钟，之后你的配方会继续运行。",
+    preparing: "正在准备...",
+    waiting: "正在等待另一个安装完成...",
+    downloading: "正在下载 {packages}...",
+    installing: "正在安装...",
+    failedTitle: "无法准备 Data Recipes",
+    offline: "Unsloth 无法连接软件包服务器。请检查网络连接。",
+    diskFull: "磁盘可用空间不足。",
+    failed: "安装未完成。详细信息请查看服务器日志。",
+    retry: "重试",
+    notInstalled: "Data Recipes 的软件包尚未安装。",
+  },
   projectDialog: {
     removeItem: "移除 {name}",
     create: {

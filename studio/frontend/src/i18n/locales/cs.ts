@@ -10161,6 +10161,20 @@ export const cs = {
     folderName: "Název složky",
     confirm: "Použít tuto složku",
   },
+  recipePackages: {
+    title: "Příprava Data Recipes",
+    body: "Data Recipes potřebuje několik dalších balíčků. Stane se to jen jednou a trvá to asi půl minuty, potom recept pokračuje.",
+    preparing: "Příprava...",
+    waiting: "Čeká se na dokončení jiné instalace...",
+    downloading: "Stahování: {packages}...",
+    installing: "Instalace...",
+    failedTitle: "Data Recipes se nepodařilo připravit",
+    offline: "Unsloth se nemohl spojit se serverem balíčků. Zkontrolujte připojení k internetu.",
+    diskFull: "Na disku není dost volného místa.",
+    failed: "Instalace se nedokončila. Podrobnosti jsou v protokolu serveru.",
+    retry: "Zkusit znovu",
+    notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
+  },
   projectDialog: {
     removeItem: "Odebrat {name}",
     create: {

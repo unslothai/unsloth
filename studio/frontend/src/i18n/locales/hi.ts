@@ -9749,6 +9749,20 @@ export const hi = {
     folderName: "फ़ोल्डर का नाम",
     confirm: "यह फ़ोल्डर इस्तेमाल करें",
   },
+  recipePackages: {
+    title: "Data Recipes तैयार किया जा रहा है",
+    body: "Data Recipes को कुछ और पैकेज चाहिए। यह केवल एक बार होता है और लगभग आधा मिनट लगता है; फिर आपकी रेसिपी आगे बढ़ती है।",
+    preparing: "तैयारी हो रही है...",
+    waiting: "दूसरे इंस्टॉलेशन के पूरा होने की प्रतीक्षा है...",
+    downloading: "{packages} डाउनलोड हो रहा है...",
+    installing: "इंस्टॉल हो रहा है...",
+    failedTitle: "Data Recipes तैयार नहीं हो सका",
+    offline: "Unsloth पैकेज सर्वर तक नहीं पहुंच सका। अपना इंटरनेट कनेक्शन जांचें।",
+    diskFull: "डिस्क पर पर्याप्त खाली जगह नहीं है।",
+    failed: "इंस्टॉलेशन पूरा नहीं हुआ। विवरण सर्वर लॉग में है।",
+    retry: "फिर से कोशिश करें",
+    notInstalled: "Data Recipes के पैकेज अभी इंस्टॉल नहीं हैं।",
+  },
   projectDialog: {
     removeItem: "{name} हटाएँ",
     create: {

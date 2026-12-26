@@ -10215,6 +10215,20 @@ export const nl = {
     folderName: "Mapnaam",
     confirm: "Deze map gebruiken",
   },
+  recipePackages: {
+    title: "Data Recipes wordt voorbereid",
+    body: "Data Recipes heeft nog een paar pakketten nodig. Dit gebeurt maar één keer en duurt ongeveer een halve minuut; daarna gaat je recept verder.",
+    preparing: "Voorbereiden...",
+    waiting: "Wachten tot een andere installatie klaar is...",
+    downloading: "{packages} downloaden...",
+    installing: "Installeren...",
+    failedTitle: "Data Recipes kon niet worden voorbereid",
+    offline: "Unsloth kon de pakketserver niet bereiken. Controleer je internetverbinding.",
+    diskFull: "Er is niet genoeg vrije schijfruimte.",
+    failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
+    retry: "Opnieuw proberen",
+    notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
+  },
   projectDialog: {
     removeItem: "{name} verwijderen",
     create: {

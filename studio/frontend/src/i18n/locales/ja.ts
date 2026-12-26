@@ -9634,6 +9634,20 @@ export const ja = {
     folderName: "フォルダー名",
     confirm: "このフォルダーを使用",
   },
+  recipePackages: {
+    title: "Data Recipes を準備しています",
+    body: "Data Recipes には追加のパッケージがいくつか必要です。これは最初の 1 回だけで、約 30 秒かかります。その後、レシピが続行されます。",
+    preparing: "準備中...",
+    waiting: "別のインストールが終わるのを待っています...",
+    downloading: "{packages} をダウンロード中...",
+    installing: "インストール中...",
+    failedTitle: "Data Recipes を準備できませんでした",
+    offline: "Unsloth がパッケージサーバーに接続できませんでした。インターネット接続を確認してください。",
+    diskFull: "ディスクの空き容量が足りません。",
+    failed: "インストールが完了しませんでした。詳細はサーバーログにあります。",
+    retry: "再試行",
+    notInstalled: "Data Recipes のパッケージはまだインストールされていません。",
+  },
   projectDialog: {
     removeItem: "{name} を削除",
     create: {
