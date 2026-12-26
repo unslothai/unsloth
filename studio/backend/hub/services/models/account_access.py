@@ -390,6 +390,9 @@ def clear_resident(modality: str) -> None:
 
 def retire_resident_shares(account_id: str) -> None:
     """A deactivated or deleted account shares nothing; other sharers keep the model."""
+    from core.inference import model_slots
+
+    model_slots.retire_account(account_id)
     with _sharers_lock:
         for sharers in _resident_sharers.values():
             sharers.discard(account_id)
