@@ -309,6 +309,19 @@ test("the prefill label shows only for a pass expected to keep it up, then stays
   assert.equal(prefillLabelShown(after(long, true, decode), sample(2048, 5000, 2600)), false);
 });
 
+test("ongoing prefill can show progress without an ETA once the wait is substantial", () => {
+  const waiting = prefill({ processed: 2048, total: 88000, cached: 0, tokPerS: null, elapsedMs: 2500 });
+  assert.equal(prefillSecondsLeft(waiting), null);
+  assert.equal(prefillLabelShown(undefined, { ...waiting, elapsedMs: 100 }), false);
+  assert.equal(prefillLabelShown(undefined, { ...waiting, elapsedMs: null }), false);
+  assert.equal(prefillLabelShown(undefined, { ...waiting, cached: 2048 }), false);
+  assert.equal(prefillLabelShown(undefined, { ...waiting, processed: 88000 }), false);
+  assert.equal(prefillLabelShown(undefined, { ...waiting, total: null }), false);
+  assert.equal(prefillLabelShown(undefined, waiting), true);
+  assert.equal(prefillPercent(waiting), 2);
+  assert.equal(formatPrefillTimeLeft(waiting, t), null);
+});
+
 test("the live line writes every number in the reader's locale", () => {
   const decode = { tokens: 3060, tokPerS: 58.25, draftN: 5030, draftAccepted: 1791 };
   assert.equal(
