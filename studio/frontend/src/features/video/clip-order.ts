@@ -78,7 +78,7 @@ export function orderNotice(model: ConnectedVideoModel, kept: ConnectedVideoSett
 /** Several clips were asked for and only some were taken, so another press must not order all of them again. */
 export function partlyTaken(asked: number, taken: number): string | null {
   if (taken === 0) return null;
-  return `${taken} of ${asked} clips were taken. Clips is now set to the ${asked - taken} that ${asked - taken === 1 ? "is" : "are"} left.`;
+  return `${taken} of ${asked} clips were taken. The number of clips is now set to the ${asked - taken} that ${asked - taken === 1 ? "is" : "are"} left.`;
 }
 
 export interface StoppableClip {

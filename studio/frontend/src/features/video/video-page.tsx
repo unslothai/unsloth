@@ -1685,6 +1685,7 @@ function VideoGenerator({
   const [addingRuns, setAddingRuns] = useState(false);
   const runsStopped = useRef(false);
   const allStopped = useRef(0);
+  const runsQueued = useRef<Promise<void>>(Promise.resolve());
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
   const [matchSource, setMatchSource] = useState(false);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
@@ -4742,7 +4743,8 @@ function VideoGenerator({
         // Also the ones still on their way to the queue.
         if (all) {
           allStopped.current += 1;
-          void cancelAllMoreClips();
+          // One that arrives after a place was freed would start there, and be charged.
+          void runsQueued.current.then(cancelAllMoreClips);
           return;
         }
         for (const clip of clips) void cancelMoreClip(clip.videoId);
@@ -4965,7 +4967,7 @@ function VideoGenerator({
       }
     };
     if (adding) {
-      await queueRuns(seeds);
+      await (runsQueued.current = queueRuns(seeds));
       return;
     }
     setPickedDuringRun(false);
@@ -5013,7 +5015,7 @@ function VideoGenerator({
     } else {
       startGenPoll(accepted.video_id ?? null, provider);
     }
-    if (seeds.length > 1) await queueRuns(seeds.slice(1));
+    if (seeds.length > 1) await (runsQueued.current = queueRuns(seeds.slice(1)));
   }, [
     addMoreClip,
     connectedSettings,
