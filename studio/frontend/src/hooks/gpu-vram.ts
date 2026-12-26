@@ -399,7 +399,6 @@ export interface FreeCapacityDevice extends FreeVramDevice {
   index: number;
   indexKind?: string | null;
   memoryFreeKnown?: boolean;
-  /** Its free memory covers the dedicated part too, not only the host's RAM. */
   dedicatedMemoryReported?: boolean;
 }
 

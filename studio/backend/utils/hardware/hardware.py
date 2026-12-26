@@ -5685,7 +5685,6 @@ def _windows_nvidia_adapter() -> tuple[Optional[int], Optional[float]]:
         return None, None
     records = _windows_amd_adapter_records_by_luid(_NVIDIA_PCI_VENDOR_ID) or {}
     if len(records) > 1:
-        # The registry keeps the LUID of an earlier driver start.
         samples = _windows_gpu_memory_samples("Dedicated Usage") or []
         live = {_parse_adapter_luid(name) for name, _used in samples}
         records = {luid: record for luid, record in records.items() if luid in live}
@@ -5699,7 +5698,6 @@ def _windows_nvidia_adapter() -> tuple[Optional[int], Optional[float]]:
 def _integrated_dedicated_gb(
     cli_total_gb: Optional[float], pool_total_gb: Optional[float]
 ) -> Optional[float]:
-    """GPU memory an RTX Spark keeps apart from RAM: Windows does not count it as RAM, nor does WSL. None elsewhere."""
     if not pool_total_gb:
         return None
     windows = platform.system() == "Windows"
@@ -5745,7 +5743,6 @@ def _apply_integrated_dedicated_memory(
     except Exception:  # noqa: BLE001
         commit = None
     if commit is not None:
-        # Windows charges every GPU allocation to commit, the llama.cpp planner's limit too.
         free_gb = min(free_gb, commit[0] / 1024)
     dev["vram_used_gb"] = round(used_gb, 2)
     dev["vram_free_gb"] = round(free_gb, 2)
@@ -5840,7 +5837,6 @@ def _reconcile_cuda_integrated_memory(
             _apply_integrated_dedicated_memory(dev, dedicated_gb, total_gb)
             continue
         if platform.system() == "Windows":
-            # Windows has no split here; RAM in use says nothing about the card.
             dev["vram_total_gb"] = total_gb
             dev["vram_utilization_pct"] = (
                 None if cli_used_gb is None else round(cli_used_gb / total_gb * 100, 1)

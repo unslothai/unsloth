@@ -134,7 +134,6 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** Null unless every device reports dedicated memory. Used counts too: a loaded model gives it back. */
 function dedicatedPoolCeilingGb(devices: readonly GpuDevice[]): number | null {
   let ceilingGb = 0;
   for (const device of devices) {
