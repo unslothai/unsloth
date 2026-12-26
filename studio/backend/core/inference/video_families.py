@@ -1689,16 +1689,29 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
+    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+        return LTX23_DEV_DEFAULTS
     for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
         if key == variant:
             return steps, guidance
     return fallback
 
 
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py); LTX-2.0 keeps 40 steps there too.
+LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full")
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
+
+
+def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+    """The first name with an LTX version decides: the pick comes before its base repo."""
+    for identifier in identifiers:
+        version = ltx_name_version(model_identity(identifier))
+        if version is not None:
+            return version
+    return None
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

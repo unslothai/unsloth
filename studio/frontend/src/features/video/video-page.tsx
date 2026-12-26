@@ -445,6 +445,8 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
 // normalized like the backend's family matcher (separator runs become "-", plus a trailing "-"), so "Wan2_1-T2V-14B"
 // and "wan2.1_t2v_14b" hit the same row.
 const DEFAULT_GEN = { steps: 8, guidance: 1 };
+// Lightricks' recipe for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
+const LTX23_DEV_GEN = { steps: 30, guidance: 3 };
 
 const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> = [
   { match: "minimax-h3", steps: 20, guidance: 1 },
@@ -499,16 +501,16 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
   // HF snapshot paths end in a commit hash; use the models-- folder name.
   const snapshot = repoId.replace(/\\/g, "/").match(/models--[^/]+?--([^/]+)\/snapshots\/[^/]+\/?$/);
   const modelName = snapshot ? fold(snapshot[1]) : name;
-  return (
-    MODEL_DEFAULTS.find((d) =>
-      (d.match.startsWith("wan") || d.match === "fusionx"
-        ? name
-        : d.match.startsWith("cosmos3")
-          ? modelName
-          : id
-      ).includes(d.match),
-    ) ?? DEFAULT_GEN
+  const row = MODEL_DEFAULTS.find((d) =>
+    (d.match.startsWith("wan") || d.match === "fusionx"
+      ? name
+      : d.match.startsWith("cosmos3")
+        ? modelName
+        : id
+    ).includes(d.match),
   );
+  if (row?.match === "ltx" && minor === 3) return LTX23_DEV_GEN;
+  return row ?? DEFAULT_GEN;
 }
 
 function defaultsKeyFor(repoId: string, familyOverride: string): string {
@@ -5424,7 +5426,7 @@ function VideoGenerator({
           {status?.supports_cfg !== false && (
             <SliderField
               label="Guidance"
-              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the full model uses real guidance (3 to 4)."
               value={guidance}
               min={0}
               max={20}
