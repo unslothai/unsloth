@@ -111,7 +111,7 @@ def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
     if family == "moss-image":
         return SampleSettings(25, 2.5)
     if family == "minimax-h3-image":
-        # Distilled to 6 steps and guidance-distilled (no CFG); the trainer runs its own sampler.
+        # Distilled to 6 steps without CFG; the trainer runs its own sampler.
         return SampleSettings(6, 0.0)
     if family == "krea-2":
         if "turbo" in name:

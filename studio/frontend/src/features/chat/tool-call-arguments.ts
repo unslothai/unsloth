@@ -10,7 +10,7 @@ function isSingleJsonObject(text: string): boolean {
   }
 }
 
-/** A second top-level object means a reused parallel slot. */
+/** Two top-level objects mean a reused parallel slot. */
 export function splitTopLevelJsonObjects(text: string): {
   complete: string[];
   tail: string;
@@ -62,7 +62,7 @@ export function createBoundaryScan(): {
             try {
               JSON.parse(segment);
             } catch {
-              // Balanced but invalid: cutting here would invent a call.
+              // Balanced but invalid: cutting invents a call.
               unsplittable = true;
               return { complete: [], tail: text };
             }
@@ -80,7 +80,7 @@ export function createBoundaryScan(): {
   };
 }
 
-/** Prefer byte-exact argsText; if unparsable, use args, as strict templates reject the whole request. */
+/** Prefer exact argsText, else args: strict templates reject the whole request on bad JSON. */
 export function toolCallReplayArguments(
   argsText: string | undefined,
   args: unknown,
@@ -98,12 +98,12 @@ export function toolCallReplayArguments(
   }
   const parsed = JSON.parse(serialized) as Record<string, unknown>;
   const keys = Object.keys(parsed);
-  // `{ _raw }` is the adapter's marker only if its value equals argsText.
+  // `{ _raw }` is an adapter marker only if _raw is argsText.
   if (
     keys.length === 1 &&
     keys[0] === "_raw" &&
     typeof parsed._raw === "string" &&
-    // Adapter never marks empty text, so `{ _raw: "" }` is real.
+    // Adapter never marks empty text: `{ _raw: "" }` is real.
     parsed._raw.length > 0 &&
     parsed._raw === argsText
   ) {
@@ -112,7 +112,7 @@ export function toolCallReplayArguments(
   return serialized;
 }
 
-/** Prefer backend text: JSON.parse rounds ints past 2**53. */
+/** Backend text has exact ints past 2**53. */
 export function toolCallArgumentsText(
   exactText: unknown,
   args: unknown,
@@ -299,7 +299,7 @@ function mergeJsonNode(node: JsonTextNode, current: unknown): string {
   return stringifyJson(current);
 }
 
-/** Unchanged values keep their lexemes, so big ints stay exact. */
+/** Unchanged big ints stay exact. */
 export function mergedToolCallArgumentsText(
   previousText: unknown,
   mergedArgs: unknown,

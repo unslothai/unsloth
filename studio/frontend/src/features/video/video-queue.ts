@@ -68,7 +68,7 @@ export function oldestQueuedVideo(jobs: VideoQueueJob[]): QueuedVideo | null {
     : null;
 }
 
-/** A phase tagged with another job's id is stale, not our outcome. */
+/** Another job's phase is stale, not our outcome. */
 export function progressIsForVideo(p: VideoGenerateProgress, videoId: string | null): boolean {
   return !videoId || !p.video_id || p.video_id === videoId;
 }

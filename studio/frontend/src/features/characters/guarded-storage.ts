@@ -3,7 +3,6 @@
 
 import type { StateStorage } from "zustand/middleware";
 
-// localStorage can throw.
 export const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
     try {
@@ -16,7 +15,7 @@ export const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // stays in memory for this session
+      // in memory this session
     }
   },
   removeItem: (name) => {

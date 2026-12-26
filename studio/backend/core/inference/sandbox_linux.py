@@ -256,7 +256,7 @@ _NETWORK_FILES = (
     "/var/lib/ca-certificates",
 )
 _MODEL_CACHE_RELPATH = os.path.join(".cache", "huggingface")
-# Excludes $HF_HOME/token; datasets/ is out since Studio mmaps Arrow files that tools could rewrite.
+# Excludes $HF_HOME/token, and datasets/ since Studio mmaps Arrow files that tools could rewrite.
 _MODEL_CACHE_SUBDIRS = ("hub", "xet", "assets")
 _NIX_STORE = "/nix/store"
 _NIXOS_CURRENT_SYSTEM = "/run/current-system"
@@ -328,7 +328,7 @@ def _too_broad_for_a_cache(path: str) -> bool:
         return True
     if real in ("/home", "/Users", "/root", "/etc", "/var", "/usr", "/opt", "/tmp"):
         return True
-    # A directory that already holds credentials is not a cache.
+    # A directory already holding credentials is not a cache.
     return any(os.path.exists(os.path.join(real, child)) for child in _CACHE_FORBIDDEN_CHILDREN)
 
 
@@ -382,7 +382,7 @@ def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, 
 
 
 def _bindable_child(path: str, root: str) -> bool:
-    """Symlinks leaving ``root`` are dropped, since they resolve on the host."""
+    """Drops symlinks leaving ``root``: they resolve on the host."""
     try:
         if not stat.S_ISDIR(os.lstat(path).st_mode):
             return stat.S_ISDIR(os.stat(path).st_mode) and _within(os.path.realpath(path), root)
@@ -393,7 +393,6 @@ def _bindable_child(path: str, root: str) -> bool:
 
 @lru_cache(maxsize = 8)
 def _bwrap_long_options(identity: tuple[str, int, int]) -> frozenset[str]:
-    """Keyed by file identity so a package upgrade under a running Studio is re-read."""
     try:
         completed = subprocess.run(
             [identity[0], "--help"],
@@ -487,7 +486,7 @@ def _preflight(bwrap: str, proc: tuple[str, ...]) -> "subprocess.CompletedProces
 
 
 class _PreflightInconclusive(Exception):
-    """The preflight could not run or failed before /proc: not cached, retried after a back-off."""
+    """Preflight could not run or failed before /proc: not cached, retried after a back-off."""
 
 
 # A wedged bwrap times out at 10 s a run, so do not retry on every identity read.
@@ -521,7 +520,7 @@ def _fresh_proc_refused(identity: tuple[str, int, int]) -> bool:
 
 
 def empty_proc_layout(bwrap: str | None = None) -> bool:
-    """Whether launches mount an empty private /proc, not a fresh one. Never the host's: it lists every cmdline."""
+    """Whether launches mount an empty private /proc; never the host's, which lists every cmdline."""
     try:
         path = bwrap or _trusted_bwrap_path()
     except SandboxUnavailableError:
@@ -573,14 +572,14 @@ def profile_id() -> str:
 
 
 def limitations() -> tuple[str, ...]:
-    # /dev/fd and /dev/std{in,out,err} link into /proc/self/fd, so they dangle without /proc.
+    # /dev/fd and /dev/std* link into /proc/self/fd, so they dangle without /proc.
     if empty_proc_layout():
         return (*LIMITATIONS, "no_process_filesystem", "no_dev_fd_links")
     return LIMITATIONS
 
 
 def _host_mount_points() -> tuple[str, ...]:
-    """Host mount points, left unresolved because realpath blocks on stale NFS."""
+    """Host mount points, unresolved: realpath blocks on stale NFS."""
     points: list[str] = []
     try:
         with open("/proc/self/mountinfo", encoding = "utf-8") as stream:
@@ -630,7 +629,7 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
 
 
 def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
-    """The mount table is re-read because os.path.ismount misses a same-filesystem bind mount."""
+    """os.path.ismount misses a same-filesystem bind mount, so read the mount table."""
     resolved = os.path.realpath(workdir)
     if not os.path.isdir(resolved) or os.path.dirname(resolved) == resolved:
         raise WorkdirUnsafeError("the session workdir is not a safe canonical directory")
@@ -703,7 +702,6 @@ def _identity_files(home: str) -> tuple[str, str, str]:
         home = "/nonexistent"
     passwd, group = os.path.join(directory, "passwd"), os.path.join(directory, "group")
     try:
-        # Bytes: the workdir may hold non-UTF-8 filename bytes.
         with open(passwd, "wb") as stream:
             stream.write(
                 b"studio:x:%d:%d:Studio sandbox:%b:/bin/sh\n" % (uid, gid, os.fsencode(home))
@@ -732,7 +730,7 @@ def _pythonpath(plan: ToolLaunchPlan, packages: str) -> str:
 
 
 def _path(plan: ToolLaunchPlan, packages: str) -> str:
-    """The writable package ``bin`` goes last, so a planted binary cannot shadow a safe command."""
+    """Package ``bin`` goes last, so a planted binary cannot shadow a safe command."""
     inherited = plan.env.get("PATH") or ""
     return os.pathsep.join(part for part in (inherited, *session_script_dirs(packages)) if part)
 
@@ -778,7 +776,7 @@ def reset_cache_verdicts() -> None:
 
 
 def _cache_hazard_within_deadline(name: str, path: str) -> "str | None":
-    """Memo hits also run on the bounded worker: revalidating stats the cache, and NFS/FUSE can block a stat."""
+    """Memo hits also run on the worker: revalidating can block in stat on NFS/FUSE."""
     answer: list[str | None] = []
 
     def check() -> None:
@@ -821,7 +819,7 @@ def _cache_hazard_memoized(name: str, path: str) -> "str | None":
         cached = _cache_verdicts.get(path)
     if cached is not None:
         expires, cached_signature, witness, verdict = cached
-        # Outside the lock: a stalled stat here must not hold up every other launch.
+        # Outside the lock: a stalled stat must not block other launches.
         if now < expires and cached_signature == signature and directory_witness_matches(witness):
             return verdict
         with _cache_scan_lock:
@@ -871,7 +869,6 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
         home = os.path.join(user_home, _MODEL_CACHE_RELPATH)
         resolved = {}
     for name in _MODEL_CACHE_SUBDIRS:
-        # Canonical: the mount table lists real paths.
         path = os.path.realpath(resolved.get(name) or os.path.join(home, name))
         if _within(path, workdir):
             continue
@@ -902,7 +899,7 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
 
 
 def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
-    """Creates mount points with O_NOFOLLOW, as bwrap would follow a planted host symlink; never removes them."""
+    """Creates mount points with O_NOFOLLOW (bwrap would follow a planted host symlink); never removes them."""
     levels = _MODEL_CACHE_RELPATH.split(os.sep)
     fds: list[int] = [os.open(workdir, os.O_RDONLY | os.O_DIRECTORY)]
     try:
@@ -1010,14 +1007,14 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             bwrap,
             "--die-with-parent",
             "--new-session",
-            # Every namespace except the network one: tool calls download models.
+            # Every namespace except network: tool calls download models.
             "--unshare-user",
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
             "--unshare-cgroup",
             *(("--unshare-net",) if egress else ()),
-            # bwrap 0.6.1 lacks this; the seccomp filter refuses nested user namespaces there.
+            # bwrap 0.6.1 lacks this; seccomp refuses nested user namespaces there.
             *(("--disable-userns",) if disable_userns else ()),
             "--cap-drop",
             "ALL",
@@ -1062,7 +1059,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             argv += ["--dir", inner]
         if egress:
             argv += ["--ro-bind", egress[0], _EGRESS_INNER]
-        # Approved host paths: binding them here also creates the mount points while / is still writable.
+        # Binding here also creates the mount points while / is still writable.
         for path in (*approved_reads, *approved_writes):
             if path not in tmp_approved:
                 argv += ["--ro-bind-try", path, path]
@@ -1081,7 +1078,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         argv += ["--bind", workdir, inner]
         if inner != workdir:
             argv += ["--bind", workdir, workdir]
-        # These must come after both writable binds.
+        # Must come after both writable binds.
         for path in workdir_runtime_paths:
             argv += ["--ro-bind", path, path]
             if inner != workdir:
@@ -1091,7 +1088,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             inner_cache = os.path.join(inner, _MODEL_CACHE_RELPATH)
             _make_cache_mountpoints(inner, tuple(model_cache))
             for name, host_path in model_cache.items():
-                # --bind-try: a failed bind lands after Popen, where auto has no fallback.
+                # A failed bind lands after Popen, where auto has no fallback.
                 argv += ["--bind-try", host_path, os.path.join(inner_cache, name)]
             argv += ["--setenv", "HF_HOME", inner_cache]
         packages = os.path.join(inner, SESSION_PACKAGES_RELPATH)
@@ -1138,7 +1135,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             argv = tuple(argv),
             workdir = workdir,
             env = dict(plan.env),
-            # --new-session covers only the inner side; tools.py's killpg still needs the outer setsid.
+            # tools.py's killpg needs the outer setsid; --new-session covers only the inner side.
             preexec_fn = sandbox_landlock.scoped_preexec(plan.preexec_fn),
             backend = BACKEND_NAME,
             pass_fds = (seccomp.fileno(),),

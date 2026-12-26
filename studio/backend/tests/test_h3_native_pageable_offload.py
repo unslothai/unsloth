@@ -26,7 +26,7 @@ PREV_PIN = "master-982-0518b34-uf22ff38"
 PREV2_PIN = "master-982-0518b34-u626b0cc"
 PREV3_PIN = "master-982-0518b34-u9213d05"
 PREV4_PIN = "master-982-0518b34-ub6ed0ee"
-# The first pin carrying #106; it stays allowlisted.
+# First pin with #106; still allowlisted.
 FIRST_PIN = "master-982-0518b34-u6bc0f39"
 OLD_PIN = "master-982-0518b34-u9455ee1"
 
@@ -41,6 +41,7 @@ def _fit(
     swap = 0,
     spill = int(4.9 * GIB),
     flags = AUTO,
+    mappable = False,
 ):
     return h3_native_memory_fit(
         flags,
@@ -52,6 +53,7 @@ def _fit(
         device_spill_bytes = spill,
         reserve_pinned = uma,
         pageable_offload = pageable,
+        mappable = mappable,
         env = {},
         **Q4,
     )
@@ -76,7 +78,7 @@ def test_a_pool_the_old_pin_refuses_runs_on_a_pageable_pin():
 
 
 def test_the_gfx1151_hold_that_main_refused_is_admitted_with_the_encoder_on_the_gpu():
-    # GTT bytes are from AMD CI gfx1151 run 46227758632.
+    # GTT bytes from AMD CI gfx1151 run 46227758632.
     gtt, spill = 21815332864, int(5.09 * GIB)
     assert "GTT" in _fit("auto", gtt = gtt, spill = spill, pageable = False).refusal
     fit = _fit("auto", gtt = gtt, spill = spill, pageable = True)
@@ -108,6 +110,29 @@ def test_pageable_weights_count_against_ram_plus_swap():
     assert _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB).refusal
     fit = _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB, swap = 40 * GIB)
     assert fit.refusal is None
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+def test_a_radeon_in_a_32_gb_pc_reads_the_weights_from_disk(mode):
+    card = dict(gtt = 15 * GIB, uma = False, host = 28 * GIB, spill = 0)
+    assert "swap" in _fit(mode, pageable = True, **card).refusal
+    fit = _fit(mode, pageable = True, mappable = True, **card)
+    assert fit.refusal is None and fit.flags == AUTO + ("--mmap",) and "disk" in fit.notice
+    # A build pinning its Vulkan weights cannot leave them in the file.
+    assert _fit(mode, pageable = False, mappable = True, **card).refusal
+    room = dict(card, host = 40 * GIB)
+    assert _fit(mode, pageable = True, mappable = True, **room).flags == AUTO
+
+
+def test_what_a_radeon_cannot_leave_in_the_file_still_needs_ram():
+    card = dict(pageable = True, mappable = True, uma = False)
+    # 3 GiB overhead and 5 GiB activations the card cannot hold.
+    assert _fit("auto", gtt = 15 * GIB, host = 7 * GIB, spill = 5 * GIB, **card).refusal
+    assert _fit("auto", gtt = 15 * GIB, host = 9 * GIB, spill = 5 * GIB, **card).refusal is None
+    assert _fit("auto", gtt = 5 * GIB, host = 28 * GIB, spill = 5 * GIB, **card).refusal
+    low = AUTO + ("--clip-on-cpu",)
+    refused = _fit("low_vram", gtt = 15 * GIB, host = 16 * GIB, spill = 0, flags = low, **card)
+    assert "Memory mode to Auto, which reads" in refused.refusal
 
 
 def test_the_pageable_flag_is_ignored_off_vulkan():

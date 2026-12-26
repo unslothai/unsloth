@@ -18,6 +18,8 @@ SUITE_DIRS = ("tests/version_compat", "tests/vllm_compat")
 
 BUNDLE_JOB = "pinned-symbol-matrix"
 
+FAKE_RUN_JOB = "grpo-fake-run"
+
 SWEEP_JOB = "daily-fresh-fetch"
 # A None in sys.modules makes `import` raise and find_spec return None.
 NOT_IN_THE_SWEEP = ("torch", "numpy", "transformers", "trl", "peft", "accelerate", "unsloth_zoo")
@@ -76,15 +78,26 @@ def _all_suites() -> set[str]:
     return found
 
 
+def _left_out(job: dict) -> set[str]:
+    return set(
+        re.findall(
+            r"--ignore=(tests/[\w/]+\.py)", str((job.get("env") or {}).get("RUN_ELSEWHERE", ""))
+        )
+    )
+
+
+def _suites_run_by(job: dict) -> set[str]:
+    named, left_out = _named_paths(job), _left_out(job)
+    return {s for s in _all_suites() if s in named or (s not in left_out and _covers(named, s))}
+
+
 def test_every_suite_still_runs_on_a_pull_request() -> None:
     pr_named: set[str] = set()
     for job in _jobs().values():
         if _runs_on_pull_request(job):
-            pr_named |= _named_paths(job)
+            pr_named |= _suites_run_by(job)
 
-    uncovered = sorted(
-        s for s in _all_suites() - CRON_ONLY - RUN_BY_CORE if not _covers(pr_named, s)
-    )
+    uncovered = sorted(_all_suites() - CRON_ONLY - RUN_BY_CORE - pr_named)
     assert not uncovered, (
         f"these version-compat suites are not run by any pull_request job: {uncovered}. "
         f"Either a path was dropped from {BUNDLE_JOB}'s pytest line -- which removes a "
@@ -157,15 +170,28 @@ def test_the_bundle_exists_and_names_suites_explicitly() -> None:
 
 
 def test_the_bundle_does_not_duplicate_the_install_bearing_jobs() -> None:
-    bundle = _named_paths(_jobs()[BUNDLE_JOB])
+    bundle = _suites_run_by(_jobs()[BUNDLE_JOB])
     for jid, job in _jobs().items():
         if jid == BUNDLE_JOB or not _runs_on_pull_request(job):
             continue
-        overlap = sorted(bundle & _named_paths(job))
+        overlap = sorted(bundle & _suites_run_by(job))
         assert not overlap, (
             f"{jid} and {BUNDLE_JOB} both run {overlap} on a pull request, so every commit "
             f"pays for it twice"
         )
+
+
+def test_the_fake_run_job_leaves_out_only_what_runs_elsewhere() -> None:
+    job = _jobs()[FAKE_RUN_JOB]
+    elsewhere = _suites_run_by(_jobs()[BUNDLE_JOB]) | RUN_BY_CORE | CRON_ONLY
+    folder = "tests/version_compat/"
+    assert (
+        _left_out(job) == {s for s in elsewhere if s.startswith(folder)}
+    ), f"RUN_ELSEWHERE of {FAKE_RUN_JOB} must list exactly the suites of {folder} that another job runs"
+    runs = [str(s["run"]) for s in job["steps"] if "-m pytest" in str(s.get("run", ""))]
+    assert runs
+    for run in runs:
+        assert re.search(rf"pytest {folder} \$RUN_ELSEWHERE\s", run), run
 
 
 def test_the_daily_sweep_skips_what_it_cannot_import() -> None:

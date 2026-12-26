@@ -69,7 +69,7 @@ export interface ChatGenerationRunUpdate {
   source: "snapshot" | "event";
 }
 
-/** Tags a control frame for the chat loop, for a live stream and for a followed or resumed run alike; anything else comes back as the same object. */
+/** Tags control frames for the chat loop; other payloads come back as the same object. */
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {

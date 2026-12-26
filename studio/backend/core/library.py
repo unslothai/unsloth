@@ -2281,7 +2281,10 @@ def _settle(
     only = None,
 ) -> None:
     deadline = time.monotonic() + _SETTLE_SECONDS
+    writing = wait and _writing_in(source)
     while True:
+        # A save seen writing before a pass can finish behind its back, so one more pass is needed.
+        was_writing = writing
         log = _MoveLog()
         try:
             _move_entries(source, target, log, only)
@@ -2289,7 +2292,7 @@ def _settle(
             logger.warning("library.move_straggler_failed: %s", source, exc_info = True)
             return
         writing = wait and _writing_in(source)
-        if not log.moved and not writing:
+        if not log.moved and not writing and not was_writing:
             return
         if time.monotonic() >= deadline:
             if writing:

@@ -428,6 +428,7 @@ from .diffusion_speed import (
     settle_compile_fallback,
     snapshot_backend_flags,
 )
+from .diffusion_load_stop import raise_if_load_stopped, stops_between_layers
 from .diffusion_offload_prefetch import cross_forward_render, cross_forward_step
 from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
@@ -436,6 +437,7 @@ from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
+from . import diffusion_dense_short_sums as dense_short_sums
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -539,6 +541,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_te_lean import lean_text_encode
 from .diffusion_te_prequant import (
     _dense_component_cached,
     _is_fp8_te_name,
@@ -2125,7 +2128,7 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 # "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
-# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+# "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
@@ -5918,6 +5921,23 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
         return False
 
 
+def _engage_imports(speed_mode: Optional[str]) -> None:
+    """What a load with Speed on imports after the weights."""
+    try:
+        from .diffusion_speed import torch_compile_runtime_available
+
+        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+            return
+        import torch
+
+        if torch.cuda.is_available() and torch_compile_runtime_available():
+            from .diffusion_patch_backend import _helpers
+            _helpers()
+            bg_compile.warm_engage_imports(logger)
+    except Exception as exc:  # noqa: BLE001 - the load imports them itself
+        logger.debug("engage imports beside the download skipped: %r", exc)
+
+
 def _image_cast_cached(cands: list, variant: Optional[str]) -> list:
     if not cands or variant is not None:
         return []
@@ -6134,6 +6154,23 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return transformer is not None and bool(is_installed(transformer))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_int8_one_card(state: Any) -> bool:
+    """Four 1024 px pictures in one call are no faster than four calls: RTX 3060 (streamed), RTX 4090 (resident)."""
+    return (
+        getattr(state, "transformer_quant", None) == TQ_INT8
+        and getattr(state, "kind", None) != "gguf"
+        and not _zimage_rows_spread(getattr(state, "pipe", None))
+    )
+
+
+def _race_found_groups_faster(state: Any) -> bool:
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import any_bit_exact, any_quality_ok
+    return diffusion_batch_race.any_promoted(state) and (
+        any_quality_ok(state) or any_bit_exact(state)
+    )
 
 
 def _qwen21_rows_pairable(
@@ -6652,6 +6689,45 @@ class DiffusionBackend:
                     _kick_early_probe_prewarm(fam, target)
         except Exception:  # noqa: BLE001 - an early start only
             pass
+
+    def prepare_beside_download(
+        self,
+        fam: Any,
+        *,
+        int8: bool,
+        speed_mode: Optional[str] = None,
+        gpu_ordinal: Optional[int] = None,
+    ) -> None:
+        _engage_imports(speed_mode)
+        try:
+            from .rocm_bf16 import is_rocm_torch
+
+            import torch
+
+            # A Radeon has its own checks for the open page.
+            if not int8 or is_rocm_torch(torch):
+                return
+            target = self._target_for_ordinal(fam, gpu_ordinal)
+            from . import (  # noqa: F401 - the slow cold imports outside the lock
+                diffusion_convrot_quant,
+                diffusion_cuda_graph,
+                diffusion_flux_convrot_fused,
+                diffusion_int8_gemm,
+                diffusion_probe_cache,
+            )
+
+            if page_read_ahead._busy():  # outside the lock: it takes the training and chat locks
+                return
+            with self._load_cancel_lock:
+                if (
+                    self._state is None
+                    and self._loading is None
+                    and self._active_generate_cancel is None
+                    and not self._unload_waiters
+                ):
+                    _kick_early_probe_prewarm(fam, target)
+        except Exception as exc:  # noqa: BLE001 - an early start only
+            logger.debug("kernels beside the download skipped: %r", exc)
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
@@ -9318,6 +9394,8 @@ class DiffusionBackend:
                 )
                 forced_offline = True
 
+            from utils.torch_warmup import import_beside_download, wait_for_media_imports
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
@@ -9332,6 +9410,10 @@ class DiffusionBackend:
                     if real_prefetch
                     else None
                 )
+                if not offline:
+                    import_beside_download(
+                        self.load_progress, lambda: _engage_imports(kwargs.get("speed_mode"))
+                    )
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -9346,6 +9428,7 @@ class DiffusionBackend:
                 finally:
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
+                wait_for_media_imports("image load", logger)
                 kwargs["_base_local_dir"] = staged or base_snapshot
                 # Only a single-root prefetch vouches for all files: the access check may return just a manifest's dir.
                 if (
@@ -12321,6 +12404,7 @@ class DiffusionBackend:
     @_with_supplied_components
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
+    @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
     def load_pipeline(
         self,
         repo_id: str,
@@ -15820,6 +15904,7 @@ class DiffusionBackend:
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
+                        self._raise_if_load_cancelled(_load_token)
                         logger.warning("diffusion.adaln_precompute: not installed: %s", exc)
                     try:
                         from .diffusion_ref_preprocess import install as install_ref_preprocess
@@ -16237,8 +16322,6 @@ class DiffusionBackend:
 
                     skip_text_encoder_kv_cache(pipe, logger = logger)
                     select_final_hidden_state(pipe, logger = logger)
-                    from .diffusion_te_lean import lean_text_encode
-
                     lean_text_encode(pipe, logger = logger)
                     from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
 
@@ -16668,6 +16751,9 @@ class DiffusionBackend:
                         commit_load_budget_fraction("image")
                     if gguf_int8.waits_for_check(pipe):
                         self._check_gguf_int8_on_idle(state, target)
+                    if speed_deferred and not gguf_transformer:
+                        setattr(pipe, dense_short_sums.WRITES_ATTR, pending_cast_write)
+                        self._serve_dense_short_sums_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -16753,6 +16839,12 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        if (
+            state.kind == "pipeline"
+            and state.speed_deferred
+            and not (_reported_transformer_quant(state) or state.text_encoder_quant)
+        ):
+            page_read_ahead.needed_no_checks()
         page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
@@ -17516,6 +17608,7 @@ class DiffusionBackend:
                     f"transformer_quant='{transformer_quant}' could not finish loading its cached build ({exc}); "
                     "reload to quantize it fresh"
                 ) from exc
+            raise_if_load_stopped()
             logger.warning("diffusion.prequant_cache: read skipped (%s)", exc)
             return None
 
@@ -19434,6 +19527,8 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        # from_pipe copies components, not the base pipe's wrapped methods.
+        lean_text_encode(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {
@@ -19788,6 +19883,10 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
+        # adapters read, fold into and hook stock bf16 layers
+        if dense_short_sums.armed(pipe):
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            dense_short_sums.give_back(pipe)
         _adaln_before_loras(state, pipe, desired, logger)
         if desired == current:
             self._fuse_constant_loras(state, pipe)
@@ -20189,6 +20288,9 @@ class DiffusionBackend:
                     and state.offload_policy == OFFLOAD_NONE,
                     offload_below_hooks = state.offload_policy != OFFLOAD_NONE
                     and compile_below_hooks_enabled(),
+                )
+                | dense_short_sums.cache_fields(
+                    target, dense = state.transformer_quant is None and not gguf_transformer
                 ),
                 logger = logger,
                 reduction_filter = family_filters_reductions(state.family),
@@ -20225,6 +20327,8 @@ class DiffusionBackend:
                 quant_entry["reason"] = gguf_int8.reason(state.gguf_filename)
         elif gguf_int8.waits_for_check(state.pipe):
             self._check_gguf_int8_on_idle(state, target)
+        # after the passes that join Q / K / V, before the first trace
+        dense_short_sums.arm(state.pipe, target, logger)
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):
@@ -20381,6 +20485,35 @@ class DiffusionBackend:
             return seeds
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
+
+    def _serve_dense_short_sums_on_idle(self, state: Any, target: Any) -> None:
+        held = weakref.ref(state.pipe)
+
+        def current() -> Any:
+            now = self._state
+            return now if now is not None and now.pipe is held() else None
+
+        def compiled() -> bool:
+            now = current()
+            bg = getattr(now, "bg_compile", None)
+            return now is not None and not now.speed_deferred and not (bg and bg.compiling())
+
+        def engaged() -> None:
+            now = current()
+            optims = tuple(getattr(now, "speed_optims", ()) or ())
+            object.__setattr__(now, "speed_optims", (*optims, dense_short_sums.SPEED_OPTIM))
+
+        dense_short_sums.serve_when_idle(
+            state.pipe,
+            target,
+            self._generate_lock,
+            renders = lambda: getattr(current(), "generation_count", None),
+            compiled = compiled,
+            # the recorded graphs replay the stock multiply
+            before = lambda: cuda_graph.reset_all(getattr(current(), "cuda_graphs", ())),
+            engaged = engaged,
+            logger = logger,
+        )
 
     def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
         held = weakref.ref(state.pipe)
@@ -21111,6 +21244,8 @@ class DiffusionBackend:
                     from . import diffusion_tp2_rows
 
                     plain = workflow == "txt2img" and _hires_pass is None
+                    # Several edits in one call are not measured on one card.
+                    rows_alone = rows_alone and (plain or _qwen21_rows_tp(state.pipe))
                     rows_pairs = (
                         rows_alone
                         and plain
@@ -21608,8 +21743,7 @@ class DiffusionBackend:
                         q21_answer = q21_cards = None
 
                         def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
-                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the free
-                            memory of the card (of both, for a model in halves) is the same"""
+                            """(guard kwargs, verdict or refusal text, undo); reused while free memory of the card(s) is unchanged."""
                             nonlocal q21_answer, q21_cards
                             cur = cur or _guard_kwargs()
                             cards = q21_host_prefix.cards_memory(state.pipe, cur["device_memory"])
@@ -22689,9 +22823,10 @@ class DiffusionBackend:
             or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
         ):
             return False
+        one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
         if qwen21 and (
             not _zimage_rows_nvidia(pipe)
-            or not _qwen21_rows_tp(pipe)
+            or not (one_card or _qwen21_rows_tp(pipe))
             or _rows_guided(family, guidance)
         ):
             return False
@@ -22701,6 +22836,9 @@ class DiffusionBackend:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
+        if one_card and policy.get("mode") == "compiled_sizes":
+            # A LoRA load records no graphs and lands here: measured the same. Races are adapter-free.
+            return _race_adapters_active(pipe) or not _race_found_groups_faster(state)
         return policy.get("mode") == "serial"
 
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
@@ -22779,11 +22917,7 @@ class DiffusionBackend:
             }
         policy = _default_request_batching(state)
         if policy["mode"] == "serial" and policy.get("measurable"):
-            from . import diffusion_batch_race
-            from .diffusion_batch_quality import any_bit_exact, any_quality_ok
-            if diffusion_batch_race.any_promoted(state) and (
-                any_quality_ok(state) or any_bit_exact(state)
-            ):
+            if _race_found_groups_faster(state):
                 policy = {
                     "mode": "measured",
                     "reason": "an idle race on this card measured a faster shared call: concurrent requests share "
@@ -22833,6 +22967,11 @@ class DiffusionBackend:
                 return None
             from .image_request_batching import batch_max
             return frozenset(range(2, batch_max() + 1)) - losers
+        if getattr(
+            getattr(state, "family", None), "name", None
+        ) == "qwen-image-2.1" and self._flux3_rows_alone(state, guidance):
+            # The shared call would render one by one and hold the first picture back.
+            return frozenset()
         dims = (int(width), int(height))
         shapes = getattr(state.compile_cache_ctx, "shapes", None) or ()
         compiled = frozenset(int(shape[2]) for shape in list(shapes) if tuple(shape[:2]) == dims)

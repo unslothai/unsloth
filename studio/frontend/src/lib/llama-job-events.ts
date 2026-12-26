@@ -11,7 +11,7 @@ export function signalLlamaJobStarted(startedAt: string | null): void {
       `${startedAt ?? "unknown"}:${Date.now()}`,
     );
   } catch {
-    // Storage can be unavailable in restricted browser contexts.
+    // Restricted browser contexts may block storage.
   }
   window.dispatchEvent(new Event(LLAMA_JOB_STARTED_EVENT));
 }

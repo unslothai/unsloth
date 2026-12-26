@@ -226,6 +226,10 @@ try:
 except ImportError:  # unsloth_zoo predates loading any architecture straight to host
     load_layers_to_host = None
 try:
+    from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
+except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
+    _block_swap_wrapper_bytes = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -3435,6 +3439,7 @@ def _checkpoint_weight_names(
     subfolder = None,
     variant = None,
     cache_dir = None,
+    use_safetensors = None,
 ):
     # Checkpoint tensor names, or None when unknown; never unpickles a .bin.
     import json, os
@@ -3448,76 +3453,109 @@ def _checkpoint_weight_names(
     index_name = _add_variant("model.safetensors.index.json")
     single_name = _add_variant("model.safetensors")
     bin_index_name = _add_variant("pytorch_model.bin.index.json")
-    if os.path.isdir(str(model_name)):
-        model_name = os.path.join(model_name, subfolder) if subfolder else model_name
-        index_path = os.path.join(model_name, index_name)
-        if os.path.isfile(index_path):
-            with open(index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {}))
-        single_path = os.path.join(model_name, single_name)
-        if os.path.isfile(single_path):
-            from safetensors import safe_open
-            with safe_open(single_path, framework = "pt") as f:
-                return set(f.keys())
-        bin_index_path = os.path.join(model_name, bin_index_name)
-        if os.path.isfile(bin_index_path):
-            with open(bin_index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {})) or None
-        return None
-    try:
-        from huggingface_hub import hf_hub_download
-        index_path = hf_hub_download(
-            model_name,
-            index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(index_path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {}))
-    except Exception:
-        pass
-    try:
-        # An unsharded checkpoint already in the cache: read its header, never download it.
-        from safetensors import safe_open
-        single_path = hf_hub_download(
-            model_name,
-            single_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = True,
-            cache_dir = cache_dir,
-        )
-        with safe_open(single_path, framework = "pt") as f:
-            return set(f.keys())
-    except Exception:
-        pass
-    if not local_files_only and not subfolder and not variant:
-        # get_safetensors_metadata reads the repo root's unvarianted files only.
-        try:
-            from huggingface_hub import get_safetensors_metadata
+    bin_name = _add_variant("pytorch_model.bin")
+    local = os.path.isdir(str(model_name))
+    cache_fallback = False
 
-            meta = get_safetensors_metadata(model_name, token = token, revision = revision)
-            names = set(getattr(meta, "weight_map", {}) or {})
-            if names:
-                return names
+    def _find(
+        filename,
+        *,
+        weights = False,
+        **kwargs,
+    ):
+        nonlocal cache_fallback
+        if local:
+            path = os.path.join(model_name, subfolder or "", filename)
+            return path if os.path.isfile(path) else None
+        try:
+            return hf_hub_download(
+                model_name,
+                filename,
+                token = token,
+                revision = revision,
+                subfolder = subfolder or None,
+                local_files_only = weights or offline,
+                cache_dir = cache_dir,
+                **kwargs,
+            )
+        except LocalEntryNotFoundError:
+            if offline or weights:
+                return None
+            if pinned:
+                from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+                cached = try_to_load_from_cache(
+                    model_name, prefix + filename, cache_dir = cache_dir, revision = revision
+                )
+                if cached is _CACHED_NO_EXIST:
+                    cache_fallback = True
+                    return None
+            raise
+        except EntryNotFoundError:
+            return None
+
+    def _single_names(path):
+        from safetensors import safe_open
+        try:
+            with safe_open(path, framework = "pt") as f:
+                return set(f.keys()) or None
         except Exception:
-            pass
+            return None
+
+    def _index_names(path):
+        with open(path, "r", encoding = "utf-8") as f:
+            weight_map = json.load(f).get("weight_map", {})
+        if not local and (offline or cache_fallback):
+            root = os.path.dirname(path)
+            if not all(os.path.isfile(os.path.join(root, s)) for s in set(weight_map.values())):
+                return None
+        return set(weight_map) or None
+
     try:
-        bin_index_path = hf_hub_download(
-            model_name,
-            bin_index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(bin_index_path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {})) or None
+        if not local:
+            from huggingface_hub import constants, hf_hub_download
+            from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+        offline = local or local_files_only or constants.HF_HUB_OFFLINE
+        prefix = f"{str(subfolder).strip('/')}/" if subfolder else ""
+        pinned = isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+        if use_safetensors is not False:
+            if offline or pinned:
+                single = _find(single_name, weights = True)
+                if single:
+                    return _single_names(single)
+            if not offline:
+                from huggingface_hub import parse_safetensors_file_metadata
+                def _header_names():
+                    metadata = parse_safetensors_file_metadata(
+                        model_name, prefix + single_name, token = token, revision = revision
+                    )
+                    return set(metadata.tensors) or None
+
+                try:
+                    return _header_names()
+                except LocalEntryNotFoundError:
+                    return None
+                except EntryNotFoundError:
+                    pass
+                except Exception:
+                    # A failed range request doesn't establish that the single file is absent.
+                    single = _find(single_name, dry_run = True)
+                    if single:
+                        try:
+                            return _header_names()
+                        except Exception:
+                            path = getattr(single, "local_path", None)
+                            return _single_names(path) if path and os.path.isfile(path) else None
+            index = _find(index_name)
+            if index:
+                return _index_names(index)
+            if use_safetensors is True:
+                return None
+        single_bin = _find(bin_name, weights = True) if offline else _find(bin_name, dry_run = True)
+        if single_bin:
+            return None
+        bin_index = _find(bin_index_name)
+        return _index_names(bin_index) if bin_index else None
     except Exception:
         return None
 
@@ -3612,6 +3650,7 @@ def _get_remote_composite_text_only(
     variant = None,
     cache_dir = None,
     code_revision = None,
+    use_safetensors = None,
 ):
     # Returns (text_config, key_mapping, text_parameter_names), or None for the full-model load.
     if not trust_remote_code or not _is_remote_code_config(model_config):
@@ -3641,6 +3680,11 @@ def _get_remote_composite_text_only(
                 break
         if text_config is None:
             return None
+    if any(
+        getattr(config, "transformers_weights", None) is not None
+        for config in (model_config, text_config)
+    ):
+        return None
     text_config = copy.copy(text_config)
     qc = getattr(model_config, "quantization_config", None)
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
@@ -3682,6 +3726,7 @@ def _get_remote_composite_text_only(
         subfolder = subfolder,
         variant = variant,
         cache_dir = cache_dir,
+        use_safetensors = use_safetensors,
     )
     prefix = _infer_text_submodel_prefix(expected, names)
     if prefix is None:
@@ -7831,8 +7876,18 @@ def _with_pad_target_masking(trainer, args, kwargs):
     return args, kwargs
 
 
+def _leave_generation_mode(trainer):
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
+    model = getattr(trainer, "model", None)
+    if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
+
+
 def _make_seq2seq_aware_get_batch_samples(original):
     def _unsloth_get_batch_samples_dispatch(self, *args, **kwargs):
+        _leave_generation_mode(self)
         # Seq2Seq labels are unshifted: counting labels[..., 1:] drops one per row and inflates the GA loss.
         if _head_counts_unshifted_labels(getattr(self, "model", None)):
             result = _unsloth_get_batch_samples(self, *args, **kwargs)
@@ -7859,7 +7914,7 @@ def trainer_source_namespace(module_globals):
 
 
 def patch_gradient_accumulation_fix(Trainer):
-    import inspect
+    import inspect, sys
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
@@ -7977,6 +8032,17 @@ def patch_gradient_accumulation_fix(Trainer):
     if not getattr(Trainer, "_unsloth_retries_oom_step", False):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
+
+    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+        _training_step_before_return = Trainer.training_step
+
+        @functools.wraps(_training_step_before_return)
+        def _unsloth_training_step_returning_memory(self, *args, **kwargs):
+            return_cached_memory()
+            return _training_step_before_return(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_returning_memory
+        Trainer._unsloth_returns_cached_memory = True
 
     # The automatic int8 LoRA base decides at the first step: too small a micro-batch goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
@@ -8793,6 +8859,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             cp_backend = env_cp_backend(),
             ep = ep,
         )
+    else:
+        from .ep_native import ep_env_size
+        if ep_env_size() > 1:  # read_layout knows pp and dp only
+            import copy
+            layout = copy.copy(layout)
+            layout.ep = ep_env_size()
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
     optimizer_cls = None
@@ -8858,7 +8930,16 @@ def _pipeline_parallel_env_refusals(
             "parameters the tensor parallel split replaces, so it would never update the model. Let the Trainer "
             "build the optimizer (TrainingArguments optim / learning_rate), or override create_optimizer."
         )
+    from .ep_native import ep_refuse_prebuilt_optimizer
     from .pp_env import pp_trainer_refusals
+    from .pp_native import pipeline_stage_of
+
+    if pipeline_stage_of(model) is None:
+        ep_refuse_prebuilt_optimizer(
+            model,
+            _prebuilt_optimizer(trainer, init, args, kwargs),
+            _optimizer_kwargs_hold_params(trainer, init, args, kwargs),
+        )
 
     pp_trainer_refusals(
         type(trainer),
@@ -13339,6 +13420,16 @@ def refuse_block_swap_load(offload_layers, reason):
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
 
 
+TORCHAO_SWAP_NEEDS_ZOO = (
+    "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+    "(`pip install --upgrade unsloth_zoo`)."
+)
+
+
+def block_swap_takes_torchao():
+    return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
+
+
 def block_swap_load_device(device_map):
     """The one CUDA card a load puts every layer on, else None: loading to host fetches onto one card."""
     if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
@@ -13691,6 +13782,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -13841,6 +13933,7 @@ class _AutoCheckpointSkip:
             set()
         )  # layers with checkpointing on when the first training forward starts
         self.before = None
+        self.replay_state = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
@@ -14125,6 +14218,8 @@ class _AutoCheckpointSkip:
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        # Still set when a measured layer raised: its next call must not end that measurement.
+        self.before = self.replay_state = None
         if (
             self.started is not None
             and self.kept is None
@@ -14172,6 +14267,36 @@ class _AutoCheckpointSkip:
                 hidden.device,
                 self._recompute_kept_bytes(hidden.device),
             )
+            # Only experts: a checkpoint inside the layer must see the recompute, or it offloads over the layer's input.
+            if torch._C._current_graph_task_id() != -1 and self._has_experts(module):
+                self._measure_as_kept()
+
+    @staticmethod
+    def _has_experts(layer):
+        return any("expert" in name.lower() for name, _ in layer.named_modules())
+
+    @staticmethod
+    def _recompute_state():
+        import sys
+        return getattr(
+            sys.modules.get("unsloth_zoo.gradient_checkpointing"), "_GC_RECOMPUTE_TLS", None
+        )
+
+    def _measure_as_kept(self):
+        """A recompute holds decoded MoE experts until its backward, a kept layer decodes them again: measure that."""
+        state = self._recompute_state()
+        if state is not None and getattr(state, "active", False):
+            self.replay_state = (state, getattr(state, "as_kept", None))
+            state.active = False
+            if self.replay_state[1] is not None:
+                state.as_kept = True
+
+    def _end_measure_as_kept(self):
+        if self.replay_state is not None:
+            (state, as_kept), self.replay_state = self.replay_state, None
+            state.active = True
+            if as_kept is not None:
+                state.as_kept = as_kept
 
     @staticmethod
     def _recompute_kept_bytes(device):
@@ -14213,6 +14338,7 @@ class _AutoCheckpointSkip:
             return
         if self.before is None or self.before[0] != index or index in self.measured:
             return
+        self._end_measure_as_kept()
         device = self.before[2]
         cost = torch.cuda.memory_allocated(device) - self.before[1]
         kept = self._recompute_kept_bytes(device)
@@ -14244,6 +14370,8 @@ class _AutoCheckpointSkip:
         impl = getattr(text_config, "_attn_implementation", None) or getattr(
             config, "_attn_implementation", None
         )
+        # gpt-oss says "eager" and trains with flex attention, which keeps no tokens x tokens matrix.
+        impl = attention_used_in_training(getattr(text_config, "model_type", None), impl)
         if isinstance(impl, str) and any(k in impl for k in ("sdpa", "flash", "flex")):
             return 1
         return 2
@@ -14414,7 +14542,7 @@ class _AutoCheckpointSkip:
         optimizer += sum(_local_numel(p) * 4 for p in trainable if p.device == device)
         self.optimizers = []
         self.fsdp_params.clear()
-        usable = usable_cuda_bytes(device)
+        usable = spare_gpu_bytes(usable_cuda_bytes(device), device, cached = True)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
@@ -14750,6 +14878,7 @@ class _AutoCheckpointSkip:
             self.peak_seen = peak
         try:
             free, total = torch.cuda.mem_get_info(device)
+            free = spare_gpu_bytes(free, device)
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return

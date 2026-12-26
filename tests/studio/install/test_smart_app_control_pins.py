@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows pins to native builds Smart App Control accepted."""
-
 import re
 from pathlib import Path
 
@@ -34,7 +32,7 @@ def _pins(file, name, platform, machine, python):
         ("win32", "AMD64", "3.13", ["==2.0.2"]),
         ("win32", "AMD64", "3.10", ["==2.0.2"]),
         ("win32", "ARM64", "3.13", ["==2.0.2"]),
-        # primp 2 needs Python 3.10; only Windows has Smart App Control.
+        # primp 2 needs Python 3.10; Smart App Control is Windows-only.
         ("win32", "AMD64", "3.9", []),
         ("linux", "x86_64", "3.13", []),
         ("darwin", "arm64", "3.13", []),
@@ -83,7 +81,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Studio reads each file with constraints.txt: two different versions fail the install."""
+    """Installed with constraints.txt: differing versions fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):
@@ -124,7 +122,7 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; nothing can replace it when uv's cache has no hard link to it."""
+    """Up to 2026.8.22, `unsloth.exe` loads PyYAML in updates, which can block replacing it."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")
@@ -132,10 +130,10 @@ def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
 
 @pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
 def test_an_update_leaves_the_pydantic_of_an_older_installation(python):
-    """The same `unsloth.exe` loads pydantic-core, and each pydantic asks for one exact pydantic-core."""
+    """`unsloth.exe` loads pydantic-core; pydantic pins it exactly."""
     (allowed,) = _pins("studio.txt", "pydantic", "win32", "AMD64", python)
     allowed = SpecifierSet(allowed)
-    # April 2026, the days before 2.13.4, and what a new installation gets.
+    # New installations get 2.13.4.
     assert [v for v in ("2.12.5", "2.13.3", "2.13.4", "2.13.5", "2.14.4") if v in allowed] == [
         "2.12.5",
         "2.13.3",

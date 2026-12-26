@@ -14,7 +14,7 @@ export interface SoleQuantEntry<T> {
   quant: T | null;
 }
 
-/** Count quants on disk; the Hub lists every published one. */
+/** Count disk quants: Hub lists all published. */
 export function verifiedSoleHubVariant<
   T extends {
     downloaded?: boolean;
@@ -124,7 +124,7 @@ export function createSoleQuantReader<T>({
   };
 }
 
-/** Compare fingerprints, not keys: dropping a listing bumps the key's cache version. */
+/** Compare fingerprints, not keys: dropped listings bump keys. */
 export function takeDriftedRepos(
   targets: readonly SoleQuantTarget[],
   seen: Map<string, string>,

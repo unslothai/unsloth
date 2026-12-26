@@ -265,7 +265,8 @@ command -v sha256sum >/dev/null 2>&1 || exit 0
 if [ "${UNSLOTH_NB_REFRESH_CHILD:-0}" != "1" ]; then
     finalize
     lock_release
-    UNSLOTH_NB_REFRESH_CHILD=1 "$0" >/dev/null 2>&1 &
+    env -u UNSLOTH_STUDIO_PASSWORD -u JUPYTER_PASSWORD \
+        UNSLOTH_NB_REFRESH_CHILD=1 "$0" >/dev/null 2>&1 &
     exit 0
 fi
 

@@ -37,7 +37,9 @@ _RX9000 = "https://repo.amd.com/rocm/whl-multi-arch/"  # gfx1200 / gfx1201 on Li
 
 
 @pytest.fixture(autouse = True)
-def _reset_torch_runtime_probe():
+def _reset_torch_runtime_probe(monkeypatch):
+    # A bitsandbytes at the floor is kept, so the runner's own must not count.
+    monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", lambda: None)
     stack_mod._invalidate_torch_runtime_probe()
     yield
     stack_mod._invalidate_torch_runtime_probe()

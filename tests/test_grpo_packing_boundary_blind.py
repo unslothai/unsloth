@@ -131,6 +131,22 @@ def test_wrapped_gdn_packing_requires_verified_boundaries(leaks, scan_hit, can_p
     assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is can_pack
 
 
+def test_an_error_beside_the_probe_votes_and_keeps_a_hybrid_model_unpacked(monkeypatch, capsys):
+    from unsloth import _packed_rows
+
+    votes = []
+    monkeypatch.setattr(_packed_rows, "_on_any_rank", lambda *mine: votes.append(mine) or mine)
+    monkeypatch.setattr(_packed_rows, "_measured_to_keep_rows_apart", lambda model: True)
+    model = _Model(_qwen35_gdn())
+    model._unsloth_varlen_forward_wrapped = model.layer._unsloth_varlen_wrapped = True
+    check = _helper()
+    check.__globals__["_unsloth_grpo_packing_leaks"] = lambda *_: 1 / 0
+    check(_trainer(), model)
+    assert votes == [(True, True)]
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    assert "GRPO does not pack rows for _Model" in capsys.readouterr().out
+
+
 def _conv(
     x,
     weight,

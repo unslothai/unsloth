@@ -10,6 +10,7 @@ import functools
 import inspect
 import itertools
 import os
+import sys
 import threading
 import weakref
 
@@ -98,14 +99,20 @@ def ep_env_mesh():
             from ..nccl_env import init_default_process_group
             init_default_process_group("nccl" if cuda else "gloo")
         ep, world = ep_env_size(), dist.get_world_size()
-        tp = _env_size("UNSLOTH_TP_SIZE")
-        if world % (ep * tp):
+        tp, pp = _env_size("UNSLOTH_TP_SIZE"), _env_size("UNSLOTH_PP_SIZE")
+        if world % (ep * tp * pp):
             axes = f" x UNSLOTH_TP_SIZE={tp}" if tp > 1 else ""
+            axes += f" x UNSLOTH_PP_SIZE={pp}" if pp > 1 else ""
             raise ValueError(f"Unsloth: {_EP_ENV}={ep}{axes} must divide WORLD_SIZE = {world}.")
         # tp (innermost in parallel_env's root mesh): ep data parallel rows of tp ranks share the experts.
         ep *= tp
         device = "cuda" if cuda else "cpu"
-        if world == ep:
+        if pp > 1:
+            # pp is outermost, as in parallel_env's root mesh.
+            shape, names = (pp, world // (pp * ep), ep), ("ep_pp", "ep_rep", "ep")
+            mesh = init_device_mesh(device, shape, mesh_dim_names = names)
+            mesh = mesh["ep"] if shape[1] == 1 else mesh["ep_rep", "ep"]
+        elif world == ep:
             mesh = init_device_mesh(device, (ep,), mesh_dim_names = ("ep",))["ep"]
         else:
             mesh = init_device_mesh(device, (world // ep, ep), mesh_dim_names = ("ep_rep", "ep"))
@@ -158,10 +165,18 @@ def _tp_share(model):
     return mesh.get_group(), mesh.get_local_rank(), mesh.size()
 
 
+def _stage_group(model):
+    pp_native = sys.modules.get(f"{__package__}.pp_native")
+    stage = None if pp_native is None else pp_native.pipeline_stage_of(model)
+    if stage is None or stage.ddp_mesh is None:
+        return None
+    return stage.ddp_mesh.get_group()
+
+
 def ep_refuse_composition(model):
     """Refuse a pipeline stage, tensor parallel model or live vLLM engine before apply_expert_parallel changes anything."""
     levels = _levels(model)
-    if any(
+    if _stage_group(model) is None and any(
         m.__dict__.get("_unsloth_pp") is not None or m.__dict__.get("_unsloth_pp_stage")
         for m in levels
     ):
@@ -1290,7 +1305,12 @@ def _plan_difference(mine, other):
     return "unknown difference"
 
 
-def _ep_world_vote(already, error, plan):
+def _ep_world_vote(
+    already,
+    error,
+    plan,
+    group = None,
+):
     """Collective over the world: True if all ranks are already expert parallel, False to shard, else all raise."""
     import torch.distributed as dist
 
@@ -1300,9 +1320,9 @@ def _ep_world_vote(already, error, plan):
         mine = ("ep", None)
     else:
         mine = ("plan", plan)
-    votes = [None] * dist.get_world_size()
+    votes = [None] * dist.get_world_size(group)
     try:
-        dist.all_gather_object(votes, mine)
+        dist.all_gather_object(votes, mine, group = group)
     except Exception as exc:
         raise RuntimeError(
             f"Unsloth: apply_expert_parallel's expert plan vote did not complete on every rank ({type(exc).__name__}: "
@@ -1310,7 +1330,7 @@ def _ep_world_vote(already, error, plan):
             "run on every rank of the world, re-applying to an already expert parallel model included: a rank that "
             "skips the call, or raises before it, leaves its peers waiting here until the process group timeout."
         ) from exc
-    me = dist.get_rank()
+    me = dist.get_rank(group)
     if error is not None:
         raise error
     failed = next(((r, v[1]) for r, v in enumerate(votes) if v[0] == "error"), None)
@@ -1349,8 +1369,11 @@ def _apply_expert_parallel(model, mesh, preflight):
     tpn = _tpn()
     if mesh is None:
         mesh = tpn._world_mesh()
-    world = dist.get_world_size() if dist.is_initialized() else 1
+    stage = _stage_group(model) if dist.is_initialized() else None
+    world = dist.get_world_size(stage) if dist.is_initialized() else 1
     already = is_expert_parallel(model)
+    if stage is not None and not already and not tpn.moe_blocks_with_experts(model):
+        return model
     if already and world == 1:
         return model
     plan, error = None, None
@@ -1368,7 +1391,7 @@ def _apply_expert_parallel(model, mesh, preflight):
         except Exception as exc:
             error = exc
     # Vote before any module changes: a rank that differs would strand its peers or misroute tokens.
-    if world > 1 and _ep_world_vote(already, error, plan):
+    if world > 1 and _ep_world_vote(already, error, plan, stage):
         return model
     if error is not None:
         raise error
@@ -1432,10 +1455,11 @@ def _apply_expert_parallel(model, mesh, preflight):
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
-        if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
-            _sync_generate(level)
-        _ep_save_entrypoints(level)
-        _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
+        if stage is None:
+            if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
+                _sync_generate(level)
+            _ep_save_entrypoints(level)
+            _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
         # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
         modules = {id(m): n for n, m in level.named_modules()}
@@ -2641,6 +2665,8 @@ def ep_trainer_setup(trainer):
         return False
     if _tpn().is_tensor_parallel(model):
         return False  # tp_native.tp_trainer_setup clips, saves and loads the experts too
+    if _stage_group(model) is not None:
+        return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _undo_reentrant_pin(trainer, model)

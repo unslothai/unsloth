@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Faster `gguf.dequantize` with bit-identical values; UNSLOTH_GGUF_FAST_DEQUANT=0 disables, =cpu avoids the GPU."""
+"""Faster, bit-identical `gguf.dequantize`; UNSLOTH_GGUF_FAST_DEQUANT=0 disables, =cpu avoids the GPU."""
 
 import contextlib
 import contextvars
@@ -12,21 +12,21 @@ import numpy as np
 __all__ = ["dequantize_fast"]
 
 _MIN_VALUES = 1 << 20
-_CPU_PIECE = 1 << 20  # values: the temporaries of a larger piece leave the cache
+_CPU_PIECE = 1 << 20  # values: a larger piece's temporaries leave the cache
 _CARD_PIECE = 1 << 24
-_CARD_FREE = 1 << 30  # a piece needs about 0.4 GB with its temporaries
+_CARD_FREE = 1 << 30  # a piece needs about 0.4 GB with temporaries
 
 
-# The 16 bit dtype the caller converts to after decoding, so the card sends half the bytes.
+# Caller's 16 bit dtype: the card sends half the bytes.
 _WANTED = contextvars.ContextVar("unsloth_gguf_dequant_dtype", default = None)
 
 
 class NeedsFloat32(Exception):
-    """A 16 bit value was read as a number: the load must decode to float32."""
+    """16 bit value read as a number: the load must decode to float32."""
 
 
 class HalfArray(np.ndarray):
-    """16 bit values held as uint16 (numpy has no bfloat16); reading the numbers raises `NeedsFloat32`."""
+    """16 bit values as uint16 (numpy has no bfloat16); reading numbers raises `NeedsFloat32`."""
 
     def __array_ufunc__(self, *args, **kwargs):
         raise NeedsFloat32
@@ -60,7 +60,6 @@ def decode_to(dtype):
 
 
 def _copies():
-    """Falls back to a plain copy on an older unsloth_zoo."""
     try:
         from unsloth_zoo.host_copy import fast_copies_to_ram, to_ram
         return fast_copies_to_ram, to_ram
@@ -73,7 +72,7 @@ def _mode():
 
 
 def _card():
-    """Never the first to start CUDA: a process that forks later could not use it."""
+    """Never starts CUDA first: a process that forks later could not use it."""
     import torch
     try:
         if not torch.version.cuda or not torch.cuda.is_initialized():
@@ -88,14 +87,14 @@ def _decode(rows, out, ggml_type, rows_per_piece, device):
     import torch
     from ..kernels.gguf_reference import dequantize_gguf
 
-    # A default device or inference mode set by the load around this must not reach the decoder.
+    # The load's default device or inference mode must not reach the decoder.
     to_ram = _copies()[1]
     dtype = getattr(out, "dtype_of_values", None) or torch.float32
     out = out.view(np.ndarray)
     with torch.no_grad(), torch.device("cpu"):
         for start in range(0, len(rows), rows_per_piece):
             target = torch.from_numpy(out[start : start + rows_per_piece]).view(dtype)
-            # Copied because the file is mapped read only.
+            # Copied: the file is mapped read only.
             packed = torch.from_numpy(np.array(rows[start : start + rows_per_piece]).reshape(-1))
             values = dequantize_gguf(packed.to(device), ggml_type, target.shape, torch.float32)
             to_ram(values.to(dtype), target)
@@ -129,7 +128,7 @@ def dequantize_fast(data, qtype):
             try:
                 _decode(rows, out, int(qtype), max(1, _CARD_PIECE // columns), device)
                 device = "done"
-            except Exception:  # out of memory: the CPU decodes it
+            except Exception:  # out of memory: the CPU decodes
                 device = None
         if device is None:
             _decode(rows, out, int(qtype), max(1, _CPU_PIECE // columns), torch.device("cpu"))

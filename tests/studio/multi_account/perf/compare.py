@@ -51,7 +51,7 @@ def main() -> None:
         base = materialize_revision(args.base_ref, scratch / "baseline")
         series = {"base": [], "head": []}
         for iteration in range(args.rounds):
-            # Cancels load drift
+            # Cancel load drift
             for label in ("base", "head") if iteration % 2 == 0 else ("head", "base"):
                 print(f"Round {iteration + 1}/{args.rounds}: {label}", flush = True)
                 series[label].append(

@@ -1862,12 +1862,9 @@ def _bad_arch_verdict(
         .splitlines()
     )
     end = next(i for i, line in enumerate(lines) if "end of the miscomputing-arch gate" in line)
-    # Anchor on the header sentence; walking back from `_amd_gfx_bad_arch=false` lands in the exemption.
-    start = next(
-        i
-        for i in range(end, 0, -1)
-        if "Archs measured to compute INCORRECTLY under ROCm" in lines[i]
-    )
+    # The gate's first statement, not its comment; walking back from `_amd_gfx_bad_arch=false` lands in the exemption.
+    first = "_amd_gfx_gate_probe=$(_probe_amd_gfx_arch physical"
+    start = next(i for i in range(end, 0, -1) if lines[i].strip().startswith(first))
     # Wrapped in a function: the lifted block ends in `return`, which bash refuses at top level.
     gate = "_gate() {\n" + "\n".join(lines[start:end]) + "\n}"
     script = "\n".join(

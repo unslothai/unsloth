@@ -4,7 +4,10 @@
 import "@/i18n/en/surfaces";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { parseExternalModelId } from "@/features/chat/external-providers";
+import { providerSupportsBuiltinWebFetch } from "@/features/chat/provider-capabilities";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
@@ -15,6 +18,7 @@ import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
+import { ownAnsweringModel } from "./answering-model";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
@@ -57,9 +61,15 @@ async function characterChatInput(characterIds: string[]) {
   // Send the selected model's levels: the server only knows the model it has loaded, not a connection's.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
+  // Not the selected model: that can still be the one of the saved chat being left.
+  const { modelId, ggufVariant } = runtime.newChatModel;
+  const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
+  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat)?.id ?? modelId);
+  const provider = useExternalProvidersStore.getState().providers.find(({ id }) => id === connection?.providerId);
   return {
     characterIds,
     reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
+    searchOpensLinks: !providerSupportsBuiltinWebFetch(provider?.providerType),
     personaId: persona.id,
     userName: persona.name,
     greetings,
