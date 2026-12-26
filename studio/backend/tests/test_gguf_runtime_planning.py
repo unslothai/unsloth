@@ -1134,3 +1134,56 @@ def test_named_non_vulkan_pin_does_not_borrow_host_mapping(tmp_path, registry_db
     with pytest.raises(RuntimeError, match="physical"):
         backend.load_model(GgufLoadIntent(model_identifier="org/model", runtime=runtime,
                                           gpu_ids=(0,), expected_gpu_index_kind=kind))
+
+
+def test_explicit_selected_device_inventory_is_revision_bound_and_non_stock(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from routes import inference as ri, llama_runtime_profiles as rr
+    pid, binary = _register(tmp_path)
+    runtime = cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(rr, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(cls, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder")))
+    monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: pytest.fail("resident backend touched"))
+    monkeypatch.setattr(cls, "_is_vulkan_backend", staticmethod(lambda path: path == runtime.executable))
+    seen = []
+    monkeypatch.setattr(cls, "selected_vulkan_device_ordinals", staticmethod(lambda selected: seen.append(selected.key) or {2, 0}))
+    async def get(id=pid, revision=runtime.public_revision):
+        return await ri.get_llama_runtime_devices(llama_runtime_id=id, expected_llama_runtime_revision=revision, current_subject="test")
+    for id, rev, status in [("default", runtime.public_revision, 422), (str(binary), runtime.public_revision, 422), (pid, "0"*64, 409)]:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(get(id, rev))
+        assert exc.value.status_code == status
+    assert not seen
+    result = asyncio.run(get())
+    assert result.model_dump() == {"llama_runtime_id": pid, "llama_runtime_revision": runtime.public_revision,
+                                   "index_kind": "vulkan", "ordinals": [0, 2], "availability": "verified"}
+    assert seen == [runtime.key]
+    monkeypatch.setattr(cls, "_is_vulkan_backend", staticmethod(lambda path: False))
+    result = asyncio.run(get())
+    assert result.availability == "mapping_unverified" and result.ordinals == [] and result.index_kind is None
+    assert seen == [runtime.key]
+
+
+def test_selected_device_inventory_discards_changed_revision_and_probe_failure(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from routes import inference as ri, llama_runtime_profiles as rr
+    pid, binary = _register(tmp_path)
+    runtime = cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(rr, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(cls, "_is_vulkan_backend", staticmethod(lambda path: True))
+    def get():
+        return asyncio.run(ri.get_llama_runtime_devices(llama_runtime_id=pid, expected_llama_runtime_revision=runtime.public_revision, current_subject="test"))
+    monkeypatch.setattr(cls, "selected_vulkan_device_ordinals", staticmethod(lambda _: None))
+    result = get()
+    assert result.availability == "probe_unavailable" and result.ordinals == []
+    def changed(_):
+        binary.write_bytes(binary.read_bytes()+b"changed")
+        return {0}
+    monkeypatch.setattr(cls, "selected_vulkan_device_ordinals", staticmethod(changed))
+    with pytest.raises(HTTPException) as exc:
+        get()
+    assert exc.value.status_code == 409 and str(binary) not in str(exc.value.detail)

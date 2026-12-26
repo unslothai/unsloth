@@ -4033,6 +4033,7 @@ from models.inference import (
     InferenceStatusResponse,
     LlamaFlagCatalogResponse,
     LlamaRuntimeInfoResponse,
+    LlamaRuntimeDevicesResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
     ChatCompletionChunk,
@@ -28069,6 +28070,55 @@ async def get_llama_runtime_info(
                       build = build if type(build) is int and build > 0 else None,
                       device_count = count if type(count) is int and 0 <= count <= 256 else None)
     return result
+
+
+# Only one explicit picker inventory probe at a time. The worker owns the
+# lock, so cancellation of an HTTP request cannot release a live native probe.
+_selected_device_inventory_lock = threading.Lock()
+
+
+def _selected_device_inventory(runtime):
+    if not _selected_device_inventory_lock.acquire(blocking = False):
+        raise HTTPException(status_code = 429, detail = "Selected runtime device inventory is being checked")
+    try:
+        LlamaCppBackend._assert_selected_runtime_current(runtime)
+        if not LlamaCppBackend._is_vulkan_backend(runtime.executable):
+            return "mapping_unverified", None, []
+        try:
+            ordinals = LlamaCppBackend.selected_vulkan_device_ordinals(runtime)
+        except (OSError, ValueError, RuntimeError):
+            ordinals = None
+        # Discard evidence if the approved executable or generation changed.
+        LlamaCppBackend._assert_selected_runtime_current(runtime)
+        if ordinals is None or len(ordinals) > 256 or any(type(i) is not int or not 0 <= i <= 65535 for i in ordinals):
+            return "probe_unavailable", None, []
+        return "verified", "vulkan", sorted(ordinals)
+    finally:
+        _selected_device_inventory_lock.release()
+
+
+@router.get("/llama-runtime-devices", response_model = LlamaRuntimeDevicesResponse)
+async def get_llama_runtime_devices(
+    llama_runtime_id: str,
+    expected_llama_runtime_revision: str,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Explicit, bounded capability query; detail and status remain nonexecuting."""
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    if selected in (None, "default") or not _re.fullmatch(r"[0-9a-f]{64}", expected_llama_runtime_revision):
+        raise HTTPException(status_code = 422, detail = "Expected named runtime and revision")
+    runtime = await _resolve_runtime_for_info(selected)
+    if runtime.public_revision != expected_llama_runtime_revision:
+        raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable")
+    try:
+        availability, index_kind, ordinals = await asyncio.to_thread(_selected_device_inventory, runtime)
+        await asyncio.to_thread(LlamaCppBackend._assert_selected_runtime_current, runtime)
+    except (OSError, ValueError, RuntimeError):
+        raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable") from None
+    return LlamaRuntimeDevicesResponse(
+        llama_runtime_id = selected, llama_runtime_revision = runtime.public_revision,
+        index_kind = index_kind, ordinals = ordinals, availability = availability,
+    )
 
 
 @router.get("/llama-flags", response_model = LlamaFlagCatalogResponse)

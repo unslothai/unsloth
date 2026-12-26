@@ -2664,6 +2664,15 @@ class LlamaRuntimeInfoResponse(BaseModel):
     device_count: Optional[int] = None
 
 
+class LlamaRuntimeDevicesResponse(BaseModel):
+    """Explicit selected-device probe; ordinals are not physical memory capacity."""
+    llama_runtime_id: str
+    llama_runtime_revision: str
+    index_kind: Optional[Literal["vulkan"]] = None
+    ordinals: list[int] = Field(default_factory = list)
+    availability: Literal["verified", "mapping_unverified", "probe_unavailable"]
+
+
 class LlamaFlagCatalogResponse(BaseModel):
     """Every llama-server flag THIS build documents, for validating pass-through args.
 
