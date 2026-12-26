@@ -7,7 +7,6 @@ export interface ABPlayback {
   duration: number;
 }
 
-/** Keep the same moment on the other side, but stop just short of its end so it does not finish at once. */
 export function nextPlayback(
   prev: ABPlayback,
   nextDuration: number,

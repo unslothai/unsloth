@@ -318,6 +318,7 @@ export function ChartsContent({
       : 0;
   const avgDisplay = lossScale === "log" ? toLog1p(avgRaw) : avgRaw;
 
+  // A string: a step without a new reward keeps the same lines.
   const rewardNames = useMemo(() => {
     const names = new Set<string>();
     for (const point of rlHistory) {
@@ -325,7 +326,7 @@ export function ChartsContent({
         names.add(name);
       }
     }
-    return [...names];
+    return JSON.stringify([...names]);
   }, [rlHistory]);
   const rewardRows = useMemo(
     () =>
@@ -372,12 +373,75 @@ export function ChartsContent({
       })),
     [rlHistory],
   );
-  const rewardLabel = (name: string): string => {
-    const base = name.replace(DUPLICATE_SUFFIX, "");
-    const key = REWARD_NAME_KEYS[base];
-    const suffix = name.slice(base.length).replace("_", " ");
-    return key ? `${t(key)}${suffix}` : name;
-  };
+  const rewardLines = useMemo(() => {
+    const rewardLabel = (name: string): string => {
+      const base = name.replace(DUPLICATE_SUFFIX, "");
+      const key = REWARD_NAME_KEYS[base];
+      const suffix = name.slice(base.length).replace("_", " ");
+      return key ? `${t(key)}${suffix}` : name;
+    };
+    return [
+      { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
+      ...(hasEvalReward
+        ? [
+            {
+              key: "eval_reward",
+              label: t("studio.charts.grpoEvalReward"),
+              color: "#f97316",
+            },
+          ]
+        : []),
+      ...(JSON.parse(rewardNames) as string[]).map((name, index) => ({
+        key: `r_${name}`,
+        label: rewardLabel(name),
+        color: REWARD_COLORS[index % REWARD_COLORS.length],
+      })),
+    ];
+  }, [hasEvalReward, rewardNames, t]);
+  const preferenceLines = useMemo(
+    () => [
+      {
+        key: "chosen_reward",
+        label: t("studio.charts.preferenceChosen"),
+        color: "#10b981",
+      },
+      {
+        key: "rejected_reward",
+        label: t("studio.charts.preferenceRejected"),
+        color: "#ef4444",
+      },
+      {
+        key: "reward_margin",
+        label: t("studio.charts.preferenceMargin"),
+        color: "#0ea5e9",
+      },
+    ],
+    [t],
+  );
+  const accuracyLines = useMemo(
+    () => [
+      {
+        key: "reward_accuracy",
+        label: t("studio.charts.preferenceAccuracy"),
+        color: "#f59e0b",
+      },
+    ],
+    [t],
+  );
+  const klLines = useMemo(
+    () => [{ key: "kl", label: t("studio.charts.grpoKl"), color: "#a855f7" }],
+    [t],
+  );
+  const lengthLines = useMemo(
+    () => [
+      {
+        key: "completion_length",
+        label: t("studio.charts.grpoCompletionLength"),
+        color: "#64748b",
+      },
+    ],
+    [t],
+  );
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -421,23 +485,7 @@ export function ChartsContent({
           data={rewardRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
-            ...(hasEvalReward
-              ? [
-                  {
-                    key: "eval_reward",
-                    label: t("studio.charts.grpoEvalReward"),
-                    color: "#f97316",
-                  },
-                ]
-              : []),
-            ...rewardNames.map((name, index) => ({
-              key: `r_${name}`,
-              label: rewardLabel(name),
-              color: REWARD_COLORS[index % REWARD_COLORS.length],
-            })),
-          ]}
+          lines={rewardLines}
         />
       )}
       {preferenceRows.length > 0 && (
@@ -447,23 +495,7 @@ export function ChartsContent({
           data={preferenceRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "chosen_reward",
-              label: t("studio.charts.preferenceChosen"),
-              color: "#10b981",
-            },
-            {
-              key: "rejected_reward",
-              label: t("studio.charts.preferenceRejected"),
-              color: "#ef4444",
-            },
-            {
-              key: "reward_margin",
-              label: t("studio.charts.preferenceMargin"),
-              color: "#0ea5e9",
-            },
-          ]}
+          lines={preferenceLines}
         />
       )}
       {accuracyRows.length > 0 && (
@@ -473,13 +505,7 @@ export function ChartsContent({
           data={accuracyRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "reward_accuracy",
-              label: t("studio.charts.preferenceAccuracy"),
-              color: "#f59e0b",
-            },
-          ]}
+          lines={accuracyLines}
         />
       )}
       {klRows.length > 0 && (
@@ -488,7 +514,7 @@ export function ChartsContent({
           data={klRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[{ key: "kl", label: t("studio.charts.grpoKl"), color: "#a855f7" }]}
+          lines={klLines}
         />
       )}
       {lengthRows.length > 0 && (
@@ -497,13 +523,7 @@ export function ChartsContent({
           data={lengthRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "completion_length",
-              label: t("studio.charts.grpoCompletionLength"),
-              color: "#64748b",
-            },
-          ]}
+          lines={lengthLines}
         />
       )}
     </div>

@@ -36,7 +36,7 @@ from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_mem
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
-from utils.rocm_pal_env import strip_copy_serialize_default
+from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
 import shutil
@@ -12844,6 +12844,14 @@ def _lazy_table_read_env(
     return {**env, **new} if new else None
 
 
+_QSA_POOL_INPLACE_ENV = "LLAMA_QSA_POOL_INPLACE"
+# Earlier builds know the switch too but re-search used cells for every token (writing 3% slower after 32K).
+_QSA_POOL_PAD_RESUME_ENV = "LLAMA_QSA_POOL_PAD_RESUME"
+_QWEN4_QSA_POOL_INPLACE_ENV = "UNSLOTH_QWEN4_QSA_POOL_INPLACE"
+# llama.cpp keeps the pair above this block size (qwen4exp load_arch_hparams).
+_QSA_POOL_INPLACE_MAX_RATIO = 8
+
+
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
 _MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
 
@@ -15498,6 +15506,42 @@ _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
 
 
+# RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
+_CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
+_CARD24_ONE_KEY_MAX_SLOTS = 2
+
+
+def _card24_one_key(
+    binary: Optional[str],
+    backends: Iterable[str],
+    model_path: Optional[str],
+    gpus: Sequence[tuple[int, int]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    env = os.environ if env is None else env
+    reads = (_QSA_POOL_INPLACE_ENV, _QSA_POOL_PAD_RESUME_ENV, _LM_GROW_FLOOR_ENV)
+    if (
+        not binary
+        or not _x86_64_linux()
+        or "cuda" not in backends
+        or len(gpus) != 1
+        or not _KV_LEND_FREE_MIB_24[0] < gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or any(name in env for name in (*reads, _QSA_COMPACT_INDEXER_ENV))
+        or _moe_switch(_QWEN4_QSA_POOL_INPLACE_ENV, env) == "off"
+        or _moe_switch(_MEASURED_RESERVE_SWITCH, env) == "off"
+        or env.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        or fit_target_margin_in((), env) is not None
+        or not _qsa_compact_indexer(binary, env)
+    ):
+        return False
+    try:
+        libs = _llama_lib_dir(binary)
+        return all(_lib_reads_env(libs, _LLAMA_LIB_GLOBS, name) for name in reads)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _card24_fit_target_argv(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16206,6 +16250,8 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+_FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
@@ -16792,6 +16838,17 @@ _PROMPT_FREE_FLOORS = (
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_12_DESKTOP,
+        384,
+        384,
+        launch = (131072, 1024, "q8_0", "draft-mtp"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
         _KV_LEND_FREE_MIB_16,
         296,
@@ -16811,6 +16868,18 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_16_DESKTOP,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -16892,19 +16961,23 @@ def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# On 12 and 16 GB: UD-Q4_K_XL at micro-batch 1024 was no faster; 2048 was not timed.
+# Pool (MiB) per micro-batch. UD-Q4_K_XL at 1024 gains only on 12 GB, not on 16 GB.
 _QWEN4_STEP_SMALL_CARDS = {
-    "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
-    "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
+    "qwen4-35b-a3b-ud-q4_k_xl": {"1024": 384, "1536": 0},
+    "qwen4-35b-a3b-ud-iq3_xxs": {"1024": 0, "1536": 0},
 }
 
 
 def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    pool = next(
+        (u.get(ubatch) for m, u in _QWEN4_STEP_SMALL_CARDS.items() if model.startswith(m)), None
+    )
     return (
-        any(model.startswith(m) and ubatch in u for m, u in _QWEN4_STEP_SMALL_CARDS.items())
+        pool is not None
         and _prompts_from_ram_with_room(cmd, env)
+        and int(env[_PROMPT_ROOM_ENVS[0]]) >= pool
         and _qwen4_step_kernels(cmd, env)
     )
 
@@ -16914,7 +16987,7 @@ _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
         frozenset({89}),
-        (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         _qwen4_step_kernels_with_room,
     ),
 )
@@ -17338,7 +17411,7 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         when = _prompts_from_ram_with_room,
         host = _x86_64_linux,
-        free_mib = (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        free_mib = (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         cuda_sms = frozenset({89}),
     ),
     _PinOptIn(
@@ -20635,6 +20708,7 @@ class LlamaCppBackend:
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
         self._metal_ubatch_raise: bool = False
+        self._qsa_pool_inplace: bool = False
         self._hip_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._qwen4_wide_prompt: bool = False
@@ -33140,6 +33214,7 @@ class LlamaCppBackend:
         strip_torch_blas_env(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
+        limit_llama_resource_cache(env, binary_dir)
 
         if sys.platform == "win32":
             path_dirs = LlamaCppBackend._build_windows_path_dirs(
@@ -34388,7 +34463,15 @@ class LlamaCppBackend:
         if isinstance(ratios, list):
             pooled = any(r > 0 for r in ratios)
         else:
-            pooled = bool(ratios)
+            ratios = [ratios or 0]
+            pooled = bool(ratios[0])
+        if (
+            pooled
+            and getattr(self, "_qsa_pool_inplace", False)
+            and self._architecture == "qwen4exp"
+            and max(ratios) <= _QSA_POOL_INPLACE_MAX_RATIO
+        ):
+            pooled = False
         return float(n_attn_layers * key_len * (2 if pooled else 1) * bpe_k)
 
     def _per_layer_attention_count(self, n_layers: int) -> int:
@@ -36689,6 +36772,8 @@ class LlamaCppBackend:
                         del lines[head : len(lines) - _STDOUT_TAIL_KEEP]
                     if not weights_seen and startup_len is None:
                         weights_seen = self._note_load_stage(stage_pid, line)
+                    if line.startswith("context: MAXTOK=") and proc is self._process:
+                        self._note_diffusion_context(line)
                     # Only readiness lines wake the probe; waking per tensor-load line spins startup.
                     line_lower = line.lower()
                     ready = "server is listening" in line_lower or "model loaded" in line_lower
@@ -37682,16 +37767,23 @@ class LlamaCppBackend:
             return None
         return sorted(picked)
 
+    def _note_diffusion_context(self, line: str) -> None:
+        """The runner respawns its visual server at a smaller context after a failed decode."""
+        match = re.match(r"context: MAXTOK=(\d+)", line)
+        if self._is_diffusion and self._healthy and match:
+            self._effective_context_length = self._max_context_length = int(match.group(1))
+
     def _diffusion_fit_ngl(
         self, model_path: str, gpu: str, maxtok: int, *, pinned: bool
     ) -> Optional[int]:
         """Auto-mode --ngl for the runner's device, or None to keep its default."""
         # An NGL in the environment is the zoo runner's own override: leave it in charge.
-        if not gpu.isdigit() or "NGL" in os.environ:
+        if "NGL" in os.environ:
             return None
         try:
             binary = self._find_llama_server_binary()
-            if binary and self._is_vulkan_backend(binary):
+            vulkan = bool(binary) and self._is_vulkan_backend(binary)
+            if not vulkan and not gpu.isdigit():
                 return None
             rows = self._get_gpu_memory(binary)
             file_bytes = self._get_gguf_size_bytes(model_path)
@@ -37699,9 +37791,19 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"DiffusionGemma layer fit skipped: {e}")
             return None
-        row = next((r for r in rows if r[0] == int(gpu)), None)
+        if vulkan:
+            # Vulkan ignores the CUDA mask in gpu: the runner uses every discrete card, else the iGPU (total 0).
+            rows = [r for r in rows if r[2] > 0] or rows
+            row = rows[0] if len(rows) == 1 else None
+        else:
+            row = next((r for r in rows if r[0] == int(gpu)), None)
         # Unpinned without PCI order, the child's 0 may not be nvidia-smi's 0: size against the roomiest card.
-        if not pinned and len(rows) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        if (
+            not vulkan
+            and not pinned
+            and len(rows) > 1
+            and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"
+        ):
             row = max(
                 rows,
                 key = lambda r: _vram_usable_mib(
@@ -37792,7 +37894,7 @@ class LlamaCppBackend:
                 logger.warning(
                     "DiffusionGemma does not fit GPU %s and the installed unsloth_zoo shim "
                     "has no --ngl to split it. Run 'unsloth studio update'.",
-                    gpu,
+                    gpu or "memory",
                 )
                 fit_ngl = None
             # Pin the context the split was sized for: auto-size would probe again and size against host RAM.
@@ -37830,7 +37932,7 @@ class LlamaCppBackend:
                 "DiffusionGemma does not fit GPU %s: keeping %d of %s layers on it and the "
                 "rest on CPU, which is much slower for block diffusion. A smaller quant "
                 "that fits the GPU is faster.",
-                gpu,
+                gpu or "memory",
                 fit_ngl,
                 self._n_layers,
             )
@@ -37844,6 +37946,9 @@ class LlamaCppBackend:
             env.setdefault("UNSLOTH_ALLOW_CPU", "1")
         env["DG_VISUAL_BIN"] = visual_bin
         env["DG_GPU"] = gpu
+        if holds_no_gpu:
+            # The CUDA mask does not hide a Vulkan card; an empty list does, and "" may read as unset on Windows.
+            env["GGML_VK_VISIBLE_DEVICES"] = ","
         if gpu_ids or fit_gpus:
             # Pin PCI order so the picked physical id maps to the GPU the picker showed.
             env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -42372,6 +42477,7 @@ class LlamaCppBackend:
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
+        one_key = False
         if (
             row is None
             and _x86_64_linux()
@@ -42381,6 +42487,9 @@ class LlamaCppBackend:
             )
         ):
             floor = _CARD24_DFLASH_GROW_FLOOR_MIB
+            one_key = getattr(self, "_qsa_pool_inplace", False)
+            if one_key:
+                floor = _CARD24_ONE_KEY_GROW_FLOOR_MIB
         if (
             floor
             and _LM_GROW_FLOOR_ENV not in _env
@@ -42390,6 +42499,8 @@ class LlamaCppBackend:
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
             _env[_LM_GROW_FLOOR_ENV] = str(floor)
+            if one_key:
+                _env[_QSA_COMPACT_INDEXER_ENV] = "1"
             return _env
         return _env if _set else None
 
@@ -42876,6 +42987,7 @@ class LlamaCppBackend:
             # Context the spilled-MoE search started from; None: the search did not raise the context.
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
+            _one_key_ctx: tuple[int, int] = (0, 0)
             _spill_mtp_share: Optional[float] = None
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
@@ -43886,6 +43998,7 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._qsa_compact = False
+            self._qsa_pool_inplace = False
             try:
                 self._moe_reduce_inplace = bool(
                     self._qsa_compact and _cuda_moe_reduce_inplace(binary)
@@ -48064,6 +48177,18 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
+                    _one_key_ok = bool(
+                        _experts_spill
+                        and not explicit_ctx
+                        and not extra_args
+                        and not _user_named_batch
+                        and _auto_studio_mtp
+                        and _mtp_effective == "dflash"
+                        and self._architecture == "qwen4exp"
+                        and _card24_one_key(
+                            binary, self._installed_ggml_backends(binary), model_path, gpus
+                        )
+                    )
                     # Cut slots before the context walk, so the plan matches the final count.
                     _spill_slots = None
                     if (
@@ -48328,8 +48453,9 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
-                            nonlocal _moe_edge_spilled
+                            nonlocal _moe_edge_spilled, _one_key_ctx
                             _moe_edge_spilled = False
+                            _one_key_ctx = (0, 0)
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
                             pin_fraction = _pin_fraction
@@ -48737,6 +48863,19 @@ class LlamaCppBackend:
                                                 return _got
 
                                             _spilled_moe_ctx_at = _cache_capped
+                                            if (
+                                                _one_key_ok
+                                                and not quiet
+                                                and (cache_type_kv or "f16") == "f16"
+                                                and _cache_share
+                                                <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+                                            ):
+                                                self._qsa_pool_inplace = True
+                                                try:
+                                                    _more_ctx = _cache_capped()
+                                                finally:
+                                                    self._qsa_pool_inplace = False
+                                                _one_key_ctx = (_cache_capped(), _more_ctx)
                                         _moe_ctx = _spilled_moe_ctx_at()
                                         if _spill_cache_cap and not quiet:
                                             logger.info(
@@ -51904,6 +52043,23 @@ class LlamaCppBackend:
                         )
                         if _host_ram_slots_asked is None:
                             _host_ram_slots_asked = _floor_slots_asked
+
+                    # Spent last: spent in the walk, it lost the 2048 micro-batch, its reserve and the f16 cache.
+                    if (
+                        0 < _one_key_ctx[0] == effective_ctx < _one_key_ctx[1]
+                        and _mtp_will_engage
+                        and n_parallel <= _CARD24_ONE_KEY_MAX_SLOTS
+                        and str(n_ubatch) == _CARD24_DFLASH_UBATCH
+                    ):
+                        self._qsa_pool_inplace = True
+                        effective_ctx = _one_key_ctx[1]
+                        max_available_ctx = max(max_available_ctx or 0, effective_ctx)
+                        logger.info(
+                            "Auto context %d -> %d tokens: Qwen4's index keeps one key per token (%s=off keeps two).",
+                            _one_key_ctx[0],
+                            effective_ctx,
+                            _QWEN4_QSA_POOL_INPLACE_ENV,
+                        )
 
                     _res_arch = getattr(self, "_architecture", None)
                     # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
@@ -55675,7 +55831,8 @@ class LlamaCppBackend:
                         self._arch_gate_dropped_tensor_parallel = True
                     _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
                     _this_plan = _one_card.Plan(
-                        int(effective_ctx or 0),
+                        # Compared with the plan without the drafter, which has no such saving.
+                        _one_key_ctx[0] if self._qsa_pool_inplace else int(effective_ctx or 0),
                         int(n_parallel or 1),
                         bool(_mtp_will_engage or _draft_beside),
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
@@ -59420,6 +59577,8 @@ class LlamaCppBackend:
                                 _QSA_COMPACT_INDEXER_ENV,
                                 _QWEN4_QSA_COMPACT_ENV,
                             )
+                        if getattr(self, "_qsa_pool_inplace", False):
+                            _attempt_env = {**_attempt_env, _QSA_POOL_INPLACE_ENV: "1"}
                         # Resident plans only: the MoE-cache path is not measured.
                         if (
                             getattr(self, "_moe_reduce_inplace", False)
@@ -74391,6 +74550,8 @@ _binary_scan.register(
             _QSA_POOL_RESERVE_UNSHARED_ENV,
             _QSA_VIEW_ENV,
             _QSA_VIEW_CHECK_ENV,
+            _QSA_POOL_INPLACE_ENV,
+            _QSA_POOL_PAD_RESUME_ENV,
             _LAZY_LOOKAHEAD_ENV,
             _LAZY_READ_ONCE_ENV,
             _LM_UNION_ENV,

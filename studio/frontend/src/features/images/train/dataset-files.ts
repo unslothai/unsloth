@@ -15,7 +15,7 @@ const METADATA_SCAN_BYTES = 1024 * 1024;
 // starlette caps a multipart body at 1000 file parts.
 export const DATASET_UPLOAD_CHUNK = 500;
 
-/** The backend only compares casefold-equal names within one request. */
+/** Casefold-equal names must share a request. */
 export function chunkDatasetUpload(files: File[], maxBytes: number): File[][] {
   const groups = new Map<string, File[]>();
   for (const file of files) {
@@ -112,7 +112,7 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-// Skip hidden paths: a dataset folder's .thumbs jpegs would re-upload as training images.
+// Skip hidden paths, or .thumbs jpegs would re-upload as training images.
 function inHiddenPath(file: File): boolean {
   const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
   return relative ? relative.split("/").slice(1).some(isHidden) : false;

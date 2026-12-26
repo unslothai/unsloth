@@ -86,7 +86,7 @@ export function withPriorTiming(
       : undefined;
   return {
     ...timing,
-    // Preserve start + duration = finish while excluding pauses between passes.
+    // Keep start + duration = finish while excluding pauses between passes.
     streamStartTime: timing.streamStartTime - prior.totalStreamTime,
     firstTokenTime:
       prior.firstTokenTime ??

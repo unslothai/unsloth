@@ -28,7 +28,7 @@ class CellFailure(RuntimeError):
         self.detail = detail
 
 
-# 0 is a measured zero, not a skipped run.
+# 0 is a measured zero, not a skip.
 
 
 def measured(key: str, value: Any) -> dict:

@@ -35,7 +35,7 @@ rank, world = int(os.environ.get("RANK", "0")), int(os.environ.get("WORLD_SIZE",
 cp.DEVICE_TYPE_TORCH = "cpu"
 _cpu_route = sys.modules.get("unsloth._cpu_init")
 if _cpu_route is not None and hasattr(_cpu_route, "_refuse_cpu_cp"):
-    # The CPU route refuses RL context parallel; the ranks here stand in for GPUs.
+    # The CPU route refuses RL context parallel; these ranks stand in for GPUs.
     _cpu_route._refuse_cpu_cp = lambda *a, **k: None
 if world > 1 and not dist.is_initialized():
     dist.init_process_group("gloo")
@@ -77,7 +77,7 @@ if not os.path.isdir(fixture):
         pad_token_id = 0,
         tie_word_embeddings = False,
     )
-    if four:  # bitsandbytes packs 64 weights to a scale, on every rank's share of a row too
+    if four:  # bitsandbytes packs 64 weights per scale, also in each rank's row share
         shape.update(hidden_size = 128, head_dim = 32, intermediate_size = 256)
     if arch.endswith("Moe"):
         shape.update(moe_intermediate_size = 64, num_experts = 4, num_experts_per_tok = 2)
@@ -111,7 +111,7 @@ if run.get("gc"):
     os.environ["UNSLOTH_DISABLE_DOUBLE_BUFFER"] = "1"
     os.environ["UNSLOTH_CPU_AUTO_GC"] = "0"  # else checkpointing is turned off
 gc = run.get("gc", False)
-if vlm:  # The CPU backend prefers the text-only class, which reads its config differently.
+if vlm:  # The CPU backend prefers the text-only class, which reads config differently.
     from unsloth_zoo.cpu import loader as cpu_loader
     def full_model(name, load_kwargs, kwargs):
         config = transformers.AutoConfig.from_pretrained(name)
@@ -143,7 +143,7 @@ if not full:
         use_gradient_checkpointing = gc,
         random_state = 0,
     )
-if compiled:  # aot_eager stands in for inductor, whose kernels need a GPU
+if compiled:  # aot_eager stands in for inductor, which needs a GPU
     from unsloth.models import _block_compile
 
     real_compile, available = torch.compile, torch.cuda.is_available
@@ -293,12 +293,12 @@ else:
         ),
     )
     single_turn = trainer._generate_single_turn
-    # TRL 1.x returns completions first; older versions put them after the prompts.
+    # TRL 1.x returns completions first; older versions after the prompts.
     place = 0 if "prompt_ids" in inspect.signature(single_turn).parameters else 1
 
     def recorded(prompts, *args, **kwargs):
         generated.append(len(prompts))
-        # Samples depend on the process split, so completions are replaced deterministically.
+        # Samples depend on the process split, so completions are replaced.
         out = list(single_turn(prompts, *args, **kwargs))
         completions, seen_prompts = out[place], {}
         for i, answer in enumerate(completions):
@@ -397,10 +397,10 @@ if run.get("generate_after"):
     from unsloth.models import tp_replica
     from unsloth.models.llama import (
         FastLlamaModel,
-    )  # the CPU loader's for_inference gathers nothing
+    )  # CPU loader's for_inference gathers nothing
 
     after = dict(refused = [])
-    if world > 1:  # one rank without room: every rank stops, and the model still works
+    if world > 1:  # one rank out of room: all stop, model still works
         free_bytes = tp_replica._free_bytes
         if dist.get_rank() == 1:
             tp_replica._free_bytes = lambda device: (0, "free")
@@ -420,7 +420,7 @@ if run.get("generate_after"):
     saved = os.path.join(out, f"saved_{world}")
     from unsloth.save import patch_saving_functions
 
-    patch_saving_functions(trainer.model)  # as every GPU load does
+    patch_saving_functions(trainer.model)
     trainer.model.save_pretrained(saved)
     if dist.is_initialized():
         dist.barrier()

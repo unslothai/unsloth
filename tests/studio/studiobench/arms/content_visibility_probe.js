@@ -110,7 +110,7 @@
 		}
 	}
 
-	/* KNOWN FALSE NEGATIVE: getClientRects() renders locked subtrees in Chromium; use ev_skip. */
+	/* KNOWN FALSE NEGATIVE: Chromium boxes locked subtrees; use ev_skip. */
 	function descendantBoxes(el, cap) {
 		var kids;
 		try {
@@ -293,7 +293,7 @@
 				out.vp_clientHeight = vp.clientHeight;
 				out.vp_scrollTop = Math.round(vp.scrollTop);
 			} catch (e) {
-				/* leave the keys absent rather than reporting a zero that looks like a collapse */
+				/* Keys stay absent: a zero would look like a collapse. */
 			}
 		}
 

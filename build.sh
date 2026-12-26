@@ -100,7 +100,7 @@ fi
 _restore_studio_build_info
 trap - EXIT
 
-# Wheel only: py3-none-any covers every installer; the sdist is for --verify-dist.
+# Wheel only: py3-none-any covers every installer; sdist is for --verify-dist.
 if [ "${1:-}" = "publish" ]; then
     python -m twine upload dist/*.whl
 fi

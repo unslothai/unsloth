@@ -70,7 +70,7 @@ export function markPending(
   writePending(pending);
 }
 
-// A whole-section mark survives sending a field list from it.
+// A whole-section mark survives sending its field list.
 export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>): void {
   const pending = readPending();
   for (const [section, fields] of Object.entries(sent) as [PendingSection, PendingFields][]) {

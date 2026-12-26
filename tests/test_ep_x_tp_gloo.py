@@ -72,7 +72,7 @@ def work(tmp_path_factory):
         ("loaded", "ep=2,tp=2", 4, 2),
         ("loaded-qlora", "ep=2,tp=2", 4, 2),
         ("plain", "ep=2,dp=4,tp=2", 8, 4),
-        # Without clipping, expert replicas are summed only right before the optimizer step.
+        # Unclipped, expert replicas are summed only just before the optimizer step.
         ("noclip", "ep=2,dp=4,tp=2", 8, 4),
     ],
     ids = [
@@ -241,7 +241,7 @@ def test_a_token_part_and_its_inverse():
 
 
 def test_experts_that_are_the_layers_own_child_are_left_to_expert_parallel(monkeypatch):
-    """A GPU load cut these experts for expert parallel; tensor parallel skips them."""
+    """A GPU load already cut these for EP."""
     torch = pytest.importorskip("torch")
     from unsloth.models import tp_native as tpn
 

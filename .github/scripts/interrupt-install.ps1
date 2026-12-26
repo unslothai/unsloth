@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Kills install.ps1's process tree partway, e.g. -InstallArgs '--tauri --no-torch --local'.
+# Kills install.ps1's process tree partway through.
 [CmdletBinding()]
 param(
   [string]$Marker = '',

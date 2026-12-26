@@ -38,7 +38,7 @@ export function pickGgufFilename(
     );
     return match?.filename ?? wanted;
   }
-  // Labels can repeat; a stale label must return null, not reach the fallbacks.
+  // Labels can repeat; a stale label returns null, never the fallbacks.
   if (wanted) {
     const byLabel = listed.filter(
       (v) => v.quant?.toLowerCase() === wanted.toLowerCase(),

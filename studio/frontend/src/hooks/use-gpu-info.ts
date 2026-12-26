@@ -51,6 +51,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
@@ -65,7 +66,7 @@ export interface GpuInfo {
   memorySharedGb: number;
   dedicatedMemoryTotalGb: number;
   maxDeviceMemoryGb: number;
-  /** Lowest visible ordinal's card, where bare "cuda" diffusion lands. */
+  /** Lowest visible ordinal: where bare "cuda" diffusion lands. */
   loadDeviceMemoryGb: number;
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
@@ -124,7 +125,7 @@ function appleUnifiedLoadBudgetGb(
     const usedGb = finiteNonNegative(device.vram_used_gb);
     freeGb = freeGb !== null && usedGb !== null ? freeGb + usedGb : null;
   }
-  // Floored to 0.25 GiB so drifting free memory does not re-render pickers.
+  // Floored to 0.25 GiB so pickers do not re-render on drift.
   return (
     Math.floor(
       Math.min(workingSetGb, freeGb ?? workingSetGb) *
@@ -227,6 +228,7 @@ function toGpuInfo(
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
+    mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -264,7 +266,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
+  // A Linux APU's carve-out reads as dedicated, but the OS lives in the pool.
   const sharedPool =
     !appleHost &&
     memoryTotals.shared > 0 &&
@@ -363,7 +365,6 @@ function toGpuDevices(
         diffusionPinnable: false,
       }));
   }
-  // An absent gguf_gpu_ids_supported means pinnable.
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
   const diffusionBackend =
     data?.device_backend === "cuda" || data?.device_backend === "rocm";
@@ -410,7 +411,7 @@ function sameSchemes(
   );
 }
 
-/** Consumers memoise on array identity, so keep it when unchanged. */
+/** Keep array identity: consumers memoise on it. */
 export function withStableSchemes(current: GpuInfo, fresh: GpuInfo): GpuInfo {
   const keepCards =
     current.mediaCards !== fresh.mediaCards &&
@@ -522,7 +523,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
     const sync = (data: SystemInfoResponse | null) => {
       if (cancelled) return;
       const next = toGpuDevices(data, forDiffusion);
-      // Compare by value, or the 3s Vulkan retry would re-render forever.
+      // Compare by value, or the 3s Vulkan retry re-renders forever.
       const serialized = JSON.stringify(next);
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
@@ -542,7 +543,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
 
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays made the GGUF picker re-POST download plans every poll.
+  // Memoized: fresh arrays re-POST GGUF download plans every poll.
   return useMemo(() => {
     const context = pinnableGpuContext(devices, true);
     return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
@@ -597,7 +598,7 @@ export function reconcileCachedGpuSelection(
   forDiffusion = false,
   forGguf = false,
 ): ReconciledGpuSelection {
-  // An explicit GGUF pick skips the loader's arch gate, so drop unrunnable cards.
+  // A GGUF pick skips the loader's arch gate: drop unrunnable cards.
   const context = cachedPinnableGpuContext(forDiffusion, undefined, forGguf);
   return reconcileGpuSelection(
     ids,

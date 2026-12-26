@@ -22,7 +22,7 @@ import {
 import { backendDisplayName } from "../lib/llama-backend-labels";
 
 const JOB_POLL_MS = 700;
-// Only picker open reuses the page-load check's resolve; folder change, poll and apply force a refresh.
+// Only picker open reuses the page-load resolve; others refresh.
 export const OPEN_REUSE_SECONDS = 120;
 
 export function useLlamaBackendSwitch() {
