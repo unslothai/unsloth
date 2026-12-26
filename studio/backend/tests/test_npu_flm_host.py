@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import textwrap
@@ -44,7 +45,7 @@ CATALOG = {
 # A stand-in for `flm serve`: answers /v1/models, echoes the model a chat named, then streams.
 FAKE_SERVE = textwrap.dedent(
     """
-    import json, sys
+    import json, socket, sys
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     args = sys.argv[1:]
     if "fail" in args[1]:
@@ -60,8 +61,13 @@ FAKE_SERVE = textwrap.dedent(
             body = ("data: " + json.dumps({"model": req["model"], "args": args}) + "\\n\\ndata: [DONE]\\n\\n").encode()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):
+            if "--share" in args and hasattr(socket, "SO_REUSEPORT"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            super().server_bind()
     print("serving", flush = True)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    Server(("127.0.0.1", port), H).serve_forever()
     """
 )
 
@@ -160,6 +166,41 @@ def test_a_load_never_adopts_another_process_on_flms_port(host, monkeypatch):
         squatter.server_close()
     assert reply.status_code == 500, reply.text
     assert "failed to start" in reply.text
+    assert serving.port is None
+
+
+def test_a_load_refuses_a_port_flm_shares_with_another_process(host, monkeypatch):
+    """Windows shares it through SO_REUSEADDR, which flm serve sets; SO_REUSEPORT does the same here."""
+    client, _, serving = host
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    class SharingServer(ThreadingHTTPServer):
+        def server_bind(self):
+            if hasattr(socket, "SO_REUSEPORT"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            super().server_bind()
+
+    squatter = SharingServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    monkeypatch.setattr(fh, "_free_port", lambda: squatter.server_port)
+    try:
+        reply = client.post(
+            "/v1/load", json = {"model_name": "qwen3-0.6b-FLM", "flm_args": "--share"}
+        )
+    finally:
+        squatter.shutdown()
+        squatter.server_close()
+    assert reply.status_code == 500, reply.text
+    assert f"process {os.getpid()} also listens" in reply.text
     assert serving.port is None
 
 

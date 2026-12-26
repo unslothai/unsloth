@@ -226,6 +226,27 @@ def _is_ours(process: subprocess.Popen, port: int) -> bool:
     return LlamaCppBackend._health_listener_is_ours(process, port)
 
 
+def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
+    """PID of another process listening beside flm serve, whose Boost acceptor always sets
+    SO_REUSEADDR: on Windows that binds a port already taken, and either process gets the chats."""
+    try:
+        import psutil
+        tree = {process.pid, *(c.pid for c in psutil.Process(process.pid).children(recursive = True))}
+        for conn in psutil.net_connections(kind = "tcp4"):
+            if (
+                # Windows can report a live listener as NONE.
+                conn.status in (psutil.CONN_LISTEN, psutil.CONN_NONE)
+                and not conn.raddr
+                and tuple(conn.laddr) == ("127.0.0.1", port)
+                and conn.pid
+                and conn.pid not in tree
+            ):
+                return conn.pid
+    except Exception as exc:  # noqa: BLE001 -- the load goes on unchecked
+        log(f"Could not check who shares port {port}: {exc}")
+    return None
+
+
 def _relay(process: subprocess.Popen, tail: list[str]) -> None:
     """Never stops reading: a full pipe would block flm serve mid-reply."""
     for line in process.stdout:  # type: ignore[union-attr]
@@ -431,7 +452,16 @@ def make_handler(
                     if client.get(
                         f"http://127.0.0.1:{port}/v1/models", timeout = 2.0
                     ).status_code == 200 and _is_ours(process, port):
-                        break
+                        sharer = _port_sharer(process, port)
+                        if sharer is None:
+                            break
+                        process.kill()
+                        self._error(
+                            500,
+                            f"Failed to load model '{row['id']}': FastFlowLM failed to start: "
+                            f"process {sharer} also listens on its port {port}. Load the model again.",
+                        )
+                        return
                 except httpx.HTTPError:
                     pass
                 time.sleep(0.25)
