@@ -301,6 +301,9 @@ def load_cards(
 
 def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
     import json
+
+    from utils.paths.path_utils import is_network_or_device_path
+
     for name in ("model_index.json", "modular_model_index.json"):
         index_file = root / name
         if not index_file.is_file():
@@ -345,7 +348,8 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                 if not _hosted_component_cached(*hosted):
                     return False
                 continue
-            if not _component_present(root / component):
+            # Joining a share name gives the share itself, and probing it signs in to its host.
+            if is_network_or_device_path(component) or not _component_present(root / component):
                 return False
     return True
 
@@ -465,7 +469,10 @@ def _cached_snapshot_root(repo_id: str, revision: str = "") -> Optional[Path]:
 
 def _hosted_component_cached(source: str, subfolder: str, revision: str, variant: str) -> bool:
     from utils.datasets.remote_images import is_network_share, private_sources_allowed
+    from utils.paths.path_utils import is_network_or_device_path
 
+    if is_network_or_device_path(subfolder) or is_network_or_device_path(revision):
+        return False
     # The index came with a downloaded repo; touching a share it names signs in to that host (NTLM).
     if is_network_share(source) and not private_sources_allowed():
         return False
@@ -521,13 +528,19 @@ def _shards_declared(component: Path) -> bool:
 
 def _shards_present(component: Path) -> bool:
     import json
+
+    from utils.paths.path_utils import is_network_or_device_path
+
     for index_file in component.glob("*.index.json"):
         try:
             with open(index_file, encoding = "utf-8-sig") as handle:
                 weight_map = (json.load(handle) or {}).get("weight_map") or {}
         except Exception:  # noqa: BLE001 -- an unreadable shard index is not evidence of presence
             return False
-        if any(not (component / shard).is_file() for shard in set(weight_map.values())):
+        if any(
+            is_network_or_device_path(shard) or not (component / shard).is_file()
+            for shard in set(weight_map.values())
+        ):
             return False
     return True
 
