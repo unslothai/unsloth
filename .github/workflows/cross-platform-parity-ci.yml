@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Installer parity and autostart opt-out tests on all three platforms; Windows reads pin utf-8.
-
 name: Cross-platform parity
 
 on:
@@ -64,13 +62,13 @@ on:
       # The scanner's unreadable-directory and traversal-limit cases run only in this job.
       - '.github/scripts/Watch-ForCompiler.ps1'
       - 'tests/python/test_compiler_watch_temp_scan.py'
-      # Every PowerShell test here shells out through this runner.
       - 'tests/_shared/unsloth_pwsh_runner.py'
       # The windows row is the only place the keep path meets a real loader.
       - 'tests/studio/install/test_keep_install_backcompat_9979.py'
       - 'studio/prebuilt_core.py'
       - 'studio/nvidia_probe.py'
       - 'studio/precompile_bytecode.py'
+      - 'studio/clean_uv_cache.py'
       - 'studio/backend/utils/prebuilt/llama_backend.py'
       - 'tests/sh/test_install_rollback_lifecycle.sh'
       - 'tests/studio/test_install_rollback_lifecycle.ps1'
@@ -177,13 +175,13 @@ on:
       # The scanner's unreadable-directory and traversal-limit cases run only in this job.
       - '.github/scripts/Watch-ForCompiler.ps1'
       - 'tests/python/test_compiler_watch_temp_scan.py'
-      # Every PowerShell test here shells out through this runner.
       - 'tests/_shared/unsloth_pwsh_runner.py'
       # The windows row is the only place the keep path meets a real loader.
       - 'tests/studio/install/test_keep_install_backcompat_9979.py'
       - 'studio/prebuilt_core.py'
       - 'studio/nvidia_probe.py'
       - 'studio/precompile_bytecode.py'
+      - 'studio/clean_uv_cache.py'
       - 'studio/backend/utils/prebuilt/llama_backend.py'
       - 'tests/sh/test_install_rollback_lifecycle.sh'
       - 'tests/studio/test_install_rollback_lifecycle.ps1'
@@ -235,9 +233,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -249,8 +245,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No macOS leg: these tests have no macOS-specific logic (the risk is Windows cp1252), and macOS
-        # concurrency is capped at 5. The non-Windows shell steps cover Intel XPU paths no Mac reaches.
+        # No macOS leg: these tests have no macOS-specific logic, and macOS concurrency is capped at 5.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -261,8 +256,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      # The CLI import chain test_installer_profile_hardening.py pulls in; rich is imported directly
-      # by unsloth_cli. No torch: UNSLOTH_NO_TORCH keeps the suite off it.
+      # test_installer_profile_hardening.py needs the CLI import chain; UNSLOTH_NO_TORCH keeps torch out.
       - run: python -m pip install -U pip pytest typer pyyaml pydantic click rich uv==0.13.5
       # -rs: a platform-gated case that silently stopped running still reports green.
       - name: Cross-platform parity tests
@@ -310,7 +304,6 @@ jobs:
       - name: XPU arm64 torchaudio tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_xpu_arm64_torchaudio.ps1
-      # The spaced-path checks run only on Windows.
       - name: Torch overrides merge tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_torch_overrides_merge.ps1
@@ -318,8 +311,7 @@ jobs:
       - name: AMD venv repair loop tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_amd_venv_repair_loop.ps1
-      # Windows PowerShell 5.1, which the CLI launches setup.ps1 with: 7 returns `.Count = 1` for a
-      # single CimInstance where 5.1 returns `$null`.
+      # Windows PowerShell 5.1 returns `$null` for `.Count` of a single CimInstance; pwsh 7 returns 1.
       - name: AMD venv repair loop tests (Windows PowerShell 5.1)
         if: runner.os == 'Windows'
         shell: powershell
@@ -424,7 +416,7 @@ jobs:
       - name: Uninstaller prebuilt parity tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_prebuilt_parity.ps1
-      # The runner is an administrator, so this covers the symlink kind, not just the junction.
+      # The runner is an administrator, so this covers symlinks too, not just junctions.
       - name: Uninstaller reparse stop-root tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_reparse_stop_roots.ps1

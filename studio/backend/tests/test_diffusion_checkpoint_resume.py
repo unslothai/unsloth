@@ -713,6 +713,9 @@ class _FakeService:
         self.calls: list[str] = []
         self.started_with: dict | None = None
 
+    def wait_for_stop(self):
+        pass
+
     def reserve(self):
         self.calls.append("reserve")
 
@@ -814,6 +817,26 @@ def test_route_resume_accepts_a_matching_checkpoint_and_pins_it(client, run_dir)
     pinned = Path(client._fake.started_with["resume_from_checkpoint"])
     assert pinned == run_dir / "checkpoint-11"
     assert client._freed == ["freed"]
+
+
+def test_route_resume_reads_the_dataset_off_the_event_loop(client, run_dir, monkeypatch):
+    import asyncio
+
+    _write_bundle(run_dir, 11, _request_identity())
+    on_loop, fingerprint = [], dc.dataset_fingerprint
+
+    def recorded(pairs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return fingerprint(pairs)
+
+    monkeypatch.setattr(dc, "dataset_fingerprint", recorded)
+    r = client.post("/api/train/diffusion/start", json = _RESUME_BODY)
+    assert r.status_code == 200, r.text
+    assert on_loop == [False]
 
 
 def test_route_resume_mismatch_400s_without_evicting_the_gpu(client, run_dir):

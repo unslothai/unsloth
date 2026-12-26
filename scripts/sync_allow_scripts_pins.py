@@ -34,7 +34,6 @@ EXACT_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$")
 
 
 def split_spec(key: str) -> tuple[str, str | None]:
-    """'@scope/name@1.2.3' -> ('@scope/name', '1.2.3'); bare names -> (key, None)."""
     if key.startswith("@"):
         rest = key[1:]
         if "@" not in rest:
@@ -58,7 +57,6 @@ def version_sort_key(version: str) -> tuple:
 
 
 def script_versions_from_lock(lock: dict) -> dict[str, list[str]]:
-    """Map package name -> sorted versions that carry install scripts."""
     out: dict[str, set[str]] = {}
     for path, meta in (lock.get("packages") or {}).items():
         if not path or not meta.get("hasInstallScript"):
@@ -79,10 +77,10 @@ def compute_renames(policy: dict, lock_versions: dict[str, list[str]]) -> dict[s
     for key in policy:
         name, rng = split_spec(key)
         if rng is None or not is_exact_disjunction(rng):
-            continue  # bare name or non-exact spec: matches by name, never stale
+            continue
         versions = lock_versions.get(name)
         if not versions:
-            continue  # package gone or script-free now: stale pin is inert
+            continue
         want = desired_key(name, versions)
         if key != want:
             renames[key] = want
@@ -132,7 +130,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     pkg["allowScripts"] = {renames.get(k, k): v for k, v in policy.items()}
-    # newline="\n" keeps package.json LF on Windows; write_text(newline=) needs Python 3.10.
     with open(pkg_path, "w", encoding = "utf-8", newline = "\n") as handle:
         handle.write(json.dumps(pkg, indent = 2, ensure_ascii = False) + "\n")
     print(
