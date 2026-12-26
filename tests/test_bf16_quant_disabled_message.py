@@ -168,7 +168,7 @@ def test_the_notice_on_a_real_bare_call():
 
 
 def test_the_notice_names_a_route_to_4bit_that_exists():
-    # Some -bf16 repos have no 4bit sibling; the 4bit LoRA kernels need a matching compute dtype.
+    # Some -bf16 repos have no 4bit sibling; 4bit LoRA needs a matching compute dtype.
     guard = _bf16_notice_guard()
     text = ast.get_source_segment(SRC, guard.body[0]) or ""
     for needed in (

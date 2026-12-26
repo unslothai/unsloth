@@ -324,7 +324,7 @@ def loader():
     env.setdefault("inspect", inspect)
     flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated
     # .mapper too: from_pretrained calls mapper.bf16_repo_loads_16bit since #18061.
-    # A fixed list missed _agree_fast_inference_across_ranks (#15390), hence the closure below.
+    # A fixed list missed _agree_fast_inference_across_ranks (#15390).
     defined = {name: node for name, node in _module_definitions(tree).items() if name not in env}
     helpers = _closure([method], defined)
     for module in _LIFTED_MODULES:

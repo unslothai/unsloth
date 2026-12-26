@@ -142,13 +142,12 @@ def _resolve(
 
 
 def test_an_fp8_adapter_base_is_not_quantized_to_fp8_again(offline, monkeypatch):
-    """A flag left on asks vLLM for online FP8, which refuses GPUs older than the H100."""
     name, left = _resolve(monkeypatch, "unsloth/Llama-3.2-1B-Instruct")
     assert loader_utils._is_fp8_checkpoint_name(name) and left is False
     exact = dict(use_exact_model_name = True, prequantized = True)
     assert _resolve(monkeypatch, "org/base-FP8", **exact) == ("org/base-FP8", False)
     assert _resolve(monkeypatch, "unsloth/DeepSeek-R1-0528-Qwen3-8B")[1] is True
-    # A base converted here is tagged with its FP8 mode by the caller, although its folder is named as an FP8 repo.
+    # A converted base keeps its FP8 mode, though its folder name says FP8.
     copy = ("/cache/base-fp8-block", "block")
     assert _resolve(monkeypatch, "org/base", converted = copy, fast_inference = False) == (
         copy[0],
@@ -235,7 +234,6 @@ def test_only_the_refused_diffusion_type_takes_the_diffusion_loader(offline, mon
         raise _Stop
 
     monkeypatch.setattr(loader.FastDiffusionModel, "from_pretrained", staticmethod(diffusion))
-    # A repo that only has the type in its name is an ordinary adapter.
     adapter = _adapter(tmp_path, "unsloth/Llama-3.2-1B-Instruct", "diffusion_gemma-lora")
     assert _resolved_base(loader.FastModel, adapter) == "unsloth/Llama-3.2-1B-Instruct"
     monkeypatch.setattr(loader, "AutoConfig", SimpleNamespace(from_pretrained = refused))

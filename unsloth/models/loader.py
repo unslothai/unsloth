@@ -1976,7 +1976,7 @@ def _config_wants_bitsandbytes(quantization_config):
 
 
 def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
-    """Drop a bnb quantization_config, which would still build the bnb quantizer; others pass through."""
+    """Drop a bnb quantization_config: it would still build the bnb quantizer."""
     wants_bnb = _config_wants_bitsandbytes(kwargs.get("quantization_config", None))
     if load_in_4bit or load_in_8bit or wants_bnb or model_name.lower().endswith("-bnb-4bit"):
         print(
@@ -1990,7 +1990,7 @@ def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
 def _settle_repo(
     model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8, kwargs, on_model_resolved
 ):
-    # AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use blocksize = 64.
+    # AMD Instinct needs blocksize 128 on bitsandbytes < 0.49.2; our pre-quants use 64.
     if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
         ("-unsloth-bnb-4bit", "-bnb-4bit")
     ):
@@ -2113,7 +2113,7 @@ def _probe_checkpoint_configs(
             if _view is not None:
                 raise MistralFormatRedirect(_view, model_name)
             raise RuntimeError(_mistral_format_error(model_name)) from autoconfig_exc
-        # Chain an offline-related cause if there is one, so @_offline_aware_load still retries from cache.
+        # Chain an offline error as the cause so @_offline_aware_load retries from cache.
         _cause = next(
             (
                 e
@@ -2129,9 +2129,9 @@ def _probe_checkpoint_configs(
         ) from _cause
 
     if peft_config is not None:
-        # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
+        # ModelScope adapters are folders by now: check them under their repo id.
         _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
-        # Before the model types are read: it can put the original base back into peft_config.
+        # Before reading model types: it can put the original base back into peft_config.
         adapter_fp8_source = _adapter_fp8_source(
             model_name,
             peft_config,
@@ -2170,7 +2170,7 @@ def _adapter_base_config(
     kwargs,
     revision = None,
 ):
-    # `revision` is the base's own, never the caller's, which names the adapter repo.
+    # `revision` is the base's own; the caller's names the adapter repo.
     return _memo_config_probe(
         AutoConfig.from_pretrained,
         model_name,
@@ -2217,7 +2217,7 @@ def _resolve_adapter_base(
         )
         model_name = map_name(load_in_fp8 = load_in_fp8)
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
-            # Trained on a 4-bit repo without an FP8 copy: convert the 16-bit one, which a pin of the 4-bit repo does not fit.
+            # No FP8 copy of a 4bit base: convert its 16bit repo, since the 4bit pin does not fit it.
             model_name = fp8_base = map_name(load_in_fp8 = False)
             if fp8_base != base_name:
                 fp8_source = None
@@ -2235,7 +2235,7 @@ def _resolve_adapter_base(
         token = token,
         trust_remote_code = trust_remote_code,
     )
-    # No online FP8, which vLLM refuses below an H100, on top of FP8 weights.
+    # No online FP8 over FP8 weights: vLLM refuses it below an H100.
     if (
         load_in_fp8 != False
         and fp8_mode is None
@@ -2269,7 +2269,7 @@ def _resolve_adapter_base(
     base_revision = _adapter_base_revision(
         fp8_source, fp8_mode, model_name, base_name, use_exact_model_name, vllm_loads
     )
-    # After the -bf16 rule, since the view path no longer carries the source's suffix.
+    # Runs after the -bf16 rule: the view path drops the source's suffix.
     if _adapter_base_is_mistral_format(
         model_name, token, base_revision, local_files_only, cache_dir
     ):
@@ -2969,7 +2969,7 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                # FastModel remaps the name again, so the FP8 request is repeated unless another precision (the 4bit default included) is set.
+                # FastModel remaps the name again: repeat the FP8 request unless another precision (4bit default included) is set.
                 load_in_fp8 = fp8_prequantized_request
                 or (
                     load_in_fp8
