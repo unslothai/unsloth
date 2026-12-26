@@ -9876,9 +9876,12 @@ export const es419 = {
       signInExpired: "El código venció. Vuelve a iniciar sesión para obtener uno nuevo.",
       signInHints: {
         signIn: "Git aún no inició sesión en GitHub.",
-        refused: "GitHub rechazó tu inicio de sesión. Vuelve a iniciar sesión o usa otra cuenta.",
+        refused: "GitHub rechazó tu inicio de sesión.",
         code: "Ingresa este código en GitHub para terminar de iniciar sesión.",
-        install: "Git aún no inició sesión en GitHub. Para iniciar sesión, instala GitHub CLI, que es gratis, en la computadora donde se ejecuta Unsloth.",
+      },
+      signInNotes: {
+        refused: "Vuelve a iniciar sesión o usa otra cuenta.",
+        install: "Para iniciar sesión, instala GitHub CLI, que es gratis, en la computadora donde se ejecuta Unsloth.",
       },
       openWithCode: "Copiar código y abrir GitHub",
       getTool: "Obtener GitHub CLI",

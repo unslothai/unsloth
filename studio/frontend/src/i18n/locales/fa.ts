@@ -9741,9 +9741,12 @@ export const fa = {
       signInExpired: "کد منقضی شد. برای دریافت کد جدید دوباره وارد شوید.",
       signInHints: {
         signIn: "Git هنوز وارد GitHub نشده است.",
-        refused: "GitHub ورود شما را نپذیرفت. دوباره وارد شوید یا از حساب دیگری استفاده کنید.",
+        refused: "GitHub ورود شما را نپذیرفت.",
         code: "برای تکمیل ورود، این کد را در GitHub وارد کنید.",
-        install: "Git هنوز وارد GitHub نشده است. برای ورود، GitHub CLI رایگان را روی رایانه‌ای که Unsloth را اجرا می‌کند نصب کنید.",
+      },
+      signInNotes: {
+        refused: "دوباره وارد شوید یا از حساب دیگری استفاده کنید.",
+        install: "برای ورود، GitHub CLI رایگان را روی رایانه‌ای که Unsloth را اجرا می‌کند نصب کنید.",
       },
       openWithCode: "کپی کد و باز کردن GitHub",
       getTool: "دریافت GitHub CLI",

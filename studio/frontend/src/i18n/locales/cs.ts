@@ -9794,9 +9794,12 @@ export const cs = {
       signInExpired: "Platnost kódu vypršela. Přihlaste se znovu a získáte nový.",
       signInHints: {
         signIn: "Git ještě není přihlášený ke GitHubu.",
-        refused: "GitHub odmítl vaše přihlášení. Přihlaste se znovu, nebo použijte jiný účet.",
+        refused: "GitHub odmítl vaše přihlášení.",
         code: "Přihlášení dokončíte zadáním tohoto kódu na GitHubu.",
-        install: "Git ještě není přihlášený ke GitHubu. Chcete-li se přihlásit, nainstalujte bezplatný GitHub CLI na počítač, kde běží Unsloth.",
+      },
+      signInNotes: {
+        refused: "Přihlaste se znovu, nebo použijte jiný účet.",
+        install: "Chcete-li se přihlásit, nainstalujte bezplatný GitHub CLI na počítač, kde běží Unsloth.",
       },
       openWithCode: "Zkopírovat kód a otevřít GitHub",
       getTool: "Získat GitHub CLI",

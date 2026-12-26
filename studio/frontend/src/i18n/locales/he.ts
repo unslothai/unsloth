@@ -9442,9 +9442,12 @@ export const he = {
       signInExpired: "תוקף הקוד פג. התחברו שוב כדי לקבל קוד חדש.",
       signInHints: {
         signIn: "Git עדיין לא מחובר ל-GitHub.",
-        refused: "GitHub דחה את ההתחברות שלכם. התחברו שוב או השתמשו בחשבון אחר.",
+        refused: "GitHub דחה את ההתחברות שלכם.",
         code: "הזינו את הקוד הזה ב-GitHub כדי להשלים את ההתחברות.",
-        install: "Git עדיין לא מחובר ל-GitHub. כדי להתחבר, התקינו את GitHub CLI החינמי במחשב שמריץ את Unsloth.",
+      },
+      signInNotes: {
+        refused: "התחברו שוב או השתמשו בחשבון אחר.",
+        install: "כדי להתחבר, התקינו את GitHub CLI החינמי במחשב שמריץ את Unsloth.",
       },
       openWithCode: "העתקת הקוד ופתיחת GitHub",
       getTool: "קבלת GitHub CLI",

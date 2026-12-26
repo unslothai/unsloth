@@ -9412,9 +9412,12 @@ export const ptBR = {
       signInExpired: "O código expirou. Entre de novo para receber um novo.",
       signInHints: {
         signIn: "O Git ainda não entrou no GitHub.",
-        refused: "O GitHub recusou seu acesso. Entre de novo ou use outra conta.",
+        refused: "O GitHub recusou seu acesso.",
         code: "Digite este código no GitHub para concluir o login.",
-        install: "O Git ainda não entrou no GitHub. Para entrar, instale o GitHub CLI, que é gratuito, no computador que executa o Unsloth.",
+      },
+      signInNotes: {
+        refused: "Entre de novo ou use outra conta.",
+        install: "Para entrar, instale o GitHub CLI, que é gratuito, no computador que executa o Unsloth.",
       },
       openWithCode: "Copiar código e abrir o GitHub",
       getTool: "Obter o GitHub CLI",

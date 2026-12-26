@@ -9769,9 +9769,12 @@ export const tr = {
       signInExpired: "Kodun süresi doldu. Yeni bir kod almak için yeniden oturum açın.",
       signInHints: {
         signIn: "Git henüz GitHub'da oturum açmadı.",
-        refused: "GitHub oturumunuzu reddetti. Yeniden oturum açın veya başka bir hesap kullanın.",
+        refused: "GitHub oturumunuzu reddetti.",
         code: "Oturum açmayı tamamlamak için bu kodu GitHub'da girin.",
-        install: "Git henüz GitHub'da oturum açmadı. Oturum açmak için Unsloth'u çalıştıran bilgisayara ücretsiz GitHub CLI'yi yükleyin.",
+      },
+      signInNotes: {
+        refused: "Yeniden oturum açın veya başka bir hesap kullanın.",
+        install: "Oturum açmak için Unsloth'u çalıştıran bilgisayara ücretsiz GitHub CLI'yi yükleyin.",
       },
       openWithCode: "Kodu kopyala ve GitHub'ı aç",
       getTool: "GitHub CLI'yi edinin",

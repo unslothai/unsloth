@@ -9023,9 +9023,12 @@ export const en = {
       signInExpired: "The code expired. Sign in again to get a new one.",
       signInHints: {
         signIn: "Git isn't signed in to GitHub yet.",
-        refused: "GitHub refused your sign-in. Sign in again, or use another account.",
+        refused: "GitHub refused your sign-in.",
         code: "Enter this code on GitHub to finish signing in.",
-        install: "Git isn't signed in to GitHub yet. To sign in, install the free GitHub CLI on the computer running Unsloth.",
+      },
+      signInNotes: {
+        refused: "Sign in again, or use another account.",
+        install: "To sign in, install the free GitHub CLI on the computer running Unsloth.",
       },
       openWithCode: "Copy code and open GitHub",
       getTool: "Get GitHub CLI",

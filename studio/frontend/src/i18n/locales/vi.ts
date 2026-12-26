@@ -9773,9 +9773,12 @@ export const vi = {
       signInExpired: "Mã đã hết hạn. Hãy đăng nhập lại để nhận mã mới.",
       signInHints: {
         signIn: "Git chưa đăng nhập vào GitHub.",
-        refused: "GitHub từ chối thông tin đăng nhập của bạn. Hãy đăng nhập lại hoặc dùng tài khoản khác.",
+        refused: "GitHub từ chối thông tin đăng nhập của bạn.",
         code: "Nhập mã này trên GitHub để hoàn tất đăng nhập.",
-        install: "Git chưa đăng nhập vào GitHub. Để đăng nhập, hãy cài GitHub CLI miễn phí trên máy tính đang chạy Unsloth.",
+      },
+      signInNotes: {
+        refused: "Hãy đăng nhập lại hoặc dùng tài khoản khác.",
+        install: "Để đăng nhập, hãy cài GitHub CLI miễn phí trên máy tính đang chạy Unsloth.",
       },
       openWithCode: "Sao chép mã và mở GitHub",
       getTool: "Tải GitHub CLI",

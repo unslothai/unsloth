@@ -9832,9 +9832,12 @@ export const pl = {
       signInExpired: "Kod wygasł. Zaloguj się ponownie, aby otrzymać nowy.",
       signInHints: {
         signIn: "Git nie jest jeszcze zalogowany do GitHuba.",
-        refused: "GitHub odrzucił logowanie. Zaloguj się ponownie lub użyj innego konta.",
+        refused: "GitHub odrzucił logowanie.",
         code: "Wpisz ten kod na GitHubie, aby dokończyć logowanie.",
-        install: "Git nie jest jeszcze zalogowany do GitHuba. Aby się zalogować, zainstaluj bezpłatne GitHub CLI na komputerze, na którym działa Unsloth.",
+      },
+      signInNotes: {
+        refused: "Zaloguj się ponownie lub użyj innego konta.",
+        install: "Aby się zalogować, zainstaluj bezpłatne GitHub CLI na komputerze, na którym działa Unsloth.",
       },
       openWithCode: "Skopiuj kod i otwórz GitHuba",
       getTool: "Pobierz GitHub CLI",

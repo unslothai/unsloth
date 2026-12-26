@@ -9474,9 +9474,12 @@ export const de = {
       signInExpired: "Der Code ist abgelaufen. Melde dich erneut an, um einen neuen zu erhalten.",
       signInHints: {
         signIn: "Git ist noch nicht bei GitHub angemeldet.",
-        refused: "GitHub hat deine Anmeldung abgelehnt. Melde dich erneut an oder verwende ein anderes Konto.",
+        refused: "GitHub hat deine Anmeldung abgelehnt.",
         code: "Gib diesen Code auf GitHub ein, um die Anmeldung abzuschließen.",
-        install: "Git ist noch nicht bei GitHub angemeldet. Installiere zum Anmelden die kostenlose GitHub CLI auf dem Computer, auf dem Unsloth läuft.",
+      },
+      signInNotes: {
+        refused: "Melde dich erneut an oder verwende ein anderes Konto.",
+        install: "Installiere zum Anmelden die kostenlose GitHub CLI auf dem Computer, auf dem Unsloth läuft.",
       },
       openWithCode: "Code kopieren und GitHub öffnen",
       getTool: "GitHub CLI holen",

@@ -9407,9 +9407,12 @@ export const ru = {
       signInExpired: "Срок действия кода истёк. Войдите ещё раз, чтобы получить новый.",
       signInHints: {
         signIn: "Git ещё не вошёл в GitHub.",
-        refused: "GitHub отклонил вход. Войдите ещё раз или используйте другой аккаунт.",
+        refused: "GitHub отклонил вход.",
         code: "Введите этот код на GitHub, чтобы завершить вход.",
-        install: "Git ещё не вошёл в GitHub. Чтобы войти, установите бесплатный GitHub CLI на компьютер, на котором работает Unsloth.",
+      },
+      signInNotes: {
+        refused: "Войдите ещё раз или используйте другой аккаунт.",
+        install: "Чтобы войти, установите бесплатный GitHub CLI на компьютер, на котором работает Unsloth.",
       },
       openWithCode: "Скопировать код и открыть GitHub",
       getTool: "Получить GitHub CLI",

@@ -9376,9 +9376,12 @@ export const zhTW = {
       signInExpired: "代碼已過期。請重新登入以取得新代碼。",
       signInHints: {
         signIn: "Git 尚未登入 GitHub。",
-        refused: "GitHub 拒絕了您的登入。請重新登入，或使用其他帳號。",
+        refused: "GitHub 拒絕了您的登入。",
         code: "在 GitHub 上輸入此代碼即可完成登入。",
-        install: "Git 尚未登入 GitHub。若要登入，請在執行 Unsloth 的電腦上安裝免費的 GitHub CLI。",
+      },
+      signInNotes: {
+        refused: "請重新登入，或使用其他帳號。",
+        install: "若要登入，請在執行 Unsloth 的電腦上安裝免費的 GitHub CLI。",
       },
       openWithCode: "複製代碼並開啟 GitHub",
       getTool: "取得 GitHub CLI",

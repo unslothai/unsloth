@@ -9202,9 +9202,12 @@ export const zhCN = {
       signInExpired: "代码已过期。请重新登录以获取新代码。",
       signInHints: {
         signIn: "Git 尚未登录 GitHub。",
-        refused: "GitHub 拒绝了你的登录。请重新登录，或使用其他账户。",
+        refused: "GitHub 拒绝了你的登录。",
         code: "在 GitHub 上输入此代码即可完成登录。",
-        install: "Git 尚未登录 GitHub。要登录，请在运行 Unsloth 的电脑上安装免费的 GitHub CLI。",
+      },
+      signInNotes: {
+        refused: "请重新登录，或使用其他账户。",
+        install: "要登录，请在运行 Unsloth 的电脑上安装免费的 GitHub CLI。",
       },
       openWithCode: "复制代码并打开 GitHub",
       getTool: "获取 GitHub CLI",

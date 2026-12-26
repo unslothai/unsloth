@@ -9820,9 +9820,12 @@ export const uk = {
       signInExpired: "Термін дії коду минув. Увійдіть ще раз, щоб отримати новий.",
       signInHints: {
         signIn: "Git ще не ввійшов у GitHub.",
-        refused: "GitHub відхилив вхід. Увійдіть ще раз або використайте інший обліковий запис.",
+        refused: "GitHub відхилив вхід.",
         code: "Введіть цей код на GitHub, щоб завершити вхід.",
-        install: "Git ще не ввійшов у GitHub. Щоб увійти, установіть безкоштовний GitHub CLI на комп’ютер, де працює Unsloth.",
+      },
+      signInNotes: {
+        refused: "Увійдіть ще раз або використайте інший обліковий запис.",
+        install: "Щоб увійти, установіть безкоштовний GitHub CLI на комп’ютер, де працює Unsloth.",
       },
       openWithCode: "Скопіювати код і відкрити GitHub",
       getTool: "Отримати GitHub CLI",

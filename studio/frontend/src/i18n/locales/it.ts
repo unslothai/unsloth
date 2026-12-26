@@ -9458,9 +9458,12 @@ export const it = {
       signInExpired: "Il codice è scaduto. Accedi di nuovo per ottenerne uno nuovo.",
       signInHints: {
         signIn: "Git non ha ancora effettuato l'accesso a GitHub.",
-        refused: "GitHub ha rifiutato l'accesso. Accedi di nuovo o usa un altro account.",
+        refused: "GitHub ha rifiutato l'accesso.",
         code: "Inserisci questo codice su GitHub per completare l'accesso.",
-        install: "Git non ha ancora effettuato l'accesso a GitHub. Per accedere, installa GitHub CLI, che è gratuito, sul computer che esegue Unsloth.",
+      },
+      signInNotes: {
+        refused: "Accedi di nuovo o usa un altro account.",
+        install: "Per accedere, installa GitHub CLI, che è gratuito, sul computer che esegue Unsloth.",
       },
       openWithCode: "Copia il codice e apri GitHub",
       getTool: "Scarica GitHub CLI",

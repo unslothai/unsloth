@@ -9848,9 +9848,12 @@ export const nl = {
       signInExpired: "De code is verlopen. Meld je opnieuw aan voor een nieuwe.",
       signInHints: {
         signIn: "Git is nog niet aangemeld bij GitHub.",
-        refused: "GitHub heeft je aanmelding geweigerd. Meld je opnieuw aan of gebruik een ander account.",
+        refused: "GitHub heeft je aanmelding geweigerd.",
         code: "Voer deze code in op GitHub om het aanmelden te voltooien.",
-        install: "Git is nog niet aangemeld bij GitHub. Installeer om je aan te melden de gratis GitHub CLI op de computer waarop Unsloth draait.",
+      },
+      signInNotes: {
+        refused: "Meld je opnieuw aan of gebruik een ander account.",
+        install: "Installeer om je aan te melden de gratis GitHub CLI op de computer waarop Unsloth draait.",
       },
       openWithCode: "Code kopiëren en GitHub openen",
       getTool: "GitHub CLI downloaden",

@@ -9359,9 +9359,12 @@ export const ar = {
       signInExpired: "انتهت صلاحية الرمز. سجّل الدخول مرة أخرى للحصول على رمز جديد.",
       signInHints: {
         signIn: "لم يسجّل Git الدخول إلى GitHub بعد.",
-        refused: "رفض GitHub تسجيل دخولك. سجّل الدخول مرة أخرى أو استخدم حسابًا آخر.",
+        refused: "رفض GitHub تسجيل دخولك.",
         code: "أدخل هذا الرمز في GitHub لإكمال تسجيل الدخول.",
-        install: "لم يسجّل Git الدخول إلى GitHub بعد. لتسجيل الدخول، ثبّت GitHub CLI المجاني على الكمبيوتر الذي يشغّل Unsloth.",
+      },
+      signInNotes: {
+        refused: "سجّل الدخول مرة أخرى أو استخدم حسابًا آخر.",
+        install: "لتسجيل الدخول، ثبّت GitHub CLI المجاني على الكمبيوتر الذي يشغّل Unsloth.",
       },
       openWithCode: "نسخ الرمز وفتح GitHub",
       getTool: "الحصول على GitHub CLI",

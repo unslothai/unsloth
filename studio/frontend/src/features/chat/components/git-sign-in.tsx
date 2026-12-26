@@ -4,12 +4,13 @@
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { ConnectorLogo } from "@/features/connectors/connector-layout";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
-import { Copy01Icon, GithubIcon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { cn } from "@/lib/utils";
+import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type GithubAccount,
@@ -86,38 +87,77 @@ export function GitSignIn({
     if (code) void copy(code);
     openExternalLink(DEVICE_PAGE);
   };
+  const failed = Boolean(error) && (step === "signIn" || step === "refused");
+  const note = failed
+    ? signInErrorText(error ?? "", t)
+    : step === "refused" || step === "install"
+      ? t(`chatExtras.git.signInNotes.${step}`)
+      : null;
   return (
     <section
       data-git-sign-in={step}
       aria-label={t("chatExtras.git.signIn")}
-      className="flex flex-wrap items-center gap-2 rounded-2xl bg-muted/60 p-2.5"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-2xl border border-border/70 bg-background p-2.5"
     >
-      <div className="flex grow basis-[calc(180px*var(--ui-space-scale,1))] items-start gap-2 px-0.5">
-        <HugeiconsIcon
-          icon={GithubIcon}
-          strokeWidth={1.75}
-          className="mt-px size-4 shrink-0"
+      <div className="flex grow basis-[calc(220px*var(--ui-space-scale,1))] items-center gap-3">
+        <ConnectorLogo
+          connectorId="github"
+          name="GitHub"
+          className="ms-1 size-7"
         />
-        <div
-          aria-live="polite"
-          className="min-w-0 flex-1 text-xs text-pretty text-muted-foreground"
-        >
-          <p>{t(`chatExtras.git.signInHints.${step}`)}</p>
-          {error && !code ? (
-            <p title={error} className="mt-1 line-clamp-3 break-words">
-              {signInErrorText(error, t)}
+        <div aria-live="polite" className="min-w-0 flex-1 text-pretty">
+          <p className="text-ui-13 font-medium">
+            {t(
+              `chatExtras.git.signInHints.${step === "install" ? "signIn" : step}`,
+            )}
+          </p>
+          {code ? (
+            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Spinner className="size-3" />
+              {t("shell.navigation.chatAwaitingApproval")}
+            </p>
+          ) : null}
+          {note ? (
+            <p
+              title={failed ? (error ?? undefined) : undefined}
+              className={cn(
+                "mt-0.5 line-clamp-3 text-xs break-words",
+                failed
+                  ? "text-amber-700 dark:text-amber-400"
+                  : "text-muted-foreground",
+              )}
+            >
+              {note}
             </p>
           ) : null}
         </div>
       </div>
-      {step === "code" ? (
-        <code className="basis-full select-all rounded-xl bg-background py-2 text-center font-mono text-base font-medium tracking-[0.2em]">
-          {code}
+      {code ? (
+        <code
+          dir="ltr"
+          className="basis-full py-1 text-center font-sans text-lg font-semibold whitespace-nowrap tabular-nums select-all"
+        >
+          {[...code].map((letter, at) => (
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: a code's letters repeat and never move
+              key={at}
+              className={
+                letter === "-"
+                  ? "inline-block w-[5%] text-muted-foreground"
+                  : "mx-[0.5%] inline-block w-[10%] max-w-9 rounded-[10px] bg-muted py-2"
+              }
+            >
+              {letter}
+            </span>
+          ))}
         </code>
       ) : null}
       {step === "install" && install ? (
-        <div className="flex min-w-0 basis-full items-center gap-1 rounded-xl bg-background ps-3 pe-1">
-          <code className="min-w-0 flex-1 truncate font-mono text-xs">
+        <div className="flex min-w-0 basis-full items-center gap-1 rounded-xl bg-muted/60 py-1 ps-3 pe-1">
+          <code
+            dir="ltr"
+            className="min-w-0 flex-1 truncate text-start font-mono text-xs select-all"
+          >
             {install}
           </code>
           <RowAction
@@ -135,7 +175,8 @@ export function GitSignIn({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="sm"
+              className="text-ui-13"
               disabled={busy}
               onClick={() =>
                 void act(async () => {
@@ -149,7 +190,8 @@ export function GitSignIn({
             <Button
               type="button"
               variant="dark"
-              size="xs"
+              size="sm"
+              className="text-ui-13"
               onClick={openWithCode}
             >
               {t("chatExtras.git.openWithCode")}
@@ -161,20 +203,21 @@ export function GitSignIn({
             <Button
               type="button"
               variant="secondary"
-              size="xs"
+              size="sm"
               disabled={busy}
               onClick={() =>
                 void act(async () => show(await gitAccount(projectId)))
               }
-              className="gap-1"
+              className="gap-1.5 text-ui-13"
             >
-              {busy ? <Spinner className="size-3" /> : null}
+              {busy ? <Spinner className="size-3.5" /> : null}
               {t("claudeAgent.checkAgain")}
             </Button>
             <Button
               type="button"
               variant="dark"
-              size="xs"
+              size="sm"
+              className="text-ui-13"
               onClick={() => openExternalLink(TOOL_PAGE)}
             >
               {t("chatExtras.git.getTool")}
@@ -185,7 +228,7 @@ export function GitSignIn({
           <Button
             type="button"
             variant="dark"
-            size="xs"
+            size="sm"
             disabled={busy}
             onClick={() =>
               void act(async () => {
@@ -194,9 +237,9 @@ export function GitSignIn({
                 show(found);
               })
             }
-            className="gap-1"
+            className="gap-1.5 text-ui-13"
           >
-            {busy ? <Spinner className="size-3" /> : null}
+            {busy ? <Spinner className="size-3.5" /> : null}
             {t("chatExtras.git.signIn")}
           </Button>
         ) : null}

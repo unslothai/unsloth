@@ -9620,9 +9620,12 @@ export const sv = {
       signInExpired: "Koden har gått ut. Logga in igen för att få en ny.",
       signInHints: {
         signIn: "Git är inte inloggat på GitHub än.",
-        refused: "GitHub nekade din inloggning. Logga in igen eller använd ett annat konto.",
+        refused: "GitHub nekade din inloggning.",
         code: "Ange den här koden på GitHub för att slutföra inloggningen.",
-        install: "Git är inte inloggat på GitHub än. Installera kostnadsfria GitHub CLI på datorn som kör Unsloth för att logga in.",
+      },
+      signInNotes: {
+        refused: "Logga in igen eller använd ett annat konto.",
+        install: "Installera kostnadsfria GitHub CLI på datorn som kör Unsloth för att logga in.",
       },
       openWithCode: "Kopiera koden och öppna GitHub",
       getTool: "Hämta GitHub CLI",

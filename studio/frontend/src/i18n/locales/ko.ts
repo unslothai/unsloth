@@ -9305,9 +9305,12 @@ export const ko = {
       signInExpired: "코드가 만료되었습니다. 다시 로그인하면 새 코드를 받을 수 있습니다.",
       signInHints: {
         signIn: "Git이 아직 GitHub에 로그인되어 있지 않습니다.",
-        refused: "GitHub에서 로그인을 거부했습니다. 다시 로그인하거나 다른 계정을 사용하세요.",
+        refused: "GitHub에서 로그인을 거부했습니다.",
         code: "GitHub에서 이 코드를 입력하면 로그인이 완료됩니다.",
-        install: "Git이 아직 GitHub에 로그인되어 있지 않습니다. 로그인하려면 Unsloth를 실행하는 컴퓨터에 무료 GitHub CLI를 설치하세요.",
+      },
+      signInNotes: {
+        refused: "다시 로그인하거나 다른 계정을 사용하세요.",
+        install: "로그인하려면 Unsloth를 실행하는 컴퓨터에 무료 GitHub CLI를 설치하세요.",
       },
       openWithCode: "코드를 복사하고 GitHub 열기",
       getTool: "GitHub CLI 받기",

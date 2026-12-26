@@ -9780,9 +9780,12 @@ export const id = {
       signInExpired: "Kode sudah kedaluwarsa. Masuk lagi untuk mendapatkan kode baru.",
       signInHints: {
         signIn: "Git belum masuk ke GitHub.",
-        refused: "GitHub menolak login Anda. Masuk lagi atau gunakan akun lain.",
+        refused: "GitHub menolak login Anda.",
         code: "Masukkan kode ini di GitHub untuk menyelesaikan proses masuk.",
-        install: "Git belum masuk ke GitHub. Untuk masuk, instal GitHub CLI gratis di komputer yang menjalankan Unsloth.",
+      },
+      signInNotes: {
+        refused: "Masuk lagi atau gunakan akun lain.",
+        install: "Untuk masuk, instal GitHub CLI gratis di komputer yang menjalankan Unsloth.",
       },
       openWithCode: "Salin kode dan buka GitHub",
       getTool: "Dapatkan GitHub CLI",

@@ -9267,9 +9267,12 @@ export const ja = {
       signInExpired: "コードの有効期限が切れました。もう一度サインインすると、新しいコードが表示されます。",
       signInHints: {
         signIn: "Git はまだ GitHub にサインインしていません。",
-        refused: "GitHub にサインインを拒否されました。もう一度サインインするか、別のアカウントを使ってください。",
+        refused: "GitHub にサインインを拒否されました。",
         code: "GitHub でこのコードを入力すると、サインインが完了します。",
-        install: "Git はまだ GitHub にサインインしていません。サインインするには、Unsloth を実行しているコンピューターに無料の GitHub CLI をインストールしてください。",
+      },
+      signInNotes: {
+        refused: "もう一度サインインするか、別のアカウントを使ってください。",
+        install: "サインインするには、Unsloth を実行しているコンピューターに無料の GitHub CLI をインストールしてください。",
       },
       openWithCode: "コードをコピーして GitHub を開く",
       getTool: "GitHub CLI を入手",

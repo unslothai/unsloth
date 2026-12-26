@@ -9483,9 +9483,12 @@ export const fr = {
       signInExpired: "Le code a expiré. Reconnectez-vous pour en obtenir un nouveau.",
       signInHints: {
         signIn: "Git n'est pas encore connecté à GitHub.",
-        refused: "GitHub a refusé votre connexion. Reconnectez-vous ou utilisez un autre compte.",
+        refused: "GitHub a refusé votre connexion.",
         code: "Saisissez ce code sur GitHub pour terminer la connexion.",
-        install: "Git n'est pas encore connecté à GitHub. Pour vous connecter, installez GitHub CLI (gratuit) sur l'ordinateur qui exécute Unsloth.",
+      },
+      signInNotes: {
+        refused: "Reconnectez-vous ou utilisez un autre compte.",
+        install: "Pour vous connecter, installez GitHub CLI (gratuit) sur l'ordinateur qui exécute Unsloth.",
       },
       openWithCode: "Copier le code et ouvrir GitHub",
       getTool: "Obtenir GitHub CLI",
