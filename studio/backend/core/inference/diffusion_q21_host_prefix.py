@@ -570,6 +570,12 @@ def need_mib(
     )
 
 
+def _driver_spills() -> bool:
+    """Windows and WSL move what the card cannot hold to system memory instead of failing."""
+    from .diffusion_decode_segments import _platform_ok
+    return not _platform_ok()
+
+
 def _keep_whole(pipe: Any, entries: int, tensor_bytes: int, branches: int) -> Optional[Callable]:
     """The store stays on the card, in one buffer per guidance branch; when the card is full after all, the next
     attempt keeps it in system memory. Returns the undo."""
@@ -637,8 +643,7 @@ def admit(
         )
         refused = verdict.action == dm.ACTIVATION_REFUSE
         memory = guard_kwargs["device_memory"]
-        weights = _weights_to_come_mib(pipe.transformer)
-        rooms = [_room_mib(memory, refused) - weights]
+        rooms = [_room_mib(memory, refused) - _weights_to_come_mib(pipe.transformer)]
         rooms += [_room_mib(_other_card_memory(d, memory), refused) for d in devices[1:]]
         room = min(rooms)
         entries = branches * pipe.transformer.config.num_layers
@@ -671,10 +676,11 @@ def admit(
         if not refused:
             if stack is not None:
                 return None, None
-            if need.on_card + weights <= int(memory.free_mib):
+            # The price is up to a tenth above the real peak, and a driver that spills into system memory may finish.
+            if _driver_spills() or need.on_card <= 1.1 * int(memory.free_mib):
                 return None, _keep_whole(pipe, entries, need.tensor_bytes, branches)
             message = (
-                f"This edit needs about {(need.on_card + weights) / 1024:.1f} GB of memory on the graphics card, "
+                f"This edit needs about {need.on_card / 1024:.1f} GB of memory on the graphics card, "
                 f"but only {memory.free_mib / 1024:.1f} GB is free. Use fewer input images, a lower reference detail "
                 f"or a smaller size{', or turn guidance off' if branches > 1 else ''}."
             )

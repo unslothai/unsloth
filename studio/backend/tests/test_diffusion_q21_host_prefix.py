@@ -235,11 +235,17 @@ def test_guidance_keeps_the_pictures_twice(on_card, pictures, stored):
     assert backend._state.pipe.stores == [stored]
 
 
-@pytest.mark.parametrize("free, fits", [(26_000, True), (25_700, False)])
+@pytest.mark.parametrize(
+    "free, spills, fits",
+    [(23_600, False, True), (23_300, False, False), (23_300, True, True)],
+)
 def test_a_guided_edit_without_ram_is_refused_only_when_the_card_cannot_hold_it(
-    on_card, monkeypatch, free, fits
+    on_card, monkeypatch, free, spills, fits
 ):
     """2,479 MiB for the picture, 5 x 560 for the input pictures, 5 x 2 x 2,048 for what is kept of them"""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "_driver_spills", lambda: spills)
     backend = on_card(free + 1_000, ram = 2_000)
     pipe = backend._state.pipe
     if fits:
