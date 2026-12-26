@@ -190,8 +190,11 @@ export function watchComposerClearance(
     scopeListeners.add(observeRails);
   }
   window.addEventListener("resize", apply);
+  // A popover that is still growing in reads lower than it will be.
+  composer.addEventListener("animationend", apply);
   return () => {
     observed = false;
+    composer.removeEventListener("animationend", apply);
     observer.disconnect();
     scopeListeners.delete(observeRails);
     window.removeEventListener("resize", apply);
