@@ -1464,6 +1464,8 @@ _ROCM_MISCOMPUTING_GFX: "frozenset[str]" = frozenset({"gfx1033"})
 # Empty on purpose: ROCm takes PyPI; any entry must be an immutable wheel pinned with #sha256=.
 _BNB_ROCM_PRERELEASE_URLS: dict[str, str] = {}
 _BNB_MOVING_RELEASE = "/releases/download/continuous-release"
+# <= 0.49.2 NaNs on AMD 4-bit; 0.50.2 is the first with rocm715. Keep in step with pyproject.toml's
+# amd extra, install.sh and docker/Dockerfile.rocm.
 _BNB_ROCM_PYPI_FALLBACK = "bitsandbytes>=0.50.2"
 
 
