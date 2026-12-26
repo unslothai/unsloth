@@ -3330,9 +3330,7 @@ def _tensor_parallel_pending() -> bool:
 
 
 def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
-    """fp8 / int8 LoRA bases on a tensor parallel model: each rank quantizes its own shard of every projection and
-    runs the one-GPU kernels on it. Column shards keep whole rows and see whole input tokens; row shards see their
-    part of each token, so its scale is that part's own (never coarser than the whole token's)."""
+    """Row shards see their part of each token, so its scale is that part's own."""
     from .tp_native import lora_base_stand_in
 
     int8 = is_int8_lora_recipe(recipe)
