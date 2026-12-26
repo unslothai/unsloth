@@ -549,6 +549,30 @@ def test_tool_offered_when_swap_can_load_default(monkeypatch):
     assert [t["function"]["name"] for t in offered] == ["generate_image"]
 
 
+@pytest.mark.parametrize(
+    "model, edits",
+    [
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
+        ("unsloth/Z-Image-Turbo-GGUF", False),
+        (None, True),
+    ],
+)
+def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model, edits):
+    """Without edit_image a picture attached to the message was ignored and a new one drawn from the text."""
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
+    monkeypatch.setattr(swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(swap, "named_image_model", lambda: model)
+    chosen = swap.attached_pictures.set(("data:image/png;base64,AAAA",))
+    try:
+        (offered,) = media_chat_tools.offered_media_chat_tools({"generate_image"})
+    finally:
+        swap.attached_pictures.reset(chosen)
+    properties = offered["function"]["parameters"]["properties"]
+    assert ("edit_image" in properties) is edits
+    if edits:
+        assert "attached-1" in properties["edit_image"]["description"]
+
+
 def test_default_image_model_order(monkeypatch):
     monkeypatch.delenv(swap.SWAP_MODEL_ENV, raising = False)
     monkeypatch.setattr(swap, "_last_image_model", {})

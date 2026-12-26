@@ -902,3 +902,18 @@ def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
     monkeypatch.setattr(native, "torch_absent", lambda: False)
     target = SimpleNamespace(device = "cpu")
     assert native.h3_target(target) is target
+
+
+@pytest.mark.parametrize("own_gib, slow", [(96, False), (None, True), (4, True)])
+def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, own_gib, slow):
+    """A Strix Halo with 32 GB for Windows and 96 GB for the chip held all 43 GB of LTX-2.5 and was called slow."""
+    from core.inference import diffusion_small_host
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    own = None if own_gib is None else own_gib * 1024**3
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (32 * 1024, 20 * 1024))
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_dedicated_memory_bytes", lambda *a, **k: own)
+    notice = native._memory_notice(43_100_000_000)
+    assert (notice is not None) is slow
+    if own_gib == 4:
+        assert "36 GB of memory" in notice

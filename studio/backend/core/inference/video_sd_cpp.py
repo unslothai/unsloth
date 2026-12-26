@@ -338,6 +338,16 @@ def download_plan(
     return {**plan, "memory_notice": notice} if notice else plan
 
 
+def _chip_memory_mib() -> int:
+    """A lone AMD graphics chip's or card's own memory on Windows, which the computer's total leaves out; 0 elsewhere."""
+    try:
+        from .llama_cpp import LlamaCppBackend
+        own = LlamaCppBackend._igpu_dedicated_memory_bytes(rocm_fallback = False)
+    except Exception:  # noqa: BLE001 -- an unread chip adds nothing
+        return 0
+    return int(own or 0) >> 20
+
+
 def _memory_notice(weights: int) -> Optional[str]:
     from .diffusion_small_host import host_ram_mib
 
@@ -345,7 +355,10 @@ def _memory_notice(weights: int) -> Optional[str]:
         total, _available = host_ram_mib()
     except Exception:  # noqa: BLE001 -- unread RAM says nothing
         return None
-    if not weights or not total or weights >> 20 <= total * 0.8:
+    if not weights or not total:
+        return None
+    total += _chip_memory_mib()
+    if weights >> 20 <= total * 0.8:
         return None
     return (
         f"The model's files total {weights / 1e9:.0f} GB and this computer has {total / 1024:.0f} GB of memory, so parts "
