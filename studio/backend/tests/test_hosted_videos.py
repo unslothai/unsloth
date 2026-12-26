@@ -181,6 +181,8 @@ def cloud(monkeypatch):
 @pytest.fixture
 def studio(cloud, monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    # Its thread opens the new database at the same moment: "database is locked".
+    monkeypatch.setenv("UNSLOTH_STUDIO_MEDIA_PAGE_WARM", "0")
     for module in (credential_secrets, providers_db, studio_db):
         monkeypatch.setattr(module, "_schema_ready", set(), raising = False)
     monkeypatch.setattr(
