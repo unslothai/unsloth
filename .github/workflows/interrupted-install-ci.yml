@@ -78,6 +78,8 @@ permissions:
 
 env:
   UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK: '1'
+  # For the data-designer leg: otherwise the first use of Data Recipes installs them.
+  UNSLOTH_DATA_RECIPES_PREFETCH: '1'
 
 jobs:
   select:

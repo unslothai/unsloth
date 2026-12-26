@@ -10134,6 +10134,20 @@ export const vi = {
     folderName: "Tên thư mục",
     confirm: "Dùng thư mục này",
   },
+  recipePackages: {
+    title: "Đang chuẩn bị Data Recipes",
+    body: "Data Recipes cần thêm một vài gói. Việc này chỉ diễn ra một lần và mất khoảng nửa phút; sau đó công thức của bạn sẽ tiếp tục.",
+    preparing: "Đang chuẩn bị...",
+    waiting: "Đang chờ một lượt cài đặt khác hoàn tất...",
+    downloading: "Đang tải {packages}...",
+    installing: "Đang cài đặt...",
+    failedTitle: "Không thể chuẩn bị Data Recipes",
+    offline: "Unsloth không kết nối được với máy chủ gói. Hãy kiểm tra kết nối internet.",
+    diskFull: "Ổ đĩa không còn đủ dung lượng trống.",
+    failed: "Quá trình cài đặt chưa hoàn tất. Chi tiết nằm trong nhật ký máy chủ.",
+    retry: "Thử lại",
+    notInstalled: "Các gói của Data Recipes chưa được cài đặt.",
+  },
   projectDialog: {
     removeItem: "Xóa {name}",
     create: {

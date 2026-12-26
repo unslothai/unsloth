@@ -9981,6 +9981,20 @@ export const sv = {
     folderName: "Mappnamn",
     confirm: "Använd den här mappen",
   },
+  recipePackages: {
+    title: "Förbereder Data Recipes",
+    body: "Data Recipes behöver några paket till. Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
+    preparing: "Förbereder...",
+    waiting: "Väntar på att en annan installation ska bli klar...",
+    downloading: "Laddar ner {packages}...",
+    installing: "Installerar...",
+    failedTitle: "Data Recipes kunde inte förberedas",
+    offline: "Unsloth kunde inte nå paketservern. Kontrollera din internetanslutning.",
+    diskFull: "Det finns inte tillräckligt med ledigt diskutrymme.",
+    failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
+    retry: "Försök igen",
+    notInstalled: "Paketen för Data Recipes är inte installerade än.",
+  },
   projectDialog: {
     removeItem: "Ta bort {name}",
     create: {

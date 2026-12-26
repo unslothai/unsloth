@@ -9666,6 +9666,20 @@ export const ko = {
     folderName: "폴더 이름",
     confirm: "이 폴더 사용",
   },
+  recipePackages: {
+    title: "Data Recipes 준비 중",
+    body: "Data Recipes에 패키지가 몇 개 더 필요합니다. 처음 한 번만 진행되며 30초 정도 걸립니다. 그런 다음 레시피가 계속됩니다.",
+    preparing: "준비 중...",
+    waiting: "다른 설치가 끝나기를 기다리는 중...",
+    downloading: "{packages} 다운로드 중...",
+    installing: "설치 중...",
+    failedTitle: "Data Recipes를 준비하지 못했습니다",
+    offline: "Unsloth가 패키지 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.",
+    diskFull: "디스크 여유 공간이 부족합니다.",
+    failed: "설치가 완료되지 않았습니다. 자세한 내용은 서버 로그에 있습니다.",
+    retry: "다시 시도",
+    notInstalled: "Data Recipes 패키지가 아직 설치되지 않았습니다.",
+  },
   projectDialog: {
     removeItem: "{name} 제거",
     create: {

@@ -10102,6 +10102,20 @@ export const fa = {
     folderName: "نام پوشه",
     confirm: "استفاده از این پوشه",
   },
+  recipePackages: {
+    title: "در حال آماده‌سازی Data Recipes",
+    body: "Data Recipes به چند بستهٔ دیگر نیاز دارد. این کار فقط یک بار انجام می‌شود و حدود نیم دقیقه طول می‌کشد؛ سپس دستور شما ادامه می‌یابد.",
+    preparing: "در حال آماده‌سازی...",
+    waiting: "در انتظار پایان نصب دیگر...",
+    downloading: "در حال بارگیری {packages}...",
+    installing: "در حال نصب...",
+    failedTitle: "Data Recipes آماده نشد",
+    offline: "Unsloth به سرور بسته‌ها دسترسی پیدا نکرد. اتصال اینترنت خود را بررسی کنید.",
+    diskFull: "فضای خالی کافی روی دیسک نیست.",
+    failed: "نصب کامل نشد. جزئیات در گزارش سرور است.",
+    retry: "تلاش دوباره",
+    notInstalled: "بسته‌های Data Recipes هنوز نصب نشده‌اند.",
+  },
   projectDialog: {
     removeItem: "حذف {name}",
     create: {

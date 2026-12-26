@@ -9844,6 +9844,20 @@ export const fr = {
     folderName: "Nom du dossier",
     confirm: "Utiliser ce dossier",
   },
+  recipePackages: {
+    title: "Préparation de Data Recipes",
+    body: "Data Recipes a besoin de quelques paquets supplémentaires. Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    preparing: "Préparation...",
+    waiting: "En attente de la fin d’une autre installation...",
+    downloading: "Téléchargement de {packages}...",
+    installing: "Installation...",
+    failedTitle: "Data Recipes n’a pas pu être préparé",
+    offline: "Unsloth n’a pas pu joindre le serveur de paquets. Vérifiez votre connexion Internet.",
+    diskFull: "L’espace disque libre est insuffisant.",
+    failed: "L’installation ne s’est pas terminée. Les détails se trouvent dans le journal du serveur.",
+    retry: "Réessayer",
+    notInstalled: "Les paquets de Data Recipes ne sont pas encore installés.",
+  },
   projectDialog: {
     removeItem: "Retirer {name}",
     create: {

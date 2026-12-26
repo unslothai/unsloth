@@ -9803,6 +9803,20 @@ export const he = {
     folderName: "שם התיקייה",
     confirm: "שימוש בתיקייה הזו",
   },
+  recipePackages: {
+    title: "מכין את Data Recipes",
+    body: "Data Recipes צריך עוד כמה חבילות. זה קורה פעם אחת בלבד ונמשך כחצי דקה, ואז המתכון שלך ממשיך.",
+    preparing: "מתבצעת הכנה...",
+    waiting: "ממתין לסיום התקנה אחרת...",
+    downloading: "מוריד את {packages}...",
+    installing: "מתבצעת התקנה...",
+    failedTitle: "לא ניתן היה להכין את Data Recipes",
+    offline: "Unsloth לא הצליח להגיע לשרת החבילות. בדוק את החיבור לאינטרנט.",
+    diskFull: "אין מספיק מקום פנוי בדיסק.",
+    failed: "ההתקנה לא הושלמה. הפרטים נמצאים ביומן השרת.",
+    retry: "נסה שוב",
+    notInstalled: "החבילות של Data Recipes עדיין לא מותקנות.",
+  },
   projectDialog: {
     removeItem: "הסרת {name}",
     create: {

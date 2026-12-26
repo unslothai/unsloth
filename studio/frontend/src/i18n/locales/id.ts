@@ -10141,6 +10141,20 @@ export const id = {
     folderName: "Nama folder",
     confirm: "Gunakan folder ini",
   },
+  recipePackages: {
+    title: "Menyiapkan Data Recipes",
+    body: "Data Recipes memerlukan beberapa paket lagi. Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    preparing: "Menyiapkan...",
+    waiting: "Menunggu instalasi lain selesai...",
+    downloading: "Mengunduh {packages}...",
+    installing: "Menginstal...",
+    failedTitle: "Data Recipes tidak dapat disiapkan",
+    offline: "Unsloth tidak dapat menghubungi server paket. Periksa koneksi internet Anda.",
+    diskFull: "Ruang kosong di disk tidak cukup.",
+    failed: "Instalasi tidak selesai. Detailnya ada di log server.",
+    retry: "Coba lagi",
+    notInstalled: "Paket Data Recipes belum terinstal.",
+  },
   projectDialog: {
     removeItem: "Hapus {name}",
     create: {

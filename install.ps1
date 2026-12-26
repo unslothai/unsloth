@@ -7039,6 +7039,10 @@ exit 0
             }
             throw
         }
+        # Data Recipes is installed on first use: the new environment keeps it when this one had it.
+        if (Get-ChildItem -LiteralPath (Join-Path $candidate "Lib\site-packages") -Filter "data_designer-*.dist-info" -ErrorAction SilentlyContinue) {
+            $env:UNSLOTH_DATA_RECIPES_PREFETCH = "1"
+        }
         # Rename first so uv never builds into an occupied path; clear state before deleting.
         if ($script:StudioNoRollback) {
             $discard = $script:StudioVenvRollbackDir
