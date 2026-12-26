@@ -104,6 +104,34 @@ def test_stacked_experts_are_read_as_one_matrix_each(tmp_path, capsys):
             assert linear[f"{key}.{i}.{name}"].weight.shape == want.shape
 
 
+@pytest.mark.parametrize(
+    "kind, turned",
+    [
+        ("Llama4TextExperts", True),
+        ("Qwen3VLMoeTextExperts", True),
+        ("Qwen3VLMoeTextExperts", False),
+    ],
+)
+@pytest.mark.parametrize("outer, inner", [(8, 5), (8, 4), (6, 6)])
+def test_stacks_with_turned_matrices(tmp_path, kind, turned, outer, inner):
+    gate, up = torch.randn(2, 3, inner, outer)
+    down, key = torch.randn(3, outer, inner), "model.layers.0.mlp.experts"
+    stacks = {f"{key}.gate_up_proj": torch.cat([gate, up], 1), f"{key}.down_proj": down}
+    if turned:
+        stacks = {name: x.mT.contiguous() for name, x in stacks.items()}
+    files = _folder(tmp_path / "m", stacks)
+    assert shards._add_experts(_experts(kind, 3), files) == []
+    got = _read_all(files)
+    assert len(got) == 9
+    for i in range(3):
+        for name, want in (("gate_proj", gate[i]), ("up_proj", up[i]), ("down_proj", down[i])):
+            assert torch.equal(got[f"{key}.{i}.{name}.weight"], want)
+    if not turned:
+        turned_only = _folder(tmp_path / "n", stacks)
+        with pytest.raises(shards.CannotStream, match = "Llama4TextExperts"):
+            shards._add_experts(_experts("Llama4TextExperts", 3), turned_only)
+
+
 def test_only_the_files_of_the_checkpoint_are_read(tmp_path):
     folder = tmp_path / "m"
     old = {"b": torch.ones(1), "old": torch.ones(1)}

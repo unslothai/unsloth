@@ -342,28 +342,28 @@ class _Names:
         return None
 
 
-# Classes checked against llm-compressor's output: the gate's half of `gate_up_proj` comes first.
-_STACKS = (
-    "Gemma4TextExperts",
-    "Qwen4MoeTextExperts",
-    "Qwen4ExpTextExperts",
-    "Qwen3VLMoeTextExperts",
-)
-# The same with every matrix turned: the hidden size is the second dimension.
-_TURNED_STACKS = ("Llama4TextExperts",)
+# Classes checked against llm-compressor's output, and whether the files keep their matrices turned (hidden size first).
+# The gate's half of `gate_up_proj` comes first.
+_STACKS = {
+    "Gemma4TextExperts": (False,),
+    "Llama4TextExperts": (True,),
+    "Qwen3VLMoeTextExperts": (False, True),
+    "Qwen4ExpTextExperts": (False,),
+    "Qwen4MoeTextExperts": (False,),
+}
 
 
 def _unstack(files, names, name, module):
     """Offers expert stacks as one matrix per expert; returns the new prefix, or None without such stacks."""
     both, down = (names.find(f"{name}.{x}") for x in ("gate_up_proj", "down_proj"))
-    turned = type(module).__name__ in _TURNED_STACKS
-    if both is None or down is None or not (turned or type(module).__name__ in _STACKS):
+    if both is None or down is None or f"{both}_bias" in files.shapes:
         return None
     (count, *gate_up), (_, *back) = files.shapes[both], files.shapes[down]
-    if turned:
-        gate_up, back = gate_up[::-1], back[::-1]
-    outer, inner = back
-    if gate_up != [2 * inner, outer] or f"{both}_bias" in files.shapes:
+    for turned in _STACKS.get(type(module).__name__, ()):
+        outer, inner = back[::-1] if turned else back
+        if gate_up == ([outer, 2 * inner] if turned else [2 * inner, outer]):
+            break
+    else:
         return None
     prefix = both.removesuffix(".gate_up_proj")
     halves = {"gate_proj": slice(0, inner), "up_proj": slice(inner, 2 * inner)}
@@ -402,9 +402,7 @@ def _stay_stacks(model, name, module):
     """True if Transformers loads the experts `name` only as stacks: they stay in 16 bits."""
     if type(module).__name__ == "GptOssExperts":
         return True
-    if type(module).__name__ in (*_STACKS, *_TURNED_STACKS) or not hasattr(
-        model, "base_model_prefix"
-    ):
+    if type(module).__name__ in _STACKS or not hasattr(model, "base_model_prefix"):
         return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping  # noqa: F401
@@ -689,7 +687,7 @@ def complete_ignore(model, folder, out):
 
 
 def lost_experts(model, out):
-    """The expert stacks of `model` that nothing in `out` fills: Transformers would leave random numbers in them."""
+    """The expert stacks of `model` that nothing in `out` fills: a loader would leave random numbers in them."""
     keys = [
         entry[0]
         for x in os.listdir(out)
@@ -704,14 +702,21 @@ def lost_experts(model, out):
             if hit is not None:
                 filled.add(new)
                 break
-    return [
-        f"{name}.{param}"
+    lost = [
+        (type(module).__name__, f"{name}.{param}")
         for name, module in expert_stacks(model)
-        # vLLM and Unsloth join these, Transformers alone does not.
-        if type(module).__name__ not in (*_STACKS, *_TURNED_STACKS)
+        if type(module).__name__
+        != "Llama4TextExperts"  # Transformers splits its stacks for these files
         for param, _ in module.named_parameters(recurse = False)
         if f"{name}.{param}" not in filled
     ]
+    if any(kind in _STACKS for kind, _ in lost):
+        print(
+            "Unsloth: vLLM and Unsloth load the experts of this export. Transformers without Unsloth does not: it would fill "
+            "them with random numbers.",
+            flush = True,
+        )
+    return [name for kind, name in lost if kind not in _STACKS]
 
 
 def _write_config(model, files, folder, out, todo, more_ignore):

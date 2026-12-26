@@ -801,10 +801,16 @@ def expert_join_rules(model, conversions, keys) -> list:
     if not any(_EXPERT_KEY.match(key) for key in keys):
         return []
     experts = _fused_experts(model)
-    # transformers joins into F.linear stacks, one expert after another; other layouts are not guessed.
-    if not experts or any(_orientation(module) is not False for _, module in experts):
+    # transformers joins into F.linear stacks, one expert after another; unsloth_zoo keeps those of Qwen3-VL-MoE turned.
+    turned = {_orientation(module) for _, module in experts}
+    if turned not in ({False}, {True}):
         return []
-    from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+    from transformers.core_model_loading import (
+        Concatenate,
+        MergeModulelist,
+        Transpose,
+        WeightConverter,
+    )
 
     rules = []
     for stack, projs in _DEFAULT_ORDER.items():
@@ -816,6 +822,8 @@ def expert_join_rules(model, conversions, keys) -> list:
         operations = [MergeModulelist(dim = 0)]
         if len(projs) > 1:
             operations.append(Concatenate(dim = 1))
+        if True in turned:
+            operations.append(Transpose(1, 2))
         operations.append(_cast_to_the_stack())
         rules.append(
             WeightConverter(
