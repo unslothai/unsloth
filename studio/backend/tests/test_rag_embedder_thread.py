@@ -126,7 +126,7 @@ def test_a_hung_encode_gives_up_and_the_model_is_used_again_once_it_answers(load
         return np.zeros((len(texts), 2), dtype = np.float32)
 
     monkeypatch.setattr(embeddings._model, "encode", encode)
-    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 2.0)
     monkeypatch.setattr(
         embeddings, "_switch_to_llama_fallback", lambda *_a: pytest.fail("changed the embedder")
     )
@@ -136,8 +136,10 @@ def test_a_hung_encode_gives_up_and_the_model_is_used_again_once_it_answers(load
             with pytest.raises(embeddings.EmbedderTimeoutError) as caught:
                 backend.encode([text], model_name = "org/embedder")
             assert caught.value.stopped
+        began = time.monotonic()
         with pytest.raises(embeddings.EmbedderTimeoutError):
             embeddings._on_torch_thread(lambda: ran.append("load"))
+        assert time.monotonic() - began < 2.0, "the wait for one hang is paid once"
     finally:
         release.set()
     out = _on_new_thread(lambda: backend.encode(["next"], model_name = "org/embedder"))
@@ -174,9 +176,9 @@ def test_each_layer_is_a_sign_of_life(monkeypatch, device):
 
     model = _Encoder()
     embeddings._let_forks_wait(model)
-    monkeypatch.setattr(embeddings, "_alive_at", 0.0)
+    monkeypatch.setattr(embeddings, "_alive_at", float("inf"))
     model.forward(torch.zeros(1))
-    assert embeddings._alive_at > 0.0
+    assert embeddings._alive_at < float("inf")
 
 
 def test_an_encode_waits_for_a_load_ahead_of_it(loaded, monkeypatch):

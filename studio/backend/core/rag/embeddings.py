@@ -53,8 +53,8 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
-# Last sign of life of the torch thread; inf during a load, which may take minutes.
-_alive_at = 0.0
+# Last sign of life of a running encode; inf when idle or loading, as a load may take minutes.
+_alive_at = float("inf")
 
 
 def _note_alive() -> None:
@@ -74,7 +74,7 @@ def _run_torch_job(jobs: queue.SimpleQueue) -> None:
     except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
         done.set_exception(exc)
     finally:
-        _note_alive()
+        _alive_at = float("inf")
         del done
 
 
@@ -97,10 +97,9 @@ def _on_torch_thread(fn: Callable, *args):
             )
             _torch_thread.start()
         _torch_jobs.put((done, copy_context(), fn, args))
-    queued_at = time.monotonic()
     try:
         while not wait([done], timeout = 1.0).done:
-            silent = time.monotonic() - max(queued_at, _alive_at)
+            silent = time.monotonic() - _alive_at
             if silent >= config.EMBED_REQUEST_TIMEOUT_S:
                 # The thread is kept: a second one could use the model while the first still does.
                 done.cancel()
