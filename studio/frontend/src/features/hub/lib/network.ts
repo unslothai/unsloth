@@ -320,7 +320,7 @@ export function hubAuthFailure(
 
 const HUB_RATE_LIMITED_RE = /\bstatus 429\b|\bHTTP 429\b|rate.?limit|too many requests/i;
 
-/** What an answered request was refused for: the SDK keeps only its text. */
+/** The SDK keeps only error text, so refusals are matched by message. */
 export function hubResponseFailure(
   error: { message?: string | null },
   origin: string | null = defaultHubOrigin(),
