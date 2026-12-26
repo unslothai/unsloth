@@ -354,16 +354,20 @@ def test_fla_routing_inside_load_leaves_heap_unfrozen(scope, monkeypatch):
     assert not scope._heap_frozen()
 
 
-def _decorators(tree, class_name):
+def _decorators(
+    tree,
+    class_name,
+    method = "from_pretrained",
+):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name == "from_pretrained":
+                if isinstance(item, ast.FunctionDef) and item.name == method:
                     return [
                         d.id if isinstance(d, ast.Name) else ast.unparse(d)
                         for d in item.decorator_list
                     ]
-    raise AssertionError(f"{class_name}.from_pretrained not found")
+    raise AssertionError(f"{class_name}.{method} not found")
 
 
 @pytest.mark.parametrize("class_name", ["FastLanguageModel", "FastModel"])
@@ -373,3 +377,13 @@ def test_from_pretrained_runs_inside_scope(class_name):
     decorators = _decorators(tree, class_name)
     # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.
     assert decorators[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+
+
+@pytest.mark.parametrize(
+    "file_name, class_name", [("llama.py", "FastLlamaModel"), ("vision.py", "FastBaseModel")]
+)
+def test_adapter_setup_runs_inside_scope(file_name, class_name):
+    with open(os.path.join(os.path.dirname(_SCOPE_PATH), file_name), encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    decorators = _decorators(tree, class_name, "get_peft_model")
+    assert decorators[:2] == ["staticmethod", "gc_freeze_during_peft"], decorators
