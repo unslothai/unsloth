@@ -232,6 +232,25 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
     sys.modules.pop("torch", None)
 
 
+@pytest.mark.parametrize(
+    "package, python, named",
+    [("torch", (3, 12), True), ("torch", (3, 13), False), ("scipy", (3, 12), False)],
+)
+def test_refused_torch_names_python_313_only_where_it_helps(
+    windows, monkeypatch, package, python, named
+):
+    file = f"C:\\env\\Lib\\site-packages\\{package}\\lib\\some.dll"
+    error = OSError(22, GERMAN)
+    error.winerror = 4551
+    windows.plan[file] = [error] * 99
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "version_info", (*python, 1, "final", 0))
+        with pytest.raises(OSError, match = "try again in a while") as caught:
+            ctypes.CDLL(file)
+    assert ("environment with Python 3.13" in str(caught.value)) is named
+    assert GERMAN in str(caught.value)
+
+
 @pytest.mark.parametrize("refused", [True, False])
 def test_hf_xet_is_switched_off_only_when_it_cannot_load(windows, monkeypatch, refused):
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
@@ -718,6 +737,71 @@ def test_only_a_cloud_library_of_its_own_waits(windows, monkeypatch, tmp_path, f
     for part in waiting:
         with pytest.raises(ImportError, match = part.rpartition(".")[2]):
             getattr(fs, windows.module._CLOUD_STORAGE[part][1][0])
+
+
+@pytest.mark.parametrize("devel", (False, True))
+@pytest.mark.parametrize("imported_before", (False, True))
+def test_triton_never_starts_the_unsigned_rocm_sdk(
+    windows, monkeypatch, tmp_path, devel, imported_before
+):
+    started = []
+
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        started.append(command)
+        if command[0] == "rocm-sdk":
+            raise _Refused("refused")
+        return b"C:/rocm"
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    amd = tmp_path / "triton" / "backends" / "amd"
+    amd.mkdir(parents = True)
+    for folder in (amd, amd.parent, amd.parent.parent):
+        (folder / "__init__.py").write_text("")
+    (amd / "driver.py").write_text(
+        "import subprocess\n"
+        "def root():\n"
+        "    try:\n"
+        "        return subprocess.check_output(['rocm-sdk', 'path', '--root'], stderr = -3)\n"
+        "    except (subprocess.CalledProcessError, FileNotFoundError):\n"
+        "        return None\n"
+        "ROOT = root() if not __import__('os').environ.get('LATER') else None\n"
+    )
+    for name in ("rocm_sdk", *(("rocm_sdk_devel",) if devel else ())):
+        (tmp_path / f"{name}.py").write_text("")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if imported_before:
+        monkeypatch.setenv("LATER", "1")
+        importlib.import_module("triton.backends.amd.driver")
+        monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: None)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert _load().install() is True
+    driver = importlib.import_module("triton.backends.amd.driver")
+    for name in [each for each in sys.modules if each.partition(".")[0] == "triton"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    assert driver.root() == (b"C:/rocm" if devel else None)
+    assert bool(started) is devel and all(command[0] == sys.executable for command in started)
+
+
+def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeypatch):
+    class _Refused(OSError):
+        winerror = 4551
+
+    def check_output(command, **kwargs):
+        raise _Refused(command[0])
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    windows.module._ask_rocm_sdk_without_its_exe()
+    with pytest.raises(FileNotFoundError):
+        subprocess.check_output(["rocm-sdk", "path", "--root"], stderr = subprocess.DEVNULL)
+    with pytest.raises(_Refused):
+        subprocess.check_output(["rocm-sdk", "version"])
 
 
 def test_both_files_read_the_same_switch():

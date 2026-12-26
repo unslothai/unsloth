@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
 
+from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
@@ -694,7 +695,7 @@ MOSS_BASE_UNCOND_SKIP_END = 0.5
 def moss_is_base_checkpoint(*identities: Optional[str]) -> bool:
     """True when any repo id / folder / filename spells MOSS-Image-Base (separators folded); else the SFT default."""
     for identity in identities:
-        folded = "".join(c for c in str(identity or "").lower() if c.isalnum())
+        folded = "".join(c for c in model_identity(str(identity or "")).lower() if c.isalnum())
         if "mossimagebase" in folded:
             return True
     return False
@@ -799,6 +800,13 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     from core.inference.sd_cpp_backend import _sd_cpp_probe_output
     text = _sd_cpp_probe_output(binary, "--help")
     return text is not None and CPU_MMAP_REPACK_HELP in text
+
+
+def metal_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
+    """Whether a Mac runs ``binary`` with --mmap itself; with no binary, ``to_install`` means the pinned install."""
+    if binary or not to_install:
+        return bool(mac_mmap_flags(binary))
+    return os.environ.get(SD_CPP_MMAP_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def gpu_offload_maps_weights(
@@ -1903,15 +1911,22 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
-    if vae_tile:
-        req["vae_tiling_params"] = {
-            "enabled": True,
-            "tile_size_w": int(vae_tile[0]),
-            "tile_size_h": int(vae_tile[1]),
-        }
-        if vae_tile[2] is not None:
-            req["vae_tiling_params"]["target_overlap"] = float(vae_tile[2])
+    set_request_vae_tile(req, vae_tile)
     return req
+
+
+def set_request_vae_tile(req: dict, tile: Optional[VaeTile]) -> None:
+    """Puts ``tile`` in an img_gen request; None = the tile the server started with."""
+    req.pop("vae_tiling_params", None)
+    if not tile:
+        return
+    req["vae_tiling_params"] = {
+        "enabled": True,
+        "tile_size_w": int(tile[0]),
+        "tile_size_h": int(tile[1]),
+    }
+    if tile[2] is not None:
+        req["vae_tiling_params"]["target_overlap"] = float(tile[2])
 
 
 def sd_cli_output_paths(output_path: str, num_results: int) -> list[str]:

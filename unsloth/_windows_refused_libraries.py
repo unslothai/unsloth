@@ -126,9 +126,16 @@ def _try_again(load, error, package, file):
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
     _still_refused.append(refused)
     text = "msg" if isinstance(error, ImportError) else "strerror"
+    # Measured: torch_cuda.dll 2.14.1+cu130 stays refused on some PCs under Python 3.12; the 3.13 one never was.
+    other = ""
+    if package == "torch" and sys.version_info[:2] == (3, 12):
+        other = (
+            "If it stays blocked, install Unsloth in a new environment with Python 3.13: PyTorch has other files "
+            "for it, and Windows usually allows those. "
+        )
     explained = (
         f"Windows Smart App Control blocked {file} (or a library it loads). This is not a broken install: Windows "
-        f"does not trust this file yet. It may allow it later, so try again in a while. Windows said: "
+        f"does not trust this file yet. It may allow it later, so try again in a while. {other}Windows said: "
         f"{getattr(error, text)}"
     )
     setattr(error, text, explained)
@@ -266,6 +273,32 @@ def _use_signed_triton_helper(build):
     setattr(build, entry, compile_module)
 
 
+def _ask_rocm_sdk_without_its_exe():
+    """Triton expects rocm-sdk to be missing or to fail, never refused: a refusal stops every Triton kernel."""
+    import subprocess
+
+    original = subprocess.check_output
+    if getattr(original, _MARK, False):
+        return
+
+    def check_output(*args, **kwargs):
+        if not args or args[0] != _ROCM_SDK_ROOT:
+            return original(*args, **kwargs)
+        if importlib.util.find_spec("rocm_sdk") is not None:
+            if importlib.util.find_spec("rocm_sdk_devel") is None:
+                raise FileNotFoundError(2, "rocm[devel] is not installed", "rocm-sdk")
+            args = ([sys.executable, "-m", "rocm_sdk", *_ROCM_SDK_ROOT[1:]], *args[1:])
+        try:
+            return original(*args, **kwargs)
+        except OSError as error:
+            if not is_refusal(error):
+                raise
+            raise FileNotFoundError(2, str(error), "rocm-sdk") from error
+
+    setattr(check_output, _MARK, True)
+    subprocess.check_output = check_output
+
+
 def _smart_app_control_is_on():
     """Keep identical to import_fixes.py, which this file cannot import."""
     if sys.platform != "win32":
@@ -325,6 +358,8 @@ def _execute(name, run, module):
     if name == _PYARROW_FS and _smart_app_control_is_on():
         _load_cloud_storage_on_first_use(run, module)
         return
+    if name == _TRITON_AMD:
+        _ask_rocm_sdk_without_its_exe()
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
@@ -358,6 +393,8 @@ def _execute(name, run, module):
 
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 _TRITON_BUILD = "triton.runtime.build"
+_TRITON_AMD = "triton.backends.amd.driver"
+_ROCM_SDK_ROOT = ["rocm-sdk", "path", "--root"]
 _PYARROW_FS = "pyarrow.fs"
 _CLOUD_STORAGE = {
     "pyarrow._azurefs": ("arrow_azure", ("AzureFileSystem",)),
@@ -413,7 +450,7 @@ class _Finder:
         target = None,
     ):
         if not (
-            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _PYARROW_FS)
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _TRITON_AMD, _PYARROW_FS)
             or name.startswith(("transformers.", "trl."))
         ):
             return None
@@ -461,5 +498,7 @@ def install():
         _check_hf_xet(sys.modules[_HUB_RUNTIME])
     if _TRITON_BUILD in sys.modules:
         _use_signed_triton_helper(sys.modules[_TRITON_BUILD])
+    if _TRITON_AMD in sys.modules:
+        _ask_rocm_sdk_without_its_exe()
     sys.meta_path.insert(0, _Finder())
     return True

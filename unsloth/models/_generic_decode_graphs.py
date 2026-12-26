@@ -42,6 +42,7 @@ from ._cache_kwarg import get_cache_kwarg, output_cache
 __all__ = [
     "wanted",
     "plan",
+    "would_replay",
     "ineligible",
     "begin",
     "end",
@@ -255,9 +256,49 @@ class _Segments:
             if kind == "graph":
                 with _BACKEND.device(b):
                     a.replay()
+            elif kind == "call":
+                a()
             else:
                 # Eager cross-card copy: PyTorch orders it after src's stream and before dst's.
                 a.copy_(b)
+
+
+def _record_between_fills(pool, fn, experts):
+    """One graph per stretch between two layers' expert copies (offload_layers, unsloth_zoo.offloaded_experts): which
+    experts a layer needs is known on the host only, so that copy runs eagerly between the replays."""
+    segments, card, opened = _Segments(), _BACKEND.current_device(), []
+
+    def begin():
+        opened.append(_BACKEND.new_graph())
+        _BACKEND.begin_on(opened[-1], pool, card)
+
+    def end():
+        graph = opened.pop()
+        _BACKEND.end_on(graph)
+        segments.parts.append(("graph", graph, card))
+
+    def cut(fill):
+        end()
+        fill()
+        segments.parts.append(("call", fill, None))
+        begin()
+
+    experts.cut = cut
+    try:
+        begin()
+        out = fn()
+        end()
+    except BaseException:
+        # End the invalidated capture, but report what broke it, not the capture_end error.
+        if opened and _BACKEND.capturing():
+            try:
+                _BACKEND.end_on(opened.pop())
+            except Exception:
+                pass
+        raise
+    finally:
+        experts.cut = None
+    return segments, out
 
 
 _RECORDING = threading.Lock()
@@ -648,6 +689,21 @@ def plan(model, args, kwargs, input_ids):
     return "graph"
 
 
+def would_replay(model, args, kwargs, input_ids):
+    """Whether plan() would pick graphs once the call decodes over a static cache; keeps no state, drops nothing."""
+    if not wanted(model):
+        return False
+    try:
+        prompt = _decoder_prompt(kwargs) if _encoder_decoder(model) else int(input_ids.shape[1])
+        rows = G.decode_batch(
+            int(input_ids.shape[0]), kwargs, getattr(model, "generation_config", None)
+        )
+    except Exception:
+        return False
+    max_len = _plan_len(model, args, kwargs)
+    return rows <= MAX_BSZ and bool(max_len) and max_len - prompt - 1 >= G.CAPTURE_MIN_STEPS
+
+
 def ineligible(model):
     """Dynamic cache or compiled decode runs eager and drops any kept graph."""
     state = model.__dict__.get(_ATTR)
@@ -831,6 +887,7 @@ class _State:
         self.graphs = collections.OrderedDict()
         self.pool = None
         self.others = ()
+        self.experts = None
         self.mempools = {}
         self.side = {}
         self.fp_reason = None
@@ -2090,16 +2147,27 @@ def _multidevice_reason(model, devices):
     return None
 
 
+def _refreshed_lora_casts(module):
+    """A 4-bit LoRA layer's step reads 16-bit copies of its adapters (kernels.utils._fast_lora_weights), not the
+    parameters: brings them up to date in place and returns their addresses."""
+    from ..kernels import utils as K
+
+    out = []
+    lora_A, lora_B = (module._modules.get(name) for name in ("lora_A", "lora_B"))
+    if type(lora_A) is not torch.nn.ModuleDict or type(lora_B) is not torch.nn.ModuleDict:
+        return out
+    for name, part in lora_A.items():
+        A = getattr(part, "weight", None)
+        cast = getattr(A, "_fast_lora", None)
+        if cast is not None and name in lora_B:
+            A, B = K._fast_lora_weights(A, lora_B[name].weight, cast[1].dtype)
+            out.append((A.data_ptr(), B.data_ptr()))
+    return out
+
+
 def _fingerprint(model, state = None):
     """Keys graphs by parameter address, dtype, shape, quant state and adapter state; None for
     non-CUDA, offload or other hooks; state gets the other cards and refusal"""
-    from ._decode_promote import caches_experts
-
-    if caches_experts(model):
-        # Each step copies the experts it is routed to: host work a replay would skip.
-        if state is not None:
-            state.fp_reason = "offload_layers reads routed experts per step"
-        return None
     items = []
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
@@ -2145,6 +2213,11 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+            items.extend(_refreshed_lora_casts(module))
+        for name in ("_unsloth_fp8_lora", "_unsloth_gguf_int8_codes"):
+            codes = module.__dict__.get(name)
+            if codes is not None:
+                items.append(G._quant_ident(codes))
         # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
         base = module
         while "base_layer" in base._modules:
@@ -2154,10 +2227,7 @@ def _fingerprint(model, state = None):
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
-            absmax = getattr(quant_state, "absmax", None)
-            items.append(
-                (id(quant_state), absmax.data_ptr() if isinstance(absmax, torch.Tensor) else None)
-            )
+            items.append((id(quant_state), G._quant_ident(quant_state)))
     adapters = G._adapter_state(model)
     if adapters is None:
         if state is not None:
@@ -2165,6 +2235,10 @@ def _fingerprint(model, state = None):
         return None
     items.extend(adapters)
     items.append(G.WEIGHTS_EPOCH)
+    from ._decode_promote import cached_experts
+
+    # Its stacks can come back at the same addresses, but a kept graph copies through the reader it was captured with.
+    items.append(getattr(cached_experts(model), "serial", None))
     return tuple(items)
 
 
@@ -2592,6 +2666,18 @@ def decode_step(
         with _BACKEND.device(index):
             return decode_step(model, forward, kwargs, eager_regions)
 
+    from ._decode_promote import cached_experts, streams_layers
+
+    experts = state.experts = cached_experts(model)
+    if experts is None and streams_layers(model):
+        # A recording cannot hold the copies: do not try, and do not ask again in this call.
+        state.call_eager = "offload_layers streams layers from host RAM in this step"
+        return _refusal(state, state.call_eager)
+    if experts is not None and not hasattr(experts, "cut"):
+        return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
+    if experts is not None and experts.many(int(ids.shape[0])):
+        return _refusal(state, "offload_layers streams whole expert stacks in this step")
+
     from ..kernels import utils as K
 
     if state.recheck or state.optimizer_steps != K._OPTIMIZER_STEPS:
@@ -2608,6 +2694,8 @@ def decode_step(
         state.optimizer_steps = K._OPTIMIZER_STEPS
     elif state.fingerprint is None:
         return _refusal(state, state.fp_reason or "not one CUDA device / adapters")
+    if experts is not None and state.others:  # known from the fingerprint
+        return _refusal(state, "offload_layers copies experts on several cards")
 
     kwargs = _host_embeds(
         model,
@@ -2877,7 +2965,11 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             try:
                 # A growable cache never grows inside a capture (its host counter is past the step here).
                 with KV.frozen():
-                    if side:
+                    if state.experts is not None:
+                        graph, static_outputs = _record_between_fills(
+                            state.pool, lambda: forward(**static_kwargs), state.experts
+                        )
+                    elif side:
                         graph, static_outputs = _BACKEND.record(
                             state.pool,
                             lambda: forward(**static_kwargs),

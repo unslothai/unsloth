@@ -6,6 +6,7 @@ for templates that reject them; shared native fallback for transformers and MLX.
 
 import contextlib
 import copy
+import ctypes
 import functools
 import hashlib
 import inspect
@@ -14,6 +15,7 @@ import operator
 import logging
 import re
 import string
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -305,7 +307,51 @@ def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
     environment.globals.update(
         raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
     )
+    # 9 ** (9 ** 9) is one C call that holds the GIL, so no deadline can stop it.
+    environment.intercepted_binops = frozenset({"**"})
+    environment.binop_table["**"] = _bounded_power
     return environment.from_string(template)
+
+
+def _bounded_power(base, exponent):
+    if abs(base) > 2**64 or abs(exponent) > 64:
+        raise ValueError("power too large for a chat template")
+    return base**exponent
+
+
+class _ProbeExpired(BaseException):
+    pass
+
+
+def render_template_probe(
+    template: str,
+    timeout: float = 3.0,
+    **context,
+) -> str:
+    """Render an untrusted template, raising TimeoutError once ``timeout`` passes: a loop in it must
+    not hold up a load."""
+    result: dict = {}
+
+    def run():
+        try:
+            compiled = compile_runtime_chat_template(template, trim_blocks = True)
+            result["text"] = compiled.render(**context)
+        except _ProbeExpired:
+            pass
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target = run, name = "chat-template-probe", daemon = True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(worker.ident), ctypes.py_object(_ProbeExpired)
+        )
+        raise TimeoutError("the chat template did not finish rendering")
+    if "error" in result:
+        raise result["error"]
+    return result["text"]
 
 
 @functools.lru_cache(maxsize = 1)
@@ -1372,9 +1418,9 @@ def renderer_reasoning_flags(target) -> Optional[dict]:
     dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
     if kept is not None and dropped is not None and kept != dropped:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = (
-            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
-        )
+        flags["preserve_thinking_default"] = True
+        if render(_RENDERER_PROBE_HISTORY, enable_thinking = True) != kept:
+            flags["adds_earlier_thoughts"] = True
     return flags
 
 
@@ -3216,6 +3262,16 @@ def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
     return out
 
 
+def _with_parted_users(messages: list) -> list:
+    """A short reply between a tool result and a user turn, and two user turns in a row as one."""
+    out: list = []
+    for message in messages:
+        if message.get("role") == "user" and out and out[-1].get("role") == "tool":
+            out.append({"role": "assistant", "content": "I have the result."})
+        out.append(message)
+    return coalesce_consecutive_user_turns(out, join_text_seam = True)
+
+
 @functools.lru_cache(maxsize = 256)
 def _template_takes(template: str, turns: tuple) -> Optional[bool]:
     """None when ``template`` refuses the turns, else whether it shows the text beside every call."""
@@ -3244,9 +3300,14 @@ def _template_takes(template: str, turns: tuple) -> Optional[bool]:
     return None
 
 
+_BEFORE_A_USER_TURN = {
+    ("tool", "user"): (("user", None), ("assistant", 1), ("tool", None), ("user", None)),
+    ("user", "user"): (("user", None), ("user", None)),
+}
+
+
 def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
-    """The turns as ``template`` wants them. Replies in a row and a reply at the start, as in an imported
-    chat, change only where it refuses them, so no other prompt does."""
+    """Changes the turns only where ``template`` refuses them, so other chats pass unchanged."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
     from utils.current_date_prompt_settings import date_as_own_turns
 
@@ -3254,7 +3315,12 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
     if not isinstance(template, str) or not all(isinstance(m, dict) for m in messages):
         return messages
     joined = _with_joined_replies(messages)
-    if len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
+    refused = any(
+        _template_takes(template, turns) is None
+        for pair, turns in _BEFORE_A_USER_TURN.items()
+        if pair in {(a.get("role"), b.get("role")) for a, b in zip(messages, messages[1:])}
+    )
+    if not refused and len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
         return messages
 
     def takes(chat):
@@ -3269,10 +3335,14 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
 
     if takes(messages) is not None:
         return messages
-    if takes(joined):
-        return joined
     parted = _with_joined_replies(messages, into_calls = False)
-    return next((chat for chat in (parted, joined) if takes(chat) is not None), messages)
+    for whole, split in ((joined, parted), map(_with_parted_users, (joined, parted))):
+        if takes(whole):
+            return whole
+        chat = next((chat for chat in (split, whole) if takes(chat) is not None), None)
+        if chat is not None:
+            return chat
+    return messages
 
 
 def messages_with_attached_image(

@@ -138,6 +138,11 @@ _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {
 _published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_kept_thoughts: dict[tuple[str, str, str], bool] = {}
+_thought_questions: dict[tuple[str, str, str], asyncio.Task] = {}
+# After a failure a server is left alone: a minute, twice as long each time, at most 15 minutes.
+_thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
+_THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
 ] = {}
@@ -1025,6 +1030,7 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
         "default_effort": "none"
         if off and default == off
         else default or flags["reasoning_effort_default"],
+        "preserve_thinking_default": flags["preserve_thinking_default"],
     }
 
 
@@ -1618,10 +1624,11 @@ def safe_fetch_remote_image_sync(
         _read_capped_body,
         _resolve_with_budget,
         _SNIHTTPSHandler,
+        _user_agent_for,
         _USER_AGENTS,
     )
 
-    # Image hosts refuse requests without a User-Agent (Wikimedia 403s); pick once, as _fetch_url_raw.
+    # Image hosts refuse requests without a User-Agent; pick once, as _fetch_url_raw.
     user_agent = random.choice(_USER_AGENTS)
     if deadline is None:
         deadline = time.monotonic() + _REMOTE_IMAGE_FETCH_DEADLINE_S
@@ -1702,7 +1709,7 @@ def safe_fetch_remote_image_sync(
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(
             pinned_url,
-            headers = {"Host": authority, "User-Agent": user_agent},
+            headers = {"Host": authority, "User-Agent": _user_agent_for(current_host, user_agent)},
             method = "GET",
         )
 
@@ -1855,6 +1862,17 @@ def _stamp_server_tool_marker(payload: dict[str, Any]) -> None:
         args = {}
         payload["arguments"] = args
     args["_server_tool"] = True
+
+
+def _tool_event_line(chunk_id: str, payload: dict[str, Any]) -> str:
+    _stamp_server_tool_marker(payload)
+    chunk = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+        "_toolEvent": payload,
+    }
+    return f"data: {_json.dumps(chunk)}"
 
 
 def _build_kimi_tool_end(
@@ -2154,6 +2172,7 @@ class ExternalProviderClient:
             else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
+        self.earlier_thoughts_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2167,6 +2186,12 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        # ``ask_ahead``: requests already sent, by URL, what ends as each is answered, and the questions it
+        # could not connect for, whose answer the turn takes once instead of dialling again.
+        self._asking_ahead = False
+        self._sent_ahead: dict[str, asyncio.Task] = {}
+        self._answers_ahead: list[asyncio.Future] = []
+        self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = _STREAM_STALL_TIMEOUT_S)
@@ -2546,6 +2571,8 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        if self.earlier_thoughts_left:
+            preserve_thinking = False
         if preserve_thinking is not None and (
             self.provider_type in ("llama_cpp", "vllm")
             or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
@@ -2759,21 +2786,9 @@ class ExternalProviderClient:
                 web_search_tool_started = False
                 web_search_tool_ended = False
 
-                def _emit_synthetic_tool_event(payload: dict[str, Any]) -> str:
-                    _stamp_server_tool_marker(payload)
-                    chunk = {
-                        "id": f"chatcmpl-{self.provider_type}-synthetic",
-                        "object": "chat.completion.chunk",
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {},
-                                "finish_reason": None,
-                            }
-                        ],
-                        "_toolEvent": payload,
-                    }
-                    return f"data: {_json.dumps(chunk)}"
+                _emit_synthetic_tool_event = functools.partial(
+                    _tool_event_line, f"chatcmpl-{self.provider_type}-synthetic"
+                )
 
                 def _record_or_url_citation(payload: Any) -> None:
                     if not isinstance(payload, dict):
@@ -2976,15 +2991,7 @@ class ExternalProviderClient:
         tool_call_id = "kimi_web_search"
         synthetic_id = f"chatcmpl-{self.provider_type}-synthetic"
 
-        def _synthetic_chunk(payload: dict[str, Any]) -> str:
-            _stamp_server_tool_marker(payload)
-            chunk = {
-                "id": synthetic_id,
-                "object": "chat.completion.chunk",
-                "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
-                "_toolEvent": payload,
-            }
-            return f"data: {_json.dumps(chunk)}"
+        _synthetic_chunk = functools.partial(_tool_event_line, synthetic_id)
 
         logger.info(
             "Kimi $web_search round-trip starting (model=%s, url=%s)",
@@ -4030,21 +4037,7 @@ class ExternalProviderClient:
                         }
                     )
 
-                def _emit_tool_event(payload: dict[str, Any]) -> str:
-                    _stamp_server_tool_marker(payload)
-                    chunk = {
-                        "id": completion_id,
-                        "object": "chat.completion.chunk",
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {},
-                                "finish_reason": None,
-                            }
-                        ],
-                        "_toolEvent": payload,
-                    }
-                    return f"data: {_json.dumps(chunk)}"
+                _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
                 def _format_web_search_results(results: list[Any] | dict[str, Any]) -> str:
                     if isinstance(results, dict):
@@ -5630,21 +5623,7 @@ class ExternalProviderClient:
             is_image_model,
         )
 
-        def _emit_tool_event(payload: dict[str, Any]) -> str:
-            _stamp_server_tool_marker(payload)
-            chunk = {
-                "id": completion_id,
-                "object": "chat.completion.chunk",
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": None,
-                    }
-                ],
-                "_toolEvent": payload,
-            }
-            return f"data: {_json.dumps(chunk)}"
+        _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
         def _text_chunk(
             text: str,
@@ -6990,21 +6969,7 @@ class ExternalProviderClient:
                             force = True
                         )
 
-                    def _emit_tool_event(payload: dict[str, Any]) -> str:
-                        _stamp_server_tool_marker(payload)
-                        chunk = {
-                            "id": completion_id,
-                            "object": "chat.completion.chunk",
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {},
-                                    "finish_reason": None,
-                                }
-                            ],
-                            "_toolEvent": payload,
-                        }
-                        return f"data: {_json.dumps(chunk)}"
+                    _emit_tool_event = functools.partial(_tool_event_line, completion_id)
 
                     def _format_shell_output(output: Any) -> str:
                         """Render `shell_call_output.output` (stdout/stderr/outcome per entry) as
@@ -8113,7 +8078,7 @@ class ExternalProviderClient:
             return models
 
     async def _models_payload(self, timeout: Any) -> tuple[Any, list[dict[str, Any]]]:
-        response = await _client().get(
+        response = await self._ask(
             _append_provider_path(self.base_url, "/models"),
             # Anthropic pages 20 models and native Gemini 50 by default; both cap a page at 1000. A Gemini
             # connection through a proxy gets no native parameter it may reject.
@@ -8126,7 +8091,6 @@ class ExternalProviderClient:
                 == "generativelanguage.googleapis.com"
                 else None
             ),
-            headers = self._auth_headers(),
             timeout = timeout,
         )
         response.raise_for_status()
@@ -8187,7 +8151,7 @@ class ExternalProviderClient:
         response = await _client().get(
             _native_server_path(self.base_url, "/api/v1/models"),
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         response.raise_for_status()
         body = response.json()
@@ -8213,6 +8177,7 @@ class ExternalProviderClient:
         return await self._read_ollama_loaded_window(model)
 
     async def _read_served_window(self, model: str) -> Optional[int]:
+        # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
@@ -8238,6 +8203,9 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and self._sent_ahead:
+            # A second read reuses the kept connection: on a server with one thread a new one waits behind it.
+            await asyncio.wait(self._sent_ahead.values(), timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
         if window is not None:
@@ -8254,7 +8222,7 @@ class ExternalProviderClient:
             f"{self.base_url.removesuffix('/v1')}/props",
             params = {"model": entry_id if isinstance(entry_id, str) else model},
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         props.raise_for_status()
         body = props.json()
@@ -8290,6 +8258,129 @@ class ExternalProviderClient:
         _served_versions[key] = (now + _SERVED_WINDOW_TTL_S, full)
         return full
 
+    async def ask_ahead(self, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
+        """Send a custom server this turn's questions at once, then take the answers in the usual order.
+
+        Name only what the turn asks anyway: a cached window or engine changes the chat body.
+        """
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+
+        def unknown(cache: dict, key: tuple) -> bool:
+            return key not in cache or cache[key][0] <= now
+
+        ollama = ollama and unknown(_served_ollama, key[1:3])
+        engine = engine and unknown(_served_engines, key[1:])
+        window = (window or (engine and unknown(_served_owners, key))) and unknown(
+            _served_windows, key
+        )
+        if ollama + window + engine < 2:
+            return
+        sends = [(_native_server_path(self.base_url, "/api/version"), None)] if ollama else []
+        sends += [(_append_provider_path(self.base_url, "/models"), None)] if window else []
+        *sends, (kept_url, kept_params) = sends + (self._engine_questions(model) if engine else [])
+        self._asking_ahead, self._refused_ahead = True, set()
+        ahead = self._sent_ahead = {
+            url: asyncio.create_task(self._get(url, params, None, close = True))
+            for url, params in sends
+        }
+        others = list(ahead.values())
+        kept_answered = asyncio.get_running_loop().create_future()
+        self._answers_ahead = [*others, kept_answered]
+
+        async def kept() -> httpx.Response:
+            # Its connection stays open for the chat. Idle, it blocks a server with one thread, so it goes
+            # last, and is given up when the others still wait after its answer.
+            await asyncio.wait(others, timeout = 0.025)
+            http = _client()
+            request = http.build_request(
+                "GET", kept_url, params = kept_params, headers = self._auth_headers(), timeout = None
+            )
+            response = await http.send(request, stream = True)
+            kept_answered.set_result(None)
+            try:
+                _, waiting = await asyncio.wait(others, timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
+                if not waiting:
+                    await response.aread()
+                    return response
+            finally:
+                await response.aclose()
+            return await self._get(kept_url, kept_params, None, close = True)
+
+        ahead[kept_url] = asyncio.create_task(kept())
+        try:
+            for wanted, step in (
+                (ollama, self.serves_ollama),
+                (window, functools.partial(self.served_context_window, model)),
+                (engine, functools.partial(self.served_engine, model)),
+            ):
+                # An unexpected error is raised by the step that asks again, as before.
+                with contextlib.suppress(Exception):
+                    if wanted:
+                        await step()
+        finally:
+            self._asking_ahead, self._sent_ahead, self._answers_ahead = False, {}, []
+            for request in ahead.values():
+                request.cancel()
+            await asyncio.gather(*ahead.values(), return_exceptions = True)
+
+    async def _get(
+        self,
+        url: str,
+        params: Any,
+        timeout: Any,
+        close: bool = False,
+    ) -> httpx.Response:
+        headers = self._auth_headers()
+        if close:
+            headers = {**headers, "Connection": "close"}
+        return await _client().get(url, params = params, headers = headers, timeout = timeout)
+
+    async def _ask(
+        self,
+        url: str,
+        params: Any = None,
+        timeout: Any = None,
+    ) -> httpx.Response:
+        """GET an answer about the server, or wait for the request ``ask_ahead`` already sent."""
+        sent = self._sent_ahead.get(url)
+        if sent is None:
+            return await self._get(url, params, timeout or _SERVED_WINDOW_TIMEOUT_S)
+        try:
+            return await self._in_time(sent)
+        except asyncio.TimeoutError as exc:
+            raise httpx.ReadTimeout("The server did not answer in time") from exc
+
+    async def _in_time(self, read: Any) -> Any:
+        """Await ``read`` within the usual limit, counted again from every answer to another question:
+        a server that takes one request at a time may answer those first."""
+        read = asyncio.ensure_future(read)
+        try:
+            while not read.done():
+                others = {answer for answer in self._answers_ahead if not answer.done()}
+                answered, _ = await asyncio.wait(
+                    {read, *others},
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                    return_when = asyncio.FIRST_COMPLETED,
+                )
+                if not answered:
+                    raise asyncio.TimeoutError
+            return read.result()
+        finally:
+            read.cancel()
+            await asyncio.gather(read, return_exceptions = True)
+
+    def _note_refused(self, question: str) -> None:
+        if self._asking_ahead:
+            self._refused_ahead.add(question)
+
+    def _was_refused_ahead(self, question: str) -> bool:
+        if question not in self._refused_ahead:
+            return False
+        if not self._asking_ahead:
+            self._refused_ahead.discard(question)
+        return True
+
     def _known_served_window(self, model: str) -> Optional[int]:
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_windows.get(key)
@@ -8322,15 +8413,16 @@ class ExternalProviderClient:
         cached = _served_windows.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("window"):
+            return _ollama_last_windows.get(key)
         window, failed = None, False
         try:
             # both reads share one deadline because the first token waits for them.
-            window = await asyncio.wait_for(
-                self._read_served_window(model), timeout = _SERVED_WINDOW_TIMEOUT_S
-            )
+            window = await self._in_time(self._read_served_window(model))
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
+            self._note_refused("window")
             return _ollama_last_windows.get(key)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
@@ -8441,6 +8533,16 @@ class ExternalProviderClient:
             )
         )
 
+    def _engine_questions(self, model: str) -> list[tuple[str, Optional[dict[str, str]]]]:
+        from core.inference.engine_specs import SERVER_ENGINES
+
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        return [
+            (root + path, {"model": model} if path == "/props" else None)
+            for path in sorted(paths | {"/props"})
+        ]
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
@@ -8453,29 +8555,25 @@ class ExternalProviderClient:
             self._engine = SERVER_ENGINES.get(cached[1])
             self._served_as = cached[3]
             return self._engine, cached[2]
-        root = self.base_url.removesuffix("/v1")
-        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
-        urls = {path: root + path for path in sorted(paths | {"/props"})}
+        if self._was_refused_ahead("engine"):
+            return None, None
+        questions = self._engine_questions(model)
 
-        async def probe(path: str, url: str):
-            response = await _client().get(
-                url,
-                params = {"model": model} if path == "/props" else None,
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+        async def probe(url: str, params: Optional[dict[str, str]]):
+            response = await self._ask(url, params)
             return response.json() if response.status_code == 200 else None
 
         *results, owner = await asyncio.gather(
-            *(probe(path, url) for path, url in urls.items()),
+            *(probe(url, params) for url, params in questions),
             self._served_owner(model),
             return_exceptions = True,
         )
         if any(isinstance(result, httpx.ConnectError) for result in results):
+            self._note_refused("engine")
             return None, None
         bodies = {
-            path: result
-            for path, result in zip(urls, results)
+            url.removeprefix(self.base_url.removesuffix("/v1")): result
+            for (url, _), result in zip(questions, results)
             if result is not None and not isinstance(result, BaseException)
         }
         engine = identify(
@@ -8553,7 +8651,87 @@ class ExternalProviderClient:
             _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
 
+    async def _thought_capabilities(self) -> list[dict[str, Any]]:
+        """Whether earlier thoughts reach the prompt, by token count: these servers hide their template."""
+        ids = [model["id"] for model in await self.list_models() if model.get("id")]
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a", "reasoning_content": " one" * _THOUGHT_WORDS},
+            {"role": "user", "content": "q"},
+        ]
+        controls = {"enable_thinking": True, "preserve_thinking": True}
+        if self.provider_type == "vllm":
+            from utils.hf_endpoint import is_loopback_host, is_private_host
+
+            url = urlsplit(self.base_url)
+            host = url.hostname
+            if len(ids) != 1 or (
+                # A rented server may bill the request; its key can also sit in a header or the address.
+                (self.api_key or self.extra_headers or url.query or url.password)
+                and not (is_loopback_host(host) or is_private_host(host))
+            ):
+                return []
+            key = (self.base_url, self._credential_digest(), ids[0])
+            # Not /tokenize: vLLM leaves the thoughts out of that prompt, unlike out of a chat's.
+            path = "/chat/completions"
+            body = {
+                "model": ids[0],
+                "messages": _vllm_reasoning_turns(messages),
+                "chat_template_kwargs": controls,
+                "max_tokens": 1,
+            }
+        else:
+            key, path = None, "/chat/count_tokens"
+            body = {"messages": messages, "breakdown": True, **controls}
+        if key not in _kept_thoughts:
+
+            async def ask() -> tuple[str, int]:
+                response = await _client().post(
+                    _append_provider_path(self.base_url, path),
+                    json = body,
+                    headers = self._auth_headers(),
+                    timeout = 120.0,
+                )
+                response.raise_for_status()
+                answer = response.json()
+                if key is None:
+                    tokens = (answer.get("breakdown") or {}).get("messages")
+                else:
+                    tokens = (answer.get("usage") or {}).get("prompt_tokens")
+                if not _positive_int(tokens):
+                    raise ValueError("The answer does not say how long the prompt became")
+                return str(answer.get("model") or ""), tokens
+
+            def answered(task) -> None:
+                _thought_questions.pop(asked, None)
+                if task.cancelled() or task.exception() is None:
+                    _thought_pauses.pop(asked, None)
+                else:
+                    pause = min(2 * _thought_pauses.get(asked, (0, 30.0))[1], 900.0)
+                    _thought_pauses[asked] = time.monotonic() + pause, pause
+
+            asked = key or (self.base_url, self._credential_digest(), "")
+            question = _thought_questions.get(asked)
+            if question is None:
+                if time.monotonic() < _thought_pauses.get(asked, (0.0, 0.0))[0]:
+                    return []
+                question = _thought_questions[asked] = asyncio.create_task(ask())
+                question.add_done_callback(answered)
+            loaded, tokens = await asyncio.shield(question)
+            if key is None:
+                # It counts with whatever is loaded; the quant behind the colon shares the template.
+                loaded = loaded.lower().split(":")[0]
+                ids = [model for model in ids if model.lower().split(":")[0] == loaded]
+            kept = tokens >= _THOUGHT_WORDS
+            if key is not None:
+                _kept_thoughts[key] = kept
+        else:
+            kept = _kept_thoughts[key]
+        return [{"id": model, "reasoning": {"preserve_thinking_default": kept}} for model in ids]
+
     async def served_model_capabilities(self) -> list[dict[str, Any]]:
+        if self.provider_type != "llama_cpp":
+            return await self._thought_capabilities()
         capabilities = []
         for model in _resident_model_ids(await self.list_models()):
             template = await self.served_chat_template(model, autoload = False)
@@ -8567,16 +8745,15 @@ class ExternalProviderClient:
         cached = _served_ollama.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        if self._was_refused_ahead("ollama"):
+            return False
         found = False
         try:
-            response = await _client().get(
-                _native_server_path(self.base_url, "/api/version"),
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+            response = await self._ask(_native_server_path(self.base_url, "/api/version"))
             body = response.json() if response.status_code == 200 else None
             found = isinstance(body, dict) and isinstance(body.get("version"), str)
         except httpx.ConnectError:
+            self._note_refused("ollama")
             return False
         except (httpx.HTTPError, ValueError) as exc:
             logger.info("No Ollama version from %s: %s", self.base_url, type(exc).__name__)

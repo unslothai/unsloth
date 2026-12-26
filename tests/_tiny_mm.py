@@ -94,7 +94,7 @@ def _qwen3_5_config(layers):
         linear_key_head_dim = 8,
         linear_value_head_dim = 8,
         linear_conv_kernel_dim = 4,
-        layer_types = (["linear_attention"] * 3 + ["full_attention"]) * (layers // 4),
+        layer_types = ((["linear_attention"] * 3 + ["full_attention"]) * layers)[-layers:],
         tie_word_embeddings = True,
         pad_token_id = 0,
     )
@@ -109,6 +109,69 @@ def _qwen3_5_config(layers):
         spatial_merge_size = 2,
     )
     return Qwen3_5Config(
+        text_config = text,
+        vision_config = vision,
+        vision_start_token_id = 122,
+        vision_end_token_id = 123,
+        **MEDIA_TOKENS,
+    )
+
+
+def _qwen4_config(layers, name):
+    """An n-gram table layer first, then linear attention and one attention layer whose indexer budget is 8 tokens."""
+    import transformers
+
+    text = dict(
+        vocab_size = VOCAB,
+        hidden_size = 64,
+        num_hidden_layers = layers,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        linear_num_key_heads = 2,
+        linear_num_value_heads = 4,
+        linear_key_head_dim = 8,
+        linear_value_head_dim = 8,
+        linear_conv_kernel_dim = 4,
+        layer_types = ["linear_attention"] * (layers - 1) + ["full_attention"],
+        num_experts = 4,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = 32,
+        shared_expert_intermediate_size = 32,
+        hc_count = 2,
+        hc_lowrank = 8,
+        indexer_budget = 8,
+        indexer_compress_ratio = 4,
+        indexer_head_dim = 16,
+        indexer_kv_heads = 1,
+        indexer_n_heads = 2,
+        ple_layer_ids = [1],
+        ple_embed_dim = 64,
+        heads_per_ngram = 8,
+        ngram_size = 3,
+        ngram_vocab_size_base = 509,
+        split_ngram_parts = 2,
+        make_ngram_vocab_size_divisible_by = 8,
+        ple_conv_kernel_size = 4,
+        mtp_num_hidden_layers = 0,
+        max_position_embeddings = 512,
+        router_aux_loss_coef = 0.0,
+        tie_word_embeddings = False,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        pad_token_id = 0,
+    )
+    vision = dict(
+        depth = 1,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_heads = 2,
+        out_hidden_size = 64,
+        patch_size = 4,
+        temporal_patch_size = 2,
+        spatial_merge_size = 2,
+    )
+    return getattr(transformers, name + "Config")(
         text_config = text,
         vision_config = vision,
         vision_start_token_id = 122,
@@ -170,15 +233,51 @@ def _gemma3_config(layers):
     )
 
 
+def _qwen3_vl_config(layers):
+    from transformers import Qwen3VLConfig
+
+    text = dict(
+        vocab_size = VOCAB,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = layers,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        rope_scaling = dict(rope_type = "default", mrope_section = [2, 1, 1], mrope_interleaved = True),
+        pad_token_id = 0,
+    )
+    vision = dict(
+        depth = 1,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_heads = 2,
+        out_hidden_size = 32,
+        patch_size = 4,
+        deepstack_visual_indexes = [0],
+        num_position_embeddings = 16,
+    )
+    return Qwen3VLConfig(
+        text_config = text,
+        vision_config = vision,
+        vision_start_token_id = 122,
+        vision_end_token_id = 123,
+        **MEDIA_TOKENS,
+    )
+
+
 def config_for(arch, layers = 4):
     if arch.startswith("gemma4") and arch != "gemma4_unified":
         layers = 6 if arch == "gemma4_e2b" else layers
         return _gemma4_config(layers, arch == "gemma4_e2b", arch == "gemma4_moe", 1)
+    if arch in ("qwen4_moe", "qwen4_exp"):
+        return _qwen4_config(layers, "Qwen4Moe" if arch == "qwen4_moe" else "Qwen4Exp")
     return {
         "gemma3": _gemma3_config,
         "qwen3_5": _qwen3_5_config,
         "gemma4_unified": _gemma4_unified_config,
         "muse_glimmer": _muse_glimmer_config,
+        "qwen3_vl": _qwen3_vl_config,
     }[arch](layers)
 
 

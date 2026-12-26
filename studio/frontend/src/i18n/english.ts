@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The live English catalog. It starts with the strings the first screen can render
-// (en/startup.ts); en/surfaces.ts adds the rest when a module that uses them loads. Imports
-// keep their .ts extension so node tests can load key modules that pull in en/surfaces.ts.
+// Node tests need .ts import extensions.
 
 import { enStartup } from "./en/startup.ts";
 import type { MessageTree } from "./types.ts";
 
 type MutableTree = { [key: string]: string | MutableTree };
 
-/** Deep merge for disjoint catalog parts; a leaf defined in both is a bug, so it throws. */
 export function mergeMessageTrees<A extends MessageTree, B extends MessageTree>(
   base: A,
   extra: B,
@@ -31,8 +28,7 @@ export function mergeMessageTrees<A extends MessageTree, B extends MessageTree>(
   return out as A & B;
 }
 
-// Read on first use, not at module scope, so an import cycle can never see it uninitialized.
-// A part queues on import and merges on the next read; a collision throws on every read.
+// Lazy because of import cycles.
 let current: MessageTree | undefined;
 const pending: MessageTree[] = [];
 const added = new Set<MessageTree>();

@@ -503,6 +503,10 @@ class DecodeSession:
             return int(release_kept("the video decode ran out of memory") > 0)
         if self.freed or pipe is None or getattr(self.device, "type", None) != "cuda":
             return 0
+        from .rocm_card_room import ram_is_limited
+
+        if ram_is_limited():
+            return 0  # the weights would take the RAM that the limit keeps free
         self.freed = True
         released = 0
         # Captured graphs pin their pool and the weights' addresses: drop them before any weight moves (the image and
@@ -1131,6 +1135,11 @@ def install(
 
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
+            from .rocm_card_room import ram_is_limited
+
+            if ram_is_limited() and (z.dim() == 4 or z.shape[2] == 1):  # a picture
+                # The steps leave PyTorch's cache cut up, and under this limit a 4.5 GiB block did not fit beside it.
+                _empty_cache(_device_of(z))
             tiled_now = bool(getattr(vae, "use_tiling", False))
             one_tile = _one_tile(vae, z)
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)

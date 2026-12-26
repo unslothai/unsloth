@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { cjk } from "@/lib/cjk-emphasis";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { markdownPluginNeeds } from "@/lib/markdown-plugins";
 import { openLink } from "@/lib/open-link";
@@ -60,7 +61,7 @@ type MarkdownPreviewProps = {
   className?: string;
   plain?: boolean;
   inert?: boolean;
-  /** Parse on the next idle callback so the UI stays interactive for large documents. */
+  /** Parse on an idle callback so large documents don't block the UI. */
   defer?: boolean;
   inlineMath?: boolean;
   pictures?: Record<string, string>;
@@ -77,10 +78,9 @@ function MarkdownPreviewImpl({
 }: MarkdownPreviewProps): ReactElement {
   const dollars = inlineMath && written.includes("$");
   const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
-  // Skip plugins with nothing to do or too costly on very long documents.
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
-    const next: MarkdownPlugins = {};
+    const next: MarkdownPlugins = { cjk };
     if (needs.code) next.code = codePlugin;
     if (dollars) next.math = dollarMath;
     else if (needs.math) next.math = math;
@@ -97,7 +97,7 @@ function MarkdownPreviewImpl({
       ),
     };
   }, [inert, plain, pictures]);
-  // Derived during render: resetting from an effect is one commit late and parses twice.
+  // Derived during render: an effect reset is one commit late and parses twice.
   const [readyMarkdown, setReadyMarkdown] = useState<string | null>(null);
   const ready = !defer || readyMarkdown === markdown;
   useEffect(() => {

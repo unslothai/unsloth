@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--ssl-certfile / --ssl-keyfile: validation, the HTTPS handshake under native TLS, and the URLs Studio prints."""
-
 from __future__ import annotations
 
 import datetime
@@ -38,7 +36,7 @@ def _write_pair(tmp_path: Path, name: str = "studio.example.ts.net") -> tuple[Pa
         .not_valid_after(now + datetime.timedelta(days = 1))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical = False)
         .add_extension(x509.BasicConstraints(ca = True, path_length = None), critical = True)
-        # macOS's verifier (truststore in the client too) refuses a TLS server cert without serverAuth
+        # macOS's verifier refuses a TLS server cert without serverAuth.
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical = False)
         .add_extension(
             x509.KeyUsage(
@@ -197,8 +195,7 @@ def test_https_handshake_survives_native_tls_injection(tmp_path):
 
 
 def test_plain_uvicorn_tls_fails_under_injection(tmp_path):
-    """Negative control: the hook really breaks a context truststore owns. Under TLS 1.3 the client finishes first,
-    so the server's rejection reads as a closed connection, not a client-side error."""
+    """Under TLS 1.3 the server's rejection reads to the client as a closed connection."""
     reply = _handshake(tmp_path, "uvicorn")
     # the client accepting the certificate is what makes this the server's failure
     assert not isinstance(reply, ssl.SSLCertVerificationError), reply
@@ -240,7 +237,7 @@ def test_self_calls_use_the_loopback_listener():
 
 
 def test_tls_launch_publishes_no_ip_server_url(monkeypatch):
-    """A Tailscale / Let's Encrypt cert names a DNS host, so an https://<LAN IP> base would fail verification."""
+    """A cert naming a DNS host would fail verification against https://<LAN IP>."""
     import run
 
     monkeypatch.setattr(run, "_network_share_host_for_bind", lambda host: "192.168.1.5")

@@ -76,9 +76,17 @@ LATENT_UPSAMPLER_SUBFOLDER = "latent_upsampler"
 TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 # Encoder CUDA context (~0.6 GB on Hopper / Blackwell) and allocator slack, beyond weights.
 LTX25_WORKER_RESIDENT_GB = 1.0
-# Apple Silicon, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
+# Unified memory, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
 LTX25_STAGED_TE_GB = 3.0
+# Linux: an encode is over before the clip takes its memory, so this is spare room for the clip. On a 64 GB Ryzen AI Max
+# the default clip fitted with 30.2 GiB free before the load; with 0.6 GiB less, the decode ran out in half of the clips.
+LTX25_STAGED_TE_LINUX_GB = 1.9
+# The longest clip measured there (width, height, frames), with 1.4 GiB free in its last steps: a longer one runs out in
+# the denoise, which nothing recovers. Its decode runs out too and goes on with the model moved to RAM.
+LTX25_STAGED_LINUX_LONGEST = (1280, 704, 361)
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
+# 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
+LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -823,6 +831,28 @@ def stage_encoder_on_apple(
     return staged
 
 
+def stage_encoder_on_linux(
+    plan: Any,
+    te_scale: float,
+    requested_quant: Optional[str] = None,
+) -> bool:
+    """``stage_encoder_on_apple`` for Linux chips that share the RAM (Ryzen AI Max, NVIDIA Grace): only where the
+    encoder in GPU memory is what gets the load refused. The amdgpu driver gives the GPU half of the RAM, and the
+    encoder's file pages stay outside that half."""
+    from .diffusion_memory import unified_memory_shortfall
+    from .diffusion_precision import te_quant_is_auto
+    from .video_ltx25_te_worker import STREAM_ENCODE_ENV
+
+    device = str(getattr(getattr(plan, "device_memory", None), "device", None) or "")
+    if not sys.platform.startswith("linux") or device.split(":", 1)[0] != "cuda":
+        return False
+    if (os.environ.get(LTX25_TE_LINUX_STAGED_ENV) or "").strip().lower() in _OFF:
+        return False
+    if te_scale >= 1.0 or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
+        return False
+    return te_quant_is_auto(requested_quant) and unified_memory_shortfall(plan)
+
+
 def staged_clip_room_mib(plan: Any) -> Optional[int]:
     """Memory left for a clip beside a staged plan's weights, at least the default clip the load was sized for."""
     estimates = plan.estimates
@@ -834,18 +864,34 @@ def staged_clip_room_mib(plan: Any) -> Optional[int]:
 
 
 def staged_clip_refusal(
-    room_mib: Optional[int], width: int, height: int, frames: int
+    room_mib: Optional[int],
+    width: int,
+    height: int,
+    frames: int,
+    clips: int = 1,
 ) -> Optional[str]:
+    """``clips``: how many are made at once; None in ``room_mib`` limits nothing."""
     from .diffusion_memory import estimate_video_runtime_mib
+    from .video_ltx25_te_worker import _this_device
 
     if room_mib is None:
         return None
-    need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
+    need = estimate_video_runtime_mib(width = width, height = height, num_frames = frames * clips)
     if need <= int(room_mib):
         return None
+    if sys.platform.startswith("linux") and clips == 1:
+        w, h, longest = LTX25_STAGED_LINUX_LONGEST
+        if width * height * frames <= w * h * longest:
+            return None
+        most = (w * h * longest // (width * height) - 1) // 8 * 8 + 1
+        return (
+            f"LTX-2.5 can make at most {most} frames at {width}x{height} with the memory of this device, not {frames}. "
+            f"Pick a shorter clip or a smaller size. Starting Unsloth with {LTX25_TE_LINUX_STAGED_ENV}=0 leaves more "
+            "room for a long clip and makes every clip slower."
+        )
     return (
         f"LTX-2.5 needs about {need / 1024:.1f} GB of memory beside its weights for {width}x{height} at {frames} "
-        f"frames, but this Mac has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "
+        f"frames, but {_this_device()} has about {int(room_mib) / 1024:.1f} GB. Pick a shorter clip or a smaller size, or "
         "load a lower GGUF quant."
     )
 
@@ -1432,7 +1478,12 @@ def _lend_for_encode(pipe: Any, client: Any) -> Optional[Callable[..., None]]:
         from .diffusion_memory import release_resident_groups
         from .video_ltx25_te_worker import ENCODE_MARGIN_MIB
         from .video_stream_residency import resident_mib
+        from .host_pinning import rocm_is_integrated
 
+        if config.get("hosted_only") or rocm_is_integrated(config["device"]):
+            # Nothing to lend, but the memory PyTorch kept from the last clip is not free for the worker.
+            torch.cuda.empty_cache()
+            return None
         held = resident_mib(getattr(pipe, "transformer", None))
         from .host_pinning import host_pinning_allowed
 
@@ -2756,7 +2807,7 @@ def _release_rows(t: Any, like: Any) -> int:
         return 0
 
 
-# "0" runs the streamed text connectors for every clip again, also when the prompt did not change.
+# "0" runs the streamed text connectors for every clip again, also when the prompt did not change. LTX-2.0 / 2.3 too.
 CONNECTOR_CACHE_ENV = "UNSLOTH_LTX25_CONNECTOR_CACHE"
 _CONNECTOR_TOKEN_ATTR = "_unsloth_connector_cache_token"
 
@@ -2809,14 +2860,14 @@ class _ConnectorOutputs:
         try:
             found = self.cache.get(name, device)
         except Exception as exc:  # noqa: BLE001 -- the connectors run instead
-            logger.warning("video.ltx25: cached text connector outputs not used: %s", exc)
+            logger.warning("video.ltx: cached text connector outputs not used: %s", exc)
             return None
         if found is None:
             return None
         out, peak = found
         carry_skipped_peak(self.pipe, peak)
         CONDITIONING_STATS["connector_cache_hits"] += 1
-        logger.info("video.ltx25: same prompt, text connector outputs taken from the prompt cache")
+        logger.info("video.ltx: same prompt, text connector outputs taken from the prompt cache")
         return out
 
     def put(self, name: str, out: Any) -> None:
@@ -2825,7 +2876,15 @@ class _ConnectorOutputs:
             if isinstance(out, tuple):
                 self.cache.put(name, (out, peak_so_far_mib(self.pipe)), spare = True)
         except Exception as exc:  # noqa: BLE001 -- a failed store only skips reuse
-            logger.warning("video.ltx25: text connector outputs not kept: %s", exc)
+            logger.warning("video.ltx: text connector outputs not kept: %s", exc)
+
+
+def _offload_previous_module(module: Any) -> None:
+    """Whole-module offload takes the text encoder off the card in the connectors' own hook, which a skipped run never
+    reaches: without this it stays beside the denoiser."""
+    prev = getattr(getattr(module, "_hf_hook", None), "prev_module_hook", None)
+    if prev is not None and any(p.device.type != "cpu" for p in prev.model.parameters()):
+        prev.offload()
 
 
 def _same_rows(a: Any, b: Any) -> bool:
@@ -2944,6 +3003,8 @@ def reuse_connector_outputs(
         guided.clear()
         if name is not None:
             out = store.get(name, args[0].device)
+            if out is not None:
+                _offload_previous_module(connectors)
         if out is None:
             out = wrapped["inner"](*args, **kwargs)
             CONDITIONING_STATS["connector_runs"] += 1
@@ -3196,7 +3257,10 @@ def _render(
             return runner(**params)
 
     if dev:
-        call = dict(base, width = width, height = height, num_inference_steps = steps)
+        from .video_ltx2 import ltx2_dev_guidance_kwargs
+
+        call = ltx2_dev_guidance_kwargs(call_params, base.get("guidance_scale"))
+        call.update(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
         cb = _callback(0)
         if cb is not None:

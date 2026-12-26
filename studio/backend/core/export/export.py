@@ -689,6 +689,33 @@ def _card_base_model(model) -> str:
     return getattr(getattr(model, "config", None), "_name_or_path", "unknown") or "unknown"
 
 
+def _own_staging(path):
+    """Cancel kills the worker before any cleanup can run, so the orchestrator sweeps this folder."""
+    try:
+        from core.export.reap import _register_staging
+        _register_staging(path)
+    except ImportError as exc:
+        logger.warning(f"Could not register an export's temporary folder: {exc}")
+
+
+@contextlib.contextmanager
+def _own_core_staging():
+    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
+    make = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        path = make(*args, **kwargs)
+        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+            _own_staging(path)
+        return path
+
+    tempfile.mkdtemp = mkdtemp
+    try:
+        yield
+    finally:
+        tempfile.mkdtemp = make
+
+
 def _staging_dir(export_parent):
     """Temp dir and export filesystem are not reliably roomy or writable; only the export dir must be."""
     roomiest = []
@@ -700,10 +727,23 @@ def _staging_dir(export_parent):
     roomiest.sort(key = lambda candidate: -candidate[0])
     for _, parent in roomiest:
         try:
-            return tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent)
+            staging = tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent)
+            break
         except OSError:
             continue
-    return tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+    else:
+        staging = tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+    _own_staging(staging.name)
+    return staging
+
+
+@contextlib.contextmanager
+def _upload_staging(export_parent):
+    """A folder to upload whole, so inside the staging folder: its owner marker must not go up too."""
+    with _staging_dir(export_parent) as staged:
+        folder = os.path.join(staged, "model")
+        os.mkdir(folder)
+        yield folder
 
 
 def _dir_is_fresh(directory):
@@ -962,9 +1002,7 @@ def _push_mlx_merged(
         if not output_is_fresh and not written:
             # Without a local save this is the only one.
             upload_dir = stack.enter_context(
-                _staging_dir(Path(output_path).parent)
-                if output_path
-                else tempfile.TemporaryDirectory()
+                _upload_staging(Path(output_path).parent if output_path else tempfile.gettempdir())
             )
             model.save_pretrained_merged(upload_dir, tokenizer, save_method = save_method)
             written = None
@@ -1481,6 +1519,7 @@ class ExportBackend:
         offload_layers = "auto",
         _offload_retry: bool = False,
         adapter_free: bool = False,
+        adapter_only: bool = False,
     ) -> Tuple[bool, str]:
         """Load a checkpoint for export.
 
@@ -1489,6 +1528,9 @@ class ExportBackend:
         ``hf_token`` authenticates the actual weight load for gated/private checkpoints, matching
         the token the worker used for the security preflight (otherwise a gated repo passes scanning
         then 401s at from_pretrained).
+
+        ``adapter_only`` promises that only ``export_lora_adapter`` follows: a plain LoRA then loads without its
+        base model's weights.
 
         ``offload_layers = "auto"`` only retries a single-GPU 4-bit load that spilled to the CPU (#13696).
 
@@ -1500,6 +1542,7 @@ class ExportBackend:
         # Probe cache guards refuse anonymous reads, misreading a cached VLM offline.
         probe_token = token or None
         pinned_base = base_model
+        without_weights = False
         try:
             logger.info(f"Loading checkpoint: {checkpoint_path}")
 
@@ -1509,6 +1552,7 @@ class ExportBackend:
             self._gguf_base = None
             self._qat_export_applied = False
             self._merge_refusal = None
+            self.adapter_only = False
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1612,8 +1656,31 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
+            base_weights = contextlib.nullcontext()
+            if (
+                adapter_only
+                and base_model
+                and not _IS_MLX
+                and (self.is_vision or not self._audio_type)
+                and not self.diffusion_lm_profile
+            ):
+                from core.export.adapter_only import (
+                    base_is_out_of_reach,
+                    base_weights_unused,
+                    base_without_weights,
+                    export_reads_base,
+                )
+                if base_weights_unused(checkpoint_path):
+                    logger.info(
+                        "Only the LoRA is exported: the base model's weights are not loaded"
+                    )
+                    self.adapter_only = without_weights = True
+                    base_weights = base_without_weights()
+                    _device_map_kw = {}
+
             if (
                 base_model
+                and not self.adapter_only
                 and not load_in_4bit
                 and not _IS_MLX
                 and offload_layers == "auto"
@@ -1756,17 +1823,18 @@ class ExportBackend:
 
             elif self.is_vision:
                 logger.info("Loading as vision model...")
-                model, processor = FastVisionModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, processor = FastVisionModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
                 if _IS_MLX and adapter_config.exists():
                     processor = load_mlx_adapter_processor(processor, checkpoint_path)
                 elif base_model:
@@ -1782,19 +1850,23 @@ class ExportBackend:
 
             else:
                 logger.info("Loading as text model...")
-                model, tokenizer = FastLanguageModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, tokenizer = FastLanguageModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+
+            if without_weights and export_reads_base(model):
+                raise RuntimeError("exporting this adapter reads the base model's weights")
 
             # Only for the multi-GPU map: a single-GPU host has no second placement to retry on.
             _offloaded = _cpu_offloaded_modules(model) if _device_map_kw else 0
@@ -1861,8 +1933,11 @@ class ExportBackend:
             return True, f"Loaded {model_type} model{peft_info} successfully"
 
         except Exception as e:
+            if without_weights and not base_is_out_of_reach(e):
+                retry_reason = str(e)
+                retry_kw = {"adapter_only": False}
             # "balanced" budgets from free memory read before our CUDA context; can OOM on shared GPUs.
-            if (
+            elif (
                 _device_map_override is None
                 and (
                     isinstance(e, _CpuSpillRetry)
@@ -1894,7 +1969,12 @@ class ExportBackend:
                 logger.error(traceback.format_exc())
                 return False, f"Failed to load checkpoint: {str(e)}"
 
-        if "_offload_retry" in retry_kw:
+        if "adapter_only" in retry_kw:
+            logger.warning(
+                f"Could not load the LoRA without its base model's weights ({retry_reason}); "
+                f"loading the base model."
+            )
+        elif "_offload_retry" in retry_kw:
             logger.warning(
                 f"Export load does not fit in GPU memory ({retry_reason}); retrying with "
                 f"offload_layers='auto' to keep the layers the GPU cannot hold in host RAM."
@@ -2145,9 +2225,7 @@ class ExportBackend:
                         )
                     ensure_dir(Path(save_directory).parent)
                 else:
-                    staged = stack.enter_context(
-                        tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
-                    )
+                    staged = stack.enter_context(_staging_dir(tempfile.gettempdir()))
                     save_directory = os.path.join(staged, "model")
                     final_dir = f"{save_directory}-torchao"
                 # Same steps and order as get_peft_model(qat_scheme = ...) in unsloth/models/llama.py.
@@ -2197,6 +2275,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_merged_model(
         self,
         save_directory: str,
@@ -2414,23 +2493,14 @@ class ExportBackend:
                     if destination.is_symlink():
                         raise ValueError("Compressed export destination cannot be a symbolic link")
                     try:
-                        from core.export.reap import _register_staging, sweep_reap_staging
-                    except ImportError as exc:
-                        logger.warning(f"Could not load REAP staging cleanup: {exc}")
-                        _register_staging = sweep_reap_staging = None
-                    if sweep_reap_staging is not None:
-                        sweep_reap_staging()
-                    try:
                         staging = tempfile.TemporaryDirectory(
                             prefix = ".unsloth-compressed-", dir = destination.parent
                         )
+                        _own_staging(staging.name)
                     except OSError:
                         if not destination.is_dir():
                             raise
                         staging = _staging_dir(destination.parent)
-                    # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
-                    if _register_staging is not None:
-                        _register_staging(staging.name)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
                         self.current_model.save_pretrained_merged(
@@ -2525,7 +2595,7 @@ class ExportBackend:
                                 is_compressed or is_torchao or save_dir_was_empty
                             ):
                                 upload_dir = stack.enter_context(
-                                    _staging_dir(Path(output_path).parent)
+                                    _upload_staging(Path(output_path).parent)
                                 )
                                 self.current_model.save_pretrained_merged(
                                     upload_dir,
@@ -2712,7 +2782,7 @@ class ExportBackend:
                         written = reused_writes.written() if reused_writes else None
                         if save_directory and not save_dir_was_empty and written is None:
                             upload_dir = stack.enter_context(
-                                _staging_dir(Path(save_directory).parent)
+                                _upload_staging(Path(save_directory).parent)
                             )
                             self.current_model.save_pretrained(upload_dir)
                             self.current_tokenizer.save_pretrained(upload_dir)
@@ -2848,6 +2918,7 @@ class ExportBackend:
 
                 # Keep all intermediates under an export-owned root.
                 model_tmp_root = tempfile.mkdtemp(prefix = "_tmp_model_", dir = abs_save_dir)
+                _own_staging(model_tmp_root)
                 model_tmp_path = Path(model_tmp_root)
                 _model_tmp = os.path.join(model_tmp_root, "model")
                 # Resolve before anything can raise; the cleanup below needs it too.
@@ -2958,6 +3029,9 @@ class ExportBackend:
                             if not _is_imatrix(p, imatrix_path)
                         )
                     if unrelocated:
+                        with contextlib.suppress(ImportError):
+                            from core.export.reap import _unregister_staging
+                            _unregister_staging(model_tmp_root)
                         logger.error(
                             "Kept GGUF files that could not be relocated: %s",
                             ", ".join(unrelocated),
@@ -3662,6 +3736,9 @@ class ExportBackend:
                 fields["unsloth_gguf_file"] = gguf_base
             if fields:
                 _stamp_training_precision(directory, fields)
+            if precision:
+                from core.training.low_precision import copy_base_precision_note
+                copy_base_precision_note(self.current_checkpoint, directory)
             self.current_tokenizer.save_pretrained(directory)
             self._package_drafter_lora(directory)
 

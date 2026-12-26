@@ -23,7 +23,6 @@ EMOTION = "/srv/accounts/a/audio/inputs/4567.24000.mono.m30.wav"
 TEXT = "The quick brown fox jumps over the lazy dog near the river bank."
 T = "Okay, I'm Cemo and what you just heard wasn't a human voice."
 ABSENT = object()
-# Bound before any test swaps it for a recorder.
 _REAL_START = srv.AudioCppServer.start
 
 
@@ -161,19 +160,17 @@ SPEECH, TASKS = "/v1/audio/speech", "/v1/tasks/run"
     ("dots", {}, BASE),
     # Irodori refuses a transcript as an unknown option.
     ("irodori", {"reference_text": T}, BASE),
-    # A voice description goes where the family reads it, beside the reference.
     ("breeze", {"reference_text": T, "instructions": f" {DESCRIBE} "},
      {**BASE, "reference_text": T, "instructions": DESCRIBE}),
     ("vox", {"instructions": DESCRIBE}, {**BASE, "input": f"({DESCRIBE}){TEXT}"}),
     ("vox", {"instructions": "  "}, BASE),
-    # Families that read none (or read it as something else) get the body they always got.
     ("omnivoice", {"reference_text": T, "instructions": DESCRIBE}, {**BASE, "reference_text": T}),
     ("irodori", {"instructions": DESCRIBE}, BASE),
     ("dots", {"instructions": DESCRIBE}, BASE),
     ("fire", {"reference_text": T, "instructions": DESCRIBE}, {**BASE, "reference_text": T}),
     ("qwen3", {"reference_text": T, "instructions": DESCRIBE}, {"instructions": ABSENT, "input": TEXT}),
     ("index", {"instructions": DESCRIBE}, {"instructions": ABSENT, "input": TEXT}),
-    # VibeVoice: reference is options.voice_samples; voice_ref is omitted; Speaker 1 labelled.
+    # VibeVoice sends its reference as options.voice_samples and labels the text Speaker 1.
     ("vibevoice", {}, {
         "input": f"Speaker 1: {TEXT}",
         "voice_ref": ABSENT,
@@ -229,7 +226,6 @@ def test_with_description_keeps_an_inline_tag(text, description, sent):
 
 @pytest.mark.parametrize("key, sent", [("breeze", True), ("vox", True), ("omnivoice", False)])
 def test_speak_in_a_saved_voice_sends_the_description(key, sent):
-    # A saved voice sends its reference with workflow "speak", so it takes the clone path.
     backend, server = _backend(MODELS[key]())
     backend.generate_audio_response(TEXT, audio_inputs = {"reference": REF}, instructions = DESCRIBE)
     ((_path, body),) = server.calls
@@ -249,17 +245,15 @@ def test_clone_description_follows_the_contract():
         TEXT, workflow = "clone", audio_inputs = {"reference": REF}, reference_text = T, instructions = DESCRIBE
     )
     assert "instructions" not in server.calls[0][1]
-    # A family Unsloth Studio does not list never offers one.
     spec = {"family": "new_tts", "tasks": ["tts", "clone"]}
     assert acb.clone_description(_model("new_tts", spec = spec)) is None
 
 
 class _StrictRecorder(_Recorder):
-    """Refuses an option the model's contract does not declare, as the runtime does."""
 
     def post_json(self, path, payload, **kwargs):
         keys = self.model.request_keys
-        # The server hands top-level instructions to the session as the instruction option.
+        # Top-level instructions reach the session as the instruction option.
         sent = set(payload.get("options") or {}) | ({"instruction"} if "instructions" in payload else set())
         undeclared = sorted(sent - set(keys or ()))
         if keys is not None and undeclared:
@@ -268,7 +262,6 @@ class _StrictRecorder(_Recorder):
         return super().post_json(path, payload, **kwargs)
 
 
-# Request option names each published GGUF's embedded (strict) spec declares.
 STRICT_KEYS = {
     "Breeze-TTS-2-GGUF": ("breeze_tts", {"instruction", "reference_text", "guidance_scale", "seed"}),
     "Irodori-TTS-v4-Small-GGUF": ("irodori_tts", {"instruction", "language", "no_ref", "seed"}),
@@ -299,7 +292,7 @@ def test_speak_sends_the_description_under_the_name_the_contract_declares(displa
     backend._server, backend._model = server, model
     backend.models, backend.active_model_name = {model.id: {"is_audio": True}}, model.id
     backend.generate_audio_response(TEXT, language = language, instructions = "warm")
-    # One request: nothing the contract lacks is sent, so there is no refusal to retry after.
+    # Nothing the contract lacks is sent, so no refusal needs a retry.
     ((path, body),) = server.calls
     assert path == SPEECH and body.get("options", ABSENT) == options
 
@@ -311,11 +304,11 @@ def _spec(*names, strict = True):
 
 # fmt: off
 @pytest.mark.parametrize("runtime, embedded, keys", [
-    # DotTTS-MF: model_specs/ declares instruct, the GGUF's v1 contract (what the server checks) does not.
+    # DotTTS-MF: the server checks the GGUF's v1 contract, which lacks instruct.
     (_spec("instruct", "instruction", "language"), _spec("language", "seed"), {"language", "seed"}),
     # A legacy GGUF is checked against model_specs/, so that list still wins.
     (_spec("instruct", "language"), _spec("language", strict = False), {"instruct", "language"}),
-    # A v1 GGUF that lists no request options leaves the runtime's list in charge, as before.
+    # A v1 GGUF with no request options leaves the runtime's list in charge.
     (_spec("instruct", "language"), {**_spec(), "options": {}}, {"instruct", "language"}),
     (None, _spec("language"), {"language"}),
     (None, _spec("language", strict = False), None),
@@ -331,7 +324,6 @@ def test_request_keys_follow_the_contract_the_server_checks(runtime, embedded, k
     (_spec("instruct", "instruction", "language"), _spec("language", "seed"), {"instruct", "instruction", "language"}),
     # A legacy model_specs/ entry is not strict, even over a v1 GGUF.
     (_spec("instruct", "language", strict = False), _spec("language", "seed"), None),
-    # No runtime spec, or one without request options: the GGUF's own contract.
     (None, _spec("language"), {"language"}),
     ({**_spec(), "options": {}}, _spec("language"), {"language"}),
     (None, _spec("language", strict = False), None),
