@@ -1365,6 +1365,9 @@ def cache_inventory(*, refresh: bool = False, group: Optional[str] = None) -> di
     deferred: list = []
     asked_at = time.monotonic()
     _probe_tools_together()
+    if refresh:
+        from utils.system_disk import expire_models_disk_reading
+        expire_models_disk_reading()
     entries = [
         _described(
             definition,
@@ -1682,6 +1685,9 @@ def purge_caches(keys: Iterable[str]) -> dict:
             invalidate_cache_size(definition.key)
     if any(definition.key in _HF_SCANNED_KEYS for definition in definitions):
         _invalidate_hf_scans()
+    from utils.system_disk import expire_models_disk_reading
+
+    expire_models_disk_reading()
     return {
         "results": results,
         "freed_bytes": sum(result["freed_bytes"] for result in results),
