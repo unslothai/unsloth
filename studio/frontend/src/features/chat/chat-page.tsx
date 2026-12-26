@@ -4042,7 +4042,7 @@ export function ChatPage({
     const { new: draft, thread, compare, project, live } = search;
     if (incognito && !draft && !thread && !compare && !project) {
       addressPendingRef.current = true;
-      void navigate({ to: "/chat", search: { new: crypto.randomUUID(), live }, replace: true });
+      void navigate({ to: "/chat", search: { new: createThreadNonce(), live }, replace: true });
     }
   }, [active, incognito, navigate, search]);
 

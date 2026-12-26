@@ -65,6 +65,9 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
         search,
         view,
         isMobile: false,
+        createThreadNonce: () => "nonce",
+        // Missing where Studio is opened over plain http.
+        crypto: {},
         useBrowserStore: { getState: () => ({ openInternal: () => previews.push(address) }) },
         incognito: state.incognito,
         activeThreadId: state.activeThreadId,
