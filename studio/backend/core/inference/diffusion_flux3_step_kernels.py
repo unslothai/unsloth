@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 int8 ConvRot kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` /
-``..._QKV`` / ``..._GATE`` one."""
-
 from __future__ import annotations
 
 import os

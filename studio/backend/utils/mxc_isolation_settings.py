@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved Settings > Sandbox MXC switches; a present env var always wins (mxc_policy / mxc_read_grants)."""
+"""A present env var wins over the saved MXC switch."""
 
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ GRANTS_SETTING_KEY = "mxc_persistent_read_grants"
 DEFAULT_DACL_FALLBACK = False
 DEFAULT_PERSISTENT_GRANTS = True
 
-# A write drops the entry; the TTL only bounds staleness from ANOTHER process.
+# The TTL only bounds staleness from another process's writes.
 _CACHE_TTL_SECONDS = 1.0
 _cache_lock = threading.Lock()
 _cached: tuple[float, dict[str, Any]] | None = None
-# Bumped by every write: a read that started earlier must not publish what it saw.
+# A read started before a write must not publish what it saw.
 _generation = 0
 
 
@@ -36,7 +36,7 @@ def forget_cached_setting() -> None:
 
 
 def _read_only(keys: list[str]) -> dict[str, Any]:
-    """For setup: unlike get_app_settings, never creates or migrates studio.db."""
+    """Never creates or migrates studio.db."""
     from storage import sqlite_gate
     from utils.account_context import OWNER, run_as
     from utils.paths.storage_roots import studio_db_path
@@ -52,7 +52,6 @@ def _read_only(keys: list[str]) -> dict[str, Any]:
 
 
 def _stored() -> dict[str, Any] | None:
-    """Both keys from one owner-store snapshot, or None when the store cannot be read."""
     global _cached
     with _cache_lock:
         if _cached is not None and _cached[0] > time.monotonic():
@@ -66,7 +65,7 @@ def _stored() -> dict[str, Any] | None:
             from storage.studio_db import get_app_settings
             from utils.account_context import OWNER, run_as
 
-            # Installation-wide: the owner's store, not the calling account's.
+            # The owner's store, not the caller's.
             stored = run_as(OWNER, get_app_settings, keys)
     except Exception:  # noqa: BLE001 - an unreadable store falls back to the shipped defaults
         return None
@@ -83,12 +82,10 @@ def _setting(key: str, default: bool) -> bool:
 
 
 def dacl_fallback_setting() -> bool:
-    """Saved opt-in to MXC's AppContainer tier; off by default and when the store cannot be read."""
     return _setting(DACL_SETTING_KEY, DEFAULT_DACL_FALLBACK)
 
 
 def persistent_grants_setting() -> bool:
-    """Saved choice to keep Studio's runtime read grants; a read failure keeps the shipped default (on)."""
     return _setting(GRANTS_SETTING_KEY, DEFAULT_PERSISTENT_GRANTS)
 
 
@@ -99,7 +96,6 @@ def _write(key: str, value: Any) -> None:
     from utils.account_context import OWNER, run_as
 
     run_as(OWNER, upsert_app_settings, {key: value})
-    # Dropped, not replaced: a write that did not land must not be believed.
     forget_cached_setting()
 
 
@@ -112,5 +108,4 @@ def set_persistent_grants_setting(value: bool) -> None:
 
 
 def locked_by_environment(name: str) -> bool:
-    """True when the environment decides ``name``, even set to an empty string."""
     return name in os.environ

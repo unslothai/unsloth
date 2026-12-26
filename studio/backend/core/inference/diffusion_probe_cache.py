@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-process cache of quant probe verdicts, keyed by torch/CUDA/driver/card; mismatch is a miss."""
-
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +17,6 @@ _ENV = "UNSLOTH_DIFFUSION_PROBE_CACHE"
 _FILE_NAME = "diffusion_quant_probe.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
-# Env prefixes that can change a verdict.
 _ENV_PREFIXES = (
     "UNSLOTH_DIFFUSION_",
     "UNSLOTH_NVFP4",
@@ -28,10 +25,7 @@ _ENV_PREFIXES = (
     "TORCHAO",
     "TORCHINDUCTOR_",
 )
-# ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental SDPA
-# kernels and Studio's fused-SDPA opt-in; Windows PAL copy switches (a user override returns stale D2H bytes, so a
-# verdict taken under it must not outlive it); interpreted Triton (a CPU-interpreted pass proves nothing on the GPU).
-# ROCm fingerprints only: Studio sets the AOTriton one on every platform.
+# ROCm fingerprints only: Studio sets the AOTriton switch on every platform.
 _ROCM_ENV_PREFIXES = (
     "HSA_OVERRIDE_GFX_VERSION",
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
@@ -54,13 +48,13 @@ _PROBE_SOURCES = (
     "diffusion_transformer_quant.py",
     "diffusion_torchao_patches.py",
     "diffusion_native_quant.py",
-    # The fp8 probe passes or fails on the unit-scale fallback this installs (no row-wise kernel on Windows builds).
+    # The fp8 probe depends on the unit-scale fallback this installs.
     "diffusion_fp8_unit_scale.py",
 )
 
 _LOCK = threading.Lock()
 _SOURCE_DIGEST: Optional[str] = None
-_DRIVER: list = []  # [identity or None], read once per process
+_DRIVER: list = []
 
 
 def enabled() -> bool:
@@ -80,7 +74,6 @@ def _cache_file() -> Optional[Path]:
 
 
 def has_file() -> bool:
-    """A verdict file exists (stdlib only, no key check): a later start that will most likely read its table."""
     path = _cache_file() if enabled() else None
     try:
         return path is not None and path.is_file() and path.stat().st_size > 0
@@ -111,9 +104,7 @@ def _version(module: str) -> Optional[str]:
         return None
 
 
-# Distributions that install the ``triton`` module: Windows, ROCm and XPU wheels (current names and the older
-# pytorch-triton-* ones) are not named ``triton``, and kernels are chosen by the Triton version (the INT8 attention
-# rotation on 3.3), so verdicts must key on it there too.
+# Windows, ROCm and XPU wheels install ``triton`` under other names, and kernels depend on its version.
 _TRITON_DISTS = (
     "triton",
     "triton-windows",
@@ -145,8 +136,7 @@ def _ordinal(card: str) -> Optional[int]:
 
 
 def _nvidia_driver() -> Optional[str]:
-    """Driver build (no CUDA context): kernel module version (Linux), else user-mode driver
-    library's name, size, mtime (WSL/Windows), plus the supported CUDA version; None if unknown."""
+    """Creates no CUDA context; None if unknown."""
     import ctypes
 
     parts = []
@@ -200,7 +190,7 @@ def _rocm_driver() -> Optional[str]:
 
 
 def _is_rocm(torch: Any, hip: Any) -> bool:
-    """ROCm build, AMD SDK / Radeon wheels included: they leave ``torch.version.hip`` unset."""
+    """AMD SDK / Radeon wheels leave ``torch.version.hip`` unset."""
     if hip:
         return True
     try:
@@ -215,8 +205,7 @@ _ROCM_DISTS: list = []  # [sorted "name==version" list], read once per process
 
 
 def _rocm_distributions() -> list[str]:
-    """Installed ROCm SDK / AMD per-arch device packages: ``unsloth studio update`` can repair them under the same
-    torch version, and a verdict taken on a broken set must not outlive the repair."""
+    """``unsloth studio update`` can repair these packages under the same torch version."""
     if not _ROCM_DISTS:
         found: set = set()
         try:
@@ -237,8 +226,7 @@ def _rocm_distributions() -> list[str]:
 
 
 def _driver_identity(hip: bool) -> Optional[str]:
-    """The GPU driver this process runs on, read once per process; None when it cannot be read, so a verdict that a
-    driver update could change is never adopted on an unknown driver."""
+    """None when unreadable, so a verdict is never adopted on an unknown driver."""
     if not _DRIVER:
         try:
             found = _rocm_driver() if hip else _nvidia_driver()
@@ -248,7 +236,7 @@ def _driver_identity(hip: bool) -> Optional[str]:
     return _DRIVER[0]
 
 
-_MPS_IDENTITY: list = []  # [identity or None], read once per process
+_MPS_IDENTITY: list = []
 
 
 def _mac_read(argv: list, timeout: float = 5.0) -> str:
@@ -306,7 +294,6 @@ def _read_mps_identity() -> Optional[dict[str, Any]]:
 
 
 def mps_identity() -> Optional[dict[str, Any]]:
-    """Chip, GPU cores, unified memory and macOS build, read once without Metal; None if any field is unreadable."""
     if not _MPS_IDENTITY:
         try:
             found = _read_mps_identity()
@@ -375,7 +362,6 @@ def _mps_fingerprint() -> Optional[dict[str, Any]]:
 
 
 def fingerprint(card: str) -> Optional[dict[str, Any]]:
-    """Everything a verdict for ``card`` depends on, or None. Creates no CUDA context."""
     if str(card) in ("mps", "mps:0"):
         return _mps_fingerprint()
     if not str(card).startswith("cuda"):
@@ -431,7 +417,6 @@ def _read_all(path: Path) -> dict[str, Any]:
 
 
 def load(card: str) -> Optional[dict[str, bool]]:
-    """The persisted verdict table for ``card`` in this exact environment, or None."""
     if not enabled():
         return None
     path = _cache_file()
@@ -449,11 +434,10 @@ def load(card: str) -> Optional[dict[str, bool]]:
 
 
 def store(card: str, table: dict[str, Any]) -> bool:
-    """Persist the definite (bool) verdicts of a clean child table. Best-effort; returns whether it was written."""
     if not enabled() or not isinstance(table, dict):
         return False
     verdicts = {str(k): v for k, v in table.items() if isinstance(v, bool)}
-    # No scheme passed: a busy / unavailable device fails every scheme alike, so nothing durable was learned.
+    # A busy or unavailable device fails every scheme alike, so nothing durable was learned.
     if not any(verdicts.values()):
         return False
     path = _cache_file()
@@ -485,9 +469,6 @@ def store(card: str, table: dict[str, Any]) -> bool:
 
 
 class Namespace:
-    """Per-card decisions in ``diffusion_<name>.json``, keyed by the probe fingerprint plus a digest of ``sources``.
-    Unreadable files read as empty; writes never raise."""
-
     def __init__(
         self,
         name: str,
@@ -497,7 +478,7 @@ class Namespace:
         quant_sources: bool = True,
     ) -> None:
         self.name = str(name)
-        # False: the check runs none of _PROBE_SOURCES, so an update that edits only those keeps its result.
+        # False: the check runs none of _PROBE_SOURCES, so edits to those keep its result.
         self.quant_sources = bool(quant_sources)
         self.sources = tuple(sources)
         self.max_cards = int(max_cards)
@@ -608,7 +589,7 @@ class Namespace:
 
 # A close or broken race is used in this process only and re-measured by the next one.
 RACE_STORE_MARGIN = 0.05
-# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+# Triton switches that change how a stored kernel verdict was compiled or run.
 TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
 
 
@@ -624,8 +605,7 @@ def race_clear(
     return abs(a - b) >= margin * max(a, b)
 
 
-# Host CPU load can lose a first-call race the exact fast path would win: a loss is re-timed at RACE_RECHECK_DELAYS,
-# with the fast path serving meanwhile; stock is stored only once every race loses.
+# Host CPU load can lose a race the fast path would win: stock is stored only once every re-race loses.
 RACE_RECHECK_ENV = "UNSLOTH_DIFFUSION_RACE_RECHECK"
 RACE_RECHECK_DELAYS = (1.0, 4.0, 15.0)
 
@@ -640,7 +620,7 @@ def race_recheck_enabled() -> bool:
 
 
 class RaceRecheck:
-    """Callers hold their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is a lock-free read."""
+    """Callers must hold their own lock around ``arm`` / ``lost_again`` / ``clear``; ``due`` is lock-free."""
 
     def __init__(self, delays: tuple = RACE_RECHECK_DELAYS) -> None:
         self.delays = tuple(float(d) for d in delays)
@@ -692,8 +672,6 @@ class RaceRecheck:
 
 
 class CardStore:
-    """Any error in ``get`` is a miss and in ``put`` a skipped write: the check then runs as if nothing were stored."""
-
     def __init__(
         self,
         name: str,
@@ -701,7 +679,7 @@ class CardStore:
         extra: Optional[Any] = None,
     ) -> None:
         self._args = (str(name), tuple(sources), extra)
-        self._ns: list = []  # [Namespace or None]
+        self._ns: list = []
 
     def _namespace(self) -> Optional[Namespace]:
         if not self._ns:

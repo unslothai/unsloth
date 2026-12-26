@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3's hosted INT8 conditioner read from its file one decoder layer at a time.
-
-For unified-memory machines that cannot hold the conditioner (27 GB) beside the denoiser. A discrete card streams it
-from host RAM; here host RAM is the same pool, so between prompts it is held nowhere: a reader thread fills a small
-ring of host buffers, the running layer's weights sit in one device buffer, and both go away when the encode ends.
-Same weights, same forward, same bits as the resident conditioner."""
+"""Reads MiniMax-H3's INT8 conditioner (27 GB) from its file layer by layer, for unified-memory machines."""
 
 from __future__ import annotations
 
@@ -23,8 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-# Decimal GB alive during an encode: two host buffers and one device buffer of 0.49 GB, plus the 1.2 GB vision tower
-# (held twice while it is copied, image prompts only).
+# Decimal GB alive during an encode: two host buffers, one device buffer and the vision tower.
 H3_TE_FILE_STREAM_GB = 3.0
 
 _RING = 2
@@ -110,8 +104,6 @@ class _Files:
 
 
 class _Run:
-    """One encode: the reader thread, its host ring and the device buffer."""
-
     def __init__(self, path: str, chunks: list) -> None:
         import torch
 
@@ -196,8 +188,7 @@ def _file_identity(path: str) -> tuple:
 
 
 class H3TeFileStream:
-    """Feeds ``encoder`` from ``path``. Built while the streamed tensors are still on meta; ``install`` replaces them
-    with empty ones, so ``.to(device)`` moves nothing and no size count sees them."""
+    """Build while the streamed tensors are still on meta; ``install`` replaces them with empty ones."""
 
     def __init__(
         self,
@@ -325,7 +316,7 @@ class H3TeFileStream:
             ) from exc
         if vision and self._vision.entries:
             try:
-                # Up front, not in a hook on the tower: its wrappers read the position table's shape before calling it.
+                # Load up front, not in a hook on the tower: its wrappers read the position table's shape before calling it.
                 host = torch.empty(self._vision.size, dtype = torch.uint8)
                 self._run.fill(self._vision, host)
                 self._bind(self._vision, host.to(self._device, copy = True))
@@ -391,7 +382,6 @@ class H3TeFileStream:
         _set_tensor(entry, torch.empty(0, dtype = entry.target, device = self._device or "cpu"))
 
     def _embed_rows(self, input_ids: Any) -> Any:
-        """The token table's rows for this prompt, read one by one (10 KB each)."""
         import torch
 
         entry = self._embed
@@ -431,8 +421,7 @@ class _Slice:
 
 
 class UnmappedSafetensors:
-    """``safe_open``'s reading half without its file mapping: Windows charges the whole mapping to commit, 27 GB that
-    a 64 GB machine does not have while the denoiser loads."""
+    """safe_open's reading half without its file mapping, which Windows charges to commit in full."""
 
     def __init__(self, path: str) -> None:
         from .diffusion_component_sizes import MAX_HEADER_BYTES
@@ -497,7 +486,7 @@ class UnmappedSafetensors:
 
 
 def _release_device_cache(device: Any) -> None:
-    """The encode's buffers go back to the system, not to torch's cache: the denoise wants differently sized blocks."""
+    """Returns buffers to the system, not torch's cache: the denoise wants differently sized blocks."""
     import torch
 
     module = getattr(torch, str(getattr(device, "type", "cpu")), None)
@@ -510,5 +499,4 @@ def _release_device_cache(device: Any) -> None:
 
 
 def h3_te_file_stream(text_encoder: Any) -> Optional[H3TeFileStream]:
-    """The stream feeding ``text_encoder``, or None for a conditioner that is held in memory."""
     return getattr(text_encoder, "_unsloth_h3_te_file", None)

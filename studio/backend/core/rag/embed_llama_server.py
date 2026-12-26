@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in GGUF embedder (RAG_EMBED_BACKEND=llama-server, no torch): own llama-server --embedding
-subprocess on /v1/embeddings and /tokenize; auto falls back to CPU if GPU fails, RAG_EMBED_DEVICE
-forces; each request respawns it if dead; only llama_cpp static helpers, no LlamaCppBackend()."""
-
 from __future__ import annotations
 
 from core.training.account_jobs import account_path, managed_account
@@ -46,7 +42,6 @@ from utils.rocm_pal_env import strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
 
-# httpx transport errors meaning "the server is gone" -> trigger a respawn.
 _TRANSPORT_ERRORS = (
     httpx.ConnectError,
     httpx.ReadError,
@@ -57,7 +52,7 @@ _TRANSPORT_ERRORS = (
 
 _GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
-# Matches llama.cpp's -ub default; a longer embedding prompt is refused with a 500.
+# llama.cpp's -ub default; a longer embedding prompt is refused with a 500.
 _UBATCH_SIZE = 512
 _TOKEN_COUNT_CACHE_SIZE = 4096
 _TOKENIZE_BATCH = 256
@@ -128,7 +123,7 @@ def _gguf_pooling_at(path: str, mtime_ns: int, size: int) -> str:
     if value in _GGUF_POOLING:
         return _GGUF_POOLING[value]
     if value is None:
-        # Older Nomic embedders omit pooling metadata: mean-pool that family; unknown archs keep legacy CLS.
+        # Older Nomic embedders omit pooling metadata, so mean-pool them; unknown archs keep legacy CLS.
         return _GGUF_POOLING_DEFAULT.get((arch or "").lower(), "cls")
     return "cls"
 
@@ -142,7 +137,6 @@ def _gguf_pooling(path: str) -> str:
 
 
 def _resolve_entrypoint(binary: str) -> str:
-    """Resolves past a wrapper on macOS, since SIP purges DYLD_* when the wrapper's /bin/sh starts."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         return LlamaCppBackend._exec_path_for_launch(binary) or binary
@@ -151,7 +145,6 @@ def _resolve_entrypoint(binary: str) -> str:
 
 
 def _binary_lib_dir(binary: str) -> str:
-    """Directory holding ``binary``'s sibling libraries, through an entrypoint."""
     try:
         from core.inference.llama_cpp import _llama_lib_dir
         return str(_llama_lib_dir(binary))
@@ -160,7 +153,6 @@ def _binary_lib_dir(binary: str) -> str:
 
 
 def _with_dyld_path(env: dict[str, str], lib_dir: str) -> dict[str, str]:
-    """Returns a copy with lib_dir first on DYLD_LIBRARY_PATH, sharing the chat backend's prepend."""
     out = dict(env)
     try:
         from core.inference.llama_cpp import _prepend_loader_dir
@@ -176,16 +168,12 @@ class _FailedHelp(str):
 
 
 class LlamaServerBackend:
-    """Manages a llama.cpp embedding subprocess and talks to it over HTTP."""
-
     def __init__(self) -> None:
-        # Lifecycle (spawn/restart/kill) is serialized; HTTP requests are not.
         self._lifecycle_lock = threading.Lock()
-        # Unload waits for in-flight encode/tokenize/probe calls and bars restarts after unpublish.
         self._operation_condition = threading.Condition()
         self._active_operations = 0
         self._operation_local = threading.local()
-        # Repo/pooling from this thread's last encode, since the shared backend may switch models meanwhile.
+        # Per thread: the shared backend may switch models after this thread's encode.
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
@@ -193,27 +181,24 @@ class LlamaServerBackend:
         self._port: int | None = None
         self._stdout_lines: list[str] = []
         self._stdout_thread: threading.Thread | None = None
-        # dim() takes _serve_lock like requests; reentrant because dim() calls encode() on the same thread.
         self._dim: int | None = None
         self._max_tokens: int | None = None
         # Readiness and request must be atomic: a model swap between them misroutes the POST.
         self._serve_lock = threading.RLock()
         self._model_path: str | None = None
-        # Read when the path is adopted: the running server keeps this pooling even if the file later vanishes.
+        # The running server keeps this pooling even if the file later vanishes.
         self._model_pooling: str | None = None
-        # A Settings change makes the cached path/dim stale, forcing a re-resolve and respawn (see _ensure_ready).
         self._model_repo: str | None = None
         self._binary: str | None = None
         self._binary_path_revision: int | None = None
         # Sticky after an auto GPU start fails or a GPU server crashes twice on one request.
         self._force_cpu = False
         self._on_gpu = False
-        # trust_env=False skips HTTP(S)_PROXY; full URLs per request survive a respawn.
         self._client = httpx.Client(timeout = config.EMBED_REQUEST_TIMEOUT_S, trust_env = False)
         self._api_key: str | None = None
         self._media_wanted = False
         self._mmproj_path: str | None = None
-        # The model whose projector failed to load: its media is refused without two more restarts.
+        # This model's projector failed to load, so refuse its media without more restarts.
         self._mmproj_broken: str | None = None
         self._no_projector: set[str] = set()
         self._media_last_used = 0.0
@@ -250,7 +235,6 @@ class LlamaServerBackend:
         return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
 
     def _resolve_binary(self) -> str:
-        """Finds and caches llama-server; raises if it is missing or lacks embeddings support."""
         if self._binary is not None:
             return self._binary
         from core.inference.llama_cpp import LlamaCppBackend
@@ -264,7 +248,7 @@ class LlamaServerBackend:
                 "llama-server. Install llama.cpp or set LLAMA_SERVER_PATH / "
                 "UNSLOTH_LLAMA_CPP_PATH."
             )
-        # Resolve the real executable before the probe: an entrypoint loses DYLD_* to SIP.
+        # Resolve before the probe: an entrypoint loses DYLD_* to SIP.
         binary = _resolve_entrypoint(binary)
         self._assert_embedding_support(binary)
         self._binary = binary
@@ -273,7 +257,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _help_text(binary: str) -> str:
-        """``--help`` once per binary version (an update or replace re-probes); a failed probe is retried."""
         from utils import binary_scan
         return binary_scan.probe(
             binary,
@@ -285,7 +268,7 @@ class LlamaServerBackend:
 
     @staticmethod
     def _run_help(binary: str) -> str:
-        """Runs under the real launch's loader environment on macOS, else a loader error reads as help."""
+        """Use the launch's loader environment on macOS, else a loader error reads as help."""
         probe_env = None
         if sys.platform == "darwin":
             try:
@@ -308,7 +291,6 @@ class LlamaServerBackend:
             logger.warning("could not run `llama-server --help`: %s", e)
             return ""
         text = (proc.stdout or "") + (proc.stderr or "")
-        # A failed run (loader error, crash) is kept only out of the cache: its text still answers.
         return text if proc.returncode == 0 else _FailedHelp(text)
 
     def _assert_embedding_support(self, binary: str) -> None:
@@ -322,18 +304,16 @@ class LlamaServerBackend:
 
     @staticmethod
     def _resolve_local_gguf(model: str) -> str | None:
-        """Local .gguf file or dir, resolved without the hub; None if the value is not local."""
         from utils.models.model_config import _local_gguf_load_path, colocated_split_shards
         from utils.paths import normalize_path
 
-        # Normalize like the other probes, else a WSL user's C: path GGUF goes to the Hub as a bad filename.
+        # Normalize, else a WSL user's C: path goes to the Hub as a bad filename.
         p = Path(normalize_path(model)).expanduser()
 
         if p.is_file() and p.suffix.lower() == ".gguf":
             return None if is_appledouble_metadata(p) else str(p)
         if p.is_dir():
             files = [f for f in p.iterdir() if not is_appledouble_metadata(f)]
-            # Same pick as a hub listing gets, and its name tiebreak resolves a directory of split shards to shard 1.
             remaining = list(files)
             while remaining:
                 picked = LlamaServerBackend._pick_gguf(
@@ -343,7 +323,6 @@ class LlamaServerBackend:
                     break
                 # llama-server opens split siblings implicitly, so an incomplete family is unusable.
                 if colocated_split_shards(picked)[1]:
-                    # Enter a split family at shard 1 with its full symlink set, as the chat loader does for local GGUF.
                     return str(_local_gguf_load_path(picked))
                 remaining = [f for f in remaining if f != picked]
             raise RuntimeError(f"no .gguf file found in local model dir {model!r}")
@@ -356,7 +335,6 @@ class LlamaServerBackend:
         *,
         repo_id: str | None = None,
     ):
-        """Skips a torn GGUF family, so the loop tries the next repo instead of one it cannot finish."""
         remaining = list(names)
         while remaining:
             picked = cls._pick_gguf(remaining, repo_id = repo_id)
@@ -370,7 +348,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _split_family(names, picked: str):
-        """Lone shard is unusable: llama-server opens split siblings itself; fetch the family."""
         from pathlib import PurePosixPath
         from utils.models.model_config import _GGUF_SPLIT_FILE_RE
 
@@ -407,7 +384,6 @@ class LlamaServerBackend:
         require_variant = False,
         repo_id: str | None = None,
     ):
-        """Refuses a variant fallback: on a hub listing it means unpublished, in cache it may be stale."""
         from utils.models.model_config import _is_mtp_drafter
 
         name_of = key or (lambda n: n)
@@ -416,7 +392,7 @@ class LlamaServerBackend:
             for n in names
             if name_of(n).lower().endswith(".gguf")
             and "mmproj" not in name_of(n).lower()
-            # Drafters are companions like mmproj: a cache holding only one would read as holding the embedder.
+            # Drafters are companions like mmproj, never the embedder.
             and not _is_mtp_drafter(name_of(n))
         ]
         if not usable:
@@ -427,23 +403,22 @@ class LlamaServerBackend:
             if require_variant:
                 return None
             match = usable
-        # Name breaks a length tie: a directory scan yields no guaranteed order.
+        # Name breaks a length tie: directory scan order is not guaranteed.
         return sorted(match, key = lambda n: (len(name_of(n)), name_of(n)))[0]
 
     @staticmethod
     def _cached_snapshot_dir(repo_id: str) -> Path | None:
-        """Pins to refs/main, as the stored identity records no revision to compare against."""
+        """Pins to refs/main, since the stored identity records no revision."""
         from utils.hf_cache_settings import active_hf_hub_cache
         from utils.paths import resolve_cached_repo_id_case
 
-        # Casing-differing repo ids still match the cache folder; a miss re-downloads or fails offline.
         cased = resolve_cached_repo_id_case(repo_id)
         repo_dir = Path(active_hf_hub_cache()) / f"models--{cased.replace('/', '--')}"
         try:
             rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
         except (OSError, ValueError):
             return None
-        # A ref file holds a bare commit hash; a separator would join out of the cache.
+        # A separator or dot name in the ref would join out of the cache.
         if not rev or rev in (".", "..") or "/" in rev or "\\" in rev:
             return None
         snapshot = repo_dir / "snapshots" / rev
@@ -451,7 +426,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
-        """Finds the cached GGUF offline; restarts skip re-listing a repo that may blackhole."""
         from utils.models.model_config import colocated_split_shards
 
         snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
@@ -465,7 +439,6 @@ class LlamaServerBackend:
             ]
         except OSError:
             return None
-        # Split sets serve only when whole; drop an unservable pick and retry, or it shadows a complete one.
         while files:
             pick = LlamaServerBackend._pick_gguf(
                 files,
@@ -473,7 +446,6 @@ class LlamaServerBackend:
                 require_variant = require_variant,
                 repo_id = repo_id,
             )
-            # exists() guards only the window since the scan; is_file() dropped evicted blobs.
             if pick is None or not pick.exists():
                 return None
             if colocated_split_shards(pick)[1]:
@@ -483,8 +455,7 @@ class LlamaServerBackend:
 
     @staticmethod
     def cached_pooling(model: str) -> str | None:
-        """Pooling of the cached GGUF, found offline; None until the file is known. Lookup follows
-        the loader's local, planned, variant order so identity never reads another family."""
+        """Cached GGUF's pooling or None; lookup follows loader order to avoid other families."""
         try:
             desired = config.effective_gguf_repo_for_embedding_model(model)
             path = LlamaServerBackend._resolve_local_gguf(model)
@@ -503,15 +474,14 @@ class LlamaServerBackend:
         return None if path is None else _gguf_pooling(path)
 
     def _resolve_model_path(self, model_name: str | None = None) -> str:
-        """Uses the caller's pinned model, not the live setting, which would resolve other weights."""
+        """Use the caller's pinned model; the live setting could resolve other weights."""
         account_path(model_name, reference = True)
         model = model_name or config.effective_embedding_model()
-        # Captured once; tagged with its repo, so a mid-download setting change reads as stale, respawning.
+        # Captured once, so a setting change mid-download reads as stale and respawns.
         desired = config.effective_gguf_repo_for_embedding_model(model)
         if self._model_path is not None and self._model_repo == desired:
             if Path(self._model_path).is_file():
                 return self._model_path
-            # Process stopped here; a remembered cache path may be evicted, so re-resolve via cache/Hub.
             self._model_path = None
             self._model_pooling = None
             self._dim = None
@@ -528,14 +498,11 @@ class LlamaServerBackend:
             except Exception:  # noqa: BLE001 - a settings write must not fail a load
                 pass
             return self._adopt_model_path(planned, desired)
-        # Companion repo, then the naming variants, then the model repo itself.
         repo = desired
         candidates = list(dict.fromkeys([repo, *config.gguf_repo_candidates(model)]))
         # Only the preferred repo: a fallback-cached file must not beat a resolvable companion.
         cached = self._resolve_cached_gguf(desired)
         if cached is not None:
-            # Retire the pending marker here, or the model stays cache-only for the life of the install and a
-            # later eviction reads as "never downloaded".
             try:
                 from utils.embedding_model_settings import clear_stored_download_pending
                 clear_stored_download_pending(model)
@@ -548,13 +515,11 @@ class LlamaServerBackend:
         except Exception:  # noqa: BLE001 - old/unavailable settings store
             download_pending = False
         if download_pending:
-            # A published repo may not carry the configured quant, so accept any complete cached quant; never
+            # Accept any complete cached quant, since a repo may lack the configured one; never
             # fall through to the online loader while the transfer is pending or cancelled.
             cached = self._resolve_cached_gguf(desired, require_variant = False)
             if cached is not None:
-                # The configured variant is uncached in two ways that need opposite answers.
                 if self._is_planned_family(model, desired, cached):
-                    # Serve a stand-in instead of failing the index; keep the marker or it pins the wrong quant.
                     try:
                         from utils.embedding_model_settings import clear_stored_download_pending
                         clear_stored_download_pending(model)
@@ -562,8 +527,7 @@ class LlamaServerBackend:
                         pass
                 # Serve a stand-in; retiring the marker would pin the model to the wrong quant.
                 return self._adopt_model_path(cached, desired)
-            # Typed: the same condition the ST path raises, and /v1/embeddings answers it
-            # with a 409. Bare, it fell into the catch-all as a 502 naming nothing.
+            # Typed so /v1/embeddings answers 409, not a catch-all 502.
             from .embeddings import EmbeddingModelDownloadRequiredError, download_required_message
 
             raise EmbeddingModelDownloadRequiredError(download_required_message(model))
@@ -571,7 +535,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _planned_family_path(model: str, repo_id: str) -> str | None:
-        """Whole family or nothing: a partial family is a torn transfer llama-server cannot open."""
         try:
             from pathlib import PurePosixPath
             from utils.embedding_model_settings import get_stored_gguf_files
@@ -591,14 +554,14 @@ class LlamaServerBackend:
                 if not path.is_file():
                     return None
                 paths.append(path)
-            # Ordered shard 1..N by the planner, so the first is where llama-server enters the family.
+            # The planner orders shards 1..N, and llama-server enters the family at the first.
             return str(paths[0]) if paths else None
         except Exception:  # noqa: BLE001 - an unreadable record answers nothing
             return None
 
     @staticmethod
     def _is_planned_family(model: str, repo_id: str, path: str) -> bool:
-        """Compares snapshot-relative paths; base names collide when quants have own folders."""
+        """Compare snapshot-relative paths: base names collide when quants have own folders."""
         try:
             from pathlib import PurePosixPath
             from utils.embedding_model_settings import get_stored_gguf_files
@@ -616,7 +579,6 @@ class LlamaServerBackend:
             return False
 
     def _adopt_model_path(self, path: str, desired: str) -> str:
-        """Serve `path` for `desired`; the width is re-probed against whatever is adopted."""
         self._model_path = path
         self._model_repo = desired
         self._model_pooling = _gguf_pooling(path) if path else None
@@ -624,12 +586,9 @@ class LlamaServerBackend:
         self._max_tokens = None
         return self._model_path
 
-    # A listing, not a transfer: a working hub answers well inside a second.
     _LIST_DEADLINE_S = 20.0
 
     def _resolve_uncached_model_path(self, desired: str, candidates: list[str]) -> str:
-        """list_repo_files has no timeout, so the listing needs a deadline; transfers are bounded
-        per read."""
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
         from utils.utils import call_with_deadline
@@ -673,7 +632,7 @@ class LlamaServerBackend:
             from utils.hf_cache_settings import active_hf_hub_cache
 
             cache_dir = active_hf_hub_cache()
-            # Fetch the whole family: -m shard1 makes llama-server open the siblings itself.
+            # Fetch every shard: -m shard1 makes llama-server open the siblings itself.
             downloaded = None
             for name in family:
                 fetched = hf_hub_download(
@@ -686,11 +645,10 @@ class LlamaServerBackend:
                     downloaded = fetched
         return self._adopt_model_path(downloaded, desired)
 
-    # Min free VRAM (MiB) for the embedder; below this, auto stays on CPU.
+    # MiB of free VRAM; below this, auto stays on CPU.
     _MIN_GPU_FREE_MIB = 1024
 
     def _use_gpu(self) -> bool:
-        """A sticky CPU fallback overrides auto, so a restart does not pay the GPU startup timeout again."""
         dev = config.embed_device_preference()
         if dev == "gpu" and not self._force_cpu:
             return True
@@ -700,23 +658,22 @@ class LlamaServerBackend:
 
     @staticmethod
     def _gpu_available() -> bool:
-        """Smi-first probe leaves no CUDA/HIP context; llama-server opts into ROCm arch gate."""
+        """Probes via smi first, leaving no CUDA/HIP context in this process."""
         from utils.hardware import is_apple_silicon
 
         if is_apple_silicon():
             return True
         from core.inference.llama_cpp import LlamaCppBackend
 
-        # A SYCL build is unsized by design (#17787), so an empty probe is not "no GPU".
+        # A SYCL build is unsized by design (#17787): an empty probe is not "no GPU".
         if LlamaCppBackend._is_sycl_only_backend():
             return True
-        # [(idx, free_mib)], honors CVD
         gpus = LlamaCppBackend._get_gpu_free_memory(for_llama_server = True)
         return any(free >= LlamaServerBackend._MIN_GPU_FREE_MIB for _, free in gpus)
 
     @staticmethod
     def _arch_gated_gpu_ids(binary: str) -> list[int]:
-        """Pins survivors, not just a supported device: an uncovered ROCm agent still crashes the child."""
+        """All survivors are pinned: an uncovered ROCm agent still crashes the child."""
         from core.inference.llama_cpp import LlamaCppBackend
         return LlamaCppBackend._arch_gate_survivors(binary)
 
@@ -730,7 +687,7 @@ class LlamaServerBackend:
         pooling: str | None = None,
         mmproj: str | None = None,
     ) -> list[str]:
-        # No --embd-normalize (missing in some builds; normalized in Python); --fit off keeps ctx fixed.
+        # No --embd-normalize: some builds lack it, so Python normalizes.
         cmd = [
             binary,
             "-m",
@@ -745,9 +702,8 @@ class LlamaServerBackend:
             "--fit",
             "off",
         ]
-        # Raising -ub preallocates n_vocab * n_ubatch * 4 bytes; /props does not report the batch.
+        # Raising -ub preallocates n_vocab * n_ubatch * 4 bytes.
         cmd += ["-ub", str(_UBATCH_SIZE)]
-        # -1 offloads every layer (matches the chat server); 0 keeps it on CPU.
         cmd += ["-ngl", "-1" if use_gpu else "0"]
         if mmproj:
             cmd += ["--mmproj", mmproj]
@@ -758,7 +714,7 @@ class LlamaServerBackend:
 
     def _build_env(self, binary: str, *, use_gpu: bool) -> dict[str, str]:
         env = child_env_without_native_path_secret()
-        # Strip inherited GGML_CUDA_P2P=0 here too: llama.cpp reads it as ON (#10613).
+        # Strips inherited GGML_CUDA_P2P=0, which llama.cpp reads as ON (#10613).
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
@@ -766,18 +722,17 @@ class LlamaServerBackend:
         strip_torch_blas_env(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":
-            # Managed installs put an entrypoint in front; dylibs sit next to the real target (#8566).
             env = _with_dyld_path(env, _binary_lib_dir(binary))
         elif use_gpu:
             if sys.platform == "win32":
-                # Chat's DLL search path: without it a venv-hosted cudart is never found and the CUDA build runs on the CPU.
+                # Without chat's DLL search path a venv cudart is missed and CUDA runs on CPU.
                 from core.inference.llama_cpp import _llama_lib_dir
                 path_dirs = LlamaCppBackend._build_windows_path_dirs(
                     str(_llama_lib_dir(binary)), sys.prefix, os.environ.get("CUDA_PATH", "")
                 )
                 env["PATH"] = ";".join(path_dirs) + ";" + env.get("PATH", "")
             else:
-                # Path(binary).parent, unresolved: resolving would move the first LD_LIBRARY_PATH entry of every symlinked install.
+                # Left unresolved: resolving moves symlinked installs' first LD_LIBRARY_PATH entry.
                 from utils.prebuilt.runtime_libs import oneapi_lib_dirs
                 self._add_linux_cuda_libs(
                     env, str(Path(binary).parent), oneapi_lib_dirs(_binary_lib_dir(binary))
@@ -786,18 +741,17 @@ class LlamaServerBackend:
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend
 
-                # prefer_rocr: a HIP-only mask still lets HSA enumerate, and die on, the unsupported agent.
+                # prefer_rocr: a HIP-only mask lets HSA enumerate, and die on, the unsupported GPU.
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
                 logger.info("pinning the embed server to arch-supported GPU(s) %s", _pinned)
-        # Not else: a macOS CPU start still has to blank the devices.
+        # macOS CPU starts need the blanking too, so not an else.
         if not use_gpu:
-            # Blank devices so a CUDA build stays on CPU and reserves no VRAM.
             env["CUDA_VISIBLE_DEVICES"] = ""
-            # HIP ignores CUDA_VISIBLE_DEVICES when HIP_VISIBLE_DEVICES is set; leave ROCR mask alone (#7624).
+            # HIP_VISIBLE_DEVICES overrides CUDA_VISIBLE_DEVICES for HIP; leave ROCR's mask (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
-            # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit, not fall back.
+            # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit.
             from core.inference.llama_cpp import LlamaCppBackend
 
             LlamaCppBackend._clear_device_placement_env(env)
@@ -809,7 +763,6 @@ class LlamaServerBackend:
         binary_dir: str,
         extra_dirs: Iterable[str] = (),
     ) -> None:
-        """Best-effort LD_LIBRARY_PATH so the prebuilt binary finds CUDA libs."""
         import glob
         import platform
 
@@ -848,7 +801,6 @@ class LlamaServerBackend:
         env["LD_LIBRARY_PATH"] = f"{joined}:{existing}" if existing else joined
 
     def _drain_stdout(self, proc: subprocess.Popen) -> None:
-        """Drain stdout so the pipe never deadlocks; keep the tail for crash diagnostics."""
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
                 line = line.rstrip()
@@ -862,17 +814,14 @@ class LlamaServerBackend:
 
     @_invalidates_gpu_memory("embedding server start")
     def _spawn(self, model_name: str | None = None) -> None:
-        """Start the embed server (caller holds the lock). A failed GPU start falls
-        back to CPU once, unless ``RAG_EMBED_DEVICE`` is the literal ``gpu``."""
         use_gpu = self._use_gpu()
         try:
             self._spawn_once(use_gpu, model_name)
         except RuntimeError:
-            # A shutdown refusal is terminal: no CPU fallback, it would hit the same latch.
             if is_process_shutting_down():
                 raise
             if self._mmproj_path is not None:
-                # A projector that will not load (new binary, new model) must not take text down.
+                # A projector that will not load must not take text down.
                 logger.warning("embed server failed with the vision projector; serving text only")
                 self._media_wanted, self._mmproj_path = False, None
                 self._spawn(model_name)
@@ -891,7 +840,7 @@ class LlamaServerBackend:
     ) -> None:
         binary = self._resolve_binary()
         model_path = self._resolve_model_path(model_name)
-        # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
+        # Read pooling once per spawn: the GGUF may change in place.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling
         self._mmproj_path = (
@@ -917,7 +866,7 @@ class LlamaServerBackend:
         if _llama_server_api_key_enabled() and LlamaCppBackend.probe_server_capabilities(
             binary
         ).get("supports_api_key_file", True):
-            # Per-spawn key against permissive CORS; read once at startup, so deleted once healthy.
+            # Per-spawn key against permissive CORS; the key file is deleted once healthy.
             import secrets
 
             self._api_key = secrets.token_urlsafe(32)
@@ -925,7 +874,7 @@ class LlamaServerBackend:
             cmd[1:1] = key_argv
             env.update(key_env)
         self._stdout_lines = []
-        # No graceful-shutdown step covers this backend, so gate every spawn on the shutdown latch.
+        # No graceful-shutdown step covers this backend; gate every spawn on the latch.
         if is_process_shutting_down():
             raise RuntimeError("Unsloth is shutting down; not starting the embed server")
         proc = spawn_on_lifetime_thread(
@@ -943,9 +892,9 @@ class LlamaServerBackend:
         )
         self._process = proc
         self._on_gpu = use_gpu
-        # macOS child_popen_kwargs() is empty: only the crash record reaps a force-quit child.
+        # macOS: only the crash record reaps a force-quit child.
         adopt_pid(proc.pid)
-        # Recheck after recording the pid: the latch may have been set after the gate above.
+        # Recheck: shutdown may have latched after the gate above.
         if is_process_shutting_down():
             logger.info("shutdown began during the spawn; killing the new embed server")
             self._kill_process()
@@ -983,7 +932,6 @@ class LlamaServerBackend:
         timeout: float,
         interval: float = 0.5,
     ) -> bool:
-        """Poll /health until 200; bail early if the process exits."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         deadline = time.monotonic() + timeout
@@ -1009,9 +957,7 @@ class LlamaServerBackend:
         return self._process is not None and self._process.poll() is None
 
     def _current(self, model_name: str | None = None) -> bool:
-        """Alive, serving ``model_name``'s repo; Settings or pinned-request changes stale it."""
         from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
-
         desired = config.effective_gguf_repo_for_embedding_model(
             model_name or config.effective_embedding_model()
         )
@@ -1022,12 +968,10 @@ class LlamaServerBackend:
         )
 
     def pooling_identity_snapshot(self) -> tuple[str | None, str | None, str | None, bool]:
-        """One coherent path/repo/pooling/process snapshot for pre-encode identity prediction."""
         with self._serve_lock:
             return self._model_path, self._model_repo, self._model_pooling, self._process_alive()
 
     def _ensure_ready(self, model_name: str | None = None) -> None:
-        """One subprocess serves one GGUF, so a request for another model respawns the server onto it."""
         if self._current(model_name):
             return
         with self._lifecycle_lock:
@@ -1041,7 +985,7 @@ class LlamaServerBackend:
                 self._binary_path_revision = None
                 # A new build may load the projector the old one refused.
                 self._mmproj_broken = None
-                # Must be cleared here: _resolve_model_path fast-paths on an unchanged repo.
+                # Clear here: _resolve_model_path fast-paths on an unchanged repo.
                 self._max_tokens = None
             self._spawn(model_name)
 
@@ -1056,7 +1000,6 @@ class LlamaServerBackend:
         if proc is None:
             return
         try:
-            # Windows refuses to terminate a process that is already on its way out.
             with suppress(PermissionError):
                 proc.kill() if force else proc.terminate()
             proc.wait(timeout = 5)
@@ -1095,7 +1038,6 @@ class LlamaServerBackend:
                 self._client.close()
             except Exception:  # noqa: BLE001
                 pass
-            # Embedder may swap mid-call, so report the backend actually used (see encode_with_identity).
             try:
                 atexit.unregister(self._shutdown)
             except Exception:  # noqa: BLE001 - teardown must not raise
@@ -1107,8 +1049,6 @@ class LlamaServerBackend:
         payload: dict,
         model_name: str | None = None,
     ) -> dict:
-        """Retries once after a restart on a dropped connection (the reaper may have killed us) or a
-        timeout (the bundled build sometimes wedges); a fresh server unsticks both."""
         with self._operation():
             return self._post_active(path, payload, model_name)
 
@@ -1121,7 +1061,6 @@ class LlamaServerBackend:
         last_exc: Exception | None = None
         for attempt in range(2):
             with self._serve_lock:
-                # Held across readiness AND the request, so a swap can only land between whole requests.
                 self._ensure_ready(model_name)
                 pid = getattr(self._process, "pid", None)
                 gpu_stop.begin_work(pid)
@@ -1156,7 +1095,7 @@ class LlamaServerBackend:
         raise RuntimeError(f"llama-server embedder POST {path} failed after retry") from last_exc
 
     def _stop_if_hung(self) -> bool:
-        """Caller holds _serve_lock. Stops only a server that misses a tiny probe; slow ones keep running."""
+        """Caller holds _serve_lock."""
         with self._operation_condition:
             if self._closed:
                 return False
@@ -1188,7 +1127,6 @@ class LlamaServerBackend:
         return True
 
     def _server_exited(self) -> bool:
-        """Whether the server died under the request; logs its exit code and output tail."""
         proc = self._process
         if proc is None:
             return False
@@ -1220,8 +1158,6 @@ class LlamaServerBackend:
         model_name = None,
         normalize = True,
     ):
-        """Embed texts to (N, dim) float32; model_name pins the GGUF, so a Settings change cannot
-        answer from another model; normalizes in Python to match the ST backend."""
         self._served_identity_local.value = None
         with self._operation(), self._serve_lock:
             vectors = self._encode_active(texts, normalize = normalize, model_name = model_name)
@@ -1229,7 +1165,6 @@ class LlamaServerBackend:
             return vectors
 
     def served_embedding_identity(self) -> tuple[str | None, str | None] | None:
-        """Repo and pooling captured by this thread's last completed encode."""
         return getattr(self._served_identity_local, "value", None)
 
     def _encode_active(
@@ -1256,7 +1191,6 @@ class LlamaServerBackend:
                 raise RuntimeError(
                     f"embedder returned {len(items)} vectors for {len(chunk)} inputs"
                 )
-            # OpenAI spec lets the server reorder; sort back by index.
             items = sorted(items, key = lambda d: d.get("index", 0))
             rows.extend(d["embedding"] for d in items)
         arr = np.asarray(rows, dtype = np.float32)
@@ -1295,7 +1229,7 @@ class LlamaServerBackend:
         path = Path(model_path)
         root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
         if root is None:
-            # A plain folder can hold other models' projectors: pair as chat does, never a subfolder scan.
+            # A plain folder may hold other models' projectors: never scan subfolders.
             from utils.models.model_config import detect_mmproj_file
 
             found = detect_mmproj_file(model_path)
@@ -1366,8 +1300,7 @@ class LlamaServerBackend:
         prefetched, prefetch_error = None, None
         path = self._model_path
         if self._mmproj_path is None and path is not None and path not in self._no_projector:
-            # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
-            # answering; under the lock it is only redone if the model changed meanwhile.
+            # Download the projector outside _serve_lock so text search keeps answering.
             prefetched = path
             try:
                 self._resolve_mmproj(prefetched)
@@ -1378,7 +1311,7 @@ class LlamaServerBackend:
             if self._mmproj_path is None and self._mmproj_broken == self._model_path:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
-                # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
+                # Fetch before restarting: spawn only looks locally.
                 try:
                     if self._model_path in self._no_projector:
                         raise MediaEmbeddingUnsupported()
@@ -1448,7 +1381,7 @@ class LlamaServerBackend:
         return arr
 
     def _watch_projector(self) -> None:
-        """Caller holds _serve_lock. Check the handle, not is_alive(), or a projector can be left with no watcher."""
+        """Caller holds _serve_lock. Test the watcher handle, not is_alive(), or a projector may go unwatched."""
         if self._media_watcher is not None:
             return
         self._media_watcher = account_thread(
@@ -1488,7 +1421,7 @@ class LlamaServerBackend:
                 return
 
     def dim(self, *, model_name = None) -> int:
-        """Under _serve_lock: _dim is per subprocess; a model switch must not cache its width."""
+        """Under _serve_lock because _dim is per subprocess: a model switch must not cache its width."""
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             cached = self._dim
@@ -1500,7 +1433,6 @@ class LlamaServerBackend:
             return width
 
     def _server_props(self) -> dict | None:
-        """Advisory: failures, even a malformed base URL on an unstarted server, return None."""
         try:
             data = httpx.get(
                 f"{self._base_url}/props",
@@ -1514,8 +1446,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _positive(data: dict | None, key: str) -> int | None:
-        """*key* from /props, whether the build reports it at the top level or under
-        ``default_generation_settings``."""
         for scope in (data, (data or {}).get("default_generation_settings")):
             if isinstance(scope, dict):
                 value = scope.get(key)
@@ -1527,8 +1457,7 @@ class LlamaServerBackend:
         return self._positive(self._server_props(), "n_ctx")
 
     def _server_batch(self) -> int | None:
-        """Caps advertised input to the physical batch; non-causal prompts over it are refused."""
-        # Effective physical batch is min(n_batch, n_ubatch), so only n_ubatch can limit us.
+        # Effective batch is min(n_batch, n_ubatch), so only n_ubatch can limit us.
         found = self._positive(self._server_props(), "n_ubatch")
         return min(found, _UBATCH_SIZE) if found else _UBATCH_SIZE
 
@@ -1542,7 +1471,7 @@ class LlamaServerBackend:
                     limit = min(limit, running)
                 elif running:
                     limit = running
-                # Past one batch llama.cpp returns a 500, not the 400 this limit exists to give.
+                # Past one batch llama.cpp returns a 500, not a 400.
                 batch = self._server_batch()
                 if batch:
                     limit = min(limit, batch) if limit else batch
@@ -1560,13 +1489,12 @@ class LlamaServerBackend:
             return self._max_tokens
 
     def warm(self, *, model_name = None) -> None:
-        """Readiness is left to dim(), which takes _serve_lock; warming here must not respawn outside it."""
+        """Readiness is left to dim(): warming must not respawn outside _serve_lock."""
         with self._operation():
             self.dim(model_name = model_name)
 
     def token_counter(self, *, model_name = None):
-        """Count tokens via the GGUF's /tokenize, cached per text. ``many`` sends a content array:
-        tokenize_mixed tokenizes each string alone, so -1 markers split the reply per text."""
+        """In many(), -1 markers split the /tokenize reply per text."""
         memo: OrderedDict[str, int] = OrderedDict()
         memo_lock = threading.Lock()
         batching = True
@@ -1608,7 +1536,7 @@ class LlamaServerBackend:
                     model_name = model_name,
                 )
             except RuntimeError as e:
-                # A build that refuses the array answers with a status; anything else still raises.
+                # A build that refuses the array answers with a status; anything else raises.
                 if not isinstance(e.__cause__, httpx.HTTPStatusError):
                     raise
                 return None
@@ -1636,7 +1564,7 @@ class LlamaServerBackend:
             keys = list(misses)
             start = 0
             while start < len(keys):
-                # Bounded batches, so a query encode waiting on _serve_lock never waits out a whole document.
+                # Bounded batches keep a query encode from waiting out a whole document.
                 end, chars = start, 0
                 while (
                     end < len(keys)
