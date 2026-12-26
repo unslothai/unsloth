@@ -1610,9 +1610,9 @@ def test_pinned_cached_single_needs_no_remote_probe(tmp_path, monkeypatch):
 @pytest.mark.parametrize("use_safetensors", [None, False])
 @pytest.mark.parametrize("layout", ["safetensors", "bin"])
 @pytest.mark.parametrize("complete", [True, False])
-@pytest.mark.parametrize("pinned", [True, False])
-def test_unreachable_hub_reads_a_sharded_checkpoint_from_the_cache(
-    tmp_path, monkeypatch, layout, use_safetensors, complete, pinned
+@pytest.mark.parametrize("mode", ["offline", "unknown", "confirmed"])
+def test_cached_shards_require_known_checkpoint_order(
+    tmp_path, monkeypatch, layout, use_safetensors, complete, mode
 ):
     import huggingface_hub as hub
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -1632,6 +1632,13 @@ def test_unreachable_hub_reads_a_sharded_checkpoint_from_the_cache(
         (repo / shard).unlink()
     repo_id, sha = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
     monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    if mode == "confirmed":
+        missing = tmp_path / "hub_cache" / "models--fake-org--tiny-omni" / ".no_exist" / sha
+        missing.mkdir(parents = True)
+        (missing / "model.safetensors").touch()
+        if layout == "bin":
+            (missing / "model.safetensors.index.json").touch()
+            (missing / "pytorch_model.bin").touch()
 
     def unreachable(*args, **kwargs):
         raise ConnectionError("Hub unreachable")
@@ -1648,9 +1655,13 @@ def test_unreachable_hub_reads_a_sharded_checkpoint_from_the_cache(
     monkeypatch.setattr(hub, "file_exists", unreachable)
     monkeypatch.setattr(hub, "hf_hub_download", cache_only)
     names = ns["_checkpoint_weight_names"](
-        repo_id, revision = sha if pinned else None, use_safetensors = use_safetensors
+        repo_id, revision = sha, local_files_only = mode == "offline", use_safetensors = use_safetensors
     )
-    readable = complete and not (layout == "safetensors" and use_safetensors is False)
+    readable = (
+        mode != "unknown"
+        and complete
+        and not (layout == "safetensors" and use_safetensors is False)
+    )
     assert names == (set(weights) if readable else None)
 
 
@@ -1706,7 +1717,7 @@ def test_one_failed_header_request_is_settled_by_a_retried_one(
     monkeypatch.setattr(hub, "hf_hub_download", download)
     monkeypatch.setattr(hub, "file_exists", lambda *a, **k: pytest.fail("request is not retried"))
     names = ns["_checkpoint_weight_names"]("fake-org/tiny-omni")
-    assert names == ({"live.weight"} if recovers else {"cached.weight"})
+    assert names == ({"live.weight"} if recovers else None)
 
 
 @pytest.mark.parametrize("cached", [False, True])

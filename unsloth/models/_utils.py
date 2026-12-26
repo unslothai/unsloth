@@ -3466,6 +3466,7 @@ def _checkpoint_weight_names(
     bin_index_name = _add_variant("pytorch_model.bin.index.json")
     bin_name = _add_variant("pytorch_model.bin")
     local = os.path.isdir(str(model_name))
+    cache_fallback = False
 
     def _find(
         filename,
@@ -3473,6 +3474,7 @@ def _checkpoint_weight_names(
         weights = False,
         **kwargs,
     ):
+        nonlocal cache_fallback
         if local:
             path = os.path.join(model_name, subfolder or "", filename)
             return path if os.path.isfile(path) else None
@@ -3488,9 +3490,17 @@ def _checkpoint_weight_names(
                 **kwargs,
             )
         except LocalEntryNotFoundError:
-            if not (offline or weights):
-                raise
-            return None
+            if offline or weights:
+                return None
+            if pinned:
+                from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+                cached = try_to_load_from_cache(
+                    model_name, prefix + filename, cache_dir = cache_dir, revision = revision
+                )
+                if cached is _CACHED_NO_EXIST:
+                    cache_fallback = True
+                    return None
+            raise
         except EntryNotFoundError:
             return None
 
@@ -3505,23 +3515,11 @@ def _checkpoint_weight_names(
     def _index_names(path):
         with open(path, "r", encoding = "utf-8") as f:
             weight_map = json.load(f).get("weight_map", {})
-        if offline and not local:
+        if not local and (offline or cache_fallback):
             root = os.path.dirname(path)
             if not all(os.path.isfile(os.path.join(root, s)) for s in set(weight_map.values())):
                 return None
         return set(weight_map) or None
-
-    def _cached_names():
-        return _checkpoint_weight_names(
-            model_name,
-            token = token,
-            revision = revision,
-            local_files_only = True,
-            subfolder = subfolder,
-            variant = variant,
-            cache_dir = cache_dir,
-            use_safetensors = use_safetensors,
-        )
 
     try:
         if not local:
@@ -3530,8 +3528,8 @@ def _checkpoint_weight_names(
 
         offline = local or local_files_only or constants.HF_HUB_OFFLINE
         prefix = f"{str(subfolder).strip('/')}/" if subfolder else ""
+        pinned = isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
         if use_safetensors is not False:
-            pinned = isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
             if offline or pinned:
                 single = _find(single_name, weights = True)
                 if single:
@@ -3546,6 +3544,8 @@ def _checkpoint_weight_names(
 
                 try:
                     return _header_names()
+                except LocalEntryNotFoundError:
+                    return None
                 except EntryNotFoundError:
                     pass
                 except Exception:
@@ -3568,9 +3568,7 @@ def _checkpoint_weight_names(
         bin_index = _find(bin_index_name)
         return _index_names(bin_index) if bin_index else None
     except Exception:
-        if local or local_files_only:
-            return None
-        return _cached_names()
+        return None
 
 
 def _infer_text_submodel_prefix(expected_names, checkpoint_names):
