@@ -155,6 +155,17 @@ def test_large_finite_rows_match_fp64(scale, packed, dtype):
         assert _err(g[::2], r[::2]) <= 8 * ulp * r[::2].abs().max().item() + 1e-42
 
 
+def test_nonfinite_rows_stay_nonfinite():
+    case = list(_case(1, 6, 4, 2, 64, torch.float32, False))
+    clean = _run(fast_qk_norm_rope, *case, 64)[0]
+    case[0] = case[0].clone()
+    case[0][0, 1, 3] = float("inf")
+    case[0][0, 2, 3] = float("nan")
+    q = _run(fast_qk_norm_rope, *case, 64)[0]
+    assert q[0, 0, 1].isnan().any() and q[0, 0, 2].isnan().all()
+    assert torch.equal(q[0, :, 3:], clean[0, :, 3:])
+
+
 def test_fused_inputs_and_grads_untouched():
     case = _case(2, 64, 16, 4, 128, CDTYPE, True)
     q_lin, k_lin, cos, sin, pos, grads, norms = case
