@@ -186,6 +186,11 @@ test("research reports draw every formula that chat replies draw", () => {
   const prices = "Homes cost $5,000 to $10,000 more, see [1].";
   assert.equal(formulas(report(prices)), 0);
   assert.match(report(prices), /\$5,000 to \$10,000 more/);
+  for (const source of ["[Pricing](https://example.com/price_list)", "<https://example.com/price_list>", "`price_list`"]) {
+    const cited = report(`The fee is $5 (${source}) and the rate is $r$.`);
+    assert.equal(formulas(cited), 1, source);
+    assert.match(cited, /The fee is \$5 \(<(?:a|code)[\s\S]*and the rate is/);
+  }
   for (const inlineMath of [undefined, true] as const) {
     const html = renderToStaticMarkup(
       React.createElement(MarkdownPreview, {
