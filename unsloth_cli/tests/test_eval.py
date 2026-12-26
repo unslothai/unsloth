@@ -300,12 +300,22 @@ def test_fewshot_examples_end_on_the_stop_sequence(tmp_path):
     assert context == f"First? def f():\n\n    return 1{stop}Second?"
 
 
-def test_fewshot_examples_show_gold_as_written(tmp_path):
+@pytest.mark.parametrize(
+    "answer, shown",
+    [
+        ("\n    return 2", "\n    return 2"),
+        ([2, 3], "2"),
+        ([None, "red "], "red "),
+        ([["red", "blue"], ["green"]], "red"),
+        ([], "[]"),
+    ],
+)
+def test_fewshot_examples_show_gold_as_written(tmp_path, answer, shown):
     tasks = pytest.importorskip("lm_eval.tasks")
     data = tmp_path / "qa.jsonl"
     rows = [
-        {"question": "def g():", "answer": "\n    return 2"},
-        {"question": "Next?", "answer": "x"},
+        {"question": "def g():", "answer": answer},
+        {"question": "Next?", "answer": answer},
     ]
     data.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8")
     names, includes = evalmod.resolve_tasks(str(data), "question", "answer", tmp_path / "tasks")
@@ -315,7 +325,7 @@ def test_fewshot_examples_show_gold_as_written(tmp_path):
     task.set_fewshot_seed(0)
     assert (
         task.fewshot_context(task.test_docs()[1], num_fewshot = 1)
-        == "def g(): \n    return 2\n\nNext?"
+        == f"def g(): {shown}\n\nNext?"
     )
 
 
