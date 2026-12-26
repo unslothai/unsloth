@@ -74,7 +74,7 @@ def test_the_reported_launch_becomes_one_slot_with_no_unified_cache():
 
 
 def test_a_parallel_surviving_in_the_extras_tail_is_rewritten_too():
-    """llama.cpp is last-wins and extras are appended after Unsloth's flags."""
+    """llama.cpp is last-wins; extras follow Unsloth's flags."""
     cmd = ["llama-server", "--parallel", "4", "--kv-unified", "-np", "8"]
 
     out = LlamaCppBackend._with_single_sequence(cmd)
@@ -105,7 +105,7 @@ def test_every_alias_of_the_slot_count_is_rewritten():
 
 
 def test_a_valueless_slot_flag_does_not_swallow_the_next_flag():
-    """Eating the token after a valueless flag would delete --kv-unified."""
+    """Eating a valueless flag's next token would delete --kv-unified."""
     out = LlamaCppBackend._with_single_sequence(["llama-server", "--parallel", "--kv-unified"])
 
     assert out == ["llama-server", "--parallel", "1"]
@@ -123,7 +123,7 @@ def test_a_slot_count_is_added_when_the_command_carried_none():
 
 
 def test_the_inherited_environment_is_dropped_so_it_cannot_undo_the_retry():
-    """llama.cpp applies its environment before parsing argv."""
+    """llama.cpp applies env before argv parsing."""
     env = {"LLAMA_ARG_KV_UNIFIED": "1", "LLAMA_ARG_N_PARALLEL": "4", "PATH": "/usr/bin"}
 
     assert LlamaCppBackend._drop_env_single_sequence(env) is True

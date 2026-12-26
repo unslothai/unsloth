@@ -29,10 +29,10 @@ const BATCH = 48;
 export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
 
-/** Calls blocked by this gap queue a trailing fire, or filters starve. */
+/** Calls this gap blocks queue a trailing fire, or filters starve. */
 const MIN_FETCH_INTERVAL_MS = 350;
 
-// Mirrors the modelInfo TTL in hf-cache.ts.
+// Mirrors hf-cache.ts modelInfo TTL.
 const STALE_AFTER_MS = 5 * 60 * 1000;
 const nextRetry = (n: number) => n + 1;
 
@@ -49,7 +49,7 @@ export async function pullBatch<T>(
       return { items, done: true, scanned };
     }
     scanned += 1;
-    // A throw from mapItem must not escape: it kills the generator on every restart.
+    // mapItem throws must not escape: they kill the generator each restart.
     let mapped: T | null = null;
     try {
       mapped = mapItem(result.value);
@@ -67,7 +67,7 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-// SDK errors include the URL with the user's query.
+// SDK error URLs carry the user's query.
 function hubErrorText(err: unknown, fallback: string): string {
   return err instanceof Error
     ? sanitizeHubErrorMessage(err.message)
@@ -118,7 +118,7 @@ export function useHubPaginatedSearch<T>(
   const loadedNonceRef = useRef(-1);
   const loadedAtRef = useRef(0);
 
-  // Set before any setState so back-to-back calls cannot both pass.
+  // Set before any setState so back-to-back calls can't both pass.
   const busyRef = useRef(false);
   const busyKindRef = useRef<BusyKind | null>(null);
   const busyTokenRef = useRef(0);
@@ -254,7 +254,7 @@ export function useHubPaginatedSearch<T>(
           busyRef.current = false;
           busyKindRef.current = null;
           revalidatingRef.current = false;
-          // A refresh flips no loading flag, so the in-view sentinel won't re-ask.
+          // Refreshes flip no loading flag, so in-view sentinel won't re-ask.
           const owed = refreshed && pageAfterRefreshRef.current;
           if (revalidate && (queuedAfterBusyRef.current || owed)) {
             queuedAfterBusyRef.current = false;
@@ -298,7 +298,7 @@ export function useHubPaginatedSearch<T>(
       return false;
     }
 
-    // A thrown generator reports done, hiding the error; restart it.
+    // Thrown generators report done, hiding errors; restart.
     if (iterDeadRef.current) {
       queuedAfterBusyRef.current = false;
       queuedWhileHiddenRef.current = false;

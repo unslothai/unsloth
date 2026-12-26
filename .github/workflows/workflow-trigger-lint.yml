@@ -60,7 +60,7 @@ jobs:
       - name: Backend still runs on the oldest interpreter the matrix claims
         run: python3 scripts/lint_backend_python_floor.py
 
-      # No security gates here: apt shellcheck needs a weaker harden-runner policy.
+      # No security gates here: apt shellcheck needs a laxer harden-runner policy.
       - name: Workflow guard suites
         run: |
           PYTHONPATH=tests/_shared python3 -m pytest -q -n 4 -p libyaml_safe_load \

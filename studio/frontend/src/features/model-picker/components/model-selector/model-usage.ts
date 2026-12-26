@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Ids are lowercased to match the picker's comparisons.
+// Ids are lowercase to match picker comparisons.
 
 import { useEffect, useState } from "react";
 
@@ -23,7 +23,7 @@ export function recordModelLoaded(id: string): ModelLoadTimes {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // ignore quota / disabled storage
+    // ignore full / disabled storage
   }
   return next;
 }

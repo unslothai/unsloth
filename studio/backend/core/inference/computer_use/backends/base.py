@@ -14,7 +14,7 @@ _OWN_INPUT_SLACK_S = 0.5
 
 
 class BackendError(RuntimeError):
-    """Shown to the model, so say what to do next."""
+    """Shown to the model: say what to do next."""
 
 
 @dataclass(frozen = True)
@@ -33,7 +33,7 @@ class Display:
 @dataclass(frozen = True)
 class FrontWindow:
     app: str = ""
-    # Bundle id on macOS, executable name on Windows, WM_CLASS on Linux.
+    # macOS bundle id, Windows executable name or Linux WM_CLASS.
     app_id: str = ""
     title: str = ""
     pid: int = 0
@@ -87,7 +87,7 @@ class Backend:
         return {"screen": None, "input": None}
 
     def request_permission(self, kind: str) -> None:
-        """Only called from Settings, never by a tool call."""
+        """Called only from Settings, never by a tool."""
 
     def displays(self) -> list[Display]:
         raise NotImplementedError
@@ -108,7 +108,7 @@ class Backend:
         raise NotImplementedError
 
     def scroll(self, dx: int, dy: int) -> None:
-        """Notches: positive dy is down, positive dx right."""
+        """Notches: positive dy is down, dx right."""
         raise NotImplementedError
 
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
@@ -125,7 +125,7 @@ class Backend:
         return front if front.bounds is not None and front.contains(x, y) else None
 
     def window_stack(self) -> Optional[list[tuple[Any, tuple[float, float, float, float]]]]:
-        """Shown windows as (identity, bounds), topmost first; None when they can't be listed."""
+        """Shown windows as (identity, bounds), topmost first; None if they can't be listed."""
         return None
 
     def resolve_app(self, name: str) -> str:

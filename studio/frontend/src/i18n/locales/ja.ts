@@ -3067,6 +3067,7 @@ export const ja = {
         moreModels: "その他のモデル",
         pinMoreModels: "他のモデルをピン留め",
         defaultTag: "デフォルト",
+        multilingualTag: "多言語 · より高精度",
         localModel: "ローカルモデル",
         switched: "埋め込みモデルを {model} に設定しました",
         switchedNeedsDownload: "{model} はまだダウンロードされていません",
@@ -3084,6 +3085,18 @@ export const ja = {
         deviceGpu: "GPU",
         deviceLocked: "{name} で設定されています。",
         deviceSaveError: "埋め込みデバイスを変更できませんでした",
+        rerank: {
+          label: "結果を再ランキング",
+          description: "2 つ目の小さなモデルが、チャットが読む前に最も合う結果を先頭に並べます。",
+          hint:
+            "ファイルが英語でない場合や、ほぼ同じ内容の箇所が多い場合に特に役立ちます。質問ごとに GPU で約 1 秒、CPU で約 10 秒長くかかります。ドキュメントの検索時に読み込まれ、数分間使われないとメモリから解放されます。",
+          downloadSize: "オンにすると {size} をダウンロードします",
+          downloading: "ダウンロード中: {done} / {total}",
+          unfinished: "ダウンロードが完了しませんでした。",
+          retry: "再試行",
+          loadError: "再ランキングの設定を読み込めませんでした",
+          saveError: "再ランキングの設定を保存できませんでした",
+        },
       },
       storage: {
         sectionTitle: "ストレージ",

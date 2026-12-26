@@ -36,7 +36,7 @@ export function useDiffusionTrainingStatus(active: boolean): {
       settled.current = isDiffusionTrainingSettled(next);
       setStatus(next);
     } catch {
-      /* best-effort; a failed poll should not surface an error while the tab is open */
+      /* best-effort; failed polls should not surface errors while the tab is open */
     }
   }, []);
 
@@ -45,7 +45,7 @@ export function useDiffusionTrainingStatus(active: boolean): {
     void poll();
     let skippedHidden = false;
     const id = window.setInterval(() => {
-      // A live run keeps polling while hidden so onTrainingComplete fires on time.
+      // Live runs keep polling while hidden so onTrainingComplete fires on time.
       if (document.hidden && settled.current) {
         skippedHidden = true;
         return;

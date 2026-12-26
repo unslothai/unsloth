@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import sqlite3
 
 import pytest
@@ -4244,6 +4245,14 @@ def test_a_look_into_the_chat_or_rounds_of_a_later_request_do_not_finish_a_state
     assert fact in carried_forward_items([row for turn in chat for row in turn])
 
 
+def test_the_same_words_with_other_tools_are_chosen_anew():
+    said = "Our boat arrives on 9 October."
+    for tool, stays in (("terminal", False), ("search_conversation", True)) * 2:
+        chat = [_user_turns("Hello, this is about the depot."), _tool_turn(said, 0, tool)]
+        chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+        assert (said in carried_forward_items([row for turn in chat for row in turn])) is stays
+
+
 @pytest.mark.parametrize("budget", [100, 300, 1024])
 def test_a_fact_from_the_middle_goes_before_its_change(budget):
     fact, change = "My boat is called Marigold.", "The boat has a new name: Clementine."
@@ -5355,3 +5364,29 @@ def test_initial_checkpoint_compaction_never_recounts_the_untrimmed_long_history
     assert truncation["fits"] is True
     assert truncation["checkpoint_started"] is True
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_a_fit_measures_each_message_once():
+    messages = []
+    for at in range(200):
+        messages.append({"role": "user", "content": f"Question {at} about item {at * 7}?"})
+        messages.append({"role": "assistant", "content": f"Answer {at}. " * 20})
+    messages.append({"role": "user", "content": "The last question?"})
+    given = {id(message) for message in messages}
+    measured = []
+
+    def estimate(message):
+        if id(message) in given:
+            measured.append(id(message))
+        return len(json.dumps(message)) // 4
+
+    _, truncation = checkpoint.fit_checkpoint_context(
+        messages,
+        context_length = 2048,
+        max_tokens = None,
+        count_tokens = lambda kept: sum(len(json.dumps(m)) // 4 for m in kept),
+        can_reset = True,
+        estimate_message = estimate,
+    )
+    assert truncation["dropped_messages"]
+    assert len(measured) == len(set(measured)) == len(messages)

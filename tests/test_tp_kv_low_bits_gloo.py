@@ -101,14 +101,12 @@ def _case_kv(rank, world, kind, heads, kv_heads):
 
     if kind.startswith("fp8"):
         import test_tp_fp8_gloo as fp8
-        tpn._fp8_gemm = (
-            fp8._oracle_gemm
-        )  # CPU has no float8 GEMM: one dequantize oracle on both sides
+        tpn._fp8_gemm = fp8._oracle_gemm  # no CPU float8 GEMM: both sides use one dequantize oracle
     ref, model = (packed4._peft(_model(kind, heads, kv_heads)) for _ in range(2))
     before = {k: _bytes(v).clone() for k, v in ref.state_dict().items() if "base_layer" in k}
     if kind == "bnb4":
-        before = {}  # tp_full_state_dict keeps 4-bit shards local; the gathered replica is compared below
-    if kind.startswith("fp8"):  # routed FP8 layers bring an `_apply` of their own
+        before = {}  # tp_full_state_dict keeps 4-bit shards local; gathered replica compared below
+    if kind.startswith("fp8"):  # routed FP8 layers have their own `_apply`
         from unsloth.models.loader_utils import _unsloth_compressed_tensors_fp8_apply
         for module in model.modules():
             if (
@@ -133,7 +131,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     freed = "_unsloth_tp_head_cache" not in k.base_layer.__dict__
     generate = dict(input_ids = torch.tensor([[1, 2, 3]]), max_new_tokens = 4, do_sample = False)
     with torch.no_grad():
-        # bitsandbytes repacks 4-bit weights on the first CPU inference forward.
+        # bitsandbytes' first CPU inference forward repacks 4-bit weights.
         same = kind == "bnb4" or torch.equal(
             model.generate(**generate, pad_token_id = 0), ref.generate(**generate, pad_token_id = 0)
         )
@@ -142,7 +140,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     out = {
         "styles": sorted({p.style for r in model._unsloth_tp_plan.regions for p in r.projs}),
         "rows": (local_rows, first[3].shape[0], rows[1] if type(rows) is tuple else rows.numel()),
-        # The NVFP4 kernel caches are keyed on the scale tensor object.
+        # NVFP4 kernel caches key on the scale tensor object.
         "scale_kept": kind != "nvfp4" or first[1].scale is again[1].scale,
         "state": [n for n, t in before.items() if not torch.equal(_bytes(state[n]), t)],
         "generate": same,
@@ -210,7 +208,7 @@ def _pack_linear_attention(model):
 
 
 def _case_gdn(rank, world, kind):
-    packed4._unsloth()  # the whole package first: test_tp_gdn_gloo would load tp_native without it
+    packed4._unsloth()  # whole package first, else test_tp_gdn_gloo loads tp_native without it
     packed4._gguf(kind)  # tests/_shared on sys.path
     import test_tp_gdn_gloo as gdn
 
@@ -248,7 +246,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
             distance = float((grads[name] - ref_grads[name]).norm() / ref_grads[name].norm())
             assert distance < 1e-3, (name, distance)
         assert losses == pytest.approx(ref_losses, rel = 1e-4, abs = 1e-6)
-        # First step only: the second norm is too sensitive on random GGUF blocks.
+        # First step only: random GGUF blocks make the second norm too sensitive.
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-4)
 
 
