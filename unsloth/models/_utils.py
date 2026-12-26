@@ -40,6 +40,7 @@ __all__ = [
     "patch_harmony_tool_call_eos_vllm",
     "get_statistics",
     "Unsloth_Offloaded_Gradient_Checkpointer",
+    "map_through_disk",
     "offload_to_disk",
     "offload_input_embeddings",
     "offload_output_embeddings",
@@ -168,6 +169,8 @@ import functools
 import weakref
 import threading
 import textwrap
+import time
+import uuid
 import logging
 import warnings, subprocess, inspect, psutil, os, math
 import contextvars
@@ -6624,6 +6627,31 @@ def _offload_location(temporary_location, name_or_path):
     return os.path.join(temporary_location, name_or_path)
 
 
+def map_through_disk(W, filename):
+    """`W` written to disk and mapped into host RAM, and its file. The ranks of a launch, and other runs in the folder,
+    use the same names while the weights stay mapped, so every call writes a file of its own next to `filename`.
+    A mapped file needs no name: it is deleted here. Windows refuses that, and a later call deletes it."""
+    folder, name = os.path.split(filename)
+    for old in os.listdir(folder or "."):
+        if old.startswith(name + "."):
+            old = os.path.join(folder, old)
+            with contextlib.suppress(OSError):  # an hour: another process may be about to map it
+                if time.time() - os.path.getmtime(old) > 3600:
+                    os.remove(old)
+    own = f"{filename}.{uuid.uuid4().hex}"
+    try:
+        torch.save(
+            W,
+            own,
+            pickle_module = pickle,
+            pickle_protocol = pickle.HIGHEST_PROTOCOL,
+        )
+        return torch.load(own, map_location = "cpu", mmap = True, weights_only = False), own
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(own)
+
+
 def offload_to_disk(
     W,
     model,
@@ -6631,18 +6659,11 @@ def offload_to_disk(
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
     file_location = _offload_location(temporary_location, model.config._name_or_path)
-    if not os.path.exists(file_location):
-        os.makedirs(file_location)
+    os.makedirs(file_location, exist_ok = True)
 
     filename = os.path.join(file_location, f"{name}.pt")
     W = W.weight if hasattr(W, "weight") else W
-    torch.save(
-        W,
-        filename,
-        pickle_module = pickle,
-        pickle_protocol = pickle.HIGHEST_PROTOCOL,
-    )
-    offloaded_W = torch.load(filename, map_location = "cpu", mmap = True, weights_only = False)
+    offloaded_W, filename = map_through_disk(W, filename)
     offloaded_W._offloaded_file_location = filename
     return offloaded_W
 

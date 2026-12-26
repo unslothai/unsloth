@@ -52,7 +52,7 @@ import torch
 import os
 import json
 import shutil
-import pickle
+import tempfile
 import gc
 import time
 import contextvars
@@ -105,6 +105,7 @@ from .models._utils import (
     RESIDUAL_INIT_LORA_WEIGHTS,
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
+    map_through_disk,
 )
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -2232,8 +2233,13 @@ def unsloth_save_model(
     if IS_KAGGLE_ENVIRONMENT:
         temporary_location = os.path.join(KAGGLE_TMP, temporary_location)
 
-    if not os.path.exists(temporary_location):
-        os.makedirs(temporary_location)
+    # A folder of this save alone: it is deleted at the end, and other runs may use the common one now.
+    parent, prefix = os.path.split(os.path.abspath(temporary_location))
+    os.makedirs(parent, exist_ok = True)
+    scratch = tempfile.TemporaryDirectory(
+        prefix = prefix + "_", dir = parent, ignore_cleanup_errors = True
+    )
+    temporary_location = scratch.name
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
@@ -2302,16 +2308,7 @@ def unsloth_save_model(
             else:
                 logger.warning_once("\nWe will save to Disk and not RAM now.")
                 filename = os.path.join(temporary_location, f"{name}.pt")
-                torch.save(
-                    W,
-                    filename,
-                    pickle_module = pickle,
-                    pickle_protocol = pickle.HIGHEST_PROTOCOL,
-                )
-                # weights_only = True weirdly fails.
-                state_dict[name] = torch.load(
-                    filename, map_location = "cpu", mmap = True, weights_only = False
-                )
+                state_dict[name] = map_through_disk(W, filename)[0]
         for item in LLAMA_LAYERNORMS:
             try:
                 state_dict[f"model.layers.{j}.{item}.weight"] = eval(f"layer.{item}.weight.data")
@@ -2498,7 +2495,7 @@ def unsloth_save_model(
     clean_gpu_cache()
     gc.collect()
 
-    shutil.rmtree(temporary_location, ignore_errors = True)
+    scratch.cleanup()
 
     _collect_garbage(before = clean_gpu_cache)
     return save_directory, username
