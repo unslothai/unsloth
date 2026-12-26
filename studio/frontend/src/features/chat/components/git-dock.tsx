@@ -41,7 +41,6 @@ import {
   pullRequestUrl,
   syncStep,
 } from "../lib/git-actions";
-import { onRemote, useSignInRefused } from "../lib/sign-in-refused";
 import { PromptEnhanceError, askChatModel } from "../prompt-enhance";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { BranchMenu } from "./branch-menu";
@@ -195,10 +194,11 @@ function CommitBox({
       });
       setMessage("");
       if (push && state.branch) {
-        const { branch, remoteUrl } = state;
-        await onRemote(projectId, "push", () =>
-          gitPush(projectId, { branch, head: sha, url: remoteUrl ?? "" }),
-        );
+        await gitPush(projectId, {
+          branch: state.branch,
+          head: sha,
+          url: state.remoteUrl ?? "",
+        });
         toast.success(
           t("chatExtras.git.pushed", { remote: state.remoteUrl ?? "" }),
         );
@@ -374,9 +374,7 @@ function SyncButton({
     );
   const push = () =>
     act(async () => {
-      await onRemote(projectId, "push", () =>
-        gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" }),
-      );
+      await gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" });
       toast.dismiss(COMMITTED);
       toast.success(
         t("chatExtras.git.pushed", { remote: state.remoteUrl ?? "" }),
@@ -384,11 +382,9 @@ function SyncButton({
     });
   const bringIn = () =>
     act(async () => {
-      const { commits } = await onRemote(projectId, "read", () =>
-        step === "update"
-          ? gitUpdate(projectId, branch, head)
-          : gitPull(projectId, branch),
-      );
+      const { commits } = await (step === "update"
+        ? gitUpdate(projectId, branch, head)
+        : gitPull(projectId, branch));
       toast.success(
         commits
           ? t("chatExtras.git.pulled", { count: commits })
@@ -458,7 +454,6 @@ export function GitDock({
 }) {
   const t = useT();
   const [question, setQuestion] = useState<GitQuestion | null>(null);
-  const refused = useSignInRefused((of) => Boolean(of[projectId]));
   const sending = ["push", "publish"].includes(syncStep(state) ?? "");
   const notes = choice
     ? [
@@ -491,9 +486,9 @@ export function GitDock({
         </p>
       ) : null}
       <GitSignIn
-        key={projectId}
+        key={JSON.stringify([projectId, state.branch, state.remoteUrl])}
         projectId={projectId}
-        needed={refused || sending}
+        needed={sending}
       />
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-13 text-muted-foreground">
         <div className="flex min-w-0 grow basis-[calc(120px*var(--ui-space-scale,1))] items-center gap-1.5">

@@ -43,7 +43,6 @@ import {
   commitGraph,
   shortDate,
 } from "../lib/commit-graph";
-import { onRemote } from "../lib/sign-in-refused";
 import { timeAgo } from "../lib/time-ago";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { rereadProject } from "./chat-files-menu";
@@ -495,9 +494,7 @@ export function GitHistory({
           busy={busy}
           onClick={() =>
             state?.remote
-              ? void act(() =>
-                  onRemote(projectId, "read", () => gitFetch(projectId)),
-                )
+              ? void act(() => gitFetch(projectId))
               : rereadProject()
           }
         />

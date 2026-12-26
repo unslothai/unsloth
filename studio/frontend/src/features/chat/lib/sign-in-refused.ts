@@ -14,7 +14,8 @@ export async function onRemote<T>(
 ): Promise<T> {
   // Anyone can read a public repository, so a read says nothing about a refused push.
   const record = (refused: typeof kind | undefined) => {
-    if (kind === "push" || useSignInRefused.getState()[projectId] !== "push")
+    const previous = useSignInRefused.getState()[projectId];
+    if (previous !== refused && (kind === "push" || previous !== "push"))
       useSignInRefused.setState({ [projectId]: refused });
   };
   try {

@@ -29,57 +29,75 @@ const POLL_MS = 2000;
 
 export function GitSignIn({
   projectId,
-  needed,
+  needed: sending,
 }: { projectId: string; needed: boolean }) {
   const t = useT();
   const { busy, act } = useGitAction();
   const { copied, copy } = useCopyFeedback();
-  const refused = useSignInRefused((of) => Boolean(of[projectId]));
+  const refusal = useSignInRefused((of) => of[projectId]);
+  const reading = refusal === "read";
+  const needed = sending || Boolean(refusal);
   const [account, setAccount] = useState<GithubAccount | null>(null);
   const started = useRef(false);
+  const request = useRef<AbortController | null>(null);
   const waiting = Boolean(account?.code);
   const signedIn = Boolean(account?.signedIn);
 
   const show = useCallback(
     (found: GithubAccount) => {
       setAccount(found);
-      if (found.code) started.current = true;
-      if (!started.current || !signInDone(found)) return;
-      started.current = false;
+      const done = started.current && signInDone(found);
+      started.current = Boolean(found.code);
+      if (!done) return;
       useSignInRefused.setState({ [projectId]: undefined });
       toast.success(t("chatExtras.git.signedIn"));
     },
     [projectId, t],
   );
-  const read = useCallback(
-    (signal: AbortSignal) =>
-      gitAccount(projectId, signal).then(
-        (found) => signal.aborted || show(found),
-        () => undefined,
-      ),
-    [projectId, show],
+  const refresh = useCallback(
+    async (action?: "start" | "cancel" | "check") => {
+      if (!action && request.current) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      try {
+        const found =
+          action === "start"
+            ? await gitSignIn(projectId, reading)
+            : action === "cancel"
+              ? await gitCancelSignIn(projectId, reading)
+              : await gitAccount(projectId, controller.signal, reading);
+        if (controller.signal.aborted) return;
+        if (action) started.current = action === "start";
+        show(found);
+      } finally {
+        if (request.current === controller) request.current = null;
+      }
+    },
+    [projectId, reading, show],
   );
-
+  const again = useCallback(
+    () => void refresh().catch(() => undefined),
+    [refresh],
+  );
   useEffect(() => {
-    if (!needed) return;
-    const controller = new AbortController();
-    void read(controller.signal);
-    return () => controller.abort();
-  }, [needed, read]);
+    if (needed) again();
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [needed, again]);
   useEffect(() => {
-    if (signedIn || !(needed || waiting)) return;
-    const controller = new AbortController();
-    const again = () => void read(controller.signal);
+    if (!(needed || waiting) || (signedIn && !refusal)) return;
     const timer = waiting ? setInterval(again, POLL_MS) : undefined;
     window.addEventListener("focus", again);
     return () => {
-      controller.abort();
       clearInterval(timer);
       window.removeEventListener("focus", again);
     };
-  }, [needed, waiting, signedIn, read]);
+  }, [needed, waiting, signedIn, refusal, again]);
 
-  const step = signInStep(account, refused);
+  const step = signInStep(account, Boolean(refusal));
   if (!step || !account || !(needed || waiting)) return null;
   const { code, error, install } = account;
   // Safari blocks a tab opened after an await.
@@ -119,7 +137,6 @@ export function GitSignIn({
           ) : null}
           {note ? (
             <p
-              title={failed ? (error ?? undefined) : undefined}
               className={cn(
                 "mt-0.5 line-clamp-3 text-xs break-words",
                 failed
@@ -178,12 +195,7 @@ export function GitSignIn({
               size="sm"
               className="text-ui-13"
               disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  started.current = false;
-                  show(await gitCancelSignIn(projectId));
-                })
-              }
+              onClick={() => void act(() => refresh("cancel"))}
             >
               {t("common.cancel")}
             </Button>
@@ -205,9 +217,7 @@ export function GitSignIn({
               variant="secondary"
               size="sm"
               disabled={busy}
-              onClick={() =>
-                void act(async () => show(await gitAccount(projectId)))
-              }
+              onClick={() => void act(() => refresh("check"))}
               className="gap-1.5 text-ui-13"
             >
               {busy ? <Spinner className="size-3.5" /> : null}
@@ -230,13 +240,7 @@ export function GitSignIn({
             variant="dark"
             size="sm"
             disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                const found = await gitSignIn(projectId);
-                started.current = true;
-                show(found);
-              })
-            }
+            onClick={() => void act(() => refresh("start"))}
             className="gap-1.5 text-ui-13"
           >
             {busy ? <Spinner className="size-3.5" /> : null}

@@ -212,25 +212,26 @@ def push(project_id: str, body: PushRequest):
 
 
 @router.get("/account")
-def account(project_id: str):
+def account(project_id: str, read: bool = False):
     _owner_only()
     with _refusals():
-        return github_sign_in.account(_root(project_id))
+        return github_sign_in.account(_root(project_id), read)
 
 
 @router.post("/sign-in")
-def sign_in(project_id: str):
+def sign_in(project_id: str, read: bool = False):
     _owner_only()
     with _refusals():
-        return github_sign_in.sign_in(_root(project_id))
+        return github_sign_in.sign_in(_root(project_id), read)
 
 
 @router.delete("/sign-in")
-def cancel_sign_in(project_id: str):
+def cancel_sign_in(project_id: str, read: bool = False):
     _owner_only()
     with _refusals():
-        github_sign_in.cancel()
-        return github_sign_in.account(_root(project_id))
+        root = _root(project_id)
+        github_sign_in.cancel(root)
+        return github_sign_in.account(root, read)
 
 
 @router.post("/fetch")

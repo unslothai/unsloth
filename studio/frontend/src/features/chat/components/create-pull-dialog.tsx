@@ -30,7 +30,6 @@ import {
   gitSwitch,
 } from "../api/project-git-api";
 import { branchNameFor, githubRepository, newPullUrl } from "../lib/git-actions";
-import { onRemote } from "../lib/sign-in-refused";
 import { type PullKind, usePullStore } from "../stores/pull-request-store";
 import { useFilesProjectTurns } from "./chat-files-menu";
 import { useGitAction, useGitState } from "./git-common";
@@ -52,7 +51,7 @@ async function latest(projectId: string): Promise<GitState> {
 
 async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ url: string; made: boolean }> {
   let state = await latest(projectId);
-  const { defaultBranch } = await onRemote(projectId, "read", () => getPullTarget(projectId));
+  const { defaultBranch } = await getPullTarget(projectId);
   if (state.mainBranch || state.branch === defaultBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
   if (draft.commit && state.changed > state.leftOut)
     await gitCommit(projectId, { message: draft.title, paths: null, head: state.head });
@@ -60,7 +59,7 @@ async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ 
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
   if (!state.published || state.ahead)
-    await onRemote(projectId, "push", () => gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" }));
+    await gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" });
   const page = newPullUrl(state) ?? "";
   if (kind === "manual") return { url: page, made: false };
   try {

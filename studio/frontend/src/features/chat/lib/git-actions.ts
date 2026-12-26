@@ -133,20 +133,15 @@ export function signInStep(
   return account.signedIn ? "refused" : "signIn";
 }
 
-// Git may still hold the sign-in that a failed one was meant to replace.
-export const signInDone = ({ signedIn, error }: GithubAccount): boolean =>
-  Boolean(signedIn && !error);
+export const signInDone = ({ completed, signedIn, error }: GithubAccount): boolean =>
+  Boolean(completed && signedIn && !error);
 
 export function signInErrorText(said: string, t: Translate): string {
-  if (said.includes("access_denied"))
+  if (said === "access_denied")
     return t("chatExtras.git.signInCancelled");
-  if (
-    /expired_token|browser: (authentication timed out|context deadline exceeded)$/.test(
-      said,
-    )
-  )
+  if (said === "expired_token")
     return t("chatExtras.git.signInExpired");
-  return `${t("chatExtras.git.signInFailed")} ${said}`;
+  return t("chatExtras.git.signInFailed");
 }
 
 export function commitChoice<File extends { path: string; oldPath?: string }>(

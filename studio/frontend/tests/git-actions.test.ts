@@ -55,14 +55,14 @@ test("the panel asks for a GitHub sign-in only when Git needs one", () => {
 });
 
 test("a sign-in that didn't finish says why in plain words", () => {
-  const via = "failed to authenticate via web browser: ";
   for (const [said, text] of [
-    [`${via}The authorization request was denied. (access_denied)`, "signInCancelled"],
-    [`${via}The device code has expired. (expired_token)`, "signInExpired"],
-    [`${via}context deadline exceeded`, "signInExpired"],
-    ["no keyring", "signInFailed no keyring"],
+    ["access_denied", "signInCancelled"],
+    ["expired_token", "signInExpired"],
+    ["unknown diagnostic", "signInFailed"],
   ])
     assert.equal(signInErrorText(said, t), text);
+  assert.equal(signInDone({ github: true, signedIn: true }), false);
+  assert.equal(signInDone({ github: true, signedIn: true, completed: true }), true);
   assert.equal(signInDone({ github: true, signedIn: true, error: "access_denied" }), false);
 });
 
