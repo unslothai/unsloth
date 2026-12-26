@@ -9023,12 +9023,17 @@ class MLXInferenceBackend:
             return len(expanded["input_ids"][0])
         return self._count_prompt_tokens(render_result.prompt)
 
-    def image_tokens(self, width, height) -> int:
+    def image_tokens(
+        self,
+        width,
+        height,
+        screenshot = True,
+    ) -> int:
         from PIL import Image
 
         turn = [{"role": "user", "content": "."}]
         blank = Image.new("RGB", (width, height), "white")
-        with_image = self.count_chat_tokens(turn, images = [blank], computer_use = True)
+        with_image = self.count_chat_tokens(turn, images = [blank], computer_use = screenshot)
         return with_image - self.count_chat_tokens(turn)
 
     @contextmanager

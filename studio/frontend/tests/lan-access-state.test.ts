@@ -17,8 +17,10 @@ import {
   lanAccessPortReadOnly,
   lanAccessStopDisconnectsOrigin,
   lanApiUrls,
+  lanUnreachable,
   normalizeLanAccessStatus,
   sameLanAccessAddresses,
+  silentLanUrlMessage,
   staleLanUrls,
   validLanAccessPort,
 } from "../src/features/settings/api/lan-access-state.ts";
@@ -85,6 +87,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     state: "online",
     urls: [LAN, SECOND],
     publicUrls: [],
+    silentUrls: [],
+    firewallProgram: null,
     error: null,
     autoStart: true,
 
@@ -660,4 +664,33 @@ test("the LAN section exposes a Restart action that posts to /restart", () => {
   );
   const apiSource = readSrc("features/settings/api/lan-access.ts");
   assert.match(apiSource, /requestLanAccess\("\/restart"/);
+});
+
+test("a listener the macOS firewall blocks is not shown as online", () => {
+  const blocked = normalizeLanAccessStatus(
+    apiStatus({
+      state: "online",
+      urls: [LAN, SECOND],
+      // biome-ignore lint/style/useNamingConvention: API schema
+      silent_urls: [LAN, SECOND],
+      // biome-ignore lint/style/useNamingConvention: API schema
+      firewall_program: "python3.13",
+    }),
+  );
+  assert.equal(lanUnreachable(blocked), true);
+  assert.match(silentLanUrlMessage(blocked), /macOS firewall/);
+  assert.match(silentLanUrlMessage(blocked), /“python3\.13”, choose Allow/);
+
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [LAN] }), false);
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [] }), false);
+  assert.equal(lanUnreachable(null), false);
+});
+
+test("a backend without the reply check reads as reachable", () => {
+  const s = normalizeLanAccessStatus(
+    apiStatus({ state: "online", urls: [LAN] }),
+  );
+  assert.deepEqual(s.silentUrls, []);
+  assert.equal(s.firewallProgram, null);
+  assert.equal(lanUnreachable(s), false);
 });

@@ -1,18 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Proves an interrupted install never reports healthy: kills the installer at each phase and
-# asserts the result is healthy or explicitly repairable. Killed mid studio deps, preflight used to
-# report ManagedReady while the backend died on `import structlog`.
+# An interrupted install must never report healthy while the backend dies on `import structlog`.
 
 name: Interrupted install recovery
 
-# Legs live in .github/ci/interrupted-install-matrix.yml; PRs run the `pr: true` subset, other
-# events run all (picked by the `select` job) because most legs are slot-capped macOS.
+# PRs run only the `pr: true` legs of interrupted-install-matrix.yml.
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs skip drafts, so readying a PR must start its run.
+    # Windows/macOS jobs skip drafts, so readying a PR must start its run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'install.sh'
@@ -21,19 +18,15 @@ on:
       - 'studio/setup.ps1'
       - 'studio/install_python_stack.py'
       - 'unsloth_cli/commands/studio.py'
-      # install_state() decides ready vs stale for every probe (commands/studio.py:501).
       - 'unsloth_cli/_studio_deps.py'
       - 'studio/install_manifest.py'
-      # The requirement files are the phases: moving a package between them changes every interrupted state.
       - 'studio/backend/requirements/**'
-      # `interrupt*-install*` would miss the underscored probe, so list all three.
       - '.github/scripts/interrupt-install.sh'
       - '.github/scripts/interrupt-install.ps1'
       - '.github/scripts/interrupted_install_probe.py'
       - '.github/scripts/select_install_matrix.py'
       - '.github/ci/interrupted-install-matrix.yml'
       - '.github/workflows/interrupted-install-ci.yml'
-      # The probe runs this checkout's CLI; these modules compute the ready/stale verdict.
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - '.github/scripts/retry-with-apt-lock.sh'
@@ -46,7 +39,6 @@ on:
       - 'studio/setup.ps1'
       - 'studio/install_python_stack.py'
       - 'unsloth_cli/commands/studio.py'
-      # install_state() decides ready vs stale for every probe (commands/studio.py:501).
       - 'unsloth_cli/_studio_deps.py'
       - 'studio/install_manifest.py'
       - 'studio/backend/requirements/**'
@@ -56,20 +48,15 @@ on:
       - '.github/scripts/select_install_matrix.py'
       - '.github/ci/interrupted-install-matrix.yml'
       - '.github/workflows/interrupted-install-ci.yml'
-      # The probe runs this checkout's CLI; these modules compute the ready/stale verdict.
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - '.github/scripts/retry-with-apt-lock.sh'
   schedule:
-    # Offset from clean-machine-install-ci.yml so the two do not race for macOS slots.
+    # Offset from clean-machine-install-ci.yml to avoid racing for macOS slots.
     - cron: '41 10 * * *'
   workflow_dispatch:
 
 concurrency:
-  # The event is in the group so a scheduled run and a push to main, which share a ref,
-  # cannot replace each other. On main a merge burst runs the executing commit plus the
-  # tip (see studio-backend-ci.yml). On a PR branch the group is the ref, so a new push
-  # cancels the run for the previous one.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -83,7 +70,6 @@ env:
 jobs:
   select:
     name: select legs
-    # arm64: this job fronts every leg, and the arm pool starts much sooner than ubuntu-latest.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -100,7 +86,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Same PyYAML as tests/studio/test_install_matrix_selection.py, so the file parses identically.
+      # Must match the PyYAML in tests/studio/test_install_matrix_selection.py.
       - name: Install PyYAML
         run: pip install pyyaml==6.0.2
 
@@ -113,12 +99,11 @@ jobs:
           python3 .github/scripts/select_install_matrix.py \
             --file "$MATRIX_FILE" --event "$EVENT_NAME" | tee -a "$GITHUB_OUTPUT"
 
-  # ── macOS + Linux: kill at each phase ─────────────────────────────────────
   interrupt:
     name: ${{ matrix.os }} kill@${{ matrix.label }}
     needs: select
     runs-on: ${{ matrix.os }}
-    # Above the configured deadlines (25 min to the marker plus two ~17 min probe passes).
+    # Must exceed 25 min to the marker plus two ~17 min probe passes.
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -131,7 +116,6 @@ jobs:
 
       - name: Linux system deps
         if: runner.os == 'Linux'
-        # Two long attempts: unbounded apt hangs cancel the job; short ones kill slow mirrors.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -145,7 +129,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KILL_AT_SECONDS: '1500'
         run: |
-          # --local is required: without it the venv gets the PUBLISHED CLI and the probes cannot see the branch.
+          # Without --local the venv gets the published CLI, not the branch's.
           bash .github/scripts/interrupt-install.sh \
             '${{ matrix.marker }}' logs/install.log -- --tauri --local
 
@@ -161,14 +145,12 @@ jobs:
             tail -30 logs/install.log || true
             exit 1
           fi
-          # Exit 0 means it completed before the kill; 143 and 137 are SIGTERM and SIGKILL.
           if [ "$installer_exit" = "0" ]; then
             echo "::error::installer exited 0 -- it COMPLETED inside the kill window, so"
             echo "::error::nothing was interrupted and this leg asserts nothing."
             tail -30 logs/install.log || true
             exit 1
           fi
-          # Exit code must show our signal: kill succeeding proves nothing for a zombie group.
           case "$installer_exit" in
             143|137) ;;
             *)
@@ -179,7 +161,6 @@ jobs:
               exit 1
               ;;
           esac
-          # The kill must land in the phase this leg is named for, or it duplicates another leg.
           if [ "$interrupt_phase_mismatch" = "true" ]; then
             echo "::error::the kill landed in a LATER phase than '${{ matrix.marker }}', so this"
             echo "::error::leg duplicates whichever leg owns that phase and its label lies."
@@ -194,7 +175,6 @@ jobs:
           BIN="$HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
           [ -x "$BIN" ] || BIN="$HOME/.unsloth/studio/bin/unsloth"
           if [ ! -x "$BIN" ]; then
-            # No CLI at all is SAFE: preflight reports NotInstalled, the app reinstalls.
             echo "verdict=NO_CLI" >> "$GITHUB_OUTPUT"
             echo "[probe] no unsloth CLI installed -> preflight reports NotInstalled (safe)"
             exit 0
@@ -206,14 +186,14 @@ jobs:
           exit "$rc"
 
       - name: A re-run must repair, not short-circuit
-        # Re-run even on NO_CLI: the bug's second half is install.sh no-opping over a broken venv.
+        # Re-run even on NO_CLI: install.sh may no-op over a broken venv.
         if: always() && steps.probe.outputs.verdict != 'HEALTHY'
         run: |
           set -o pipefail
           rc=0
           bash install.sh --tauri --local < /dev/null 2>&1 | tee logs/repair.log || rc=$?
           echo "repair exit: $rc"
-          # setup.sh can fail after the manifest is written and still probe HEALTHY, so check the exit code.
+          # setup.sh can fail after the manifest is written and still probe HEALTHY.
           if [ "$rc" != "0" ]; then
             echo "::error::the repair installer exited $rc, so the re-run did NOT repair"
             echo "::error::the install however healthy the venv looks afterwards."
@@ -222,7 +202,6 @@ jobs:
           fi
           BIN="$HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
           [ -x "$BIN" ] || BIN="$HOME/.unsloth/studio/bin/unsloth"
-          # No verdict.json when the bin is missing, so check here or json.load crashes.
           if [ ! -x "$BIN" ]; then
             echo "::error::after a full re-run there is still no unsloth CLI at $BIN"
             tail -30 logs/repair.log || true
@@ -230,7 +209,7 @@ jobs:
           fi
           python3 .github/scripts/interrupted_install_probe.py "$BIN" --out probe-after || true
           v="$(python3 -c "import json;print(json.load(open('probe-after/verdict.json'))['verdict'])")"
-          # A booting backend IS the repair; judging by log text gave false failures.
+          # Judging the repair by log text gave false failures.
           if [ "$v" = "HEALTHY" ]; then
             echo "re-run repaired the install (verdict=HEALTHY)"
             exit 0
@@ -253,11 +232,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # ── Windows: no process groups, so the kill path differs ──────────────────
   interrupt-windows:
     name: windows kill@${{ matrix.label }}
-    # No UNSLOTH_STUDIO_HOME: the app scrubs it and install.ps1 rejects a custom root under --tauri,
-    # which would force the shell-install path. The runner is ephemeral, so the default root is safe.
+    # No UNSLOTH_STUDIO_HOME: install.ps1 rejects a custom root under --tauri.
     needs: select
     if: (needs.select.outputs.interrupt_windows_count != '0') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: windows-latest
@@ -301,7 +278,6 @@ jobs:
             Get-Content logs/install.log -Tail 30 -ErrorAction SilentlyContinue
             exit 1
           }
-          # install.ps1 can exit non-zero alone; require that the driver delivered the kill.
           if ($vals['interrupt_root_killed'] -ne 'true') {
             Write-Host '::error::the driver never terminated the installer -- it was already'
             Write-Host '::error::gone when Stop-Tree reached it, so it failed on its own and'
@@ -309,7 +285,6 @@ jobs:
             Get-Content logs/install.log -Tail 30 -ErrorAction SilentlyContinue
             exit 1
           }
-          # A kill that hit a later phase duplicates another leg.
           if ($vals['interrupt_phase_mismatch'] -eq 'true') {
             Write-Host "::error::the kill landed in a LATER phase than '${{ matrix.marker }}', so this"
             Write-Host '::error::leg duplicates whichever leg owns that phase and its label lies.'
@@ -322,14 +297,12 @@ jobs:
         id: probe
         shell: pwsh
         run: |
-          # --tauri refuses a custom root, so this is where install.ps1:254-262 puts it.
           $bin = Join-Path $env:USERPROFILE '.unsloth\studio\unsloth_studio\Scripts\unsloth.exe'
           if (-not (Test-Path $bin)) {
             "verdict=NO_CLI" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Host '[probe] no unsloth CLI -> preflight reports NotInstalled (safe)'
             exit 0
           }
-          # Same probe as the other platforms.
           python .github/scripts/interrupted_install_probe.py $bin --out probe
           $rc = $LASTEXITCODE
           $v = (Get-Content probe/verdict.json -Raw | ConvertFrom-Json).verdict
@@ -337,11 +310,11 @@ jobs:
           exit $rc
 
       - name: A re-run must repair, not short-circuit
-        # Re-run even on NO_CLI, to prove install.ps1's version fast path does not skip the repair.
+        # Re-run even on NO_CLI: install.ps1's version fast path must not skip the repair.
         if: always() && steps.probe.outputs.verdict != 'HEALTHY'
         shell: pwsh
         run: |
-          # Windows PowerShell 5.1 with install.rs's flags: the desktop repairs under 5.1, not pwsh 7.
+          # The desktop repairs under Windows PowerShell 5.1 with install.rs's flags, not pwsh 7.
           powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden `
             -ExecutionPolicy Bypass -File install.ps1 ${{ matrix.installArgs }} *>&1 |
             Tee-Object -FilePath logs/repair.log
@@ -362,7 +335,6 @@ jobs:
           }
           python .github/scripts/interrupted_install_probe.py $bin --out probe-after
           $v = (Get-Content probe-after/verdict.json -Raw | ConvertFrom-Json).verdict
-          # A booting backend IS the repair; judging by log text gave false failures.
           if ($v -eq 'HEALTHY') {
             Write-Host 're-run repaired the install (verdict=HEALTHY)'
             exit 0

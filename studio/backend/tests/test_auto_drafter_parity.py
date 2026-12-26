@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import datetime
 import re
 from pathlib import Path
 
@@ -29,6 +30,20 @@ ALLOWED: dict[tuple[str, str, int, int], str] = {
         "vulkan-linux",
         "qwen4_35b_a3b_iq3xxs",
         8,
+        32,
+    ): "MTP with a small expert cache: Radeon run due 2026-12-31",
+    # 2 drafts beside a small expert cache: with ROCm they write 4% slower at this size, since Studio keeps 113,920 tokens
+    # there and only 13% of the experts fit (R9700 held to a 10 GB card). Vulkan is being measured.
+    (
+        "rocm-linux",
+        "qwen4_35b_a3b_q4kxl",
+        10,
+        32,
+    ): "MTP is slower so far: next Radeon run due 2026-12-31",
+    (
+        "vulkan-linux",
+        "qwen4_35b_a3b_q4kxl",
+        10,
         32,
     ): "MTP with a small expert cache: Radeon run due 2026-12-31",
     **{
@@ -63,6 +78,24 @@ def _mismatches(plans):
         if nvidia != "none" and amd != nvidia:
             out[(group, *cell)] = f"NVIDIA {nvidia}, AMD {amd}"
     return out
+
+
+def _overdue(allowed, today):
+    due = {c: re.search(r"due (\d{4}-\d\d-\d\d)", why) for c, why in allowed.items()}
+    return [c for c, m in due.items() if m and today.isoformat() > m[1]]
+
+
+def test_no_allowed_plan_is_overdue():
+    late = _overdue(ALLOWED, datetime.date.today())
+    assert (
+        not late
+    ), f"the date in ALLOWED has passed, let these draft or give the measured reason: {late}"
+
+
+def test_an_overdue_plan_is_seen():
+    allowed = {"dated": "Radeon run due 2026-12-31", "measured": "MTP is slower"}
+    assert _overdue(allowed, datetime.date(2026, 12, 31)) == []
+    assert _overdue(allowed, datetime.date(2027, 1, 1)) == ["dated"]
 
 
 def test_amd_auto_drafts_like_nvidia():

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, TypeVar
 import structlog
 from loggers import get_logger
+from utils.account_context import is_owner_context
 
 logger = get_logger(__name__)
 
@@ -209,6 +210,10 @@ def is_local_path(path: str) -> bool:
     if is_unfinished_hf_local_dir(path):
         return False
 
+    # Managed accounts' share paths are refused later; classify them without signing in to the host.
+    if is_network_or_device_path(path) and not is_owner_context():
+        return True
+
     try:
         if Path(normalize_path(path)).expanduser().exists():
             return True
@@ -371,8 +376,7 @@ def is_path_within(
 
 def is_network_or_device_path(value) -> bool:
     """UNC or device path: refuse before any disk access, or Windows uses SMB with the service account's credentials."""
-    text = str(value).strip()
-    return text.startswith(("\\\\", "//", "\\/", "/\\", "\\??\\"))
+    return str(value).strip().replace("\\", "/").startswith(("//", "/??/"))
 
 
 def is_share_outside(

@@ -21,6 +21,8 @@ export type LanAccessStatus = {
   state: LanAccessState;
   urls: string[];
   publicUrls: string[];
+  silentUrls: string[];
+  firewallProgram: string | null;
   error: string | null;
   autoStart: boolean;
 
@@ -48,6 +50,10 @@ export type ApiLanAccessStatus = {
   urls?: string[] | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   public_urls?: string[] | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  silent_urls?: string[] | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  firewall_program?: string | null;
   error?: string | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
@@ -113,6 +119,8 @@ export function normalizeLanAccessStatus(
     state: status.state,
     urls: Array.isArray(status.urls) ? status.urls : [],
     publicUrls: Array.isArray(status.public_urls) ? status.public_urls : [],
+    silentUrls: Array.isArray(status.silent_urls) ? status.silent_urls : [],
+    firewallProgram: status.firewall_program ?? null,
     error: status.error ?? null,
     autoStart: status.auto_start,
 
@@ -172,6 +180,19 @@ export function staleLanUrls(status: LanAccessStatus): string[] {
       return false;
     }
   });
+}
+
+export function lanUnreachable(status: LanAccessStatus | null): boolean {
+  return (
+    status?.state === "online" &&
+    status.urls.length > 0 &&
+    status.urls.every((url) => status.silentUrls.includes(url))
+  );
+}
+
+export function silentLanUrlMessage(status: LanAccessStatus): string {
+  const program = status.firewallProgram ?? "python";
+  return `This address takes connections but never replies, so other devices can't use it. The macOS firewall is probably blocking Unsloth. If macOS asks about “${program}”, choose Allow. Otherwise, in System Settings > Network > Firewall > Options, turn off “Block all incoming connections” and allow incoming connections for “${program}”.`;
 }
 
 export function keylessLanAccessDescription(

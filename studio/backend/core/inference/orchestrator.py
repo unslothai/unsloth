@@ -854,7 +854,11 @@ class InferenceOrchestrator:
                 return None
             request_id = str(uuid.uuid4())
             with self._send_order_lock:
-                from utils.hardware import get_visible_gpu_utilization, gpu_query
+                from utils.hardware import (
+                    device_free_vram_gb,
+                    get_visible_gpu_utilization,
+                    gpu_query,
+                )
 
                 live_free: dict[int, float] = {}
                 total_by_index: dict[int, float] = {}
@@ -864,10 +868,9 @@ class InferenceOrchestrator:
                     try:
                         index = int(device["index"])
                         total = float(device["vram_total_gb"])
-                        used = float(device["vram_used_gb"])
+                        live_free[index] = float(device_free_vram_gb(device))
                     except (KeyError, TypeError, ValueError):
                         continue
-                    live_free[index] = max(total - used, 0.0)
                     total_by_index[index] = total
                 if not live_free:
                     return None
@@ -1122,7 +1125,7 @@ class InferenceOrchestrator:
 
     @staticmethod
     def _free_vram_mib() -> Optional[dict[int, int]]:
-        from utils.hardware import get_visible_gpu_utilization
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
         try:
             from utils.hardware import gpu_query
 
@@ -1132,9 +1135,7 @@ class InferenceOrchestrator:
                 devices = get_visible_gpu_utilization().get("devices", [])
             for device in devices:
                 index = int(device["index"])
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                result[index] = max(int((total - used) * 1024), 0)
+                result[index] = max(int(float(device_free_vram_gb(device)) * 1024), 0)
             return result or None
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
@@ -1217,7 +1218,11 @@ class InferenceOrchestrator:
     @staticmethod
     def _describe_vram_shortfall(expected_free_gb: dict[int, float]) -> str:
         try:
-            from utils.hardware import get_visible_gpu_utilization, gpu_query
+            from utils.hardware import (
+                device_free_vram_gb,
+                get_visible_gpu_utilization,
+                gpu_query,
+            )
             with gpu_query.fresh_reads():
                 devices = get_visible_gpu_utilization().get("devices", [])
         except Exception:
@@ -1229,7 +1234,7 @@ class InferenceOrchestrator:
                 needed = expected_free_gb.get(index)
                 if needed is None:
                     continue
-                free = max(float(device["vram_total_gb"]) - float(device["vram_used_gb"]), 0.0)
+                free = float(device_free_vram_gb(device))
                 parts.append(
                     f"free {free:.1f} GiB of the {float(needed):.1f} GiB needed on cuda:{index}"
                 )
@@ -3245,16 +3250,19 @@ class InferenceOrchestrator:
         width: int,
         height: int,
         timeout: float = 30.0,
+        screenshot: bool = True,
+        cancel_event = None,
     ) -> Optional[int]:
-        """Prompt tokens a screenshot of this size costs; None while busy or when the worker cannot count it."""
+        """Prompt tokens of a screenshot (else a photo) this size; None while busy or uncountable."""
         if getattr(self, "_managed_engine", None) is not None or self.active_model_name is None:
             return None
         generation, counts = self._image_token_counts
         if generation != self.load_generation:
             counts = {}
             self._image_token_counts = (self.load_generation, counts)
-        if (width, height) in counts:
-            return counts[(width, height)]
+        key = ((width, height), screenshot)
+        if key in counts:
+            return counts[key]
         if not self._gen_lock.acquire(blocking = False):
             return None
         try:
@@ -3276,10 +3284,16 @@ class InferenceOrchestrator:
                             "request_id": request_id,
                             "width": width,
                             "height": height,
+                            "screenshot": screenshot,
                         }
                     )
                     resp = self._await_reply(
-                        read_one, request_id, "image_tokens_response", "image tokens", timeout
+                        read_one,
+                        request_id,
+                        "image_tokens_response",
+                        "image tokens",
+                        timeout,
+                        cancel_event.is_set if cancel_event is not None else None,
                     )
                 finally:
                     release_mailbox()
@@ -3288,8 +3302,8 @@ class InferenceOrchestrator:
         if resp is None or resp.get("error"):
             return None
         tokens = resp.get("tokens")
-        counts[(width, height)] = tokens if type(tokens) is int else None
-        return counts[(width, height)]
+        counts[key] = tokens if type(tokens) is int else None
+        return counts[key]
 
     def compact_chat_context(
         self,

@@ -391,6 +391,22 @@ def test_streamed_groups_come_back_at_the_placements_own_fit():
     assert plain.restore_slack_mib(24_000) == tr.slack_mib(24_000)
 
 
+def test_resident_groups_leave_before_an_encode_that_has_no_room():
+    from core.inference.diffusion_memory import _DECODE_SLACK_MIB, _ENCODE_SLACK_MIB
+
+    r = _Recorder(kind = tr.KIND_GROUPS)
+    with _live(free_mib = _ENCODE_SLACK_MIB):
+        assert r.before_encode(3_072) is None
+    with _live(free_mib = 100):
+        r.before_encode(None)
+        assert not r.moves
+        r.before_encode(3_072)
+    assert r.moves == [("release", 3_072 + _DECODE_SLACK_MIB - 100)]
+    plain = _Recorder(kind = tr.KIND_PLAIN)
+    with _live(free_mib = 100):
+        assert plain.before_encode(3_072) is None and not plain.moves
+
+
 def test_release_resident_groups_can_leave_the_denoiser_alone():
     import inspect
 
