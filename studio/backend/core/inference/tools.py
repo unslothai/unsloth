@@ -25636,7 +25636,45 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-_EXIT_STATUS_LINE = re.compile(r"Exit code -?\d+:\n")
+# Programs whose exit code 1 is an answer; an error of theirs is 2 or more.
+_EXIT_ONE_MEANS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
+    **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
+    **dict.fromkeys(("test", "[", "[["), "The last test is false"),
+}
+_EXIT_STATUS_LINE = re.compile(
+    rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
+)
+# These can end a script or change its exit code, wherever they stand.
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "return", "set", "shopt", "trap"})
+
+
+def _exit_one_as_answer(command: str, output: str) -> str:
+    """What exit code 1 says when only a search, a comparison or a test can have given it, else ""."""
+    if len(command) > _MAX_TERMINAL_SCAN_CHARS or ": cd: " in output:
+        return ""
+    said: set[str] = set()
+    program, over = "", False
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", "&&", False)]:
+        if kind == "word":
+            if not quoted and text in _SETS_THE_EXIT_CODE:
+                return ""
+            if over:
+                # Only the last statement gives the exit code.
+                said, over = set(), False
+            if not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+                program = "?" if quoted else text
+        elif kind != "op":
+            continue
+        elif text in ("(", ")", "<<", "<<-", "&") or (program == "cd" and ">" in text):
+            return ""
+        elif text in ("|", "|&"):
+            program = ""
+        elif text in ("&&", "||", ";", "\n"):
+            if program not in ("", "cd", "echo", "printf"):
+                said.add(_EXIT_ONE_MEANS.get(program, ""))
+            program, over = "", over or text in (";", "\n")
+    return said.pop() if len(said) == 1 else ""
 
 
 def _zero_room_stub(size: int, spill: "str | None", complete: bool) -> str:
@@ -27403,7 +27441,12 @@ def _bash_exec(
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
-        if proc.returncode != 0:
+        answer = ""
+        if proc.returncode == 1 and result == output and profile not in _CMD_PROFILES:
+            answer = _exit_one_as_answer(command, output)
+        if answer:
+            result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
+        elif proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
@@ -27421,7 +27464,7 @@ def _bash_exec(
                 hint = hint,
                 omitted = omitted,
                 task = task,
-                failed_command = proc.returncode != 0,
+                failed_command = proc.returncode != 0 and not answer,
                 file_read = file_read,
             )
             if result.strip()

@@ -46,7 +46,7 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
   const exitMatch = core.match(
-    /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
+    /^((?:Exit code -?\d+|The [a-z ]+ \(exit code 1\)):\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
   );
   const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
   if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
