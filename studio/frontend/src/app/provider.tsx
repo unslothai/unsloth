@@ -686,6 +686,9 @@ const WEB_UPDATE_HIDDEN_ROUTES = new Set([
   "/signup",
 ]);
 
+// Dev servers run source, not an installed build, so automatic update checks never apply there.
+const AUTO_UPDATE_CHECKS_ALLOWED = !import.meta.env.DEV;
+
 const MAC_NATIVE_CHROME_STYLE = {
   "--studio-titlebar-height": "0px",
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
@@ -1059,11 +1062,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
         >
           <WebUpdateBanner
             positioned={false}
-            enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
+            enabled={AUTO_UPDATE_CHECKS_ALLOWED && !WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <LlamaUpdateBanner
             positioned={false}
-            enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
+            enabled={AUTO_UPDATE_CHECKS_ALLOWED && !WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
           <FloatingStopReading />
@@ -1095,7 +1098,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             >
               <LlamaUpdateBanner
                 positioned={false}
-                enabled={!hidesTitlebarSidebar}
+                enabled={AUTO_UPDATE_CHECKS_ALLOWED && !hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
               <FloatingStopReading />
