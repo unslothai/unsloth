@@ -685,8 +685,10 @@ def install_fsdp2_prepare_hook():
 
     @functools.wraps(original)
     def fsdp2_prepare_model(accelerator, model, *args, **kwargs):
+        from .fsdp2_native import _forget_outdated_fsdp_classes
         from .fsdp2_qlora import fsdp2_qlora_wrap
 
+        _forget_outdated_fsdp_classes(model.modules())
         plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
         # cpu_ram_efficient_loading reloads a state dict that has no entry for an absmax holder.
         shard_absmax = not getattr(plugin, "cpu_ram_efficient_loading", False)

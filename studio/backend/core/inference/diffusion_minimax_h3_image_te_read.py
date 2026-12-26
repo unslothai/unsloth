@@ -79,6 +79,8 @@ class EncoderReadAhead:
 
     def _start(self, tensor: int) -> None:
         self._join()
+        for reader in self._readers:
+            reader.close_files()  # each prompt has new threads
         if not self._slots:
             self._allocate()
         self._reset(self._first[tensor])
@@ -203,7 +205,6 @@ def encoder_read_ahead(
 ) -> Optional[EncoderReadAhead]:
     """For a streamed encoder of which ``layers[head:]`` leave the page cache after use; None keeps the copies out of the mapping."""
     from . import diffusion_memory
-    from .pinned_file_read import _Pace, pinned_file_reader
 
     if not wanted(device):
         return None
@@ -216,8 +217,17 @@ def encoder_read_ahead(
         for entry in streamer._host.get(id(layer), ())
         if entry[4] is not None
     ]
+    return read_ahead(pipe, hosts, device)
+
+
+def read_ahead(owner: Any, hosts: Sequence[tuple], device: Any) -> Optional[EncoderReadAhead]:
+    """``hosts`` as in ``EncoderReadAhead``; ``owner`` keeps the measured disk speed for the next prompts."""
+    from .pinned_file_read import _Pace, pinned_file_reader
+
+    if not wanted(device):
+        return None
     # kept for the next prompts, so the disk is measured once per load
-    pace = pipe.__dict__.setdefault(PACE_ATTR, _Pace((READERS, 1, 0)))
+    pace = owner.__dict__.setdefault(PACE_ATTR, _Pace((READERS, 1, 0)))
     passing = pinned_file_reader((host for host, _leaves in hosts), pace)
     cached = pinned_file_reader((host for host, _leaves in hosts), _Pace((READERS,)))
     if passing is None or cached is None:
