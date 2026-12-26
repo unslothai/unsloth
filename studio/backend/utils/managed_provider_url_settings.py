@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-held switch for whether managed accounts may point a provider connection at a private address."""
-
 from __future__ import annotations
 
 import os
@@ -15,14 +13,13 @@ from utils.bool_settings import coerce_bool as _coerce_bool
 MANAGED_PRIVATE_PROVIDER_URLS_SETTING_KEY = "managed_private_provider_urls_allowed"
 DEFAULT_MANAGED_PRIVATE_PROVIDER_URLS_ALLOWED = False
 
-# Blocks private addresses for every account, owner included; outranks the stored preference, so an env setting is not undone from a settings page.
+# Blocks private addresses even for the owner; outranks the stored preference.
 BLOCK_PRIVATE_ENV = "UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS"
 
-# Cache briefly: each uncached read costs a SQLite connection on the shared loop.
 _CACHE_TTL_SECONDS = 1.0
 _cache_lock = threading.Lock()
 _cached: tuple[float, bool] | None = None
-# Bumped by every write so an older read cannot publish stale state; otherwise a disable keeps allowing private egress for the rest of the TTL.
+# Bumped by writes so an older read cannot keep private egress allowed.
 _generation = 0
 
 
@@ -42,7 +39,6 @@ def _remember(value: bool, generation: int) -> None:
 
 
 def forget_cached_setting() -> None:
-    """Drop the held answer and retire any read already in flight. Called on write."""
     global _cached, _generation
     with _cache_lock:
         _cached = None
@@ -50,12 +46,11 @@ def forget_cached_setting() -> None:
 
 
 def private_urls_locked_by_environment() -> bool:
-    """True when the shared-host environment opt-in decides this, whatever the stored preference."""
     return os.environ.get(BLOCK_PRIVATE_ENV) == "1"
 
 
+# An unreadable setting fails closed, so managed accounts cannot widen their reach.
 def get_managed_private_provider_urls_allowed() -> bool:
-    """Installation-wide, read from the owner store; a missing setting keeps the refusal, an unreadable one fails closed so managed accounts cannot widen reach."""
     if private_urls_locked_by_environment():
         return False
     held = _remembered()
@@ -83,8 +78,7 @@ def set_managed_private_provider_urls_allowed(value: Any) -> bool:
     from storage.studio_db import upsert_app_settings
     from utils.account_context import OWNER, run_as
 
-    # Owner-bound like the read: the two halves have to name one store.
     run_as(OWNER, upsert_app_settings, {MANAGED_PRIVATE_PROVIDER_URLS_SETTING_KEY: parsed})
-    # Dropped, not replaced with `parsed`: a write that did not land must not be believed.
+    # The write may not have landed.
     forget_cached_setting()
     return parsed

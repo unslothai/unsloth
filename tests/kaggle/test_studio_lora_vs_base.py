@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Greedy decoding makes any answer difference the adapter, but only after a determinism control."""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +31,6 @@ def test_the_assertion_exists_and_is_driven_from_the_run():
 
 
 def test_it_compares_against_the_file_the_export_actually_made():
-    """Compare against the export's reported GGUF, not a recomputed path that could be stale."""
     body = _body("execute")
     assert 'entry["name"] == "gguf_export"' in body
     assert 'exported_gguf = entry.get("gguf")' in body
@@ -53,8 +50,6 @@ def test_the_claim_is_that_the_two_differ():
 
 
 def test_the_determinism_control_runs_before_the_claim():
-    """Ordering is the argument. A difference only means "adapter" once the
-    same weights have been shown to reproduce themselves."""
     body = _body()
     control_at = body.index("base_one != base_two")
     claim_at = body.index("tuned == base_one")
@@ -62,9 +57,6 @@ def test_the_determinism_control_runs_before_the_claim():
 
 
 def test_a_non_reproducing_base_is_reported_as_a_failure_not_a_pass():
-    """ "I could not compare" and "they matched" are opposite outcomes. Letting
-    the first through as a pass is the exact shape this directory keeps being
-    caught by."""
     func = _func("assert_lora_vs_base")
     for node in ast.walk(func):
         if isinstance(node, ast.If) and "base_one != base_two" in ast.unparse(node.test):
@@ -82,7 +74,7 @@ def test_a_non_reproducing_base_is_reported_as_a_failure_not_a_pass():
 
 
 def test_the_canary_is_recorded_and_never_asserted():
-    """The canary tracks training steps, not the export: it is recorded but never asserted."""
+    """The canary tracks training steps, not the export."""
     func = _func("assert_lora_vs_base")
     for node in ast.walk(func):
         if isinstance(node, ast.If) and "CANARY" in ast.unparse(node.test):
@@ -100,8 +92,6 @@ def test_a_missing_export_is_a_failure_rather_than_a_skip():
 
 
 def test_both_models_are_driven_with_the_same_prompt():
-    """Two different questions would differ for reasons that have nothing to
-    do with the adapter."""
     func = _func("assert_lora_vs_base")
     prompts = [
         n
@@ -116,7 +106,6 @@ def test_both_models_are_driven_with_the_same_prompt():
 
 
 def test_the_exported_gguf_picked_is_a_model_and_not_an_mmproj_sidecar():
-    """newest_gguf must skip mmproj: llama.cpp accepts it silently and serves text on CPU."""
     import sys as _sys  # noqa: PLC0415
     import tempfile  # noqa: PLC0415
     import time as _time  # noqa: PLC0415

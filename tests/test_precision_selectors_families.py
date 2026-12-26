@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth.precision selectors over every model family transformers ships (tiny configs on the meta device, CPU
-only): decoder_layers is the language decoder's block list, find_output_heads / find_embeddings / find_routers
-return the expected modules (routers only for MoE families, never an expert / shared expert / dense MLP), and
-hp_filter(first_n = 1, last_n = 1) protects exactly the first and last language blocks.
-
-unsloth.precision is loaded standalone (it imports only torch), so this runs in any venv with transformers."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -98,8 +91,7 @@ def _text(n = 3, **kw):
     return {**TXT, "num_hidden_layers": n, **kw}
 
 
-# name -> (builder, decoder list paths (first one present wins), decoder length, router fqn suffixes, heads)
-# heads: None = {the module get_output_embeddings returns}; otherwise the exact expected set.
+# name: (builder, decoder paths (first present wins), length, router suffixes, heads; None = output embedding)
 FAMILIES = {
     "llama": (_causal("Llama"), ["model.layers"], 3, (), None),
     "mistral": (_causal("Mistral"), ["model.layers"], 3, (), None),
@@ -652,7 +644,7 @@ FAMILIES = {
         (),
         {"score"},
     ),
-    # Experts in a ModuleDict (`experts.expert_<i>`); one sparse layer each in the encoder and the decoder.
+    # Experts in a ModuleDict; one sparse layer each in the encoder and the decoder.
     "switch_transformers": (
         lambda: _build(
             "SwitchTransformersForConditionalGeneration",
@@ -675,7 +667,7 @@ FAMILIES = {
         {"encoder.block.1.layer.1.mlp.router", "decoder.block.1.layer.2.mlp.router"},
         None,
     ),
-    # Attention MoE too: `self_attention.experts` (JetMoeMoA) owns stacked expert weights and its own router.
+    # Attention MoE too: JetMoeMoA owns stacked expert weights and its own router.
     "jetmoe": (
         _causal(
             "JetMoe",
@@ -724,10 +716,8 @@ def test_selectors_on_family(family):
     assert path is not None, (family, paths, sorted(lists)[:20])
     assert len(lists[path]) == n
 
-    # decoder_layers: the language decoder's block list.
     assert P.decoder_layers(model) == (path, n), family
 
-    # hp_filter(first_n = 1, last_n = 1): exactly the first and last language blocks.
     is_hp = P.hp_filter(
         model,
         P.HPLayerPolicy(output_head = False, embeddings = False, routers = False, first_n = 1, last_n = 1),
@@ -741,12 +731,10 @@ def test_selectors_on_family(family):
         if fqn and not (fqn == path or fqn.startswith(path + ".")):
             assert not is_hp(None, fqn), (family, fqn)
 
-    # Output heads.
     out = model.get_output_embeddings()
     expected_heads = heads if heads is not None else {k for k, v in names.items() if v is out}
     assert set(P.find_output_heads(model)) == expected_heads, family
 
-    # Embeddings: the input embedding is found, and nothing found is a Linear.
     emb = P.find_embeddings(model)
     inp = model.get_input_embeddings()
     assert any(names[k] is inp for k in emb), family
@@ -754,7 +742,6 @@ def test_selectors_on_family(family):
         isinstance(names[k], torch.nn.Linear) and names[k] is not inp for k in emb
     ), family
 
-    # Routers: exactly the router modules, never an expert, shared expert or dense MLP.
     # A set is the exact expected fqns; a tuple is suffixes matched outside any expert subtree.
     if isinstance(router_suffixes, set):
         expected_routers = router_suffixes

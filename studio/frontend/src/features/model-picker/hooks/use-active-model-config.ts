@@ -138,7 +138,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       engineMtp,
       engineParallelRequests,
       customContextLength: customContextLength ?? null,
-      // Self-sizing backends carry no pin: this is the resolved length, not the user's choice.
+      // Self-sizing backends have no pin; the store holds the resolved length.
       maxSeqLength: isGgufModel || isMlx || isNpuModelId(checkpoint) ? null : maxSeqLength,
       kvCacheDtype: kvCacheDtype ?? null,
       mlxKvQuant: effectiveMlxKvQuant,
@@ -152,7 +152,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       npuPowerMode: isNpuModelId(checkpoint) ? npuPowerMode : null,
       npuPrefillChunkLen: isNpuModelId(checkpoint) ? npuPrefillChunkLen : null,
       npuImgPreResize: isNpuModelId(checkpoint) ? npuImgPreResize : null,
-      // FastFlowLM has no speculative decoding; "auto" here reads as an edit right after an NPU load.
+      // FastFlowLM has no speculative decoding; "auto" would read as an edit.
       speculativeType: isNpuModelId(checkpoint) ? null : (speculativeType ?? "auto"),
       specDraftNMax: specDraftNMax ?? null,
       nParallel: nParallel ?? null,
@@ -192,7 +192,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       selectedGpuIds,
       selectedGpuIndexKind,
       tensorSplit: splitRatio,
-      // Undefined until the runtime reports a list, so the editor can hydrate the stored row.
+      // Undefined until reported, so the editor can hydrate the stored row.
       ...(loadedLlamaExtraArgs != null
         ? { llamaExtraArgs: [...loadedLlamaExtraArgs] }
         : {}),

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A plain transformers from_pretrained after Unsloth patched Llama (TRL loading a reward model by name, #1494) must get a valid RoPE."""
-
 import inspect
 import subprocess
 import sys
@@ -32,7 +30,7 @@ pytestmark = [
 ]
 
 
-# Subprocess: pre_patch swaps Llama classes process-wide, which would leak into later tests.
+# pre_patch swaps Llama classes process-wide, so run in a subprocess.
 _CHECK = """
 import sys, torch
 import unsloth
@@ -85,6 +83,6 @@ def test_wrap_is_idempotent_and_keeps_transformers_source():
     assert PreTrainedModel.from_pretrained.__func__ is first
     assert first._unsloth_rope_fix
     assert not getattr(first.__wrapped__, "_unsloth_rope_fix", False)
-    # Names transformers only reads via kwargs.pop; a scan of the wrapper's source would miss them.
+    # transformers reads these only via kwargs.pop, so scanning our wrapper misses them.
     assert {"dtype", "device_map", "subfolder"} <= _from_pretrained_own_kwargs()
     assert "kwargs.pop" in inspect.getsource(inspect.unwrap(PreTrainedModel.from_pretrained))

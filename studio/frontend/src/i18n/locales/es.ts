@@ -3870,6 +3870,7 @@ export const es = {
             matplotlib: "Caché de fuentes de Matplotlib",
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
+            mlxDiffusion: "Modelos de imagen convertidos para Mac",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",
@@ -7737,6 +7738,7 @@ export const es = {
     skippedUpdates: "Actualizaciones de {components} omitidas por ahora",
     vulkanFaster: "Más de un 10 % más rápido",
     noRestart: "No hace falta reiniciar",
+    takenBack: "{component} {version} tiene un fallo y se ha retirado. La actualización vuelve a {target}.",
     downloadSize: "Descarga de {size}",
     backendChange: "Backend {change}",
     updating: "Actualizando {component}...",
@@ -8245,6 +8247,10 @@ export const es = {
         "No se encontró ningún sidecar DFlash compatible. Coloca su dflash-*.gguf junto al modelo y recarga el modelo.",
       dflashNotFoundRemote:
         "No se pudo descargar el sidecar DFlash, así que este modelo se ejecuta sin decodificación especulativa. Comprueba la red o el acceso a Hugging Face y recárgalo.",
+      drafterNotPublished:
+        "El repositorio de este modelo no tiene un drafter {drafter}, así que se ejecuta sin decodificación especulativa. Elige Auto u otro método de decodificación especulativa.",
+      mtpNotInModel:
+        "Este modelo no tiene cabezal MTP ni drafter MTP, así que no se usa MTP. Elige Auto u otro método de decodificación especulativa.",
       mtpNotFoundLocal:
         "Este modelo local es compatible con MTP, pero no se encontró ningún archivo de drafter compatible. Coloca su mtp-*.gguf junto al modelo o en su carpeta MTP y recarga el modelo.",
       mtpNotFoundRemote:
@@ -8798,6 +8804,7 @@ export const es = {
       fastVerifyHint: "Acelera la decodificación especulativa con comprobaciones más rápidas de los tokens del drafter. Las respuestas pueden variar ligeramente respecto a la decodificación normal, de la misma forma en cada ejecución. Solo se aplica cuando se carga un drafter; cambiarlo recarga el modelo.",
       ggufHint: "Generación más rápida. Automático elige la mejor estrategia para el modelo y la plataforma, o elige una para forzarla. DSpark y DFlash descargan un sidecar de drafter (unos 11 GB y 1,5 GB) y cambian VRAM por velocidad; MTP y ngram no cambian la salida.",
       ggufDraftTokensHint: "Máximo de tokens de borrador por paso. Déjalo en blanco para usar el valor predeterminado (2 o 3, según la estrategia y el dispositivo).",
+      noDrafter: "Este modelo no tiene un drafter {drafter}.",
     },
     npu: {
       powerSaver: "Ahorro de energía",
@@ -9815,6 +9822,20 @@ export const es = {
     newFolder: "Nueva carpeta",
     folderName: "Nombre de la carpeta",
     confirm: "Usar esta carpeta",
+  },
+  recipePackages: {
+    title: "Preparando Data Recipes",
+    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    preparing: "Preparando...",
+    waiting: "Esperando a que termine otra instalación...",
+    downloading: "Descargando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "No se ha podido preparar Data Recipes",
+    offline: "Unsloth no ha podido conectarse al servidor de paquetes. Comprueba tu conexión a internet.",
+    diskFull: "No hay suficiente espacio libre en el disco.",
+    failed: "La instalación no ha terminado. Los detalles están en el registro del servidor.",
+    retry: "Reintentar",
+    notInstalled: "Los paquetes de Data Recipes aún no están instalados.",
   },
   projectDialog: {
     removeItem: "Quitar {name}",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The owner's switch must be read across the managed-account boundary, or it fails closed forever."""
-
 from pathlib import Path
 import sys
 
@@ -52,14 +50,12 @@ def test_owner_write_then_owner_read():
 
 
 def test_managed_account_can_read_the_owners_switch(as_account):
-    """The load-bearing one: a managed caller must see what the owner set."""
     mpu.set_managed_private_provider_urls_allowed(True)
     as_account(ALICE)
     assert mpu.get_managed_private_provider_urls_allowed() is True
 
 
 def test_managed_read_does_not_create_a_per_account_copy(as_account, tmp_path):
-    """A read from Alice must not land in, or be answered by, Alice's own DB."""
     mpu.set_managed_private_provider_urls_allowed(True)
     as_account(ALICE)
     assert mpu.get_managed_private_provider_urls_allowed() is True
@@ -78,7 +74,6 @@ def test_two_managed_accounts_see_one_installation_wide_answer(as_account):
 
 
 def test_managed_account_write_still_targets_the_owner_db(as_account):
-    """Owner-only route, but the setter must not write the wrong DB from a managed context."""
     as_account(ALICE)
     mpu.set_managed_private_provider_urls_allowed(True)
     reset_account(bind_account(OWNER))
@@ -104,7 +99,6 @@ def test_read_failure_fails_closed(monkeypatch):
 
 
 def test_account_path_would_have_raised_without_the_owner_hop(as_account):
-    """run_as hop: the ordinary accessor cannot reach the owner's DB from a managed context."""
     as_account(ALICE)
     with pytest.raises(ValueError):
         storage_roots.account_path("../../studio.db")
@@ -137,7 +131,6 @@ def test_setter_rejects_non_boolean(value):
 
 
 def test_the_held_answer_is_dropped_by_a_write(as_account):
-    """Turning the switch off has to bite the next request, not the next second."""
     as_account(OWNER)
     mpu.set_managed_private_provider_urls_allowed(True)
     assert mpu.get_managed_private_provider_urls_allowed() is True
@@ -147,7 +140,6 @@ def test_the_held_answer_is_dropped_by_a_write(as_account):
 
 
 def test_the_environment_lock_is_not_answered_from_the_cache(monkeypatch, as_account):
-    """The strict answer must never be the held one, whatever was read a moment ago."""
     as_account(OWNER)
     mpu.set_managed_private_provider_urls_allowed(True)
     assert mpu.get_managed_private_provider_urls_allowed() is True
@@ -159,7 +151,6 @@ def test_the_environment_lock_is_not_answered_from_the_cache(monkeypatch, as_acc
 
 
 def test_a_read_failure_is_never_remembered(monkeypatch, as_account):
-    """A transient error fails closed per call; remembering it would pin the refusal."""
     as_account(OWNER)
     mpu.set_managed_private_provider_urls_allowed(True)
     mpu.forget_cached_setting()
@@ -181,7 +172,6 @@ def test_a_read_failure_is_never_remembered(monkeypatch, as_account):
 
 
 def test_the_held_answer_expires(monkeypatch, as_account):
-    """A flip made in another process converges within the TTL rather than never."""
     as_account(OWNER)
     mpu.set_managed_private_provider_urls_allowed(False)
     assert mpu.get_managed_private_provider_urls_allowed() is False
@@ -196,7 +186,7 @@ def test_the_held_answer_expires(monkeypatch, as_account):
     )
     assert mpu.get_managed_private_provider_urls_allowed() is False
 
-    # Age the entry, not the clock: patching time.monotonic recurses through the cache's own call.
+    # Age the entry: patching time.monotonic recurses through the cache's own call.
     with mpu._cache_lock:
         expiry, value = mpu._cached
         mpu._cached = (expiry - mpu._CACHE_TTL_SECONDS - 1.0, value)
@@ -204,7 +194,6 @@ def test_the_held_answer_expires(monkeypatch, as_account):
 
 
 def test_a_read_in_flight_cannot_republish_what_a_write_replaced(as_account):
-    """A read that started before a write must not republish the value the write replaced."""
     as_account(OWNER)
     mpu.set_managed_private_provider_urls_allowed(True)
     mpu.forget_cached_setting()
@@ -221,7 +210,6 @@ def test_a_read_in_flight_cannot_republish_what_a_write_replaced(as_account):
 
     studio_db_module.get_app_setting = _write_lands_mid_read
     try:
-        # The stale value may answer this call, but must not outlive it.
         assert mpu.get_managed_private_provider_urls_allowed() is True
         assert mpu._remembered() is None
         assert mpu.get_managed_private_provider_urls_allowed() is False

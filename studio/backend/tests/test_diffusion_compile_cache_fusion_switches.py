@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Switches read after compile_cache.begin() (run_speed_layer's installs and patch stages, the first trace) are
-invisible to the module tree, so the key has to carry them. Each keys apart exactly when its reader leaves its default;
-an unset or default value keeps today's key byte for byte."""
+"""Switches read after compile_cache.begin() are invisible to the module tree, so the key carries them."""
 
 from __future__ import annotations
 
@@ -36,7 +34,6 @@ _FP_KW = dict(
 
 
 def _slice_fix_on():
-    # install_slice_identity_fix's own gate, before it touches Dynamo
     import os
     return (os.environ.get(dyn.SLICE_IDENTITY_ENV) or "").strip().lower() not in (
         "0",
@@ -47,7 +44,6 @@ def _slice_fix_on():
 
 
 def _mlp_fast_actq_on():
-    # diffusion_int8_fused.install's read (it stores the result in a global for the traced forward)
     import os
 
     from core.inference import diffusion_int8_fused as i8f
@@ -63,7 +59,6 @@ def _patch_kill(name):
     return lambda: patches._env_off(name)
 
 
-# name -> the reader's own decision for the current environment
 _READERS = {
     "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS": mql._mode,
     "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT": mql.shared_disabled,
@@ -151,8 +146,6 @@ def _clean_switches(monkeypatch):
 
 
 def test_every_post_begin_patch_switch_is_keyed():
-    """Both switches of each patch installed after begin() (pre_int8 / pre_compile), and the registry kill switch of
-    every patch whose own switch is keyed, so a new patch cannot slip past the key."""
     missing = []
     for spec in patches.specs():
         post_begin = spec.stage in ("pre_int8", "pre_compile")
@@ -179,7 +172,6 @@ def test_the_key_moves_exactly_when_the_reader_leaves_its_default(monkeypatch, n
         assert (key == k0) is (state == default), (name, value, state)
         assert (name in cc.graph_switches()) is (state != default), (name, value)
         keys_by_state.setdefault(state, set()).add(key)
-    # every reader state has one key, and different states never share one
     assert all(len(keys) == 1 for keys in keys_by_state.values()), keys_by_state
     flat = [next(iter(keys)) for keys in keys_by_state.values()]
     assert len(set(flat)) == len(flat)
@@ -198,7 +190,6 @@ def test_every_switch_unset_or_at_its_default_keeps_the_default_key(monkeypatch)
 
 
 def test_a_default_bundle_is_a_miss_for_a_switched_run_and_survives_it(monkeypatch, tmp_path):
-    """The kill-switch arm neither loads nor overwrites the default bundle."""
     store: dict = {"loaded": []}
     monkeypatch.setattr(
         torch.compiler, "save_cache_artifacts", lambda: (b"artifacts", object()), raising = False

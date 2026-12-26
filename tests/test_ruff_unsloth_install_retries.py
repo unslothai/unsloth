@@ -1,7 +1,4 @@
-"""The Repo tests' ruff-unsloth install must outlast a minutes-long burst of 504s from GitHub releases.
-
-The step is run as written, with ``pip`` and ``sleep`` replaced by fakes on ``PATH``.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -38,7 +35,7 @@ def _run(tmp_path, pip_failures):
     state = tmp_path / "state"
     state.mkdir()
     fakes = {
-        # Stands in for the pin reader; the step only needs a non-empty requirements file.
+        # The step only needs a non-empty requirements file.
         "python": "#!/bin/sh\necho 'ruff-unsloth @ https://example.invalid/ruff.whl'\n",
         "pip": (
             "#!/bin/sh\n"

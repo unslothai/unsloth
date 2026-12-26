@@ -14,7 +14,7 @@ from core.inference.llama_cpp import LlamaCppBackend, _IGPU_HOST_RESERVE_MIB
 from utils import host_memory
 
 GIB_MIB = 1024
-# N1X device readings (MiB): CUDA pool, nvidia-smi carve-out, commit limit (64 GB RAM + pagefile).
+# N1X readings in MiB: CUDA pool, nvidia-smi carve-out, commit limit.
 N1X_CUDA_TOTAL = 112350
 N1X_CUDA_FREE_IDLE = 112150
 N1X_SMI_TOTAL = 64000
@@ -22,7 +22,7 @@ N1X_SMI_FREE_IDLE = 64000 - 1033
 N1X_COMMIT_LIMIT = 74732
 N1X_COMMIT_IDLE = int(58.98 * GIB_MIB)  # ullAvailPageFile at idle
 N1X_PHYS_AVAIL = int(50.6 * GIB_MIB)  # ullAvailPhys / MemAvailable, unmoved by GPU allocations
-# 40 GiB of GPU memory held: commit falls 1:1, OS available does not move, the carve-out fills.
+# With 40 GiB held, commit falls 1:1, OS available stays, and the carve-out fills.
 HELD_COMMIT = int(17.70 * GIB_MIB)
 HELD_CUDA_FREE = int(69.48 * GIB_MIB)
 HELD_SMI_FREE = max(0, N1X_SMI_FREE_IDLE - 40 * GIB_MIB)
@@ -117,12 +117,10 @@ def test_n1x_rows_are_capped_at_commit(monkeypatch, commit, smi_free, cuda_free)
 
 
 def test_the_cap_never_credits_more_than_the_driver_has_free(monkeypatch):
-    # A large page file: commit available is above CUDA free, so CUDA free is the ceiling.
     _host(monkeypatch, platform = "win32", integrated = True, commit = 90000, limit = 150000)
     smi = LlamaCppBackend._widen_integrated_cuda_rows([(0, HELD_SMI_FREE, N1X_SMI_TOTAL)])
     torch_rows = _torch_rows(monkeypatch, HELD_CUDA_FREE, N1X_CUDA_TOTAL)
     assert torch_rows == [(0, HELD_CUDA_FREE - _IGPU_HOST_RESERVE_MIB, N1X_CUDA_TOTAL)]
-    # nvidia-smi sees the carve-out only; its used part is counted out of the pool.
     assert smi[0][1] <= HELD_CUDA_FREE - _IGPU_HOST_RESERVE_MIB
 
 
@@ -183,7 +181,6 @@ def test_the_fit_target_keeps_the_commit_gap_free(tmp_path, monkeypatch):
 def test_n1x_without_a_commit_reading_keeps_the_shared_pool_sizing(monkeypatch):
     _host(monkeypatch, platform = "win32", integrated = True, commit = None)
     rows = LlamaCppBackend._widen_integrated_cuda_rows([(0, N1X_SMI_FREE_IDLE, N1X_SMI_TOTAL)])
-    # Unchanged rule: max(free, MemAvailable) less the reserve, floored at the driver free.
     assert rows == [(0, N1X_SMI_FREE_IDLE, N1X_CUDA_TOTAL)]
 
 
@@ -202,7 +199,6 @@ def test_a_windows_discrete_card_is_unchanged(monkeypatch):
 
 
 def test_linux_gb10_is_unchanged(monkeypatch):
-    # DGX Spark GB10: 128 GB unified, no commit concept; the commit reader must not be consulted.
     def _forbidden():
         raise AssertionError("windows_commit_mib read on Linux")
 
@@ -217,8 +213,6 @@ def test_linux_gb10_is_unchanged(monkeypatch):
 
 
 def test_diffusion_fallback_never_credits_past_the_device_total():
-    """diffusion_memory's fallback max(free, min(available, total)) runs only without a commit
-    reading; with free <= total it cannot exceed the device total."""
     from unittest.mock import patch
     for free, avail, total in [
         (40000, 51814, 122570),
@@ -235,7 +229,6 @@ def test_diffusion_fallback_never_credits_past_the_device_total():
 
 
 def test_a_vulkan_launch_ignores_a_gap_a_cuda_probe_left_behind(tmp_path, monkeypatch):
-    """After a CUDA load and a switch to Vulkan, ordinal 0 is a Vulkan device, not the N1X."""
     from core.inference.llama_cpp import GgufLoadIntent
 
     from . import _sidecar_fit_helpers as h
@@ -262,7 +255,6 @@ def _mixed_host(
     *,
     order = "PCI_BUS_ID",
 ):
-    """An N1X (id 0) beside a discrete card (id 1), the default memory slider."""
     from . import _sidecar_fit_helpers as h
 
     B = LlamaCppBackend
@@ -280,7 +272,7 @@ def _mixed_host(
     monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset())
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: False))
     monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: []))
-    # The iGPU makes this a shared-memory host, so the trim block that would seed a per-device map is skipped.
+    # The iGPU makes this shared-memory, skipping the trim block that seeds a per-device map.
     monkeypatch.setattr(
         B, "_fit_trim_host_has_shared_memory_gpu", staticmethod(lambda *_a, **_k: True)
     )
@@ -310,7 +302,7 @@ def test_a_discrete_card_beside_the_n1x_keeps_its_own_margin(tmp_path, monkeypat
         runs.append(h.margins(_spawn_cmd(backend, intent)))
     without, with_gap = runs
     if len(without) == 1:
-        without = without * 2  # one broadcast value: every card had the same margin
+        without = without * 2
     assert with_gap == [without[0] + 53023, without[1]]
 
 
@@ -328,13 +320,12 @@ def test_no_gap_is_broadcast_when_the_device_order_is_unprovable(tmp_path, monke
 
 @pytest.mark.parametrize("vram_fraction", [1.0, 0.97])
 def test_a_full_slider_cannot_eat_into_the_commit_gap(tmp_path, monkeypatch, vram_fraction):
-    """The slider's margin is clamped at llama.cpp's floor first; the commit gap sits outside it."""
     from core.inference.llama_cpp import GgufLoadIntent
 
     from . import _sidecar_fit_helpers as h
     from .test_llama_cpp_gpu_oom_respawn import _spawn_cmd
 
-    gap = N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE  # 51,755 MiB on the idle N1X
+    gap = N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
     monkeypatch.setattr(llama_cpp, "_active_vram_fraction", lambda: vram_fraction)
     margins = []
@@ -353,8 +344,7 @@ def test_a_full_slider_cannot_eat_into_the_commit_gap(tmp_path, monkeypatch, vra
 
 
 def test_the_launch_reads_cuda_free_after_an_nvidia_smi_probe(tmp_path, monkeypatch):
-    """Real order: nvidia-smi answers first, and its CUDA-free estimate (pool total less the
-    carve-out's used) sits under CUDA's own 112,150 MiB, so the launch reads CUDA free itself."""
+    """nvidia-smi's CUDA-free estimate is below CUDA's reading, so the launch reads CUDA itself."""
     from core.inference.llama_cpp import GgufLoadIntent
     from utils.hardware import nvidia
 
@@ -367,7 +357,7 @@ def test_the_launch_reads_cuda_free_after_an_nvidia_smi_probe(tmp_path, monkeypa
         LlamaCppBackend._widen_integrated_cuda_rows([(0, N1X_SMI_FREE_IDLE, N1X_SMI_TOTAL)])
         gaps = dict(LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB)
         commit_free = dict(getattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {}))
-    assert gaps[0] < N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE  # the estimate errs small
+    assert gaps[0] < N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", gaps)
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", commit_free, raising = False)
     reads = []
@@ -398,7 +388,6 @@ def test_an_unread_cuda_free_keeps_the_recorded_gap(monkeypatch):
 
 
 def test_a_zero_estimated_gap_is_still_read_live(monkeypatch):
-    """Commit 111,500 MiB sits above the nvidia-smi estimate (111,317) but under CUDA free (112,150)."""
     from utils.hardware import nvidia
 
     _host(monkeypatch, platform = "win32", integrated = True, commit = 111_500, limit = 150_000)
@@ -406,7 +395,6 @@ def test_a_zero_estimated_gap_is_still_read_live(monkeypatch):
     assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {0: 0}
     monkeypatch.setattr(nvidia, "get_cuda_free_mib", lambda: [N1X_CUDA_FREE_IDLE], raising = False)
     gap = LlamaCppBackend._live_commit_fit_headroom_mib({0: 0})[0]
-    # At least CUDA free less commit available; the row's credit (capped at the estimate) can
-    # make it larger, never smaller.
+    # The row's credit, capped at the estimate, can only make the gap larger.
     assert gap >= N1X_CUDA_FREE_IDLE - 111_500
     assert gap == N1X_CUDA_FREE_IDLE - LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0]

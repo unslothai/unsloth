@@ -168,6 +168,29 @@ def test_a_rescan_checks_only_what_changed(folder, monkeypatch):
     assert [os.path.basename(path) for path in seen] == ["new.txt"]
 
 
+def test_a_refused_folder_is_not_checked_from_scratch_each_time(folder, monkeypatch):
+    for index in range(20):
+        (folder / f"f{index}.txt").touch()
+    (folder / ".env").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) is not None
+    seen = []
+    real = gate._references_sensitive_path
+    monkeypatch.setattr(gate, "_references_sensitive_path", lambda p: seen.append(p) or real(p))
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) == (
+        "holds .env (named like a credential)"
+    )
+    assert seen == []
+
+
+def test_a_named_folder_is_not_repeated_for_what_it_holds(folder):
+    (folder / "src" / "auth").mkdir(parents = True)
+    for name in ("a.py", "b.py"):
+        (folder / "src" / "auth" / name).touch()
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) == (
+        f"holds {os.path.join('src', 'auth')} (named like a credential)"
+    )
+
+
 def test_a_clean_file_that_gains_a_second_name_is_caught(folder):
     assert os_sandbox.trusted_folder_problem(str(folder)) is None
     try:

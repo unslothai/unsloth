@@ -390,8 +390,7 @@ export default function PdfView({
   const slot = useParseSlot(firstPageOnly, file);
   const pdfWorker = usePdfWorker(slot.ready && failed !== file);
   const options = useMemo(() => (pdfWorker ? { ...PDF_OPTIONS, worker: pdfWorker.worker } : null), [pdfWorker]);
-  // Held until the reader scrolls after it was shown, so the remounts as the width and page size
-  // settle land on it too, and input while the document loads doesn't drop it.
+  // Kept until the reader scrolls after it shows, so remounts land on it and input during loading keeps it.
   const [pending, setPending] = useState(pageTarget);
   const applied = useRef<PageTarget | undefined>(undefined);
   const onApplied = useCallback((target: PageTarget) => {

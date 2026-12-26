@@ -72,7 +72,7 @@ model = FastLanguageModel.get_peft_model(
 N = 8
 data = Dataset.from_list([{"prompt": f"w{100 + k} w{200 + k}", "pid": k} for k in range(N)])
 result = {}
-# split_batches deals one batch over the dp replicas, so each needs twice the rows for a whole group.
+# split_batches deals a batch over the dp replicas, so each needs twice the rows per group.
 for name, bs, ga in (("aligned", 2 if split else 1, 2), ("misaligned", 2 if split else 1, 1)):
     seen = []
 

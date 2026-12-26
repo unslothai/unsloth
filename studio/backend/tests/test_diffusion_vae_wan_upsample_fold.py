@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the Wan-lineage VAE upsample fold in diffusion_vae_fused._fast_wan_resample."""
-
 from __future__ import annotations
 
 import sys
@@ -75,7 +73,7 @@ def test_first_chunk_upsample_runs_the_fold(kind, frames, monkeypatch):
             )
         )
     assert got.shape == want.shape
-    assert (got - want).abs().max().item() < 1e-6  # fp32-summed taps on fp64 data
+    assert (got - want).abs().max().item() < 1e-6
     assert vf.ENGAGED.get("upsample_fold") == 1
 
 
@@ -106,7 +104,6 @@ def test_switch_off_keeps_the_2x_path(monkeypatch):
 
 
 def test_unmeasured_device_keeps_the_2x_path():
-    """Unset switch: CPU is not a measured device, so the fold declines (returns None)."""
     r = _resample("qi21")
     x = torch.randn(1, 8, 1, 4, 4, dtype = torch.float64)
     with torch.no_grad():
@@ -219,7 +216,6 @@ def test_interleaved_frames_match_the_2x_path_frames():
 
 
 def test_qi21_upsample3d_later_chunk_stays_stock(monkeypatch):
-    """Qwen-Image-2.1's one-frame time_conv refuses a feature cache: a later chunk runs (and raises) exactly as stock."""
     r = _resample("qi21_3d")
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     _no_triton(monkeypatch)
@@ -250,7 +246,6 @@ def _torch_up(monkeypatch):
 
 
 def test_compiled_resample_does_not_guard_on_the_fold_cache(monkeypatch):
-    """Under torch.compile the fold declines before its weak-key cache is read: one graph, not one per call."""
     from torch._dynamo.utils import counters
 
     r = _resample("qi21", dtype = torch.float32)
@@ -286,7 +281,7 @@ def test_training_keeps_the_conv_weight_gradient(monkeypatch):
 
 
 def test_fp16_fold_overflow_keeps_the_2x_path(monkeypatch):
-    """Four fp16 taps of 2e4 sum to 8e4 (inf in fp16) while the 2x conv stays finite: that conv is not folded."""
+    """Four fp16 taps of 2e4 sum to inf in fp16 while the 2x conv stays finite."""
     r = _resample("qi21", dtype = torch.float16)
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     _torch_up(monkeypatch)

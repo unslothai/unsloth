@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""install.sh's post-install check that the CUDA torch has kernels for the GPUs, run against a
-stub torch with the driver libraries hidden."""
 
 from __future__ import annotations
 
@@ -87,7 +85,7 @@ def _run(tmp_path, cuda, archs, caps):
         ("12.6", CU126, [(10, 0)], ("none", "10.0", "cu128")),
         ("12.6", CU126, [(6, 1), (10, 0)], ("some", "10.0", "cu128")),
         ("13.0", CU130, [(6, 1)], ("none", "6.1", "cu126")),
-        # No wheel family serves Kepler, and re-installing the same family fixes nothing.
+        # No wheel family serves Kepler, and reinstalling the same family fixes nothing.
         ("11.8", CU126, [(3, 7)], ("nofix", "3.7", "cu126")),
         ("12.8", CU130, [(13, 0)], ("nofix", "13.0", "cu128")),
     ],

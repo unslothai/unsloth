@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip inside the caller's torch.compile: its hooks register and remove module hooks per
-forward, which Dynamo cannot trace (`setattr() on unsupported type` under fullgraph=True). While compiling
-the skip must stand aside, so a fullgraph training step compiles and matches the skip turned off. CPU."""
+"""Dynamo cannot trace the skip's per-forward hooks, so it must stand aside while compiling."""
 
 import importlib.util
 import pathlib
