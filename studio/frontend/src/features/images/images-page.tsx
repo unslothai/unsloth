@@ -166,6 +166,7 @@ import {
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
+  keepPlace,
   ComposerChip,
   ComposerDrop,
   ComposerModel,
@@ -7822,7 +7823,10 @@ export function ImagesPage({
                           type="button"
                           className={COMPOSER_STOP}
                           variant="outline"
-                          onClick={handleCancelGenerate}
+                          onClick={(event) => {
+                            keepPlace(event);
+                            void handleCancelGenerate();
+                          }}
                         >
                           <RunStopRing progress={genProgress} />
                           {stopButtonLabel({ stopping, done: genDone, count })}

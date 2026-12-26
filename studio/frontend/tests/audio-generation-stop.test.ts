@@ -44,7 +44,7 @@ test("generation exposes Stop only while the request controller can abort", () =
   );
   assert.match(
     source,
-    /disabled=\{running\.onStop === null\}\s*onClick=\{\(\) => running\.onStop\?\.\(\)\}/,
+    /disabled=\{running\.onStop === null\}\s*onClick=\{\(event\) => \{\s*keepPlace\(event\);\s*running\.onStop\?\.\(\);/,
   );
 });
 

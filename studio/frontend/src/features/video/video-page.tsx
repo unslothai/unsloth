@@ -51,6 +51,7 @@ import {
   COMPOSER_ROW,
   COMPOSER_RUN,
   COMPOSER_STOP,
+  keepPlace,
   ComposerChip,
   ComposerDrop,
   ComposerModel,
@@ -4894,7 +4895,10 @@ function VideoGenerator({
                           type="button"
                           className={COMPOSER_STOP}
                           variant="outline"
-                          onClick={handleCancelGenerate}
+                          onClick={(event) => {
+                            keepPlace(event);
+                            handleCancelGenerate();
+                          }}
                         >
                           <RunStopRing progress={genProgress} queued={queuedVideo !== null} />
                           {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}

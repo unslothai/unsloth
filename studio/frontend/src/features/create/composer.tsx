@@ -6,6 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
 import {
   type ComponentProps,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   createContext,
@@ -72,10 +73,16 @@ export function promptBox(
   );
 }
 
+/** Start and Stop replace each other: a key press on one would leave the focus nowhere. */
+export function keepPlace(event: MouseEvent<HTMLElement>) {
+  if (event.detail === 0) promptBox(event.currentTarget)?.focus();
+}
+
 export function RunArrow({
   label,
   hint = label,
   disabled,
+  onClick,
   ...button
 }: Omit<ComponentProps<typeof TooltipIconButton>, "tooltip" | "children"> & {
   label: string;
@@ -91,6 +98,10 @@ export function RunArrow({
       tooltip={hint}
       aria-label={label}
       disabled={disabled || dictating}
+      onClick={(event) => {
+        keepPlace(event);
+        onClick?.(event);
+      }}
       className="aui-composer-send size-9 shrink-0 rounded-full"
       {...button}
     >
