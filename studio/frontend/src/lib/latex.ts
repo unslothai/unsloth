@@ -1031,12 +1031,9 @@ const BARE_NUMBER_RE = /^\d+(?:,\d{3})*(?:\.\d+)?$/;
 
 const LATEX_CHAR_RE = /[\\^_{}]/;
 
-/** after a price, code or a source; the `_` and braces in either are no TeX. */
 const CODE_OR_SOURCE_RE = /`[^`]+`|https?:\/\/|\[(?:Document|MCP): /i;
-/** `\text{…}` and the like, whose words may hold any of those. */
 const TEX_COMMAND_RE = /\\[a-z]+\s*\{[^{}]*\}/gi;
 
-/** words after the amount, as in "$5 _per request_"; `AB_1` and the like are variables. */
 const PRICE_PROSE_RE = /^\d[\d,.]*[KMBkmb]?[,;:)]*\s+[([*_"'\u2018\u201c]*(?:\p{L}\p{Ll}{2}|\p{Ll}{2}\s)/u;
 const TEX_ONLY_RE = /[\\^]/;
 
