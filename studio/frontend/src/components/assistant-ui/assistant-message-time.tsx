@@ -9,7 +9,7 @@ import { displayDay, useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useState } from "react";
 
-/** Gated so assistant-ui selectors don't run per keystroke when reply times are off. */
+/** Gated: no per-keystroke assistant-ui selectors when reply times are off. */
 export const AssistantMessageTime: FC = () => {
   const showReplyTimes = useChatPreferencesStore((state) => state.showReplyTimes);
   return showReplyTimes ? <ReplyTime /> : null;

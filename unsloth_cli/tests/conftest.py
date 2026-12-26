@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture(autouse = True)
 def _plain_cli_output(monkeypatch):
-    """ANSI from FORCE_COLOR splits asserts."""
+    """FORCE_COLOR ANSI splits asserts."""
     for var in ("FORCE_COLOR", "CLICOLOR_FORCE"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setenv("NO_COLOR", "1")

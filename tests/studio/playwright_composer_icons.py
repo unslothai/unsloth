@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 
 
-# Cold Windows vite compiles exceed 30s.
+# Cold Windows vite compiles pass 30s.
 NAV_TIMEOUT_MS = 90_000
 
 MEASURE = """() => [...document.querySelectorAll('button[data-case]')].map(button => {

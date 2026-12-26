@@ -1088,3 +1088,35 @@ def test_experts_on_several_cards_keep_the_first_step_eager(monkeypatch):
         for _ in range(2):  # the first forward is the prefill
             assert GG.decode_step(model, lambda **k: None, {"input_ids": ids}) is None
     assert any("several cards" in reason for reason in GG.stats(model)["refusals"])
+
+
+@pytest.mark.parametrize(
+    "steps, room, enabled, expected",
+    [(64, 26, "1", True), (4, 26, "1", False), (64, 80, "1", False), (64, 26, "0", False)],
+)
+def test_park_for_busy_expert_cache(mod, monkeypatch, steps, room, enabled, expected):
+    sw = _ExpertSwapper(layers = 36)
+    model, asked = _Model(sw), []
+    unit = 36 * 1703936
+    monkeypatch.setenv("UNSLOTH_PARK_FOR_EXPERT_CACHE", enabled)
+    monkeypatch.setattr(mod, "_expert_cache_room", lambda *a: lambda d: room * unit)
+    sw._unsloth_make_room = lambda n, **kw: asked.append((n, kw["max_bytes"]))
+    monkeypatch.setattr(_Experts, "cached", False, raising = False)
+    monkeypatch.setattr(_Experts, "first", types.SimpleNamespace(experts = 256), raising = False)
+    monkeypatch.setattr(_Experts, "layers", [[_Experts.first]], raising = False)
+    monkeypatch.setattr(_Experts, "per_slot", {"cuda": unit}, raising = False)
+    monkeypatch.setattr(_Experts, "stats", {"bytes": 0}, raising = False)
+
+    def generate(self, **kwargs):
+        sw._experts.stats["bytes"] += (256 + steps * 12) * unit
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+    for i in range(2):
+        assert not asked
+        assert (
+            gen(model, input_ids = torch.zeros(4, 128, dtype = torch.long), max_new_tokens = 128)
+            == "tokens"
+        )
+        mod.demote_for_training(model)
+    assert asked == ([(16 * unit, steps * unit)] if expected else [])

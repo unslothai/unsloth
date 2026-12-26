@@ -27,7 +27,7 @@ def _to_float8_tensors(model):
         out = ((a.float() * scale_a) @ (b.float() * scale_b)).to(output_dtype)
         return out if bias is None else out + bias
 
-    # `quantize_` the function hides the package of that name from a dotted import.
+    # `quantize_` the function shadows that package.
     name = "torchao.quantization.quantize_.workflows.float8.float8_tensor"
     sys.modules[name].addmm_float8_unwrapped_inference = product
     quant_api._check_hardware_support = lambda *args, **kwargs: None
@@ -71,7 +71,6 @@ def loader(load, kind):
 
 
 def before_training(model, kind):
-    """The int8 base goes on with the adapter, which only a GPU's get_peft_model does. Returns how many layers hold the format."""
     if kind == "int8":
         from _int8_lora_ddp_worker import _cpu_kernels
 
@@ -79,7 +78,7 @@ def before_training(model, kind):
         from unsloth.models import float8_training
 
         int8_lora.MIN_HIDDEN, fp8_lora._OFFLOAD_CPU_WEIGHTS = 0, True
-        int8_lora._MIN_ROWS = 1  # below 2048 rows a multi-process run multiplies in 16 bit
+        int8_lora._MIN_ROWS = 1  # multi-process: 16 bit below 2048 rows
         _cpu_kernels(torch, int8_lora)
         product = int8_lora.int8_lora_fwd
 

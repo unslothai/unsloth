@@ -541,7 +541,8 @@ class _LocalShardMixin:
         preflight = getattr(self, "_unsloth_preflight_overrides", None)
         if preflight is not None:
             preflight()
-        paged = bool(getattr(self, "is_paged", False))
+        # Unsloth's stand-in keeps paged state in GPU memory: no prefetch to wait for.
+        paged = bool(getattr(self, "is_paged", False)) and not _is_stand_in()
         fence = paged or _off_default_stream(self)
         p = None
         for gindex, group in enumerate(self.param_groups):
@@ -1007,6 +1008,11 @@ def full_cpu_state_export(optimizer, writer_rank = 0):
     finally:
         optimizer._unsloth_full_cpu_export = False
         optimizer._unsloth_full_cpu_export_rank = 0
+
+
+def _is_stand_in():
+    import bitsandbytes
+    return getattr(bitsandbytes, "__unsloth_shim__", False)
 
 
 def _off_default_stream(optimizer):

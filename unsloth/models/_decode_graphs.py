@@ -45,7 +45,6 @@ KV_CACHE_INCREMENT = 512
 # Shorter generations do not win back the capture cost.
 CAPTURE_MIN_STEPS = int(os.environ.get("UNSLOTH_DECODE_GRAPH_CAPTURE_MIN_STEPS", "6"))
 MAX_GRAPHS = int(os.environ.get("UNSLOTH_DECODE_GRAPH_MAX", "8"))
-# Whole-step graphs keep one graph per span too.
 MAX_FULL_GRAPHS = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX", "16"))
 
 __all__ = [
@@ -113,7 +112,6 @@ def enabled():
 
 
 def _default_ok():
-    # NVIDIA CUDA, and ROCm cards where a one-launch decode linear is on.
     try:
         if not torch.cuda.is_available():
             return False
@@ -125,7 +123,7 @@ def _default_ok():
 
 
 def _rocm_default_ok():
-    # One card is enough: a Ryzen's own graphics is often visible too. default_covers() checks the model's cards.
+    # One card is enough: a Ryzen's own graphics is often visible too.
     return any(_rocm_16bit_ok(i) or _rocm_nf4_ok(i) for i in range(torch.cuda.device_count()))
 
 
@@ -194,7 +192,6 @@ def _fma_gguf_experts(model):
 
 
 def default_covers(model):
-    """Whether graph decode chosen by the unset default was measured for this model."""
     if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
@@ -223,7 +220,6 @@ def default_covers(model):
 
 
 def _card(proj):
-    """Index of the card a projection's weight is on, None for a weight in RAM."""
     while hasattr(proj, "base_layer"):
         proj = proj.base_layer
     weight = next(proj.parameters(recurse = False), None)  # not .weight: packed layers compute that
@@ -887,7 +883,6 @@ def static():
 
 
 def register_attention(fn):
-    """Marks a decode attention function as reading static()."""
     _SUPPORTED_ATTENTION.add(fn)
     return fn
 
@@ -964,7 +959,7 @@ def _no_inference_tensors():
 
 
 def _stage_prefill_kv(attn, kv):
-    """Write a layer's prefill KV into its warm decode buffer and return views of it; else return kv."""
+    """Writes prefill KV into the warm decode buffer and returns views of it, else returns kv."""
     if not getattr(_TLS, "stage_prefill", False):
         return kv
     store = getattr(attn, "_unsloth_graph_buffers", None)
@@ -994,7 +989,6 @@ def _stage_prefill_kv(attn, kv):
 def alloc_decode_buffers(
     attn, K1, V1, bsz, n_heads, n_kv_heads, head_dim, hidden_size, dtype, device, increment
 ):
-    """With graphs on, buffers persist per (bsz, dtype, device)."""
     global BUFFER_EPOCH, GENERATION_EPOCH
     seq_len = K1.shape[-2]
     attention_size = n_heads * head_dim
@@ -1012,7 +1006,6 @@ def alloc_decode_buffers(
         attn.temp_QA = torch.empty((2, bsz, 1, attention_size), dtype = dtype, device = device)
         attn.temp_KV = torch.empty((2, bsz, 1, n_kv_heads * head_dim), dtype = dtype, device = device)
         attn.RH_Q = torch.empty((bsz, n_heads, 1, head_dim), dtype = dtype, device = device)
-        # Mistral Nemo 12b has weird dimensions.
         if attention_size != hidden_size:
             attn.temp_O = torch.empty((bsz, 1, hidden_size), dtype = dtype, device = device)
         else:
@@ -1155,7 +1148,7 @@ def resize_decode_buffers(
         old.resize_((rows + increment, 2, bsz, n_kv_heads, head_dim))
         attn.attention.resize_(scores)
     else:
-        # A VMM range cannot resize_: allocate a new cache and copy the rows over.
+        # A VMM range cannot resize_.
         shape = (rows + increment, 2, bsz, n_kv_heads, head_dim)
         with _no_inference_tensors():
             grown = _vmm_zeros(shape, old.dtype, old.device) if graph_backed else None
@@ -1292,7 +1285,6 @@ def _states(model):
 
 
 def invalidate(model):
-    """Drops captured steps (they re-capture on the next decode); buffers stay."""
     global BUFFER_EPOCH
     for state in _states(model):
         state.clear()
@@ -1331,7 +1323,6 @@ def release(model, modules = None):
 
 
 def release_for_training(model, force = False):
-    """Frees KV memory for training; returns whether graphs were released."""
     modules = walk_modules(model)
     keep = not force and keep_for_training(model, modules)
     if not keep:
@@ -1393,7 +1384,6 @@ def _all_states(model, modules = None):
 
 
 def _held(model, modules = None):
-    """(bytes, device) of what kept graphs address."""
     total, device, seen = 0, None, set()
 
     def add(t):
@@ -1442,7 +1432,6 @@ def keep_for_training(model, modules = None):
             KEEP_DECISIONS["released"] += 1
             return False
         if _sleepable(model, modules) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
-            # The KV caches sleep, so what stays resident is small.
             KEEP_DECISIONS["kept"] += 1
             return True
         steps = _optimizer_steps()
@@ -1526,7 +1515,7 @@ def _fingerprint(
     rope_len,
     refresh = False,
 ):
-    """What a captured step baked in; None if not graphable. refresh updates LoRA decode casts."""
+    """What a captured step baked in; None if not graphable. refresh updates LoRA casts."""
     from ..kernels import utils as K
 
     items = []
@@ -1704,7 +1693,7 @@ def _padded_step(state, model, paged, attention_mask, kv_len):
 
 
 def _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device):
-    """Static mask of cache rows to attend to; rows past the length are True but unread: one write per generate()"""
+    """Mask of cache rows to attend to; rows past the length are True but unread: one write per generate()"""
     keep = s.get("attend")
     if keep is None or keep.shape != (bsz, cap):
         if keep is not None:
@@ -1743,8 +1732,6 @@ def _static_inputs(state, bsz, device, dtype, hidden_size):
 
 
 class _Step:
-    """Graph segments, and the eager attention cores between them."""
-
     __slots__ = ("segments", "cores", "logits", "statics", "claim")
 
     def __init__(self, statics):
@@ -2016,7 +2003,7 @@ def _capture(
             stream.synchronize()
 
             def split(fn):
-                # The next segment reads the attention core's output address.
+                # The next segment reads the core's output address.
                 _end(step.segments[-1])
                 fixed, core = _bind_core(fn)
                 step.cores.append(core)
@@ -2046,7 +2033,7 @@ def _capture(
 
 
 def _bind_core(fn):
-    """Same address twice = persistent; otherwise replays copy fresh outputs in."""
+    """Same address twice = persistent; else replays copy outputs in."""
     out = fn()
     if fn().data_ptr() != out.data_ptr():
         fixed = torch.empty_like(out)

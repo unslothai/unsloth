@@ -322,6 +322,11 @@ async def video_download_plan(
             loras = request.loras,
         )
         if fam is not None:
+            from core.inference.video_minimax_h3 import is_h3_native
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
+                warm_media_imports_on_page_open(to_download = plan["total_bytes"])
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             plan_target = None
@@ -451,6 +456,7 @@ async def load_video_model_gated(
     from core.inference.video import (
         assert_video_precision_available,
         get_video_backend,
+        h3_gguf_engine,
         h3_gguf_host_shortfall,
         refuse_without_guardrail_access,
         resolve_video_model_kind,
@@ -647,6 +653,10 @@ async def load_video_model_gated(
             and device == "mps"
             and await asyncio.to_thread(forces_cpu_backend, device)
         )
+        if device == "cpu" and is_h3_native(fam, kind):
+            device, _engine = await asyncio.to_thread(
+                h3_gguf_engine, request.model_path, request.gguf_filename, new_load = True
+            )
         if forced_cpu:
             status_dict = await asyncio.to_thread(begin)
         elif device != "cpu":

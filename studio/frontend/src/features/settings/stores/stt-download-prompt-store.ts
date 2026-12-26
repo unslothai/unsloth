@@ -7,7 +7,6 @@ import type { SttModel } from "./voice-settings-store";
 export interface SttDownloadRequest {
   model: SttModel;
   ggufVariant?: string | null;
-  /** Switch to local STT only after confirm. */
   selectLocalEngine?: boolean;
 }
 

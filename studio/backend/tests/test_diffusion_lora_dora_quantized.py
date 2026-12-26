@@ -325,3 +325,22 @@ def test_a_new_strength_compiles_nothing_new():
         scale.fill_(strength)
         torch.testing.assert_close(compiled(x), layer(x))
     assert len(graphs) == 1
+
+
+def test_a_dora_refusal_keeps_its_own_words(monkeypatch, tmp_path):
+    """The file's names alone would get the sentence about lora_down names."""
+    accelerate = pytest.importorskip("accelerate")
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion_lora_files as files
+    from core.inference.diffusion_lora import LoraSelectionError
+
+    path = tmp_path / "dora.safetensors"
+    save_file({"transformer.layer.lora_down.weight": torch.ones(1, 1)}, path)
+    weight = _weight()
+    model = torch.nn.Sequential(_attach(_dense(weight), weight, True, prepare = False))
+    accelerate.cpu_offload(model, torch.device("cpu"))
+    monkeypatch.setattr(files, "_load_adapter", lambda *_a: None)
+    monkeypatch.setattr(files, "_lora_components", lambda _pipe: [model])
+    with pytest.raises(LoraSelectionError, match = "^A DoRA file does not work with sequential"):
+        files.load_adapter(object(), str(path), "default", None)

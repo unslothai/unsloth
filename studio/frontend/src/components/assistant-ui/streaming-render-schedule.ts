@@ -20,7 +20,7 @@ const SINGLE_ASTERISK_CONTEXT = "*x*\n\n";
 const SINGLE_UNDERSCORE_CONTEXT = "_x_\n\n";
 const INLINE_CODE_ASTERISK_CONTEXT = "`a *b* c`\n\n";
 const INLINE_CODE_UNDERSCORE_CONTEXT = "`a _b_ c`\n\n";
-// Deliberately unbalanced: `\(` is remend's only way into inline LaTeX.
+// Unbalanced on purpose: remend needs `\(` for inline LaTeX.
 const INLINE_LATEX_CONTEXT = "\\(\n\n";
 // Err toward false positives; `u` makes the 999 bound count code points.
 const LINK_DEFINITION_RE = /\[(?:\\[\s\S]|[^\]\\]){1,999}\]:/u;
@@ -33,7 +33,7 @@ function isEscaped(text: string, index: number): boolean {
   }
   return slashes % 2 === 1;
 }
-// Cursors only advance: re-asking indexOf past -1 rescans the tail.
+// Cursors only advance, or the tail is rescanned.
 function hasLinkDefinition(text: string): boolean {
   let bracket = text.indexOf("[");
   let nextBracket = bracket < 0 ? -1 : text.indexOf("[", bracket + 1);
@@ -71,7 +71,7 @@ const LINK_DEFINITION_LINE_RE = new RegExp(
   `^${CONTAINER_PREFIX}${LINK_DEFINITION_RE.source}`,
   `m${LINK_DEFINITION_RE.flags}`,
 );
-// Feeds a React key: match only what Marked stores, or it remounts per character.
+// React key: match only what Marked stores, or it remounts.
 const LINK_DEFINITION_DESTINATION = "(?:<[^>\\n]*>?|[^\\s]*)";
 const LINK_DEFINITION_TITLE = "[\"'(][^\\n]*[\"')]";
 const LINK_DEFINITION_KEY_RE = new RegExp(
@@ -163,7 +163,7 @@ function hasShortcutReference(
   definitions: readonly string[],
 ): boolean {
   const labels = new Set<string>();
-  // Also use Marked's tokens: an unmatched `[` line widens the regex's label.
+  // Marked's tokens too: an unmatched `[` line widens the regex label.
   for (const definition of [
     ...definitions,
     ...(prose.match(LINK_DEFINITION_KEY_RE) ?? []),
@@ -192,7 +192,7 @@ function hasShortcutReference(
 const WORD_CHARACTER_RE = /[\p{L}\p{N}_]/u;
 const HTML_TAG_START_RE = /[a-zA-Z/]/;
 
-// One memo slot: markdown-text.tsx asks for the key, then Streamdown splits the same string.
+// markdown-text.tsx and Streamdown split the same string: memoise one.
 let splitMarkdown: string | null = null;
 let splitBlocks: readonly string[] = [];
 let splitReferenceProse = "";
@@ -221,7 +221,7 @@ function definitionsOf(markdown: string): readonly string[] {
   return splitDefinitions;
 }
 
-// Don't pass `blocksOf` a normalised copy: CRLF replies would miss its memo and split twice.
+// A normalised copy misses `blocksOf`'s memo on CRLF, splitting twice.
 function documentProse(markdown: string): string | null {
   if (!hasLinkDefinition(normalizeLineEndings(markdown))) {
     return null;
@@ -253,7 +253,7 @@ export function markdownRenderKey(markdown: string): string {
   if (prose === null) {
     return "blocks";
   }
-  // A footnote counts by label alone: its text redraws in place.
+  // Footnotes count by label: their text redraws in place.
   const definitions = (prose.match(LINK_DEFINITION_KEY_RE) ?? []).map(
     (definition) =>
       FOOTNOTE_DEFINITION_LINE_RE.exec(definition)?.[0] ?? definition,
@@ -331,7 +331,7 @@ const createRepairParity = (
   inlineMath: false,
 });
 
-// Keep link definitions in the live tail: marked resolves them document-wide.
+// Keep link definitions live: marked resolves them document-wide.
 function updateLinkDefinitionParity(parity: RepairParity, text: string): void {
   if (!isCodeBlock(text) && LINK_DEFINITION_LINE_RE.test(text)) {
     parity.linkDefinition = true;
@@ -425,7 +425,7 @@ function dollarMathTransition(
 const isLatexMathState = (state: EmphasisMathState): boolean =>
   state === "inlineLatex" || state === "blockLatex";
 
-// Runs before fence handling because remend's math pass ignores fences.
+// remend's math pass ignores fences, so run this before them.
 function updateEmphasisMathParity(
   parity: RepairParity,
   text: string,
@@ -553,7 +553,7 @@ function isSingleUnderscoreCandidate(
   );
 }
 
-// remend decides closers from document-wide parity, so a retained prefix must end neutral.
+// remend counts closers document-wide: retained prefixes must end neutral.
 function updateAsteriskParity(
   parity: RepairParity,
   text: string,
@@ -614,7 +614,7 @@ function recordBoldMarker(
   }
 }
 
-// remend completes dangling links at the document end, so an unmatched `[` blocks retention.
+// remend closes links at document end: an unmatched `[` blocks retention.
 function updateBracketDepth(parity: RepairParity, character: string): void {
   if (character === "[") {
     parity.bracketDepth += 1;
@@ -719,7 +719,7 @@ function updateStrikethroughParity(parity: RepairParity, text: string): void {
   }
 }
 
-// Unlike remend, count to text.length: retained block boundaries are interior.
+// Count to text.length, unlike remend: block ends are interior.
 function updateDisplayMathParity(parity: RepairParity, text: string): void {
   for (let index = 0; index < text.length; index += 1) {
     if (text[index] === "`" && !isTripleBacktick(text, index)) {
@@ -768,7 +768,6 @@ function updateRepairParity(parity: RepairParity, text: string): void {
   updateInlineMathParity(parity, text);
 }
 
-// `inlineLatex` is the only open math state a boundary may safely sit inside.
 const hasUncarriableMath = (parity: RepairParity): boolean =>
   parity.emphasisMath !== "none" && parity.emphasisMath !== "inlineLatex";
 
@@ -857,7 +856,6 @@ export const SETTLED_FRAGMENT_REMEND = {
   htmlTags: false,
 } as const;
 
-// Keeps remend's literal escapes in finished replies, without its marker completions.
 export const FINISHED_TEXT_REMEND = {
   ...SETTLED_FRAGMENT_REMEND,
   bold: false,
@@ -925,7 +923,7 @@ const emphasisContext = (context: RetainedContext): string => {
 const latexContext = (context: RetainedContext): string =>
   context.latex === "inlineLatex" ? INLINE_LATEX_CONTEXT : "";
 
-// The LaTeX opener must come last: everything after it is inside its region.
+// The LaTeX opener must be last: all after it is inside it.
 function repairContextPrefix(context: RetainedContext): string {
   return (
     emphasisContext(context) +
@@ -964,7 +962,7 @@ type OpenFenceState = {
   index: number;
   fenceOpen: boolean;
   bodyStart: number;
-  // First ` $ or ~ in the fence body, or -1; any one disqualifies the splice.
+  // First ` $ or ~ in the body, or -1; any disqualifies the splice.
   firstBodyMarker: number;
 };
 
@@ -1119,7 +1117,7 @@ function sharedPrefixLength(left: string, right: string): number {
   return index;
 }
 
-// Marked may lazily continue a paragraph, so only a blank line makes a block stable.
+// Marked may lazily continue paragraphs: only blank lines stabilise blocks.
 function endsAtBlankLine(text: string, end: number): boolean {
   if (end === 0) {
     return true;
@@ -1204,7 +1202,7 @@ export class IncrementalMarkdownCache {
     ...parseMarkdownIntoRenderableBlocks(markdown),
   ];
 
-  // Streamdown memoises on the Markdown string, so dropping blocks must move the render identity.
+  // Streamdown memoises by string: dropping blocks must change the identity.
   private render(markdown: string): IncrementalMarkdownRender {
     if (this.droppedRetainedBlocks && markdown === this.lastMarkdown) {
       this.renderGeneration += 1;
@@ -1262,7 +1260,7 @@ export class IncrementalMarkdownCache {
 
     const safeLimit = lastBlankLineEnd(this.source, shared);
 
-    // Marked can merge across blank lines, so keep a rollback margin.
+    // Marked can merge across blank lines: keep a margin.
     let blocksBeforeLimit = this.committedBlocks.length;
     let scanned = this.committedLength;
     while (blocksBeforeLimit > 0 && scanned > safeLimit) {
@@ -1314,7 +1312,7 @@ export class IncrementalMarkdownCache {
   }
 
   update(rawMarkdown: string): IncrementalMarkdownRender {
-    // Streamdown returns LF blocks; normalise first or a CRLF reply never commits.
+    // Streamdown returns LF blocks: without this, CRLF never commits.
     const markdown = normalizeLineEndings(rawMarkdown);
 
     if (markdown === this.source && this.lastMarkdown !== null) {
@@ -1358,7 +1356,6 @@ export class IncrementalMarkdownCache {
       this.context.latex,
     );
 
-    // A broken repair or over-budget tail is sticky; else retry.
     if (!commit.parity) {
       if (commit.repairBroke || this.tail.length > STALLED_TAIL_CHARACTERS) {
         return this.renderFullDocument(markdown);
@@ -1375,7 +1372,7 @@ export class IncrementalMarkdownCache {
     const nextTail = this.tail.slice(commit.length);
     const nextMarkdown = repairTailKeepingLinks(nextTail, nextContext);
 
-    // Streamdown skips an unchanged string, so keep the blocks live until it changes.
+    // Streamdown skips an unchanged string: keep blocks live until it changes.
     if (nextMarkdown === this.lastMarkdown) {
       return this.render(repaired);
     }

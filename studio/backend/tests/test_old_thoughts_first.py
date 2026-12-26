@@ -164,8 +164,7 @@ def test_a_running_tool_turn_and_a_cut_thought_keep_theirs():
 
 
 def _render_kind(messages, kind, keeps):
-    """``switch``: keeps earlier thoughts unless told not to. ``calls``: those of answers with calls only.
-    ``always``: whatever it is told. ``never``: only the running turn's."""
+    """Fake template: which earlier thoughts each kind keeps."""
     keeps = kind == "always" or (kind != "never" and keeps and not counted_without_thoughts.get())
     asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
     prompt = ""
@@ -254,7 +253,8 @@ def test_random_chats_lose_no_message_to_a_thought_and_stay_in_the_window(kind):
             context_length = window,
             max_tokens = chance.choice([None, 1, 64, 256, 2000]),
             headroom_ratio = chance.choice([None, 0.0]),
-            retain_tool_receipts = True,
+            # Short forms of old calls fill the room a restated turn left: they would count as messages.
+            retain_tool_receipts = kind != "always",
         )
         question = {"role": "user", "content": "the next question"}
         later = [*chat, *run, {"role": "assistant", "content": "done"}, question]

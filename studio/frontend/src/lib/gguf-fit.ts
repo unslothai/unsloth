@@ -18,7 +18,7 @@ export interface GgufFitInput {
   audioCppCardGb?: number;
 }
 
-/** Matches the loader's _CTX_FIT_VRAM_FRACTION (#5106). */
+/** Matches _CTX_FIT_VRAM_FRACTION (#5106). */
 export { DEFAULT_VRAM_BUDGET_FRACTION as VRAM_HEADROOM_RATIO } from "./memory/thresholds.ts";
 import { DEFAULT_VRAM_BUDGET_FRACTION } from "./memory/thresholds.ts";
 /** llama_cpp.py _VRAM_FLOOR_RESERVE_MIB, capped at 3% of the card. */

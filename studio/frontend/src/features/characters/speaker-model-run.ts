@@ -27,7 +27,7 @@ export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   chatModel?: { checkpoint: string; variant: string | null };
-  /** The slot name the status check confirmed; the store's copy can be stale. */
+  /** Slot name the status check confirmed; the store's may be stale. */
   served?: string;
 };
 
@@ -152,7 +152,7 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
   });
 }
 
-// `chatThinking`: the chat's own choice, before its model's limits (Kimi K2 cannot search and think).
+// chatThinking: the chat's choice before model limits (Kimi K2 can't search and think).
 export async function speakerModelRun(
   turn: CharacterTurn,
   runtime: ChatRuntime,
@@ -172,7 +172,7 @@ export async function speakerModelRun(
   const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
   const chosen = speakerModelOf(speaker);
   const own = chosen?.model ?? null;
-  // A preferred model is only a hint the composer already suggests, so a miss stays quiet.
+  // A preferred model is only a composer hint, so a miss stays quiet.
   const quiet = !turn.cast.some((character) => speakerModelOf(character)?.preferred === false);
   const names = new Map(runtime.models.map((model) => [model.id, model.name]));
   const chatCheckpoint = runtime.params.checkpoint;

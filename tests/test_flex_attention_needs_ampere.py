@@ -21,7 +21,7 @@ def _supports(model_type = "gemma3"):
 
 @contextlib.contextmanager
 def _vendor(hip):
-    """_is_hip_build also reads the +rocm tag, so an NVIDIA simulation drops it."""
+    """_is_hip_build also reads the +rocm tag, so NVIDIA simulation drops it."""
     version = U.torch.__version__
     if hip is None:
         version = type(version)(str(version).split("+")[0])

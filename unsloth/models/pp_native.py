@@ -1082,8 +1082,7 @@ def _load_balancing_from_statistics(stats, num_experts):
 
 
 class _CarriedRouterAux:
-    """One step's router aux loss over the whole batch, which is not the sum of the micro-batch losses. GPipe only:
-    every forward must run before any backward, which needs the whole-batch statistics."""
+    """Whole-batch router aux loss, not the micro-batch sum; GPipe only: all forwards must precede any backward."""
 
     def __init__(self, n_microbatches, real_microbatches, num_experts):
         self.m = int(n_microbatches)
@@ -1842,8 +1841,7 @@ def _tower_trainables(model, parts):
 
 
 class _PPLayerTableSlice(nn.Module):
-    """This rank's layers' columns of embed_tokens_per_layer; lookups zero-fill the other layers. Rows keep the dtype
-    the table itself returns: forced float32 upcasts before the scale, as one GPU does."""
+    """This rank's embed_tokens_per_layer columns, others zero-filled; rows keep the table's own dtype."""
 
     def __init__(self, source, owned, layers, width):
         super().__init__()
@@ -2104,8 +2102,7 @@ _WIRE_DTYPE_KEYS = itertools.count()
 
 
 class _WireDtypes:
-    """Carried dtypes before the wire cast, so the next stage can cast back: float32 input fails on 16-bit weights.
-    Published before the send and read after the receive, so they are always there."""
+    """Dtypes before the wire cast, published before send and read after receive so the next stage can cast back."""
 
     def __init__(self, group_ranks):
         import torch.distributed as dist
@@ -2137,8 +2134,7 @@ class _WireDtypes:
         return dtypes
 
 
-# Last-stage loss: "fused" = chunked lm_head + CE, "logits" = full logits, "own" = the model's own forward;
-# UNSLOTH_PP_FUSED_CE=0 turns "fused" off.
+# Last-stage loss: fused (chunked lm_head + CE; UNSLOTH_PP_FUSED_CE=0 disables), logits, or own forward.
 PP_FUSED_CE_STATS = {"fused": 0, "logits": 0, "own": 0}
 
 
@@ -2187,8 +2183,7 @@ def _fused_stage_loss(
     num_items_in_batch,
     loss_scaler = None,
 ):
-    """Fused CE computes gradients in the forward, at loss_scaler's scale, which the backward divides out again; None
-    when it does not apply."""
+    """Fused CE: grads made in forward at loss_scaler's scale, divided out in backward; None if not applicable."""
     if os.environ.get("UNSLOTH_PP_FUSED_CE", "1").strip().lower() in ("0", "false", "no", "off"):
         return None
     head = getattr(inner, "lm_head", None)
@@ -2857,6 +2852,12 @@ class PipelineParallel:
         self.replica = (
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
+        # Recorded on the whole model: a stage can be frozen while the others train.
+        self.full_finetuning = not hasattr(model, "peft_config") and any(
+            p.requires_grad for p in model.parameters()
+        )
+        self._unsplit = []
+        self._tied_keys = ()
         self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
         self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
@@ -2915,8 +2916,7 @@ class PipelineParallel:
         dp_mesh,
         mp_policy = None,
     ):
-        """Call after shard_model: an outer FSDP2 root without own parameters defers reduce-scatter to
-        perform_reduce_grad, as torchtitan does."""
+        """Call after shard_model; an outer FSDP2 root with no own params defers reduce-scatter to perform_reduce_grad."""
         from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
         if self.stages_per_rank > 1:
@@ -3727,6 +3727,62 @@ class PipelineParallel:
                 for key, value in read.get(adapter, {}).items():
                     state[key].data.copy_(value)
 
+    def whole_state_dict(self):
+        """Collective: the one-process state dict on global rank 0's CPU, None on the other ranks."""
+        import torch.distributed as dist
+
+        from .tp_replica import _comm_device
+
+        if self.dp_mesh is not None:
+            raise NotImplementedError(
+                "Unsloth: a pipeline stage sharded by FSDP2 cannot save the whole model yet."
+            )
+        state = self.model.state_dict()
+        if self.tp_mesh is not None:
+            from .tp_native import tp_full_state_dict
+            state = tp_full_state_dict(self.model, to_cpu = True)
+        own = {
+            name: tensor.detach()
+            for name, tensor in state.items()
+            if not name.startswith(self._foreign_prefixes)
+        }
+        plans = [None] * self.num_stages
+        dist.all_gather_object(plans, _tensor_plan(own), group = self.group)
+        device = _comm_device(self.group, self.device)
+        if self.composed and self._global_ranks[0] != 0:
+            return None
+        whole = {}
+        if self.stage_index == 0:
+            whole.update({name: tensor.cpu() for name, tensor in own.items()})
+            for prefix, module in self._unsplit:
+                whole.update({prefix + k: v.cpu() for k, v in module.state_dict().items()})
+        for index, plan in enumerate(plans[1:], start = 1):
+            for name, shape, dtype in plan:
+                if self.stage_index == index:
+                    dist.send(own[name].contiguous().to(device), self._global_ranks[0], self.group)
+                elif self.stage_index == 0:
+                    tensor = torch.empty(shape, dtype = dtype, device = device)
+                    dist.recv(tensor, self._global_ranks[index], self.group)
+                    whole.setdefault(name, tensor.cpu())
+        if whole and self._tied_keys:
+            embed, head = self._tied_keys
+            whole[head] = whole[embed]  # shared again, so it is written once
+        return whole if self.stage_index == 0 else None
+
+    def save_model(self, save_directory, **kwargs):
+        from .tp_native import _agree_write
+
+        whole = self.whole_state_dict()
+        kwargs.pop("state_dict", None)
+
+        def write():
+            if whole is not None:
+                type(self.parts.inner).save_pretrained(
+                    self.parts.inner, save_directory, state_dict = whole, **kwargs
+                )
+
+        _agree_write(write, None if self.composed else self.group)
+
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
             if adapter in merged:
@@ -3801,6 +3857,10 @@ class PipelineParallel:
         _agree_write(write, group)
 
 
+def _tensor_plan(state):
+    return [(name, tuple(t.shape), t.dtype) for name, t in state.items()]
+
+
 def _default_activation_dtype(model, parts):
     """Input embedding dtype, but float32 for models forced to float32: their activations overflow float16."""
     dtype = parts.embed.weight.dtype
@@ -3844,8 +3904,7 @@ def _sync_trainable(
     src,
     owners = None,
 ):
-    """Broadcast trainable parameters from `src`; those in `owners` ({id: pp ranks}) sync only among their owners, since
-    another rank's copy may be built from a zero placeholder."""
+    """Broadcast trainables from `src`; those in `owners` ({id: pp ranks}) only among owners: others may hold zeros."""
     import torch.distributed as dist
 
     me = dist.get_rank(group) if owners is not None else None
@@ -4047,6 +4106,15 @@ def apply_pipeline_parallel(
     is_first, is_last = pp_stage.is_first, pp_stage.is_last
     layers = parts.layers
     kept = [] if config.keep_replica else None
+    unsplit = []
+    if rank == 0 and pp_stage.full_finetuning:
+        modules = [module for _, _, module in parts.towers]
+        if parts.ple is not None:
+            modules.append(parts.decoder._modules[parts.ple.table])
+        names = {id(module): name for name, module in model.named_modules()}
+        unsplit = [(names[id(module)] + ".", module) for module in modules]
+        if parts.tied:
+            pp_stage._tied_keys = [f"{names[id(m)]}.weight" for m in (parts.embed, parts.lm_head)]
     if parts.towers:
         live = _tower_adapter_state(model, parts) if rank == 0 or kept is not None else None
         if rank == 0 and live:
@@ -4115,6 +4183,7 @@ def apply_pipeline_parallel(
         if kept is not None:
             kept.append((parent, attr, parts.lm_head, lm_head))
         setattr(parent, attr, lm_head)
+    pp_stage._unsplit = [(name, m if kept is not None else m.cpu()) for name, m in unsplit]
     # Norms before the layer list feed the first stage, later ones the last; frozen on non-owner stages.
     order = list(parts.decoder._modules)
     foreign = list(ple_foreign)

@@ -137,6 +137,8 @@ def prepare(roots: Iterable[Any], name: str) -> int:
     import torch
     from peft.tuners.lora import dora
 
+    from .diffusion_lora import LoraSelectionError
+
     count = 0
     with torch.no_grad():
         for root in roots:
@@ -152,7 +154,7 @@ def prepare(roots: Iterable[Any], name: str) -> int:
                 if base.weight.is_meta:
                     if getattr(base, "_hf_hook", None) is None:
                         continue
-                    raise ValueError(
+                    raise LoraSelectionError(
                         "A DoRA file does not work with sequential offload. Pick another offload mode."
                     )
                 a, b = a.weight, b.weight
@@ -163,7 +165,7 @@ def prepare(roots: Iterable[Any], name: str) -> int:
                     a, read = _rotated(a, group), getattr(read, _PATCHED)
                 weight = read(base)
                 if tuple(weight.shape) != (b.shape[0], a.shape[1]):
-                    raise ValueError(
+                    raise LoraSelectionError(
                         f"This DoRA file does not fit {path or 'the layer'}: its {type(base).__name__} weight is "
                         f"{tuple(weight.shape)}, the file {(b.shape[0], a.shape[1])}."
                     )

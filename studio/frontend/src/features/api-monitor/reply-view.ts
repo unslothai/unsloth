@@ -8,7 +8,6 @@ export interface ReplyView {
   truncated: boolean;
 }
 
-/** A mid-stream row preview loses scroll. */
 export function replyView(
   entry: ApiMonitorEntry,
   detail: ApiMonitorEntry | undefined,
