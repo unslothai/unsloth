@@ -287,7 +287,6 @@ _EFFICIENT_CHECKED = {}
 
 
 def _efficient_before_flash(device) -> bool:
-    """T4, V100, RTX 20 and older: no flash kernel, so packed rows of any head size may take this one."""
     old = _EFFICIENT_DEVICES.get(device.index)
     if old is None:
         old = torch.cuda.get_device_capability(device)[0] < 8
@@ -296,8 +295,7 @@ def _efficient_before_flash(device) -> bool:
 
 
 def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, window, causal) -> bool:
-    """One small forward and backward against a per-document fp32 reference, once per shape: these cards
-    are not in every torch build, and nothing else in torch runs this kernel over cu_seqlens there."""
+    """Once per shape, against a per-document fp32 reference: not every torch build ships this kernel here."""
     key = (device.index, dtype, head_dim, n_heads, n_kv_heads, window is not None, causal)
     if key in _EFFICIENT_CHECKED:
         return _EFFICIENT_CHECKED[key]
@@ -328,7 +326,7 @@ def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, wind
                 for got, want in zip(gots, wants)
             )
         except torch.OutOfMemoryError:
-            return False  # Not a verdict on the kernel: ask again on the next call.
+            return False
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
                 raise
@@ -373,7 +371,7 @@ def _efficient_varlen_takes(
         return False
     before_flash = _efficient_before_flash(query.device)
     if before_flash and query.dtype not in (torch.float16, torch.float32):
-        return False  # The kernel takes bf16 from sm_80 on.
+        return False
     from torch.nn.attention import SDPBackend
     from .attention_dispatch import _sdpa_backend_state
 
@@ -396,8 +394,7 @@ def _efficient_varlen_takes(
 
 
 def _efficient_before_flash_takes(module, query, key, window, kwargs) -> bool:
-    """T4, V100, RTX 20: without this the row runs SDPA over the dense mask, quadratic in its length. xformers
-    runs the same kernel but asks for flash first, so grouped-query models never reached it there."""
+    """Without this, T4 / V100 / RTX 20 run the dense mask; xformers asks for flash first, so GQA never reached it."""
     from .attention_dispatch import _VARLEN_INT32_GUARD_DISABLED, _varlen_backward_overflows_int32
 
     if not query.is_cuda or torch.version.hip is not None:
@@ -447,7 +444,7 @@ def _large_head_varlen(query, key, value, cu_seqlens, scale):
 
 
 def _expand_heads(x, groups):
-    """(1, T, H_kv, D) -> (1, T, H_kv * groups, D), as transformers' sdpa path repeats K / V heads."""
+    """Expands K / V heads as transformers' sdpa path does: query head j reads kv head j // groups."""
     if groups == 1:
         return x
     _, total, heads, head_dim = x.shape
@@ -455,9 +452,6 @@ def _expand_heads(x, groups):
 
 
 class _EfficientVarlenAttention(torch.autograd.Function):
-    """(1, T, H, D) Q / K / V over cu_seqlens, causal (and windowed) inside each segment. The kernel has no
-    GQA: K / V heads are repeated inside each call only, so autograd keeps the n_kv_heads rows."""
-
     @staticmethod
     def forward(ctx, query, key, value, cu_seqlens, max_seqlen, scale, window, causal):
         groups = query.shape[2] // key.shape[2]
@@ -471,7 +465,7 @@ class _EfficientVarlenAttention(torch.autograd.Function):
             max_seqlen,
             max_seqlen,
             0.0,
-            int(causal),  # 1: causal from the top left of each segment
+            int(causal),
             any(ctx.needs_input_grad[:3]),
             scale = scale,
             **({} if window is None else {"window_size": window}),
@@ -505,7 +499,6 @@ class _EfficientVarlenAttention(torch.autograd.Function):
             **({} if ctx.window is None else {"window_size": ctx.window}),
         )
         if groups > 1:
-            # fp32 sum over each kv head's query group, as autograd reduces an expand.
             grad_k, grad_v = (
                 g.unflatten(2, (-1, groups)).sum(3, dtype = torch.float32).to(g.dtype)
                 for g in (grad_k, grad_v)

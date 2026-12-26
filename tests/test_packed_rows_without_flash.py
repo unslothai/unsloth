@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed / padding-free rows on cards without flash attention (T4, V100, RTX 20): one call of torch's
-memory-efficient kernel for the whole row instead of one SDPA call per document or a dense T x T mask."""
 
 import types
 
@@ -41,7 +39,6 @@ def _qkv(
 
 @pytest.fixture
 def no_flash_card(monkeypatch):
-    """The kernel itself needs a card: a per-document reference stands in and records its calls."""
     calls = []
 
     def kernel(
@@ -98,7 +95,7 @@ def test_a_window_no_document_reaches_is_dropped(no_flash_card):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(lengths = (5, 5, 5)),  # one batched SDPA call already
+        dict(lengths = (5, 5, 5)),
         dict(sdpa_kwargs = {"dropout_p": 0.1}),
         dict(window = 4, causal = False),
     ],
@@ -137,8 +134,7 @@ def test_run_attention_takes_the_route(no_flash_card):
 
 
 def test_grouped_query_transformers_models_take_the_route(no_flash_card, monkeypatch):
-    """The wrapper asked SDPA for its choice with grouped heads: without flash that is the math kernel,
-    which read as a request for SDPA, so the row ran over the dense mask."""
+    """Regression: grouped heads without flash got SDPA's MATH choice, read as an SDPA request: the dense mask."""
     monkeypatch.setattr(HP, "_mask_is_block_causal", lambda *args: True)
     monkeypatch.setattr(HP, "_static_window", lambda *args: None)
     monkeypatch.setattr(HP, "_autocast_float32", lambda *qkv: qkv)

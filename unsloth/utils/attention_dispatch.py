@@ -1433,8 +1433,6 @@ def _efficient_varlen_packed(
     sdpa_kwargs: dict,
     requires_grad: bool,
 ) -> Optional[Tensor]:
-    """Cards without flash (T4, V100, RTX 20): the whole row in one call of torch's memory-efficient kernel,
-    the one SDPA runs there per document; None keeps those calls. Q (1, H, T, D) -> (1, T, H, D)."""
     if not Q.is_cuda or torch.version.hip is not None or _compiling():
         return None
     from .hf_packed_attention import (
@@ -1453,7 +1451,6 @@ def _efficient_varlen_packed(
         if max(lengths) <= sliding_window:
             sliding_window = None
     lengths = [length for length in lengths if length > 0]
-    # One run of equal lengths is one batched SDPA call already.
     if sum(lengths) != Q.shape[-2] or len(set(lengths)) < 2:
         return None
     total, n_heads, head_dim = Q.shape[-2], Q.shape[1], Q.shape[-1]
@@ -1466,7 +1463,6 @@ def _efficient_varlen_packed(
     if not _efficient_varlen_takes(Q, sliding_window, K.shape[1], is_causal):
         return None
     cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
-    # seq_info may live on the CPU.
     cu_seqlens = cu_seqlens.to(device = Q.device, dtype = torch.int32, non_blocking = True)
     scale = sdpa_kwargs.get("scale")
     return _efficient_varlen(
