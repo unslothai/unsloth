@@ -5722,6 +5722,37 @@ def _retry_failed_auto_tensor_split(load: Callable):
     return wrapped
 
 
+class _AssumedLimitPlan(Exception):
+    """Plan again within the assumed share of the RAM after an abort that logged no cause."""
+
+
+_ASSUMED_LIMIT_PLAN = threading.local()
+
+
+def _plan_again_within_assumed_limit(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _AssumedLimitPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned within the RAM share")
+                    return False
+                _ASSUMED_LIMIT_PLAN.active = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _ASSUMED_LIMIT_PLAN.active = False
+
+    return wrapped
+
+
 class _OneCardPlan(Exception):
     """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
 
@@ -19257,6 +19288,55 @@ _WINDOWS_AMD_SHARED_SHARE = 0.81
 # Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
 _WINDOWS_AMD_SHARED_OF_RAM = 0.66
 _WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
+_WINDOWS_AMD_LIMIT_ABORT = 0xC0000409
+_LOGGED_CAUSE_RE = re.compile(
+    r"^\d+\.\d+\.\d+\.\d+ E |GGML_ASSERT|GGML_ABORT|terminate called|what\(\)", re.MULTILINE
+)
+_WINDOWS_AMD_LIMITS_FILE = "windows_gpu_limits.json"
+_WINDOWS_AMD_LIMITS_LOCK = threading.Lock()
+
+
+def _windows_amd_limits() -> dict:
+    try:
+        found = json.loads(
+            (studio_root() / _WINDOWS_AMD_LIMITS_FILE).read_text(encoding = "utf-8-sig")
+        )
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _windows_amd_limit_held_for(model_path: str, binary: Optional[str]) -> str:
+    """A new model file, llama.cpp build, AMD driver or Windows gets today's first start again."""
+    from utils.hardware.hardware import _windows_amd_adapter_records_or_none
+
+    drivers = {
+        str(r.get("driver_version"))
+        for r in (_windows_amd_adapter_records_or_none() or {}).values()
+    }
+    parts = (
+        LlamaCppBackend._binary_stamp(Path(model_path)),
+        LlamaCppBackend._binary_revision(binary),
+        sorted(drivers),
+        platform.version(),
+    )
+    return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def _remember_windows_amd_limit(key: str, limit: list) -> None:
+    with _WINDOWS_AMD_LIMITS_LOCK:
+        found = _windows_amd_limits()
+        if found.get(key) == limit:
+            return
+        found[key] = limit
+        path = studio_root() / _WINDOWS_AMD_LIMITS_FILE
+        try:
+            path.parent.mkdir(parents = True, exist_ok = True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(found, indent = 2, sort_keys = True), encoding = "utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.debug("GPU limit of this model not remembered: %s", e)
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -30685,9 +30765,14 @@ class LlamaCppBackend:
         return int(sum(used)) if used else None
 
     def _net_of_windows_amd_others(
-        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+        self,
+        gpu_mem: list[tuple[int, int, int]],
+        binary: Optional[str],
+        is_vulkan_backend: bool,
+        model: Optional[tuple[str, int]] = None,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
+        """Free memory less other programs' share, which llama.cpp's fitter cannot see; an assumed RAM share counts only after an abort."""
+        self._windows_amd_assumed = None
         if (
             sys.platform != "win32"
             or len(gpu_mem) != 1
@@ -30724,11 +30809,21 @@ class LlamaCppBackend:
             own_mib = (own or 0) // (1024 * 1024)
             ram_mib = self._total_system_memory_mib()
             shared_mib = max(0, total_mib - own_mib)
+            share_binds = ram_mib is not None and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
             ram_binds = (
-                ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
+                share_binds
+                and ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
                 and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
-                and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
             )
+            if share_binds and not ram_binds and own and not beside and model:
+                assumed_mib = own_mib + int(ram_mib * _WINDOWS_AMD_SHARED_OF_RAM)
+                key = f"{Path(model[0]).name}|{model[1]}|{int(ram_mib)}|{total_mib}|{own_mib}"
+                limit = [assumed_mib, _windows_amd_limit_held_for(model[0], binary)]
+                active = getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                ram_binds = active or _windows_amd_limits().get(key) == limit
+                left_mib = max(0, assumed_mib - reserve_mib - held_mib)
+                if left_mib < free_mib:
+                    self._windows_amd_assumed = (key, limit, left_mib, ram_binds)
             pool_mib = own_mib + int(
                 ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
                 if ram_binds
@@ -30767,6 +30862,19 @@ class LlamaCppBackend:
             _WINDOWS_AMD_COUNTS_OTHERS_ENV,
         )
         return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
+
+    def _aborted_past_assumed_limit(
+        self, returncode: Optional[int], output: str, need_mib: float
+    ) -> bool:
+        assumed = getattr(self, "_windows_amd_assumed", None)
+        return (
+            assumed is not None
+            and not assumed[3]
+            and returncode is not None
+            and returncode & 0xFFFFFFFF == _WINDOWS_AMD_LIMIT_ABORT
+            and need_mib > 0.9 * assumed[2]
+            and not _LOGGED_CAUSE_RE.search(output)
+        )
 
     @staticmethod
     def _margins_with_paged_headroom(
@@ -42193,6 +42301,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_within_assumed_limit
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -42469,6 +42578,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
+                and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
             ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
@@ -44020,7 +44130,10 @@ class LlamaCppBackend:
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
-                        _gpu_mem, binary, is_vulkan_backend
+                        _gpu_mem,
+                        binary,
+                        is_vulkan_backend,
+                        (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
@@ -58188,7 +58301,8 @@ class LlamaCppBackend:
                     # Every rung that keeps a rollback drafter keeps its micro-batch floor too.
                     run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
-                    _did_fit_retry = False
+                    # A start within the assumed limit takes the place of the --fit on retry.
+                    _did_fit_retry = not label and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                     _did_fit_load_mode_retry = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
@@ -59381,6 +59495,13 @@ class LlamaCppBackend:
                         ):
                             # A later failure (an MTP probe respawn) must not undo a proven runtime.
                             _rocm_signal_undo = None
+                            if (
+                                not label
+                                and not _spawn_attempt
+                                and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                                and self._windows_amd_assumed
+                            ):
+                                _remember_windows_amd_limit(*self._windows_amd_assumed[:2])
                             if _did_rocm_retry and not _rocm_retry_undone:
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
@@ -59579,6 +59700,27 @@ class LlamaCppBackend:
                                 run_cmd = _floored
                                 _did_keep_tail_retry = True
                                 continue
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and _startup_crashed
+                            and not _capability_crash
+                            and self._aborted_past_assumed_limit(
+                                _crashed_proc.returncode,
+                                "\n".join(self._stdout_lines),
+                                (gguf_size + (kv_cache_bytes or 0)) / (1024 * 1024),
+                            )
+                        ):
+                            logger.warning(
+                                "llama-server aborted during startup (exit code %s) without naming a "
+                                "cause. Windows may keep less memory for this GPU than its driver "
+                                "reports: planning again with %d MiB. Crash log: %s",
+                                _crashed_proc.returncode,
+                                self._windows_amd_assumed[2],
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _AssumedLimitPlan
                         if (
                             not _did_ubatch_retry
                             and _startup_crashed
