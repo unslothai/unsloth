@@ -101,6 +101,35 @@ def test_a_file_chat_made_reaches_the_report_but_not_web_queries(chats, monkeypa
     assert "BIRCH-114" not in json.dumps(tool_calls)
 
 
+@pytest.mark.parametrize(
+    "text, window, status",
+    [(ARTICLE, 32_768, "completed"), ("", 32_768, "failed"), (ARTICLE, 2_048, "failed")],
+)
+def test_saved_file_as_only_evidence(chats, monkeypatch, text, window, status):
+    from core.inference.tools import EMPTY_SEARCH_RESULTS
+
+    _write(chats, "article.md", text)
+    messages = [
+        _message("user-0", "user", "Write an article.", None),
+        _made("article.md"),
+        _message("user-1", "user", QUESTION, "assistant-0"),
+    ]
+    prompts, _ = _run(
+        monkeypatch,
+        messages,
+        question = QUESTION * 20,
+        search = EMPTY_SEARCH_RESULTS[0],
+        context_length = window,
+        status = status,
+    )
+    if status == "completed":
+        for phase in ("synthesis_audit", "synthesis"):
+            assert ARTICLE.strip() in _text(prompts, phase)
+    else:
+        assert "synthesis" not in prompts
+        assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
+
+
 @pytest.mark.parametrize("lease", [False, True])
 @pytest.mark.parametrize("context_length", [None, 4_096, 8_192, 16_384, 32_768, 131_072])
 def test_the_rest_of_the_request_stays_as_it_was(chats, monkeypatch, context_length, lease):

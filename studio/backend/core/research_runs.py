@@ -3493,6 +3493,11 @@ class ResearchSupervisor:
             )
             now = [changed.get(text, text) for text in attached]
             readable = [t for t in now if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable and made:
+                # The sole source must survive fitting and retries.
+                readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+                attachments.update({text: made[text] for text in readable})
+                made.clear()
             if not readable:
                 raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
             attachments_are_only_evidence = all(text in attachments for text in readable)
