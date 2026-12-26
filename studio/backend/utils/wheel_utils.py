@@ -414,7 +414,7 @@ def pinned_source_build_supported(env: dict[str, str] | None) -> bool:
     try:
         major, minor = (int(part) for part in str((env or {}).get("torch_mm") or "").split(".")[:2])
     except ValueError:
-        return True  # Unknown torch: let the build decide.
+        return True
     return (major, minor) <= PINNED_SOURCE_BUILD_MAX_TORCH
 
 
@@ -452,7 +452,7 @@ PYTORCH_WHEEL_INDEX_BASE_URL = "https://download.pytorch.org/whl"
 
 
 def pytorch_wheel_index_base_url() -> str:
-    """Read per call, for air-gapped installs; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
+    """Read per call; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
     return (os.environ.get("UNSLOTH_PYTORCH_MIRROR") or PYTORCH_WHEEL_INDEX_BASE_URL).rstrip("/")
 
 
@@ -737,7 +737,7 @@ def _uv_env_flag_set(name: str) -> bool:
 
 
 def _uv_static_metadata_config(wheel_url: str, config_dir: str) -> bool:
-    """Gives uv the wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
+    """Gives uv wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
     if os.environ.get("UV_CONFIG_FILE") or _uv_env_flag_set("UV_NO_CONFIG"):
         return False
     if any(os.environ.get(name) for name in _UV_PROJECT_DIR_ENV) or _uv_project_config_found():

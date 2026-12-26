@@ -194,7 +194,7 @@ export function loadedSpeechModelId(
 const AUDIO_CATALOG_RETRY_MS = 15000;
 const AUDIO_CATALOG_IDLE_MS = 60000;
 
-// Polls because downloads, loads and idle unloads move no store state.
+// Polls: downloads, loads and idle unloads move no store state.
 export function watchAudioModels(
   list: () => Promise<AudioApiModel[]>,
   onModels: (models: AudioApiModel[]) => void,

@@ -11,7 +11,6 @@ export function visibleGgufVariants<
   return variants.filter((v) => v.downloaded === true || v.partial === true);
 }
 
-/** Await the sole-quant probe, or rows fetch then collapse. */
 export function shouldMountVariantExpander({
   expanded,
   autoExpand,

@@ -24,11 +24,11 @@ export function classifyHost({
   appleSilicon?: boolean;
 }): HostClass {
   const backend = (deviceBackend ?? "").trim().toLowerCase();
-  // Backend outranks the OS: deviceType may be the browser's.
+  // Backend outranks OS: deviceType may be browser's.
   if (backend && budgetKnown && ACCELERATED_BACKENDS.has(backend)) {
     return denseQuantSupported ? "dense-quant" : "accelerated";
   }
-  // Apple Silicon may report cpu yet run dense rows on MPS.
+  // Apple Silicon may report cpu yet run dense on MPS.
   if (backend === "cpu" && budgetKnown && !appleSilicon) return "cpu-only";
   if (deviceType === "mac") return "gguf-only";
   if (!(backend && budgetKnown)) return "unknown";
@@ -58,7 +58,6 @@ export interface OfferableGroup {
   nativeGgufRoute?: boolean;
 }
 
-/** Filters browse rows only; models on disk keep theirs. */
 export function curatedArtifactIsOfferable(
   repoId: string,
   host: HostClass,
@@ -96,7 +95,7 @@ export function slowRowSuffix(
   return slow ? "Slow" : null;
 }
 
-/** "unknown" keeps the full list for older backends. */
+/** "unknown" keeps all rows for old backends. */
 export function hostOffersDensePrecision(host: HostClass): boolean {
   return !hostIsGgufOnly(host);
 }

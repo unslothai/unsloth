@@ -56,7 +56,7 @@ def chat_busy(count_pending: bool = True) -> bool:
         # A tools call's chat waits on this switch, so it must not block it.
         if parent_chat_counted():
             counted -= 1
-        # Parked requests are counted once: a request parked on a switch lock is a waiter inside its own switch.
+        # Parked requests are counted once: one parked on a switch lock is a waiter inside its own switch.
         return max(0, counted - max(0, parked - 1)) > 0
     except Exception:  # noqa: BLE001
         return False
@@ -96,7 +96,7 @@ async def drain(
     kind: str = "image",
     openai_errors: bool = True,
 ) -> bool:
-    """Queued waiters are discounted, else two requests for one absent model each wait the other out."""
+    """Discount queued waiters, else two requests for one absent model wait on each other."""
     from core.inference.media_keepwarm import other_request_count
 
     cross_owner = await asyncio.to_thread(load_takes_the_gpu)

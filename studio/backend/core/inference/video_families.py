@@ -197,7 +197,6 @@ class VideoFamily:
     default_guidance: float = 4.0
     default_num_frames: int = 121
     default_fps: int = 24
-    # Neither set = the rate is fixed.
     fps_range: Optional[tuple[int, int]] = None
     fps_choices: tuple[int, ...] = ()
     frame_step: int = 8
@@ -817,7 +816,6 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (16.6, 14.8, 2.4),
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/HunyuanVideo-1.5-FP8"),),
         te_quant_auto = "fp8",
-        # The ByT5 glyph encoder (text_encoder_2) stays dense under the default.
         te_quant_auto_encoders = ("text_encoder",),
         fp16_guard = "native",
         cudnn_benchmark = False,
@@ -1408,7 +1406,7 @@ def validate_video_request_shape(
             ceiling = min(ceiling, int(fam.max_num_frames))
         floor = max(offset, int(fam.min_num_frames))
         if count < offset or (count - offset) % step != 0:
-            # Computed from the lattice, since snap_num_frames floors for some families and ceils for others.
+            # From the lattice, not snap_num_frames, which floors for some families and ceils for others.
             below = offset + max(0, (count - offset) // step) * step
             above = below + step
             loadable = [n for n in (below, above) if floor <= n <= ceiling]
