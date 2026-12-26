@@ -1765,6 +1765,38 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     )
 
 
+def _h3_radeon_maps_from_disk() -> bool:
+    """Whether a discrete AMD card maps the weights from their files; never waits for an install."""
+    try:
+        from . import sd_cpp_backend as sd
+        from .llama_cpp import LlamaCppBackend
+        from .sd_cpp_args import gpu_offload_maps_weights, offload_flags, vulkan_pageable_offload
+        from .sd_cpp_engine import find_sd_cpp_binary
+        from .video_minimax_h3 import vulkan_device_is_amd
+
+        offload = offload_flags("group", vae_on_cpu = False)
+        binary = find_sd_cpp_binary()
+        if binary and not sd.is_managed_binary(binary):
+            return False
+        ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
+        if not ours or sd._tree_installing:
+            return gpu_offload_maps_weights(None, offload, to_install = True) and any(
+                row["type_known"] and not row["is_igpu"] and vulkan_device_is_amd(row["name"])
+                for row in LlamaCppBackend._run_vulkan_probe()
+            )
+        if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
+            return False
+        with sd._tree_reader(binary):
+            sd.sd_cpp_device_listing(binary)
+        device = _h3_vulkan_render_device(binary)
+        shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
+        name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
+        return shares_ram is False and vulkan_device_is_amd(name)
+    except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
+        logger.debug("video.h3_vulkan_card: card not read: %s", exc)
+        return False
+
+
 def h3_gguf_takes_vulkan_card(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -1801,7 +1833,8 @@ def h3_gguf_takes_vulkan_card(
         if ram_mib is None or not all(paths):
             return True
         need = sum(os.path.getsize(path) for path in paths) + h3.H3_NATIVE_HOST_OVERHEAD_BYTES
-        return need <= (ram_mib << 20) + int(psutil.swap_memory().total)
+        fits = need <= (ram_mib << 20) + int(psutil.swap_memory().total)
+        return fits or _h3_radeon_maps_from_disk()
     except Exception as exc:  # noqa: BLE001 -- an unreadable PC is judged by the load
         logger.debug("video.h3_vulkan_card: host RAM not read: %s", exc)
         return True
@@ -11075,9 +11108,9 @@ class VideoBackend:
             )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 ram, swap = h3_native_host_budgets()
+                in_ram = 0 if native_fit_inputs.mappable else sum(_size(p) for p in resolved[:4])
                 _h3_vulkan_ram_short[filename] = max(
-                    sum(_size(p) for p in resolved[:4]) + H3_NATIVE_HOST_OVERHEAD_BYTES,
-                    (ram or 0) + swap + (4 << 30),
+                    in_ram + H3_NATIVE_HOST_OVERHEAD_BYTES, (ram or 0) + swap + (4 << 30)
                 )
                 return on_processor(fit.refusal)
             if fit.refusal and outgoing_in_process:

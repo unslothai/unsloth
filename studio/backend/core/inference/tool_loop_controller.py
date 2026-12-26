@@ -1307,6 +1307,10 @@ def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
         conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
 
 
+# Enough to list a turn or two of calls; the rest is counted, as an endless list would fill the window.
+_SKIPPED_CALLS_CHARS = 4_000
+
+
 def tool_call_limit_nudge(
     tool_calls: Sequence[Mapping[str, Any]],
     limit: int,
@@ -1315,12 +1319,18 @@ def tool_call_limit_nudge(
     unavailable_tools: Collection[str] = (),
 ) -> dict:
     described = []
+    room = _SKIPPED_CALLS_CHARS
     for tool_call in tool_calls:
         function = tool_call.get("function") or {}
         arguments = function.get("arguments", {})
         if not isinstance(arguments, str):
             arguments = canonical_arguments_text(arguments)
-        described.append(f"{function.get('name', '')} {arguments}")
+        skipped = f"{function.get('name', '')} {arguments}"
+        room -= len(skipped)
+        if described and room < 0:
+            described.append(f"and {len(tool_calls) - len(described)} more")
+            break
+        described.append(skipped)
     follow_up = (
         "Do not describe results you did not receive."
         if final

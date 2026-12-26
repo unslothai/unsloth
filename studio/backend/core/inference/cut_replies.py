@@ -22,7 +22,7 @@ from core.inference.cut_calls import (
     ended_where_it_began_again,
 )
 from core.inference.cut_thought import CutThought, ReplyRoom, half_the_room, thought_tail
-from core.inference.repetition_guard import is_repetition_dominated
+from core.inference.repetition_guard import ends_in_cycle, is_repetition_dominated
 from core.inference.tool_call_parser import TOOL_XML_SIGNALS, continue_after_length_message
 
 _OPEN, _CLOSE = "<think>", "</think>"
@@ -157,6 +157,8 @@ class CutReplies:
         self.was_cut = False
         self.stopped = 0
         self.closed: Optional[str] = None
+        # The last call of the reply is half written and must not run.
+        self.drops_last = False
         self._per_token = 0.0
         self._refused = False
         self._schemas: dict = {}
@@ -234,11 +236,14 @@ class CutReplies:
         text: str,
         stats: dict,
         *,
-        calls_in: Callable[[str], list[dict]],
+        calls_in: Callable[..., list[dict]],
         schemas: dict,
         ends: Container[str] = (),
+        runs: Optional[int] = None,
     ) -> bool:
-        """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart."""
+        """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart;
+        runs is how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call."""
+        self.drops_last = False
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
             return self._ended(0)
@@ -295,6 +300,22 @@ class CutReplies:
                     stats.update(truncated = False, finish_reason = "tool_calls")
                     self.was_cut, self.stopped = True, 0
                     return self._ended(spent)
+        # A list whose rest cannot run (the whole calls are all a reply may run) or only repeats calls ends here.
+        if has_room and runs and len(calls) >= runs:
+            # Some formats read only the first call unless the last may be open.
+            whole = max(calls[:-1], self._typed(calls_in(said, whole = True)), key = len)
+            different, half = len({json.dumps(call["function"]) for call in whole}), len(said) // 2
+            again = (
+                len(whole) - different >= runs
+                and ends_in_cycle(said, half)
+                # The calls repeat, not the text of one long call.
+                and len(whole) - len(calls_in(said[:half])) > 1
+            )
+            if different >= runs or again:
+                stats.update(truncated = False, finish_reason = "tool_calls")
+                self.was_cut, self.stopped = True, 0
+                self.drops_last = len(whole) < len(calls)
+                return self._ended(spent)
         if not has_room:
             self._per_token = 0.0
         elif written.strip() or not unfinished:
