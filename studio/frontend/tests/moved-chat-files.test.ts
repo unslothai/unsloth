@@ -136,6 +136,18 @@ test("an edit offers its file when the last row for it opens another folder", ()
   assert.deepEqual(edit(["plan.md", p1, 1], [["plan.md", p1, 1]]), nothing);
 });
 
+test("an edit replayed after it was saved keeps the row of its file", () => {
+  const carried: { part: unknown; at: number }[] = [];
+  const history = [{ content: [ran("python", "chat")] }];
+  const { apply } = createGenerationToolRecovery(carried, "run", 0, undefined, history, () => undefined);
+  const end = { type: "tool_end", tool_call_id: "a", result: "Edited ./budget.md (1 replacement)" };
+  apply({ type: "tool_start", tool_call_id: "a", tool_name: "edit_file", arguments: {} }, 0, 1, "project-p1");
+  for (const seq of [2, 3]) {
+    apply(end, 0, seq, "project-p1");
+    assert.deepEqual(carried.map(({ part }) => (part as { result: { files: { name: string }[] } }).result.files.map(({ name }) => name)), [["budget.md"]]);
+  }
+});
+
 test("messages stored without content do not stop the row of a moved file", () => {
   const result = { text: "Edited ./budget.md (1 replacement)", files: [], sessionId: "project-p1" };
   const history = [{ content: null }, { content: [null, ran("python", "chat")] }, { content: "Hi" }];

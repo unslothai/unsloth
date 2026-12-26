@@ -549,7 +549,8 @@ export function createGenerationToolRecovery(
         event,
         part.toolName,
         sessionId,
-        [...history, { content: carried.map((card) => card.part) }],
+        // A card replayed after it was saved has its row already.
+        [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
         unmarkedFolder,
       ),
       ...(record(event.provenance)
