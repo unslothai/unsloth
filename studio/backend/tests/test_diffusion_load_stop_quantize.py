@@ -460,11 +460,9 @@ class _StopAfter:
 
 
 def _fp8_text_encoder(monkeypatch, tmp_path, cancel):
+    pytest.importorskip("diffusers")
     from core.inference import diffusion_precision as prec
-
-    LayerwiseCastingHook = pytest.importorskip(
-        "diffusers.hooks.layerwise_casting"
-    ).LayerwiseCastingHook
+    from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
 
     real = LayerwiseCastingHook.initialize_hook
     monkeypatch.setattr(
