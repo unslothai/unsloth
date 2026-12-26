@@ -1341,7 +1341,11 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
     generationUnfinished &&
     !needsGenerationRecovery &&
     custom.incomplete === undefined
-      ? { ...custom, incomplete: { reason: "interrupted" as const } }
+      ? {
+          ...custom,
+          incomplete: { reason: "interrupted" as const },
+          generationInterrupted: true,
+        }
       : custom;
   const restoredStatus = restoredAssistantStatus({ custom: restoredCustom });
   return {
@@ -1975,6 +1979,7 @@ function scheduleGenerationRecovery(
               timings: recoveryTimings,
             }),
             incomplete: { reason: "interrupted" as const },
+            generationInterrupted: true,
             // Stops another follower; history.load clears it if the server still has the run.
             generationLocallyInterrupted: true,
           },
