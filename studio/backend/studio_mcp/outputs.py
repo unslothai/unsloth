@@ -10,6 +10,7 @@ from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origi
 from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from hub.utils.host_paths import redact_paths_in_text
+from models.inference import ChatFitPreviewResponse
 
 RouteText = Annotated[str, AfterValidator(redact_paths_in_text)]
 
@@ -329,6 +330,7 @@ class PlanLoadResult(ToolOutput):
     download_bytes: Optional[int] = None
     # The GPU memory the load is estimated to take; only known for a downloaded GGUF chat model.
     est_gpu_bytes: Optional[int] = None
+    fit_preview: Optional[ChatFitPreviewResponse] = None
     residents: list[SlotModel] = []
     # off, fit or always (Keep multiple models loaded); None when this Unsloth Studio does not report it.
     multi_model_mode: Optional[RouteText] = None
