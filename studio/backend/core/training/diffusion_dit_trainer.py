@@ -914,6 +914,8 @@ def _auto_fp8_enabled() -> bool:
 def _auto_run_compiles(cfg) -> bool:
     if (getattr(cfg, "compile_transformer", None) or "auto").strip().lower() == "off":
         return False
+    if _compile_switched_off():
+        return False
     try:
         import importlib.util
         return importlib.util.find_spec("triton") is not None
@@ -3946,6 +3948,74 @@ def _compile_toolchain_missing() -> Optional[str]:
     return None
 
 
+def _compile_switched_off() -> Optional[str]:
+    """Why no compile can run in this process: with fullgraph=True torch then fails the first step instead of running eager."""
+    try:
+        from core._triton_guard import triton_off_reason
+
+        reason = triton_off_reason()
+        if reason is not None:
+            return f"it needs Triton, which is off here ({reason})"
+        if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
+            return "TORCHDYNAMO_DISABLE is set"
+        import torch._dynamo
+
+        if torch._dynamo.config.disable:
+            return "torch.compile is switched off in this process"
+    except Exception:  # noqa: BLE001 -- an unanswerable probe leaves the decision to the compile itself
+        return None
+    return None
+
+
+# Set once a run said that its compile failed, so the engagement check does not report it again.
+_COMPILE_FELL_BACK: list[bool] = []
+
+
+class _TrainingCompileGuard:
+    """The first block whose compile fails sends every block back to eager: suppress_errors does nothing with fullgraph=True."""
+
+    def __init__(self, on_event) -> None:
+        self.on_event = on_event
+        self.failed = False
+        _COMPILE_FELL_BACK.clear()
+
+    def wrap(self, compiled, eager):
+        from core.inference.diffusion_speed import is_compile_failure
+        def guarded(*args, **kwargs):
+            if not self.failed:
+                try:
+                    return compiled(*args, **kwargs)
+                except Exception as exc:  # noqa: BLE001 -- reraised unless the build itself failed
+                    if not is_compile_failure(exc):
+                        raise
+                    self.failed = True
+                    _COMPILE_FELL_BACK.append(True)
+                    cause = getattr(exc, "inner_exception", None) or exc
+                    first = (str(cause).strip().splitlines() or [""])[0]
+                    _emit(
+                        self.on_event,
+                        "warning",
+                        message = (
+                            f"torch.compile failed on the first step ({type(cause).__name__}: {first[:200]}). "
+                            "Training continues without it, only slower."
+                        ),
+                    )
+                    from core.inference.diffusion_vae_oom import drop_tracebacks
+
+                    # These hold the traced tensors through the eager retry.
+                    drop_tracebacks(exc)
+            return eager(*args, **kwargs)
+
+        return guarded
+
+    def watch(self, transformer) -> None:
+        modules = getattr(transformer, "modules", None)
+        for module in modules() if callable(modules) else ():
+            compiled = getattr(module, "_compiled_call_impl", None)
+            if compiled is not None:
+                module._compiled_call_impl = self.wrap(compiled, module._call_impl)
+
+
 def _maybe_compile_transformer(
     transformer,
     cfg,
@@ -3967,6 +4037,14 @@ def _maybe_compile_transformer(
                     f"enable compile for the speedup."
                 ),
             )
+        return False
+    off = _compile_switched_off()
+    if off:
+        _emit(
+            on_event,
+            "warning",
+            message = f"torch.compile cannot run: {off}. Training continues without it, only slower.",
+        )
         return False
     missing = _compile_toolchain_missing()
     if missing:
@@ -4002,10 +4080,12 @@ def _maybe_compile_transformer(
         install_sdpa_align_without_guard()
         compile_kwargs = {"fullgraph": not base_is_bnb, "dynamic": True}
         _pin_reduction_choices(compile_kwargs)
+        guard = _TrainingCompileGuard(on_event)
         if block_swap:
             # Swap hooks sit in each block's _call_impl: compile forward so they stay outside the graph.
-            return compile_swapped_blocks(transformer, **compile_kwargs) > 0
+            return compile_swapped_blocks(transformer, guard = guard, **compile_kwargs) > 0
         fn(**compile_kwargs)
+        guard.watch(transformer)
         return True
     except Exception as exc:  # noqa: BLE001 -- optimisation only, never fatal
         _emit(on_event, "warning", message = f"torch.compile disabled (eager fallback): {exc}")
@@ -4027,6 +4107,8 @@ def _pin_reduction_choices(compile_kwargs: dict) -> None:
 
 
 def _dynamo_compile_counters() -> Optional[tuple[int, int, int]]:
+    if _COMPILE_FELL_BACK:
+        return None
     try:
         from torch._dynamo.utils import counters
         frames = counters["frames"]
