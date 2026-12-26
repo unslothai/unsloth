@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Generated non-SFT trainers decode a packed GGUF lm_head once at init; SFT keeps it packed, GRPO for its loss only."""
+"""Generated non-SFT trainers decode a packed GGUF lm_head once at init; SFT and GRPO keep it packed."""
 
 import textwrap
 from types import SimpleNamespace
@@ -109,30 +109,46 @@ def kernels(monkeypatch):
     monkeypatch.setattr(gph, "_rows_read_packed", lambda *args: 8)
 
 
-def test_grpo_decodes_the_head_only_while_a_scorer_holds_it(packed, kernels, monkeypatch):
-    head = packed.lm_head
-    want = head.dequantize_weight()
+def test_grpo_scores_the_packed_head_without_decoding_it(packed, kernels, monkeypatch):
+    from unsloth_zoo.rl_replacements import grpo_chunked_hidden_states_logprobs as score
+
+    head, dense = packed.lm_head, nn.Linear(1, 1, bias = False)
+    dense.weight = nn.Parameter(head.dequantize_weight(), requires_grad = False)
     decodes, decode = [], gp.UnslothGGUFLinear.dequantize_weight
-
-    def spy(self, *args, **kwargs):
-        decodes.append(self)
-        return decode(self, *args, **kwargs)
-
-    monkeypatch.setattr(gp.UnslothGGUFLinear, "dequantize_weight", spy)
-    assert gph.shared_output_head_bytes(packed) == 0
+    monkeypatch.setattr(
+        gp.UnslothGGUFLinear,
+        "dequantize_weight",
+        lambda self, *args, **kwargs: decodes.append(self) or decode(self, *args, **kwargs),
+    )
     _init(packed)
-    assert packed.lm_head is head and isinstance(head, gph.UnslothGGUFOutputHead) and not decodes
-    assert gph.shared_output_head_bytes(packed) == want.numel() * want.element_size()
-    first = head.weight
-    assert head.weight is first and len(decodes) == 1
-    assert torch.equal(first, want) and not first.requires_grad
-    del first
-    second = head.weight
-    assert len(decodes) == 2 and torch.equal(second, want)
+    assert packed.lm_head is head and isinstance(head, gph.UnslothGGUFOutputHead)
+    generator = torch.Generator().manual_seed(0)
+    ids = torch.randint(0, head.out_features, (2, 5), generator = generator)
+    hidden = torch.randn(2, 5, head.in_features, generator = generator)
+    got = []
+    for module in (head, dense):
+        x = hidden.clone().requires_grad_()
+        logps = score(x, module.weight, ids, temperature = 0.8)
+        logps.square().sum().backward()
+        got.append((logps.detach(), x.grad))
+    torch.testing.assert_close(got[0][0], got[1][0], rtol = 1e-5, atol = 1e-5)
+    torch.testing.assert_close(got[0][1], got[1][1], rtol = 1e-4, atol = 1e-6)
+    assert not decodes
+    # Any other operator decodes it once for everyone who holds the weight.
+    first, second = head.weight, head.weight
+    assert first is second and torch.equal(first @ first.t(), dense.weight @ dense.weight.t())
     # A later trainer that needs the dense head still gets it.
     _init(packed, "dpo_trainer")
-    assert type(packed.lm_head) is nn.Linear and torch.equal(packed.lm_head.weight, want)
-    assert gph.shared_output_head_bytes(packed) == 0
+    assert type(packed.lm_head) is nn.Linear and torch.equal(packed.lm_head.weight, dense.weight)
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["entropy_coef", "use_adaptive_entropy", "unsloth_distillation_coef", "use_liger_kernel"],
+)
+def test_options_that_need_the_whole_matrix_decode_it_once(packed, kernels, option):
+    _init(packed, args = SimpleNamespace(**{option: 1}))
+    assert type(packed.lm_head) is nn.Linear
 
 
 def test_the_packed_head_of_grpo_can_be_turned_off(packed, kernels, monkeypatch):
@@ -141,7 +157,7 @@ def test_the_packed_head_of_grpo_can_be_turned_off(packed, kernels, monkeypatch)
     assert type(packed.lm_head) is nn.Linear
 
 
-def test_a_metadata_read_is_not_kept_as_the_decoded_head(packed, kernels):
+def test_a_metadata_read_is_not_kept_as_the_weight(packed, kernels):
     from unsloth.models import packed_weight_metadata as meta
 
     _init(packed)
@@ -151,20 +167,7 @@ def test_a_metadata_read_is_not_kept_as_the_decoded_head(packed, kernels):
     finally:
         meta._READING.depth -= 1
     assert stand_in.untyped_storage().nbytes() == stand_in.element_size()
-    assert torch.equal(packed.lm_head.weight, packed.lm_head.dequantize_weight())
-
-
-def test_the_offload_plan_keeps_room_for_the_decoded_head(packed, kernels):
-    from unsloth.models import _utils
-
-    for param in packed.parameters():
-        param.requires_grad_(False)
-    before = _utils._training_reserve_bytes(packed, 64, batch_size = 1)[0]
-    _init(packed)
-    head = gph.shared_output_head_bytes(packed)
-    logits = 64 * packed.config.vocab_size * 4
-    after = _utils._training_reserve_bytes(packed, 64, batch_size = 1)[0]
-    assert after >= max(before, head + logits + (256 << 20))
+    assert torch.equal(packed.lm_head.weight + 0, packed.lm_head.dequantize_weight())
 
 
 @pytest.mark.parametrize(

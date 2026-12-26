@@ -3034,7 +3034,7 @@ PATCHED_TRAINER_BUILD_ERRORS = {}
 
 # Only SFT scores a packed GGUF lm_head by vocab chunks; other trainers must decode it once up front.
 _PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
-# These read lm_head.weight only while they score hidden states: they share one decode that is freed after the loss.
+# These score hidden states with functions that decode a packed head by vocabulary chunk too.
 _SHARED_PACKED_HEAD_TRAINERS = frozenset(("grpo_trainer",))
 
 

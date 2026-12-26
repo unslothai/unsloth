@@ -46,18 +46,21 @@ def _vocab_step(in_features):
     return max(256, step // 256 * 256)
 
 
+# Up to here a token's product with the blocks was as fast as with the 16-bit head; from 32 rows Q6_K is slower.
+_ROWS_READ_PACKED = 16
+
+
 def _rows_read_packed(packed, ggml_type, shape, dtype):
     """Most rows the zoo's kernels multiply with the blocks as they are; above it, and on other cards, each call decodes."""
     if not packed.is_cuda or _gp.gguf_ops().name == "reference":
         return 0
     try:
         from unsloth_zoo.gguf_kernels import ops
+
         x = torch.empty((0,), dtype = dtype, device = packed.device)
-        return (
-            ops._linear_fused_rows(x, int(ggml_type), shape)
-            if ops._fused_ok(x, int(ggml_type))
-            else 0
-        )
+        if not ops._fused_ok(x, int(ggml_type)):
+            return 0
+        return min(ops._linear_fused_rows(x, int(ggml_type), shape), _ROWS_READ_PACKED)
     except (ImportError, AttributeError, TypeError):
         return 0
 
@@ -127,16 +130,20 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
     @property
     def weight(self):
-        """Decoded per read. After `share_packed_output_head`, reads share one decoded matrix while a reader holds it."""
+        """Decoded per read. After `share_packed_output_head`, a stand-in the scorers read by vocabulary chunk; readers
+        share it, and the matrix it decodes for any other operator, while one of them holds it."""
         shared = self.__dict__.get(_SHARED_DECODE)
         if shared is None:
             return super().weight
+        packed = self._parameters["weight_packed"]
+        metadata = _gp.weight_metadata(packed, self.shape, self.compute_dtype)
+        if metadata is not None:
+            return metadata
         held = shared[0]() if shared[0] is not None else None
         if held is None:
-            held = super().weight
-            if held.numel() == held.untyped_storage().nbytes() // held.element_size():
-                # Not the one-element stand-in PEFT's metadata reads get.
-                shared[0] = weakref.ref(held)
+            from unsloth_zoo.fused_losses.packed_head import PackedHeadWeight
+            held = PackedHeadWeight(self)
+            shared[0] = weakref.ref(held)
         return held
 
     def unsloth_decode_rows(
@@ -183,10 +190,24 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 _SHARED_DECODE = "_unsloth_shared_decode"
 
 
+def _scores_by_vocabulary_chunk(args):
+    """unsloth_zoo scores GRPO's plain loss on a packed head; the options that need the whole matrix decode it once."""
+    try:
+        from unsloth_zoo.fused_losses.packed_head import _LOGPROBS, PackedHeadWeight  # noqa: F401
+    except ImportError:
+        return False
+    whole = (
+        "entropy_coef",
+        "use_adaptive_entropy",
+        "unsloth_distillation_coef",
+        "use_liger_kernel",
+    )
+    return _LOGPROBS and not any(getattr(args, name, None) for name in whole)
+
+
 def share_packed_output_head(model, args = None):
-    """GRPO: the head stays packed and its scorers, which read `lm_head.weight`, share one decode that is freed with the
-    last of them, so the 16-bit matrix is on the card for the loss only. False: decode it for the whole run, also where
-    a rollout has too many rows for the kernels that read the blocks and would decode the head for every token."""
+    """GRPO keeps the head packed for the whole run: rollouts multiply the blocks and the loss decodes them by vocabulary
+    chunk. False: decode it once, also where a rollout has more rows than the kernels read from the blocks."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
@@ -194,7 +215,7 @@ def share_packed_output_head(model, args = None):
     if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
         return False
     heads = [m for m in model.modules() if isinstance(m, UnslothGGUFOutputHead)]
-    if len(heads) != 1:
+    if len(heads) != 1 or not _scores_by_vocabulary_chunk(args):
         return False
     head = heads[0]
     rows = getattr(args, "per_device_train_batch_size", None) or 1
@@ -208,15 +229,6 @@ def share_packed_output_head(model, args = None):
         return False
     head.__dict__.setdefault(_SHARED_DECODE, [None])
     return True
-
-
-def shared_output_head_bytes(model):
-    """Bytes of the matrix `share_packed_output_head` decodes for the loss, 0 without one."""
-    return sum(
-        m.in_features * m.out_features * torch.empty((), dtype = m.compute_dtype).element_size()
-        for m in model.modules()
-        if isinstance(m, UnslothGGUFOutputHead) and _SHARED_DECODE in m.__dict__
-    )
 
 
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
