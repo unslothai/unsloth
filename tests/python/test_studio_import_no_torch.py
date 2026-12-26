@@ -192,22 +192,6 @@ class TestDataCollatorsNoTorchVenv:
         assert result.returncode == 0, f"DeepSeekOCRDataCollator failed:\n{result.stderr.decode()}"
         assert b"OK: DeepSeekOCRDataCollator instantiated" in result.stdout
 
-    def test_dataclass_vlm_collator_instantiable(self, no_torch_venv):
-        code = textwrap.dedent(f"""\
-            import sys, types
-            loggers = types.ModuleType('loggers')
-            loggers.get_logger = lambda n: None
-            sys.modules['loggers'] = loggers
-            exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = VLMDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.mask_input_tokens is True, "default mask_input_tokens should be True"
-            print("OK: VLMDataCollator instantiated")
-        """)
-        result = _shared_setup_1(code, no_torch_venv)
-        assert result.returncode == 0, f"VLMDataCollator failed:\n{result.stderr.decode()}"
-        assert b"OK: VLMDataCollator instantiated" in result.stdout
-
 
 class TestChatTemplatesNoTorchVenv:
     def test_exec_with_stubs(self, no_torch_venv):

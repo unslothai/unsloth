@@ -23,8 +23,15 @@ test("the card opens the file through the authenticated fetch and the browser pa
 test("the default browser embeds only what fits its page limit, and a page whose images fail or overflow still opens", () => {
   assert.match(card, /const limit = EXTERNAL_PAGE_MAX_BYTES - 64 \* 1024;/);
   assert.match(card, /const room = Math\.floor\(\(\(limit - new Blob\(\[result\.text\]\)\.size\) \* 3\) \/ 4\);/);
-  assert.match(card, /embedSandboxImages\(result\.text, \{ sessionId, file \}, authFetch, \{ maxBytes: room, deadlineMs: 10_000 \}\)\.catch\(\(\) => result\.text\)/);
+  assert.match(card, /embedSandboxImages\(result\.text, \{ sessionId, file \}, authFetch, \{ maxBytes: room, deadlineMs: 10_000, onLaterVersion: noteLaterVersion \}\)\.catch\(\(\) => result\.text\)/);
   assert.match(card, /<= limit \? html : result\.text;/);
+});
+
+test("the Unsloth Browser says when a page shows a later version of an image", () => {
+  assert.match(
+    read("../src/features/browser/file-view.tsx"),
+    /embedSandboxImages\(text, origin, authFetch, \{ signal, onLaterVersion: noteLaterVersion \}\)/,
+  );
 });
 
 test("every way of opening a sandbox file in the browser records which sandbox file it is", () => {

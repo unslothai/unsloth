@@ -131,7 +131,9 @@ _MLX_REINSTALL_ARGS = tuple(
     arg for name in _MLX_PACKAGE_NAMES for arg in ("--reinstall-package", name)
 )
 _MLX_UPGRADE_ARGS = tuple(arg for name in _MLX_PACKAGE_NAMES for arg in ("--upgrade-package", name))
+# Wheels only: an sdist's build backend would run arbitrary code in this unattended install.
 _ONLY_BINARY_ARG = "--only-binary=:all:"
+# Keeps secrets and package-source or cache-dir redirects out of an install nobody confirms.
 _MLX_ENV_ALLOWLIST = frozenset(
     {
         "PATH",

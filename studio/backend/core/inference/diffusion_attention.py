@@ -354,6 +354,7 @@ def _run_rocm_sdpa_children(device: str, dtype: Any) -> tuple[str, ...]:
     import sys
     from utils.child_stdio import utf8_child_env
     from utils.native_path_leases import child_env_without_native_path_secret
+    from utils.rocm_blas_env import add_torch_matmul_env
     from utils.subprocess_compat import windows_hidden_subprocess_kwargs
     from utils.torch_device_probe import ROCM_DLL_DIRS_ENV_VAR, _rocm_dll_directories
     from .rocm_sdpa_probe import RESULT_PREFIX
@@ -363,6 +364,8 @@ def _run_rocm_sdpa_children(device: str, dtype: Any) -> tuple[str, ...]:
     dll_directories = _rocm_dll_directories()
     if dll_directories:
         child_env[ROCM_DLL_DIRS_ENV_VAR] = os.pathsep.join(dll_directories)
+    # Their reference is a 16-bit matmul.
+    add_torch_matmul_env(child_env)
     if not _rocm_children_experimental(device):
         # "0" is check_env's opt-out: AOTriton's experimental archs answer "No available kernel".
         child_env[ROCM_AOTRITON_EXPERIMENTAL_ENV] = "0"

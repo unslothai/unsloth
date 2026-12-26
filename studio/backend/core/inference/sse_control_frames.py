@@ -39,6 +39,7 @@ _CONTROL_KEYS = (
     "_admissionStatus",
     "_mcp_provenance",
     "quote_cut",
+    "repeating",
 )
 
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
@@ -46,6 +47,24 @@ _SUBSTANTIVE_KEYS = ("choices", "usage", "error")
 
 def is_sse_error(error: Any) -> bool:
     return isinstance(error, dict) or bool(error)
+
+
+def _reasoning_details_text(delta: dict[str, Any]) -> str:
+    details = delta.get("reasoning_details")
+    if not isinstance(details, list):
+        return ""
+    return "".join(
+        part["text"]
+        for part in details
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+
+
+def delta_reasoning_text(delta: dict[str, Any]) -> str:
+    """The thought in one relayed delta; OpenRouter sends it only in reasoning_details."""
+    thought = delta.get("reasoning_content")
+    thought = thought if isinstance(thought, str) else ""
+    return thought if thought.strip() else _reasoning_details_text(delta) or thought
 
 
 def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
@@ -62,11 +81,7 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
         reasoning = delta.get("reasoning")
         if not isinstance(reasoning, str) or not reasoning:
             continue
-        details = delta.get("reasoning_details")
-        if isinstance(details, list) and any(
-            isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]
-            for part in details
-        ):
+        if _reasoning_details_text(delta):
             # OpenRouter repeats the thought in reasoning_details and the client concatenates both.
             continue
         canonical = delta.get("reasoning_content")

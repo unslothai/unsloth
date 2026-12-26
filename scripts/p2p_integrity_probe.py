@@ -38,9 +38,6 @@ REPEATS = 3
 
 
 def _print_topology() -> None:
-    """Show `nvidia-smi topo -m`, the cheap read that answers this in advance. NV#
-    is NVLink, which never traverses the PCIe root complex; NODE / PHB / PXB / PIX
-    / SYS all do."""
     if shutil.which("nvidia-smi") is None:
         print("nvidia-smi not found; skipping topology.\n")
         return
@@ -66,12 +63,6 @@ def _print_topology() -> None:
 
 
 def _print_nvml_agreement() -> None:
-    """Compare the NVML fast path (~230 ms) against `nvidia-smi topo -m` (~1.2 s).
-
-    They agree exactly on an 8x B200 NVSwitch host, but PCIe-only and partially
-    bridged boxes were not available to test. The line that matters is an
-    NVML-positive / topo-negative pair, the fast path claiming a link the slow path
-    denies. Please report it on #10613 if you see one."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "studio" / "backend"))
         from core.inference.llama_cpp import LlamaCppBackend as backend
@@ -132,7 +123,6 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    # An empty run must not print PASS: the probe licenses setting GGML_CUDA_P2P.
     if args.repeats <= 0:
         parser.error("--repeats must be positive")
     if any(size <= 0 for size in args.sizes_mib):
@@ -147,12 +137,10 @@ def main() -> int:
         print("torch is not installed; cannot probe peer copies.")
         return 2
 
-    # AMD SDK wheels leave version.hip unset and only encode rocm in __version__.
     if (
         getattr(torch.version, "hip", None) is not None
         or "rocm" in getattr(torch, "__version__", "").lower()
     ):
-        # ROCm reuses torch.cuda, but GGML_CUDA_P2P is read only by the CUDA backend.
         print(
             "This is a ROCm/HIP build of torch. GGML_CUDA_P2P is read only by\n"
             "llama.cpp's CUDA backend, so this probe has no advice to give for AMD\n"
@@ -201,13 +189,11 @@ def main() -> int:
                                 device = f"cuda:{dst}",
                             )
                         except Exception as alloc_exc:  # noqa: BLE001
-                            # No transfer was attempted, so this is inconclusive, not evidence of dropped data.
                             setup_error = alloc_exc
                             break
                         d.copy_(s)
                         torch.cuda.synchronize(src)
                         torch.cuda.synchronize(dst)
-                        # Compare against the source too: a scrambled transfer overwrites the sentinel.
                         host_dst = d.cpu()
                         wrong = int((host_dst != s.cpu()).sum())
                         dropped = int((host_dst == SENTINEL).sum())
@@ -223,7 +209,6 @@ def main() -> int:
                 checked += 1
                 pair = f"{src}->{dst}"
                 access = "yes" if can else "no"
-                # Earlier corruption outranks a later allocation failure.
                 if setup_error is not None and not worst_wrong:
                     inconclusive += 1
                     print(
@@ -267,7 +252,6 @@ def main() -> int:
         return 1
 
     if inconclusive:
-        # Exit 1 only when tested copies lost data; nothing was tested here.
         print(
             f"INCONCLUSIVE: {inconclusive} of {checked} tests could not allocate "
             "their buffers,\n"

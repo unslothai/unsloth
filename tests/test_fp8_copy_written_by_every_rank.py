@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 with several processes: every rank converts, the first one to finish publishes its copy. Transformers 5
-writes on rank 0 alone once the ranks are connected, so any other rank published a folder without weights and config."""
+"""Transformers 5 saves on rank 0 only once ranks are connected, but any rank may publish the copy."""
 
 import os
 import shutil

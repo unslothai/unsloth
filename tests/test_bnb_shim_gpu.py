@@ -19,6 +19,13 @@ SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 SHAPES = [(64,), (65,), (17, 33), (11, 4099), (1024, 1000)]
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def run(
     body,
     shim = True,

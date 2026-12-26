@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-model-family inference parameter defaults. Sources: (1) Ollama params blobs, (2) Existing Unsloth Studio YAML configs. Patterns ordered longest-match-first.",
+  "_comment": "Per-model-family inference parameter defaults. Source: the maker's model card or generation_config.json where one states values; fields the maker leaves out keep Studio's own. The first pattern found in the name wins, so a longer name goes before the shorter one it contains.",
   "families": {
     "moss-tts-local-transformer-v1.5": {
       "temperature": 1.7,
@@ -47,9 +47,23 @@
       "repetition_penalty": 1.0,
       "presence_penalty": 1.5
     },
+    "qwen3-coder-next": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
     "qwen3-coder": {
       "temperature": 0.7,
       "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-next-80b-a3b-thinking": {
+      "temperature": 0.6,
+      "top_p": 0.95,
       "top_k": 20,
       "min_p": 0.0,
       "repetition_penalty": 1.0
@@ -61,7 +75,70 @@
       "min_p": 0.0,
       "repetition_penalty": 1.0
     },
+    "qwen3-vl-2b-thinking": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-vl-4b-thinking": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-vl-8b-thinking": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-vl-30b-a3b-thinking": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-vl-32b-thinking": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-vl-235b-a22b-thinking": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
     "qwen3-vl": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-4b-instruct-2507": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-30b-a3b-instruct-2507": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "qwen3-235b-a22b-instruct-2507": {
       "temperature": 0.7,
       "top_p": 0.8,
       "top_k": 20,
@@ -76,10 +153,10 @@
       "repetition_penalty": 1.0
     },
     "qwen2.5-coder": {
-      "temperature": 1.5,
-      "top_p": 0.95,
-      "top_k": -1,
-      "min_p": 0.1,
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
       "repetition_penalty": 1.0
     },
     "qwen2.5-vl": {
@@ -111,10 +188,10 @@
       "repetition_penalty": 1.0
     },
     "qwen2-vl": {
-      "temperature": 1.5,
+      "temperature": 0.0,
       "top_p": 0.95,
       "top_k": -1,
-      "min_p": 0.1,
+      "min_p": 0.0,
       "repetition_penalty": 1.0
     },
     "qwen2": {
@@ -189,7 +266,7 @@
       "repetition_penalty": 1.0
     },
     "llama-4": {
-      "temperature": 1.0,
+      "temperature": 0.6,
       "top_p": 0.9,
       "top_k": -1,
       "min_p": 0.01,
@@ -223,6 +300,13 @@
       "min_p": 0.1,
       "repetition_penalty": 1.0
     },
+    "phi-4-reasoning": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
     "phi-4": {
       "temperature": 0.8,
       "top_p": 0.95,
@@ -237,7 +321,21 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "nemochonk": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": -1,
+      "min_p": 0.005,
+      "repetition_penalty": 1.0
+    },
     "mistral-nemo": {
+      "temperature": 0.3,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "mistral-small-4": {
       "temperature": 0.7,
       "top_p": 0.95,
       "top_k": -1,
@@ -246,6 +344,20 @@
     },
     "mistral-small": {
       "temperature": 0.15,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "mistral-large-4": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "mistral-large-3": {
+      "temperature": 0.05,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -265,15 +377,36 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "ministral-3-3b-reasoning": {
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ministral-3-8b-reasoning": {
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ministral-3-14b-reasoning": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "ministral": {
-      "temperature": 0.15,
+      "temperature": 0.05,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
     "devstral": {
-      "temperature": 0.7,
+      "temperature": 0.15,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -300,6 +433,27 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "deepseek-v3.2-exp": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "deepseek-v3.2": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "deepseek-v3-0324": {
+      "temperature": 0.3,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "deepseek-v3": {
       "temperature": 0.6,
       "top_p": 0.95,
@@ -321,6 +475,20 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "glm-4.6v": {
+      "temperature": 0.8,
+      "top_p": 0.6,
+      "top_k": 2,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "glm-4.1v": {
+      "temperature": 0.8,
+      "top_p": 0.6,
+      "top_k": 2,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "glm-4": {
       "temperature": 1.0,
       "top_p": 0.95,
@@ -330,6 +498,41 @@
     },
     "nemotron-3.5": {
       "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-3-super": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-3-ultra": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-3-nano-4b": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-nano-9b-v2": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-nano-12b-v2": {
+      "temperature": 0.6,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -353,6 +556,13 @@
       "temperature": 1.0,
       "top_p": 0.95,
       "top_k": 40,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "minimax-m3": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
@@ -384,6 +594,34 @@
       "min_p": 0.0,
       "repetition_penalty": 1.0
     },
+    "kimi-k2.7": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "kimi-k2.6": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "kimi-k2.5": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "kimi-k2-thinking": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "kimi-k2": {
       "temperature": 0.6,
       "top_p": 0.95,
@@ -398,15 +636,78 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
-    "lfm2": {
-      "temperature": 0.1,
-      "top_p": 0.1,
+    "lfm2.5-1.2b-thinking": {
+      "temperature": 0.05,
+      "top_p": 0.95,
       "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.05
+    },
+    "lfm2.5-8b-a1b": {
+      "temperature": 0.2,
+      "top_p": 0.95,
+      "top_k": 80,
+      "min_p": 0.0,
+      "repetition_penalty": 1.05
+    },
+    "lfm2.5-vl-3b": {
+      "temperature": 0.2,
+      "top_p": 0.95,
+      "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "lfm2.5-vl": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": -1,
       "min_p": 0.15,
       "repetition_penalty": 1.05
     },
+    "lfm2.5": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.05
+    },
+    "lfm2-vl": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.15,
+      "repetition_penalty": 1.05
+    },
+    "lfm2-24b-a2b": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.05
+    },
+    "lfm2": {
+      "temperature": 0.3,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.15,
+      "repetition_penalty": 1.05
+    },
+    "smollm3": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "smollm": {
       "temperature": 0.7,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "olmo-3": {
+      "temperature": 0.6,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -419,6 +720,13 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "falcon-h1r": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "falcon": {
       "temperature": 0.7,
       "top_p": 0.95,
@@ -426,8 +734,43 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "ernie-4.5-21b-a3b-thinking": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ernie-4.5-vl-28b-a3b-thinking": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ernie-4.5-vl": {
+      "temperature": 0.2,
+      "top_p": 0.8,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ernie-4.5": {
+      "temperature": 0.8,
+      "top_p": 0.8,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "ernie": {
       "temperature": 0.7,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "seed-oss": {
+      "temperature": 1.1,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -447,11 +790,61 @@
       "min_p": 0.01,
       "repetition_penalty": 1.0
     },
+    "mimo-v2.5": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "mimo-v2-flash": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
     "mimo": {
       "temperature": 0.7,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "laguna-s-2.1": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "laguna-xs-2.1": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "north-mini-code": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ornith-1.5": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0,
+      "presence_penalty": 1.5
+    },
+    "ornith-1.0": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
       "repetition_penalty": 1.0
     }
   },
@@ -459,7 +852,11 @@
     "moss-tts-local-transformer-v1.5", "moss-tts-nano",
     "qwen4",
     "qwen3.8", "qwen3.6", "qwen3.5",
-    "qwen3-coder", "qwen3-next", "qwen3-vl", "qwen3",
+    "qwen3-coder-next", "qwen3-coder", "qwen3-next-80b-a3b-thinking", "qwen3-next",
+    "qwen3-vl-2b-thinking", "qwen3-vl-4b-thinking", "qwen3-vl-8b-thinking",
+    "qwen3-vl-30b-a3b-thinking", "qwen3-vl-32b-thinking", "qwen3-vl-235b-a22b-thinking",
+    "qwen3-vl", "qwen3-4b-instruct-2507", "qwen3-30b-a3b-instruct-2507",
+    "qwen3-235b-a22b-instruct-2507", "qwen3",
     "qwen2.5-coder", "qwen2.5-vl", "qwen2.5-omni", "qwen2.5-math", "qwen2.5",
     "qwen2-vl", "qwen2",
     "qwq",
@@ -467,15 +864,24 @@
     "inkling-2",
     "muse-spark", "muse-glimmer",
     "llama-4", "llama-3.3", "llama-3.2", "llama-3.1", "llama-3",
-    "phi-4", "phi-3",
-    "mistral-nemo", "mistral-small", "mistral-large", "magistral", "ministral",
+    "phi-4-reasoning", "phi-4", "phi-3",
+    "nemochonk", "mistral-nemo", "mistral-small-4", "mistral-small", "mistral-large-4",
+    "mistral-large-3", "mistral-large", "magistral", "ministral-3-3b-reasoning",
+    "ministral-3-8b-reasoning", "ministral-3-14b-reasoning", "ministral",
     "devstral", "pixtral",
-    "deepseek-v4", "deepseek-r1", "deepseek-v3", "deepseek-ocr",
-    "glm-5", "glm-4",
-    "nemotron-3.5", "nemotron",
-    "minimax-m2.7", "minimax-m2.5", "minimax",
+    "deepseek-v4", "deepseek-r1", "deepseek-v3.2-exp", "deepseek-v3.2", "deepseek-v3-0324",
+    "deepseek-v3", "deepseek-ocr",
+    "glm-5", "glm-4.6v", "glm-4.1v", "glm-4",
+    "nemotron-3.5", "nemotron-3-super", "nemotron-3-ultra", "nemotron-3-nano-4b",
+    "nemotron-nano-9b-v2", "nemotron-nano-12b-v2", "nemotron",
+    "minimax-m2.7", "minimax-m2.5", "minimax-m3", "minimax",
     "gpt-oss", "granite-4",
-    "kimi-k3", "kimi-k2", "kimi",
-    "lfm2", "smollm", "olmo", "falcon", "ernie", "seed", "grok", "mimo"
+    "kimi-k3", "kimi-k2.7", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2", "kimi",
+    "lfm2.5-1.2b-thinking", "lfm2.5-8b-a1b", "lfm2.5-vl-3b", "lfm2.5-vl", "lfm2.5", "lfm2-vl",
+    "lfm2-24b-a2b", "lfm2",
+    "smollm3", "smollm", "olmo-3", "olmo", "falcon-h1r", "falcon", "ernie-4.5-21b-a3b-thinking",
+    "ernie-4.5-vl-28b-a3b-thinking", "ernie-4.5-vl", "ernie-4.5", "ernie", "seed-oss", "seed",
+    "grok", "mimo-v2.5", "mimo-v2-flash", "mimo",
+    "laguna-s-2.1", "laguna-xs-2.1", "north-mini-code", "ornith-1.5", "ornith-1.0"
   ]
 }

@@ -4364,6 +4364,26 @@ def test_route_still_refuses_a_second_run_while_one_is_going(research_home):
     assert caught.value.status_code == 409
 
 
+def test_a_plan_stopped_before_it_ran_stays_marked_as_stopped_without_its_run(research_home):
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    research_db.set_plan("run-1", _plan())
+    cancel_research_run(
+        "run-1",
+        SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+        current_subject = "alice",
+    )
+    ids = iter(["copy-1", "copy-2"])
+    studio_db.fork_chat_thread("thread-1", "assistant-1", "fork-1", 30, lambda: next(ids))
+    assert _rebind(_new_user_message()) is not None
+
+    for thread_id, message_id in (("fork-1", "copy-2"), ("thread-1", "assistant-1")):
+        reply = studio_db.get_chat_message(thread_id, message_id)
+        assert reply["content"] == []
+        assert reply["metadata"] == {"incomplete": {"reason": "cancelled"}}
+
+
 def test_repointing_unbinds_the_reply_it_leaves_behind(research_home):
     _create()
     _cancel_run()

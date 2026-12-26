@@ -8,7 +8,7 @@ import types
 import pytest
 
 from core.inference.diffusion import _clamp_max_side, _fit_within
-from core.inference.diffusion_memory import DeviceMemory, image_activation_shortfall_message
+from core.inference.diffusion_memory import DeviceMemory, image_activation_verdict
 
 PIL = pytest.importorskip("PIL.Image")
 
@@ -56,12 +56,12 @@ def _cuda(free_mib: int, total_mib: int) -> DeviceMemory:
 
 
 def _shortfall(**kwargs) -> str:
-    message = image_activation_shortfall_message(
+    message = image_activation_verdict(
         device_memory = _cuda(free_mib = 14000, total_mib = 16000),
         width = 4096,
         height = 4096,
         **kwargs,
-    )
+    ).message
     assert message is not None
     return message
 

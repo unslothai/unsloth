@@ -43,7 +43,6 @@ _MAGIC_INSTALL = ("%pip", "%uv", "%conda")
 
 
 def _is_shell_cell(text):
-    """A `%%bash` / `%%sh` cell magic makes every line of the cell a shell command."""
     for line in text.split("\n"):
         s = line.strip()
         if s:
@@ -77,13 +76,11 @@ _PY_DASH_M = re.compile(r"^\S*python[0-9.]* -m ")
 
 
 def _starts_command(segment):
-    """True when `segment` invokes an install marker rather than merely naming one."""
     s = " ".join(segment.split())
     while True:
         head = s.split(" ", 1)
         if len(head) != 2:
             break
-        # a leading `VAR=value` is a per-command environment, not the command
         if head[0] in _CMD_PREFIXES or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head[0]):
             s = head[1]
             continue
@@ -92,18 +89,7 @@ def _starts_command(segment):
 
 
 def _is_install_line(line, shell):
-    """A real install invocation rather than a mention of one: `!`, a `%pip`-family
-    magic, or a command position inside a shell cell. On an ordinary Python line the
-    same words are prose or data, and treating the cell as an install cell on that
-    basis put four shipped notebooks through the flattening below over a comment (see
-    tests/python/test_docker_nb_install_cell_sig.py).
-
-    A `%%bash` cell used to qualify on the whole line, which is the same mistake one
-    level down: `msg="pip install foo # bar"` counted, and _normalize_install then
-    stripped the quoted `# bar` and collapsed the rest, so editing that string upstream
-    produced SAME and the refresh kept the old shell behaviour. Quoted stretches are
-    blanked and the marker has to open a command, which every one of the 1064 marker
-    lines in the 561 shipped notebooks already does."""
+    """Quoted or prose mentions must not count, or a real edit there would hash as unchanged."""
     low = _unquoted(line.lower())
     if not any(m in low for m in _INSTALL_MARKERS):
         return False
@@ -129,21 +115,7 @@ def _is_boilerplate_md(cell):
 
 
 def _strip_comment(line):
-    """`line` with its trailing shell comment removed. POSIX starts a comment only on
-    a `#` that OPENS an unquoted token, so two kinds of `#` are data:
-
-      - one glued to the previous token, as in the `#subdirectory=pkg` fragment of
-        `pip install "git+https://host/repo#subdirectory=pkg"`, which selects the
-        package;
-      - one inside a string literal, which a compound install line carries whenever
-        it chains code after the install:
-        `!pip install foo && python -c 'print("a # b")' && pip install bar==2.0`.
-        Cutting at that `#` dropped the rest of the line, so an upstream bump of
-        `bar` hashed the same and the refresh kept the stale notebook. The quote rule
-        is the one `_is_install_line` already applies through `_unquoted`.
-
-    An unterminated quote keeps the whole line: a shell would not treat its tail as a
-    comment either, and keeping bytes can only ever say DIFF."""
+    """Only an unquoted token-opening `#` is a comment; `#subdirectory=pkg` selects the package."""
     quote = None
     for i, ch in enumerate(line):
         if quote:
@@ -157,17 +129,7 @@ def _strip_comment(line):
 
 
 def _normalize_install(text):
-    """Drop the cosmetic half of an install cell, keep what it installs. Its package
-    specs are functional and the image keys its transformers sidecar off them, so
-    skipping the whole cell hid an upstream fix forever: SAME keeps the old file AND
-    re-records its old hash.
-
-    Only the install COMMANDS are flattened. Three quarters of the install cells in
-    unslothai/notebooks carry ordinary Python or shell around the install, and
-    flattening that as well made a `#` or a run of spaces inside a string literal
-    cosmetic. A non-install line therefore keeps its bytes, unless it is blank or a
-    whole-line comment, or it contains no quote and no `#` at all and so has nowhere
-    for whitespace to be data."""
+    """Package specs must stay in the hash; non-install lines keep bytes that may be data."""
     shell = _is_shell_cell(text)
     lines = []
     for raw in text.split("\n"):
@@ -191,7 +153,6 @@ def _normalize_install(text):
 
 
 def middle_digest(path):
-    """sha256 over the (type, source) of every non-boilerplate cell, or None."""
     try:
         with open(path, "r", encoding = "utf-8") as f:
             nb = json.load(f)

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Colab cell-magic compatibility for the Unsloth Docker notebooks.
-
-IPython recognises a cell magic only on the VERY FIRST line, so a leading Colab
-`#@title` form pushes `%%capture` to line 2 and the cell dies. An
-`input_transformers_cleanup`, which runs before magic detection, hoists it back.
-
-Restricted to magics whose body runs as code, where the moved-down comment stays
-inert; a content magic would write or render it.
-"""
+"""Hoist a cell magic above a leading Colab `#@title`: IPython only recognises a magic on line 1."""
 
 from __future__ import annotations
 import sys
@@ -34,7 +26,6 @@ _SAFE_CELL_MAGICS = frozenset(
 
 
 def colab_cell_magic_fix(lines):
-    """Hoist a safe `%%` cell magic above leading blank/comment lines."""
     try:
         skipped = []
         for i, line in enumerate(lines):
@@ -47,7 +38,7 @@ def colab_cell_magic_fix(lines):
                 name = name[0] if name else ""
                 if name in _SAFE_CELL_MAGICS:
                     return [line] + skipped + lines[i + 1 :]
-                # content/data magic: moving the comment into its body would render it
+                # A content magic would render the moved comment.
                 return lines
             return lines
         return lines
@@ -65,5 +56,5 @@ def register_ipython():
     try:
         ip.input_transformers_cleanup.append(colab_cell_magic_fix)
         ip._unsloth_colab_fix = True
-    except Exception as e:  # never break a kernel because of the helper
+    except Exception as e:
         print(f"[unsloth-nb] colab-compat hook skipped: {e!r}", file = sys.stderr)

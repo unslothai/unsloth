@@ -10,7 +10,7 @@ import torch
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._block_compile as bc
 
-# Unsloth sets UNSLOTH_COMPILE_DISABLE=1 on a host without Triton or a C++ compiler (Windows): no block is wrapped there.
+# Block compile is off on hosts without Triton or a C++ compiler (Windows).
 needs_block_compile = pytest.mark.skipif(
     not bc._enabled(), reason = "block compile is off on this host (UNSLOTH_COMPILE_DISABLE)"
 )
@@ -167,7 +167,7 @@ def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch)
     assert bc._auto_call_reason(layer, torch.zeros(1, 4, 8), (), {}) == want
     assert fsdp2_native._block_never_graphed(layer) == bool(want)
     monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append((key, message)))
-    assert bc._graphs_unsafe_dora(layer) == bool(want)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks here
+    assert bc._graphs_unsafe_dora(layer) == bool(want)
     assert [key for key, _ in notes] == (["dora"] if want else [])
     assert all("UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in message for _, message in notes)
 
@@ -218,7 +218,6 @@ def test_4bit_dora_takes_graphs_only_with_a_zoo_that_keeps_cut_graphs_right(answ
 
 @needs_block_compile
 def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
-    """The compiled block itself, with UNSLOTH_BLOCK_CUDAGRAPHS=1: which copy a call takes."""
     monkeypatch.setattr(bc, "_cut_graphs_keep_results", lambda: True)
     ran = []
 

@@ -3,7 +3,7 @@
 
 import type { FC } from "react";
 
-/** Keyline Icons (MIT) flipped */
+/** Keyline Icons `arrow-left-right-3` (MIT, https://github.com/keyline-icons/keyline-icons), flipped vertically. */
 export const SwapArrowsIcon: FC<{ className?: string }> = ({ className }) => (
   <svg
     className={className}

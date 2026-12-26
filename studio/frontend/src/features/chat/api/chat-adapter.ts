@@ -110,6 +110,7 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
@@ -127,6 +128,7 @@ import {
   isSandboxToolResult,
   type SandboxFile,
   sandboxSessionIdFor,
+  withRowAfterMove,
 } from "@/components/assistant-ui/sandbox-files";
 import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
@@ -181,8 +183,10 @@ import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
   autoCompactPercentForModel,
+  cloudCompactionTrigger,
   effectiveAutoCompactPercent,
   ggufCompactionRequestFields,
+  localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
 import {
@@ -233,6 +237,7 @@ import type { ChatModelAdapter, ChatModelRunResult } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
 import {
   CLAUDE_AGENT_PROVIDER_TYPE,
+  type ExternalProviderConfig,
   externalModelTakesVideo,
   isExternalModelId,
   isPromptCacheTtl,
@@ -324,6 +329,7 @@ import {
   syncInferenceStatusToStore,
   syncModelCapabilities,
 } from "../hooks/use-chat-model-runtime";
+import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
   reasoningIsOn,
@@ -566,6 +572,7 @@ import {
   composeChatInstructions,
   EMPTY_AGENTS_MD,
 } from "../utils/agents-md";
+import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
   createOpenAIContainer,
   listOpenAIContainers,
@@ -586,7 +593,7 @@ import {
 } from "../utils/document-citation-source";
 import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
-import type { CreateResearchRunInput } from "../types/research";
+import type { CreateResearchRunInput, ResearchMessageMetadata } from "../types/research";
 import {
   cancelChatGenerationRun,
   ChatGenerationStalledError,
@@ -771,7 +778,7 @@ type OpenAIStreamAdapterOptions = {
   pairId?: string;
   toolScope?: string;
   side?: {
-    context: () => { role: "user" | "assistant"; content: string }[];
+    context: () => SideChatMessage[];
     messages: () => readonly MessageWithFiles[];
     chat: () => string;
   };
@@ -1956,8 +1963,15 @@ function hasReplayContent(content: OpenAIMessageContent | null): boolean {
 function assistantTurnEndedEarly(message: RunMessage): boolean {
   return (
     message.status?.type === "incomplete" ||
-    readIncompleteInfo((message as { metadata?: unknown }).metadata) !== null
+    readIncompleteInfo((message as { metadata?: unknown }).metadata) !== null ||
+    isUnfinishedResearch(message)
   );
+}
+
+function isUnfinishedResearch(message: RunMessage): boolean {
+  const custom = message.metadata?.custom as ResearchMessageMetadata | undefined;
+  const status = custom?.researchRun?.status ?? custom?.researchStatus;
+  return status !== undefined && status !== "completed" && status !== "failed";
 }
 
 /** #10428: only `cancelled` in status is a deliberate Stop. */
@@ -5032,6 +5046,63 @@ async function deepResearchRunSettings(
   };
 }
 
+const SIDE_CONTEXT_RESERVE = 4_096;
+
+function sideContextTokens(
+  runtime: ChatRuntimeState,
+  run: {
+    threadId: string | undefined;
+    external: { provider: ExternalProviderConfig; modelId: string; replyLimit: number | null } | null;
+    systemPrompt: string;
+    messages: readonly SerializedMessage[];
+    usesTools: boolean;
+    mainChat: { threadId: string | null; messages: readonly MessageWithFiles[] };
+  },
+): number {
+  const { threadId, external, mainChat } = run;
+  const { checkpoint, maxTokens, maxSeqLength } = runtime.params;
+  const reported = runtime.externalContextWindows[checkpoint];
+  const window =
+    external && !reported?.displayOnly
+      ? reported?.window || resolveModelCatalogEntry(external.provider.providerType, external.modelId)?.contextLength
+      : null;
+  const loaded = runtime.loadedContextLength ?? maxSeqLength;
+  let trigger = external
+    ? cloudCompactionTrigger({
+        contextLength: window,
+        autoCompactTokens: external.provider.autoCompactTokens,
+        autoCompactPercent: effectiveAutoCompactPercent(
+          chatAutoCompactPercent(runtime, threadId),
+          modelAutoCompactPercent(runtime, checkpoint),
+          autoCompactPercentForModel(external.provider, external.modelId),
+          runtime.autoCompactPercent,
+        ),
+      })
+    : localCompactionTrigger({
+        contextLength: loaded,
+        maxTokens,
+        percent: localAutoCompactPercent(runtime, threadId),
+      });
+  if (!trigger) return 0;
+  // A strict server refuses a prompt that leaves no room for the whole reply.
+  if (external && window) trigger = Math.min(trigger, window - (external.replyLimit ?? 0));
+  let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
+  if (run.usesTools) taken += trigger / 3;
+  if (!external && runtime.loadedParallelSlots !== 1) {
+    const running = Object.keys(useChatRuntimeStore.getState().localRunByThreadId);
+    if (running.some((id) => id !== mainChat.threadId)) return 0;
+    if (running.length > 0) {
+      // Mirrors _openai_llama_admission_tokens.
+      const reply = maxTokens > 0 && maxTokens < loaded ? maxTokens : 1_024;
+      const sent = mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]);
+      const share = run.usesTools && runtime.loadedParallelSlots ? loaded / runtime.loadedParallelSlots : 0;
+      trigger = Math.min(trigger, loaded - reply);
+      taken += Math.max(share, sentTokens(run.systemPrompt) + sentTokens(sent) + reply);
+    }
+  }
+  return trigger - Math.max(trigger / 3, taken);
+}
+
 export function createOpenAIStreamAdapter(
   options: OpenAIStreamAdapterOptions = {},
 ): ChatModelAdapter {
@@ -5091,6 +5162,7 @@ export function createOpenAIStreamAdapter(
       // Side chats are marked temporary too, but their pictures stay in Images.
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
+      if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -5596,6 +5668,10 @@ export function createOpenAIStreamAdapter(
       );
       if (!queuedRunSettings || options.pairId)
         runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
+      // Read before the next wait, which lets the user open another chat.
+      const chatThinking = queuedRunSettings
+        ? queuedRunSettings.chatThinking
+        : (runChatSettingsLive ? withChatOwnedSettings(liveRuntime) : chatOwnedAtSend).reasoningEnabled;
       // Must run before params are read: the speaker's model replaces the chat's.
       const characterTurn = await resolveCharacterTurn({
         threadId: resolvedThreadId,
@@ -5606,7 +5682,7 @@ export function createOpenAIStreamAdapter(
       let speakerModelMeta: Awaited<ReturnType<typeof speakerModelRun>>["meta"];
       let speakerServedModel: string | undefined;
       if (characterTurn && !options.pairId) {
-        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal);
+        const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);
         runtime = speaking.runtime;
         speakerModelMeta = speaking.meta;
         speakerChatModel = speaking.chatModel;
@@ -5917,7 +5993,9 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
-      const lonePicture = firstLonePicture(survivingMessages, params.checkpoint);
+      const lonePicture = sideContext.some(({ pictures }) => pictures)
+        ? undefined
+        : firstLonePicture(survivingMessages, params.checkpoint);
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -5969,7 +6047,6 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
-      if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
           selectedImageEditReference,
@@ -6097,6 +6174,39 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
+      const externalReplyLimit = () =>
+        // Claude Code's cap is shared with thinking: send only a limit saved on the connection.
+        externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+          ? externalProvider.maxOutputTokens || null
+          : externalRequestMaxTokens(
+              externalProvider?.providerType,
+              externalSelection?.modelId,
+              externalProvider?.maxOutputTokens,
+              params.maxTokens,
+              externalProvider,
+            );
+      if (options.side) {
+        const clip =
+          findLatestUserAudioBase64(survivingMessages, !queuedRunSettings && !continuation) ||
+          findLatestUserVideoBase64(survivingMessages);
+        const tokens = clip ? 0 : sideContextTokens(runtime, {
+          threadId: resolvedThreadId,
+          external: externalProvider && { provider: externalProvider, modelId: externalModelId, replyLimit: externalReplyLimit() },
+          systemPrompt: combinedSystemPrompt,
+          messages: outboundMessages,
+          usesTools:
+            supportsStudioToolsForThisTurn &&
+            (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled),
+          mainChat: { threadId: threadOfChatKey(options.side.chat()), messages: mainMessages },
+        });
+        const seesPictures = imageGateReason === null;
+        const history = withLongerFiles(sideContext, mainMessages, tokens, seesPictures);
+        const firstPictureLeads = /gemma-?4/i.test(params.checkpoint);
+        outboundMessages = [
+          ...sideChatTurns(history, seesPictures, firstPictureLeads),
+          ...outboundMessages,
+        ];
+      }
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
       }
@@ -6582,6 +6692,7 @@ export function createOpenAIStreamAdapter(
       // Must precede liveCustom, which reads it (temporal dead zone).
       let contextWindowExceeded = false;
       let quoteCut = false;
+      let repeating = false;
       let reasoningCheckpoint: boolean | undefined;
       // Provisional reason on every yield, since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
@@ -7435,13 +7546,7 @@ export function createOpenAIStreamAdapter(
                 }
               }
             }
-            const externalMaxTokens = externalRequestMaxTokens(
-              externalProvider?.providerType,
-              externalSelection?.modelId,
-              externalProvider?.maxOutputTokens,
-              params.maxTokens,
-              externalProvider,
-            );
+            const externalMaxTokens = externalReplyLimit();
             return {
               model: externalSelection.modelId,
               messages: outboundMessages,
@@ -7465,14 +7570,7 @@ export function createOpenAIStreamAdapter(
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }
                 : {}),
-              // Claude Code's cap is shared with thinking: send only a limit saved on the connection.
-              ...(externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
-                ? externalProvider.maxOutputTokens
-                  ? { max_tokens: externalProvider.maxOutputTokens }
-                  : {}
-                : externalMaxTokens == null
-                  ? {}
-                  : { max_tokens: externalMaxTokens }),
+              ...(externalMaxTokens == null ? {} : { max_tokens: externalMaxTokens }),
 
               ...(externalCapabilities?.topK ? { top_k: params.topK } : {}),
               ...(externalCapabilities?.minP
@@ -8087,6 +8185,11 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.quote_cut) {
                 quoteCut = true;
+                continue;
+              }
+
+              if (chunk.repeating) {
+                repeating = true;
                 continue;
               }
 
@@ -8724,13 +8827,18 @@ export function createOpenAIStreamAdapter(
                       editedSandboxReceiptPath(toolCallParts[idx].toolName, rawResult) ||
                       SANDBOX_RUN_TOOLS.has(toolCallParts[idx].toolName ?? "")
                     ) {
-                      parsedResult = {
-                        text: rawResult,
-                        images: [],
-                        sessionId: sandboxSessionId || "_default",
-                        files: createdFiles,
-                        ...ran,
-                      };
+                      parsedResult = withRowAfterMove(
+                        toolCallParts[idx].toolName,
+                        {
+                          text: rawResult,
+                          images: [],
+                          sessionId: sandboxSessionId || "_default",
+                          files: createdFiles,
+                          ...ran,
+                        },
+                        [...rawMessages, { content: toolCallParts }],
+                        unmarkedFolder,
+                      );
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
                     } else {
@@ -9580,6 +9688,7 @@ export function createOpenAIStreamAdapter(
           ragEnabled ||
           projectRagEnabled ||
           messagesUsePrivateContent(messages) ||
+          sideContext.some(({ pictures }) => pictures) ||
           toolCallParts.some((part) => part.toolName === "search_knowledge_base");
         // This run's values: a chat switch must not make it read another chat's level.
         const toolCallsNeedApproval = confirmToolCalls && permissionMode === "ask";
@@ -9697,6 +9806,7 @@ export function createOpenAIStreamAdapter(
           ...documentCitationParts,
         ];
         const finalIncompleteReason =
+          (repeating ? "repeating" : null) ??
           resolveIncompleteReason(incompleteReason, contextWindowExceeded) ??
           (quoteCut ? "quote_cut" : null) ??
           (hasRenderableContent(finalContent) ? null : "empty");

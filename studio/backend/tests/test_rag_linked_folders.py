@@ -1956,7 +1956,6 @@ def test_project_delete_runs_before_best_effort_rag_cleanup(monkeypatch):
     calls = []
     monkeypatch.setattr(chat_history, "get_chat_project", lambda project_id: project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
 
     def delete(*args, **kwargs):
         calls.append(("delete", threading.get_ident()))
@@ -2001,7 +2000,6 @@ def test_project_post_commit_file_failure_still_retires_rag(monkeypatch):
 
     monkeypatch.setattr(chat_history, "get_chat_project", get_project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
     monkeypatch.setattr(chat_history, "delete_chat_project", delete)
     monkeypatch.setattr(chat_history, "_delete_project_rag_sources", cleanup)
 

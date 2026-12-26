@@ -22,7 +22,7 @@ _TORCHAO_INTMM_MODULES = (
     "torchao.kernel.intmm",  # every release up to and including 0.18.0
     "torchao.quantization.quantize_.workflows.int8.kernels",  # main after pytorch/ao#4718
 )
-_TORCHAO_INTMM_MODULE = _TORCHAO_INTMM_MODULES[0]  # kept for callers that named the old home
+_TORCHAO_INTMM_MODULE = _TORCHAO_INTMM_MODULES[0]
 _TORCHAO_INTMM_SENTINEL = "__unsloth_torchao_intmm_patch__"
 _TORCHAO_INT_MM_ENV = "UNSLOTH_TORCHAO_INT_MM_FIX"
 # "0" copies a transposed int8 weight row-major before cuBLASLt, as torchao does.
@@ -152,7 +152,6 @@ def _make_safe_int_mm(mod, original):
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
         if dynamo_is_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
-                # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )
@@ -252,7 +251,7 @@ def _patch_torchao_intmm_module(mod):
 
 
 def eager_int_mm_ready() -> bool:
-    """Whether torchao's uncompiled INT8 multiply is ours. Its own reads the tensor back from the card on every layer."""
+    """Whether torchao's uncompiled INT8 multiply is our patch; theirs reads the tensor back from the card per layer."""
     try:
         from torchao.kernel import intmm
     except Exception:
@@ -398,12 +397,7 @@ def _guard_peft_torchao_dispatcher(original):
         return getattr(importlib.import_module(module_name), name, None)
 
     def _redo_dispatch(classes, args, kwargs):
-        """Upstream's body, with `classes` standing in for the two-class isinstance tuple.
-
-        Arguments are read by POSITION because peft 0.19 renamed the third parameter from
-        `lora_config` to `config`, and forwarded as `target, adapter_name, **kwargs`, which is
-        exactly how peft <= 0.18 builds TorchaoLoraLinear.
-        """
+        """Reads arguments by position because peft 0.19 renamed `lora_config` to `config`."""
         try:
             signature = inspect.signature(original)
             bound = signature.bind(*args, **kwargs)

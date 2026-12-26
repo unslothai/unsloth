@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A second model in one process runs its class's current forward under FSDP2, not the one the first model had."""
-
 import types
 
 import pytest
@@ -110,8 +108,7 @@ def test_the_second_model_through_accelerate(mesh):
 
 
 def test_lora_layers_after_full_finetuning(mesh, monkeypatch):
-    # On a GPU full finetuning runs transformers' layers and a LoRA load puts in Unsloth's, whose attention returns
-    # three values; the second model stopped with "too many values to unpack (expected 2)".
+    # On a GPU, a LoRA load after full finetuning puts in Unsloth's attention, which returns three values.
     qwen3 = pytest.importorskip("transformers.models.qwen3.modeling_qwen3")
     from unsloth.models.fsdp2_native import _fully_shard
     from unsloth.models.llama import LlamaDecoderLayer_fast_forward

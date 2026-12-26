@@ -367,14 +367,11 @@ def _zygote_for(process_obj, mode):
             break
     if inputs is not None:
         guess = {k: v for k, v in guess.items() if k in inputs}
-    layout = [list(kv) for kv in sorted(guess.items())]
-    known = next(
-        (z for k, z in _servers.items() if json.loads(k)[:2] == [layout, mode] and z.status()), None
-    )
     world = _world_arg(process_obj)
-    if known is not None and world is not None and known.status().get("rank_inputs"):
+    if world is not None:
+        # unsloth builds TRL's trainers at import when WORLD_SIZE > 1, else when asked (models/_lazy_trainers.py).
         guess["WORLD_SIZE"] = str(world)
-        layout = [list(kv) for kv in sorted(guess.items())]
+    layout = [list(kv) for kv in sorted(guess.items())]
     if mode["pure"]:
         guess = {}
         layout = []

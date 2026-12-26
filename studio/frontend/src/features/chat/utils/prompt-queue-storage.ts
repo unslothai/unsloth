@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { strFromU8, strToU8 } from "fflate";
+import { readChatImageDataURL } from "../image-normalize.ts";
 import { dropSavedPromptQueueMarks } from "../stores/prompt-queue-ui-store.ts";
 import {
   cachedTextAttachment,
@@ -15,7 +16,7 @@ import {
   savedDraftFiles,
 } from "./draft-files.ts";
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
-import type { QueuedPrompt } from "./queued-text-attachments.ts";
+import { type QueuedPrompt, queuedPromptUnread } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
@@ -143,7 +144,8 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   }
   if (attachmentFiles?.length) {
     itemsInFileStore.add(id);
-    const content = new File([JSON.stringify(attachments)], "attachments.json", { lastModified: 0 });
+    const withoutImages = JSON.stringify(attachments, (key, value) => (key === "image" ? undefined : value));
+    const content = new File([withoutImages], "attachments.json", { lastModified: 0 });
     void keepDraftFiles(fileKey(id), [...attachmentFiles, content]).then(() => {
       // Another tab deleted the chat before this write landed.
       if (isPromptQueueTakenOver(threadId)) dropStoredFiles([id]);
@@ -186,6 +188,11 @@ async function loadStoredFiles(keys: readonly string[]) {
     try {
       const attachments = JSON.parse((await files.pop()?.text()) ?? "");
       if (attachments.length === files.length) {
+        for (const [index, { content }] of attachments.entries()) {
+          for (const part of content ?? []) {
+            if (part.type === "image") part.image = await readChatImageDataURL(files[index]);
+          }
+        }
         loaded.set(id, { prompt: "", attachments, attachmentFiles: files });
       }
     } catch {
@@ -217,7 +224,7 @@ export function savePromptQueues(
   queues: ReadonlyMap<string, readonly QueueItem[]>,
 ): void {
   for (const [threadId, items] of queues) {
-    const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
+    const signature = JSON.stringify(items.map((item) => [item.id, item.prompt, queuedPromptUnread(item)]));
     if (savedQueues.get(threadId)?.signature === signature) continue;
     if (isPromptQueueTakenOver(threadId)) continue;
     openChannel();

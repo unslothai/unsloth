@@ -530,6 +530,7 @@ gemma_chatml_eos_token = (
 CHAT_TEMPLATES["gemma_chatml"] = (gemma_chatml_template, gemma_chatml_eos_token, True, gemma_chatml_ollama,)
 DEFAULT_SYSTEM_MESSAGE["gemma_chatml"] = None
 
+# Gemma 1 with sliding window attention: https://ollama.com/library/gemma2/blobs/6522ca797f47
 gemma2_template = gemma_template
 gemma2_ollama = _ollama_template("gemma2")
 gemma2_eos_token = "<end_of_turn>"
@@ -2342,7 +2343,7 @@ def get_chat_template(
         elif map_eos_token and (stop_word != "eos_token"):
             logger.warning_once(f"Unsloth: Will map {stop_word} to EOS = {tokenizer.eos_token}.")
 
-            # Renaming the old EOS avoids slow lm_head/embedding retraining of new tokens.
+            # Renaming the old EOS avoids slow retraining of new tokens; from https://huggingface.co/cognitivecomputations/dolphin-2.6-mistral-7b-dpo-laser
 
             old_bos_token = getattr(tokenizer, "bos_token", None)
             old_eos_token = getattr(tokenizer, "eos_token", None)

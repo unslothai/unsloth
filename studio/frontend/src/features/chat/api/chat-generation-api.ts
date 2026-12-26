@@ -69,6 +69,7 @@ export interface ChatGenerationRunUpdate {
   source: "snapshot" | "event";
 }
 
+/** Tags a control frame for the chat loop, for a live stream and for a followed or resumed run alike; anything else comes back as the same object. */
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
@@ -82,7 +83,6 @@ export function normalizeChatGenerationChunkPayload(
         _reasoningDurationMs: (payload as { duration_ms?: unknown }).duration_ms,
       } as unknown as OpenAIChatChunk;
     }
-    // Re-tag persisted control frames, or resumed runs lose tool activity.
     if (frameType === "admission_status") {
       return { _admissionStatus: payload } as unknown as OpenAIChatChunk;
     }

@@ -2,15 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-# Build a categorized, Colab-like folder VIEW of the Unsloth notebooks: a disposable
-# sibling of DEST holding relative SYMLINKS, so real files never move and the sync
-# state machine skips them. Section = nearest preceding markdown header, folders
-# numbered `NN ` by first appearance so JupyterLab's sort keeps README order.
-#
-# Usage:
-#   unsloth_nb_view.py <DEST> <VIEW> [--amd]      build the symlink view
-#   unsloth_nb_view.py <DEST> --print [--amd]     print "section\tfile" rows
-# Exits nonzero on error (caller falls back to the raw tree).
+# Symlink view of the notebooks; `NN ` folder prefixes keep README order under JupyterLab's sort.
 import argparse
 import os
 import re
@@ -23,20 +15,7 @@ _MANIFEST = ".unsloth_view_links"
 
 
 def _load_makedirs_as_host():
-    """unsloth_run's directory maker, or None.
-
-    mkdir(2) gives a new directory the CALLER's uid and only setgid carries down, so
-    building the view as root under a host bind mount leaves the view root and every
-    category folder root:root: the host user cannot add their own link to a category,
-    or delete the generated view, without escalating. unsloth_sync_notebooks.sh grew
-    mkdir_keep_owner and unsloth_run has _makedirs_as_host for exactly this; the view
-    was the sibling both of them missed.
-
-    Imported rather than copied a third time. __file__ is the /usr/local/bin symlink
-    in the image, so resolve it before deriving the directory, and
-    test_the_view_uses_the_same_directory_maker_as_unsloth_run fails if this stops
-    resolving rather than letting it degrade quietly back to the bug.
-    """
+    """mkdir as root leaves root-owned folders in a host bind mount, so reuse unsloth_run's directory maker."""
     here = os.path.dirname(os.path.realpath(__file__))
     added = here not in sys.path
     if added:
@@ -73,7 +52,7 @@ def clean_section(title):
 
 
 def parse_readme(readme_path):
-    """Ordered (section, filename) pairs, urldecoded; dedup per section (README cross-lists)."""
+    """Dedup is per section because the README cross-lists notebooks."""
     with open(readme_path, "r", encoding = "utf-8") as f:
         text = f.read()
 
@@ -241,7 +220,7 @@ def _clear_view(path, nb_real, owned):
             try:
                 if os.path.islink(p):
                     if _points_into(p, nb_real):
-                        os.remove(p)  # unlink, never recurse
+                        os.remove(p)
                 else:
                     os.rmdir(p)  # succeeds only if we emptied it
             except OSError:

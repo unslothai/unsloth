@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> before every reply unless the reasoning is a field of its own:
-"<think>R</think>A" as content became <think></think><think>R</think>A in the training text."""
+"""These templates write <think></think> before replies unless reasoning is a separate field."""
 
 import copy
 

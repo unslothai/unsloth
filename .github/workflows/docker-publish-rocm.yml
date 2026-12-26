@@ -1,11 +1,11 @@
-# AMD ROCm images: training base (Dockerfile.rocm, :latest) and Studio (Dockerfile.studio-rocm, :studio).
 # No GPU runner needed; amd64 only (no arm64 ROCm wheels). HAS_AMD_GPU_RUNNER gates the smoke test.
+# amd64 only: there are no arm64 ROCm wheels.
 
 name: Publish ROCm Docker image
 
 on:
   push:
-    # Tags only; the weekly cron is the main cadence (per-merge publishing was too costly).
+    # Not on main merges: per-merge publishing is too costly.
     tags: ['v*']
   schedule:
     - cron: '23 5 * * 2'
@@ -44,10 +44,10 @@ env:
   REGISTRY_USERNAME: unsloth
   DEFAULT_ROCM_VERSION: '7.2.4'
   DEFAULT_TORCH_INDEX_URL: 'https://download.pytorch.org/whl/rocm7.2'
-  # the last ROCm with gfx906 kernels: the default base for rocm_gfx=gfx906
+  # the last ROCm with gfx906 kernels
   GFX906_ROCM_VERSION: '6.3.4'
 
-# Per-run group on main; never cancel, since a half-pushed digest is worse than stale :nightly.
+# Never cancel: a half-pushed digest is worse than a stale :nightly.
 concurrency:
   group: docker-publish-rocm-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || '' }}
   cancel-in-progress: false
@@ -68,12 +68,9 @@ jobs:
       rocm_version: ${{ steps.build_args.outputs.rocm_version }}
       torch_index_url: ${{ steps.build_args.outputs.torch_index_url }}
       rocm_gfx: ${{ steps.build_args.outputs.rocm_gfx }}
-      # every input at its default: only then may the build take the stable tags
       stable: ${{ steps.build_args.outputs.stable }}
-      # every input at its default except a set gfx: only then the gfx tag
       gfx_tag: ${{ steps.build_args.outputs.gfx_tag }}
     steps:
-      # Precedence: dispatch input, else pushed tag, else trigger sha, else main.
       - name: Resolve unsloth ref
         id: unsloth_ref
         env:
@@ -88,7 +85,6 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              # ls-remote exits 0 even with no match, so non-zero means the remote was unreachable.
               # Prefer the peeled ^{} line: an annotated tag's own sha is not a commit.
               if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$REF" "${REF}^{}")"; then
                   echo "::error::unslothai/unsloth unreachable; cannot freeze ref '${REF}' to a sha"
@@ -110,7 +106,7 @@ jobs:
         run: |
           REF="$INPUT_REF"
           if [ -z "$REF" ] && [ "$IS_TAG" = "true" ]; then
-              # Status 2 means no matching ref; any other non-zero is a transport failure, not a fallback.
+              # Status 2 means no matching ref; any other non-zero is a transport failure.
               _rc=0
               git ls-remote --exit-code --tags https://github.com/unslothai/unsloth-zoo \
                   "refs/tags/${TAG_NAME}" >/dev/null 2>&1 || _rc=$?
@@ -135,7 +131,7 @@ jobs:
           echo "ref=${SHA}" >> "$GITHUB_OUTPUT"
           echo "unsloth-zoo ref: ${SHA}"
 
-      # Pin the notebooks to a commit: the layer is keyed on this string.
+      # Pin to a commit: the layer is keyed on this string.
       - name: Resolve unsloth/notebooks commit
         id: notebooks
         env:
@@ -155,7 +151,6 @@ jobs:
           echo "commit=${SHA}" >> "$GITHUB_OUTPUT"
           echo "notebooks commit: ${SHA}"
 
-      # Stable tags only for the default build; changed inputs get SHA tags only.
       - name: Resolve build args and the stable-tag gate
         id: build_args
         env:
@@ -171,7 +166,6 @@ jobs:
               ""|gfx906|gfx1150|gfx1151|gfx1152|gfx1200|gfx1201) ;;
               *) echo "::error::rocm_gfx='${GFX}' has no per-arch wheel index (gfx906 = generic index without bitsandbytes)"; exit 1 ;;
           esac
-          # gfx906 has no kernels after ROCm 6.3, so a 6.4+ base with gfx906 is refused.
           DEF_ROCM="$DEFAULT_ROCM_VERSION"
           DEF_INDEX="$DEFAULT_TORCH_INDEX_URL"
           if [ "$GFX" = gfx906 ]; then
@@ -257,8 +251,7 @@ jobs:
             UNSLOTH_REF=${{ needs.prepare.outputs.unsloth_ref }}
             UNSLOTH_ZOO_REF=${{ needs.prepare.outputs.zoo_ref }}
 
-  # Tag only after both digests exist, so :latest and :studio always move onto the same base.
-  # :latest/:studio follow the newest v* release; :nightly/:nightly-studio follow main.
+  # Tag only after both digests exist, so :latest and :studio move onto the same base.
   tag:
     runs-on: ubuntu-latest
     needs: [prepare, build, build-studio]
@@ -274,8 +267,7 @@ jobs:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
 
-      # Checked here, not in prepare: a newer v* can land while this run builds, and re-running an
-      # older release must not roll :latest/:studio back.
+      # Checked here, not in prepare: a newer v* can land while this run builds.
       - name: Resolve whether this is the newest v* tag
         id: newest_release
         env:
@@ -369,7 +361,6 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # This one ships Studio itself, which is AGPL-3.0.
           labels: |
             org.opencontainers.image.licenses=Apache-2.0 AND AGPL-3.0-only
 
@@ -381,7 +372,6 @@ jobs:
           file: ./docker/Dockerfile.studio-rocm
           platforms: linux/amd64
           labels: ${{ steps.meta.outputs.labels }}
-          # No cache-from / cache-to, for the reason the base build gives.
           outputs:    type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
@@ -389,8 +379,6 @@ jobs:
             UNSLOTH_STUDIO_ZOO_REF=${{ needs.prepare.outputs.zoo_ref }}
             UNSLOTH_NOTEBOOKS_REF=${{ needs.prepare.outputs.notebooks_commit }}
 
-      # UNSLOTH_ALLOW_CPU=1 image-wide would disable Unsloth's TRL patches on GPU hosts; check the
-      # pushed image, not the Dockerfile.
       - name: Assert the Studio image env cannot disable training
         run: |
           REF='${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}'
@@ -414,8 +402,7 @@ jobs:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.DOCKER_API_KEY }}
 
-      # Checked here, not in prepare: a newer v* can land while this run builds, and re-running an
-      # older release must not roll :latest/:studio back.
+      # Checked here, not in prepare: a newer v* can land while this run builds.
       - name: Resolve whether this is the newest v* tag
         id: newest_release
         env:
@@ -451,8 +438,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           flavor: latest=false
-          # format(), not a bare ${{ }}-studio: tests/python/test_docker_rocm.py matches the raw gfx line
-          # by name and it must stay unique to the base.
+          # format() keeps the raw gfx line unique to the base, which tests/python/test_docker_rocm.py matches.
           tags: |
             type=raw,value=studio,enable=${{ steps.newest_release.outputs.newest == 'true' && needs.prepare.outputs.stable == 'true' }}
             type=ref,event=tag,suffix=-studio,enable=${{ needs.prepare.outputs.stable == 'true' }}
@@ -475,10 +461,9 @@ jobs:
               docker buildx imagetools inspect "$tag"
           done
 
-  # Syncs docker/DOCKERHUB-ROCM.md to Hub (no push writes it), read back, failing on a token that
-  # cannot edit. Must use the namespace-scoped route: the legacy one 403s org tokens.
+  # Syncs docker/DOCKERHUB-ROCM.md to Hub via the namespace-scoped route; the legacy one 403s org tokens.
   hub-readme:
-    # prepare is listed because the `if` reads its outputs; an unlisted job is absent from the context.
+    # prepare is listed because the `if` reads its outputs.
     needs: [prepare, tag, tag-studio]
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.prepare.outputs.stable == 'true' }}
     runs-on: ubuntu-latest
@@ -495,7 +480,7 @@ jobs:
           README=docker/DOCKERHUB-ROCM.md
           test -s "$README"
           HUB="https://hub.docker.com/v2/namespaces/${IMAGE_NAME%%/*}/repositories/${IMAGE_NAME#*/}"
-          # Body built from env and passed on stdin, so the key is never a command-line argument.
+          # Passed on stdin, so the key is never a command-line argument.
           TOKEN="$(python3 -c 'import json,os,sys; sys.stdout.write(json.dumps({"identifier": os.environ["REGISTRY_USERNAME"], "secret": os.environ["DOCKER_API_KEY"]}))' \
             | curl -sS -X POST https://hub.docker.com/v2/auth/token \
               -H 'Content-Type: application/json' --data-binary @- \

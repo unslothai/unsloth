@@ -65,6 +65,9 @@ EXIT_FAILED = 1
 EXIT_BUSY = 3
 
 KEPT_EXISTING_LINE = "audio.cpp: keeping the existing complete install"
+# setup.sh and setup.ps1 show the line that starts with this.
+CPU_FALLBACK_LINE = "audio.cpp: audio runs on the CPU"
+_NO_VULKAN_LOADER = "libvulkan.so.1 missing"
 
 
 class ReleaseLookupUnavailable(RuntimeError):
@@ -324,6 +327,54 @@ def _amd_gpu_present() -> bool:
         return bool(windows_amd_gpu_in_registry())
     except Exception:  # noqa: BLE001 - no registry answer: keep the CPU build
         return False
+
+
+def _vulkan_driver_manifests() -> list[str]:
+    try:
+        if __package__:
+            from .install_llama_prebuilt import _amd_vulkan_icd_manifest_paths
+        else:
+            from install_llama_prebuilt import _amd_vulkan_icd_manifest_paths  # type: ignore[no-redef]
+        return list(_amd_vulkan_icd_manifest_paths())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _vulkan_host_state() -> list[str]:
+    state, nodes = [], []
+    files = _vulkan_driver_manifests()
+    if sys.platform == "win32":
+        system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        files.append(os.path.join(system_root, "System32", "vulkan-1.dll"))
+    else:
+        import ctypes
+        try:
+            ctypes.CDLL("libvulkan.so.1")
+            state.append("libvulkan.so.1 found")
+        except OSError:
+            state.append(_NO_VULKAN_LOADER)
+        nodes = glob.glob("/dev/dri/renderD*")
+    for path in files:
+        try:
+            state.append(f"{path} {int(os.stat(path).st_mtime)}")
+        except OSError:
+            state.append(f"{path} missing")
+    state += [f"{n} {'open' if os.access(n, os.R_OK | os.W_OK) else 'closed'}" for n in nodes]
+    return sorted(state)
+
+
+def _vulkan_missing_hint(state: Sequence[str]) -> str:
+    if sys.platform == "win32":
+        fix = "update the AMD graphics driver"
+    elif _NO_VULKAN_LOADER in state or not any(".json " in s for s in state):
+        fix = "install the Vulkan loader and Mesa driver (Ubuntu/Debian: sudo apt install libvulkan1 mesa-vulkan-drivers)"
+    elif any(s.endswith(" closed") for s in state):
+        fix = "give this account access to /dev/dri/renderD* (usually the render group)"
+    elif not any(s.startswith("/dev/dri/") for s in state):
+        fix = "make the GPU's /dev/dri/renderD* available here (in a container: --device /dev/dri)"
+    else:
+        fix = "update the Vulkan driver (Mesa)"
+    return f"{CPU_FALLBACK_LINE}: Vulkan finds no GPU; {fix}, then run unsloth studio update"
 
 
 def detect_accelerator() -> str:
@@ -989,6 +1040,14 @@ def _intact_install(target: Path, record: dict) -> Optional[Path]:
     return server if _cuda_runtime_satisfied(record) else None
 
 
+def _vulkan_fell_back(record: dict) -> bool:
+    return (
+        record.get("accelerator_request") == "auto"
+        and record.get("detected_accelerator") == "vulkan"
+        and record.get("accelerator") == "cpu"
+    )
+
+
 def _record_fits_request(record: dict, requested: str, detected: Optional[str]) -> bool:
     if record.get("accelerator_request") != requested:
         return False
@@ -1005,6 +1064,10 @@ def _record_fits_request(record: dict, requested: str, detected: Optional[str]) 
     ):
         # Retry CUDA: its runtime is here now, or the CPU fallback predates the wheel step.
         return False
+    if _vulkan_fell_back(record):
+        # False: no Vulkan failure was recorded. Absent: the record predates this check.
+        tried = record.get("vulkan_unusable")
+        return tried is False or _vulkan_host_state() in (tried or [])
     return True
 
 
@@ -1210,6 +1273,8 @@ def _refresh_kept_record(
     target: Path, record: dict, requested: str, detected: Optional[str], cuda_bundle_missing: bool
 ) -> None:
     updated = {**record, "accelerator_request": requested, "detected_accelerator": detected}
+    if _vulkan_fell_back(updated):
+        updated["vulkan_unusable"] = record.get("vulkan_unusable") or False
     if (
         record.get("accelerator") == "cpu"
         and not record.get("cuda_runtime_wheels_tried")
@@ -1217,12 +1282,28 @@ def _refresh_kept_record(
     ):
         updated["cuda_runtime_wheels_tried"] = True
         updated["cuda_bundle_missing"] = cuda_bundle_missing
-    if updated == record:
-        return
+    if updated != record:
+        _write_kept_record(target, updated)
+
+
+def _write_kept_record(target: Path, record: dict) -> None:
     try:
-        (target / INSTALL_RECORD).write_text(json.dumps(updated, indent = 2), encoding = "utf-8")
+        (target / INSTALL_RECORD).write_text(json.dumps(record, indent = 2), encoding = "utf-8")
     except OSError:
         pass
+
+
+def _note_vulkan_tried(target: Path, state: list[str]) -> None:
+    """Keeps every state that failed, not the last: ssh and the desktop can differ on one host."""
+    record = read_install_record(target)
+    if record.get("accelerator") != "cpu":
+        return
+    record.update(
+        accelerator_request = "auto",
+        detected_accelerator = "vulkan",
+        vulkan_unusable = [*(record.get("vulkan_unusable") or []), state],
+    )
+    _write_kept_record(target, record)
 
 
 def _linux_cuda_runtime_available(major: Optional[int], *, cufft: bool = True) -> bool:
@@ -1358,21 +1439,26 @@ def install(
             )
     with core.install_lock(core.install_lock_path(target)):
         try:
-            return _install_locked(
+            server = _install_locked(
                 target, accelerator, token, force, release_tag = release_tag, keep_newer = keep_newer
             )
         except NoVulkanDevice as exc:
-            # Forced so the record keeps detected "vulkan" and later runs keep the CPU build.
             print(f"audio.cpp: {exc}; installing the CPU build", flush = True)
-            return _install_locked(
+            state = _vulkan_host_state()
+            _note_vulkan_tried(target, state)
+            server = _install_locked(
                 target,
                 accelerator,
                 token,
-                True,
-                vulkan_unusable = True,
+                force,
+                vulkan_state = state,
                 release_tag = release_tag,
                 keep_newer = keep_newer,
             )
+        record = read_install_record(target)
+        if _vulkan_fell_back(record) and record.get("vulkan_unusable"):
+            print(_vulkan_missing_hint(_vulkan_host_state()), flush = True)
+        return server
 
 
 def _install_locked(
@@ -1380,7 +1466,7 @@ def _install_locked(
     requested: str,
     token: Optional[str],
     force: bool,
-    vulkan_unusable: bool = False,
+    vulkan_state: Optional[list[str]] = None,
     release_tag: Optional[str] = None,
     keep_newer: bool = False,
 ) -> Path:
@@ -1418,7 +1504,7 @@ def _install_locked(
     try:
         accel, repo, release, chosen = resolve_for_request(
             requested,
-            "cpu" if vulkan_unusable else detected,
+            "cpu" if vulkan_state else detected,
             token,
             release_tag,
             # Skip wheels only if a CPU fallback already tried them on a release with a CUDA bundle.
@@ -1597,6 +1683,7 @@ def _install_locked(
             "detected_accelerator": detected,
             "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
             "cuda_bundle_missing": cuda_bundle_missing,
+            "vulkan_unusable": [vulkan_state] if vulkan_state else False,
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),

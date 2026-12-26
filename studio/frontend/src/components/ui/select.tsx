@@ -12,6 +12,7 @@ import {
   ChevronDownStandardIcon,
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
+import { scrollbarRelayoutRef } from "@/lib/scrollbar-relayout";
 import { useSnappedPaddingRef } from "@/lib/snap-padding";
 import { useWindowChromeCollisionPadding } from "@/lib/window-chrome";
 import { cn } from "@/lib/utils";
@@ -147,6 +148,7 @@ function SelectContent({
         {scrollButtons && <SelectScrollUpButton />}
         {/* The Radix viewport scrolls: the surface's scrollbar squares corners, a wrapper blinds Radix. */}
         <SelectPrimitive.Viewport
+          ref={scrollbarRelayoutRef}
           data-position={position}
           // Inline: Firefox lets Radix's scrollbar-width:none rule beat author !important.
           style={{ scrollbarWidth: "thin" }}

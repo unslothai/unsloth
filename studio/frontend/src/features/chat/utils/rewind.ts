@@ -31,6 +31,23 @@ export function isRewindCommand(text: string): boolean {
   return text.trim().toLowerCase() === REWIND_COMMAND;
 }
 
+export function collectHiddenTurnIds(
+  branch: readonly BranchMessage[],
+  userMessageId: string,
+  versions: readonly { message: BranchMessage; parentId: string | null }[],
+): string[] {
+  const shown = new Set(branch.map((message) => message.id));
+  const under = new Set([userMessageId]);
+  const hidden: string[] = [];
+  // Parents come before their children.
+  for (const { message, parentId } of versions) {
+    if (parentId === null || !under.has(parentId)) continue;
+    under.add(message.id);
+    if (message.role === "user" && !shown.has(message.id)) hidden.push(message.id);
+  }
+  return hidden;
+}
+
 export function collectRewindTurnIds(
   branch: readonly BranchMessage[],
   userMessageId: string,

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
-//
-// Replace the JupyterLab loading splash with a spinning Unsloth logo. The stock
-// splash is disabled + locked at build, so this is the only ISplashScreen provider.
+// The stock splash is disabled and locked at build.
 
 import { JupyterFrontEndPlugin } from '@jupyterlab/application';
 import { ISplashScreen } from '@jupyterlab/apputils';

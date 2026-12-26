@@ -385,6 +385,7 @@ async def managed_tool_chat(
             tools = tools,
             model_name = backend.active_model_name,
             full_access = bool(payload.bypass_permissions),
+            user_folder = await api._tools_run_in_user_folder(payload, tools),
         )
         nudge = await api._apply_rag_nudge(nudge, tools, rag_scope = payload.rag_scope)
         if not api._tool_calls_are_disabled(payload):

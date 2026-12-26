@@ -162,10 +162,11 @@ from .import_fixes import fix_transformers_torchao_checkpoint_message
 fix_transformers_torchao_checkpoint_message()
 del fix_transformers_torchao_checkpoint_message
 
-from .import_fixes import patch_peft_lora_only_bias
+from .import_fixes import patch_peft_lora_only_bias, patch_peft_normed_embeddings
 
 patch_peft_lora_only_bias()
-del patch_peft_lora_only_bias
+patch_peft_normed_embeddings()
+del patch_peft_lora_only_bias, patch_peft_normed_embeddings
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:

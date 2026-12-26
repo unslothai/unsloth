@@ -411,13 +411,13 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
 
         _run(go)
     assert got == {
-        "owner": _PNG,
+        "owner": (_PNG, False),
         "other": None,
         "missing": None,
         "unknown": None,
-        "nested": _PNG,
+        "nested": (_PNG, False),
         "escape": None,
-        "slash": _PNG,
+        "slash": (_PNG, False),
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
@@ -436,7 +436,7 @@ def test_switching_peers_mid_chat_keeps_earlier_remote_files_reachable():
                 )
 
         _run(go)
-    assert got["plot"] == _PNG
+    assert got["plot"] == (_PNG, False)
 
 
 def test_one_account_never_evicts_another_accounts_remote_sessions():
@@ -547,7 +547,7 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
 
     async def fetch(*args):
         asked.append(args[2])
-        return b"remote"
+        return b"remote", False
 
     monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
@@ -579,7 +579,7 @@ def test_a_remote_file_is_asked_for_by_the_plain_project_id(monkeypatch, tmp_pat
 
     async def fetch(_http, session_id, *_):
         asked.append(session_id)
-        return b"remote"
+        return b"remote", False
 
     monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))

@@ -174,6 +174,59 @@ test("a typed title over a background image with a footer stays in the browser",
   assert.deepEqual(requests, []);
 });
 
+test("pictures beside a ruled table are not decoded to read the table", async () => {
+  const cell = (x: number, y: number, text: string) => `BT /F1 8 Tf 1 0 0 1 ${x} ${y} Tm (${text}) Tj ET`;
+  const rules = [20, 80, 140].map((x) => `${x} 100 m ${x} 145 l S`).concat([100, 115, 130, 145].map((y) => `20 ${y} m 140 ${y} l S`));
+  const page = {
+    content: [
+      "q 50 0 0 50 145 20 cm /Im1 Do Q",
+      ...rules,
+      "q 50 0 0 50 20 20 cm /Im1 Do Q",
+      ...[cell(24, 134, "Region"), cell(84, 134, "Q1"), cell(24, 119, "North"), cell(24, 104, "South"), cell(84, 104, "75")],
+    ].join("\n"),
+    resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
+  };
+  const file = new File([pdf([page], [FONT, IMAGE])], "report.pdf", { type: "application/pdf" });
+  // pdf.js hands each decoded picture over with this.
+  const { structuredClone: clone } = globalThis;
+  let pictures = 0;
+  globalThis.structuredClone = ((value: { data?: unknown[] }, options) => {
+    if (Array.isArray(value?.data) && value.data.includes("Image")) pictures++;
+    return clone(value, options);
+  }) as typeof clone;
+  try {
+    assert.equal(await extractPdfAttachmentText(file), "## Page 1\n\nRegion\tQ1\nNorth\t\nSouth\t75");
+  } finally {
+    globalThis.structuredClone = clone;
+  }
+  assert.equal(pictures, 0);
+});
+
+test("each page checked for a scan lets go of its pictures before the next is read", async (t) => {
+  const page = (n: number) => ({
+    content: `q 50 0 0 50 75 75 cm /Im1 Do Q BT /F1 8 Tf 10 5 Td (${n}) Tj ET`,
+    resources: "<< /XObject << /Im1 9 0 R >> /Font << /F1 10 0 R >> >>",
+  });
+  const bytes = pdf([page(1), page(2), page(3)], [IMAGE, FONT]);
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(bytes.slice());
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const { getOperatorList, cleanup } = proto;
+  const calls: string[] = [];
+  t.mock.method(proto, "getOperatorList", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`list ${this.pageNumber}`);
+    return getOperatorList.apply(this, args);
+  });
+  t.mock.method(proto, "cleanup", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`free ${this.pageNumber}`);
+    return cleanup.apply(this, args);
+  });
+  const text = await extractPdfAttachmentText(new File([bytes], "photos.pdf", { type: "application/pdf" }));
+  assert.equal(text, "## Page 1\n\n1\n\n## Page 2\n\n2\n\n## Page 3\n\n3");
+  assert.deepEqual(calls, ["list 1", "free 1", "list 2", "free 2", "list 3", "free 3"]);
+});
+
 test("a scan drawn under nested transforms is still read by the server", async () => {
   const requests = serve({ filename: "nested.pdf", text: "Invoice total", truncated: false });
   const nested = {

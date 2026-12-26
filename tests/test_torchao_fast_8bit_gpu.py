@@ -88,7 +88,7 @@ for s in range(40):
                               decay_before = True)
             continue
         K.adam_8bit_blockwise_step(ref[i], gs[i], st["state1"], st["state2"], q1, q2, st["absmax1"], st["absmax2"],
-                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1], decay_before = True)
+                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1], decay_before = True, v_floor = True)
 bitwise = []
 for i in range(4):
     a, b = opt.state[params[i]], states[i]

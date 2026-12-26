@@ -140,6 +140,34 @@ test("projects and skills an older image kept outside the data folder are copied
   ]);
 });
 
+test("models that go with the container get a warning and a volume, not the promise", () => {
+  const texts = en.settings.about.update;
+  const modelVolumes = [
+    "unsloth-models:/workspace/.cache/huggingface/hub",
+    "unsloth-models-2:/srv/my models/hub",
+  ];
+  const docker = { image: "unsloth/unsloth", updater: false, modelVolumes };
+  const lost = unescapeHtml(render({ installSource: "docker", docker }));
+  assert.ok(lost.includes(texts.dockerModelsNotKept));
+  assert.ok(lost.includes(texts.dockerPullAndAddVolume));
+  assert.ok(!lost.includes(texts.dockerPullThenRecreate));
+  assert.ok(!lost.includes(texts.dockerDataNotKept));
+  const options =
+    '-v unsloth-models:/workspace/.cache/huggingface/hub -v "unsloth-models-2:/srv/my models/hub"';
+  assert.deepEqual(commands({ installSource: "docker", docker }), ["docker pull unsloth/unsloth", options]);
+
+  const both = { ...docker, ephemeralHome: "/opt/unsloth-studio" };
+  const all = unescapeHtml(render({ installSource: "docker", docker: both }));
+  assert.ok(all.includes(texts.dockerDataNotKept) && all.includes(texts.dockerModelsNotKept));
+  assert.equal(
+    commands({ installSource: "docker", docker: both }).at(-1),
+    `-v unsloth-studio:/opt/unsloth-studio ${options}`,
+  );
+
+  const kept = render({ installSource: "docker", docker: { ...docker, modelVolumes: [] } });
+  assert.ok(unescapeHtml(kept).includes(texts.dockerPullThenRecreate));
+});
+
 test("the copy fills a new volume and leaves a used one untouched", { skip: process.platform === "win32" }, () => {
   const root = mkdtempSync(join(tmpdir(), "docker-copy-"));
   try {

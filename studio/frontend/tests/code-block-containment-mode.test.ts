@@ -5,17 +5,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  CODE_BLOCK_CONTAINMENT,
   CODE_BLOCK_CONTAINMENT_ATTRIBUTE,
-  CODE_BLOCK_CONTAINMENT_GLOBAL,
   CODE_BLOCK_CONTAINMENT_ON,
   FENCE_HEIGHT_PROPERTY,
   SHIP_DEFAULT,
-  codeBlockContainmentMode,
-  installCodeBlockContainmentWatcher,
-  resolveCodeBlockContainmentMode,
 } from "../src/components/assistant-ui/code-block-containment-mode.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+
+const {
+  global: CODE_BLOCK_CONTAINMENT_GLOBAL,
+  installWatcher: installCodeBlockContainmentWatcher,
+  mode: codeBlockContainmentMode,
+  resolve: resolveCodeBlockContainmentMode,
+} = CODE_BLOCK_CONTAINMENT;
 
 test("an install that has never set the flag gets the ship default", () => {
   assert.equal(SHIP_DEFAULT, "contain");

@@ -36,7 +36,9 @@ The switch beside an app controls whether it is available across chats. The **MC
 **Skills** menus in the composer pick what the current chat uses; ticking an app or skill turns it on.
 Type `@` or `/` in an empty message to search the same list, or `:` and two letters to paste a
 skill's text into the message.
-Choosing one app while none is on starts with that app alone. The project and
+Choosing one app while none is on starts with that app alone. New chats start with the
+choice you made last, except one made in a temporary chat, so an app connected later
+starts unticked once you have picked apps. The project and
 assistant can further restrict the selection. Apps excluded by those settings appear
 as **Outside this chat**.
 

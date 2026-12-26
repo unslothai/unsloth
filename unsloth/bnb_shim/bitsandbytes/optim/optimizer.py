@@ -1654,7 +1654,7 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
         ademamix_8bit_blockwise_torch(
             p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
             state["absmax1"], state["absmax2"], step, lr, beta1, beta2, beta3, alpha, eps,
-            weight_decay,
+            weight_decay, v_floor = _v_floor_of(p),
         )  # fmt: skip
     else:
         ademamix_32bit_torch(

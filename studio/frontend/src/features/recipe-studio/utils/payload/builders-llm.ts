@@ -149,6 +149,7 @@ export function buildLlmMcpProvider(
       command,
       args: (provider.args ?? []).map((value) => value.trim()).filter(Boolean),
       env,
+      ...(provider.imported ? { imported: true } : {}),
     };
   }
   const endpoint = provider.endpoint?.trim() ?? "";

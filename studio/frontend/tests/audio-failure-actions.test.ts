@@ -108,10 +108,14 @@ test("reportAudioFailure keeps the failure with the message it explains, never p
 });
 
 test("generation hooks report failures and the page uses them only for the error on screen", () => {
-  for (const hook of ["speech", "clone", "edit", "convert", "separate"]) {
+  assert.match(
+    readSrc("features/audio/hooks/use-generation-run.ts"),
+    /updateGenerationPhase\("finishing"\);\s*reportAudioFailure\(error\);/,
+  );
+  for (const hook of ["speech", "clone", "edit", "convert", "separate", "music"]) {
     assert.match(
       readSrc(`features/audio/hooks/use-${hook}-generation.ts`),
-      /updateGenerationPhase\("finishing"\);\s*reportAudioFailure\(error\);/,
+      /await runGeneration\(\{[\s\S]*setError: setGenerationError,/,
     );
   }
   const page = readSrc("features/audio/audio-page.tsx");

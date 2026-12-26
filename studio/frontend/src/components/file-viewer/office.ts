@@ -6,6 +6,7 @@ import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflat
 import { savedSystemLanguages } from "../../i18n/system-languages.ts";
 
 import { listNumber } from "../../lib/list-number.ts";
+import { pause } from "./file-text.ts";
 
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
 const MAX_XML_PART_BYTES = 10 * 1024 * 1024;
@@ -118,8 +119,7 @@ function inflateEntry(bytes: Uint8Array, view: DataView, entry: ZipEntry): Uint8
 
 type Reader = ((names: Iterable<string>, limit?: number) => Unzipped) & {
   size: (name: string) => number | undefined;
-  head: (name: string, max: number) => Uint8Array | undefined;
-  open: (name: string, max: number) => Growing | undefined;
+  open: (name: string, max: number, whole?: boolean) => Growing | undefined;
 };
 
 function archive(bytes: Uint8Array): Reader {
@@ -146,15 +146,12 @@ function archive(bytes: Uint8Array): Reader {
       }
       return sizes.get(name);
     };
-    const head = (name: string, max: number) => {
-      if ((size(name) ?? 0) > max) throw new Error("File is too large to preview.");
-      return read([name])[name];
-    };
     const open = (name: string, max: number): Growing | undefined => {
-      const data = head(name, max);
+      if ((size(name) ?? 0) > max) throw new Error("File is too large to preview.");
+      const data = read([name])[name];
       return data && { data, done: true, grow() {} };
     };
-    return Object.assign(read, { size, head, open });
+    return Object.assign(read, { size, open });
   }
   const read = (names: Iterable<string>, limit = Infinity) => {
     const files: Unzipped = {};
@@ -166,18 +163,15 @@ function archive(bytes: Uint8Array): Reader {
     }
     return files;
   };
-  const open = (name: string, max: number) => {
+  // `whole` counts all of a part against the limit, however little is unpacked. A stored part's declared size may be false.
+  const open = (name: string, max: number, whole = false) => {
     const entry = index.get(name);
-    return entry && growing(bytes, view, entry, max, charge);
+    if (!entry || !whole) return entry && growing(bytes, view, entry, max, charge);
+    const size = Math.min(entry.method ? entry.originalSize : entry.size, max);
+    charge(size);
+    return growing(bytes, view, entry, size, () => {});
   };
-  const head = (name: string, max: number) => {
-    const entry = index.get(name);
-    if (!entry || entry.originalSize <= max) return read([name])[name];
-    const part = growing(bytes, view, entry, max, charge);
-    while (!part.done) part.grow();
-    return part.data;
-  };
-  return Object.assign(read, { size: (name: string) => index.get(name)?.originalSize, head, open });
+  return Object.assign(read, { size: (name: string) => index.get(name)?.originalSize, open });
 }
 
 export interface Growing {
@@ -195,10 +189,10 @@ function growing(bytes: Uint8Array, view: DataView, entry: ZipEntry, max: number
   if (entry.method === 0) {
     const whole = data.slice(0, max);
     charge(whole.length);
-    return { data: whole, done: true, cut: data.length > max, grow() {} };
+    return { data: whole, done: true, cut: data.length > max || data.length < entry.originalSize, grow() {} };
   }
   if (entry.method !== 8) throw new Error(`Unsupported ZIP compression method ${entry.method}.`);
-  let buffer = new Uint8Array(Math.min(max, 1 << 20));
+  let buffer = new Uint8Array(Math.min(max, entry.originalSize));
   let length = 0;
   let from = 0;
   const inflater = new Inflate((chunk) => {
@@ -887,17 +881,22 @@ const openTag = (name: string) => new RegExp(`<(?:[\\w.-]+:)?${name}(?=[\\s/>])(
 const closeTag = (name: string) => new RegExp(`</(?:[\\w.-]+:)?${name}\\s*>`, "g");
 
 function* elements(text: string, open: RegExp, close: RegExp): Generator<[string, string]> {
-  open.lastIndex = 0;
-  for (let match = open.exec(text); match; match = open.exec(text)) {
+  let at = 0;
+  for (;;) {
+    // Set each time: another file may be read with the same expressions in between.
+    open.lastIndex = at;
+    const match = open.exec(text);
+    if (!match) return;
+    at = open.lastIndex;
     if (match[2]) {
       yield [match[1]!, ""];
       continue;
     }
-    close.lastIndex = open.lastIndex;
+    close.lastIndex = at;
     const end = close.exec(text);
     if (!end) return;
-    const inner = text.slice(open.lastIndex, end.index);
-    open.lastIndex = close.lastIndex;
+    const inner = text.slice(at, end.index);
+    at = close.lastIndex;
     yield [match[1]!, inner];
   }
 }
@@ -913,6 +912,7 @@ const FORMULA = /<(?:[\w.-]+:)?f(?=[\s/>])([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]
 const PHONETIC = /<(?:[\w.-]+:)?rPh(?=[\s/>])[^>]*?(?:\/>|>[\s\S]*?<\/(?:[\w.-]+:)?rPh\s*>)/g;
 const TEXT_RUN = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([\s\S]*?)(?:<\/(?:[\w.-]+:)?t\s*>|$)/g;
 const SHEET_DATA = /<(?:[\w.-]+:)?sheetData[\s/>]/;
+const SHEET_DATA_END = /<\/(?:[\w.-]+:)?sheetData\s*>|<(?:[\w.-]+:)?sheetData\s*\/>/;
 
 const MARKUP = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->/g;
 
@@ -953,7 +953,19 @@ function numberWidth(text: string): number {
 const MAX_CELL_TEXT = 32_767;
 const MAX_CELL_BYTES = MAX_CELL_TEXT * 10;
 
-function readSheet(
+const SLICE_MS = 30;
+
+/** Awaited between two pieces of work, lets the page draw and take input once a slice is used up. */
+function slices(signal?: AbortSignal): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < SLICE_MS) return;
+    if (!(await pause(signal))) throw signal!.reason;
+    since = performance.now();
+  };
+}
+
+async function readSheet(
   text: string,
   name: string,
   string: (index: number) => string,
@@ -963,7 +975,8 @@ function readSheet(
   limits: SheetLimits,
   keepHidden: boolean,
   signs: Signs,
-): Sheet {
+  slice: () => Promise<void>,
+): Promise<Sheet> {
   const rows: (SheetCell | undefined)[][] = [];
   const widths: (number | undefined)[] = [];
   const hidden = { rows: new Set<number>(), columns: new Set<number>() };
@@ -987,6 +1000,7 @@ function readSheet(
   let truncated = false;
   let nextRow = 0;
   for (const [rowAttrs, rowBody] of elements(data, ROW_OPEN, ROW_CLOSE)) {
+    await slice();
     const r = Number(attribute(rowAttrs, "r") ?? nextRow + 1) - 1;
     nextRow = r + 1;
     if (r >= limits.rows || budget.cells <= 0) {
@@ -1049,19 +1063,33 @@ function readSheet(
 const SHEET_CUT_BYTES = 1024 * 1024;
 const MAX_SHEET_XML_BYTES = 64 * 1024 * 1024;
 
-const SHEET_DATA_CLOSE = Array.from("sheetData>", (char) => char.charCodeAt(0));
+const SHEET_DATA_NAME = Array.from("sheetData", (char) => char.charCodeAt(0));
 
-function rowsEnd(bytes: Uint8Array, rows: number): { end: number; capped: boolean; closed?: number } {
+/** Where the last of `rows` rows ends, or where the sheet's data closes before it. Unpacks no more than that takes. */
+async function rowsEnd(part: Growing, from: number, rows: number, unpack: () => Promise<void>): Promise<{ end: number; closed?: number }> {
   let count = 0;
-  let last = -1;
-  for (let i = bytes.indexOf(0x3c); i !== -1; i = bytes.indexOf(0x3c, i + 1)) {
-    if (i > MAX_SHEET_XML_BYTES) return { end: last, capped: true };
-    const skipped = skipMarkup(bytes, i);
-    if (skipped === -1) break;
+  for (let i = from; ; i++) {
+    const length = part.data.length;
+    i = part.data.indexOf(0x3c, i);
+    // The tag may go on past what is unpacked so far.
+    if (!part.done && (i === -1 || i + 64 > length)) {
+      await unpack();
+      i = (i === -1 ? length : i) - 1;
+      continue;
+    }
+    if (i === -1) break;
+    const skipped = skipMarkup(part.data, i);
+    if (skipped === -1) {
+      if (part.done) break;
+      while (!part.done) await unpack();
+      i--;
+      continue;
+    }
     if (skipped !== i) {
       i = skipped;
       continue;
     }
+    const bytes = part.data;
     if (bytes[i + 1] !== 0x2f) continue;
     let name = i + 2;
     for (let j = name; j < i + 40 && bytes[j] !== 0x3e; j++) {
@@ -1071,27 +1099,33 @@ function rowsEnd(bytes: Uint8Array, rows: number): { end: number; capped: boolea
       }
     }
     if (bytes[name] === 0x72 && bytes[name + 1] === 0x6f && bytes[name + 2] === 0x77 && bytes[name + 3] === 0x3e) {
-      last = name + 4;
-      if (++count === rows) return { end: last, capped: false };
-    } else if (SHEET_DATA_CLOSE.every((byte, n) => bytes[name + n] === byte)) {
-      return { end: -1, capped: false, closed: name + SHEET_DATA_CLOSE.length };
+      if (++count === rows) return { end: name + 4 };
+    } else if (SHEET_DATA_NAME.every((byte, n) => bytes[name + n] === byte)) {
+      return { end: -1, closed: name + SHEET_DATA_NAME.length };
     }
   }
-  return { end: -1, capped: false };
+  return { end: -1 };
 }
 
-function sheetText(bytes: Uint8Array, rows: number, whole = true): { text: string; cut: boolean } {
-  if (bytes.length <= SHEET_CUT_BYTES) return { text: strFromU8(bytes), cut: false };
-  const { end, capped, closed } = rowsEnd(bytes, rows);
-  if (closed !== undefined) return { text: strFromU8(bytes.subarray(0, closed)), cut: false };
-  if (end === -1) {
-    return bytes.length > MAX_SHEET_XML_BYTES || capped
-      ? { text: strFromU8(bytes.subarray(0, MAX_SHEET_XML_BYTES)), cut: true }
-      : { text: strFromU8(bytes), cut: false };
-  }
-  const next = rowsEnd(bytes.subarray(end), 1);
-  const more = capped || next.end !== -1 || (!whole && next.closed === undefined);
-  return { text: strFromU8(bytes.subarray(0, end)), cut: more };
+async function sheetText(part: Growing, rows: number, slice: () => Promise<void>): Promise<{ text: string; cut: boolean }> {
+  const unpack = () => {
+    part.grow();
+    return slice();
+  };
+  while (!part.done && part.data.length <= SHEET_CUT_BYTES) await unpack();
+  const text = (end: number) => strFromU8(part.data.subarray(0, end));
+  // A sheet whose data never closes lost its end to a wrong size or a broken writer.
+  const all = () => {
+    const kept = text(MAX_SHEET_XML_BYTES);
+    const cut = part.data.length > MAX_SHEET_XML_BYTES || (!SHEET_DATA_END.test(kept) && (part.cut || SHEET_DATA.test(kept)));
+    return { text: kept, cut };
+  };
+  if (part.data.length <= SHEET_CUT_BYTES) return all();
+  const { end, closed } = await rowsEnd(part, 0, rows, unpack);
+  if (closed !== undefined) return { text: text(closed), cut: false };
+  if (end === -1) return all();
+  const next = await rowsEnd(part, end, 1, unpack);
+  return { text: text(end), cut: next.closed === undefined };
 }
 
 const CDATA_END = [0x5d, 0x5d, 0x3e]; // ]]>
@@ -1209,11 +1243,12 @@ function styleSections(bytes: Uint8Array | undefined): { doc: Document | null; c
   return { doc: parseXml(`${open}${parts.join("")}</${prefix}styleSheet>`), cut };
 }
 
-export function readXlsx(
+export async function readXlsx(
   bytes: Uint8Array,
   limits: SheetLimits = FULL_SHEET_LIMITS,
-  { keepHidden = false } = {},
-): Sheet[] {
+  { keepHidden = false, signal }: { keepHidden?: boolean; signal?: AbortSignal } = {},
+): Promise<Sheet[]> {
+  const slice = slices(signal);
   const read = archive(bytes);
   const main = mainPart(read, "xl/workbook.xml");
   if ((read.size(main) ?? 0) > MAX_XML_PART_BYTES) throw new Error("File is too large to preview.");
@@ -1264,12 +1299,11 @@ export function readXlsx(
       break;
     }
     const path = paths.get(relId(sheet, "id") ?? "");
-    const part = path ? read.head(path, MAX_SHEET_XML_BYTES + 1) : undefined;
+    const part = path ? read.open(path, MAX_SHEET_XML_BYTES + 1, true) : undefined;
     if (!part) continue;
-    const whole = part.length <= MAX_SHEET_XML_BYTES;
-    const { text, cut } = sheetText(part, Math.min(limits.rows, budget.cells), whole);
+    const { text, cut } = await sheetText(part, Math.min(limits.rows, budget.cells), slice);
     missed = false;
-    const parsed = readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden, signs);
+    const parsed = await readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden, signs, slice);
     if (cut || missed) parsed.truncated = true;
     sheets.push(parsed);
   }

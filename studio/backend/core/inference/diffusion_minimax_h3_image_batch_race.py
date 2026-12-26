@@ -109,6 +109,8 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
             for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
         ):
             i8 += "#pg"
+        if getattr(pipe, "_unsloth_h3_split_card", None) is not None:
+            i8 += "#two_cards"
     except Exception:  # noqa: BLE001
         pass
     return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}{i8}"

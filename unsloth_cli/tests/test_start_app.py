@@ -286,6 +286,38 @@ def test_app_refuses_a_remote_server_without_an_explicit_key(studio, monkeypatch
     assert not (studio["home"] / ".codex").exists()
 
 
+def test_app_never_sends_its_saved_key_to_an_unverified_server(studio, monkeypatch, tmp_path):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising = False)
+    monkeypatch.setattr(start, "_opencode_command", lambda *_: ("opencode", False))
+    sent, http_json = [], start._http_json
+
+    def recorded(method, url, token, *args, **kwargs):
+        sent.append(token)
+        return http_json(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", recorded)
+    config = studio["home"] / ".config" / "opencode" / "opencode.json"
+    for _ in range(2):
+        assert CliRunner().invoke(start.start_app, ["opencode", "--app"]).exit_code == 0
+    assert studio["minted"] == 1 and APP_KEY in sent
+    before = config.read_text()
+
+    # A key the user passed with --api-key gets this far without the identity check.
+    cache = tmp_path / "agent_api_key.json"
+    cache.write_text(json.dumps({"servers": {BASE: {"saved": [CLI_KEY], "minted": []}}}))
+    monkeypatch.setattr(start, "verify_studio_identity", lambda base: False)
+    sent.clear()
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app"])
+
+    assert set(sent) == {CLI_KEY}
+    assert result.exit_code == 1 and "--api-key" in result.output
+    assert config.read_text() == before
+
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app", "--api-key", CLI_KEY])
+    assert result.exit_code == 0, result.output
+    assert APP_KEY not in sent
+
+
 def test_codex_app_never_revokes_an_explicit_key(studio, monkeypatch):
     monkeypatch.setattr(start, "find_studio_server", lambda: "http://10.0.0.5:8888")
     config = studio["home"] / ".codex" / "config.toml"

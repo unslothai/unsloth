@@ -2979,18 +2979,19 @@ class TestSandboxEnvIsolation:
     def test_the_scratch_dir_does_not_spend_a_path_segment(self, tmp_path):
         """Scratch dir adds no path segment, so a deeper result still gets an artifact card."""
         from core.inference.tools import (
+            _MAX_SANDBOX_PATH_SEGMENTS,
             _SANDBOX_TEMP_DIRNAME,
             _sandbox_temp_dir,
             _snapshot_workdir_files,
         )
 
+        folders = "/".join("abcdefghijklmnopqrstuvwxyz"[: _MAX_SANDBOX_PATH_SEGMENTS - 1])
         scratch = Path(_sandbox_temp_dir(str(tmp_path)))
-        (scratch / "a/b/c").mkdir(parents = True)
-        (scratch / "a/b/c/result.csv").write_bytes(b"x")
-        (scratch / "a/b/c/d").mkdir()
-        (scratch / "a/b/c/d/toodeep.csv").write_bytes(b"x")
+        (scratch / folders / "more").mkdir(parents = True)
+        (scratch / folders / "result.csv").write_bytes(b"x")
+        (scratch / folders / "more/toodeep.csv").write_bytes(b"x")
         assert sorted(_snapshot_workdir_files(str(tmp_path))) == [
-            f"{_SANDBOX_TEMP_DIRNAME}/a/b/c/result.csv"
+            f"{_SANDBOX_TEMP_DIRNAME}/{folders}/result.csv"
         ]
 
     def test_scratch_files_are_still_offered_as_artifacts(self, tmp_path):

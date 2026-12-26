@@ -1,6 +1,4 @@
-# Prebuilt int8 GEMM for Unsloth Studio's INT8 ConvRot diffusion path (studio/native_kernels/int8_gemm).
-# C ABI + static cudart: one py3-none wheel per platform for every torch and CUDA 12/13 driver (built with 12.8).
-# Dispatch only; `publish: false` builds, tests and signs; publishing shares prebuilt-cuda-wheels.yml's tag.
+# `publish: false` still builds, tests and signs.
 name: Prebuilt int8 GEMM
 
 on:
@@ -102,8 +100,7 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') {
             throw "CUDA installer signature: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
-          # 12.8 subpackage names (NVIDIA's 12.8 Windows guide): nvcc carries cicc and the crt headers;
-          # separate nvvm / crt subpackages only exist from 13.0, and an unknown name fails the install.
+          # Separate nvvm / crt subpackages only exist from 13.0; an unknown name fails the install.
           $packages = @('nvcc', 'cudart', 'thrust') | ForEach-Object { "${_}_12.8" }
           $process = Start-Process -FilePath $installer -ArgumentList (@('-s') + $packages + @('-n')) -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "CUDA installer exited $($process.ExitCode)" }

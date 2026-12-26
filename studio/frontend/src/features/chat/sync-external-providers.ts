@@ -31,16 +31,12 @@ import {
 } from "./model-catalog";
 import { learnModelDisplayNames } from "./model-display-names";
 import {
-  normalizeAutoCompactPercent,
-  normalizeAutoCompactPercentByModel,
-  normalizeCompactionMode,
-} from "./utils/auto-compaction";
-import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_BACKEND_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
-  connectionApiFields,
+  parseServerTime,
+  savedConnectionFields,
   type ExternalProviderConfig,
   extraHeadersFromSaved,
   getExternalProviderApiKey,
@@ -324,12 +320,6 @@ export async function syncExternalProvidersFromBackend(
         registryRows,
         existing?.providerType,
       );
-      const createdAt = Number.isFinite(Date.parse(config.created_at))
-        ? Date.parse(config.created_at)
-        : Date.now();
-      const updatedAt = Number.isFinite(Date.parse(config.updated_at))
-        ? Date.parse(config.updated_at)
-        : Date.now();
       const registryEntry =
         registryRows.find((entry) => entry.provider_type === uiProviderType) ??
         registryRows.find((entry) => entry.provider_type === config.provider_type);
@@ -384,36 +374,17 @@ export async function syncExternalProvidersFromBackend(
       const synced: ExternalProviderConfig = {
         id: config.id,
         providerType: uiProviderType,
-        // Only the stored type decides what the backend accepts.
-        backendProviderType: config.provider_type,
-        name: config.display_name,
-        baseUrl: config.base_url ?? "",
-        ...connectionApiFields(config.api_type),
+        ...savedConnectionFields(config),
         models: resolvedModels,
         availableModels: resolvedAvailableModels,
         manualModels: config.manual_models ?? [],
-        maxOutputTokens: config.max_output_tokens ?? undefined,
-        autoCompactTokens: config.auto_compact_tokens ?? undefined,
-        firstTokenTimeoutMinutes: config.first_token_timeout_minutes ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          config.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(config.compaction_mode),
         extraHeaders: extraHeadersFromSaved(config.extra_headers),
         reasoningConfig:
           config.provider_type === "custom" &&
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
-        requestUsage:
-          config.provider_type === "custom" ? config.request_usage === true : undefined,
-        remoteToolsOnly: config.remote_tools_only === true,
-
-        hasApiKey: config.has_api_key,
-        shared: config.shared === true,
         sharedByOwner: config.shared_by_owner === true,
-
         authKind: config.auth_kind,
         authStatus: config.auth_status,
         enablePromptCaching: supportsProviderPromptCaching(uiProviderType)
@@ -422,8 +393,7 @@ export async function syncExternalProvidersFromBackend(
         isReasoningModel: supportsProviderReasoningToggle(uiProviderType)
           ? existing?.isReasoningModel === true
           : undefined,
-        createdAt: existing?.createdAt ?? createdAt,
-        updatedAt,
+        createdAt: existing?.createdAt ?? parseServerTime(config.created_at),
       };
       return mergeLocalProviderOptions(existing, synced);
     });

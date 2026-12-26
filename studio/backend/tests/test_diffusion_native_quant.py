@@ -360,9 +360,10 @@ def test_the_shared_selector_is_untouched_on_rocm(rocm):
 def test_native_layer_reconstructs_the_weight(scheme, bound):
     torch.manual_seed(0)
     lin = torch.nn.Linear(256, 512).to(torch.bfloat16)
-    err = nq.native_weight_error(lin, scheme)
-    assert err is not None and err < bound
     layer = nq.native_linear_class()(lin, scheme)
+    weight = lin.weight.detach().float()
+    err = (layer.dequantized_weight(torch.float32) - weight).norm() / weight.norm()
+    assert err.item() < bound
     assert layer.weight_q.dtype == (torch.int8 if scheme == "int8" else torch.uint8)
     assert layer.weight_scale.dtype == torch.int32 and layer.weight_scale.shape == (512,)
     assert layer.weight_q.element_size() == 1

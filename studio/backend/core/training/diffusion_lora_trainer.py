@@ -369,6 +369,9 @@ def run_diffusion_lora_training(
         return True
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
     precision = cfg.mixed_precision if device == "cuda" else "no"
     if precision == "bf16" and device == "cuda" and not native_bf16_supported():
         # is_bf16_supported() also counts emulated bf16.

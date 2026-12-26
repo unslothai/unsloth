@@ -529,6 +529,7 @@ test("an empty server GPU list does not clear a local pin", () => {
   );
 });
 
+// Mirrors tests/test_model_override_schema_compatibility.py::OVERRIDE_KEY_FOLDS.
 const OVERRIDE_KEY_FOLDS: [string, string, boolean][] = [
   ["C:\\models\\Foo.gguf", "c:/models/foo.gguf", true],
   ["C:\\models\\Foo.gguf", "C:\\models\\Foo.gguf\\", true],

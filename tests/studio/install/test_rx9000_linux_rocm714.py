@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""RX 9000 on Linux gets torch 2.11 for ROCm 7.14 from AMD's multi-arch index; every other card and choice stays."""
 
 import importlib.util
 import re
@@ -37,7 +36,6 @@ def _route(
     skip = "false",
     mirror = "",
 ):
-    """The route's own lines of install.sh, then what the rest of the script reads from the URL."""
     block = re.search(r'^_RX9000_INDEX_URL=""\n.*?^fi\n', INSTALL_SH, re.M | re.S)[0]
     script = "\n".join(
         [
@@ -167,8 +165,6 @@ def test_studio_leaves_the_rest(linux, monkeypatch):
     ],
 )
 def test_the_new_build_counts_as_the_rx_9000_family(linux, monkeypatch, requires, packs, family):
-    """So an update keeps it, and a card of another family still gets its own wheels."""
-
     # `gfx12-0` holds what both chips share.
     names = [f"amd-torch-device-{gfx}" for gfx in (*packs, "gfx12-0")]
     dists = [SimpleNamespace(metadata = {"Name": name}) for name in ("torch", *names)]

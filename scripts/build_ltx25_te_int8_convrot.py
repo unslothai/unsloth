@@ -58,7 +58,6 @@ def build(
     venv_dir: Optional[str] = None,
     hf_token: Optional[str] = None,
 ) -> dict:
-    """Load ``repo``'s encoder the worker's way, quantized, and write it to ``out``; its size, sha256 and counts."""
     sys.path.insert(0, str(BACKEND))
     sys.path.insert(0, str(ROOT / "scripts"))
     from core.inference import video_ltx25_te_worker as worker
@@ -129,7 +128,7 @@ def build(
         UNSLOTH_METADATA_KEY: json.dumps(metadata, sort_keys = True),
         "tensor_names": json.dumps(names),
     }
-    # Plain tensors only, so the shared reader (prequant_safetensors.load_plain_prequant_safetensors) accepts it.
+    # Plain tensors only, so load_plain_prequant_safetensors accepts it.
     header.update({name: json.dumps({"_type": "Tensor"}) for name in names})
     out.parent.mkdir(parents = True, exist_ok = True)
     tmp = out.with_name(out.name + ".tmp")
@@ -149,7 +148,7 @@ def build(
 
 
 def _available_device(torch, device: str) -> str:
-    """``device`` when its backend is usable here, else ``cpu``: the worker moves a resident build onto the device."""
+    """The worker moves a resident build onto the device, so an unusable device falls back to cpu."""
     kind = torch.device(device).type
     backend = getattr(torch, kind, None) if kind in ("cuda", "xpu") else None
     if backend is None:
@@ -162,7 +161,6 @@ def _available_device(torch, device: str) -> str:
 
 
 def _head_is_tied(state: dict) -> bool:
-    """Whether ``lm_head.weight`` is the same storage as another tensor in ``state`` (the input embedding)."""
     head = state.get("lm_head.weight")
     if head is None:
         return False

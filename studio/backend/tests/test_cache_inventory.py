@@ -59,6 +59,7 @@ def isolated_caches(tmp_path, monkeypatch):
         ("CUDA_CACHE_PATH", "cuda"),
         ("NUMBA_CACHE_DIR", "numba"),
         ("VLLM_CACHE_ROOT", "vllm"),
+        ("UNSLOTH_FP8_CACHE_DIR", "fp8"),
         ("npm_config_cache", "npm"),
         ("BUN_INSTALL_CACHE_DIR", "bun"),
     ):
@@ -98,6 +99,23 @@ def test_hardlinked_blobs_are_counted_once(tmp_path, isolated_caches):
     os.link(blob, root / "snapshots" / "model.bin")
     entry = describe_cache(definition_for("uv"))
     assert entry["size_bytes"] == 500
+
+
+def test_fp8_copies_are_listed_and_cleared_except_those_in_use(tmp_path, isolated_caches):
+    copies = cache_inventory._fp8_copies()
+    root = cache_inventory._fp8_copy_dirs()[0]
+    assert root.parent == tmp_path / "fp8"
+    used, idle = root / "m-fp8-row-1", root / "n-fp8-row-2"
+    for folder in (used, idle):
+        _write(folder / "pytorch_model.bin", "w" * 100)
+    entry = describe_cache(definition_for("unsloth_fp8"))
+    assert entry["size_bytes"] == 200 and entry["purgeable"] is True and entry["group"] == "models"
+    assert copies.hold(str(used))
+    result = cache_inventory.purge_cache("unsloth_fp8")
+    assert used.is_dir() and not idle.exists()
+    assert result["freed_bytes"] == 100 and used.name in result["errors"][0]
+    copies._HELD.pop(str(used)).close()
+    assert cache_inventory.purge_cache("unsloth_fp8")["errors"] == [] and not used.exists()
 
 
 def test_an_absent_cache_reports_no_paths(tmp_path, isolated_caches):

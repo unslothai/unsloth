@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Fails when npm's `latest` MXC is not Studio's primary pin (studio/backend/core/inference/mxc_runtime.py):
-# that needs a reviewed pin bump, not a re-run. Schedule + manual only, so an npm outage never fails a PR.
+# A failure means npm's latest MXC differs from Studio's pin: review and bump it. Never runs on PRs.
 
 name: MXC pin network check
 

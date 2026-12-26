@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Allocated CUDA memory must stay flat over a LoRA SFT run. Open a failure's snapshot at https://pytorch.org/memory_viz."""
+
 import json
 import os
 import subprocess

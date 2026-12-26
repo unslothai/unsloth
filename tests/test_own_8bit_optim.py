@@ -14,6 +14,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATH = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 class _Kernels:
     def __init__(self, fail = None):
         self.calls = []

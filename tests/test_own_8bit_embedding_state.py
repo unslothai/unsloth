@@ -18,6 +18,13 @@ OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _load_own():
     spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_embedding_test", OWN)
     own = importlib.util.module_from_spec(spec)

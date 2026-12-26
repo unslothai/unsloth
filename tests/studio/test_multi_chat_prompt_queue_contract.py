@@ -135,9 +135,10 @@ def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
         "function ActiveThreadSync(",
     )
     assert "requestPromptQueueStop" not in saved_switch
-    assert "requestTemporaryPromptQueueStop()" in saved_switch
+    # Back can still open the temporary chat, so only another new chat abandons its queue.
+    assert "requestTemporaryPromptQueueStop()" not in saved_switch
     assert "switchToThread(threadId)" in saved_switch
-    assert "requestTemporaryPromptQueueStop()" in temporary_switch
+    assert "if (!returningToOwnChat) requestTemporaryPromptQueueStop()" in temporary_switch
     assert "switchToNewThread()" in temporary_switch
 
     temporary_toggle = _between(

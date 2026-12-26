@@ -1329,6 +1329,13 @@ _MAX_COMPLETE_LISTING = 50_000
 _HUB_MODEL_INFO_TIMEOUT = 15.0
 # Longer retries because identical 15s reads never pass on a slow link (#11551).
 _GGUF_LISTING_TIMEOUTS = (_HUB_MODEL_INFO_TIMEOUT, 30.0, 60.0)
+_HUB_SILENT_S = 60.0
+_hub_silent_since: Dict[str, float] = {}
+
+
+def _hub_was_silent(repo_id: str) -> bool:
+    since = _hub_silent_since.get(repo_id)
+    return since is not None and time.monotonic() - since < _HUB_SILENT_S
 
 
 @_contextlib.contextmanager
@@ -1442,9 +1449,11 @@ def _hub_model_info_slow_link(
     """Retries with a longer bound only after a timeout."""
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
         try:
-            return _hub_model_info(
+            info = _hub_model_info(
                 repo_id, hf_token, files_metadata = files_metadata, timeout = timeout
             )
+            _hub_silent_since.pop(repo_id, None)
+            return info
         except Exception as e:
             if attempt == len(_GGUF_LISTING_TIMEOUTS) - 1 or not _is_timeout_error(e):
                 raise
@@ -3294,6 +3303,10 @@ def list_gguf_variants(
     if hf_env_offline():
         cached = _list_gguf_variants_from_hf_cache(repo_id)
         return cached if cached is not None else ([], False)
+    if _hub_was_silent(repo_id):
+        cached = _list_gguf_variants_from_hf_cache(repo_id)
+        if cached is not None:
+            return cached
 
     try:
         info = _hub_model_info_slow_link(repo_id, hf_token, files_metadata = True)
@@ -3748,6 +3761,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
     """Retries transient Hub failures: a silent None would send a GGUF-only repo down the MLX path."""
     if hf_env_offline():
         return _detect_gguf_from_hf_cache(repo_id)
+    if _hub_was_silent(repo_id) and (cached := _detect_gguf_from_hf_cache(repo_id)) is not None:
+        return cached
 
     last_err: Optional[Exception] = None
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
@@ -3786,6 +3801,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
 
     cached = _detect_gguf_from_hf_cache(repo_id)
     if cached is not None:
+        if last_err is not None and _is_timeout_error(last_err):
+            _hub_silent_since[repo_id] = time.monotonic()
         logger.warning(
             "HF API unreachable for '%s' (%s); using local cache to detect GGUF.",
             repo_id,

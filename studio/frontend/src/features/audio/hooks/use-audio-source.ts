@@ -13,14 +13,15 @@ import { loadUploadLimitSettings } from "@/features/settings";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AudioApiError, fetchAudioBlob, uploadAudioInput } from "../api";
+import { AudioApiError, fetchAudioPeaks, uploadAudioInput } from "../api";
+import { AudioPlaybackLinks } from "../audio-playback-links";
 import {
   AUDIO_INPUT_MAX_BYTES,
   type AudioSourceSelection,
   selectionExpired,
-  sourceFileUrl,
 } from "../audio-run-request";
-import { decodePeaks } from "../components/waveform-decode";
+import { type DecodedAudio, decodePeaks } from "../components/waveform-decode";
+import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   INITIAL_AUDIO_SOURCE_STATE,
   audioFileProblem,
@@ -32,32 +33,6 @@ import {
 // A long reference take is still usable: the server keeps its first 30 s.
 const DEFAULT_RECORD_MAX_SECONDS = 5 * 60;
 const RECORDING_CHUNK_MS = 1000;
-
-// Some containers decode in a media element but not in Web Audio.
-async function readSource(
-  blob: Blob,
-): Promise<{ peaks: number[] | null; durationS: number | null }> {
-  const decoded = await decodePeaks(blob);
-  return decoded.durationS === null
-    ? { peaks: null, durationS: await mediaDuration(blob) }
-    : decoded;
-}
-
-function mediaDuration(blob: Blob): Promise<number | null> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio();
-    const done = (value: number | null) => {
-      URL.revokeObjectURL(url);
-      resolve(value);
-    };
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () =>
-      done(Number.isFinite(audio.duration) ? audio.duration : null);
-    audio.onerror = () => done(null);
-    audio.src = url;
-  });
-}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -112,18 +87,17 @@ export function useAudioSource({
   const acquiring = useRef(false);
   const acquisition = useRef(0);
   const objectUrl = useRef<string | null>(null);
-  const setObjectUrl = useCallback((blob: Blob | null) => {
+  const links = useRef(new AudioPlaybackLinks());
+  const setObjectUrl = useCallback((url: string | null) => {
     if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-    objectUrl.current = blob ? URL.createObjectURL(blob) : null;
-    return objectUrl.current;
+    objectUrl.current = url;
   }, []);
 
-  const drawBlob = useCallback(
-    async (key: string, blob: Blob) => {
-      const url = setObjectUrl(blob);
+  const draw = useCallback(
+    async (key: string, url: string, decode: () => Promise<DecodedAudio>) => {
+      setObjectUrl(url);
       dispatch({ type: "preview", key, peaks: null, durationS: null, url });
-      const { peaks, durationS } = await readSource(blob);
-      dispatch({ type: "preview", key, peaks, durationS, url });
+      dispatch({ type: "preview", key, ...(await decode()), url: null });
     },
     [setObjectUrl],
   );
@@ -159,11 +133,14 @@ export function useAudioSource({
     loadAbort.current = controller;
     // Don't abort in this cleanup: load-start changes deps.
     dispatch({ type: "load-start", key: valueKey });
-    fetchAudioBlob(sourceFileUrl(value), controller.signal)
-      .then(async (blob) => {
-        if (controller.signal.aborted) return;
+    openSourceAudio(value, links.current, controller.signal)
+      .then(async ({ url, decode }) => {
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(url);
+          return;
+        }
         dispatch({ type: "load-done" });
-        await drawBlob(valueKey, blob);
+        await draw(valueKey, url, decode);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -184,8 +161,26 @@ export function useAudioSource({
         // The server still has the audio, so the run can go ahead.
         dispatch({ type: "load-done" });
       });
-  }, [value, valueKey, previewKey, phase, drawBlob]);
+  }, [value, valueKey, previewKey, phase, draw]);
   useEffect(() => () => loadAbort.current?.abort(), [valueKey]);
+
+  const previewUrl = state.preview.url;
+  const renewLink = useCallback(() => {
+    if (!(value && valueKey && previewUrl)) return;
+    const renewed = renewSourceLink(value, links.current, previewUrl);
+    if (!renewed) return;
+    // Unmount first: a link signed in the same second is the same URL, which would not reload.
+    dispatch({ type: "link", key: valueKey, url: null });
+    renewed.then(
+      (url) => dispatch({ type: "link", key: valueKey, url }),
+      (error: unknown) => {
+        const gone = error instanceof AudioApiError && error.status === 404;
+        if (gone && value.kind === "input" && seenKey.current === valueKey)
+          dispatch({ type: "expire" });
+        else dispatch({ type: "link", key: valueKey, url: previewUrl });
+      },
+    );
+  }, [value, valueKey, previewUrl]);
 
   useEffect(() => {
     if (
@@ -230,13 +225,16 @@ export function useAudioSource({
       dispatch({ type: "upload-start", name: fileName, key: localKey });
       // A run must not quietly use the replaced file.
       onChangeRef.current(null);
-      void drawBlob(localKey, file);
+      const upload = uploadAudioInput(file, fileName, {
+        signal: controller.signal,
+        onProgress: (progress) =>
+          dispatch({ type: "upload-progress", progress }),
+      });
+      void draw(localKey, URL.createObjectURL(file), () =>
+        decodePeaks(file, async () => fetchAudioPeaks((await upload).url)),
+      );
       try {
-        const record = await uploadAudioInput(file, fileName, {
-          signal: controller.signal,
-          onProgress: (progress) =>
-            dispatch({ type: "upload-progress", progress }),
-        });
+        const record = await upload;
         if (controller.signal.aborted) return;
         dispatch({ type: "upload-done", key: `input:${record.id}` });
         onChangeRef.current({
@@ -258,7 +256,7 @@ export function useAudioSource({
         if (uploadAbort.current === controller) uploadAbort.current = null;
       }
     },
-    [drawBlob],
+    [draw],
   );
 
   const stopStream = useCallback(() => {
@@ -398,6 +396,7 @@ export function useAudioSource({
   const expire = useCallback(() => dispatch({ type: "expire" }), []);
 
   return {
+    renewLink,
     status: state.status,
     preview: state.preview,
     elapsed,

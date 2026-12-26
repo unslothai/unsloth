@@ -188,7 +188,12 @@ export function studioBackupToConversations(
       if (Array.isArray(raw.attachments)) {
         record.attachments = raw.attachments as MessageRecord["attachments"];
       }
-      if (isDict(raw.metadata)) record.metadata = detachMetadata(raw.metadata);
+      if (isDict(raw.metadata)) {
+        record.metadata = detachMetadata(raw.metadata);
+        if (raw.metadata.researchStatus === "cancelled" && record.content.length === 0) {
+          record.metadata.incomplete = { reason: "cancelled" };
+        }
+      }
       if (num(raw.createdAt) === null || ts !== createdAt) {
         record.metadata = { ...record.metadata, createdAtEstimated: true };
       }

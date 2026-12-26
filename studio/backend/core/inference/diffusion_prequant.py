@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked
 
 # Bump on an on-disk layout change so old or foreign artifacts are rejected.
@@ -3502,6 +3503,7 @@ def stream_prequantized_module(
         module.register_forward_pre_hook(_evict_rotation_hook(manager, onload))
     except Exception as exc:
         _remove_group_offload_hooks(module)
+        raise_if_load_stopped()
         raise RuntimeError(f"group offloading could not be set up for the {label}: {exc}") from exc
     mode = (
         ("stream_lazy" if kwargs.get("low_cpu_mem_usage") else "stream") if use_stream else "sync"

@@ -851,6 +851,87 @@ def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeyp
         subprocess.check_output(["rocm-sdk", "version"])
 
 
+@pytest.mark.parametrize("enforced", [True, False])
+def test_web_packages_are_plain_python_only_with_smart_app_control(windows, monkeypatch, enforced):
+    module = windows.module
+    monkeypatch.setattr(module, "_smart_app_control_is_on", lambda: enforced)
+    switches = [f"{package}_NO_EXTENSIONS" for package in module._PLAIN_BY_SWITCH]
+    for switch in switches:
+        monkeypatch.setenv(switch, "")
+        monkeypatch.delenv(switch)
+    monkeypatch.setenv("YARL_NO_EXTENSIONS", "")  # the user's own choice stays
+    module._use_plain_web_packages()
+    assert [os.environ.get(switch) for switch in switches[:-1]] == ["1" if enforced else None] * 4
+    assert os.environ["YARL_NO_EXTENSIONS"] == ""
+    for name in sorted(module._PLAIN_BY_IMPORT_ERROR):
+        if enforced:
+            with pytest.raises(ImportError) as caught:
+                _open(name)
+            assert not module.came_from_refusal(caught.value)
+        else:
+            assert _open(name) == f"loaded {name}"
+    assert windows.calls == ([] if enforced else sorted(module._PLAIN_BY_IMPORT_ERROR))
+
+
+def test_the_web_packages_work_without_their_compiled_files():
+    """The real packages: a renamed switch or a dropped fallback shows up here."""
+    for package in ("aiohttp", "markupsafe", "websockets"):
+        pytest.importorskip(package)
+    code = """
+import asyncio, ctypes, sys
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: True
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import aiohttp
+import markupsafe
+import websockets.frames
+from aiohttp import web
+from multidict import CIMultiDict
+from yarl import URL
+
+
+async def answer(request):
+    return web.json_response({"word": request.query["word"], "got": await request.text()})
+
+
+async def main():
+    app = web.Application()
+    app.router.add_post("/say", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    url = URL(f"http://127.0.0.1:{port}/say").with_query(word = "h\u00e9 llo")
+    async with aiohttp.ClientSession(headers = CIMultiDict(a = "b")) as session:
+        async with session.post(url, data = "x" * 100000) as response:
+            body = await response.json()
+    await runner.cleanup()
+    assert body == {"word": "h\u00e9 llo", "got": "x" * 100000}
+
+
+asyncio.run(main())
+assert markupsafe.escape("<a>") == "&lt;a&gt;"
+assert websockets.frames.apply_mask(b"abcde", b"1234") == bytes(a ^ b for a, b in zip(b"abcde", b"12341"))
+plain = ("aiohttp", "frozenlist", "markupsafe", "multidict", "propcache", "websockets", "yarl")
+print(sorted(name for name, module in sys.modules.items() if name.partition(".")[0] in plain
+             and isinstance(getattr(getattr(module, "__spec__", None), "loader", None), ExtensionFileLoader)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(MODULE)], capture_output = True, text = True, timeout = 120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "[]"
+
+
 def test_both_files_read_the_same_switch():
     """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
     bodies = [

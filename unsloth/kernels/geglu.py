@@ -204,6 +204,7 @@ def _approx_backward_kernel(
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
     """df/de = T2 + 1/2 * sech^2(a + b) * (a + 3b), with sech^2 = 1 - tanh^2 (arXiv 2305.12073)."""
+    # https://arxiv.org/pdf/2305.12073.pdf and https://www.desmos.com/calculator/nqprfoni6x
     block_idx = tl.program_id(0)
     if LONG_INDEXING:
         offsets = block_idx.to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)

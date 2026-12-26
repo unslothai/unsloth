@@ -541,6 +541,8 @@ async function recoverRun(
     hidden?: boolean;
     status?: string;
     researchSettings?: Record<string, unknown>;
+    before?: { id: string; content: unknown[] }[];
+    sessionId?: string;
     context?: Record<string, unknown>;
   } = {},
 ) {
@@ -588,7 +590,7 @@ async function recoverRun(
       provider_base_url: "https://api.anthropic.com/v1",
       provider_api_type: "chat_completions",
       external_model: "claude-test",
-      session_id: "saved-session",
+      session_id: options.sessionId ?? "saved-session",
     },
     createdAt: 1,
     startedAt: 1,
@@ -599,6 +601,7 @@ async function recoverRun(
     ...parser,
     ...pacing,
     createGenerationToolRecovery,
+    unmarkedFolder: () => undefined,
     contextUsageMarkers,
     readGenerationProgress,
     orderBySelectedBranch,
@@ -661,7 +664,7 @@ async function recoverRun(
   context.scheduleGenerationRecovery(
     "thread",
     stored,
-    [stored],
+    [...(options.before ?? []), stored],
     {
       threadListItem: () => ({
         getState: () => ({ id: "local-thread", remoteId: "thread" }),
@@ -723,6 +726,20 @@ test("the recovery scheduler persists later tool events between reasoning groups
       .map((part) => part.text),
     ["before", "after"],
   );
+});
+
+test("an answer picked up after a reload offers the file it changed in another folder", async () => {
+  const row = { type: "tool-call", toolName: "python", result: { text: "ok", images: [], sessionId: "project-p1", files: [{ name: "plan.md", size: 9 }] } };
+  const files = async (unmarked: number) => {
+    const { content } = await recoverRun([], [start(), { ...end(), result: "Edited ./plan.md (1 replacement)\n__FOLDER__:1" }], {
+      before: [{ id: "made", content: [row] }],
+      context: { unmarkedFolder: () => unmarked },
+      sessionId: "project-p1",
+    });
+    return (content[0].result as { files: unknown[] }).files;
+  };
+  assert.deepEqual(await files(0), [{ name: "plan.md", size: null }]);
+  assert.deepEqual(await files(1), []);
 });
 
 test("the recovery scheduler persists provider compaction metadata", async () => {

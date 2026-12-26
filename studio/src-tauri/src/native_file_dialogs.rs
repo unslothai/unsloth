@@ -465,8 +465,7 @@ fn finish_native_save(save: Arc<Mutex<NativeSave>>) -> Result<String, String> {
     Ok(name)
 }
 
-/// Only the local backend. Parsed, not sliced: in `http://127.0.0.1:8888@evil.test/clip` the
-/// loopback-looking part is userinfo.
+/// Parsed, not sliced: in http://127.0.0.1:8888@evil.test the loopback part is userinfo.
 fn require_loopback_url(url: &str) -> Result<(), String> {
     const REJECT: &str = "Only local http URLs can be saved.";
     let parsed = reqwest::Url::parse(url).map_err(|_| REJECT.to_string())?;
@@ -820,11 +819,7 @@ pub(crate) fn save_request_in(
         .ok_or_else(|| "Failed to save the file.".to_string())
 }
 
-/// Save a backend URL by streaming it to the chosen path.
-///
-/// `save_native_file` carries the bytes through IPC, so the caller buffers the whole body
-/// and the chooser waits on it. A clip is capped at 2048x2048 by 1024 frames, so this opens
-/// the chooser first and writes the response chunk by chunk, leaving nothing resident.
+/// Streams to disk, since large clips should not be buffered through IPC.
 #[tauri::command]
 pub async fn save_native_file_from_url(
     webview: tauri::Webview,
@@ -961,8 +956,7 @@ async fn stream_file_to_directory(
 /// Resets per chunk, so a large save is not cut short.
 const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `bearer` is always minted by the command, never passed over IPC, so the webview cannot choose
-/// what this client authenticates as; see `download_logs_to_downloads`.
+/// `bearer` is minted by the command, never passed over IPC from the webview.
 async fn stream_url_to_path(
     url: &str,
     path: &Path,
@@ -1038,8 +1032,7 @@ async fn stream_download_to_path(
     Ok(())
 }
 
-/// The only route `download_logs_to_downloads` may fetch: its bearer is a full UI session.
-/// Suffix match so a base path still resolves.
+/// The only route fetched with a bearer, which is a full UI session.
 const LOG_EXPORT_ROUTE: &str = "/api/settings/debug/logs/export";
 const LOG_ARCHIVE_FALLBACK_NAME: &str = "unsloth-logs.zip";
 const LOG_ARCHIVE_MAX_COPIES: u32 = 999;
@@ -1057,8 +1050,7 @@ fn log_archive_file_name(suggested: &str) -> String {
     if base.is_empty() || base == "." || base == ".." || base.contains('\0') {
         return LOG_ARCHIVE_FALLBACK_NAME.to_string();
     }
-    // The destination may fall back to $HOME and the name comes from the webview: refuse dotfiles
-    // and non-.zip names (the real caller sends `unsloth-logs-<stamp>.zip`).
+    // The name comes from the webview and may land in $HOME: refuse dotfiles and non-.zip.
     if base.starts_with('.') || !base.ends_with(".zip") {
         return LOG_ARCHIVE_FALLBACK_NAME.to_string();
     }
@@ -1075,12 +1067,6 @@ fn log_archive_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-/// `name.zip`, then `name (2).zip`, the way a browser download uniquifies.
-///
-/// Exporting twice must not silently replace the archive the user is still attaching to
-/// an issue. Best effort by nature -- another process can take the name between the check
-/// and the rename -- but it removes the case that actually happens, which is the same
-/// user pressing the button again.
 pub(crate) fn unique_destination(directory: &Path, file_name: &str) -> Result<PathBuf, String> {
     let candidate = directory.join(file_name);
     if !candidate.exists() {
@@ -1112,9 +1098,7 @@ const NOT_THE_LOG_EXPORT: &str = "Only the local log export endpoint can be down
 /// Matched by `DESKTOP_LOGIN_REQUIRED` in features/settings/api/debug-logs.ts; keep the two in step.
 const LOGIN_REQUIRED: &str = "Log export requires a signed-in Unsloth session.";
 
-/// A minted desktop session where one exists, otherwise the tab's own token: desktop-login
-/// refuses on multi-account installs and can fail under a custom home. A minting error wins
-/// when there is no fallback.
+/// Falls back to the tab token: desktop-login refuses on multi-account installs.
 fn select_export_session(
     minted: Result<crate::desktop_auth::DesktopAuthResponse, String>,
     ui_token: Option<String>,
@@ -1141,8 +1125,7 @@ fn require_log_export_route(url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
-/// Rebase onto the live port so the token cannot be aimed at another loopback listener; this also
-/// fixes a `127.0.0.1:0` placeholder base.
+/// Pin to the live port so the token cannot reach another loopback listener.
 fn pin_to_backend(mut url: reqwest::Url, port: u16) -> Result<String, String> {
     url.set_host(Some("127.0.0.1"))
         .map_err(|_| NOT_THE_LOG_EXPORT.to_string())?;
@@ -1171,8 +1154,6 @@ fn live_backend_port(state: &State<'_, crate::process::BackendState>) -> Result<
         .ok_or_else(|| "Backend is not ready".to_string())
 }
 
-/// Compiled on every platform so the UNC branch is tested in ordinary CI. The prefix compare is
-/// case-insensitive so a lowercase `unc` does not come out as a relative-looking path.
 // Off Windows only the test uses it; kept compiled so the UNC case is tested.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn strip_verbatim_prefix_inner(text: String) -> String {
@@ -1207,10 +1188,7 @@ pub(crate) fn display_path(path: &Path) -> String {
     strip_verbatim_prefix(resolved.display().to_string())
 }
 
-/// Save the backend's log archive straight into Downloads, returning the real path. The bearer is
-/// minted here and the port and route are pinned, so the webview cannot aim auth elsewhere.
-/// `filename` is one word on purpose: Tauri camelCases params over IPC (`ui_token` arrives as
-/// `uiToken`) and the Logs tab sends `filename`.
+/// `filename` is one word because Tauri camelCases IPC params and the Logs tab sends `filename`.
 #[tauri::command]
 pub async fn download_logs_to_downloads(
     webview: tauri::Webview,
@@ -1225,9 +1203,7 @@ pub async fn download_logs_to_downloads(
     require_loopback_url(&url)?;
     let target = require_log_export_route(&url)?;
 
-    // Mint either way: it also resolves and caches the live port. The tab-token fallback grants
-    // nothing new, since host, port and path are pinned.
-    // No window port: the download goes to whichever port the sign-in finds.
+    // Mint even with a tab token: minting also resolves and caches the live port.
     let minted = crate::desktop_auth::desktop_auth(state.clone(), diagnostics, None).await;
     let session = select_export_session(minted, ui_token)?;
     let pinned_url = pin_to_backend(target, live_backend_port(&state)?)?;
@@ -1574,8 +1550,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -2387,8 +2361,6 @@ mod tests {
     #[test]
     fn the_tab_sends_a_ui_token_for_the_multi_account_fallback() {
         let frontend = include_str!("../../frontend/src/features/settings/api/debug-logs.ts");
-        // Pin only that this command's payload names `uiToken`; how the frontend spells the
-        // value is its own business.
         let payload = frontend
             .split_once("\"download_logs_to_downloads\"")
             .map(|(_, rest)| rest.chars().take(200).collect::<String>());

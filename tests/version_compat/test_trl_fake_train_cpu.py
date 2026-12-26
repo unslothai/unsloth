@@ -325,6 +325,106 @@ def test_grpo_evaluates_with_an_explicit_eval_batch_size(tmp_path):
     assert "eval_loss" in trainer.evaluate()
 
 
+def _group_trainer(
+    algo,
+    tmp_path,
+    eval_strategy = "steps",
+    **config,
+):
+    from datasets import Dataset
+
+    import trl
+
+    model, tok = _load_plain()
+    _guard_finite_logits(model)
+    ds = Dataset.from_list([{"prompt": "hi there"}] * 2)
+    config = getattr(trl, f"{algo}Config")(
+        output_dir = str(tmp_path / "ci_group_eval"),
+        max_steps = 1,
+        eval_steps = 1,
+        max_completion_length = 8,
+        report_to = "none",
+        save_strategy = "no",
+        use_cpu = True,
+        fp16 = False,
+        bf16 = False,
+        optim = "adamw_torch",
+        eval_strategy = eval_strategy,
+        **config,
+    )
+    return getattr(trl, f"{algo}Trainer")(
+        model = model,
+        processing_class = tok,
+        reward_funcs = [lambda completions, **k: [float(len(c)) for c in completions]],
+        args = config,
+        train_dataset = ds,
+        eval_dataset = ds,
+    )
+
+
+@pytest.mark.parametrize("algo", ["GRPO", "RLOO"])
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({}, 8),  # nothing set: 8 answers per prompt, and Unsloth's evaluation batch of 4
+        ({"num_generations": 3, "per_device_train_batch_size": 3}, 6),
+        ({"num_generations": 6, "per_device_eval_batch_size": 7}, 12),
+        ({"num_generations": 2, "per_device_train_batch_size": 2}, 4),
+    ],
+    ids = ["defaults", "3", "6", "2"],
+)
+def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, expected):
+    """TRL refuses an evaluation batch that cuts a group, and Unsloth's default of 4 did for its 8 answers."""
+    if algo == "GRPO":
+        _skip_if_unsloth_refuses_grpo()
+    trainer = _group_trainer(algo, tmp_path, **config)
+    assert trainer.args.per_device_eval_batch_size == expected
+    assert ("Evaluation compares all" in capsys.readouterr().out) == (expected != 4)
+    trainer.train()
+    assert any("eval_loss" in log for log in trainer.state.log_history)
+
+
+def test_evaluate_by_hand_gets_whole_groups_too(tmp_path):
+    """Without eval_strategy nothing checks the batch: evaluate() failed on rewards.view(-1, num_generations)."""
+    _skip_if_unsloth_refuses_grpo()
+    trainer = _group_trainer("GRPO", tmp_path, eval_strategy = "no")
+    assert "eval_loss" in trainer.evaluate()
+
+
+def test_group_trainers_keep_an_evaluation_batch_for_one_answer(tmp_path):
+    """num_generations_eval = 1 draws one answer per prompt: every batch size holds whole groups."""
+    import inspect
+
+    import trl
+
+    _skip_if_unsloth_refuses_grpo()
+    if "num_generations_eval" not in inspect.signature(trl.GRPOConfig.__init__).parameters:
+        pytest.skip("this TRL has no num_generations_eval")
+    trainer = _group_trainer("GRPO", tmp_path, num_generations_eval = 1)
+    assert trainer.args.per_device_eval_batch_size == 4
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [({}, 8), ({"num_generations": 3}, 9), ({"num_generations": 6, "num_generations_eval": 2}, 8)],
+    ids = ["defaults", "3", "eval_2"],
+)
+def test_sdft_evaluation_batch_holds_whole_groups(tmp_path, config, expected):
+    """SDFT keeps TRL's evaluation batch of 8, which 3 answers do not divide."""
+    sdft = pytest.importorskip("trl.experimental.sdft", reason = "this TRL has no SDFT")
+    args = sdft.SDFTConfig(
+        output_dir = str(tmp_path / "ci_sdft_eval"),
+        eval_strategy = "steps",
+        report_to = "none",
+        use_cpu = True,
+        fp16 = False,
+        bf16 = False,
+        optim = "adamw_torch",
+        **config,
+    )
+    assert args.per_device_eval_batch_size == expected
+
+
 def test_grpo_trains_on_cpu_through_the_patched_batch_sampler(tmp_path):
     _skip_if_unsloth_refuses_grpo()
     """The canary above proves the GRPO trainer runs. It does NOT prove Unsloth's own

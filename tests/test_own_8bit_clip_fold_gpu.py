@@ -13,6 +13,13 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _shim():
     import unsloth  # noqa: F401
     from unsloth.optimizers.own_8bit import _stand_in

@@ -123,6 +123,19 @@ def test_names_in_keeps_variables_and_markers_only():
     assert M.names_in(data, wanted) == {"LLAMA_KV_LEND", "libllama.so.1", "%s: fit ladder v1 (x)"}
 
 
+def test_a_name_a_dll_holds_in_utf_16_only_reaches_the_table(tmp_path, monkeypatch):
+    name = "GGML_VK_KERNEL_CACHE_DIR"
+    names = M.names_in(b"b\0\0\0" + name.encode("utf-16-le") + b"\0\0*\0\0\0ba", [])
+    assert names == {"utf-16 " + name}
+    files = {"ggml-vulkan.dll": None, "llama-server.exe": None}
+    release = {"systems": {"vulkan-win": {"files": files}}, "help": [], "build": "1"}
+    release["strings"] = [{"in": ["vulkan-win/ggml-vulkan.dll"], "has": sorted(names)}]
+    monkeypatch.setattr(H, "load_release", lambda: release)
+    H.make_release_tools(str(tmp_path / "bin"), "vulkan-win")
+    monkeypatch.setattr(L, "_llama_lib_dir", lambda _binary: tmp_path / "bin")
+    assert L._vulkan_kernel_cache_dir({}, "llama-server.exe") is not None
+
+
 def test_markers_come_from_the_planner():
     found = M.markers()
     assert "fit ladder v1" in found

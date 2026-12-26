@@ -70,6 +70,7 @@ export const SUPPORTED_AGENTS: AgentDetails[] = [
     id: "pi",
     name: "Pi",
     docsUrl: UNSLOTH_START_DOCS_URL,
+    // The monochrome mark from https://pi.dev/favicon.svg, in its light and dark fills.
     icon: "pi-light.svg",
     darkIcon: "pi-dark.svg",
     compact: true,
@@ -85,6 +86,7 @@ export const SUPPORTED_AGENTS: AgentDetails[] = [
     id: "antigravity",
     name: "Google Antigravity",
     docsUrl: "https://antigravity.google/docs/getting-started?tab=cli",
+    // Full-color mark from https://antigravity.google/press.
     icon: "antigravity.svg",
   },
 ];

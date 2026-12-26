@@ -15,7 +15,7 @@ from core.inference.video_minimax_h3 import h3_native_memory_fit
 GIB = 1024**3
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-ube8c516"
+NEW_PIN = "master-982-0518b34-u9a9d80d"
 PREVE_PIN = "master-982-0518b34-ub8ee94c"
 PREVD_PIN = "master-982-0518b34-u22b601f"
 PREVC_PIN = "master-982-0518b34-ucfeb012"

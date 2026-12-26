@@ -93,6 +93,7 @@ import { useAudioModelSlot } from "./hooks/use-audio-model-slot";
 import { useCloneGeneration } from "./hooks/use-clone-generation";
 import { useConvertGeneration } from "./hooks/use-convert-generation";
 import { adoptEditSource, useEditGeneration } from "./hooks/use-edit-generation";
+import { useGenerationRun } from "./hooks/use-generation-run";
 import { useSeparateGeneration } from "./hooks/use-separate-generation";
 import { useSpeakConnection } from "./hooks/use-speak-connection";
 import { useSpeechGeneration } from "./hooks/use-speech-generation";
@@ -584,6 +585,24 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
+  const runGeneration = useGenerationRun({
+    busyRef,
+    setBusy,
+    updateGenerationPhase,
+    generateAbort,
+    setMode,
+    setAdvancedOpen,
+    refreshStatus,
+    activeRef,
+    modeRef,
+    refreshGallery,
+    selectClip: selectGeneratedClip,
+    setFallbackClip,
+    setSelectedId,
+    pendingTranscribeRelease,
+    replayQueuedTtsPick,
+  });
+
   const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
@@ -629,41 +648,17 @@ export function AudioPage({
   } = useSpeechGeneration({
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     refreshGallery,
     selectClip: selectGeneratedClip,
     setFallbackClip,
     setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     connection,
   });
 
   const music = useMusicGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     lyrics: prompt,
     description: audioInstructions,
     advancedOptionSpecs,
@@ -698,19 +693,7 @@ export function AudioPage({
     busy,
     busyRef,
     setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
     sttReady: cloneSttReady,
@@ -718,61 +701,20 @@ export function AudioPage({
   });
   const convert = useConvertGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const edit = useEditGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const separate = useSeparateGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     audioDevice,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     audioOptionValues,
   });
   const generationPresentation = audioGenerationPresentation(

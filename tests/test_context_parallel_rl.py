@@ -199,7 +199,9 @@ def _fake_trainer_class(log):
         def __init__(self, args):
             self.args = args
             self.model = torch.nn.Linear(1, 1)
-            self.accelerator = types.SimpleNamespace(device = torch.device("cpu"))
+            self.accelerator = types.SimpleNamespace(
+                device = torch.device("cpu"), gather_for_metrics = lambda x: x
+            )
 
         def training_step(self, model, inputs):
             self._prepare_inputs(inputs)
@@ -290,6 +292,7 @@ def _accelerate_cp_accelerator(monkeypatch, cp_size):
         def __init__(self):
             self.state = types.SimpleNamespace(parallelism_config = ParallelismConfig())
             self.device = torch.device("cpu")
+            self.gather_for_metrics = lambda x: x
 
     return _Accelerator()
 
@@ -303,7 +306,9 @@ def test_rl_trainers_refuse_transformers_cp(monkeypatch, kind, route, cp_size, u
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
     monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
     monkeypatch.setattr(cp, "attach_rl_hooks", lambda *a: None)
-    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: object())
+    monkeypatch.setattr(
+        cp, "ContextParallelManager", lambda size, backend: types.SimpleNamespace(size = size)
+    )
     accelerator = _accelerate_cp_accelerator(monkeypatch, cp_size)
     args_pc = accelerator.state.parallelism_config if route == "parallelism_config" else None
 

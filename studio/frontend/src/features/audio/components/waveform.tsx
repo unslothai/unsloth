@@ -85,11 +85,23 @@ export function Waveform({
     durationS && durationS > 0 ? durationS : (mediaDuration ?? 0);
   const fraction = duration > 0 ? Math.min(1, position / duration) : 0;
 
+  // A signed link lasts an hour; its replacement (same path, new token) resumes from here.
+  const failed = useRef<{ path: string; at: number; play: boolean } | null>(null);
   useEffect(() => {
+    const audio = audioRef.current;
     setPlaying(false);
-    setPosition(0);
     setMediaDuration(null);
-    if (src === null) audioRef.current?.pause();
+    setPosition(0);
+    if (src === null) {
+      audio?.pause();
+      return;
+    }
+    const from = failed.current;
+    failed.current = null;
+    if (!(audio && from && from.at > 0 && from.path === src.split("?")[0])) return;
+    audio.currentTime = from.at;
+    setPosition(from.at);
+    if (from.play) audio.play().catch(() => setPlaying(false));
   }, [src]);
 
   const toggle = useCallback(() => {
@@ -221,7 +233,10 @@ export function Waveform({
           className="hidden"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onError={onError}
+          onError={() => {
+            failed.current = { path: src.split("?")[0], at: position, play: playing };
+            onError?.();
+          }}
           onEnded={() => {
             setPlaying(false);
             setPosition(0);

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import re
 from itertools import count
 
 import pytest
@@ -593,3 +594,65 @@ def test_project_sheets_beside_an_attachment(rag_conn, monkeypatch, long):
     if long:
         excerpt = tools.document_excerpt(sent, question, scope)
         assert "notes.txt" in excerpt and "orders.xlsx" in excerpt
+
+
+@pytest.mark.parametrize(
+    "row",
+    ['Anna {i},Rome,"1,{i}.50",{p}%', "Anna {i},Rome,${i}.00,{p} %", "Anna {i},Rome,{i} kg,€{p}.5"],
+)
+def test_rows_with_amounts_are_not_split_one_by_one(passage_with, monkeypatch, row):
+    from core.rag import sheet_rows
+
+    split, cells = [], sheet_rows._cells
+    monkeypatch.setattr(sheet_rows, "_cells", lambda *a: split.append(a) or cells(*a))
+    rows = [row.format(i = i, p = i % 90 + 1) for i in range(100, 900)]
+    text = "Name,Town,Amount,Share\n" + "\n".join(rows)
+    passage = passage_with("Anna 800;", "How much did Anna 800 pay?", "pay.csv", text)
+    assert "Name: Anna 800; Town: Rome; Amount: " in passage
+    assert len(split) < 200
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|", None])
+def test_only_amounts_are_recognised_without_splitting_the_row(delimiter):
+    from core.rag import sheet_rows
+
+    amounts = ["5", "-5.25", "$12.00", "12%", "12 %", "5 kg", "€3", "2019 kg", "2019.5"]
+    others = ["2019", "open", "2025-01-02", "10:30", "5. kg", "5_x", "12 months", "n/a", ""]
+    others += ["note 5", "K-12", "$2019 to $2020", "5 or 6", "5|6", '"5" 6']
+    found = re.compile(sheet_rows._amount_in_row(delimiter))
+    mark = delimiter or " | "
+    for cell in [*amounts, *others]:
+        for line in (cell, mark.join([cell, "open"]), mark.join(["Anna", '"a"', cell, "open"])):
+            held = any(map(sheet_rows._is_amount, sheet_rows._cells(line, delimiter)))
+            assert held or not found.match(line), (delimiter, line)
+            assert found.match(line) or cell not in amounts, (delimiter, line)
+    if delimiter:
+        assert found.match(f'"Rome{delimiter} Italy"{delimiter}"1,234.50"')
+        assert not found.match(f'"Rome{delimiter}5{delimiter}Italy"{delimiter}open')
+
+
+def test_a_question_reads_the_names_of_an_attached_sheet_once(rag_conn, monkeypatch):
+    from core.inference import tools
+    from core.rag import config, embeddings
+
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[1.0] for _ in texts])
+    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 1)
+    monkeypatch.setattr(config, "WHOLE_DOC_MAX_TOKENS", 500)
+    scope = store.thread_scope("t")
+    chunks = chunking.chunk_pages(
+        [Page(text = ORDERS)], max_tokens = 200, overlap = 20, count = lambda t: len(t) // 4
+    )
+    store.create_document(
+        rag_conn, scope = scope, filename = "orders.xlsx", sha256 = "h", document_id = "d", thread_id = "t"
+    )
+    store.add_chunks(rag_conn, scope, "d", chunks, [[1.0] for _ in chunks])
+    store.set_document_status(rag_conn, "d", "completed", num_chunks = len(chunks))
+    parsed, named = [], tool.with_column_names
+    monkeypatch.setattr(tool, "with_column_names", lambda *a: parsed.append(a) or named(*a))
+    question = [
+        {"role": "user", "content": "Summarize the attached document for shop150 and its orders"}
+    ]
+    scope = {"thread_id": "t", "autoinject": False, "context_length": 3000}
+    built = tools.build_rag_autoinject(question, scope)
+    assert "Customer: shop150; Orders: 450" in built["messages"][1]["content"]
+    assert len(parsed) == 1

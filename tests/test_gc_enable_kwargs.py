@@ -12,6 +12,7 @@ from transformers import PreTrainedModel, Qwen3Config, Qwen3ForCausalLM
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")
 VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
+WALK = os.path.join(HERE, "unsloth", "_module_walk.py")
 LOADER_UTILS = os.path.join(HERE, "unsloth", "models", "loader_utils.py")
 CACHE_KWARG = os.path.join(HERE, "unsloth", "models", "_cache_kwarg.py")
 FUNCS = (
@@ -19,6 +20,7 @@ FUNCS = (
     "_apply_every_n_layers",
     "_gc_kwargs_note",
     "_checkpoint_offloads",
+    "_patch_checkpointing_flag_walk",
     "patch_gradient_checkpointing_enable_kwargs",
 )
 ASSIGNS = ("_OFFLOADING_CHECKPOINT_SHIMS", "_GC_KWARGS_WARNED")
@@ -28,7 +30,9 @@ RENAMED = hasattr(PreTrainedModel, "activation_checkpointing_enable")
 
 def _load():
     src = open(UTILS, encoding = "utf-8").read()
-    ns = {"inspect": inspect, "functools": functools}
+    walk = {}
+    exec(open(WALK, encoding = "utf-8").read(), walk)
+    ns = {"inspect": inspect, "functools": functools, **walk}
     for n in ast.parse(src).body:
         named = isinstance(n, ast.FunctionDef) and n.name in FUNCS
         assigned = isinstance(n, ast.Assign) and any(
@@ -44,6 +48,7 @@ def patched():
     original = {
         name: PreTrainedModel.__dict__[name]
         for name in (
+            "_set_gradient_checkpointing",
             "gradient_checkpointing_enable",
             "activation_checkpointing_enable",
             "_activation_checkpointing_enable",

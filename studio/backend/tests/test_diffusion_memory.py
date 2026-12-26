@@ -1809,14 +1809,14 @@ def _shortfall(
     memory = None,
     **kw,
 ):
-    from core.inference.diffusion_memory import image_activation_shortfall_message
-    return image_activation_shortfall_message(
+    from core.inference.diffusion_memory import image_activation_verdict
+    return image_activation_verdict(
         device_memory = memory if memory is not None else _discrete(_16G_FREE_MIB, _16G_TOTAL_MIB),
         width = width,
         height = height,
         family = kw.pop("family", _TURBO_HINT),
         **kw,
-    )
+    ).message
 
 
 def test_estimate_image_runtime_scales_with_the_real_dimensions():

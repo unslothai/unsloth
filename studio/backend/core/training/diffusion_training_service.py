@@ -529,10 +529,19 @@ class DiffusionTrainingService:
         self._config = {}
 
     def is_active(self) -> bool:
+        # No lock: a stop holds it for seconds and async routes ask here. _reserved first, as start() sets _proc before it clears.
+        return self._reserved or ((proc := self._proc) is not None and proc.is_alive())
+
+    @property
+    def job_id(self) -> Optional[str]:
+        return self._state.get("job_id")
+
+    def wait_for_stop(self) -> None:
+        """Blocks until a stop in progress has ended the child and its pump, so start() need not."""
         with self._lock:
-            if self._reserved:
-                return True
-            return self._proc is not None and self._proc.is_alive()
+            pump = None if self._proc is None or self._proc.is_alive() else self._pump
+        if pump is not None:
+            pump.join(timeout = 5.0)
 
     @owned_job()
     def reserve(self) -> None:

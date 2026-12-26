@@ -139,6 +139,7 @@ function withoutRemoteImage(rawBody: string): string | null {
     (doc) => isRecord(doc) && "img" in doc && !(typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)),
   );
   if (fetching === undefined) {
+    // A quoted key or value may still hide a fetching img: fail closed.
     const keyed = readings.some((doc) => isRecord(doc) && "img" in doc);
     return !keyed && /["']\s*img\s*["']?\s*:|img\s*:\s*["']?\s*(?!data:)[a-z/\\]/i.test(body) ? "" : null;
   }

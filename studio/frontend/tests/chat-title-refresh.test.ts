@@ -20,7 +20,7 @@ const {
   buildTitleRefreshRequest,
   buildTitleRequest,
   heuristicChatTitle,
-  refreshTitleSource,
+  refreshTitleSources,
   requestTitle,
   titleCheckpoint,
   titleRefreshExcerpt,
@@ -127,6 +127,7 @@ test("a refresh follows the connection that answered, and asks a local model onl
     source.indexOf("async function titleModelServing"),
     source.indexOf("export async function regenerateChatTitle"),
   );
+  assert.match(serving, /if \(parseExternalModelId\(checkpoint\) !== null\) return !isClaudeAgentCheckpoint\(checkpoint\);/);
   // An idle-unloaded model reloads on any completion, so residency is read first, with a timeout.
   assert.match(serving, /const wait = disposableTimeoutSignal\(TITLE_STATUS_WAIT_MS\);/);
   assert.match(serving, /const status = await Promise\.race\(\[getInferenceStatus\(wait\.signal, checkpoint\), timedOut\]\);/);
@@ -147,11 +148,10 @@ test("a refresh follows the connection that answered, and asks a local model onl
     source.indexOf("/** The sandbox"),
   );
   assert.match(body, /const selected = !modelLoading \? params\.checkpoint : "";/);
-  assert.match(body, /const \{ checkpoint, turns \} = refreshTitleSource\(branch, selected\); const excerpt = titleRefreshExcerpt\(turns\);/);
-  assert.match(body, /const serving = checkpoint && excerpt \? await titleModelServing\(checkpoint\) : false;/);
+  assert.match(body, /of refreshTitleSources\(branch, selected\)\) \{ const excerpt = titleRefreshExcerpt\(turns\); if \(!excerpt \|\| !\(await titleModelServing\(checkpoint\)\)\) continue;/);
   assert.match(
     body,
-    /const title = serving \? await titleFromModel\(checkpoint, excerpt\) : heuristicChatTitle\(branch\); if \(!title\) return serving \? "failed" : "empty";/,
+    /const title = serving \? await titleFromModel\(serving\.checkpoint, serving\.excerpt\) : heuristicChatTitle\(branch\); if \(!title\) return serving \? "failed" : "empty";/,
   );
   assert.doesNotMatch(body, /metadata\?\.custom/);
   assert.match(body, /return await Promise\.race\(\[regenerateChatTitleNow\(item, run\), deadline\]\);/);
@@ -174,50 +174,68 @@ test("a locally answered chat is never sent to a selected external provider", ()
   assert.equal(titleCheckpoint(external, LOCAL), external);
 });
 
-test("a refresh reads the saved answer's stamp, past a trailing user turn or failed reply (#22391)", () => {
-  const external = buildExternalModelId("prov-1", "qwen-think");
-  const source = (branch: MessageRecord[], active: string) => {
-    const { checkpoint, turns } = refreshTitleSource(branch, active);
-    return { checkpoint, turns: turns.map((m) => m.id) };
-  };
-  const answered = (index: number, modelId: string) =>
-    ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId } } }) as MessageRecord;
-  const question = message(0, "user", text("capital of France"));
-  const ids = (...branch: MessageRecord[]) => branch.map((m) => m.id);
-  assert.deepEqual(source([question, answered(1, external)], external), {
-    checkpoint: external,
-    turns: ids(question, answered(1, external)),
-  });
-  assert.equal(source([question, answered(1, external)], LOCAL).checkpoint, external);
-  const followUp = message(2, "user", text("and Spain"));
-  const failed = message(3, "assistant", []);
-  for (const active of [external, LOCAL]) {
-    assert.deepEqual(source([question, answered(1, external), followUp, failed], active), {
-      checkpoint: external,
-      turns: ids(question, answered(1, external)),
-    });
+const EXTERNAL = buildExternalModelId("prov-1", "qwen-think");
+const OTHER = buildExternalModelId("prov-2", "claude");
+const user = (index: number, metadata?: object) =>
+  ({ ...message(index, "user", text(`question ${index}`)), metadata }) as MessageRecord;
+const answered = (index: number, modelId: string, extra?: object) =>
+  ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId }, ...extra } }) as MessageRecord;
+const recovered = (index: number, providerId = "prov-1") =>
+  ({
+    ...message(index, "assistant", text("Par")),
+    metadata: { incomplete: { reason: "cancelled" }, responseDetails: { modelId: "qwen-think", providerId } },
+  }) as MessageRecord;
+const sources = (branch: MessageRecord[], active: string) =>
+  refreshTitleSources(branch, active).map(({ checkpoint, turns }) => [
+    checkpoint,
+    turns.map((m) => m.id).join(" "),
+  ]);
+
+test("a refresh asks the connection that answered, past a trailing user turn or failed reply (#22391)", () => {
+  for (const active of [EXTERNAL, LOCAL]) {
+    assert.deepEqual(sources([user(0), answered(1, EXTERNAL)], active), [[EXTERNAL, "m0 m1"]]);
+    assert.deepEqual(
+      sources([user(0), answered(1, EXTERNAL), user(2), message(3, "assistant", [])], active),
+      [[EXTERNAL, "m0 m1"]],
+    );
+    assert.deepEqual(
+      sources([user(0), answered(1, EXTERNAL), user(2), answered(3, EXTERNAL)], active),
+      [[EXTERNAL, "m0 m1 m2 m3"]],
+    );
   }
-  assert.deepEqual(source([question, answered(1, LOCAL), followUp], LOCAL), {
-    checkpoint: LOCAL,
-    turns: ids(question, answered(1, LOCAL), followUp),
-  });
-  const edited = { ...answered(1, external), metadata: { responseDetails: { modelId: external }, revision: 1 } };
-  assert.deepEqual(source([question, edited], LOCAL), { checkpoint: LOCAL, turns: ids(question, edited) });
-  assert.equal(source([question, edited], external).checkpoint, "");
-  const editedQuestion = { ...question, metadata: { revision: 2 } };
-  assert.equal(source([editedQuestion, answered(1, external)], external).checkpoint, "");
-  const other = buildExternalModelId("prov-2", "claude");
-  const earlier = message(2, "user", text("secret"));
-  for (const between of [answered(3, other), answered(3, LOCAL), message(3, "assistant", [])]) {
-    const branch = [earlier, between, question, answered(4, external)];
-    assert.deepEqual(source(branch, LOCAL), { checkpoint: LOCAL, turns: ids(...branch) });
-    assert.equal(source(branch, external).checkpoint, "");
+});
+
+test("one stopped, failed, edited or other-model turn does not cost the chat its connection (#22391)", () => {
+  const mixed = [user(2), answered(3, EXTERNAL)];
+  for (const [between, turns] of [
+    [message(1, "assistant", []), "m2 m3"],
+    [recovered(1), "m0 m1 m2 m3"],
+    [recovered(1, "prov-2"), "m2 m3"],
+    [answered(1, LOCAL), "m2 m3"],
+    [answered(1, OTHER), "m2 m3"],
+    [answered(1, buildExternalModelId("prov-1", "qwen-large")), "m0 m1 m2 m3"],
+    [answered(1, EXTERNAL, { revision: 1 }), "m0 m2 m3"],
+  ] as Array<[MessageRecord, string]>) {
+    assert.deepEqual(sources([user(0), between, ...mixed], EXTERNAL), [[EXTERNAL, turns]]);
   }
-  const steady = [question, answered(1, external), followUp, answered(4, external)];
-  assert.deepEqual(source(steady, LOCAL), { checkpoint: external, turns: ids(...steady) });
-  assert.equal(source([question, failed], external).checkpoint, "");
-  assert.equal(source([question, failed], LOCAL).checkpoint, LOCAL);
-  assert.equal(source([question, answered(1, LOCAL)], external).checkpoint, "");
+  assert.deepEqual(sources([user(0), recovered(1)], EXTERNAL), [[EXTERNAL, "m0 m1"]]);
+});
+
+test("a connection is only shown turns it already had", () => {
+  assert.deepEqual(sources([user(0), answered(1, EXTERNAL, { revision: 1 })], EXTERNAL), [[EXTERNAL, "m0"]]);
+  assert.deepEqual(sources([user(0, { revision: 2 }), answered(1, EXTERNAL)], EXTERNAL), [[EXTERNAL, "m1"]]);
+  assert.deepEqual(sources([user(0), message(1, "assistant", [])], EXTERNAL), []);
+  assert.deepEqual(sources([user(0), answered(1, LOCAL)], EXTERNAL), []);
+  assert.deepEqual(sources([user(0), answered(1, EXTERNAL), user(2), answered(3, LOCAL)], EXTERNAL), []);
+});
+
+test("a selected local model titles a mixed chat first, from all of it", () => {
+  const branch = [user(0), answered(1, LOCAL), user(2), answered(3, EXTERNAL)];
+  assert.deepEqual(sources(branch, LOCAL), [
+    [LOCAL, "m0 m1 m2 m3"],
+    [EXTERNAL, "m2 m3"],
+  ]);
+  assert.deepEqual(sources([user(0), answered(1, LOCAL), user(2)], LOCAL), [[LOCAL, "m0 m1 m2"]]);
 });
 
 type Chunk = import("../src/features/chat/types/api.ts").OpenAIChatChunk;

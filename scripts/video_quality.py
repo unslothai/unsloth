@@ -33,9 +33,7 @@ DEFAULT_PROMPT = (
     "splashing water, cinematic, camera tracking sideways"
 )
 
-# Finite PSNR (dB) cap for an identical clip, matching scripts/diffusion_quality.py.
 _PERFECT_MATCH_PSNR = 100.0
-# ── frame metrics (pure numpy; frames are uint8 HxWx3 arrays) ────────────────
 
 
 def _gray(frame: Any) -> Any:
@@ -74,7 +72,6 @@ def frame_ssim(
     b: Any,
     window: int = 7,
 ) -> float:
-    """Pure numpy box-window SSIM on luminance (Wang et al. constants); identical math to scripts/diffusion_quality.py so image and video budgets compare."""
     ga, gb = _gray(a), _gray(b)
     if ga.shape != gb.shape:
         return 0.0
@@ -91,15 +88,12 @@ def frame_ssim(
 
 
 def motion_energy(frames: Any) -> list[float]:
-    """Mean absolute frame-to-frame luminance difference, one value per frame transition: the temporal signature of the clip, inflated by flicker and deflated by frozen or smeared motion."""
     import numpy as np
-
     grays = [_gray(f) for f in frames]
     return [float(np.abs(grays[i + 1] - grays[i]).mean()) for i in range(len(grays) - 1)]
 
 
 def temporal_deviation(ref_frames: Any, cand_frames: Any) -> float:
-    """Relative L1 error between the two motion-energy series (0 = identical temporal behaviour). Series lengths must match (same frame count)."""
     ref_series = motion_energy(ref_frames)
     cand_series = motion_energy(cand_frames)
     if len(ref_series) != len(cand_series) or not ref_series:
@@ -113,10 +107,8 @@ def clip_metrics(
     cand_frames: Any,
     sample_count: int = 5,
 ) -> dict[str, Any]:
-    """All frame metrics for one candidate clip vs the reference clip."""
     import numpy as np
 
-    # A truncated candidate fails: good early frames would mask the missing tail.
     ref_count, cand_count = len(ref_frames), len(cand_frames)
     frame_count_mismatch = ref_count != cand_count
     n = min(ref_count, cand_count)
@@ -153,7 +145,6 @@ def clip_metrics(
 
 
 def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[str, Any]:
-    """RMS comparison for families with sound. None audio on both sides is fine; losing the track (or emitting silence) when the reference has one is not."""
     import numpy as np
 
     def _rms(a: Any) -> Optional[float]:
@@ -163,7 +154,6 @@ def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[s
         return float(np.sqrt((arr**2).mean())) if arr.size else 0.0
 
     ref_rms, cand_rms = _rms(ref_audio), _rms(cand_audio)
-    # NaN compares False against any threshold, so flag it as a collapse.
     silent_collapse = (
         ref_rms is not None
         and ref_rms >= 1e-3
@@ -173,7 +163,6 @@ def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[s
 
 
 def verdict(metrics: dict[str, Any], audio: dict[str, Any]) -> str:
-    """PASS / WARN / FAIL per the standing accuracy budget (~25 percent structural drift acceptable, 50 percent or a collapse never)."""
     if (
         metrics["has_nan"]
         or metrics.get("frame_count_mismatch")
@@ -188,9 +177,7 @@ def verdict(metrics: dict[str, Any], audio: dict[str, Any]) -> str:
     return "PASS"
 
 
-# ── mp4 decode (PyAV, same dependency the backend encodes with) ─────────────
 def decode_mp4(mp4_bytes: bytes, workdir: Path, name: str) -> tuple[list[Any], Optional[Any]]:
-    """Frames (uint8 arrays) + mono audio samples (float array or None) from bytes."""
     import av
     import numpy as np
 
@@ -209,11 +196,7 @@ def decode_mp4(mp4_bytes: bytes, workdir: Path, name: str) -> tuple[list[Any], O
     return frames, audio
 
 
-# ── configuration plumbing ───────────────────────────────────────────────────
-
-
 def parse_spec(spec: str) -> dict[str, str]:
-    """'k=v;k=v' (or space-free 'k=v,k=v') -> dict; empty string -> {} (pure base)."""
     out: dict[str, str] = {}
     for part in spec.replace(",", ";").split(";"):
         part = part.strip()
@@ -237,7 +220,6 @@ def spec_label(spec: dict[str, str]) -> str:
 def run_config(
     backend: Any, args: Any, spec: dict[str, str], workdir: Path, name: str
 ) -> dict[str, Any]:
-    """Load per spec, generate the fixed clip, unload. Returns frames/audio/cost."""
     import torch
 
     load_kwargs: dict[str, Any] = {
@@ -248,7 +230,6 @@ def run_config(
         "attention_backend": spec.get("attention_backend"),
         "transformer_cache": spec.get("transformer_cache"),
         "transformer_quant": spec.get("transformer_quant"),
-        # MiniMax-H3 precision is a backend default, so the bfloat16 encoder is a spec value, not absence.
         "text_encoder_quant": spec.get("text_encoder_quant"),
     }
     t0 = time.monotonic()
@@ -357,7 +338,6 @@ def run_gate(args: Any) -> int:
     return 0 if all(r["verdict"] != "FAIL" for r in rows) else 1
 
 
-# ── selftest (CPU-only, synthetic clips, no torch/model) ────────────────────
 def selftest() -> int:
     import numpy as np
 

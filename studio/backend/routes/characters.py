@@ -190,6 +190,7 @@ class CharacterChatCreate(BaseModel):
     reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
         default = None, max_length = 16
     )
+    searchOpensLinks: bool = False
     # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
@@ -591,6 +592,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            search_opens_links = payload.searchOpensLinks,
             temporary = payload.temporary,
         )
     except db.PersonaNotFound:

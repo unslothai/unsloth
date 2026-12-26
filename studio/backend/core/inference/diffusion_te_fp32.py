@@ -115,10 +115,12 @@ class _Fp16State:
         self.logger = logger
         self.off = False  # overflowed: the stored dtype for the rest of the load
         self.unsupported = False  # as of the running encode: a card without the GEMM, or the host
+        self.offloaded = False
         self.last: Any = None
         self.mask: Any = None
         self.fused = 0
         self.checked = False
+        self.told = False
 
     def as_stored(self) -> bool:
         return self.off or self.unsupported
@@ -131,9 +133,18 @@ def _look_up_placement(encoder: Any, state: _Fp16State) -> None:
 
     if not state.off and not ready(state):
         state.off = True
-    # An offloaded encoder would convert its weights to fp16 for every prompt.
-    state.unsupported = getattr(encoder, "_hf_hook", None) is not None or not all(
-        _split_supported(d, torch.float16) for d in {m.weight.device for m in state.linears}
+    devices = {m.weight.device for m in state.linears}
+    whole = getattr(encoder, "_hf_hook", None)
+    card = getattr(whole, "execution_device", None)
+    if whole is None and any(d.type == "cpu" for d in devices):
+        from .diffusion_memory import _offload_groups
+        card = next((g.onload_device for g in _offload_groups(encoder)), None)
+    state.offloaded = whole is not None or card is not None
+    if card is not None:
+        # Hooks bring host weights to the card before their matmul.
+        devices = {torch.device(card) if d.type == "cpu" else d for d in devices}
+    state.unsupported = (whole is not None and card is None) or not all(
+        _split_supported(d, torch.float16) for d in devices
     )
 
 
@@ -152,13 +163,24 @@ def te_compute_tag(pipe: Any) -> Optional[str]:
     return None
 
 
+def _stays_on_card(module: Any, state: _Fp16State) -> bool:
+    if not state.offloaded:
+        return True
+    try:
+        from diffusers.hooks import group_offloading as go
+        hook = module._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
+        return bool(hook.group._unsloth_resident) and "_unsloth_repin_range" not in vars(hook.group)
+    except Exception:  # noqa: BLE001 - no group of its own, or one that streams
+        return False
+
+
 def _hold_as_fp16(module: Any) -> Any:
     """Never converts in place: a cast-cache write or idle host copy may still read the stored values."""
     import torch
 
     with torch.inference_mode(False), torch.no_grad():
         half = module.weight.data.to(torch.float16)
-        if module._unsloth_te_fp16_hold:
+        if module._unsloth_te_fp16_hold and _stays_on_card(module, module._unsloth_te_fp16_state):
             module.weight.data = half
     return half
 
@@ -208,6 +230,12 @@ def _fp16_guarded_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
     forward = self._unsloth_te_fp16_inner_forward
     _look_up_placement(self, state)
     if state.as_stored():
+        if state.unsupported and not state.told and state.logger is not None:
+            state.logger.info(
+                "diffusion.text_encoder: its weights reach no card with fp16 GEMMs; this prompt encodes in %s",
+                str(state.stored).replace("torch.", ""),
+            )
+        state.told = state.told or state.unsupported
         return forward(*args, **kwargs)
     from .diffusion_speed import fp32_out_gemm_scope
 

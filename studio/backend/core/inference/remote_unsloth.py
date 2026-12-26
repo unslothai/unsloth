@@ -321,6 +321,7 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
 
 
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+FILE_CHANGED_HEADER = "X-Unsloth-File-Changed"
 
 
 # follow_redirects=False: never send our Authorization header to a redirect target.
@@ -372,8 +373,13 @@ async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optiona
 
 
 async def fetch_remote_sandbox_file(
-    http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
-) -> Optional[bytes]:
+    http: httpx.AsyncClient,
+    session_id: str,
+    filename: str,
+    account_id: str,
+    chat: Optional[str] = None,
+    method: str = "GET",
+) -> "Optional[tuple[bytes, bool]]":
     from urllib.parse import quote
 
     if (
@@ -388,14 +394,15 @@ async def fetch_remote_sandbox_file(
         try:
             async with _peer_stream(
                 http,
-                "GET",
+                method,
                 _native_server_path(base_url, path),
-                params = {"session": session_id},
+                params = {"session": session_id, **({"chat": chat} if chat else {})},
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _REMOTE_FILE_TIMEOUT,
             ) as response:
                 if response.status_code == 200:
-                    return await _read_capped(response)
+                    data = await _read_capped(response)
+                    return None if data is None else (data, FILE_CHANGED_HEADER in response.headers)
         except httpx.HTTPError:
             continue
     return None

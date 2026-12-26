@@ -703,17 +703,22 @@ def _read_inside(full: str, workdir: str) -> Optional[bytes]:
 
 
 def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
+    from utils.paths.path_utils import is_share_outside
+
     from .tools import resolve_sandbox_workdir
 
-    workdir = os.path.realpath(resolve_sandbox_workdir(session_id))
+    named = resolve_sandbox_workdir(session_id)
+    workdir = os.path.realpath(named)
     expanded = os.path.expanduser(path)
-    full = os.path.realpath(
-        expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
-    )
-    try:
-        inside = os.path.commonpath([workdir, full]) == workdir
-    except ValueError:
-        inside = False
+    inside = not is_share_outside(expanded, named, workdir, pathmod = os.path)
+    if inside:
+        full = os.path.realpath(
+            expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
+        )
+        try:
+            inside = os.path.commonpath([workdir, full]) == workdir
+        except ValueError:
+            inside = False
     if not inside:
         raise ValueError(
             f"{path} is outside the workspace, and the browser opens only files in it "

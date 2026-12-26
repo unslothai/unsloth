@@ -188,10 +188,13 @@ function writtenPath(result: unknown, args: Args): string | null {
   const [, verb, receipt] =
     RECEIPT.exec(resultText(result).split("\n")[0] ?? "") ?? [];
   if (receipt?.startsWith("./")) return folderPath(receipt);
-  if (verb === "Edited") return null;
-  const created = createdPath(result);
-  if (created) return created;
-  return folderPath(str(args, "path"));
+  const asked = folderPath(str(args, "path"));
+  if (verb === "Edited") {
+    const parts = asked?.split("/") ?? [];
+    // The receipt leaves the folder out for deep files, and for files outside it.
+    return parts.length > 4 && parts.at(-1) === receipt ? asked : null;
+  }
+  return createdPath(result) ?? asked;
 }
 
 const RECEIPT_HUNK = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/;

@@ -4,8 +4,8 @@
   "version": "0.0.1",
   "type": "module",
   "dependencies": {
-    "oxc-parser": "^0.161.0",
-    "oxc-transform": "0.161.0",
-    "oxlint": "^1.96.0"
+    "oxc-parser": "^0.163.0",
+    "oxc-transform": "0.163.0",
+    "oxlint": "^1.98.0"
   }
 }

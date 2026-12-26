@@ -1160,6 +1160,8 @@ class _MlxState:
     load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
+    # Dropped with the last user of this state, so a render that outlives an unload keeps its files.
+    copy_lease: Any = None
 
 
 @dataclass
@@ -1666,7 +1668,7 @@ class MlxDiffusionBackend:
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
-        model = state = displaced = None
+        model = state = displaced = lease = None
         building = published = False
         try:
             from utils.torch_warmup import hand_media_imports_to_load
@@ -1725,13 +1727,15 @@ class MlxDiffusionBackend:
             if revision is None:
                 st = os.stat(gguf_path)
                 revision = f"local-{st.st_size}-{int(st.st_mtime)}"
-            out_dir = convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits)
+            out_dir, lease = convert.claim_copy(
+                convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits),
+                source_path = gguf_path,
+            )
             self._set_phase(_load_token, "finalizing", 0.0)
             t1 = time.perf_counter()
             if convert.conversion_complete(out_dir, source_path = gguf_path):
                 timings["convert_cached"] = True
             else:
-                out_dir.mkdir(parents = True, exist_ok = True)
 
                 def _progress(done: int, total: int) -> None:
                     self._set_phase(_load_token, "finalizing", (done / total) if total else 0.0)
@@ -1802,6 +1806,7 @@ class MlxDiffusionBackend:
                 load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
+                copy_lease = lease,
             )
             with self._lock:
                 if self._load_token != _load_token:
@@ -1829,6 +1834,7 @@ class MlxDiffusionBackend:
                 int8_info,
                 timings,
             )
+            convert.remove_replaced_copies(out_dir, source_path = gguf_path)
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             clear_exception_locals(exc)
             if self._load_token != _load_token or _cancel_event.is_set():
@@ -1851,7 +1857,7 @@ class MlxDiffusionBackend:
                     self._loading.error = redact_native_paths(str(exc))
         finally:
             # A cached exception can retain this frame, keeping any model in its locals alive.
-            model = state = displaced = int8_scope = None
+            model = state = displaced = lease = int8_scope = None
             if building and not published and self._runtime is not None:
                 self._runtime.free()
 

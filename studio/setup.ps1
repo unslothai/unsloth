@@ -6860,6 +6860,7 @@ function Assert-VenvActivated {
 }
 
 # A version bump must update all 3 hashes and each Wheel/WheelSha256, as in install.ps1.
+# Hashes: https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
 $UvPinnedVersion = "0.13.5"
 $UvPinnedAssets = @{
     "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
@@ -9686,6 +9687,9 @@ if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
         } else {
             step "audio.cpp" "prebuilt installed"
         }
+        if ($audioCppOutput -match "audio\.cpp: (audio runs on the CPU: [^\r\n]+)") {
+            step "audio.cpp" $Matches[1] "Yellow"
+        }
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $AudioCppDir "Container")) {
             Mark-StudioOwned -Path $AudioCppDir
         }
@@ -10372,6 +10376,16 @@ if (($script:SetupVenvChanged -or $env:UNSLOTH_SETUP_RERUN -eq '1') -and $_pycOp
     $ErrorActionPreference = 'Continue'
     try { & $_pycPython -I $_pycHelper } catch { } finally { $ErrorActionPreference = $_pycPrevEAP }
     $global:LASTEXITCODE = $_pycPrevExit
+}
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+$_uvcHelper = Join-Path $PSScriptRoot 'clean_uv_cache.py'
+if ((Test-Path -LiteralPath $_pycPython -PathType Leaf) -and (Test-Path -LiteralPath $_uvcHelper -PathType Leaf)) {
+    $_uvcPrevExit = $global:LASTEXITCODE
+    $_uvcPrevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $_pycPython -I $_uvcHelper --studio-home $StudioHome } catch { } finally { $ErrorActionPreference = $_uvcPrevEAP }
+    $global:LASTEXITCODE = $_uvcPrevExit
 }
 
 # Footer

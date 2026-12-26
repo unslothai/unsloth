@@ -603,3 +603,143 @@ test("sticky notes follow the text, with their page; links and hidden notes do n
     .join(" ");
   assert.equal(await read(pdf([TITLE], "", { annotations })), "Quarterly sales\n\n[Note on page 1 by Sam: Check this]\n[Note on page 1: Aside]");
 });
+
+const column = (x: number, texts: string[], top = 300, step = 15): Placed[] =>
+  texts.flatMap((text, i): Placed[] => (text ? [[x, top - step * i, text]] : []));
+const NAILS = ["Manicure", "Luxury Manicure", "Pedicure", "Luxury Pedicure"];
+const NAIL_PRICES = ["$9", "$14", "$10", "$12"];
+const FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"];
+const FACE_PRICES = ["$35", "$60", "$22", "$8"];
+const HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"];
+const MIXED_PRICES = [...NAIL_PRICES.slice(0, 3), "$12 - $18", ...FACE_PRICES.slice(0, 3)];
+const PRICE_LISTS: [what: string, placed: Placed[], expected: string[]][] = [
+  [
+    "with a range in the middle",
+    [...column(40, [...NAILS, ...FACE.slice(0, 3)]), ...column(300, MIXED_PRICES)],
+    MIXED_PRICES.map((price, i) => `${[...NAILS, ...FACE][i]} ${price}`),
+  ],
+  [
+    "after the names",
+    [...column(40, NAILS), ...column(200, NAIL_PRICES)],
+    ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "before the names",
+    [...column(200, NAIL_PRICES), ...column(40, NAILS)],
+    ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "after two columns of names",
+    [...column(40, NAILS), ...column(260, FACE), ...column(200, NAIL_PRICES), ...column(420, FACE_PRICES, 298)],
+    [
+      "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12",
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8",
+    ],
+  ],
+  [
+    "in two columns, with lines about the dishes between the names",
+    [
+      ...column(40, ["Soup", "of the day", "Burger", "beef and cheese", "Salad"]),
+      ...column(200, ["6", "12", "9.50"], 300, 30),
+      ...column(260, ["8", "15.50", "11"], 300, 30),
+    ],
+    ["Soup 6 8", "of the day", "Burger 12 15.50", "beef and cheese", "Salad 9.50 11"],
+  ],
+  [
+    "after the names, on a page with other prices right before their names,",
+    [...column(40, FACE), ...column(200, FACE_PRICES), ...column(225, HAIR), ...column(40, NAILS, 200), ...column(300, NAIL_PRICES, 200)],
+    [...FACE, ...FACE_PRICES, ...HAIR, "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
+  ],
+  [
+    "after the names, with words far to the right of some,",
+    [...column(40, FACE), ...column(160, FACE_PRICES), ...column(400, HAIR), ...column(40, NAILS, 200), ...column(300, NAIL_PRICES, 200)],
+    [
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8", ...HAIR,
+      "Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12",
+    ],
+  ],
+  [
+    "in two columns, above a part of the page with one price each",
+    [...column(40, [...NAILS, "", "", "", ...FACE]), ...column(200, [...NAIL_PRICES, "", "", "", ...FACE_PRICES]), ...column(260, ["$12", "$18", "$15", "$16"])],
+    [
+      "Manicure $9 $12", "Luxury Manicure $14 $18", "Pedicure $10 $15", "Luxury Pedicure $12 $16",
+      "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8",
+    ],
+  ],
+];
+for (const [what, placed, expected] of PRICE_LISTS) {
+  test(`prices drawn ${what} stand behind the names on their printed lines`, async () => {
+    assert.equal(await read(pdf(placed)), expected.join("\n"));
+  });
+}
+
+test("the numbers of the dishes in the next column stay before their dishes", async () => {
+  const placed = [...column(40, NAILS), ...column(200, ["31", "33", "34", "38"]), ...column(225, FACE), ...column(420, FACE_PRICES)];
+  assert.equal(
+    await read(pdf(placed)),
+    [...NAILS, "31", "33", "34", "38", "Facial $35", "Hot stone massage $60", "Waxing $22", "Eyebrow tint $8"].join("\n"),
+  );
+});
+
+const LEFT_ALONE: [what: string, placed: Placed[]][] = [
+  ["the scale of a chart", [...column(40, NAILS), ...column(200, ["10", "5", "0", "-5"])]],
+  ["prices printed before their names", [...column(40, NAIL_PRICES), ...column(70, NAILS), ...column(300, FACE_PRICES), ...column(370, FACE)]],
+  ["prices before names with trailing notes", [
+    ...column(40, NAILS.map((name, i) => `${name} ${NAIL_PRICES[i]}`)),
+    ...column(250, FACE_PRICES), ...column(275, FACE), ...column(450, ["Standard", "Extra", "Short", "Long"]),
+  ]],
+  ["form numbers before their titles", [...column(40, NAILS), ...column(200, ["501", "503", "519", "526"]), ...column(225, FACE)]],
+  ["the scale of a chart in thousands", [...column(40, NAILS), ...column(200, ["2,000", "1,500", "1,000", "500"])]],
+  ["the scale of a chart in thousands with points", [...column(40, NAILS), ...column(200, ["2.000", "1.500", "1.000", "500"])]],
+  ["the logarithmic scale of a chart", [...column(40, NAILS), ...column(200, ["1,000", "100", "10", "1"])]],
+  ["two columns of prices, the right one drawn first,", [...column(40, NAILS), ...column(260, ["Large", ...FACE_PRICES], 315), ...column(200, ["Small", ...NAIL_PRICES], 315)]],
+  ["running text beside a column of numbers", [...column(40, ["The rate rose again in", "the last quarter, while", "wages did not follow", "as the bank expected"]), ...column(200, ["31", "8", "55", "12"])]],
+  ["prices between the lines of the names", [...column(40, NAILS), ...column(200, NAIL_PRICES, 308)]],
+  ["a price above the first name", [...column(40, NAILS), ...column(200, ["$20", ...NAIL_PRICES], 315)]],
+  ["prices between two lines that could both be theirs", [...column(40, NAILS, 300, 30), ...column(40, FACE, 293, 30), ...column(200, NAIL_PRICES, 296, 30)]],
+  ["a list in which one row has a price range as well", [...column(40, NAILS), ...column(200, NAIL_PRICES), [260, 270, "$8 - $11"]]],
+  ["a list in which one price is not given", [...column(40, NAILS), ...column(200, ["$9", "$14", "$10", "N/A"]), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the second without its last", [...column(40, NAILS), ...column(200, NAIL_PRICES), ...column(260, FACE_PRICES.slice(0, 3))]],
+  ["two columns of prices, the first without its last", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the second with only the one that the first lacks", [...column(40, NAILS), ...column(200, NAIL_PRICES.slice(0, 3)), ...column(260, ["", "", "", "$8"])]],
+  ["money out and money in, one of them per row", [...column(40, [...NAILS, ...FACE]), ...column(200, ["$9", "", "$14", "", "$10", "", "$12"]), ...column(260, ["", "$35", "", "$60", "", "$22", "", "$8"])]],
+  ["two columns of prices, the first with a word as its last", [...column(40, NAILS), ...column(200, [...NAIL_PRICES.slice(0, 3), "Free"]), ...column(260, FACE_PRICES)]],
+  ["two columns of prices, the first with words between its heading and its prices", [...column(40, NAILS), ...column(200, ["Small", "from 9", ...NAIL_PRICES.slice(1)], 315), ...column(260, ["Large", ...FACE_PRICES], 315)]],
+  ["two prices alone", [...column(40, NAILS), ...column(200, ["$9", "$14"])]],
+  ["two prices on a page with a longer list of numbers", [...column(40, NAILS), ...column(200, ["$9", "$14"]), ...column(40, ["7", "2", "5"], 200)]],
+];
+for (const [what, placed] of LEFT_ALONE) {
+  test(`${what}: the pdf text keeps the order it is drawn in`, async () => {
+    assert.equal(await read(pdf(placed)), placed.map(([, , text]) => text).join("\n"));
+  });
+}
+
+const ADDRESS = ["Acme Limited", "Rose Street 14", "London", "United Kingdom"];
+const INVOICE = [...column(40, ADDRESS), ...column(306, ["Item", "501", "519", "503", "526"], 315), ...column(406, ["Amount", ...NAIL_PRICES], 315)];
+const SIDES = [300, 400, 500];
+test("a borderless invoice keeps item codes and amounts separate from the address", async () => {
+  assert.equal(await read(pdf(INVOICE)), INVOICE.map(([, , text]) => text).join("\n"));
+});
+const INVOICE_RULES: [how: string, drawn: string][] = [
+  ["lines", ruled(SIDES, 5, 326)],
+  ["thin boxes", [...SIDES.map((x) => `${x} 251 1 75 re f`), ...edges(5, 326).map((y) => `300 ${y} 201 1 re f`)].join(" ")],
+  ["lines between its rows only", flats(SIDES, edges(5, 326))],
+];
+for (const [how, drawn] of INVOICE_RULES) {
+  test(`the amounts of a table ruled with ${how} stay out of the address beside it`, async () => {
+    assert.equal(await read(pdf(INVOICE, drawn)), INVOICE.map(([, , text]) => text).join("\n"));
+  });
+}
+
+test("prices in a ruled table and in boxes of their own stand behind their names", async (t) => {
+  const placed = [...column(40, NAILS), ...column(306, NAIL_PRICES)];
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(new Uint8Array(await pdf(placed).arrayBuffer()));
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const listed = t.mock.method(proto, "getOperatorList");
+  const expected = "Manicure $9\nLuxury Manicure $14\nPedicure $10\nLuxury Pedicure $12";
+  assert.equal(await read(pdf(placed, ruled([34, 300, 400], 4))), expected);
+  assert.equal(await read(pdf(placed, ruled([300, 400], 4))), expected);
+  assert.equal(listed.mock.callCount(), 2);
+});

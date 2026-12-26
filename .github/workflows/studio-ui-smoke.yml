@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# End-to-end chat UI smoke via Playwright against a headless Linux Unsloth.
-
 name: Unsloth UI CI
 
 on:
@@ -10,7 +8,6 @@ on:
     paths:
       # Not studio/** or unsloth/**: the install is --no-torch and src-tauri is never built.
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.sh'
@@ -21,7 +18,7 @@ on:
       - 'unsloth_cli/**'
       - 'install.sh'
       - 'pyproject.toml'
-      # Glob asserted by test_stt_model_search_locator_contract.py; only tests the jobs run.
+      # Glob asserted by test_stt_model_search_locator_contract.py.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - 'tests/studio/test_stt_model_search_locator_contract.py'
@@ -31,14 +28,12 @@ on:
       - 'tests/_shared/**'
       - '.github/scripts/run-studio-permission-browser.sh'
       - '.github/scripts/run-studio-indicator-browser.sh'
-      # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
       - '.github/workflows/studio-ui-smoke.yml'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
       - '.github/scripts/hf-download-with-retry.sh'
       - '.github/scripts/retry-with-apt-lock.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -48,7 +43,6 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.sh'
@@ -59,7 +53,6 @@ on:
       - 'unsloth_cli/**'
       - 'install.sh'
       - 'pyproject.toml'
-      # Only the tests/ files the jobs execute.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - 'tests/studio/test_stt_model_search_locator_contract.py'
@@ -83,9 +76,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Group per workflow, ref and event; see studio-backend-ci.yml for the trade-off.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Main cancels pending runs, so detection survives but per-commit attribution does not.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -98,7 +89,6 @@ jobs:
     # Do not tighten: a timeout is for hangs, and runner stalls would turn into red builds.
     timeout-minutes: 30
     strategy:
-      # One shard is one Unsloth: boot, password and scripts stay on one runner, one at a time.
       fail-fast: false
       matrix:
         # Must stay a list: test_chat_ui_shards_cover_everything reads it.
@@ -117,9 +107,7 @@ jobs:
       GGUF_FILE: gemma-3-270m-it-UD-Q4_K_XL.gguf
       STUDIO_PORT: '18892'
       HF_HOME: ${{ github.workspace }}/hf-cache
-      # A llama.cpp, whisper.cpp or audio.cpp release published mid-run leaves the installed
-      # prebuilt behind and puts an update card over the composer the scripts click, so
-      # UNSLOTH_DISABLE_UPDATE_CHECK is set; update banner scripts stub the update routes.
+      # A llama.cpp, whisper.cpp or audio.cpp release mid-run would put an update card over the composer clicked.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -127,7 +115,6 @@ jobs:
           persist-credentials: false
 
       - name: Linux deps
-        # Apt stalls are silent (reported cancelled); the job's 30 min timeout is the backstop.
         timeout-minutes: 20
         env:
           RETRY_ATTEMPTS: '2'
@@ -190,7 +177,6 @@ jobs:
           # Browser builds differ per OS release; one restored onto another release exits at launch.
           echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
 
-      # Keyed on the OS release and the resolved Playwright version, which decide the browser builds.
       - name: Restore the Playwright browser cache
         id: pw-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -201,7 +187,6 @@ jobs:
 
       - name: Restore the apt archive cache (webkit's .deb set)
         id: apt-cache
-        # Caches the .debs for the engines' system libraries, keyed on the runner image.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
         with:
@@ -210,20 +195,13 @@ jobs:
 
       - name: Install Playwright browsers
         id: pw-install
-        # A background step: it runs alongside Install Unsloth below, which uses its own
-        # venv. If both reach apt, this side goes through retry-with-apt-lock.sh and waits
-        # for the dpkg lock. Its outcome, which the cache saves read, is settled by the
-        # `wait: pw-install` step after the install.
+        # Runs beside Install Unsloth until `wait: pw-install`; keep --with-deps, as the cache holds no apt libraries.
         background: true
-        # --with-deps stays unconditional: apt installs libraries outside the cache, so a restored
-        # cache without it leaves browsers unable to start; retries use the shared helper (bash -e
-        # killed the inline retry); 2 x 300 s attempts; apt stalled past the 30-minute timeout.
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
-          # install-deps runs its own `apt-get update`; apt's internal retries are invisible and
-          # charged to our budget, so the outer attempt loop owns resilience.
+          # install-deps runs its own apt-get update; the outer attempt loop owns the retries.
           APT_ACQUIRE_RETRIES: '0'
         run: |
           # No --with-deps: it runs its own unbounded `apt-get update`.
@@ -232,7 +210,6 @@ jobs:
               python -m playwright install ${{ matrix.engines }}
           fi
 
-          # Probe whether the system libraries are actually missing before running apt.
           probe() {
             python - "$@" <<'PY'
           import sys
@@ -257,7 +234,6 @@ jobs:
             echo "::notice::skipped playwright install-deps; the runner image already has the libraries"
           else
             echo "system libraries are missing, installing them"
-            # Reuse last run's .debs; apt re-fetches any that do not match its index.
             if [ -d "${{ github.workspace }}/.apt-archives" ]; then
               sudo cp "${{ github.workspace }}"/.apt-archives/*.deb /var/cache/apt/archives/ 2>/dev/null || true
               echo "seeded $(ls "${{ github.workspace }}"/.apt-archives/*.deb 2>/dev/null | wc -l) cached .deb files"
@@ -267,7 +243,6 @@ jobs:
             mkdir -p "${{ github.workspace }}/.apt-archives"
             sudo cp /var/cache/apt/archives/*.deb "${{ github.workspace }}/.apt-archives/" 2>/dev/null || true
             sudo chown -R "$(id -u):$(id -g)" "${{ github.workspace }}/.apt-archives" || true
-            # Fail loudly here rather than as an opaque per-test timeout later.
             probe ${{ matrix.engines }}
           fi
 
@@ -281,23 +256,7 @@ jobs:
       - name: Wait for the Playwright browsers
         wait: pw-install
 
-      # Save on main only, like every model cache in this repo. read-write
-      # `actions/cache` saves from its post-step on EVERY ref, and a PR-scoped entry
-      # can only be restored by re-runs of that same PR while still competing for the
-      # 50 GiB repo budget, measured 99.3% full. At ~470MB per browser set that is how
-      # main's copy -- the one every PR can actually read -- gets evicted, so the next
-      # PR misses and writes its own. This key was measured holding 3 copies for 0.91
-      # GiB of pure duplicate. Same thrash loop the GGUF caches were fixed for.
-      # Gated on the install SUCCEEDING, not merely having run. `playwright install`
-      # downloads three engines from a CDN; a network failure part-way leaves some of
-      # them on disk, and under a bare always() that partial directory is what gets
-      # saved. The key is immutable (version-pinned), so every later run then restores
-      # it, reports cache-hit, skips the download and runs only install-deps -- with
-      # engines that are not there. Every UI job fails until someone deletes the entry
-      # by hand, and nothing in the logs points at the cache.
-      #
-      # always() stays, so an unrelated earlier failure does not throw away browsers
-      # that did download; the outcome check is what narrows it to this step.
+      # Not on PRs: a PR-scoped cache serves one PR and can evict main's copy.
       - name: Save the apt archive cache
         if: >-
           (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/upstream-main' && github.repository != 'unslothai/unsloth'))
@@ -308,6 +267,7 @@ jobs:
           path: ${{ github.workspace }}/.apt-archives
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
 
+      # Only after a successful install: the key is immutable, so a partial save would break every later UI job.
       - name: Save the Playwright browser cache
         if: >-
           always() && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/upstream-main' && github.repository != 'unslothai/unsloth'))
@@ -352,7 +312,6 @@ jobs:
 
       - name: Pass bootstrap password to the Playwright step
         if: matrix.shard == 'chat'
-        # The test rotates the password itself; NEW/NEW2 are random per run and masked.
         run: |
           OLD=$(cat ~/.unsloth/studio/auth/.bootstrap_password)
           NEW="CIUi-$(python -c 'import secrets; print(secrets.token_urlsafe(16))')"
@@ -369,7 +328,6 @@ jobs:
         env:
           BASE_URL: http://127.0.0.1:18892
           PW_ART_DIR: logs/playwright
-          # Strict mode: in CI a missing control must fail the test.
           STUDIO_UI_STRICT: '1'
         run: |
           mkdir -p logs/playwright
@@ -388,15 +346,12 @@ jobs:
           bash .github/scripts/run-studio-permission-browser.sh 18893 webkit
           bash .github/scripts/run-studio-permission-browser.sh 18893 chromium chrome
 
-      # Mostly waits for the card's 5s polls, so it runs beside the update banner suites. Not beside
-      # the permission controls, which then took 2.3 times as long.
+      # Not run beside the permission controls, which it slows down.
       - name: Cross-browser loaded-models indicator
         id: indicator
         if: matrix.shard == 'chat'
         background: true
-        # Engines run in parallel, each with its own port and UNSLOTH_STUDIO_HOME, since the
-        # script wipes auth/ per boot. Each home symlinks the shared venv (the CLI requires
-        # unsloth_studio/bin/python under it). Safe only because this suite needs no model.
+        # Each engine needs its own UNSLOTH_STUDIO_HOME, since the script wipes auth/ per boot.
         run: |
           mkdir -p logs
           installed_home="${UNSLOTH_STUDIO_HOME:-$HOME/.unsloth/studio}"
@@ -414,7 +369,6 @@ jobs:
               >"logs/indicator-$engine.out" 2>&1 &
             pids="$pids $!:$engine"
           done
-          # Wait on all engines so one failure does not hide another.
           rc=0
           for entry in $pids; do
             if ! wait "${entry%%:*}"; then
@@ -466,8 +420,7 @@ jobs:
           mkdir -p logs/playwright_extra
           python tests/studio/playwright_extra_ui.py
 
-      # Log budget misses frontend polling. About two minutes of watching an idle app, so it runs
-      # beside the suites below, on its own port and UNSLOTH_STUDIO_HOME: the boots wipe auth/.
+      # Own port and UNSLOTH_STUDIO_HOME, since it runs beside suites whose boots wipe auth/.
       - name: Every polled path is declared in the log budget (Playwright)
         id: declared_polls
         if: matrix.shard == 'extra'
@@ -638,7 +591,6 @@ jobs:
           PW_ART_DIR="$PW_ART_DIR/late-filename" PW_RESOLVE_FIRST=1 python tests/studio/playwright_image_download_queue.py
           PW_ART_DIR="$PW_ART_DIR/late-quant" PW_LOAD_SECOND=1 PW_HOLD_FIRST_PLAN=1 PW_DIFFERENT_QUANT=1 python tests/studio/playwright_image_download_queue.py
 
-      # A cached model with two missing asset repos lists the queued stage beside the active one.
       - name: Image staged-download pending rows regression (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -648,8 +600,6 @@ jobs:
           mkdir -p logs/playwright_staged_download_rows
           python tests/studio/playwright_staged_download_rows.py
 
-      # The select sends its value to plan and load (Default omits it), a refresh race cannot leave
-      # it stale, it follows the backend's reported build, downgrades and declines included.
       - name: Image text encoder precision regression (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -703,7 +653,6 @@ jobs:
           mkdir -p logs/playwright_modelcfg
           python tests/studio/playwright_model_config.py
 
-      # Reuses the fourth instance and its GGUF; estimate-memory is intercepted in the browser.
       - name: Max Memory Usage row (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -723,7 +672,6 @@ jobs:
           kill "${STUDIO_MODELCFG_PID}" 2>/dev/null || true
           sleep 2
 
-      # IME + multilingual paste regression on its own port; no GGUF needed.
       - name: Reset auth + boot Unsloth for IME / i18n tests (port 18896)
         if: matrix.shard == 'extra'
         run: |
@@ -764,7 +712,6 @@ jobs:
       - name: Wait for the loaded-models indicator and the declared polls
         wait: [indicator, declared_polls]
 
-      # Every shard has its own ~/.unsloth/studio/logs, so capture them per shard.
       - name: Capture the backend and llama-server logs
         if: always()
         run: |
@@ -772,7 +719,6 @@ jobs:
           cp -r ~/.unsloth/studio/logs/. logs/server-logs/ 2>/dev/null || true
 
       - name: Upload Playwright artifacts
-        # Always upload so a green run's screenshots stay reviewable.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

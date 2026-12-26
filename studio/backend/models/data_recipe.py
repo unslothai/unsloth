@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -129,6 +129,13 @@ class UnstructuredFileUploadResponse(BaseModel):
 class McpToolsListRequest(BaseModel):
     mcp_providers: list[dict[str, Any]] = Field(default_factory = list)
     timeout_sec: float | None = Field(default = None, gt = 0)
+
+
+class McpCommandApprovalRequest(BaseModel):
+    mcp_providers: list[dict[str, Any]] = Field(default_factory = list)
+    approve: list[Annotated[str, Field(pattern = r"^[0-9a-f]{64}$")]] = Field(
+        default_factory = list, max_length = 100
+    )
 
 
 class McpToolsProviderResult(BaseModel):

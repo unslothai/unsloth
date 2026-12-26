@@ -674,11 +674,10 @@ def test_the_no_flash_retry_drops_the_fits_load_mode():
     import inspect
 
     src = inspect.getsource(B.load_model)
-    for label in ('label = "-noflash"', 'label = "-noflash-mtp"'):
-        arm = src[: src.index(label)]
-        arm = arm[arm.rindex("self._with_flash_attn_off(") :]
-        assert "_drop_fit_load_mode_for_no_flash(_fa_cmd)" in arm
-    assert src.count("_drop_fit_load_mode_for_no_flash(_fa_cmd)") == 2
+    arm = src[: src.index('label = "-noflash"')]
+    arm = arm[arm.rindex("self._with_flash_attn_off(") :]
+    assert "_drop_fit_load_mode_for_no_flash(_fa_cmd)" in arm
+    assert src.count("_drop_fit_load_mode_for_no_flash(_fa_cmd)") == 1
     helper = src[src.index("def _drop_fit_load_mode_for_no_flash(") :]
     helper = helper[: helper.index("def _spawn_and_wait(")]
     assert "_without_subsequence(fa_cmd, self._fit_load_mode_flags)" in helper
@@ -1789,16 +1788,15 @@ def test_an_inherited_fit_off_survives_the_no_flash_retry():
     assert theirs(off) == off
 
 
-def test_the_no_flash_retry_re_places_at_both_respawns():
+def test_the_no_flash_retry_re_places_at_its_respawn():
     from core.inference.llama_cpp import LlamaCppBackend as B
     import inspect
 
     src = inspect.getsource(B.load_model)
-    for label in ('label = "-noflash"', 'label = "-noflash-mtp"'):
-        arm = src[: src.index(label)]
-        arm = arm[arm.rindex("self._with_flash_attn_off(") :]
-        assert "_enable_managed_fit_for_no_flash(_fa_cmd)" in arm
-    assert src.count("_enable_managed_fit_for_no_flash(_fa_cmd)") == 2
+    arm = src[: src.index('label = "-noflash"')]
+    arm = arm[arm.rindex("self._with_flash_attn_off(") :]
+    assert "_enable_managed_fit_for_no_flash(_fa_cmd)" in arm
+    assert src.count("_enable_managed_fit_for_no_flash(_fa_cmd)") == 1
 
 
 def test_a_fixed_layer_count_keeps_the_no_flash_retry_on_its_placement():

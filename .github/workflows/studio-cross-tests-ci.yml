@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Tests that read files from more than one path-gated workflow; one job on a broad path list.
-
 name: Studio cross tests CI
 
 on:
@@ -120,7 +118,7 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without soundfile and librosa a decode test skips silently.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
@@ -217,7 +215,7 @@ jobs:
 
       - name: Studio vs Core parity on tiny models
         if: '!cancelled()'
-        # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
+        # torchao uses Studio's installer pin (peft's pin can't load the newest).
         working-directory: studio/backend
         run: |
           torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
@@ -246,7 +244,7 @@ jobs:
             echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
             exit 1
           fi
-          # pip does not retry the release-asset 504s, which come in bursts lasting minutes; back off about five minutes.
+          # pip does not retry the release-asset 504s, which come in bursts lasting minutes.
           for attempt in 1 2 3 4 5 6; do
             if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
               break

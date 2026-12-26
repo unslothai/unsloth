@@ -46,12 +46,10 @@ const ALLOWED_TAILWIND = new Set<string>([
 ]);
 
 const ALLOWED_SELECTORS = new Set<string>([
-  ".group\\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
-  ".dark .group\\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",

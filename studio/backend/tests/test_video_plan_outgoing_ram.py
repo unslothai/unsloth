@@ -157,7 +157,7 @@ def _ask(client, route):
 def test_both_routes_take_h3_when_the_chat_model_gives_enough_back(pc, client):
     for route in ("download-plan", "load"):
         status, why = _ask(client, route)
-        assert status == 409 and "19.5 GB of 33.4 GB is free" in why
+        assert status == 409 and "19 GB of 33 GB is free" in why
         assert "unload other models" in why
     _chat(pc, 8)
     assert _ask(client, "download-plan")[0] == 200 and not pc.evicted
@@ -170,7 +170,7 @@ def test_a_refused_load_leaves_the_chat_model_loaded(pc, client):
     _chat(pc, 5)  # 19.5 and 5.4 make 24.9 of the 25.8 GB
     for route in ("download-plan", "load"):
         status, why = _ask(client, route)
-        assert status == 409 and "24.9 GB of 33.4 GB would be free once Studio unloads" in why
+        assert status == 409 and "24 GB of 33 GB would be free once Studio unloads" in why
         assert "unload other models" not in why
     assert not pc.evicted and pc.chat is not None
 

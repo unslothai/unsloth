@@ -1,4 +1,4 @@
-# Replaces default setup; weekly/manual only: PR pushes queued twice; main merges cached bases
+# Replaces default setup; weekly and manual only, because PR pushes queued twice.
 name: CodeQL
 
 on:
@@ -6,7 +6,6 @@ on:
     - cron: "17 4 * * 1"
   workflow_dispatch:
 
-# A dispatch waits rather than cancelling the weekly run; each analysis scans the whole tree.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -40,22 +39,18 @@ jobs:
         with:
           category: "/language:${{ matrix.language }}"
 
-  # Keeps one overlay-base database per language on main (per-push saves of about 1.3 GB pushed the
-  # repo to its 50 GiB ceiling); restores take the newest per prefix; the save runs in analyze, so
-  # the entry exists before this job; a separate job keeps actions: write off the CodeQL action
+  # A separate job keeps actions: write off the CodeQL action.
   prune-overlay-bases:
     name: Prune superseded CodeQL overlay bases
     needs: analyze
-    # Only main saves overlay bases; a dispatch on another branch has nothing to prune.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.analyze.result != 'skipped' }}
-    # ARM label starts in minutes vs hours on ubuntu-latest; only gh and coreutils are needed.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
       - name: Keep the newest overlay base per prefix
-        continue-on-error: true  # housekeeping must never fail the analysis
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -69,7 +64,6 @@ jobs:
             echo "::warning::could not list overlay-base caches; nothing pruned"
             exit 0
           fi
-          # Strip the suffix as cache-janitor.yml does; keep the newest per (version, prefix).
           freed=0; deleted=0; prev=""
           while IFS=$'\t' read -r group created id size; do
             [ -z "${id:-}" ] && continue

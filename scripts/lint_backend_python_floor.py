@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fails on stdlib APIs newer than the oldest CI interpreter (via vermin); syntax checks miss these."""
-
 from __future__ import annotations
 
 import json
@@ -16,25 +14,21 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
 
-# Trees CI runs: studio-backend-ci.yml's shards and studio-cross-tests-ci.yml's unsloth_cli tests.
 ROOTS = (
     REPO / "studio" / "backend",
     REPO / "unsloth_cli",
 )
 
-# Scan everything under studio/backend, tests included: the CI legs execute all of it.
 EXCLUDE_PARTS = ("vendor", "node_modules", "__pycache__", ".venv")
 
 
 # An above-floor symbol reached deliberately is suppressed AT THE SITE, with `# novermin` and a comment saying why, not by dropping its file from the scan. The one live case is locale.getencoding() in the data-designer plugin's state_store, inside a try/except AttributeError with a pre-3.11 fallback.
 
 
-# Floor is declared in the workflow; the matrix and pyproject (>= 3.9) cannot supply the real floor.
 FLOOR_KEY = "PYTHON_FLOOR"
 
 
 def declared_floor() -> tuple[int, int]:
-    """The floor the workflow declares, as (major, minor)."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     found = re.search(rf"^\s*{FLOOR_KEY}:\s*['\"]?(\d+)\.(\d+)['\"]?\s*$", text, re.M)
     if not found:
@@ -47,7 +41,6 @@ def declared_floor() -> tuple[int, int]:
 
 
 def targets() -> list[str]:
-    """Every .py the matrix legs ship or execute, found rather than listed."""
     found = []
     for root in ROOTS:
         if not root.is_dir():
@@ -65,7 +58,7 @@ def targets() -> list[str]:
 def main() -> int:
     floor = declared_floor()
     target = f"{floor[0]}.{floor[1]}"
-    # The console script: vermin has no __main__, so `python -m vermin` always fails.
+    # Use the console script: vermin has no __main__, so `python -m vermin` always fails.
     vermin = shutil.which("vermin")
     if vermin is None:
         raise SystemExit(

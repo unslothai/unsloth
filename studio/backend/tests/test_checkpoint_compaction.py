@@ -4839,8 +4839,8 @@ def _refused_continuation_metadata(boundary):
     }
 
 
-def _cut_metadata(boundary):
-    return {**_checkpoint_metadata(boundary), "incomplete": {"reason": "length"}}
+def _cut_metadata(boundary, reason = "length"):
+    return {**_checkpoint_metadata(boundary), "incomplete": {"reason": reason}}
 
 
 @pytest.mark.parametrize(
@@ -4848,6 +4848,7 @@ def _cut_metadata(boundary):
     [
         ("extends", True),
         ("adds_nothing", True),
+        ("source_repeating", True),
         ("no_source", False),
         ("source_not_cut", False),
         ("source_created_later", False),
@@ -4863,7 +4864,9 @@ def test_a_continuation_that_could_not_fit_keeps_the_epoch_it_resumed(monkeypatc
         id = "cut",
         parentId = "user-1",
         content = partial,
-        metadata = _checkpoint_metadata(4) if case == "source_not_cut" else _cut_metadata(4),
+        metadata = _checkpoint_metadata(4)
+        if case == "source_not_cut"
+        else _cut_metadata(4, "repeating" if case == "source_repeating" else "length"),
     )
     refused = _turn(
         id = "resumed",

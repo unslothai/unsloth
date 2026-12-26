@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Save half of the uv cache. Default branch only, and not on a hit.
-# `uv cache prune --ci` first so the entry does not grow without bound; best effort.
+# Prune first or the entry grows unbounded.
 
 name: Save the uv download cache
 description: >-

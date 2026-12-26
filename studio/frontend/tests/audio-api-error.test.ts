@@ -24,6 +24,7 @@ const api = loadWithStubs<typeof import("../src/features/audio/api.ts")>(
     },
     "@/lib/account-transition": { accountTransitionPending: () => false },
     "@/lib/api-base": { apiUrl: (path: string) => path },
+    "@/lib/read-limited-blob": {},
     "@/lib/padded-reply": paddedReply,
     "@/lib/format-fastapi-error": {
       formatApiErrorBody: () => null,

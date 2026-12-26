@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Per-notebook transformers version activation for the Unsloth Docker image.
-
-The image bakes coherent transformers "sidecars" and prepends one to sys.path before
-transformers is imported. Mirrors studio/backend/utils/transformers_version.py.
-
-Selection has a FLOOR as well as a ceiling (see sidecar_for): vLLM is version-locked
-to transformers, so a sidecar older than the baked vLLM accepts is not an older
-transformers, it is an ImportError at `import unsloth`.
-"""
+"""A sidecar older than vLLM accepts fails at `import unsloth`."""
 
 from __future__ import annotations
 import os, sys, glob, json, re, shlex
@@ -17,12 +9,11 @@ import os, sys, glob, json, re, shlex
 SIDECAR_ROOT = os.environ.get("UNSLOTH_TF_SIDECAR_ROOT", "/opt/unsloth-venv/tf-sidecars")
 MARKER = os.environ.get("UNSLOTH_NB_TF_MARKER", "/tmp/unsloth_nb/requested_transformers")
 
-# The baked vLLM's lowest importable transformers, written by the Dockerfile, not a literal.
+# Lowest transformers the baked vLLM can import; the Dockerfile writes it, so it is not a literal here.
 FLOOR_FILE = os.path.join(SIDECAR_ROOT, ".vllm_min_transformers")
 
 
 def _logging_enabled() -> bool:
-    """Sidecar activation is silent by default; UNSLOTH_ENABLE_LOGGING=1 surfaces it."""
     return os.environ.get("UNSLOTH_ENABLE_LOGGING", "").strip().lower() not in (
         "",
         "0",
@@ -32,7 +23,7 @@ def _logging_enabled() -> bool:
     )
 
 
-# fallback when a notebook names a new model but pins nothing; ported from Studio
+# Fallback for a new model with no pin; mirrors studio/backend/utils/transformers_version.py.
 _TIER_SUBSTRINGS = {
     "5.10.2": ("gemma-4-12b", "gemma4-12b"),
     "5.5.0": ("gemma-4", "gemma4", "qwen3.6"),
@@ -56,8 +47,6 @@ def _baked():
 
 
 def min_version():
-    """Lowest transformers this image's vLLM can import; None keeps the pre-floor
-    behaviour. UNSLOTH_TF_SIDECAR_MIN overrides."""
     v = os.environ.get("UNSLOTH_TF_SIDECAR_MIN", "").strip()
     if v:
         return v
@@ -88,7 +77,7 @@ def _eligible():
         except Exception:
             continue
         if low is not None and ver < low:
-            continue  # vLLM cannot import it
+            continue
         rows.append((ver, v, d))
     rows.sort()
     return rows
@@ -106,8 +95,6 @@ def tier_for_model(model_name: str):
 
 
 def sidecar_for(version: str):
-    """Sidecars the baked vLLM cannot import are never eligible; requests below the floor clamp up;
-    the smallest eligible sidecar >= request wins (a model added in X needs X), else None."""
     if not version:
         return None
     rows = _eligible()
@@ -141,10 +128,6 @@ def requested_version():
         return None
 
 
-# Pin scanning lives here (copied to site-packages) and unsloth_run imports it, so both agree.
-
-# The name is matched loosely and normalised (PEP 503), like unsloth_pip_shim, or
-# `Transformers[torch]==X` pins go unseen while the install is still suppressed.
 _PIN_RE = re.compile(
     r"(?<![\w.\-])([A-Za-z0-9][A-Za-z0-9._\-]*)[ \t]*(?:\[[^\]]*\])?[ \t]*=="
     r"[ \t]*([0-9][0-9A-Za-z.\-]*)"
@@ -152,21 +135,11 @@ _PIN_RE = re.compile(
 
 
 def _norm_req(name):
-    """PEP 503 normalised distribution name, the rule unsloth_pip_shim._norm_name uses."""
     return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
 def _marker_skipped_versions(lines):
-    """transformers versions on these lines whose PEP 508 marker is FALSE here.
-
-    Both real tools skip such a requirement entirely ("Ignoring transformers: markers
-    ... don't match your environment"), so nothing is installed and no sidecar should
-    be activated for it. Splitting the way a shell does is the point: only a QUOTED
-    requirement reaches pip carrying its marker, while `pip install pkg==1; marker`
-    unquoted is cut at the `;` by the shell and really is an unconditional pin.
-
-    packaging is optional here, exactly as it is for the version ordering above, so a
-    missing or unparsable requirement simply yields no veto and the old behaviour."""
+    """pip and uv skip a requirement whose marker is false, so never activate its version."""
     skipped = set()
     try:
         from packaging.requirements import Requirement
@@ -193,7 +166,6 @@ def _marker_skipped_versions(lines):
 
 
 def pin_from(text):
-    """transformers version pinned by an install command in `text`, else None."""
     lines = _install_lines(text)
     skipped = _marker_skipped_versions(lines)
     for m in _PIN_RE.finditer(lines):
@@ -215,8 +187,7 @@ _INSTALL_RE = re.compile(
 
 
 def _strip_comment(line):
-    """Drop a trailing `# ...` from a shell/magic line. Only a `#` starting a token
-    counts, so a `git+https://...#egg=` fragment survives, as does a quoted #."""
+    """Only a `#` starting a token counts, so `git+https://...#egg=` survives."""
     quote = None
     for i, ch in enumerate(line):
         if quote:
@@ -229,12 +200,10 @@ def _strip_comment(line):
     return line
 
 
-# Blank triple-quoted data keeping newlines, so the continuation logic below is unaffected.
 _TRIPLE_RE = re.compile(r'("""|\'\'\')(?:.|\n)*?\1')
 
 
 def _live_source(src):
-    """Blank triple-quoted bodies and comments; single-quoted strings stay for the model name."""
     blanked = _TRIPLE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), src)
     return "\n".join(_strip_comment(line) for line in blanked.splitlines())
 
@@ -252,16 +221,12 @@ def _install_lines(src):
 
 
 def pin_in_cell(source):
-    """Returns the transformers version pinned by an install in this cell (same scan as
-    unsloth_run), else None; a wrong guess is unrecoverable since transformers freezes the
-    sidecar choice on import, while no guess just uses the base venv."""
     if not source:
         return None
     return pin_from(_live_source(source))
 
 
 def activate(version: str | None, *, quiet: bool = False):
-    """Prepend the matching sidecar to sys.path, if transformers is not imported yet."""
     if not version:
         return None
     d = sidecar_for(version)
@@ -277,7 +242,6 @@ def activate(version: str | None, *, quiet: bool = False):
         return None
     if d not in sys.path:
         sys.path.insert(0, d)
-    # Guarded: the hook runs on every cell until transformers is imported.
     _pp = os.environ.get("PYTHONPATH", "")
     if d not in _pp.split(os.pathsep):
         os.environ["PYTHONPATH"] = d + os.pathsep + _pp
@@ -291,17 +255,9 @@ def resolve(model_name: str | None = None):
 
 
 def _pre_run_cell(info = None):
-    """Activate before the cell's first statement runs.
-
-    The marker is the shim's record of a PREVIOUS cell's install, so it cannot help a
-    cell that installs and then imports in one go: the shim writes it from a child
-    process partway through that same cell, long after this hook has returned. Reading
-    the pin out of the cell we are about to run covers that shape, which is how the
-    notebooks pin a new model. Without it the cell silently ran the base transformers
-    and every later cell got "already imported; cannot switch"."""
+    """A cell may install and import at once, so read its own pin."""
     if "transformers" in sys.modules:
         return
-    # The cell's own pin outranks the marker, which may be stale or from a recycled pid.
     v = pin_in_cell(getattr(info, "raw_cell", None)) or requested_version()
     if v:
         activate(v)

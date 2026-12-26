@@ -30,6 +30,7 @@ def _rms_layernorm_forward(
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
     BLOCK_SIZE: tl.constexpr,  # n_cols next pow2
 ):
+    """After the Triton tutorial: https://triton-lang.org/main/getting-started/tutorials/05-layer-norm.html"""
     row_idx = tl.program_id(0)
     if LONG_INDEXING:
         row_idx = row_idx.to(tl.int64)

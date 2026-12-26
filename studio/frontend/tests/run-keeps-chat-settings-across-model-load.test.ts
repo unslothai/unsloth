@@ -433,3 +433,163 @@ test("chat A's unowned sampling follows the new model's load; its own stays", ()
   assert.equal(pinned.temperature, 0.2);
   assert.equal(pinned.topP, 0.41);
 });
+
+test("a chat keeps its own Thinking for another model while Kimi's Search turns it off", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+  const { awaitThreadScopedSettingsWrite } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const store = useChatRuntimeStore;
+  const call = (name: string, ...args: unknown[]) => (store.getState()[name] as (...args: unknown[]) => void)(...args);
+  useExternalProvidersStore.getState().setProviders([{
+    id: "kimi", providerType: "kimi", name: "Kimi", baseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k2.6"], createdAt: 0, updatedAt: 0,
+  }]);
+  call("applyThreadScopedSettings", null, null);
+  const open = (threadId: string, thinkingDefault: boolean, stored: object) => {
+    call("applyThreadScopedSettings", null, null);
+    store.setState({
+      settingsHydrated: true, activeThreadId: null, modelLoading: false, permissionMode: "ask", deepResearchEnabled: false,
+      supportsTools: true, supportsBuiltinWebSearch: true, reasoningAlwaysOn: false,
+      toolsEnabled: false, reasoningEnabled: thinkingDefault,
+      params: { ...store.getState().params, checkpoint: "external::kimi::kimi-k2.6" },
+    });
+    store.setState({ activeThreadId: threadId });
+    threadRows.rows.set(threadId, { ...stored });
+    call("applyThreadScopedSettings", threadId, stored);
+  };
+  const thinking = () => [store.getState().reasoningEnabled, withChatOwnedSettings(store.getState()).reasoningEnabled];
+  const cases: [string, boolean, object, boolean][] = [
+    ["asked", false, { toolsEnabled: true, reasoningEnabled: true }, true],
+    ["default-on", true, { toolsEnabled: true }, true],
+    ["off", true, { toolsEnabled: true, reasoningEnabled: false }, false],
+    ["default-off", false, { toolsEnabled: true }, false],
+  ];
+  for (const [id, thinkingDefault, stored, own] of cases) {
+    open(id, thinkingDefault, stored);
+    assert.equal(store.getState().toolsEnabled, true, id);
+    assert.deepEqual(thinking(), [false, own], id);
+    call("setParams", { ...store.getState().params, temperature: 0.33 });
+    await awaitThreadScopedSettingsWrite(id);
+    assert.equal(threadRows.rows.get(id)?.temperature, 0.33, id);
+    assert.equal(threadRows.rows.get(id)?.reasoningEnabled, own, `${id} saved`);
+    assert.deepEqual(thinking(), [false, own], `${id} after another edit`);
+  }
+  open("picked-off", true, { toolsEnabled: true, reasoningEnabled: true });
+  call("setReasoningEnabled", false);
+  assert.deepEqual(thinking(), [false, false]);
+  await awaitThreadScopedSettingsWrite("picked-off");
+  call("applyThreadScopedSettings", null, null);
+  useExternalProvidersStore.setState({ providers: [] });
+});
+
+test("a speaker's own model gets the Thinking of the chat that sent the turn, whatever is opened meanwhile", async () => {
+  const call = "const speaking = await speakerModelRun(characterTurn, runtime, abortSignal, chatThinking);";
+  const end = ADAPTER.indexOf(call) + call.length;
+  const start = Math.min(ADAPTER.indexOf("const chatThinking = "), ADAPTER.indexOf("const characterTurn = await resolveCharacterTurn("));
+  assert.ok(start >= 0 && end > start + call.length, "chatThinking moved");
+  const block = ts.transpileModule(`async function run() {\n${ADAPTER.slice(start, end)}\n}\n}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const store = useChatRuntimeStore;
+  const open = (threadId: string, reasoningEnabled: boolean) => {
+    store.setState({ settingsHydrated: true, activeThreadId: threadId, reasoningAlwaysOn: false });
+    (store.getState().applyThreadScopedSettings as (id: string, s: object) => void)(threadId, { reasoningEnabled });
+    // The chat's model forces Thinking on, so only the chat's own value tells the two chats apart.
+    store.setState({ reasoningAlwaysOn: true, reasoningEnabled: true });
+  };
+  const send = async (own: boolean, queued: object | null, live = true) => {
+    open("chat-a", own);
+    const liveRuntime = store.getState();
+    const got: unknown[] = [];
+    await new Function(
+      "queuedRunSettings", "runChatSettingsLive", "withChatOwnedSettings", "liveRuntime", "chatOwnedAtSend", "options",
+      "resolveCharacterTurn", "speakerModelRun", "runtime", "abortSignal", "resolvedThreadId", "rawMessages", "runConfig",
+      `${block}\nreturn run();`,
+    )(
+      queued, live, withChatOwnedSettings, liveRuntime, { reasoningEnabled: "sent" }, {},
+      async () => (open("chat-b", !own), {}),
+      async (...args: unknown[]) => got.push(args[3]),
+    );
+    return got[0];
+  };
+  assert.equal(await send(false, null), false);
+  assert.equal(await send(true, null), true);
+  assert.equal(await send(true, null, false), "sent");
+  assert.equal(await send(true, { chatThinking: "queued" }), "queued");
+  store.setState({ activeThreadId: null, reasoningAlwaysOn: false });
+  (store.getState().applyThreadScopedSettings as (id: null, s: null) => void)(null, null);
+  assert.match(
+    readSrc("components/assistant-ui/thread.tsx"),
+    /snapshotQueuedChatRunSettings\([\s\S]{0,300}chatThinking: withChatOwnedSettings\(chatStateAtQueueStart\)\.reasoningEnabled/,
+  );
+});
+
+test("the model that replaces Kimi in a chat starts with the chat's own Thinking", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { threadScopedOverride } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const store = useChatRuntimeStore;
+  const call = (name: string, ...args: unknown[]) => (store.getState()[name] as (...args: unknown[]) => void)(...args);
+  const connection = (id: string, model: string) => ({
+    id, providerType: id, name: id, baseUrl: "https://example.com/v1", models: [model], createdAt: 0, updatedAt: 0,
+  });
+  useExternalProvidersStore.getState().setProviders([connection("kimi", "kimi-k2.6"), connection("ollama", "qwen3")]);
+  const KIMI = "external::kimi::kimi-k2.6";
+  const OLLAMA = "external::ollama::qwen3";
+  const open = (thinkingDefault: boolean, stored: object) => {
+    call("applyThreadScopedSettings", null, null);
+    store.setState({
+      settingsHydrated: true, activeThreadId: null, modelLoading: false, permissionMode: "ask", deepResearchEnabled: false,
+      supportsTools: true, supportsBuiltinWebSearch: true, reasoningAlwaysOn: false,
+      toolsEnabled: false, reasoningEnabled: thinkingDefault,
+      params: { ...store.getState().params, checkpoint: KIMI },
+    });
+    store.setState({ activeThreadId: "reader" });
+    call("applyThreadScopedSettings", "reader", { toolsEnabled: true, ...stored });
+    assert.equal(store.getState().reasoningEnabled, false);
+  };
+  // chat-page's own lines, run around the model change as it does.
+  const page = readSrc("features/chat/chat-page.tsx");
+  const end = page.indexOf("const searchOnByDefault =", page.indexOf("store.setCheckpoint(value, null);"));
+  const live = page.lastIndexOf("const { reasoningEnabled: liveThinking }", end);
+  const start = live >= 0 ? live : page.lastIndexOf("const adoptedThinking = meta?.adoptOnly", end);
+  assert.ok(start >= 0 && end > start, "adoptedThinking moved");
+  const adopt = new Function(
+    "store", "value", "meta", "threadScopedOverride", "useChatRuntimeStore",
+    `store.setCheckpoint(value, null);\n${page.slice(start, end)}\nreturn adoptedThinking;`,
+  ) as (...args: unknown[]) => boolean;
+  const cases: [boolean, object, boolean][] = [
+    [true, {}, true],
+    [false, { reasoningEnabled: true }, true],
+    [false, {}, false],
+    [true, { reasoningEnabled: false }, false],
+  ];
+  for (const [thinkingDefault, stored, own] of cases) {
+    const label = JSON.stringify([thinkingDefault, stored]);
+    for (const adoptOnly of [true, false]) {
+      open(thinkingDefault, stored);
+      assert.equal(adopt(store.getState(), OLLAMA, { adoptOnly }, threadScopedOverride, store), own, `${label} ${adoptOnly}`);
+      assert.equal(store.getState().reasoningEnabled, own, label);
+    }
+    // A local model already loaded: the status read that follows keeps the live value.
+    open(thinkingDefault, stored);
+    call("setCheckpoint", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
+    assert.equal(store.getState().reasoningEnabled, own, label);
+    assert.equal(store.getState().toolsEnabled, true, label);
+  }
+
+  open(true, {});
+  call("setReasoningEnabled", false);
+  call("setCheckpoint", OLLAMA, null);
+  assert.equal(store.getState().reasoningEnabled, false, "switched off by hand");
+
+  open(true, {});
+  call("setCheckpoint", "unsloth/background-GGUF", null, { trackQueuedSettings: false, persist: false });
+  call("setCheckpoint", KIMI, null, { trackQueuedSettings: false, persist: false });
+  assert.equal(store.getState().reasoningEnabled, false, "a background load");
+  call("setCheckpoint", OLLAMA, null);
+  assert.equal(store.getState().reasoningEnabled, true, "after a background load");
+
+  store.setState({ activeThreadId: null });
+  call("applyThreadScopedSettings", null, null);
+  useExternalProvidersStore.setState({ providers: [] });
+});

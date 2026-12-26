@@ -1235,6 +1235,14 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
                 "security": decision.response_payload(),
             }
 
+    from core.inference.science_packages import (
+        add_what_model_code_imports,
+        add_what_model_types_import,
+    )
+
+    refusal = add_what_model_types_import(targets, hf_token)
+    if refusal:
+        return {"error": refusal}
     if not config.get("trust_remote_code", False):
         return None
 
@@ -1247,7 +1255,6 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        from core.inference.science_packages import add_what_model_code_imports
         refusal = add_what_model_code_imports(decision)
         return {"error": refusal} if refusal else None
     return {
@@ -4815,8 +4822,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
     elif sys.platform.startswith("linux"):
-        from core._linux_cc import ensure_linux_c_compiler
+        from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
         ensure_linux_c_compiler(logger)
+        tell_when_downloading(lambda text: _send_status(event_queue, text))
 
     # Stub torchao on Windows ROCm; see core/_torchao_stub.py (no RCCL there). Run before transformers/unsloth_zoo.
     from core._torchao_stub import install_torchao_windows_rocm_stub

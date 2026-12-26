@@ -102,7 +102,10 @@ import {
   useScanFolderList,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
-import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
+import {
+  INVENTORY_FRESHNESS_WINDOW_MS,
+  rereadPendingExtras,
+} from "@/features/hub/inventory";
 import { pickNativeModelFolder } from "@/features/native-intents";
 import {
   type NpuCatalog,
@@ -2849,27 +2852,37 @@ function GgufVariantExpander({
       setVariantsAreGguf(res?.variant_format !== "mlx");
     };
 
-    loadPickerGgufVariants(
-      (localOnly) =>
-        listGgufVariants(repoId, hfToken, {
-          ...(localSource ? { localPath: localSource } : {}),
-          localOnly,
-          includeCacheLocations: !mediaPageForTask(pipelineTag),
+    const read = (
+      onCached: (res: Awaited<ReturnType<typeof listGgufVariants>>) => void,
+    ) =>
+      loadPickerGgufVariants(
+        (localOnly) =>
+          listGgufVariants(repoId, hfToken, {
+            ...(localSource ? { localPath: localSource } : {}),
+            localOnly,
+            includeCacheLocations: !mediaPageForTask(pipelineTag),
+            signal: controller.signal,
+          }),
+        {
+          onDevice,
+          canDiscoverRemote: () => !isHuggingFaceOffline(),
           signal: controller.signal,
-        }),
-      {
-        onDevice,
-        canDiscoverRemote: () => !isHuggingFaceOffline(),
-        signal: controller.signal,
-      },
-      (res) => {
-        cachedResponse = res;
-        applyResponse(res);
-        if (!canceled) setLoading(false);
-      },
-    )
+        },
+        onCached,
+      );
+    read((res) => {
+      cachedResponse = res;
+      applyResponse(res);
+      if (!canceled) setLoading(false);
+    })
       .then((res) => {
         if (res !== cachedResponse) applyResponse(res);
+        void rereadPendingExtras(
+          res,
+          () => read(() => {}),
+          applyResponse,
+          controller.signal,
+        );
       })
       .catch((err) => {
         if (canceled) return;

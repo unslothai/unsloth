@@ -38,8 +38,6 @@ import sys
 from pathlib import Path
 
 
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 _NORMALISERS: tuple[tuple[re.Pattern[str], str, str, bool], ...] = (
     (re.compile(r"\b\d+\.\d+s\b"), "<duration>", "elapsed times, printed by every step", False),
     (re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%"), "<percent>", "download progress", False),
@@ -95,13 +93,7 @@ _VERSION_PATTERN = re.compile(
 
 
 def collect_versions(text: str) -> dict[str, set[str]]:
-    """What each side reported installing, reported rather than compared.
-
-    A `uv` patch release that shipped between the two jobs is not a behaviour change and must not
-    fail the lane. But a *deliberate* pin bump looks identical after normalisation, so the versions
-    are printed side by side: silently normalising something away and never mentioning it is how a
-    lane loses the ability to tell you anything.
-    """
+    """Version drift is only reported: a uv patch release between jobs must not fail."""
     found: dict[str, set[str]] = {}
     for match in _VERSION_PATTERN.finditer(text):
         found.setdefault(match.group(1).lower(), set()).add(match.group(2))
@@ -109,14 +101,6 @@ def collect_versions(text: str) -> dict[str, set[str]]:
 
 
 def report_version_drift(base: str, head: str, where: str, verdict: "Verdict") -> None:
-    """Print what the version normaliser erased, wherever it was applied.
-
-    `normalise_line` runs on shortcut fields and on generated-file content too, not only on the
-    transcript, so a launcher retargeted from a python-3.11 directory to a python-3.13 one is
-    erased in exactly the same way. That is the right call for a patch release that shipped between
-    the two jobs, and the wrong one to make silently: this is the only rule in the set that can
-    reach a deliberate change, so everywhere it reaches, the drift is said out loud.
-    """
     base_versions = collect_versions(base)
     head_versions = collect_versions(head)
     for tool in sorted(set(base_versions) | set(head_versions)):
@@ -134,37 +118,18 @@ def normalise_line(line: str) -> str:
     for pattern, replacement, _why, _in_scripts in _NORMALISERS:
         out = pattern.sub(replacement, out)
     out = _VERSION_PATTERN.sub(lambda m: f"{m.group(1)}/<version>", out)
-    # Only trailing whitespace: leading indent is part of the pinned REQUIRED_OUTPUT.
+    # Keep leading indent: it is part of the pinned REQUIRED_OUTPUT.
     return out.rstrip()
 
 
 def normalise_contract_value(value: str) -> str:
-    """One persisted value, with only the per-run VALUES rewritten.
-
-    Deliberately not `normalise_line`. That one is built for console output, where `10MB`, `0.5s` and
-    `127.0.0.1:8123` are noise. In a shortcut's `arguments` or `targetPath` the same text is the
-    launch contract: a `--limit 10MB` that becomes `20MB`, a timeout that changes, or a port written
-    into the command line are exactly the changes this lane exists to see, and rewriting both sides
-    to the same token reported every field equal.
-
-    No rstrip either. Trailing whitespace in an argument string is part of the value, and the
-    transcript rule that strips it exists because `step` pads its labels.
-    """
     return _VERSION_PATTERN.sub(
         lambda m: f"{m.group(1)}/<version>", _apply_value_normalisers(value)
     )
 
 
 def normalise_script(text: str) -> list[str]:
-    """A generated script, with only the volatile VALUES rewritten.
-
-    Deliberately not `normalise_transcript`. That one is built for captured console output: it drops
-    blank lines, rstrips every line, and discards lines starting with runner noise like `Run `,
-    `shell: ` or `env:`. Every one of those is destructive applied to a script. Trailing whitespace
-    in a CMD `set` value is part of the value, a dropped blank line changes a here-string, and an
-    echoed line that happens to begin with `Run ` is content. A candidate could change any of them
-    and both sides would still compare equal.
-    """
+    """Trailing whitespace or a dropped blank line changes a script."""
     return [
         _VERSION_PATTERN.sub(
             lambda m: f"{m.group(1)}/<version>",
@@ -175,15 +140,7 @@ def normalise_script(text: str) -> list[str]:
 
 
 def _apply_value_normalisers(line: str) -> str:
-    """Only the rules whose fourth field says the value is per-run volatile in a FILE.
-
-    The other rules exist for captured console output and are content in a generated script. A
-    launcher whose health probe moved from port 8888 to 9999, or a `unsloth.cmd` whose upload limit
-    went from 10MB to 20MB, is a behaviour change, and the transcript rules rewrite both sides to
-    the same token and report PASS. What genuinely differs between two installs of two commits is
-    the embedded studio_root_id, the scratch names, the temp directory and any timestamp, so those
-    four are all that a script is normalised for.
-    """
+    """Only in_scripts rules: ports and size limits in a script are real behaviour."""
     out = line
     for pattern, replacement, _why, in_scripts in _NORMALISERS:
         if not in_scripts:
@@ -192,31 +149,23 @@ def _apply_value_normalisers(line: str) -> str:
     return out
 
 
-# winget's busy spinner. While it queries a source it draws one of these on a line of its own, and how
-# many frames reach the log depends only on how long the query took: two runs of the same install.ps1
-# differed by a single "   -" around `winget install astral-sh.uv`. A frame carries nothing a user
-# reads, and a line with any other text on it (" - Packages") still compares.
+# winget spinner frames; their logged count depends on timing.
 _SPINNER_FRAMES = frozenset("-\\|/")
 
-# winget's download bar, the same way: it redraws a partly filled bar ("█████▒▒▒▒▒  42%" or
-# "<size> / <size>") as the bytes arrive, and how many partial frames land in the log depends on the
-# network. Only a partial frame (one with a "▒" left) is dropped; the full bar a finished download
-# ends on still compares, as does any line with other text on it.
+# winget partial bar count depends on the network.
 _PARTIAL_PROGRESS_FRAME = re.compile(r"[█▒]*▒[█▒]*\s+(?:<percent>|<size> / <size>)")
 
-# Winget's redraw can land after 100%; only a full bar repeating the prior line is dropped.
 _FULL_PROGRESS_FRAME = re.compile(r"█+\s+(?:<percent>|<size> / <size>)")
 _CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
 def _raw_frame(raw: str) -> str:
-    """The frame as drawn, sizes and units included, without terminal escapes, redraw controls or spacing."""
     return " ".join(re.sub(r"[\r\x08]", "", _CONTROL.sub("", raw)).split())
 
 
 def normalise_transcript(text: str) -> list[str]:
     lines = []
-    # A repeated full bar is a redraw only if no partial frame came between and the raw frame matches.
+    # A full bar is a redraw only if no partial frame intervened and the raw frame matches.
     last_frame = None
     frame_since_kept = False
     for raw in text.splitlines():
@@ -236,7 +185,7 @@ def normalise_transcript(text: str) -> list[str]:
             )
         ):
             continue
-        # Strip only runner-injected lines. Do not add prose prefixes like `Run `: installers print those.
+        # Strip only runner-injected lines; do not add prose prefixes like `Run `, which installers print.
         if line.startswith(("##[group]", "##[endgroup]", "::group::", "::endgroup::", "##[debug]")):
             continue
         lines.append(line)
@@ -245,13 +194,7 @@ def normalise_transcript(text: str) -> list[str]:
     return lines
 
 
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-
-
 class Verdict:
-    """The outcome, with every difference kept rather than only the first."""
-
     def __init__(self) -> None:
         self.void: list[str] = []
         self.differences: list[str] = []
@@ -266,7 +209,7 @@ class Verdict:
         return not self.void and not self.differences
 
     def exit_code(self) -> int:
-        # 2 means measured and changed; 3 means could not measure and must never read as a pass.
+        # 3 means could not measure and must never read as a pass.
         if self.void:
             return 3
         if self.differences:
@@ -319,15 +262,6 @@ def compare_transcripts(
 
 
 def _shortcut_key(entry: dict) -> str:
-    """Location AND file name.
-
-    A normal install writes the same file name to the Desktop and to the Start Menu, so a key of
-    just the name collapses the pair into one entry. If one of the two stopped being created and
-    the survivor kept its fields, both maps still held one identical key and the comparison
-    reported equality -- the disappearance of a shortcut being exactly what this lane is for. The
-    collector already records `root` as a leaf name, so it costs nothing and does not reintroduce
-    the workspace path that deliberately is not part of the key.
-    """
     name = str(entry.get("name") or entry.get("path") or "<unnamed>")
     root = entry.get("root")
     return f"{root}/{name}" if root else name
@@ -339,22 +273,16 @@ _SHORTCUT_FIELDS = (
     "workingDirectory",
     "windowStyle",
     "iconLocation",
-    # install.ps1 reads the tooltip back when deciding whether a shortcut is already correct.
     "description",
 )
 
 
-# Must stay in sync with $contentFiles in Collect-InstallerEvidence.ps1.
+# Keep in sync with $contentFiles in Collect-InstallerEvidence.ps1.
 _CONTENT_CONTRACTS = ("launch-studio.ps1", "unsloth.cmd")
 
 
 def _as_list(value) -> list[dict]:
-    """ConvertTo-Json unwraps a one-element collection into a bare object.
-
-    The collector forces an array, but this side must not depend on that: a schema that changes with
-    the number of shortcuts found would make the single-shortcut case iterate dictionary *keys* and
-    compare strings, which reports agreement for entirely the wrong reason.
-    """
+    """ConvertTo-Json unwraps a one-element collection into a bare object."""
     if value is None:
         return []
     if isinstance(value, dict):
@@ -363,13 +291,7 @@ def _as_list(value) -> list[dict]:
 
 
 def _shape_problem(value) -> str | None:
-    """Anything that is not a list of objects, or one unwrapped object, is not a manifest.
-
-    `_as_list` used to absorb the difference silently: handed a bare string it iterated characters,
-    kept none of them, and produced an empty list, which then compared against a populated side as
-    "every shortcut disappeared". That reads as a behaviour change and is nothing of the kind, so
-    the shape is checked rather than coerced.
-    """
+    """Not coerced: a wrong-shaped manifest would read as all shortcuts gone."""
     if value is None or isinstance(value, dict):
         return None
     if isinstance(value, list):
@@ -399,7 +321,7 @@ def compare_shortcuts(base, head, verdict: Verdict) -> None:
             "entry, so zero on both sides means the evidence was not collected, not that they agree."
         )
         return
-    # A collection error on both sides would otherwise compare equal to itself.
+    # Errors on both sides would otherwise compare as equal.
     for side, entries in (("base", base), ("head", head)):
         for entry in entries:
             if entry.get("error"):
@@ -409,7 +331,6 @@ def compare_shortcuts(base, head, verdict: Verdict) -> None:
                     f"prove nothing."
                 )
                 continue
-            # An entry with no identity is not a shortcut; two empty objects would otherwise compare equal.
             if not (entry.get("name") or entry.get("path")):
                 verdict.void.append(
                     f"{side} reported a shortcut with no name and no path, so there is nothing to "
@@ -451,8 +372,6 @@ def compare_shortcuts(base, head, verdict: Verdict) -> None:
 
 
 def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
-    """The installed files. Paths on both sides, content only where content is a contract."""
-    # Collection errors are recorded as data, so symmetric failures would otherwise compare equal.
     for side, data in (("base", base), ("head", head)):
         if not isinstance(data, dict):
             verdict.void.append(
@@ -499,7 +418,6 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
     for name in sorted(set(base_files) & set(head_files)):
         before, after = base_files[name], head_files[name]
         if not isinstance(before, dict) or not isinstance(after, dict):
-            # VOID, not skipped: the same collector writes both sides, so malformed entries match.
             sides = [
                 side
                 for side, value in (("base", before), ("head", after))
@@ -532,7 +450,7 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
             )
             continue
         if "content" in before and "content" in after:
-            # Report drift on the RAW text before normalisation hides a retargeted version.
+            # Report drift on raw text: normalisation hides a retargeted version.
             report_version_drift(before["content"], after["content"], f"generated {name}", verdict)
             b = normalise_script(before["content"])
             a = normalise_script(after["content"])
@@ -540,7 +458,7 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
                 verdict.differences.append(
                     f"the generated {name} changed:\n" + "\n".join(_unified(b, a, name))
                 )
-        # Windows PowerShell 5.1 reads a BOM-less file as ANSI, so a dropped UTF-8 BOM breaks non-ASCII paths.
+        # PowerShell 5.1 reads BOM-less files as ANSI, breaking non-ASCII paths.
         bom_before, bom_after = before.get("bom"), after.get("bom")
         if name in _CONTENT_CONTRACTS and not (bom_before and bom_after):
             missing = [
@@ -555,7 +473,6 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
                 f"{name!r} changed encoding: base wrote {bom_before} and head wrote {bom_after}. "
                 f"Windows PowerShell 5.1 reads a file with no BOM as ANSI."
             )
-        # Compare where the file landed, not only its content: a moved studio.conf breaks readers.
         found_before, found_after = before.get("foundAt"), after.get("foundAt")
         if found_before and found_after and found_before != found_after:
             verdict.differences.append(
@@ -563,7 +480,7 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
                 f"{found_after}. The bytes may match, but consumers must now look elsewhere."
             )
 
-    # Checked within each side: launcher and backend install IDs must agree or Studio refuses its server.
+    # Launcher and backend install IDs must agree or Studio refuses its server.
     for side, data in (("base", base), ("head", head)):
         persisted, embedded = data.get("installId"), data.get("embeddedId")
         if persisted and embedded and persisted != embedded:
@@ -580,7 +497,7 @@ def compare_artifacts(base: dict, head: dict, verdict: Verdict) -> None:
     for side, data in (("base", base), ("head", head)):
         rewritten = data.get("rewrittenOnSecondRun")
         if rewritten is None:
-            # None means not measured and is VOID; [] means measured with nothing rewritten.
+            # None means not measured (VOID); [] means nothing was rewritten.
             verdict.void.append(
                 f"{side}: idempotency was never measured, so there is no evidence that a reinstall "
                 f"writes nothing. That is one of this lane's four contracts, and an unmeasured "
@@ -602,16 +519,7 @@ _RUN_CODES = (
 
 
 def compare_run_status(base, head, verdict: Verdict) -> None:
-    """An installer that failed measured nothing, however tidy its transcript looks.
-
-    This is the most dangerous symmetry the lane has. A host problem, a mirror outage, a Defender
-    definition push: any of them fails both installs the same way, at the same point, printing the
-    same lines. The transcripts then match, the shortcut manifests are both empty in the same way,
-    and the lane reports "no behaviour difference" about two installs that never happened. The exit
-    status is the only thing that distinguishes that from a real pass, so a missing one is VOID too:
-    the comparer is taken from the candidate on both sides, so evidence without it is evidence from
-    a run that was never in a position to say the installer finished.
-    """
+    """Two identical failed installs match, so a missing or failed exit status is VOID."""
     for side, data in (("base", base), ("head", head)):
         if not isinstance(data, dict):
             verdict.void.append(
@@ -665,7 +573,7 @@ def compare_directories(
 
     base_transcript = _load(base_dir / "transcript.txt", verdict, "the base transcript")
     head_transcript = _load(head_dir / "transcript.txt", verdict, "the head transcript")
-    # Required: the step that writes it runs under `if: always()`, so absence means missing evidence.
+    # Required: the second-run step runs under `if: always()`, so a missing transcript is missing evidence.
     base_second = _load(
         base_dir / "transcript-second-run.txt",
         verdict,
@@ -692,15 +600,11 @@ def compare_directories(
 
     compare_transcripts(base_transcript, head_transcript, verdict, "first-run transcript")
     compare_transcripts(base_second, head_second, verdict, "second-run transcript")
-    # Not coerced with `or []`: a wrong-shaped manifest must not become an empty valid one.
     compare_shortcuts(base_shortcuts, head_shortcuts, verdict)
     compare_artifacts(base_artifacts, head_artifacts, verdict)
     return verdict
 
 
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Positive control: the differ must call one pair different and one pair equal before it is trusted.
 _CONTROL_TRANSCRIPT = "\n".join(
     [
         "  python         3.13.14 ready",
@@ -780,7 +684,7 @@ def self_test() -> list[str]:
     if not v.is_void or v.exit_code() != 3:
         failures.append("missing evidence did not produce VOID with exit code 3")
 
-    # `unsloth-studio-managed-launcher` is how the installer recognises its shim, so a rename must differ.
+    # The installer recognises its shim by this string, so a rename must differ.
     v = Verdict()
     compare_transcripts(
         "  cmd            rem unsloth-studio-managed-launcher",
@@ -836,9 +740,6 @@ def self_test() -> list[str]:
         failures.append(f"two successful installs were not accepted: {v.void} {v.differences}")
 
     return failures
-
-
-# ---------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:

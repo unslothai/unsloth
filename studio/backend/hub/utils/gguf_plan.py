@@ -273,30 +273,21 @@ def mtp_plan_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
     return files
 
 
-def preferred_dflash_sibling(
-    siblings: Sequence,
-    weight_name: Optional[str] = None,
-    other_weight_names: Sequence[str] = (),
-    model_names: Sequence[Optional[str]] = (),
-) -> Optional[object]:
-    """MTP/ only for Qwen4 targets, like detect_dflash_file; nested dflash-* elsewhere are ordinary weights."""
-    from utils.gguf_names import is_dflash_sidecar_path
+def separate_drafter_kinds(names: Sequence[str], repo_id: Optional[str] = None) -> list[str]:
+    from utils.gguf_names import drafter_path_kind, is_dflash_sidecar_path
+    from utils.models.drafters import split_listing_is_complete
     from utils.models.drafters.common import is_qwen4_dflash_target
 
-    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
-    candidates = [
-        s
-        for s in siblings
-        if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name, qwen4 = qwen4)
-    ]
-    if not candidates:
-        return None
-    return min(
-        candidates,
-        key = lambda s: _dflash_sidecar_rank(
-            getattr(s, "rfilename"), weight_name, other_weight_names, qwen4
-        ),
-    )
+    qwen4 = is_qwen4_dflash_target(repo_id, *names)
+    kinds = []
+    if any(drafter_path_kind(name) == "dspark" for name in names):
+        kinds.append("dspark")
+    if any(
+        is_dflash_sidecar_path(name, qwen4 = qwen4) and split_listing_is_complete(names, name)
+        for name in names
+    ):
+        kinds.append("dflash")
+    return kinds
 
 
 def _dflash_sidecar_rank(

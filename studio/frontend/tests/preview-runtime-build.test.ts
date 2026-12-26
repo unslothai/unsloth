@@ -113,11 +113,11 @@ test("only the react file has React in it", () => {
   assert.ok(!code("react").includes("Invalid hook call"));
 });
 
-test("no file evaluates strings, beyond recharts' two global fallbacks", () => {
+test("no file evaluates strings, beyond recharts' one global fallback", () => {
   for (const f of files) {
     assert.doesNotThrow(() => checkNoEval(f.name, f.code), f.name);
   }
-  assert.equal(code("recharts").match(/Function\(`return this`\)/g)?.length, 2);
+  assert.equal(code("recharts").match(/Function\(`return this`\)/g)?.length, 1);
   assert.throws(() => checkNoEval("react", "a();eval(x)"), /evaluates code/);
   assert.throws(
     () => checkNoEval("react", "new Function('a')"),
@@ -134,7 +134,7 @@ test("no file evaluates strings, beyond recharts' two global fallbacks", () => {
   assert.throws(
     () =>
       checkNoEval("recharts", `${code("recharts")};Function("return this")`),
-    /expected 2 .* found 3/,
+    /expected 1 .* found 2/,
   );
   // Property access and longer names are not the global Function.
   assert.doesNotThrow(() =>

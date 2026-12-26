@@ -34,6 +34,12 @@ _GO_ON_WITHOUT = {
 }
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
+# Unsigned files that only make small web tasks faster. Their packages have the same in plain Python.
+_PLAIN_BY_SWITCH = ("AIOHTTP", "FROZENLIST", "MULTIDICT", "PROPCACHE", "YARL")
+_PLAIN_BY_IMPORT_ERROR = frozenset(
+    ("aiohttp._helpers", "aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
+)
+
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
@@ -153,6 +159,8 @@ def _wrap_extension_modules(loader):
     original = loader.create_module
 
     def create_module(self, spec):
+        if spec.name in _PLAIN_BY_IMPORT_ERROR and _smart_app_control_is_on():
+            raise ImportError("not loaded while Smart App Control is on", name = spec.name)
         try:
             return original(self, spec)
         except ImportError as error:
@@ -480,6 +488,12 @@ class _Finder:
         return spec
 
 
+def _use_plain_web_packages():
+    if _smart_app_control_is_on():
+        for package in _PLAIN_BY_SWITCH:
+            os.environ.setdefault(f"{package}_NO_EXTENSIONS", "1")
+
+
 def _keep_error_boxes_closed(ctypes):
     try:
         kernel32 = ctypes.WinDLL("kernel32")
@@ -498,6 +512,7 @@ def install():
     if getattr(ExtensionFileLoader.create_module, _MARK, False):
         return False
     _keep_error_boxes_closed(ctypes)
+    _use_plain_web_packages()
     _wrap_extension_modules(ExtensionFileLoader)
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:

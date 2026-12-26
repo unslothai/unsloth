@@ -155,7 +155,7 @@ PARAMETER stop "<|im_end|>"
 
 OLLAMA_TEMPLATES["hermes-3"] = hermes3_ollama
 
-# ollama.com/library/mistral v0.1 blob 22e1b2e8dc2f, v0.2 blob e6836092461f
+# https://ollama.com/library/mistral (v0.1 blob 22e1b2e8dc2f, v0.2 blob e6836092461f)
 mistral_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST]"""
@@ -517,6 +517,7 @@ OLLAMA_TEMPLATES["magistral"] = magistral_ollama
 OLLAMA_TEMPLATES["codestral"] = codestral_ollama
 
 
+# https://ollama.com/library/llama3
 llama_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """[INST] <<SYS>>{{ .System }}<</SYS>>
@@ -529,6 +530,7 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["llama"] = llama_ollama
 
+# https://ollama.com/library/vicuna
 vicuna_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT: {{ .Response }} {__EOS_TOKEN__}"""
@@ -575,6 +577,7 @@ SYSTEM """Below are some instructions that describe some tasks. Write responses 
 
 OLLAMA_TEMPLATES["alpaca"] = alpaca_ollama
 
+# https://ollama.com/library/gemma
 gemma_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """<start_of_turn>user
@@ -612,7 +615,7 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["gemma_chatml"] = gemma_chatml_ollama
 
-# Gemma 1 with sliding window attention; ollama.com/library/gemma2 blob 6522ca797f47
+# Gemma 1 with sliding window attention: https://ollama.com/library/gemma2/blobs/6522ca797f47
 gemma2_ollama = gemma_ollama + "PARAMETER num_ctx 4096\n"
 OLLAMA_TEMPLATES["gemma2"] = gemma2_ollama
 
@@ -620,6 +623,7 @@ OLLAMA_TEMPLATES["gemma2"] = gemma2_ollama
 gemma2_chatml_ollama = gemma_chatml_ollama + "PARAMETER num_ctx 4096\n"
 OLLAMA_TEMPLATES["gemma2_chatml"] = gemma2_chatml_ollama
 
+# https://ollama.com/library/llama3
 llama3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}<|start_header_id|>system<|end_header_id|>
@@ -641,6 +645,7 @@ OLLAMA_TEMPLATES["llama-3"] = llama3_ollama
 OLLAMA_TEMPLATES["llama3"] = llama3_ollama
 
 
+# https://ollama.com/library/phi3
 phi3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}<|system|>
@@ -858,7 +863,7 @@ OLLAMA_TEMPLATES["llama-32-vision"] = llama_32_vision_ollama
 for version in ("llama-3.2", "llama-3.3", "llama-32", "llama-33"):
     OLLAMA_TEMPLATES[version] = OLLAMA_TEMPLATES["llama-3.1"]
 
-# ollama.com/library/tinyllama blob af0ddbdaaa26
+# https://ollama.com/library/tinyllama/blobs/af0ddbdaaa26
 tinyllama_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """<|system|>
@@ -876,7 +881,7 @@ SYSTEM """You are a helpful AI assistant."""
 OLLAMA_TEMPLATES["tinyllama"] = tinyllama_ollama
 
 
-# Qwen2 blob 77c91b422cc9; Qwen2.5 blob eb4402837c78
+# https://ollama.com/library/qwen2.5/blobs/eb4402837c78 (Qwen2 blob 77c91b422cc9)
 qwen25_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- if .Messages }}
@@ -1118,7 +1123,7 @@ OLLAMA_TEMPLATES["phi-4-mini"] = phi_4_mini_ollama
 OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 
-# ollama.com/library/gemma3/blobs/e0a42594d802
+# https://ollama.com/library/gemma3/blobs/e0a42594d802
 gemma3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- range $i, $_ := .Messages }}
@@ -1237,7 +1242,7 @@ OLLAMA_TEMPLATES["qwen-3"] = qwen3_ollama
 OLLAMA_TEMPLATES["qwen3"] = qwen3_ollama
 
 
-# ollama.com/library/gemma3n/blobs/e0a42594d802
+# https://ollama.com/library/gemma3n/blobs/e0a42594d802
 gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- range $i, $_ := .Messages }}
@@ -1272,7 +1277,7 @@ OLLAMA_TEMPLATES["gemma-4"] = gemma4_ollama
 OLLAMA_TEMPLATES["gemma4"] = gemma4_ollama
 
 
-# ollama.com/library/gpt-oss:latest/blobs/fa6710a93d78
+# https://ollama.com/library/gpt-oss:latest/blobs/fa6710a93d78
 
 gptoss_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1545,7 +1550,7 @@ OLLAMA_TEMPLATES["qwen4"] = qwen4_ollama
 
 
 
-# ollama.com/library/starling-lm:7b/blobs/4b21bfc435b4
+# https://ollama.com/library/starling-lm:7b/blobs/4b21bfc435b4
 
 starling_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1565,7 +1570,7 @@ OLLAMA_TEMPLATES["starling"] = starling_ollama
 
 
 
-# ollama.com/library/yi:34b-chat/blobs/62fbfd9ed093
+# https://ollama.com/library/yi:34b-chat/blobs/62fbfd9ed093
 
 yi_chat_ollama = '''
 FROM {__FILE_LOCATION__}
@@ -1580,7 +1585,7 @@ TEMPLATE """{{ if .System }}<|im_start|>system
 OLLAMA_TEMPLATES["yi-chat"] = yi_chat_ollama
 
 
-# ollama.com/library/granite3.2:latest/blobs/3e7ca51acd6e
+# https://ollama.com/library/granite3.2:latest/blobs/3e7ca51acd6e
 
 granite_32_ollama = '''
 FROM {__FILE_LOCATION__}

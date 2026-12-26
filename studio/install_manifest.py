@@ -883,6 +883,41 @@ def missing_requirements(
     return missing
 
 
+DATA_RECIPES_PENDING = ".unsloth-data-recipes-pending"
+DATA_RECIPES_PLUGINS = ("data-designer-unstructured-seed", "data-designer-github-repo-seed")
+
+
+def data_recipes_pending_path(root: Optional[Path] = None) -> Path:
+    return (root or venv_root()) / DATA_RECIPES_PENDING
+
+
+def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
+    import sysconfig
+    from importlib.metadata import PackageNotFoundError, version
+
+    if data_recipes_pending_path().exists():
+        return [DATA_RECIPES_PENDING]
+    names = list(DATA_RECIPES_PLUGINS)
+    for file in ("data-designer-deps.txt", "data-designer.txt"):
+        path = (req_root or requirements_root()) / "single-env" / file
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            parsed = _parse_requirement_line(line)
+            if parsed is not None and _marker_applies(parsed[1]):
+                names.append(parsed[0])
+    if sysconfig.get_platform() == "win-arm64":
+        # The installer leaves it out there; core/data_recipe/tiktoken_compat.py stands in.
+        names.remove("tiktoken")
+    missing: List[str] = []
+    for name in names:
+        try:
+            present = version(name)
+        except (PackageNotFoundError, KeyError, ValueError):
+            present = None
+        if not present:
+            missing.append(name)
+    return missing
+
+
 CLOSURE_SCAN_BUDGET_SECONDS = 10.0
 _CLOSURE_MAX_VISITS = 20000
 

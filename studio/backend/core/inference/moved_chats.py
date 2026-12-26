@@ -271,10 +271,12 @@ def note_generated(session_id: Optional[str], result: str) -> None:
     if not (turn and files and session_id and session_id.startswith(tools._PROJECT_SESSION_PREFIX)):
         return
     folder = tools.get_sandbox_workdir(session_id)
+    names = [made["name"] for made in json.loads(files.partition("\n")[0])]
     rows = [
         (session_id, rel, tools._file_digest(os.path.join(folder, rel)) or "", _another(rel))
-        for rel in (made["name"] for made in json.loads(files.partition("\n")[0]))
+        for rel in names
     ]
+    _history("note_written", turn[0], folder, turn[1], names, *tools._history_walk(folder))
     _history("note_moved", turn[0], rows, session_id, _history("latest") or 0)
 
 

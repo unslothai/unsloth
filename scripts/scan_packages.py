@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# .github/workflows/security-audit.yml's pip-scan-packages job depends
-# on this file existing at scripts/scan_packages.py.
+# security-audit.yml's pip-scan-packages job needs this file at this path.
 """
 scan_packages.py -- Standalone pre-install package scanner.
 
@@ -83,8 +82,7 @@ MEDIUM = "MEDIUM"
 
 SEVERITY_ORDER = {CRITICAL: 0, HIGH: 1, MEDIUM: 2}
 
-# Hard pin-blocks for confirmed malicious PyPI versions (Socket.dev 2026-05-12 Mini Shai-Hulud wave; earlier
-# Semgrep/Endor reports for `lightning`).
+# Confirmed malicious PyPI versions (Socket.dev, Semgrep and Endor reports).
 BLOCKED_PYPI_VERSIONS: dict[str, set[str]] = {
     "guardrails-ai": {"0.10.1"},
     "mistralai": {"2.4.6"},
@@ -103,7 +101,7 @@ RE_BASE64 = re.compile(
 
 RE_EXEC_EVAL = re.compile(r"\b(exec|eval)\s*\(")
 
-# Network APIs (excludes urllib.parse, pure string manipulation). ``httpx2`` is the pydantic-maintained successor and a separate import name: openai 3.0.0 requires it and routes every call through it, which made the SDK's own HTTP invisible to each combined check needing a network half.
+# Excludes urllib.parse, which is string handling; openai 3.0.0 routes every call through httpx2.
 RE_NETWORK = re.compile(
     r"\burllib\.request\b"
     r"|\burlopen\s*\("
@@ -117,13 +115,8 @@ RE_NETWORK = re.compile(
 RE_LARGE_BLOB = re.compile(r"[A-Za-z0-9+/=]{200,}")
 
 
-# Credential and wallet names in RE_CRED_ACCESS and RE_CRYPTO_THEFT are stored split into pieces and
-# joined at import: written whole, they got this file quarantined by Bitdefender as Generic.PY.STEALER.
-# Its engine folds `+` and adjacent string literals back together, so the pieces are joined at runtime
-# instead. The compiled patterns are unchanged; split any name added to these two the same way.
-# Trimming the comments above this point brought the same detection back (#12969); rescan after editing.
+# Split RE_CRED_ACCESS/RE_CRYPTO_THEFT names or Bitdefender quarantines this file; rescan after edits (#12969).
 def _joined(*parts) -> str:
-    """Concatenate pattern parts; a tuple part is one name split into pieces."""
     return "".join("".join(part) for part in parts)
 
 
@@ -169,12 +162,12 @@ RE_OBFUSCATION = re.compile(
     r"|\bzlib\s*\.\s*decompress\b"
     r"|\blzma\s*\.\s*decompress\b"
     r"|\bbz2\s*\.\s*decompress\b"
-    r"|\bbytearray\s*\(\s*\[.*?\]\s*\)"  # bytearray([104,101,...])
-    r"|\bchr\s*\(\s*\d+\s*\).*chr\s*\(\s*\d+\s*\)"  # chr() obfuscation chains
-    r"|\b__import__\s*\("  # dynamic import
-    r"|\bgetattr\s*\(\s*__builtins__"  # getattr(__builtins__, ...)
-    r"|\brotate\s*=.*\blambda\b.*\bchr\b"  # rotation ciphers
-    r"|\b(?:b64decode|decodebytes)\s*\(.*(?:b64decode|decodebytes)\s*\(",  # double base64
+    r"|\bbytearray\s*\(\s*\[.*?\]\s*\)"
+    r"|\bchr\s*\(\s*\d+\s*\).*chr\s*\(\s*\d+\s*\)"
+    r"|\b__import__\s*\("
+    r"|\bgetattr\s*\(\s*__builtins__"
+    r"|\brotate\s*=.*\blambda\b.*\bchr\b"
+    r"|\b(?:b64decode|decodebytes)\s*\(.*(?:b64decode|decodebytes)\s*\(",
     re.DOTALL,
 )
 
@@ -189,19 +182,19 @@ RE_PEM_BLOCK = re.compile(r"-----BEGIN[^\n]*KEY-----.*?-----END[^\n]*KEY-----", 
 
 RE_CLOUD_METADATA = re.compile(
     r"169\.254\.169\.254"  # AWS/Azure/GCP IMDS
-    r"|metadata\.google\.internal"  # GCP metadata
+    r"|metadata\.google\.internal"
     r"|169\.254\.170\.2"  # AWS ECS task metadata
     r"|100\.100\.100\.200"  # Alibaba Cloud metadata
-    r"|/latest/meta-data"  # AWS IMDS path
-    r"|/metadata/instance"  # GCP metadata path
-    r"|/metadata/identity"  # Azure managed identity
+    r"|/latest/meta-data"
+    r"|/metadata/instance"
+    r"|/metadata/identity"
     r"|\bIMDSv[12]\b",
 )
 
 RE_PERSISTENCE = re.compile(
     r"/etc/systemd/"
     r"|systemctl\s+(enable|start|daemon-reload)"
-    r"|\.service\b.*\[Service\]"  # systemd unit content
+    r"|\.service\b.*\[Service\]"
     r"|/etc/cron"
     r"|crontab\s"
     r"|/etc/init\.d/"
@@ -210,10 +203,10 @@ RE_PERSISTENCE = re.compile(
     r"|~/\.config/autostart"
     r"|~/.local/share/systemd"
     r"|~/\.config/systemd/user/"  # user-level systemd
-    r"|HKEY_LOCAL_MACHINE.*\\\\Run"  # Windows registry autorun
+    r"|HKEY_LOCAL_MACHINE.*\\\\Run"
     r"|HKEY_CURRENT_USER.*\\\\Run"
     r"|\\\\Start Menu\\\\Programs\\\\Startup"
-    r"|schtasks\s",  # Windows scheduled tasks
+    r"|schtasks\s",
     re.IGNORECASE,
 )
 
@@ -231,15 +224,15 @@ RE_CONTAINER_ABUSE = re.compile(
     r"|\bhostPID\s*:\s*true"
     r"|\bprivileged\s*:\s*true"
     r"|\bhostNetwork\s*:\s*true"
-    r"|\bhostPath\b.*\bpath\s*:\s*/",  # k8s hostPath mounts
+    r"|\bhostPath\b.*\bpath\s*:\s*/",
     re.IGNORECASE,
 )
 
 RE_ENV_HARVEST = re.compile(
-    r"\bos\.environ\s*\.\s*copy\s*\("  # full env copy
+    r"\bos\.environ\s*\.\s*copy\s*\("
     r"|\bdict\s*\(\s*os\.environ\s*\)"
     r"|\bjson\.dumps\s*\(\s*(?:dict\s*\(\s*)?os\.environ"
-    r"|\bfor\s+\w+\s*,\s*\w+\s+in\s+os\.environ\.items\(\)"  # iterating all env vars
+    r"|\bfor\s+\w+\s*,\s*\w+\s+in\s+os\.environ\.items\(\)"
     r"|\bos\.environ\b.*(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|API_KEY|PRIVATE)"
     r"|\b(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)\b.*os\.environ",
     re.IGNORECASE,
@@ -254,13 +247,13 @@ RE_ARCHIVE_STAGING = re.compile(
     re.DOTALL,
 )
 
-# Anti-analysis / sandbox evasion / debugger detection. Deliberately NO bare ``platform.system() ... Linux/Windows/Darwin`` branch: under re.DOTALL it matched across the whole file, so any cross-platform library tripped it. OS detection alone is not an anti-analysis signal; the debugger/VM/long-sleep signals below are.
+# No bare platform.system() branch: under re.DOTALL it would flag any cross-platform library.
 RE_ANTI_ANALYSIS = re.compile(
     r"\bptrace\b"
     r"|\bsys\s*\.\s*gettrace\s*\("
     r"|\bsys\s*\.\s*settrace\b"
     r"|\bTracerPid\b"
-    # /proc/self/status is read to scrape TracerPid for anti-debug. A leading \b is unsatisfiable there, so the old pattern was dead; a lookbehind forbidding only a preceding word char or path separator matches open("/proc/self/status") and `cat /proc/self/status` while avoiding mid-path partials.
+    # A leading \b would miss `cat /proc/self/status`; the lookbehind still rejects mid-path partials.
     r"|(?<![\w/])/proc/self/status\b"
     r"|\bIsDebuggerPresent\b"
     r"|\bvirtualbox\b.*\bhardware\b"
@@ -271,7 +264,7 @@ RE_ANTI_ANALYSIS = re.compile(
 
 RE_DNS_EXFIL = re.compile(
     r"\bdns\.resolver\b"
-    r"|\bsocket\.getaddrinfo\s*\([^)]*\+[^)]*\)"  # dynamic hostname construction
+    r"|\bsocket\.getaddrinfo\s*\([^)]*\+[^)]*\)"
     r"|\bdnspython\b"
     r"|\bTXT\b.*\bresolver\b"
     r"|\bresolver\b.*\bTXT\b"
@@ -284,9 +277,9 @@ RE_FS_ENUM = re.compile(
     r"|\bglob\s*\.\s*glob\s*\([^)]*(?:\*\*|\*\.pem|\*\.key|\*\.cer|\*\.pfx|\*\.p12)"
     r"|\bos\.listdir\s*\(\s*['\"](?:/home|/root|/Users|/etc)"
     r"|\bPath\s*\(\s*['\"]~['\"]\s*\)\s*\.\s*glob\b"
-    # Shell / REPL history FILES. Replaces `\bhistory\b.*\bread\b`, whose re.DOTALL `.*` spanned the whole file and produced 9 of the 11 baselined CRITICALs here, each allowlisted, which suppressed this check for the whole file.
+    # Match history file names: a DOTALL `history.*read` pattern would span the whole file.
     r"|\.(?:bash|zsh|ksh|sh|python|node_repl|psql|mysql|rediscli|irb|sqlite)_history\b"
-    # Undotted history files, with a boundary that finds them however the path was built (fish_history, PSReadLine/ConsoleHost_history.txt). A quote counts as a boundary alongside a separator, so a basename assembled by Path.home() / "fish" / "fish_history" still matches.
+    # A quote counts as a boundary, so Path.home() / "fish" / "fish_history" still matches.
     r"|(?:^|[/\\'\"])(?i:fish_history|ConsoleHost_history\.txt)\b"
     r"|['\"~/]\.history\b"
     r"|\bHISTFILE\b"
@@ -295,7 +288,7 @@ RE_FS_ENUM = re.compile(
     re.DOTALL,
 )
 
-# Reverse shell / bind shell patterns. LEFT EXACTLY AS IT WAS, dup2 included, because this pattern is what the evidence is extracted with: it is re.DOTALL, so a match spans from the first signal to the last and editing the alternation moves the span, moves the digest, and silently reopens every reviewed baseline entry taken against it (removing the dup2 branch un-suppressed 11 entries). Whether dup2 alone is enough is decided below instead.
+# Do not edit: changing the alternation moves the evidence span and reopens reviewed baseline entries.
 RE_REVERSE_SHELL = re.compile(
     r"\bsocket\b.*\bconnect\b.*\bsubprocess\b"
     r"|\bsocket\b.*\bconnect\b.*\b(?:sh|bash|cmd)\b"
@@ -306,7 +299,7 @@ RE_REVERSE_SHELL = re.compile(
     re.DOTALL,
 )
 
-# The same thing without the dup2 branch, used only to answer "would this file still be a reverse shell if dup2 did not count?". dup2 is the ordinary way to point a file descriptor at a file and was the only single-token alternative above, so it fired on capture helpers and redirect plumbing: ten of the nineteen reverse-shell baseline entries are dup2 with no socket anywhere in the file, and not one is a true positive. A reverse shell dup2s onto a SOCKET, so the socket is the half carrying the meaning.
+# dup2 alone is not a reverse shell, since redirect plumbing uses it too, so this omits it.
 RE_REVERSE_SHELL_WITHOUT_DUP = re.compile(
     r"\bsocket\b.*\bconnect\b.*\bsubprocess\b"
     r"|\bsocket\b.*\bconnect\b.*\b(?:sh|bash|cmd)\b"
@@ -318,11 +311,11 @@ RE_REVERSE_SHELL_WITHOUT_DUP = re.compile(
 RE_SOCKET_USE = re.compile(r"\bsocket\b")
 
 RE_REMOTE_CODE = re.compile(
-    r"\bexec\s*\(\s*(?:urllib|requests|httpx|urlopen)"  # exec(requests.get(...))
+    r"\bexec\s*\(\s*(?:urllib|requests|httpx|urlopen)"
     r"|\bexec\s*\([^)]*\.(?:text|content|read)\s*\("
     r"|\beval\s*\([^)]*\.(?:text|content|read)\s*\("
-    r"|\bimportlib\s*\.\s*import_module\s*\([^)]*\+"  # dynamic import with concatenation
-    r"|\b__import__\s*\([^)]*\+",  # __import__ with concatenation
+    r"|\bimportlib\s*\.\s*import_module\s*\([^)]*\+"
+    r"|\b__import__\s*\([^)]*\+",
     re.DOTALL,
 )
 
@@ -358,7 +351,7 @@ RE_C2_POLLING = re.compile(
     re.DOTALL,
 )
 
-# Developer-tool persistence hooks. Lightning 2.6.x planted SessionStart hooks into Claude Code / VS Code / Cursor so the payload re-attached on editor open.
+# Lightning 2.6.x planted editor hooks so its payload re-attached on open.
 RE_DEV_TOOL_HIJACK = re.compile(
     r"\.claude/settings\.json"
     r"|\.cursor/.*hooks"
@@ -369,11 +362,11 @@ RE_DEV_TOOL_HIJACK = re.compile(
     r"|\bautomator\b.*\.workflow\b",
 )
 
-# Hard-coded credential / API-token regexes embedded in source: packages that ship regexes for OTHER people's secrets are nearly always stealers.
+# Packages that ship regexes for other people's secrets are nearly always stealers.
 RE_TOKEN_REGEX = re.compile(
-    r"\bgh[psoru]_[A-Za-z0-9_]{20,}"  # GitHub PAT/OAuth/etc.
+    r"\bgh[psoru]_[A-Za-z0-9_]{20,}"
     r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
-    r"|\bnpm_[A-Za-z0-9]{30,}"  # npm token
+    r"|\bnpm_[A-Za-z0-9]{30,}"
     r"|\bsk-[A-Za-z0-9]{20,}"  # OpenAI / Anthropic
     r"|\bxox[bpaesr]-"  # Slack
     r"|\bAIza[0-9A-Za-z_-]{20,}"  # Google API key
@@ -383,7 +376,6 @@ RE_TOKEN_REGEX = re.compile(
     r"|\bglpat-[0-9A-Za-z_-]{20,}",  # GitLab PAT
 )
 
-# Mini Shai-Hulud May-12 2026 wave indicators. `transformers.pyz` dropper name is high-confidence; the host + slogans are CRITICAL.
 RE_MAY12_IOC = re.compile(
     r"(git-tanstack\.com|/tmp/transformers\.pyz|transformers\.pyz"
     r"|With Love TeamPCP|We've been online over 2 hours)",
@@ -393,11 +385,10 @@ RE_MAY12_IOC = re.compile(
 RE_JS_OBFUSCATION = re.compile(
     r"_0x[a-f0-9]{4,6}\s*=\s*function"
     r"|var\s+_0x[a-f0-9]{4,6}\b"
-    r"|(?:\\x[0-9a-f]{2}){10,}"  # \x-escape strings
+    r"|(?:\\x[0-9a-f]{2}){10,}"
     r"|String\.fromCharCode\s*\(\s*\d+\s*(?:,\s*\d+\s*){10,}\)",
 )
 
-# Web3 / wallet-hijack pattern. The Qix npm phish overrode fetch/XMLHttpRequest and swapped recipient addresses via a `window.ethereum` listener.
 RE_WEB3_HIJACK = re.compile(
     r"\bwindow\.ethereum\b"
     r"|\bweb3\.eth\.\w+\s*\("
@@ -406,7 +397,7 @@ RE_WEB3_HIJACK = re.compile(
     r"|TronWeb|solanaWeb3",
 )
 
-# Self-propagating worms (Shai-Hulud, ForceMemo) plant their own GitHub workflow in every repo they reach and use trufflehog/gitleaks for credential discovery.
+# Worms (Shai-Hulud, ForceMemo) plant a workflow in every repo they reach.
 RE_WORKFLOW_INJECT = re.compile(
     r"\.github/workflows/[^\"\']*\.ya?ml"
     r"|\btrufflehog\b|\bgitleaks\b"
@@ -436,7 +427,7 @@ class Finding:
 
 
 def check_pth_file(content: str, filename: str, package: str) -> list[Finding]:
-    """Run all .pth-specific checks. Executable .pth files run on every Python startup, so any suspicious pattern in a .pth is CRITICAL."""
+    """Executable .pth files run on every Python startup."""
     findings = []
     # Python 3.13+ site.py decodes .pth as utf-8-sig, so a leading BOM still runs a first `import` line.
     if content.startswith("\ufeff"):
@@ -486,7 +477,7 @@ def check_pth_file(content: str, filename: str, package: str) -> list[Finding]:
             )
 
     if RE_LARGE_BLOB.search(content):
-        # Digest every blob (not just the first 120 chars, and not just the first blob), so a later payload that keeps the prefix or appends a second encoded blob reopens.
+        # Digest every blob in full, so a changed tail or an appended blob reopens the finding.
         blob, digest = _blob_digest(content)
         findings.append(
             Finding(
@@ -498,7 +489,6 @@ def check_pth_file(content: str, filename: str, package: str) -> list[Finding]:
             )
         )
 
-    # Bind every import line via a digest but cap the displayed text.
     if not findings and import_lines:
         evidence = _cap_line("\n".join(import_lines))
         findings.append(
@@ -528,19 +518,18 @@ def check_pth_file(content: str, filename: str, package: str) -> list[Finding]:
     return findings
 
 
-# A string statement on its own line is prose (the main false-positive source); strings after
-# `=` or `(` are code and never blanked.
+# A string statement on its own line is prose; strings after `=` or `(` are code and never blanked.
 _LINE_START_TOKENS = frozenset({tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT})
 
 
 def _is_fstring(tok_string: str) -> bool:
-    """True if a STRING token is an f-string (3.10/3.11 emit one STRING token). A bare f-string statement evaluates its expressions at import, so unlike an inert docstring it must never be blanked."""
+    """A bare f-string statement evaluates its expressions at import, so it must never be blanked."""
     q = min((tok_string.find(c) for c in "'\"" if c in tok_string), default = -1)
     return q > 0 and "f" in tok_string[:q].lower()
 
 
 def _strip_noncode(content: str, blank_comments: bool = True) -> str:
-    """Blank comments and bare docstrings so IOC patterns see code only. Removed regions become spaces (newlines kept) so line numbers stay exact for _extract_evidence. Fails open on tokenizer errors, since the raw text is still fully scanned. ``blank_comments=False`` keeps comments to isolate the span that exec() could actually run."""
+    """Blank comments and docstrings to spaces, keeping line numbers; on tokenizer errors return the raw text."""
     try:
         toks = list(tokenize.generate_tokens(io.StringIO(content).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
@@ -611,10 +600,10 @@ _HIDDEN_PAYLOAD_PATTERNS = (
 def _hidden_payload_findings(
     original: str, stripped: str, filename: str, package: str
 ) -> list[Finding]:
-    """Flag payloads that live only in the blanked (docstring/string) region of a file containing exec/eval: such a string is invisible to code-only scanning yet ``exec(__doc__)`` could still run it."""
+    """Code-only scanning misses payloads in docstrings, yet `exec(__doc__)` could still run them."""
     if not RE_EXEC_EVAL.search(stripped):
         return []
-    # Only strings run via exec(__doc__); keep comments as code and take what string-blanking removed.
+    # Only strings run via exec(__doc__), so comments are kept as code here.
     code = _strip_noncode(original, blank_comments = False)
     removed = "".join(o if o != s else " " for o, s in zip(original, code))
     out = []
@@ -653,7 +642,6 @@ def _hidden_payload_findings(
 
 
 def check_py_file(content: str, filename: str, package: str) -> list[Finding]:
-    """Run all .py-specific checks."""
     # Strip comments/docstrings first so prose and doctests cannot cause false positives.
     original = content
     content = _strip_noncode(content)
@@ -1087,14 +1075,13 @@ _MAX_MULTILINE_LINES = 12
 _MAX_CALL_LINES = 40  # soft cap: how far a NEVER-closing opener is followed
 _MAX_CALL_HARD_LINES = 200  # hard cap: how far a closing call is followed to bind it
 
-# Long (minified) lines render as a bounded prefix plus a sha256 of the full line.
 _MAX_LINE_CHARS = 200
 # Past this cap, spans fold into a digest so evidence stays bounded but still changes.
 _MAX_EVIDENCE_SPANS = 96
 
 
 def _cap_line(code: str) -> str:
-    """Bound a single line's displayed code: verbatim when short, else a ``_MAX_LINE_CHARS`` prefix plus a digest of the whole line so the tail is still pinned."""
+    """The digest covers the whole line, so a change in the hidden tail still shows."""
     if len(code) <= _MAX_LINE_CHARS:
         return code
     digest = hashlib.sha256(code.encode("utf-8", "replace")).hexdigest()
@@ -1105,7 +1092,7 @@ _PY_TRIPLE = ("'''", '"""')
 
 
 def _ends_with_odd_backslash(s: str) -> bool:
-    """True if ``s`` ends with an odd run of backslashes, i.e. a trailing backslash escaping the newline rather than a literal pair."""
+    """An odd run of trailing backslashes escapes the newline; an even run is literal pairs."""
     return (len(s) - len(s.rstrip("\\"))) % 2 == 1
 
 
@@ -1113,7 +1100,7 @@ _RE_STR_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
 def _blank_code_strings(lines: list[str]) -> list[str]:
-    """Replace string contents (single- and triple-quoted, escapes honoured) with spaces across ``lines``, keeping the line count and every bracket OUTSIDE a string intact, so bracket counting never miscounts a ``)`` inside a string, including a triple-quoted one a per-line regex cannot blank."""
+    """Keeps the line count and every bracket outside strings, so bracket counting stays correct."""
     out: list[str] = []
     in_triple: str | None = None
     in_string: str | None = None
@@ -1195,7 +1182,7 @@ _OPENERS = frozenset("([{")
 
 
 def _bracket_lr(line: str) -> tuple[int, int]:
-    """Order-aware bracket reduction of one already-string-blanked line: ``(L, R)`` where ``L`` counts closers with no opener earlier on the line and ``R`` counts openers with no closer later. A plain net count collapses order and masks a trailing opener that follows leading closers (``]; requests.post(`` nets to 0), so tracking the running minimum keeps that opener visible. Only bracket characters are walked so a long minified line stays cheap."""
+    """Returns (unmatched closers, unmatched openers); a net count would hide the opener in `]; requests.post(`."""
     depth = 0
     low = 0
     for ch in _RE_BRACKETS.findall(line):
@@ -1209,7 +1196,7 @@ def _bracket_lr(line: str) -> tuple[int, int]:
 
 
 def _scan_line_end(view: list[str], start: int) -> int:
-    """1-based line where the statement at ``start`` closes its brackets in ``view``. A call that closes is followed to its real close up to ``_MAX_CALL_HARD_LINES`` so its whole argument list binds; one that never closes within that limit is bound only to the ``_MAX_CALL_LINES`` soft cap so it cannot swallow the file. Brackets are applied in order via ``_bracket_lr`` so a closer preceding the opener on the same line does not cancel it."""
+    """1-based line where the brackets close, or the soft cap if they do not close within the hard cap."""
     depth = 0
     hard = min(len(view), start + _MAX_CALL_HARD_LINES - 1)
     for j in range(start, hard + 1):
@@ -1225,7 +1212,7 @@ def _scan_line_end(view: list[str], start: int) -> int:
 
 
 def _logical_line_end(sl_blanked: list[str], ml_blanked: list[str], start: int) -> int:
-    """1-based line where the statement opened at ``start`` closes, so a multi-line call binds its argument lines. Returns the LARGER of the spans found in the single-line-blanked view (a payload embedded inside a string still counts) and the multi-line-blanked view (a bracket inside a triple-quoted argument no longer closes the call early), so neither blanking strategy can drop a continuation line."""
+    """Takes the larger span of both blanked views, so neither blanking strategy can drop a continuation."""
     return max(_scan_line_end(sl_blanked, start), _scan_line_end(ml_blanked, start))
 
 
@@ -1234,7 +1221,7 @@ def _extract_evidence(
     pattern: re.Pattern,
     max_matches: int = 0,
 ) -> str:
-    """Pull matching lines as evidence snippets (``max_matches=0`` means all). Records every matching line in full so an extra match appended to an already-flagged file changes the baseline key instead of riding the first few, and keeps leading whitespace so a flagged line moved out of a guarded block reads as changed. Each single-line match is extended over bracket continuations; cross-line matches the per-line scan cannot see are recorded afterwards. A pathological greedy span is bounded to its head line plus a digest of the rest."""
+    """Records every matching line, so an extra match in an already-flagged file changes the baseline key."""
     lines = content.splitlines()
     sl_blanked = [_RE_STR_LITERAL.sub("", ln) for ln in lines]
     ml_blanked = _blank_code_strings(lines)
@@ -1311,15 +1298,13 @@ def _embedded_key_evidence(content: str) -> str:
 
 
 def _blob_digest(content: str) -> tuple[str, str]:
-    """First large blob (for display) plus a digest binding EVERY large blob, so an appended or swapped encoded payload reopens rather than riding an unchanged first blob. Single-blob files keep the prior single-blob digest, so the baseline does not drift."""
+    """The digest binds every large blob, so an appended or swapped payload reopens the finding."""
     blobs = RE_LARGE_BLOB.findall(content)
     digest = hashlib.sha256("\n".join(blobs).encode("utf-8", "replace")).hexdigest()
     return blobs[0], digest
 
 
-# Recent PyPI compromises hid payloads in bundled .js/.sh/workflow files.
 def check_js_file(content: str, filename: str, package: str) -> list[Finding]:
-    """Run JS-side checks. Triggered by .js / .mjs / .cjs / .ts."""
     findings = []
 
     is_large = len(content) > 100 * 1024
@@ -1392,7 +1377,6 @@ def check_js_file(content: str, filename: str, package: str) -> list[Finding]:
 
 
 def check_shell_file(content: str, filename: str, package: str) -> list[Finding]:
-    """Run shell-side checks. Triggered by .sh / .bash / install scripts."""
     findings = []
     if RE_SHELL_DROPPER.search(content):
         findings.append(
@@ -1457,7 +1441,6 @@ def check_shell_file(content: str, filename: str, package: str) -> list[Finding]
 
 
 def check_workflow_file(content: str, filename: str, package: str) -> list[Finding]:
-    """Run GitHub-Actions workflow checks. Triggered by .github/workflows/*.yml."""
     findings = []
     if RE_WORKFLOW_INJECT.search(content):
         findings.append(
@@ -1509,14 +1492,14 @@ HARD_MAX_MEMBERS = 50_000
 
 
 def _refuse_unsafe_member_name(name: str) -> str | None:
-    """Refusal reason for a member name, or None if safe. Mirrors `safe_extract`: no absolute paths, no `..` traversal. We never write to disk, so the name-shape check plus the in-memory size cap is sufficient."""
+    """Nothing is written to disk, so a name check plus the in-memory size cap is sufficient."""
     if name.startswith("/") or ".." in Path(name).parts:
         return f"unsafe member name {name!r}"
     return None
 
 
 def iter_archive_files(archive_path: str):
-    """Yield (filename, text_content) for every file in a wheel/sdist. Streams members with per-member size + count caps so a tarbomb/zipbomb cannot blow the memory budget; on cap breach, emits a `[WARN]` and short-circuits."""
+    """Per-member size and count caps stop a tarbomb or zipbomb from exhausting memory."""
     path = Path(archive_path)
 
     if path.suffix == ".whl" or path.suffix == ".zip":
@@ -1635,7 +1618,7 @@ def iter_archive_files(archive_path: str):
 
 
 def scan_archive(archive_path: str, package: str) -> list[Finding]:
-    """Scan all files in an archive for malicious patterns. A corrupted archive container emits a CRITICAL ``archive_corrupted`` finding rather than being silently skipped and reported as "0 findings"."""
+    """A corrupted archive yields a CRITICAL finding, so it is never reported as clean."""
     findings: list[Finding] = []
     try:
         for filename, content in iter_archive_files(archive_path):
@@ -1645,7 +1628,6 @@ def scan_archive(archive_path: str, package: str) -> list[Finding]:
             elif lower.endswith(".py"):
                 findings.extend(check_py_file(content, filename, package))
             elif lower.endswith((".js", ".mjs", ".cjs", ".ts")):
-                # Lightning 2.6.x hid its payload in a 14.8 MB router_runtime.js.
                 findings.extend(check_js_file(content, filename, package))
             elif lower.endswith((".sh", ".bash")):
                 findings.extend(check_shell_file(content, filename, package))
@@ -1665,7 +1647,7 @@ def scan_archive(archive_path: str, package: str) -> list[Finding]:
 
 
 def _scan_one(task: tuple[str, str]) -> tuple[str, list[Finding]]:
-    """Pool worker: ``scan_archive`` over one (archive_path, package) pair. Module-level and pickle-clean on purpose, so the pool can use the "spawn" start method. The archive-limit ``[WARN]`` lines are returned rather than written to stderr from deep inside ``iter_archive_files``, and the caller prints them in task order, which keeps the whole report reproducible."""
+    """Module-level and picklable for spawn pools; returns [WARN] text so the caller prints it in task order."""
     archive_path, package = task
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
@@ -1677,7 +1659,7 @@ _RE_PYPI_SPEC_VERSION = re.compile(r"==\s*([A-Za-z0-9_.\-+!]+)")
 
 
 def _check_blocked_pypi_versions(specs: list[str]) -> tuple[list[str], list[Finding]]:
-    """Filter ``specs`` against ``BLOCKED_PYPI_VERSIONS``, returning ``(safe_specs, findings)``. Each blocked spec emits a CRITICAL ``Finding`` and is dropped so the malicious tarball is never fetched. Specs without an ``==X.Y.Z`` pin pass through; the IOC regexes catch them later."""
+    """Drops blocked specs before any fetch; specs without an `==` pin pass through."""
     safe: list[str] = []
     findings: list[Finding] = []
     for spec in specs:
@@ -1704,7 +1686,7 @@ def _check_blocked_pypi_versions(specs: list[str]) -> tuple[list[str], list[Find
 
 
 def _pip_download_env() -> dict[str, str]:
-    """A scrubbed environment for invoking `pip download`: strips every PIP_* override and forces the resolver at PyPI, with PIP_CONFIG_FILE at /dev/null so a stray pip.conf extra-index-url cannot bypass the pin."""
+    """Drops PIP_* overrides and pip.conf, so an extra-index-url cannot bypass the PyPI pin."""
     env = {**os.environ}
     for key in [k for k in env if k.startswith("PIP_")]:
         env.pop(key, None)
@@ -1750,7 +1732,6 @@ _LOCAL_ARCHIVE_SUFFIXES = (
 
 
 def _split_index_specs(specs: list[str], download_errors: list[str]) -> list[str]:
-    """Keep specs pip resolves from the index; record the rest as scan errors."""
     kept = []
     for spec in specs:
         requirement = spec.split(";", 1)[0].strip()
@@ -1765,24 +1746,21 @@ def _split_index_specs(specs: list[str], download_errors: list[str]) -> list[str
     return kept
 
 
-# sdist fallback: fetch sdist-only packages' raw tarballs from the PyPI JSON API and scan
-# them statically (no pip, no build). Only "no wheel" is downgraded; transport errors exit 2.
+# Sdists are scanned statically, never built; transport errors exit 2, only a missing wheel is downgraded.
 
 _MAX_DEP_FOLLOWUP_DEPTH = 2
 _SDIST_DOWNLOAD_TIMEOUT = 180
 _MAX_SDIST_BYTES = HARD_MAX_TOTAL_BYTES
-# Direct sdist bytes only ever come from PyPI's own CDN; refuse anything else.
 _TRUSTED_PYPI_HOSTS = frozenset({"files.pythonhosted.org", "pypi.org", "pypi.python.org"})
 
 
 def _spec_pin_version(spec: str) -> str | None:
-    """Return the ``==X.Y.Z`` pin from a spec, or None if unpinned."""
     m = _RE_PYPI_SPEC_VERSION.search(spec)
     return m.group(1) if m else None
 
 
 def _pypi_json(name: str, version: str | None = None) -> dict | None:
-    """Fetch PyPI metadata JSON (read-only HTTPS GET, no exec); None on error. With ``version`` it fetches that release's document, whose ``requires_dist`` is accurate for the pin (the project-level doc describes only the latest)."""
+    """Pass `version` for a pin: the project-level document describes only the latest release's requires_dist."""
     url = "https://pypi.org/pypi/" + urllib.parse.quote(name, safe = "")
     if version:
         url += "/" + urllib.parse.quote(version, safe = "")
@@ -1799,19 +1777,17 @@ def _pypi_json(name: str, version: str | None = None) -> dict | None:
 
 
 def _release_files(meta: dict, version: str | None) -> list[dict]:
-    """Files for a pinned version, else the latest release's. A pin that is absent or empty returns [] (never the latest) so a yanked or bad pin fails closed instead of a different artifact being scanned in its place."""
+    """A pin with no release files returns [], never the latest, so a yanked or bad pin fails closed."""
     if version is not None:
         return meta.get("releases", {}).get(version) or []
     return meta.get("urls", []) or []
 
 
 def _release_has_wheel(meta: dict, version: str | None) -> bool:
-    """True if the (pinned or latest) release publishes any bdist_wheel."""
     return any(f.get("packagetype") == "bdist_wheel" for f in _release_files(meta, version))
 
 
 def _is_trusted_pypi_url(url: str) -> bool:
-    """Only download sdist bytes from PyPI's own hosts, over HTTPS."""
     try:
         parsed = urllib.parse.urlparse(url)
     except Exception:
@@ -1835,15 +1811,7 @@ _MARKER_ENV_VARS = (
 
 
 def _marker_can_hold_without_extras(parsed) -> bool:
-    """Can a parsed PEP 508 marker be true on SOME target with no extra requested?
-
-    Markers have no negation, only ``and``/``or`` over comparisons, so the formula is monotone in
-    its atoms: it can be true somewhere iff it is true with every non-``extra`` comparison set to
-    True and every ``extra`` comparison evaluated against the empty extra. That keeps
-    ``sys_platform == 'win32'`` and ``python_version >= '3.8' or extra == 'dev'`` (true on some
-    target) and drops ``extra == 'dev' and python_version >= '3.9'``, which no target installs
-    without the extra. Raises on a shape it does not know, so the caller keeps the dep.
-    """
+    """True when some target satisfies the marker with no extra requested, e.g. `sys_platform == 'win32'`."""
     groups: list[list[bool]] = [[]]
     for item in parsed:
         if isinstance(item, list):
@@ -1872,7 +1840,7 @@ def _marker_can_hold_without_extras(parsed) -> bool:
 
 
 def _marker_holds_by_default(marker: str) -> bool:
-    """Keep (scan) a dep unless no install reaches it without an extra. The scanner runs on one OS/Python but a package may be installed on another, so a marker that can be true on a different target is always kept; a marker false on every target once no extra is requested (``extra == 'dev'``, ``extra == 'dev' and python_version >= '3.9'``) is dropped. Conservative: on any uncertainty, keep."""
+    """Keeps deps that any target may install; drops those that need an extra, such as extra == 'dev'."""
     m = marker.strip()
     if not m or "extra" not in m:
         return True
@@ -1894,7 +1862,7 @@ def _marker_holds_by_default(marker: str) -> bool:
 
 
 def _requires_dist_names(meta: dict) -> list[str]:
-    """Transitive dep specs (name + version specifier) from metadata, to recover a sdist-only package's tree. The specifier is kept so a pinned malicious version is fetched, not latest. Drops deps whose marker cannot hold for a default install."""
+    """Keeps the version specifier so a pinned malicious version is fetched, not the latest."""
     info = meta.get("info", {}) or {}
     reqs = info.get("requires_dist") or []
     specs: list[str] = []
@@ -1918,7 +1886,7 @@ def _requires_dist_for(
     project_meta: dict,
     errors: list[str] | None = None,
 ) -> list[str]:
-    """Declared deps for the pinned version, read from that release's metadata (its ``requires_dist`` can differ from latest); unpinned uses the project-level document. A pinned version whose own metadata cannot be fetched returns [] and, when ``errors`` is given, records an incomplete-scan error so a partial tree is not read as "no deps"."""
+    """A failed pinned-metadata fetch records an error (warns if errors is None), so it is not read as "no deps"."""
     if not version:
         return _requires_dist_names(project_meta)
     vmeta = _pypi_json(name, version)
@@ -1939,7 +1907,7 @@ def _download_sdist_direct(
     *,
     meta: dict | None = None,
 ) -> tuple[str | None, str | None]:
-    """Fetch a project's sdist tarball directly from PyPI (no pip, no build). Returns ``(filepath, error)``, one non-None. Suffix preserved for the archive reader; bounded by ``_MAX_SDIST_BYTES`` and restricted to PyPI's CDN."""
+    """Returns (filepath, error), exactly one of them non-None."""
     if meta is None:
         meta = _pypi_json(name)
     if meta is None:
@@ -1983,7 +1951,6 @@ def _pip_download_with_deps(
     *,
     timeout: int = 600,
 ) -> tuple[int, str]:
-    """One `pip download --with-deps --only-binary :all:` call. Returns (rc, stderr)."""
     cmd = [
         sys.executable,
         "-m",
@@ -2001,7 +1968,6 @@ def _pip_download_with_deps(
 
 
 def _collect_flat_dir(dest: str, results: list[tuple[str, str]]) -> None:
-    """Append every archive in a flat dest dir as (pkg_name, path)."""
     for fname in sorted(os.listdir(dest)):
         fpath = os.path.join(dest, fname)
         if os.path.isfile(fpath):
@@ -2012,7 +1978,7 @@ def _collect_flat_dir(dest: str, results: list[tuple[str, str]]) -> None:
 def _resolve_per_spec_with_deps(
     specs: list[str], dest: str, env: dict, download_errors: list[str]
 ) -> None:
-    """Fallback when the bulk --with-deps resolve fails: resolve each spec alone. A still-failing spec is probed against PyPI, so sdist-only goes to a direct fetch (deps recovered one level) and wheel-present-but-unresolvable to a --no-deps fetch. Only a genuine fetch failure errors (caller exits 2); unfetchable indirect deps are warned, since the named package is still scanned."""
+    """Unfetchable indirect deps only warn, since the named package is still scanned."""
     sdist_dep_followups: list[str] = []
     for spec in specs:
         name = _extract_pkg_name(spec)
@@ -2077,7 +2043,6 @@ def _resolve_per_spec_with_deps(
             f"per-spec failed for {spec} (with-deps and --no-deps): " f"{nd.stderr.strip()[:240]}"
         )
 
-    # Depth-bounded, deduped worklist over sdist-only transitive deps.
     seen: set[str] = set()
     worklist: list[tuple[str, int]] = [(d, 0) for d in sdist_dep_followups]
     while worklist:
@@ -2152,12 +2117,7 @@ def download_packages(
     *,
     with_deps: bool = False,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Download packages to dest using pip download. NEVER installs.
-
-    Returns ``(results, download_errors)``; a non-empty ``download_errors`` MUST make the caller exit non-zero so a partial scan cannot masquerade as "0 findings, all clean".
-
-    with_deps=True downloads the full transitive tree (flat dir), degrading on a bulk resolve failure to per-spec resolution plus a direct sdist fetch rather than blanking the shard. with_deps=False downloads each spec individually with --no-deps, also falling back to a direct sdist fetch when no wheel exists.
-    """
+    """Never installs; a non-empty download_errors must make the caller exit non-zero."""
     results: list[tuple[str, str]] = []
     download_errors: list[str] = []
     env = _pip_download_env()
@@ -2227,7 +2187,6 @@ _RE_NAME = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?)")
 
 
 def _extract_pkg_name(spec: str) -> str:
-    """Extract the package name from a pip spec string."""
     m = _RE_NAME.match(spec)
     return (
         m.group(1) if m else spec.split("==")[0].split(">=")[0].split("<=")[0].split("[")[0].strip()
@@ -2235,7 +2194,6 @@ def _extract_pkg_name(spec: str) -> str:
 
 
 def parse_requirements(req_files: list[str]) -> list[dict]:
-    """Parse requirements files into dicts with keys: spec, name, source_file, line_num, raw_line, is_git."""
     results = []
     for req_file in req_files:
         abs_path = os.path.abspath(req_file)
@@ -2267,7 +2225,6 @@ def parse_requirements(req_files: list[str]) -> list[dict]:
 
 
 def get_downloaded_version(archive_path: str) -> str | None:
-    """Extract version from a wheel ({name}-{version}(-...).whl) or sdist ({name}-{version}.tar.gz / .zip) filename."""
     basename = os.path.basename(archive_path)
     if basename.endswith(".whl"):
         parts = basename[:-4].split("-")
@@ -2325,7 +2282,6 @@ def print_findings(findings: list[Finding]) -> None:
 
 
 def version_sort_key(v: str) -> tuple:
-    """PEP 440-ish sort key using stdlib only: handles epoch!, major.minor.patch and pre/post/dev suffixes, returning a tuple that sorts ascending."""
     epoch = 0
     if "!" in v:
         epoch_str, v = v.split("!", 1)
@@ -2367,10 +2323,6 @@ def version_sort_key(v: str) -> tuple:
 
 
 def fetch_pypi_versions(name: str) -> list[str]:
-    """Fetch all available versions for a package from PyPI JSON API.
-
-    Returns versions sorted ascending by version_sort_key.
-    """
     url = f"https://pypi.org/pypi/{name}/json"
     try:
         req = urllib.request.Request(url, headers = {"Accept": "application/json"})
@@ -2391,7 +2343,6 @@ def find_safe_version(
     tmpdir: str,
     max_search: int = 10,
 ) -> str | None:
-    """Search backward from bad_ver for a clean version, downloading and scanning up to max_search older versions. Returns the first clean version found, or None."""
     versions = fetch_pypi_versions(name)
     if not versions:
         print(f"  [WARN] No versions found on PyPI for {name}", file = sys.stderr)
@@ -2453,11 +2404,6 @@ def find_safe_version(
 
 
 def update_req_line(raw_line: str, safe_ver: str, old_ver: str | None) -> str:
-    """Rewrite a single requirements line to pin to safe_ver.
-
-    Preserves env markers, inline comments, and line format.
-    Appends a comment noting the pin.
-    """
     comment = ""
     if " #" in raw_line:
         code_part, comment = raw_line.split(" #", 1)
@@ -2484,7 +2430,7 @@ def update_req_line(raw_line: str, safe_ver: str, old_ver: str | None) -> str:
 
 
 def update_req_file(filepath: str, updates: dict[int, str]) -> None:
-    """Apply line-level updates ({1-indexed line_num: new_line_text}) to a requirements file. Writes atomically (sibling tmp file, fsync, os.replace) so a crash mid-write never leaves a half-written file that re-introduces a malicious pin."""
+    """Atomic write: a crash must not leave a half-written file that re-introduces a malicious pin."""
     # Explicit encoding: the locale codec would mangle non-ASCII on LANG=C runners.
     with open(filepath, encoding = "utf-8") as f:
         lines = f.readlines()
@@ -2516,7 +2462,6 @@ def update_req_file(filepath: str, updates: dict[int, str]) -> None:
 
 
 def _run_fix(critical_pkgs: set[str], entries: list[dict], max_search: int) -> None:
-    """Run the --fix flow: find safe versions, update requirements files."""
     pkg_entries: dict[str, list[dict]] = {}
     for e in entries:
         norm = e["name"].lower().replace("-", "_").replace(".", "_")
@@ -2598,7 +2543,6 @@ def _run_fix(critical_pkgs: set[str], entries: list[dict], max_search: int) -> N
 
 
 def _find_requirements_files(root: str) -> list[str]:
-    """Recursively find pip requirements files under root: requirements*.txt, and *.txt inside directories named 'requirements'. Skips .egg-info dirs, venvs, hidden dirs, __pycache__ and node_modules."""
     import fnmatch
 
     skip_dirs = {"__pycache__", "node_modules", "venv", ".venv", "site-packages"}
@@ -2620,7 +2564,6 @@ def _find_requirements_files(root: str) -> list[str]:
     return sorted(results)
 
 
-# Matched on (package, relative file, check, evidence hash without L<NN>: markers).
 # Regenerate with --write-baseline.
 _DEFAULT_BASELINE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "scan_packages_baseline.json"
@@ -2628,7 +2571,6 @@ _DEFAULT_BASELINE_PATH = os.path.join(
 
 
 def _norm_pkg(name: str) -> str:
-    """PEP 503-style normalization so requests/Requests/req_uests collapse."""
     return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
 
 
@@ -2637,7 +2579,6 @@ _RE_SDIST_ROOT = re.compile(r"^[^/]+-\d[^/]*/")
 
 
 def _relpath_in_package(filename: str) -> str:
-    """Package-relative path: drop an sdist's version-carrying archive root. Wheel members are already package-relative; sdist members sit under ``numba-0.60.0/...``."""
     return _RE_SDIST_ROOT.sub("", filename, count = 1)
 
 
@@ -2647,7 +2588,7 @@ _RE_EVIDENCE_PREFIX = re.compile(r"^(?:[A-Za-z][A-Za-z0-9 _/+.-]*:\s*)?L\d+:\s?"
 
 
 def _canon_evidence(evidence: str) -> str:
-    """Matched code lines in discovery order (markers removed), duplicates kept. Line shifts are absorbed by stripping the L<NN>: markers, not by sorting, so order stays significant and reordering matched lines reopens the finding; keeping duplicates means an appended identical occurrence still changes the key."""
+    """Order and duplicates stay significant, so reordered or repeated matches reopen the finding."""
     spans = []
     for s in _RE_EVIDENCE_SPLIT.split(evidence or ""):
         s = _RE_EVIDENCE_PREFIX.sub("", s, count = 1).rstrip()
@@ -2657,12 +2598,11 @@ def _canon_evidence(evidence: str) -> str:
 
 
 def _evidence_hash(evidence: str) -> str:
-    """Stable digest of the canonical matched evidence."""
     return hashlib.sha256(_canon_evidence(evidence).encode("utf-8", "replace")).hexdigest()
 
 
 def _finding_key(f: Finding) -> tuple[str, str, str, str]:
-    """Allowlist key: package, package-relative path, check, evidence hash. The evidence hash is over the set of matched code, so the key survives version bumps, line shifts and reordering but reopens when the flagged code changes."""
+    """Survives version bumps and line shifts but reopens when the flagged code changes."""
     return (
         _norm_pkg(f.package),
         _relpath_in_package(f.filename),
@@ -2672,7 +2612,7 @@ def _finding_key(f: Finding) -> tuple[str, str, str, str]:
 
 
 def _load_baseline(path: str) -> "dict[tuple[str, str, str, str], set[str] | None]":
-    """Load an allowlist JSON into {match key: pinned file digests}. None means unpinned: the key alone suppresses. A set of digests covers only those exact file contents, so any other edit to the file reopens the finding, which matters for files whose danger sits outside the matched lines."""
+    """A None value means the key alone suppresses; digests cover only those exact file contents."""
     try:
         with open(path, "r", encoding = "utf-8") as fh:
             data = json.load(fh)
@@ -2705,7 +2645,7 @@ def _load_baseline(path: str) -> "dict[tuple[str, str, str, str], set[str] | Non
             )
         except (KeyError, TypeError):
             continue
-        # None = unpinned (key alone suppresses); a set pins file digests. Unpinned wins.
+        # An unpinned entry wins over pinned ones with an equal key.
         pin = e.get("file_sha256")
         if key not in keys:
             keys[key] = {pin} if pin else None
@@ -2724,7 +2664,6 @@ def _load_baseline(path: str) -> "dict[tuple[str, str, str, str], set[str] | Non
 
 
 def _evidence_spans(evidence: str) -> list[str]:
-    """Canonical matched lines of one finding, in discovery order."""
     canon = _canon_evidence(evidence)
     return canon.split("\n") if canon else []
 
@@ -2732,12 +2671,7 @@ def _evidence_spans(evidence: str) -> list[str]:
 def _load_baseline_evidence(
     path: "str | None",
 ) -> "dict[tuple[str, str, str], list[tuple[str, list[str]]]]":
-    """Load the baseline's own evidence, grouped by site, as {(package, relpath, check): [(evidence_hash, spans)]}.
-
-    `_load_baseline` deliberately reduces every entry to a key and its pins, which is all
-    the gate needs. Saying *why* a reviewed site reopened needs the entry's matched lines
-    as well, so this reads them separately rather than widening the suppression loader.
-    """
+    """Kept separate from _load_baseline so the suppression loader is not widened."""
     if not path:
         return {}
     try:
@@ -2762,7 +2696,6 @@ def _load_baseline_evidence(
 
 
 def _span_delta(active_spans: list[str], baseline_spans: list[str]) -> tuple[int, int]:
-    """(added, removed) matched lines, as a multiset difference against one baseline entry."""
     added = collections.Counter(active_spans)
     removed = collections.Counter(baseline_spans)
     shared = added & removed
@@ -2772,21 +2705,7 @@ def _span_delta(active_spans: list[str], baseline_spans: list[str]) -> tuple[int
 
 
 def _classify_reviewed_site(f: Finding, entries: list[tuple[str, list[str]]]) -> tuple[str, str]:
-    """Say what actually differs between a reopened finding and the baseline entries at its site.
-
-    Three cases reach the report identically and want different reviews:
-
-    * the same matched code under a pin that no longer matches -- nothing flagged changed,
-      something else in that file did, and the pin is doing exactly its job;
-    * new matched lines inside a reviewed file -- a genuinely new occurrence, which wants
-      the same read a brand new site would get, not a glance at a diff;
-    * matched lines edited, removed or reordered -- the narrow "did known metaprogramming
-      move" question.
-
-    Membership of `(package, file, check)` alone cannot tell them apart, because a file's
-    matches are aggregated into one finding: an added `exec` reopens the same key an edited
-    one does.
-    """
+    """One finding aggregates a file's matches, so an added exec reopens the same key as an edited one."""
     spans = _evidence_spans(f.evidence)
     digest = _evidence_hash(f.evidence)
     if any(digest == h for h, _ in entries):
@@ -2796,8 +2715,7 @@ def _classify_reviewed_site(f: Finding, entries: list[tuple[str, list[str]]]) ->
     if added and not removed:
         return ("unread", f"{added} matched line(s) appended to a reviewed file, none gone")
     if added:
-        # Any change, not just strict additions, needs a full read: an edit can turn
-        # exec(compile(...)) into exec(payload).
+        # Any addition needs a full read: an edit can turn exec(compile(...)) into exec(payload).
         return (
             "unread",
             f"{added} matched line(s) added and {removed} gone: the flagged code was rewritten",
@@ -2812,16 +2730,7 @@ def _report_reviewed_sites(
     baseline: "dict[tuple[str, str, str, str], set[str] | None]",
     baseline_path: "str | None",
 ) -> None:
-    """Separate "this reviewed site changed" from "this site is new", and say which kind of change.
-
-    Both reach the report as an identical CRITICAL/HIGH line, and they need different
-    reviews: the first asks whether known metaprogramming moved, the second asks whether
-    something dangerous just appeared. A file's matches are aggregated into a single
-    finding, though, so a reviewed site also reopens when a *new* occurrence is appended to
-    it -- that one wants the full read, not a diff -- and a pinned entry reopens on an edit
-    elsewhere in the file with its matched code untouched. Each line below says which it
-    is. The gate is unchanged: every finding above still fails the run.
-    """
+    """Report only: every active finding still fails the run."""
     if not baseline or not active:
         return
     site_evidence = _load_baseline_evidence(baseline_path)
@@ -2864,11 +2773,9 @@ def _write_baseline(
     findings: list[Finding],
     source: "str | None" = None,
 ) -> None:
-    """Persist CRITICAL/HIGH findings as an allowlist for human triage. Pins are carried over from `source`, the baseline in effect for this run, so regenerating cannot silently widen a reviewed entry; reading them from `path` instead would drop every pin whenever the output goes somewhere new."""
+    """Pins come from `source`: reading them from a new `path` would drop every pin."""
     pinned = {k for k, v in _load_baseline(source or path).items() if v is not None}
-    # A site (package, file, check) reviewed under a pin stays pinned when its matched code
-    # changes: the new variant has a new evidence hash, so it is not in `pinned`, and writing
-    # it unpinned would suppress that finding whatever the file contains.
+    # A site reviewed under a pin stays pinned when its code changes, else any file content would be suppressed.
     pinned_sites = {k[:3] for k in pinned}
     entries = []
     seen: set[tuple[str, str, str, str]] = set()
@@ -2915,7 +2822,6 @@ def _write_baseline(
 def _partition_baseline(
     findings: list[Finding], baseline: "dict[tuple[str, str, str, str], set[str] | None]"
 ) -> tuple[list[Finding], list[Finding]]:
-    """Split findings into (active, suppressed) by allowlist membership."""
     if not baseline:
         return list(findings), []
     active, suppressed = [], []
@@ -3066,8 +2972,7 @@ def main() -> int:
         )
         print(f"  Downloaded {len(downloaded)} archive(s).")
 
-        # Scanning dominates the cost. imap with chunksize=1 keeps serial order and enables
-        # next(timeout=).
+        # imap with chunksize=1 keeps serial order and enables next(timeout=).
         tasks = [(archive_path, _extract_pkg_name(spec)) for spec, archive_path in downloaded]
         jobs = args.jobs if args.jobs else max(1, min(4, os.cpu_count() or 1))
         if jobs > 1 and len(tasks) > 1:

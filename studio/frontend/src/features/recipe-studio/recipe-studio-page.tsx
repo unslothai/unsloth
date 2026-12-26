@@ -43,6 +43,8 @@ import {
 } from "./components/recipe-graph-aux-node";
 import { RecipeNode } from "./components/recipe-graph-node";
 import { RecipeGraphSemanticEdge } from "./components/recipe-graph-semantic-edge";
+import { RecipeCommandDialog } from "./components/recipe-command-dialog";
+import { RecipePackagesDialog } from "./components/recipe-packages-dialog";
 import { RecipeStudioHeader } from "./components/recipe-studio-header";
 import { DataEdge } from "./components/rf-ui/data-edge";
 import { ExecutionProgressIsland } from "./components/runtime/execution-progress-island";
@@ -471,6 +473,9 @@ export function RecipeStudioPage({
     setRecentCompletedExecution(latestCompleted);
     const hideTimer = window.setTimeout(() => {
       setRecentCompletedExecution(null);
+      if (previousActiveViewRef.current === "editor") {
+        setSelectedExecutionId(latestCompleted.id);
+      }
       setActiveView((currentView) =>
         currentView === "editor" ? "executions" : currentView,
       );
@@ -478,7 +483,7 @@ export function RecipeStudioPage({
     return () => {
       window.clearTimeout(hideTimer);
     };
-  }, [activeExecution, executions]);
+  }, [activeExecution, executions, setSelectedExecutionId]);
 
   const openProcessorsFromSheet = useCallback(() => {
     if (
@@ -773,7 +778,10 @@ export function RecipeStudioPage({
                 currentColumnIcon={currentColumnIcon}
                 minimized={runtimeIslandMinimized}
                 onMinimizedChange={setRuntimeIslandMinimized}
-                onViewExecutions={() => setActiveView("executions")}
+                onViewExecutions={() => {
+                  setSelectedExecutionId(islandExecution.id);
+                  setActiveView("executions");
+                }}
               />
             </Panel>
           )}
@@ -932,6 +940,8 @@ export function RecipeStudioPage({
         }}
         container={sheetContainer}
       />
+      <RecipePackagesDialog />
+      <RecipeCommandDialog />
     </div>
   );
 }
