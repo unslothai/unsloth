@@ -204,7 +204,7 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
 
 
 def drop_unread_qkv(modules: Any) -> int:
-    """Before these modules stream: their joined Q / K / V rows would stay on the card, and INT8 attention never reads them."""
+    """Before streaming: drop joined Q / K / V rows INT8 attention never reads, or they stay on the card."""
     dropped = 0
     for root in modules:
         for m in root.modules():

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request is not refused while the resident denoiser could still stream: FLUX.3 klein on 12 GB refused a 1024 px
-edit although the 2048 px edit ran."""
-
 from __future__ import annotations
 
 import inspect
@@ -20,14 +17,14 @@ from core.inference.diffusion_families import detect_family  # noqa: E402
 _SIZES = tuple(range(512, 2049, 128))
 _HINT = "flux.3-klein"
 _SWITCH = "UNSLOTH_DIFFUSION_GUARD_STREAM"
-_SEED_MIB = 2816  # the reserve of the real 12 GB load
+_SEED_MIB = 2816
 
 
 class _Group:
     def __init__(self, card, mib):
         self.card, self.mib, self._unsloth_resident = card, mib, True
         self._unsloth_resident_bytes = mib << 20
-        self.held = 0.0  # share that another holder keeps on the card
+        self.held = 0.0
 
     def move(self, resident):
         if resident != self._unsloth_resident:
@@ -38,8 +35,6 @@ class _Group:
 
 @pytest.fixture
 def load(monkeypatch):
-    """A card and a pipeline placed on it as the loader does; the release and the size check are the real ones."""
-
     def make(total, dit, encoder):
         card = types.SimpleNamespace(total = total, free = total - 560 - dit - encoder)
         pipe = types.SimpleNamespace(components = {})
@@ -79,7 +74,6 @@ def _edit(
     batch = 1,
     streams = True,
 ):
-    """generate()'s order: the priced release, then what the size check still lacks. (action, MiB streamed, undo)"""
     fam = detect_family("black-forest-labs/flux-3-image-klein")
     pixels = diff._guard_condition_pixels(fam, True, pictures - 1, None)
 
@@ -144,8 +138,6 @@ def test_an_admitted_request_streams_nothing_more(load, size):
 
 
 def test_groups_that_free_less_than_they_weigh_stream_until_the_edit_fits(load, monkeypatch):
-    """The numbers of an RTX 3060 12 GB: 2221 MiB short, 19 blocks freed 1731 of 2223 MiB, 5 more 455 of 585, refused
-    36 MiB short. The rest was joined Q / K / V rows (3 of a block's 13 d^2) that a second holder kept."""
     card, pipe = load(11909, 6144, 1424)
     blocks = [_Group(card, 300) for _ in range(8)] + [_Group(card, 117) for _ in range(32)]
     pipe.components["transformer"].groups = blocks
@@ -179,7 +171,7 @@ def test_nothing_left_to_stream_ends_the_search(load):
 
 def test_a_request_that_cannot_fit_is_refused_with_the_weights_in_place(load):
     card, pipe = load(7800, 800, 0)
-    card.free -= 4500  # another program
+    card.free -= 4500
     before = card.free
     action, _, undo = _edit(card, pipe, 2048, 2)
     if undo is not None:
@@ -198,7 +190,6 @@ def test_the_streamed_groups_come_back(load):
 
 
 def test_the_denoiser_returns_before_the_encoder(load, monkeypatch):
-    """Where the room has shrunk meanwhile, the encoder is the one that stays streamed."""
     card, pipe = load(11909, 6144, 1424)
     encoder = {id(g) for g in pipe.components["text_encoder"].groups}
     undo = _edit(card, pipe, 1024)[2]

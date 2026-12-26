@@ -5055,13 +5055,11 @@ def _guard_refuses(guard_kwargs: dict) -> bool:
     return verdict.action == ACTIVATION_REFUSE
 
 
-GUARD_STREAM_ENV = (
-    "UNSLOTH_DIFFUSION_GUARD_STREAM"  # "0": refuse without streaming more of the denoiser
-)
+GUARD_STREAM_ENV = "UNSLOTH_DIFFUSION_GUARD_STREAM"
 
 
 def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
-    """MiB of resident weights to stream so that a refused request fits; 0: it fits, or streaming cannot make it fit."""
+    """Resident MiB to stream so a refused request fits; 0 if none to stream or it cannot fit."""
     if (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return 0
     verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
@@ -5082,8 +5080,7 @@ def _stream_before_refusal(
     device: Any,
     logger: Any,
 ) -> tuple[Optional[Callable[[], None]], dict]:
-    """The release above is priced from measured peaks, the refusal from its own higher price: stream the difference."""
-    # Groups can free less than they weigh (another holder keeps a part): read the card again until the request fits.
+    """Refusal is priced above the release: stream the gap, and again while groups free less than they weigh."""
     mine = None
     try:
         while short := _refusal_short_mib(pipe, guard_kwargs):
@@ -5096,11 +5093,11 @@ def _stream_before_refusal(
             # last out, first back: the denoiser returns before the encoders
             mine = more if mine is None else chained_restore(more, mine)
             guard_kwargs = rebuild()
-            if resident_group_mib(pipe) >= resident:  # a release that failed moved nothing
+            if resident_group_mib(pipe) >= resident:
                 break
     except Exception:
         if mine is not None:
-            mine()  # the caller never sees it
+            mine()
         raise
     if mine is not None:
         restore = mine if restore is None else chained_restore(mine, restore)

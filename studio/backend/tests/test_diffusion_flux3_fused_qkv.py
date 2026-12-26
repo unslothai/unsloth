@@ -198,7 +198,6 @@ def test_int8_attention_route_keeps_three_gemms(monkeypatch):
 
 @pytest.mark.parametrize("int8_attention", (True, False))
 def test_a_streamed_group_frees_its_joined_rows(int8_attention):
-    """INT8 attention runs three GEMMs, so nothing reads the joined rows; any other route still needs them."""
     from core.inference import diffusion_memory as dm
 
     attn = _Attn()
