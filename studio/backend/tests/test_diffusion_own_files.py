@@ -258,8 +258,8 @@ def test_what_the_file_cannot_do_is_said_before_anything_loads(monkeypatch, pick
 
 
 def test_a_file_of_an_older_build_is_said_before_anything_loads(monkeypatch, picked):
-    """The hosted FLUX.2-klein-4B-FP8.safetensors: its keep-list is older than this version's."""
-    _write(picked.parent / NAME, exclude_name_tokens = [])
+    """As the hosted FLUX.2-klein-4B-FP8.safetensors is: a Hub pick quantizes the full weights instead."""
+    _write(picked.parent / NAME, fp8_granularity = "per_tensor")
     with pytest.raises(ValueError, match = "made for another version of Unsloth"):
         _begin(monkeypatch, str(picked.parent))
 
