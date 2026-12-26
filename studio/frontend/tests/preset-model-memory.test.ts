@@ -21,6 +21,9 @@ const { settingsHttp, deepMerge } = await import(
 const {
   awaitStartedThreadScopedSettingsWrites,
   beginThreadScopedPairing,
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
+  threadScopedDefault,
   useChatRuntimeStore,
 } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
@@ -554,6 +557,63 @@ test("New chat restores ordinary sampling edits made since the model loaded", ()
   store().applyThreadScopedSettings(null, null);
   assert.equal(store().params.temperature, 0.23);
 });
+
+for (const [name, gemma, qwen] of [
+  ["its own prompt", { systemPrompt: "", systemVariables: "", seed: null },
+    { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 }],
+  ["no prompt", { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 },
+    { systemPrompt: "", systemVariables: "", seed: null }],
+] as const) {
+  for (const via of ["a load", "a status refresh"] as const) {
+    test(`a model with ${name} keeps it in New chat after ${via} in a chat that shows the same`, () => {
+      const store = useChatRuntimeStore.getState;
+      loadOrPoll(QWEN);
+      store().setParams({ ...store().params, ...qwen });
+      loadOrPoll(GEMMA);
+      store().setParams({ ...store().params, ...gemma });
+
+      store().setActiveThreadId("older-chat");
+      store().applyThreadScopedSettings("older-chat", { ...qwen });
+      if (via === "a load") loadOrPoll(QWEN);
+      else store().setCheckpoint(QWEN, "Q4_K_M");
+
+      store().setActiveThreadId("new-thread");
+      store().applyThreadScopedSettings(null, null);
+      const { systemPrompt, systemVariables, seed } = store().params;
+      assert.deepEqual({ systemPrompt, systemVariables, seed }, qwen);
+    });
+  }
+
+  test(`a model with ${name} keeps it in a chat without its own, opened straight from another chat`, async () => {
+    const store = useChatRuntimeStore.getState;
+    loadOrPoll(QWEN);
+    store().setParams({ ...store().params, ...qwen });
+    loadOrPoll(GEMMA);
+    store().setParams({ ...store().params, ...gemma });
+
+    store().setActiveThreadId("older-chat");
+    store().applyThreadScopedSettings("older-chat", { ...qwen });
+    loadOrPoll(QWEN);
+    assert.equal(threadScopedDefault("systemPrompt"), qwen.systemPrompt);
+
+    store().setActiveThreadId("bare-chat");
+    store().applyThreadScopedSettings("bare-chat", { temperature: 0.75 });
+    const { temperature, systemPrompt, systemVariables, seed } = store().params;
+    assert.deepEqual({ systemPrompt, systemVariables, seed }, qwen);
+    assert.equal(temperature, 0.75);
+    if (qwen.systemPrompt) {
+      assert.equal(inheritedSystemPrompt(), qwen.systemPrompt);
+      await settled();
+      settingsHttp.settings = stored();
+      settingsHttp.puts.length = 0;
+      await clearInheritedSystemPrompt(qwen.systemPrompt);
+      assert.equal(threadScopedDefault("systemPrompt"), "");
+    }
+    store().setActiveThreadId("new-thread");
+    store().applyThreadScopedSettings(null, null);
+    assert.equal(store().params.systemPrompt, "");
+  });
+}
 
 test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
   loadOrPoll(GEMMA);

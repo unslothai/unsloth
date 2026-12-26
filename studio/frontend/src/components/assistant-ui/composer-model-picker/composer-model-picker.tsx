@@ -233,6 +233,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
   memo,
   useCallback,
   useEffect,
@@ -251,7 +252,10 @@ import {
   storedUpdates,
 } from "./picker-updates";
 import { useAnimatedListHeight } from "./animated-height";
-import { useComposerModelPickerSource } from "./context";
+import {
+  type ComposerModelPickerSource,
+  useComposerModelPickerSource,
+} from "./context";
 import { useCustomFolders } from "./custom-folders";
 import { useHubRepoSizes } from "./hub-repo-size";
 import { EffortSlider } from "./effort-slider";
@@ -1967,7 +1971,28 @@ function SearchField({
   );
 }
 
-export function ComposerModelPicker({
+// Module-level: a closure made inside would hold the previous render's source and every closed panel before it.
+function pickerSource(
+  rawSource: ComposerModelPickerSource,
+  routeMediaPick: RefObject<
+    (id: string, meta: ModelSelectorChangeMeta) => boolean
+  >,
+  closeOnPick: RefObject<boolean>,
+): ComposerModelPickerSource {
+  return {
+    ...rawSource,
+    onPick: (id, meta) => {
+      if (!routeMediaPick.current(id, meta)) {
+        rawSource.onPick(id, meta);
+      }
+      if (closeOnPick.current) {
+        rawSource.onOpenChange(false);
+      }
+    },
+  };
+}
+
+export const ComposerModelPicker = memo(function ComposerModelPicker({
   side = "top",
   align = "end",
 }: { side?: "top" | "bottom"; align?: "start" | "end" }) {
@@ -1982,20 +2007,7 @@ export function ComposerModelPicker({
   const closeOnPick = useRef(false);
   closeOnPick.current = smallScreen;
   const source = useMemo(
-    () =>
-      rawSource
-        ? {
-            ...rawSource,
-            onPick: (id: string, meta: ModelSelectorChangeMeta) => {
-              if (!routeMediaPick.current(id, meta)) {
-                rawSource.onPick(id, meta);
-              }
-              if (closeOnPick.current) {
-                rawSource.onOpenChange(false);
-              }
-            },
-          }
-        : null,
+    () => rawSource && pickerSource(rawSource, routeMediaPick, closeOnPick),
     [rawSource],
   );
   const navigate = useNavigate();
@@ -7099,4 +7111,4 @@ export function ComposerModelPicker({
       />
     </Popover>
   );
-}
+});

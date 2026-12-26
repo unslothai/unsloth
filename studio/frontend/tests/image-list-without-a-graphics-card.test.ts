@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { imageModelChoices } from "../src/features/chat/create-image-mode.ts";
+import {
+  IMAGE_CATALOG,
+  VIDEO_CATALOG,
+  catalogToModelOptions,
+  groupForRepoId,
+  pinnedGroupsFor,
+} from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../src/features/model-picker/components/model-selector/host-artifact-policy.ts";
+import { orderRecommendedRows } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
+
+const CPU_FIRST = [
+  "unsloth/FLUX.2-klein-4B-GGUF",
+  "unsloth/Z-Image-Turbo-GGUF",
+  "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+  "unsloth/flux-3-image-klein-GGUF",
+];
+const OTHER_HOSTS: HostClass[] = ["unknown", "gguf-only", "accelerated", "dense-quant"];
+
+function listedFor(host: HostClass): string[] {
+  const seeds = catalogToModelOptions(IMAGE_CATALOG, host).map((o) => ({ id: o.id, isGguf: /-gguf$/i.test(o.id) }));
+  const pinned = pinnedGroupsFor(IMAGE_CATALOG, host);
+  return orderRecommendedRows({
+    seeds,
+    // MiniMax-H3-Image trends first on the Hub, as it does today.
+    results: [...seeds].filter((r) => r.isGguf).sort((a, b) => Number(/h3/i.test(b.id)) - Number(/h3/i.test(a.id))),
+    keep: () => true,
+    deviceFiltered: false,
+    fits: () => true,
+    familyOf: (id) => groupForRepoId(id, IMAGE_CATALOG)?.canonicalId.toLowerCase(),
+    pinnedFamilies: pinned.map((g) => g.canonicalId.toLowerCase()),
+    pinnedTogether: pinned.filter((g) => g.pinRowsTogether).map((g) => g.canonicalId.toLowerCase()),
+  }).map((r) => r.id);
+}
+
+test("without a graphics card the image list starts with the models that finish soonest", () => {
+  assert.deepEqual(listedFor("cpu-only").slice(0, CPU_FIRST.length), CPU_FIRST);
+  const offerable = new Set(catalogToModelOptions(IMAGE_CATALOG, "cpu-only").map((o) => o.id));
+  const chat = imageModelChoices(IMAGE_CATALOG, offerable, () => null, "cpu-only").map((c) => c.repoId);
+  assert.deepEqual(chat.slice(0, CPU_FIRST.length), CPU_FIRST);
+  assert.ok(chat.includes("unsloth/MiniMax-H3-Image-GGUF"));
+  assert.equal(new Set(chat).size, chat.length);
+});
+
+test("every other PC keeps the pinned order, and Video keeps it everywhere", () => {
+  const pinned = IMAGE_CATALOG.filter((g) => g.pinToTop);
+  for (const host of OTHER_HOSTS) assert.deepEqual(pinnedGroupsFor(IMAGE_CATALOG, host), pinned, host);
+  assert.deepEqual(pinnedGroupsFor(VIDEO_CATALOG, "cpu-only"), VIDEO_CATALOG.filter((g) => g.pinToTop));
+  assert.equal(listedFor("gguf-only")[0], "unsloth/MiniMax-H3-Image-GGUF");
+});
+
+test("both image lists take their order from pinnedGroupsFor", () => {
+  const src = (path: string) => readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
+  assert.match(src("model-picker/components/model-selector/pickers.tsx"), /pinnedGroupsFor\(catalog, hostClass\)/);
+  assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*\),\s*\];/);
+});

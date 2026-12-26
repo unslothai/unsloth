@@ -7,15 +7,11 @@ park grace, RAM sizing.
 A llama-server that parks swaps a sequence's KV to host RAM when the shared ``--kv-unified`` pool is
 full, instead of failing a request; Studio admits by slots once the running server reports it in
 ``/props.preempt``. Studio never changes today's plan for it (slots, cache types, drafter, placement,
-single-slot opt-ins): with the kvu-r15/final3 contract (KV_RESIDENT_CONTRACT) it may cap the resident
-sliding windows (``--kv-resident-seqs R``) and spend what that frees on context in the same memory,
-at the throughput-safe R unless ``UNSLOTH_KV_RESIDENT_SEQS`` or the user names one.
+single-slot opt-ins), except a resident-window cap the user or ``UNSLOTH_KV_RESIDENT_SEQS`` asks for.
 
 The gate is the server Studio spawns and the libraries it links, read without spawning it. A build
 without the preemption marker gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0``
-(or false / no / off) turns the feature off everywhere; ``1`` also parks on a build without the
-resident-window contract (r14.2: no VRAM gain). Parking is by swap only: every recompute opt-in is
-dropped from the final argv and environment.
+(or false / no / off) turns it off everywhere; recompute opt-ins are dropped.
 """
 
 from __future__ import annotations
@@ -28,6 +24,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
+from core.inference.llama_server_args import _flag_name, iter_flag_values, last_toggle
+
 PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -36,39 +34,30 @@ DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 
-# Resident-window contract: --kv-resident-seqs N (#739) and the unified-KV parity pins (#743-#748) as
-# shipped in kvu-r15/final3. Studio caps the resident windows only when the spawned server, its common
-# library and the libllama they link carry every marker below (one library set, never stray siblings).
+# Every marker below must be in the spawned server or the libs it links: one library set, never stray siblings.
 # common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or libllama-common).
 KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
-# libllama kill switches, one per pin: resident windows (#739), park layout (#746, forced parks stay
-# token-identical), lone-sequence rows / SWA ring / sequence gates, recurrent rows (hybrid pricing)
-# and the Qwen4 QSA k-pool.
+# The LLAMA_KVU_FAST_* pins stay out: they change no memory.
 KV_RESIDENT_LIB_ENVS = (
     "LLAMA_KVU_RESIDENT",
-    "LLAMA_KVU_FAST_PARKLAYOUT",
-    "LLAMA_KVU_FAST_ROWS",
-    "LLAMA_KVU_FAST_SWARING",
-    "LLAMA_KVU_FAST_SEQGATES",
     "LLAMA_KVU_RSROWS",
     "LLAMA_KVU_QSAPOOL",
 )
 KV_RESIDENT_LIB_MARKERS = tuple(name.encode() + b"\0" for name in KV_RESIDENT_LIB_ENVS)
-# tools/server (final3): an n_cmpl family larger than R gets a 400 up front instead of a 500 mid-run.
-# The hybrid iSWA report fix of the same release has no string of its own and rides with this one.
-KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows at once, but this server keeps",)
+# The fixed builds' 400 for n_cmpl > R; earlier builds say "at once, but this server keeps" and must not match.
+KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows in parallel; this server keeps",)
 # Bumped whenever the marker set above changes meaning.
-KV_RESIDENT_CONTRACT = 2
-# Either of these at 0 in the server's environment: the windows are not capped (or forced parks of a
-# capped ring are not token-identical), so Studio prices a window per slot.
-_KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT", "LLAMA_KVU_FAST_PARKLAYOUT")
+KV_RESIDENT_CONTRACT = 4
+HYBRID_RESTORE_MARKERS = (
+    b"no recurrent state row is free: the saved chat is loaded when the request starts",
+)
+_KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT",)
 KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
 KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
 PREEMPT_RAM_ARG_ENV = "LLAMA_ARG_PREEMPT_RAM"
 PREEMPT_RECOMPUTE_ARG_ENV = "LLAMA_ARG_PREEMPT_RECOMPUTE"
 # Opt-in: Studio's own resident count (e.g. 1 = most context for one user, others wait in host RAM).
 STUDIO_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT_SEQS"
-# R = 1 is chosen without the opt-in only when the throughput-safe count leaves less than this.
 KV_RESIDENT_NEEDED_CTX = 32768
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -151,8 +140,12 @@ def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
     return value is not None and value.strip().lower() in _ON_VALUES
 
 
+def parking_asked(extra_args, env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return preempt_switch_forced(env) or extra_args_preempt_ram(extra_args, env) is not None
+
+
 def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
-    """A kill switch the server inherits turns the resident cap (or its token-exact parks) off."""
     env = os.environ if env is None else env
     return any(str(env.get(name) or "").strip() == "0" for name in _KV_RESIDENT_PRICE_KILLS)
 
@@ -278,27 +271,10 @@ def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) ->
 # ---- argv / env resolution: llama.cpp reads long options with "_" as "-" and argv over LLAMA_ARG_*.
 
 
-def flag_name(token) -> str:
-    """The option a token names as llama.cpp's parser sees it: ``--kv_resident_seqs=2`` -> ``--kv-resident-seqs``."""
-    text = str(token)
-    if not text.startswith("--"):
-        return text
-    return text.split("=", 1)[0].replace("_", "-")
-
-
 def _last_int_arg(args, flag: str) -> Optional[int]:
     """The last integer the argv gives ``flag`` (``--flag N`` or ``--flag=N``, any ``_`` spelling)."""
     value: Optional[int] = None
-    args = [str(a) for a in (args or ())]
-    for i, raw in enumerate(args):
-        if flag_name(raw) != flag:
-            continue
-        if "=" in raw and raw.startswith("--"):
-            text = raw.split("=", 1)[1]
-        elif i + 1 < len(args):
-            text = args[i + 1]
-        else:
-            continue
+    for _flag, text in iter_flag_values(args, {flag}):
         try:
             value = int(text)
         except ValueError:
@@ -318,13 +294,7 @@ def _env_int(env: Mapping[str, str], name: str) -> Optional[int]:
 
 def args_kv_unified(args, env: Optional[Mapping[str, str]] = None) -> Optional[bool]:
     """The last ``-kvu`` / ``-no-kvu`` (any spelling) in argv, else ``LLAMA_ARG_KV_UNIFIED``; None = unset."""
-    value: Optional[bool] = None
-    for raw in args or ():
-        name = flag_name(raw)
-        if name in ("-kvu", "--kv-unified"):
-            value = True
-        elif name in ("-no-kvu", "--no-kv-unified"):
-            value = False
+    value = last_toggle(args, ("-kvu", "--kv-unified"), ("-no-kvu", "--no-kv-unified"))
     if value is None:
         raw = (os.environ if env is None else env).get("LLAMA_ARG_KV_UNIFIED")
         if raw is not None and raw.strip():
@@ -355,6 +325,11 @@ def studio_resident_opt_in(env: Optional[Mapping[str, str]] = None) -> Optional[
     return value if value is not None and value >= 1 else None
 
 
+def studio_resident_auto(env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return str(env.get(STUDIO_RESIDENT_ENV) or "").strip().lower() == "auto"
+
+
 def parking_planned(
     *,
     caps: Mapping,
@@ -362,18 +337,18 @@ def parking_planned(
     has_preempt_marker: bool,
     has_dsv4_pool_marker: bool = False,
     has_resident_marker: bool = False,
+    measured: bool = True,
+    hybrid_unfixed: bool = False,
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
-    and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
-    the fair share until it does. Unset switch: only builds with the resident-window contract, since
-    parking alone frees no VRAM (every slot still holds its own sliding window); =1 parks on any
-    build with the preemption marker."""
+    """Pre-launch plan; /props confirms it after launch, and admission keeps the fair share until then."""
     env = os.environ if env is None else env
     if not preempt_switch_on(env) or not has_preempt_marker:
         return False
     if not has_resident_marker and not preempt_switch_forced(env):
+        return False
+    if (not measured or hybrid_unfixed) and not parking_asked(extra_args, env):
         return False
     if not caps.get("supports_kv_unified"):
         return False
@@ -393,10 +368,18 @@ def resident_cap_possible(
     parking: bool,
     has_resident_marker: bool,
     architecture: Optional[str] = None,
+    hybrid_unfixed: bool = False,
+    extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Whether a launch may cap the resident windows: parking, the full contract, no kill switch, not DeepSeek-V4
-    (per-sequence row streams, which libllama refuses to cap)."""
+    (per-sequence row streams libllama won't cap); hybrid_unfixed needs a user- or env-named count (fewer rows stall)."""
+    if (
+        hybrid_unfixed
+        and user_kv_resident_seqs(extra_args, env) is None
+        and studio_resident_opt_in(env) is None
+    ):
+        return False
     return bool(
         parking
         and has_resident_marker
@@ -472,7 +455,7 @@ def strip_preempt_recompute(args) -> tuple[list, bool]:
     """``args`` without any positive recompute opt-in (``--preempt-recompute`` / ``--preempt_recompute``)."""
     out, removed = [], False
     for raw in args or ():
-        if flag_name(raw) == "--preempt-recompute":
+        if _flag_name(str(raw)) == "--preempt-recompute":
             removed = True
             continue
         out.append(raw)
@@ -488,24 +471,30 @@ def preempt_ram_mib(
     total_mib: Optional[int],
     expert_host_bytes: int = 0,
     unsized_mib: int = 8192,
+    draft_kv_bytes: Optional[int] = None,
+    every_slot: bool = False,
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``."""
+    in host RAM. Budget / full state + 1 requests run at once: 0 unless that is every slot (``every_slot``) or two."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
-    pool_mib = -(
-        -(max(0, int(target_pool_bytes or 0)) + max(0, int(draft_pool_bytes or 0))) // (1 << 20)
-    )
+    target, draft = max(0, int(target_pool_bytes or 0)), max(0, int(draft_pool_bytes or 0))
+    pool_mib = -(-(target + draft) // (1 << 20))
     need = (pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB) * slots
+    draft_kv = draft if draft_kv_bytes is None else min(draft, max(0, int(draft_kv_bytes)))
+    state = -(-(target + draft_kv) // (1 << 20)) + PREEMPT_RAM_SLOT_MARGIN_MIB
+    least = state * (slots - 1 if every_slot else 1)
     if not available_mib or available_mib <= 0:
-        return min(need, unsized_mib) if pool_mib else unsized_mib
+        if not pool_mib:
+            return unsized_mib
+        return min(need, unsized_mib) if unsized_mib >= least else 0
     avail = int(available_mib) - -(-max(0, int(expert_host_bytes or 0)) // (1 << 20))
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
-    if bound <= 0:
+    if bound <= 0 or (pool_mib and bound < least):
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)
 
@@ -538,14 +527,6 @@ def parse_notice(line: Union[str, bytes]) -> Optional[tuple[str, Optional[int]]]
         return None
     index = match.group(2)
     return match.group(1), int(index) if index is not None else None
-
-
-def strip_notices(text: str) -> str:
-    """``text`` without park notice lines, for readers that do not skip SSE comments."""
-    if ":" not in text:
-        return text
-    lines = text.splitlines(keepends = True)
-    return "".join(line for line in lines if parse_notice(line) is None)
 
 
 _KEEPALIVE_KEY = "keepalive"
