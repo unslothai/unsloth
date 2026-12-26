@@ -182,7 +182,18 @@ def _refusal(trainer, stage, inputs, recorded):
     return None, nf4, False
 
 
-def _convert(trainer, stage, inputs, nf4):
+def _recorded(trainer, stage):
+    """[layers this stage had in int8 in the resumed checkpoint (-1: unknown), how many it chose if not all fit]"""
+    from .int8_lora_ddp import RECORD_KEY, _recorded_layers
+
+    record = (getattr(trainer.state, "stateful_callbacks", None) or {}).get(RECORD_KEY) or {}
+    stages = record.get("stages") or ()
+    if len(stages) == stage.num_stages:
+        return stages[stage.stage_index]
+    return [_recorded_layers(trainer), None]
+
+
+def _convert(trainer, stage, inputs, nf4, most):
     from . import float8_training as f8t
     from .int8_lora_ddp import INT8_LORA_DDP_ON, _mark
 
@@ -196,10 +207,12 @@ def _convert(trainer, stage, inputs, nf4):
     _mark(model, INT8_LORA_DDP_ON)  # this rank owns its layers' weights whole, as under DDP
     if nf4:
         f8t.note_longest_int8_batch(trainer)
-        f8t._settle_int8_lora_nf4(model, inputs, floor = 0)
+        f8t._settle_int8_lora_nf4(model, inputs, floor = 0, most = most)
     else:
         f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE)
-    return sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules())
+    part = owner.__dict__.get("_unsloth_int8_lora_nf4_part") if nf4 else None
+    count = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules())
+    return [count, None if part is None else len(part)]
 
 
 def settle(trainer, stage, inputs):
@@ -210,22 +223,21 @@ def settle(trainer, stage, inputs):
     model = getattr(stage, "model", None)
     if not _pending(model):
         return None
-    if any(model.__dict__.get(_LAYERS, ())):
+    if any(count for count, _ in model.__dict__.get(_LAYERS, ())):
         return _note_layers(trainer, model.__dict__[_LAYERS])
     import torch.distributed as dist
 
     from . import float8_training as f8t
-    from .int8_lora_ddp import _recorded_layers
 
     inputs = f8t._whole_batch(inputs)
     try:
-        recorded = _recorded_layers(trainer, stage.stage_index, stage.num_stages)
+        recorded, most = _recorded(trainer, stage)
         why, nf4, told = _refusal(trainer, stage, inputs, recorded)
     except Exception as error:
         why, nf4, told = f"{type(error).__name__}: {error}", False, True
     every = [None] * stage.num_stages
     dist.all_gather_object(every, (why, told), group = stage.group)
-    count = 0
+    own = [0, None]
     if any(reason is None for reason, _ in every):
         found = None
         if os.environ.get("UNSLOTH_INT8_LORA_EXACT", "1").strip().lower() not in (
@@ -242,24 +254,25 @@ def settle(trainer, stage, inputs):
                 f8t._kept_16bit_writers(model) if found is None else found
             )
         if why is None:
-            count = _convert(trainer, stage, inputs, nf4)
-    counts = [None] * stage.num_stages
-    dist.all_gather_object(counts, count, group = stage.group)
+            own = _convert(trainer, stage, inputs, nf4, most)
+    stages = [None] * stage.num_stages
+    dist.all_gather_object(stages, own, group = stage.group)
     if stage.stage_index == 0:
-        _report(every, counts)
-    model.__dict__[_LAYERS] = counts
-    _note_layers(trainer, counts)
-    return count
+        _report(every, [count for count, _ in stages])
+    model.__dict__[_LAYERS] = stages
+    _note_layers(trainer, stages)
+    return own[0]
 
 
-def _note_layers(trainer, counts):
+def _note_layers(trainer, stages):
     from .int8_lora_ddp import keep_record
 
-    if any(counts):
+    total = sum(count for count, _ in stages)
+    if total:
         # The last stage runs the trainer's own step too, which would decide once more.
         trainer.__dict__["_unsloth_int8_lora_auto_settled"] = True
-    trainer.__dict__["_unsloth_int8_lora_ddp_layers"] = sum(counts)
-    trainer.__dict__[_LAYERS] = counts
+    trainer.__dict__["_unsloth_int8_lora_ddp_layers"] = total
+    trainer.__dict__[_LAYERS] = stages
     keep_record(trainer)
 
 

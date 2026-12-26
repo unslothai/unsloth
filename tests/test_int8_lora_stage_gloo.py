@@ -193,18 +193,21 @@ def test_a_second_trainer_keeps_and_records_the_int8_base(monkeypatch):
 
     converted = []
     monkeypatch.setattr(torch.distributed, "all_gather_object", gather)
-    monkeypatch.setattr(
-        stages, "_refusal", lambda *a: ("moved" if converted else None, False, False)
-    )
+    monkeypatch.setattr(stages, "_refusal", lambda *a: (None, False, False))
     monkeypatch.setattr(stages, "_spike_layers", lambda *a: {})
-    monkeypatch.setattr(stages, "_convert", lambda *a: converted.append(1) or 5)
+    monkeypatch.setattr(stages, "_convert", lambda *a: converted.append(a[-1]) or [5, 3])
     for _ in range(2):
         trainer = SimpleNamespace(state = SimpleNamespace(stateful_callbacks = {}))
         stages.settle(trainer, stage, {})
         assert int8_lora_ddp._recorded_layers(trainer) == 10
-        assert int8_lora_ddp._recorded_layers(trainer, 1, 2) == 5
+        assert stages._recorded(trainer, stage) == [5, 3]
         assert trainer._unsloth_int8_lora_auto_settled
-    assert converted == [1]
+    assert converted == [None]
+    # A resumed run on a new model: the stage may choose as many layers as it had, not more.
+    model.__dict__.pop(stages._LAYERS)
+    trainer.__dict__.pop(stages._SETTLED)
+    stages.settle(trainer, stage, {})
+    assert converted == [None, 3]
 
 
 def test_a_stage_stays_on_its_gpu_when_weights_wait_in_host_ram():

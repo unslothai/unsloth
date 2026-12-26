@@ -1742,7 +1742,9 @@ def _settle_int8_lora_nf4(
     model,
     inputs,
     floor = None,
+    most = None,
 ):
+    """`most`: how many layers the resumed run had in int8 when they did not all fit."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
@@ -1777,8 +1779,12 @@ def _settle_int8_lora_nf4(
     part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
     if not part:
         return _stay(why)
+    if most is not None and len(part) > most:
+        layers = _nf4_int8_layers(model, bases).values()
+        part = [base for layer in layers for base in layer][:most]
+        reserve = max(reserve, _longest_int8_reserve(model, inputs) or 0)
     if part is not bases:
-        if _nf4_int8_part_too_short(owner, len(part), len(bases)):
+        if most is None and _nf4_int8_part_too_short(owner, len(part), len(bases)):
             steps = owner.__dict__.get("_unsloth_int8_lora_steps")
             return _stay(
                 f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
