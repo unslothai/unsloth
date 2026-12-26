@@ -809,7 +809,7 @@ _FILES, _PARTS = "- The user attached these files", "- Parts of a longer message
 _NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})")
 _FIND = " (search_conversation finds what they say)"
 _MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
-_NAME_CHARS, _SENTENCE_CHARS = 60, 240
+_NAME_CHARS, _SENTENCE_CHARS = 62, 240
 _OLDER_FILES = re.compile(r" and (\d+) older$")
 # One line of each marker the composer writes; the lengths are bounded, so a long line costs one pass.
 _ATTACHED = re.compile(
@@ -852,11 +852,12 @@ def _attached_names(text: str) -> list[str]:
                 unclosed.add(tag)
                 continue
             at = end + len(tag) + 4
-        name = " ".join(next(filter(None, found.groups()[1:])).split())
-        if len(name) > _NAME_CHARS:
-            name = f"{name[: _NAME_CHARS - 16]}…{name[-15:]}"
-        names.append(_quote(name))
+        names.append(_quote(next(filter(None, found.groups()[1:]))))
     return names
+
+
+def _shortened(name: str) -> str:
+    return name if len(name) <= _NAME_CHARS else f"{name[: _NAME_CHARS - 17]}…{name[-16:]}"
 
 
 def _tokens(text: str) -> int:
@@ -867,8 +868,9 @@ def _tokens(text: str) -> int:
 @lru_cache(maxsize = 8)
 def _parts(text: str, limit: int) -> str:
     """The message in ``limit`` tokens: where it starts and ends, its rules, then its shortest sentences."""
-    sentences = dict.fromkeys(part.strip() for part in _SENTENCE_END.split(text))
-    sentences = [part for part in sentences if _WORD.search(part)]
+    # A rule said again stands where it was said last.
+    sentences = dict.fromkeys(part.strip() for part in reversed(_SENTENCE_END.split(text)))
+    sentences = [part for part in reversed(sentences) if _WORD.search(part)]
 
     def rank(index: int) -> tuple:
         part = sentences[index]
@@ -907,11 +909,12 @@ def _notes(
     # A look-up or a notice joined to a kept message makes a copy of it.
     copies = [_text_of(m) for m in kept if m.get("role") == "user" and id(m) not in given]
     names: dict[str, None] = {}
-    older, long = 0, []
+    older, long, carried = 0, [], set()
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
     for line in "\n".join(_BLOCK.findall(prior)).split("\n"):
         if line.startswith(_PARTS):
             long.append(line)
+            carried.add(line)
         elif line.startswith(_FILES):
             names.update(dict.fromkeys(re.findall("“[^”]*”", line)))
             older += sum(map(int, _OLDER_FILES.findall(line)))
@@ -938,8 +941,8 @@ def _notes(
     # The first one often holds the rules of the whole chat, the last one the newest.
     long = long[:1] + long[1:][-1:]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
-    lines = [text if text.startswith(_PARTS) else _parts(text, limit) for text in long]
-    newest = list(names)[-_MAX_FILES:]
+    lines = [text if text in carried else _parts(text, limit) for text in long]
+    newest = [_shortened(name) for name in list(names)[-_MAX_FILES:]]
     while newest:
         older_now = older + len(names) - len(newest)
         find = _FIND if _resolved(searchable) else ""
