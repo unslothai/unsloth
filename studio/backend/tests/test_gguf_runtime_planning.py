@@ -389,3 +389,62 @@ def test_selected_pin_presence_does_not_load_foreign_libraries_for_capacity(tmp_
         asyncio.run(ri._resolve_gguf_gpu_ids_for_request(SimpleNamespace(),[2],diffusion_kind=False,runtime=a))
     assert exc.value.status_code == 400
     assert not asyncio.run(ri._override_gpu_ids_still_resolve([2],"vulkan",runtime=a))
+
+
+def test_saved_named_runtime_is_resolved_before_gpu_pin_and_never_drops_pin(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from core.inference import local_model_resolver as resolver
+    from core.inference.llama_cpp import LlamaCppBackend
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    pid, _ = _register(tmp_path)
+    runtime = LlamaCppBackend.resolve_selected_runtime(pid)
+    row = {"llama_runtime_id":pid,"gpu_ids":[0],"gpu_index_kind":"vulkan","kv_cache_dtype":"q8_0"}
+    monkeypatch.setattr(resolver,"resolve_trusted_cached_local_gguf",lambda ref:None)
+    monkeypatch.setattr(resolver,"resolve_local_gguf",lambda ref:None)
+    monkeypatch.setattr(resolver,"local_target_is_gguf",lambda *a:True)
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *a:("org/model",row))
+    # Exercise the private planning integration without enabling production named execution.
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda value:None)
+    seen = []
+    monkeypatch.setattr(LlamaCppBackend,"resolve_selected_runtime",classmethod(lambda cls,selected: seen.append(("runtime",selected)) or runtime))
+    present = True
+    async def pin(ids,kind,*,runtime=None):
+        seen.append(("pin",runtime,ids,kind))
+        return present
+    monkeypatch.setattr(ri,"_override_gpu_ids_still_resolve",pin)
+    request = LoadRequest(model_path="org/model",use_saved_settings=True)
+    filled = asyncio.run(ri._with_saved_settings(request))
+    assert filled.llama_runtime_id == pid and filled._resolved_llama_runtime is runtime
+    assert filled.gpu_ids == [0] and filled.cache_type_kv == "q8_0"
+    assert seen == [("runtime",pid),("pin",runtime,[0],"vulkan")]
+    present = False
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._with_saved_settings(request))
+    assert exc.value.status_code == 409
+    # An explicit Default wins, even if the saved named build is unavailable.
+    seen.clear()
+    explicit = LoadRequest(model_path="org/model",use_saved_settings=True,llama_runtime_id="default")
+    result = asyncio.run(ri._with_saved_settings(explicit))
+    assert result.llama_runtime_id == "default" and result.gpu_ids is None
+    assert seen == [("pin",None,[0],"vulkan")]
+
+
+def test_saved_named_choice_for_non_gguf_never_silently_falls_back(tmp_path, registry_db, signed_owner, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from core.inference import local_model_resolver as resolver
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    pid, _ = _register(tmp_path)
+    monkeypatch.setattr(resolver,"resolve_trusted_cached_local_gguf",lambda ref:None)
+    monkeypatch.setattr(resolver,"resolve_local_gguf",lambda ref:None)
+    monkeypatch.setattr(resolver,"local_target_is_gguf",lambda *a:False)
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *a:("org/model",{"llama_runtime_id":pid}))
+    request = LoadRequest(model_path="org/model",use_saved_settings=True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._with_saved_settings(request))
+    assert exc.value.status_code in (400,409)

@@ -10096,7 +10096,11 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     sent = request.model_dump(include = request.model_fields_set)
     if "llama_runtime_id" in sent:
         override = {key: value for key, value in override.items() if key != "llama_runtime_id"}
-    _deny_unintegrated_runtime(sent.get("llama_runtime_id", override.get("llama_runtime_id") if is_gguf else None))
+    effective_runtime_id = sent.get("llama_runtime_id", override.get("llama_runtime_id"))
+    named_runtime = effective_runtime_id not in (None, "default")
+    _deny_unintegrated_runtime(effective_runtime_id)
+    if named_runtime and not is_gguf:
+        raise HTTPException(status_code = 400, detail = "Saved llama.cpp runtime requires a GGUF chat model")
     fill = {
         name: value
         for name, value in model_override_load_kwargs(override, is_gguf = is_gguf).items()
@@ -10137,15 +10141,30 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         fill.pop("tensor_split", None)
     if fill.get("llama_extra_args"):
         fill["llama_extra_args"] = _strip_inherited_extras(request, fill["llama_extra_args"])
+    selected = None
+    filled = None
+    if named_runtime:
+        # Resolve the effective saved/explicit selection before interpreting any GPU pin.
+        # This request-local plan is not a second model slot or a changed saved preference.
+        if account_access.managed_account():
+            await asyncio.to_thread(account_access.require_model_access, request.model_path)
+        filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
+        filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
+        selected = await _capture_request_runtime(filled)
     if fill.get("gpu_ids") and not await _override_gpu_ids_still_resolve(
-        fill["gpu_ids"], stored_gpu_index_kind(override)
+        fill["gpu_ids"], stored_gpu_index_kind(override),
+        **({"runtime": selected} if selected is not None else {}),
     ):
+        if named_runtime:
+            # For a named build, an invalid pin must not quietly launch on other hardware.
+            raise HTTPException(status_code = 409, detail = "Saved GPU selection is unavailable for the selected llama.cpp runtime; update the model settings")
         fill.pop("gpu_ids", None)
         fill.pop("tensor_split", None)
-    if not fill:
-        return request
-    filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
-    filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
+    if filled is None:
+        if not fill:
+            return request
+        filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
+        filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
     # Replay and the managed path check re-read the row by this alias: a repo id misses a snapshot-keyed one.
     filled._override_alias_id = key or alias
     return filled
