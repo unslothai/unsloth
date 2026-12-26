@@ -6246,6 +6246,7 @@ exit 0
     }
 
     # Fallback for hosts without winget; bump the version, all 3 hashes and each Wheel/WheelSha256 together.
+    # Hashes: https://pypi.org/pypi/uv/<ver>/json and https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
     $UvPinnedVersion = "0.13.5"
     $UvPinnedAssets = @{
         "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
@@ -6544,6 +6545,7 @@ exit 0
         return @{ Success = $ok; Blocked = $blocked; Code = $code; Output = $stdout; Diagnostic = $diagnostic }
     }
 
+    # PSF-signed NuGet build: https://docs.python.org/3.13/using/windows.html#the-nuget-org-packages
     function Get-SignedPythonPackage {
         param([string]$Minor, [string]$Patch = "", [string]$Arch = "x86_64")
         $version = '3.13.17'

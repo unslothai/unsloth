@@ -420,6 +420,7 @@ def _offload_frozen_module_for_training(
     original_device = None,
 ) -> None:
     """Move the trained copy to device_type, fp16 as fp32; offload the frozen original (cpu only; None: stays)."""
+    # https://github.com/unslothai/unsloth/pull/1200 (float32 on a Tesla T4)
     if not hasattr(module, "modules_to_save"):
         return None
 
@@ -926,6 +927,7 @@ def LlamaAttention_fast_forward_inference(
     rotary_seq_len = None,
 ):
     """One-token decode: only the last row of softmax(QK^T)V is needed, so pass one row of Q and cache K, V."""
+    # https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
     Xn = hidden_states
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value
