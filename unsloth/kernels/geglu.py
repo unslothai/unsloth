@@ -134,7 +134,24 @@ def _exact_backward_kernel(
     tl.store(g + offsets, de_row, mask = mask)
 
 
+def _exact_backward_traced(DW, e, g):
+    # Traced: Inductor fuses this in place; the in-place kernel would make it copy e and g first.
+    e_float = e.float()
+    f_partial = 0.5 * (torch.erf(0.7071067811865476 * e_float) + 1.0)
+    f = (f_partial * e_float).to(DW.dtype)
+    h = f * g
+    df = DW * f
+    dg = DW.float() * g.float() if DW.dtype == torch.float16 else DW * g
+    # df/de = 1/2 * (1 + erf(1/sqrt(2) * e)) + 1/sqrt(2*pi) * e * exp(-1/2 * e^2).
+    t = 0.3989422804014327
+    df_de = f_partial + t * e_float * torch.exp(-0.5 * e_float * e_float)
+    de = (dg.float() * df_de).to(DW.dtype)
+    return h, df, de
+
+
 def geglu_exact_backward_kernel(DW, e, g):
+    if torch.compiler.is_compiling():
+        return _exact_backward_traced(DW, e, g)
     batch_seq_len, hd = e.shape
     DW_c = DW if DW.is_contiguous() else DW.contiguous()
     e_c = e if e.is_contiguous() else e.contiguous()
@@ -279,7 +296,28 @@ def _approx_backward_kernel(
     tl.store(g + offsets, de_row, mask = mask)
 
 
+def _approx_backward_traced(DW, e, g):
+    # Traced: Inductor fuses this in place; the in-place kernel would make it copy e and g first.
+    e_float = e.float()
+    s = 0.7978845608028654
+    a = s * e_float
+    b = a * 0.044715 * e_float * e_float
+    T = 1.0 + torch.tanh(a + b)
+    T2 = 0.5 * T
+    # Q = 0.5 * -T * (T - 2.0) * (a + 3.0 * b), where a = sqrt(2/pi) * x and b = a * 0.044715 * x^2.
+    Q2 = -T2 * (T - 2.0) * (a + 3.0 * b)
+    df_de = T2 + Q2
+    f = (T2 * e_float).to(DW.dtype)
+    h = f * g
+    df = DW * f
+    dg = DW.float() * g.float() if DW.dtype == torch.float16 else DW * g
+    de = (dg.float() * df_de).to(DW.dtype)
+    return h, df, de
+
+
 def geglu_approx_backward_kernel(DW, e, g):
+    if torch.compiler.is_compiling():
+        return _approx_backward_traced(DW, e, g)
     batch_seq_len, hd = e.shape
     DW_c = DW if DW.is_contiguous() else DW.contiguous()
     e_c = e if e.is_contiguous() else e.contiguous()

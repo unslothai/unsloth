@@ -9,6 +9,7 @@ if not torch.cuda.is_available():
 pytest.importorskip("triton")
 
 from unsloth.kernels import utils
+from unsloth.kernels.geglu import geglu_approx_backward_kernel, geglu_exact_backward_kernel
 from unsloth.kernels.swiglu import swiglu_DWf_DW_dfg_kernel
 
 
@@ -75,5 +76,28 @@ def test_traced_swiglu_backward_matches_the_kernel(dtype):
     traced = torch.compile(swiglu_DWf_DW_dfg_kernel, fullgraph = True)(DW, e, gate)
     for name, a, b in zip(("h", "df", "de"), traced, ref):
         # Inductor keeps intermediates in fp32.
+        err = ((a.float() - b.float()).abs().max() / b.float().abs().max()).item()
+        assert err < 1e-2, (name, err)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids = str)
+@pytest.mark.parametrize(
+    "fn",
+    [geglu_exact_backward_kernel, geglu_approx_backward_kernel],
+    ids = ["exact", "approx"],
+)
+def test_traced_geglu_backward_matches_the_kernel(dtype, fn):
+    torch._dynamo.reset()
+    g = torch.Generator(device = "cuda").manual_seed(3)
+    d = dict(device = "cuda", dtype = dtype, generator = g)
+    DW, e, up = (
+        torch.randn(256, 1024, **d),
+        torch.randn(256, 1024, **d),
+        torch.randn(256, 1024, **d),
+    )
+    ref = fn(DW.clone(), e.clone(), up.clone())
+    traced = torch.compile(fn, fullgraph = True)(DW, e, up)
+    for name, a, b in zip(("h", "df", "de"), traced, ref):
+        # Inductor keeps the intermediate products in fp32 where the kernel rounds them to dtype.
         err = ((a.float() - b.float()).abs().max() / b.float().abs().max()).item()
         assert err < 1e-2, (name, err)
