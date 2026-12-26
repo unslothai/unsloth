@@ -1888,9 +1888,12 @@ def _cuda_memory_reading(
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
-        from utils.hardware import trusted_mem_get_info
+        from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
         free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+        own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
@@ -1925,8 +1928,13 @@ def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, 
         return None
     try:
         from core.inference.llama_cpp import _windows_hip_shared_cap_share
-        from utils.hardware import rocm_windows_apu_card_bytes
-        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), ordinal)
+        from utils.hardware import rocm_windows_apu_card_bytes, rocm_windows_apu_own_memory
+
+        device = None if ordinal is None else f"cuda:{ordinal}"
+        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), device)
+        own = rocm_windows_apu_own_memory(device)
+        if card is not None and own is not None:
+            card = (min(card[0], own[0]), min(card[1], own[1]))
     except Exception:  # noqa: BLE001 - an optional reading
         return None
     return None if card is None else (card[0] >> 20, card[1] >> 20)

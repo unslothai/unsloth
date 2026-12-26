@@ -80,6 +80,7 @@ NAMES = (
     "_start_async_grpo_vllm_server",
     "_check_async_grpo_fast_inference",
     "_text_prepended_position_ids",
+    "_same_on_every_rank",
     "_packing_honored",
     "_align_vlm_text_config",
     "_hold_peft_requires_grad",
