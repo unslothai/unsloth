@@ -592,6 +592,10 @@ def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
         )
         if why is not None:
             drop(pipe)  # the second card's memory goes back
+            if known is None:
+                # Two cards may round differently: the picture stays the one a single card makes.
+                del out
+                return _step(pipe, transformer, inputs)
     return out
 
 

@@ -563,8 +563,21 @@ def test_two_cards_that_are_slower_get_one_step_per_load(pipe, monkeypatch):
     _arm(pipe, monkeypatch)
     _together(pipe, monkeypatch)
     ran = _clocked(pipe, monkeypatch, {1: 3.03, 4: 2.52}, {1: 4.83, 4: 5.37}, warm_up = 0.8)
+    real = split.StepSplit.run
+
+    def rounds_differently(
+        self,
+        states,
+        gate = None,
+    ):
+        real(self, states, gate)
+        for state in states:
+            state[0] = state[0] + 0.01
+
+    monkeypatch.setattr(split.StepSplit, "run", rounds_differently)
     got = _render(pipe, images = 4)
-    assert ran == ["one", "one", "two", "one", "one", "one"]
+    # the lost step runs again on one card: its picture is the one a single card makes
+    assert ran == ["one", "one", "two", "one", "one", "one", "one"]
     assert "one card is faster: 2.52 s" in pipe._unsloth_h3_last_stats["split"]
     assert "5.37 s on two" in pipe._unsloth_h3_last_stats["split"]
     assert all(torch.equal(a, b) for a, b in zip(got, want))
@@ -587,7 +600,7 @@ def test_a_size_like_a_lost_one_is_not_tried(pipe, monkeypatch):
     assert pipe._unsloth_h3_last_stats["split"] == "one card was faster at a similar size"
     ran.clear()
     _render(pipe, images = 4)  # twice the work: its own try
-    assert ran == ["one", "two", "one", "one", "one", "one"]
+    assert ran == ["one", "two", "one", "one", "one", "one", "one"]
 
 
 def test_a_t4_pair_still_shares(pipe, monkeypatch):
