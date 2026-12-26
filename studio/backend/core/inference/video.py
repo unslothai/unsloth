@@ -13070,6 +13070,37 @@ class VideoBackend:
         )
 
     @staticmethod
+    def _h3_native_cached_plan(
+        wanted: tuple[tuple[str, str], ...],
+        gguf_filename: str,
+        sizes_out: Optional[dict[str, int]] = None,
+    ) -> Optional[dict[str, Any]]:
+        """The plan when the Hub does not answer and all four files are cached, else None."""
+        from core.inference.diffusion import DiffusionBackend
+
+        required = checkpoint = 0
+        for repo, filename in wanted:
+            if Path(repo).expanduser().exists():
+                continue
+            if not DiffusionBackend._hub_file_is_loadable(repo, filename):
+                return None
+            try:
+                size = Path(_cached_checkpoint_file(repo, filename)).stat().st_size
+            except (OSError, TypeError):
+                size = 0
+            if size and sizes_out is not None:
+                sizes_out[filename] = size
+            required += size
+            if filename == gguf_filename:
+                checkpoint = size
+        return {
+            "entries": [],
+            "total_bytes": 0,
+            "required_bytes": required,
+            "checkpoint_bytes": checkpoint,
+        }
+
+    @staticmethod
     def _h3_native_download_plan(
         repo_id: str,
         gguf_filename: str,
@@ -13135,6 +13166,13 @@ class VideoBackend:
                 if filename == gguf_filename:
                     entry["gguf_filename"] = filename
         except Exception as exc:  # noqa: BLE001 -- inline loading remains the fallback
+            cached = (
+                VideoBackend._h3_native_cached_plan(wanted, gguf_filename, sizes_out)
+                if not missing_files and hub_reachability.hub_unanswered(exc)
+                else None
+            )
+            if cached is not None:
+                return cached
             logger.warning("video.h3_native_download_plan_failed: %s", exc)
             # Flagged: zero means unknown, not nothing to fetch.
             return {

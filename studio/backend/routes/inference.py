@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from stat import S_ISREG
 import hashlib as _hashlib
 import hmac as _hmac
 import secrets as _secrets
@@ -43606,6 +43607,10 @@ from core.inference.tools import (
     _MAX_SANDBOX_PATH_SEGMENTS,
     _MAX_SNAPSHOT_DIRS,
     _MAX_SNAPSHOT_FILES,
+    _NEAR_PATH_SEGMENTS,
+    _SNAPSHOT_SKIP_DIRS,
+    _deeper_walk_skips_dir,
+    _is_compiled,
     _servable_segment,
     _user_path_parts,
     recorded_workdir,
@@ -43639,39 +43644,63 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
 
 
 def _sandbox_listing_names(sandbox_dir: str) -> "list[str]":
+    names, complete = _listing_walk(sandbox_dir, _MAX_SNAPSHOT_FILES)
+    if complete:
+        room = _MAX_SNAPSHOT_FILES - len(names)
+        names += _listing_walk(sandbox_dir, room, deeper = True)[0]
+    return names
+
+
+def _listing_walk(
+    sandbox_dir: str,
+    room: int,
+    deeper: bool = False,
+) -> "tuple[list[str], bool]":
     """Bounded so an unpacked archive cannot turn a listing into a crawl."""
     names: "list[str]" = []
     visited = 0
+    limit = _MAX_SANDBOX_PATH_SEGMENTS if deeper else _NEAR_PATH_SEGMENTS
     for base, dirs, entries in os.walk(sandbox_dir):
         visited += 1
         if visited > _MAX_SNAPSHOT_DIRS:
-            return names
+            return names, False
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
-        # Depth 0 files are one segment, hence minus one; unservable segments are dropped.
+        parent = f"{relative}/".replace(os.sep, "/") if relative else ""
         dirs[:] = (
             []
-            if depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1
-            else [d for d in sorted(dirs) if not d.startswith(".") and _servable_segment(d)]
+            if depth >= limit - 1
+            else [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".")
+                and _servable_segment(d)
+                and not (
+                    deeper
+                    and (d in _SNAPSHOT_SKIP_DIRS or _deeper_walk_skips_dir(parent, d, entries))
+                )
+            ]
         )
+        if deeper and depth < _NEAR_PATH_SEGMENTS:
+            continue
         for entry in sorted(entries):
             # Mirrors the snapshot, dotfiles included; bookkeeping is hidden only in the sandbox root.
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
-            if not _servable_segment(entry):
+            if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
                 continue
             path = os.path.join(base, entry)
             try:
-                if not os.path.isfile(path) or os.path.islink(path):
+                if not S_ISREG(os.lstat(path).st_mode):
                     continue
             except OSError:
                 continue
             if is_appledouble_metadata(Path(path)):
                 continue
             names.append(os.path.relpath(path, sandbox_dir).replace(os.sep, "/"))
-            if len(names) >= _MAX_SNAPSHOT_FILES:
-                return names
-    return names
+            if len(names) >= room:
+                return names, False
+    return names, True
 
 
 def _sandbox_listing(sandbox_dir: str) -> "list[dict]":
@@ -44450,9 +44479,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ranker,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -44473,7 +44502,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                 owner = _media_owner(task)
                 planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
                 try:
-                    local = missing_download_bytes(owner, pick) == 0
+                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("media locality unavailable for %s: %s", model_id, exc)
                     local = False

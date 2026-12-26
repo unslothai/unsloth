@@ -16374,7 +16374,7 @@ class _MeasuredReserve(NamedTuple):
     quant: str
     ctx: tuple
     ubatch: str
-    mtp: bool
+    mtp: bool  # False: no draft model at all
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
@@ -16382,6 +16382,19 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
+    # On 11 GB, 512 left 126 MiB free and this 266, for 1.1% slower writing.
+    _MeasuredReserve(
+        (10752, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (65536, 131072),
+        "1024",
+        False,
+        True,
+        768,
+        344,
+        "q8_0",
+    ),
     # On an RTX 5060 Ti the grow floor alone, without the 576 MiB reserve, slowed 8K prompts by 5%.
     _MeasuredReserve(
         (15872, 16384),
@@ -16430,6 +16443,7 @@ def _measured_reserve(
         return None
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    drafts = any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
     for row in _MEASURED_RESERVES:
         if (
             arch in row.archs
@@ -16440,6 +16454,7 @@ def _measured_reserve(
             and lends == row.lends
             and (row.kv is None or _effective_main_cache_types(cmd, env) == (row.kv, row.kv))
             and _extra_args_requests_mtp(cmd, env) == row.mtp
+            and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
             and _moe_cache_on(cmd, env)
