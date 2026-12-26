@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+from utils.hidden_cuda import hidden_cuda
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,7 @@ REQUEST_TIMEOUT_S = 60.0
 # VRAM, and the preview only tokenizes. UNSLOTH_ALLOW_CPU lets Unsloth's chat templates import there.
 # torch-xpu: an empty ZE_AFFINITY_MASK means every device, so hide Level Zero via the SYCL selector.
 _NO_ACCELERATOR_ENV = {
-    "CUDA_VISIBLE_DEVICES": "",
+    "CUDA_VISIBLE_DEVICES": hidden_cuda(),
     "HIP_VISIBLE_DEVICES": "",
     "ONEAPI_DEVICE_SELECTOR": "opencl:cpu",
     "UNSLOTH_ALLOW_CPU": "1",
