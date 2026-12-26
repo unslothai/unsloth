@@ -232,7 +232,8 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
     tmp_path = directory / f".{image_id}.png.tmp"
     try:
         tmp_path.write_bytes(data)
-        temporary_media.hold(directory, image_id)
+        source = image_sources.entry(meta.get("sources"), "init") or {}
+        temporary_media.hold(directory, image_id, source.get("id"))
         os.replace(tmp_path, final_path)
     except BaseException:
         try:
@@ -636,6 +637,8 @@ def versions(image_id: str) -> list[dict[str, Any]]:
                 reached.add(child)
                 queue.append(child)
     flags = gallery_flags.read(directory)
+    if not gallery_flags.is_held(flags, image_id):
+        order = [stem for stem in order if not gallery_flags.is_held(flags, stem)]
     records = [
         {**_record(stem, metas[stem], flags, directory = directory), "parent_id": parents.get(stem)}
         for stem in order
