@@ -7,7 +7,8 @@ import { composerDraftKey, draftFilesMemoryIsOff, draftMemoryIsOff, draftTextWai
 import { draftFiles } from "../utils/draft-files";
 
 const linksShown = new Set<string>();
-let slotShown: string | null = null;
+// By each message box that has one: a side chat has none.
+const slotsShown = new Set<{ key: string }>();
 
 /** The read of an opened chat's files. It counts only if nothing was chosen, or added with Memory off, meanwhile. */
 type Reading = { before: boolean; choices: readonly string[]; added: boolean };
@@ -15,7 +16,7 @@ type Reading = { before: boolean; choices: readonly string[]; added: boolean };
 /** For a draft that returns to its slot, which another new chat may show by now. */
 export function returnDraftMemoryOff(key: string): void {
   keepDraftMemoryOff(key, true);
-  if (slotShown === key) useChatRuntimeStore.getState().setDraftMemoryOff(true);
+  if ([...slotsShown].some((slot) => slot.key === key)) useChatRuntimeStore.getState().setDraftMemoryOff(true);
 }
 
 /** Memory turned off for an unsent chat comes back with the text, pastes or files that wait in it. */
@@ -29,17 +30,21 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     () => () => {
       shown.current = null;
       reading.current = null;
-      slotShown = null;
     },
     [],
   );
+  const key = draftId && composerDraftKey(draftId, shareDraft);
+  useEffect(() => {
+    if (!key) return;
+    const slot = { key };
+    slotsShown.add(slot);
+    return () => void slotsShown.delete(slot);
+  }, [key]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: content only stores the choice again, as another tab may have changed it
   useEffect(() => {
-    const key = draftId && composerDraftKey(draftId, shareDraft);
     const chat = key && `${key}:${opened}`;
     const same = shown.current === chat;
     shown.current = chat;
-    slotShown = key;
     const run = reading.current;
     if (same) {
       const off = choices.includes("");
@@ -76,7 +81,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
       keepDraftMemoryOff(key, left);
       restore(left);
     });
-  }, [draftId, shareDraft, content, choices, opened]);
+  }, [draftId, key, content, choices, opened]);
 }
 
 /** A saved chat or Compare can send a draft that keeps its choice for a new chat, which ends the choice. */

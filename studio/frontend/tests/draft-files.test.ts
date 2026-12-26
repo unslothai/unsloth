@@ -40,6 +40,7 @@ test("Send waits for a slow restored file until it shows in the composer", async
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
     "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false, keepDraftFiles: async () => {} },
+    "../utils/composer-draft": { draftMemoryIsOff: () => false },
     "../utils/pasted-text": { draftPasteOf },
   });
   const gate: boolean[] = [];

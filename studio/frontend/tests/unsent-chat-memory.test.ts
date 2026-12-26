@@ -55,8 +55,18 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
     new Function(...Object.keys(scope), compare ? compareCalls : calls)(...Object.values(scope));
     return null;
   };
+  // A side chat's message box, which has no draft slot.
+  let sideChat = false;
+  const Side = () => {
+    const scope = { ...hooks, ...box, incognito: true, shareDraft: share, draftKey: key(), composerText: "", composerAttachmentSignature: "" };
+    new Function(...Object.keys(scope), calls)(...Object.values(scope));
+    return null;
+  };
   // Each chat has its own message box; new chats share one.
-  const view = open(() => ({ type: Box, props: {}, key: compare ? "compare" : (box.threadListItemRemoteId ?? "new") }));
+  const view = open(() => [
+    { type: Box, props: {}, key: compare ? "compare" : (box.threadListItemRemoteId ?? "new") },
+    ...(sideChat ? [{ type: Side, props: {}, key: "side" }] : []),
+  ]);
   const settle = async () => {
     await view.settle();
     await new Promise((done) => later(done, 2));
@@ -82,6 +92,10 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
   await show(start);
   return {
     show,
+    openSideChat: async (opened: boolean) => {
+      sideChat = opened;
+      await settle();
+    },
     // The setting is on another page, and the chat is still there behind it.
     setShare: async (on: boolean) => {
       if (on) drafts.adoptCurrentDraft();
@@ -615,11 +629,12 @@ test("a draft that becomes the shared one never shows the choice of the draft it
 
 test("switching Memory in a tab that shows older files leaves the choice of the newer ones alone", async () => {
   const rows = new Map<string, { key: string }>();
+  let saving: Promise<void> | undefined;
   class FakeDexie {
     version = () => ({ stores: () => undefined });
     drafts = {
       get: async (key: string) => rows.get(key),
-      put: async (row: { key: string }) => void rows.set(row.key, row),
+      put: async (row: { key: string }) => (await saving, void rows.set(row.key, row)),
       delete: async (key: string) => void rows.delete(key),
       orderBy: () => ({ reverse: () => ({ primaryKeys: async () => [...rows.keys()] }) }),
     };
@@ -654,6 +669,29 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
   assert.equal(await switchOn(old), false, "the first tab has another file since");
   assert.equal(await switchOn(first), true);
+
+  const attachments = [{ id: "a", file: (await first.draftFiles(key))[0]! }];
+  const { useDraftFiles } = loadWithStubs<typeof import("../src/features/chat/hooks/use-draft-files.ts")>(new URL("hooks/use-draft-files.ts", CHAT), {
+    react,
+    "@assistant-ui/react": { useAui: () => aui },
+    "../utils/composer-draft": first,
+    "../utils/draft-files": first,
+    "../utils/pasted-text": { draftPasteOf: () => undefined },
+  });
+  const aui = { composer: () => ({ getState: () => ({ isEditing: true, attachments }) }) };
+  Object.assign(window, { setTimeout, clearTimeout });
+  const view = open(() => (useDraftFiles(key, "scope", attachments.map(({ id }) => id).join(), () => {}), null));
+  await view.settle();
+  await old.keepDraftFiles(key, await first.draftFiles(key));
+  let saved = () => {};
+  saving = new Promise((done) => (saved = done));
+  first.keepDraftMemoryOff(key, true);
+  attachments.push({ id: "b", file: new File(["x"], "private.pdf", { lastModified: 1 }) });
+  await view.settle();
+  assert.equal(await switchOn(old), true, "the other file is not saved yet");
+  saved();
+  await view.settle();
+  assert.notEqual(localStorage.getItem(stored), null);
 });
 
 test("a private file added while older files are still read keeps Memory off", async () => {
@@ -798,3 +836,20 @@ test("words that arrive in a shared draft while its files are read keep its choi
   await tab.show();
   assert.deepEqual([tab.text(), tab.isOff()], ["Dictated and private", true]);
 });
+
+for (const closed of [false, true]) {
+  test(`a failed send switches Memory off again beside a side chat${closed ? " that was closed" : ""}`, async () => {
+    const tab = await openTab();
+    await tab.switchMemory(true);
+    await tab.write({ text: "Something private" });
+    const fail = tab.failLater();
+    await tab.write({});
+    await tab.openSideChat(true);
+    if (closed) await tab.openSideChat(false);
+    await tab.switchMemory(false);
+    fail();
+    await tab.write({ text: "Something private" });
+    assert.equal(tab.isOff(), true);
+    assert.equal((await openTab()).isOff(), true);
+  });
+}
