@@ -2493,7 +2493,7 @@ def _unsloth_seq_packing_rounding(
 ):
     """True when a failed packing self-verify is rounding: no row moved as a whole, and the texts of the packed row
     do not see each other, which the gradients show exactly. A deep bf16 mixture of experts puts single tokens
-    several nats apart (gpt-oss-20b on an RTX 3090: 6.9), as the padded batch does.
+    several nats apart: gpt-oss-20b on an RTX 3090 up to 4.1 for one row scored twice, 6.9 packed against alone.
     UNSLOTH_GRPO_PACKING_ROUNDING=0 disables."""
     import os
 
