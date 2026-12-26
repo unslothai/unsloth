@@ -77,6 +77,18 @@ test("an erased place in a sky fits on every side, also where the model's tones 
   assert.ok(worst <= 1, `${worst} of 255`);
 });
 
+test("a picture that was extended keeps its own pixels, and what is new takes their tones", () => {
+  const [w, h] = [200, 100];
+  const inner = { left: 50, top: 0, width: 100, height: 100 };
+  const { cover, ring } = edit.grownArea(w, h, inner);
+  const scene = (x: number) => [100, 120, x % 2 ? 160 : 140];
+  const own = picture(w, h, (x) => (x >= 50 && x < 150 ? scene(x) : [128, 128, 128]));
+  assert.ok(edit.patchIn(own, picture(w, h, () => [106, 117, 150]), cover, ring, w));
+  for (let x = 55; x < 145; x++) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), scene(x));
+  for (const x of [0, 40, 160, 199]) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), [100, 120, 150]);
+  assert.equal(cover[3 + 4 * 100], 0, "the top edge did not grow, so it is not softened");
+});
+
 test("marks reach the model as notes, plain words untouched", () => {
   const at = { x: 0.5, y: 0.5 };
   assert.equal(edit.describePrompt(" make it night ", { drawn: false, pins: [] }), "make it night");

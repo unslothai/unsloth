@@ -305,6 +305,35 @@ export function patchIn(
   return true;
 }
 
+/** What is new around a picture that got a larger canvas, and the band inside its edges to match the tones by. The
+ * first pixels inside run over into the new part, so that no line stands where the two meet. */
+export function grownArea(
+  width: number,
+  height: number,
+  inner: Box,
+): { cover: Uint8ClampedArray; ring: Uint8ClampedArray } {
+  const cover = new Uint8ClampedArray(width * height * 4);
+  const ring = new Uint8ClampedArray(width * height * 4);
+  const short = Math.min(inner.width, inner.height);
+  const soft = Math.max(2, Math.round(short * 0.01));
+  const band = soft + Math.max(4, Math.round(short * 0.06));
+  const [right, bottom] = [inner.left + inner.width, inner.top + inner.height];
+  for (let y = 0, i = 3; y < height; y++) {
+    for (let x = 0; x < width; x++, i += 4) {
+      // A side the canvas did not grow on has no edge to hide.
+      const inside = Math.min(
+        inner.left > 0 ? x - inner.left + 1 : Infinity,
+        inner.top > 0 ? y - inner.top + 1 : Infinity,
+        right < width ? right - x : Infinity,
+        bottom < height ? bottom - y : Infinity,
+      );
+      cover[i] = inside <= 0 ? 255 : inside > soft ? 0 : Math.round(255 * (1 - inside / (soft + 1)));
+      ring[i] = inside > 0 && inside <= band ? 255 : 0;
+    }
+  }
+  return { cover, ring };
+}
+
 export function keepClear(patched: Uint8ClampedArray, source: Uint8ClampedArray, cover: Uint8ClampedArray): void {
   for (let i = 0; i < source.length; i += 4) {
     if (source[i + 3] === 255) continue;
