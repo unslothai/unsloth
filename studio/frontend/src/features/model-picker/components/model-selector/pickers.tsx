@@ -5078,7 +5078,6 @@ export function HubModelPicker({
       ...moreRows,
       ...results,
       ...communityQuerySearch.results,
-      // Curated picks the seeds leave out, such as image edit models.
       ...recommendedIds.map(
         (id): HfModelResult => ({
           id,

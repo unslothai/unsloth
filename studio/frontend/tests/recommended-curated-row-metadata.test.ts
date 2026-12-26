@@ -278,7 +278,7 @@ test("recommendedMeta asks the catalog about a curated pipeline", () => {
   assert.ok(curatedAt >= 0, "recommendedMeta ignores the curated fit");
   assert.ok(estimatorAt >= 0, "recommendedMeta no longer estimates VRAM at all");
   assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-  // A task load uses one device and torch's inventory: gpuFor is loadScopedGpu on the card the row loads on.
+  // A task load uses one device and torch's inventory: gpuFor is loadScopedGpu on the row's card.
   assert.match(text, /rowGpu = gpuFor\(r\.id\);[\s\S]*artifactBudget\(rowGpu\)/);
 });
 

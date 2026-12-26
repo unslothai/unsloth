@@ -24,7 +24,6 @@ const source = ts.createSourceFile(
   ts.ScriptKind.TSX,
 );
 
-/** The value of `const <name> = ...` in the picker, evaluated against `context`. */
 function evaluate(name: string, context: Record<string, unknown>) {
   let text: string | undefined;
   const walk = (node: ts.Node): void => {
@@ -230,7 +229,6 @@ test("an audio checkpoint is judged at 16-bit, any other at 4-bit", () => {
 });
 
 test("a curated row takes its parameter count from whichever listing has it", () => {
-  // The Audio catalog records none for Whisper, so only the typed listing knows it.
   const id = "unsloth/whisper-small";
   assert.equal(curatedTotalParamsFor(id, AUDIO_CATALOG), undefined);
   const map = rowData({
@@ -297,7 +295,6 @@ test("Update from a Hub row's quant list names the installed copy", async () => 
   assert.equal(gpuGb, 12, "the card this row loads on");
   const { onUpdate } = variantActions;
   await onUpdate("Q4_K_M", 5, "cache:installed-copy");
-  // With no known copy it takes the default cache, never the "Download to" folder.
   await onUpdate("Q4_K_M", 5, null);
   const request = {
     kind: "model",
