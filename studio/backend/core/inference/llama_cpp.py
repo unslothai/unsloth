@@ -3663,19 +3663,19 @@ def _template_shows_thoughts(
         {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
         {"role": "assistant", "content": "a"},
     ]
-    asked = {} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}
+    asked = {
+        "bos_token": "",
+        "eos_token": "",
+        "add_generation_prompt": True,
+        "enable_thinking": True,
+    }
+    if preserve_thinking is not None:
+        asked["preserve_thinking"] = preserve_thinking
 
     def shows(turn: list[dict]) -> Optional[bool]:
+        messages = [user, *turn, {"role": "user", "content": "q2"}]
         try:
-            return marker in render_template_probe(
-                template,
-                messages = [user, *turn, {"role": "user", "content": "q2"}],
-                bos_token = "",
-                eos_token = "",
-                add_generation_prompt = True,
-                enable_thinking = True,
-                **asked,
-            )
+            return marker in render_template_probe(template, messages = messages, **asked)
         except Exception:
             return None
 
@@ -3704,31 +3704,37 @@ def _template_keeps_thoughts(template: str) -> tuple[bool, bool]:
     return own, own or bool(_template_shows_thoughts(template, True)[0] and not off[0])
 
 
-def _with_thoughts_that_fit(backend, payload: dict) -> dict:
-    """The request without a fit as it is sent: thoughts Studio adds stay while half of the window is left."""
-    kwargs, messages = payload.get("chat_template_kwargs") or {}, payload["messages"]
+def _switch_for_thoughts_that_fit(
+    backend, messages, tools, kwargs: Optional[dict]
+) -> Optional[dict]:
+    """``kwargs`` of a request without a fit as it is sent: thoughts Studio adds stay while half of the
+    window is left."""
     if (
         not getattr(backend, "_adds_earlier_thoughts", False)
-        or "preserve_thinking" in kwargs
+        or "preserve_thinking" in (kwargs or {})
         or not (window := backend._effective_context_length)
         or not any(message.get("reasoning_content") for message in messages)
     ):
-        return payload
+        return kwargs
     from core.inference.checkpoint import _has_image, earlier_thoughts_fit
 
-    tools, kept = payload.get("tools"), {**kwargs, "preserve_thinking": True}
-    fits = earlier_thoughts_fit(
-        window // 2,
-        not any(map(_has_image, messages)) and [messages, tools],
-        lambda: backend._count_prompt(messages, tools, kept),
-    )
-    if fits:
+    kept = {**(kwargs or {}), "preserve_thinking": True}
+    # A picture costs more than its text.
+    prompt = not any(map(_has_image, messages)) and [messages, tools]
+    count = lambda: backend._count_prompt(messages, tools, kept)
+    return {**kept, "preserve_thinking": earlier_thoughts_fit(window // 2, prompt, count)}
+
+
+def _with_thoughts_that_fit(backend, payload: dict) -> dict:
+    messages, asked = payload["messages"], payload.get("chat_template_kwargs")
+    kwargs = _switch_for_thoughts_that_fit(backend, messages, payload.get("tools"), asked)
+    if kwargs is not asked and kwargs["preserve_thinking"]:
         messages = backend._without_promoted_thought_echo(messages, True)
-    return {
-        **payload,
-        "messages": messages,
-        "chat_template_kwargs": {**kwargs, "preserve_thinking": fits},
-    }
+    return (
+        payload
+        if kwargs is asked
+        else {**payload, "messages": messages, "chat_template_kwargs": kwargs}
+    )
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -57843,14 +57849,10 @@ class LlamaCppBackend:
                     if _user_template is None:
                         _user_template = chat_template_override
                     _asked = _reasoning_preserve_from_args_or_env(extra_args, env)
-                    _own, _ = _template_keeps_thoughts(
-                        (
-                            _rendered_chat_template(self)
-                            if _user_template is None
-                            else _user_template
-                        )
-                        or ""
+                    _template = (
+                        _rendered_chat_template(self) if _user_template is None else _user_template
                     )
+                    _own, _ = _template_keeps_thoughts(_template or "")
                     if _asked is not None:
                         self._preserve_thinking_default = _asked
                     elif _user_template is not None:
@@ -75901,8 +75903,7 @@ class LlamaCppBackend:
         cancel_event = None,
     ) -> int:
         """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
-        asked = {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
-        reasoning_kw = _with_thoughts_that_fit(self, asked)["chat_template_kwargs"]
+        reasoning_kw = _switch_for_thoughts_that_fit(self, messages, tools, reasoning_kw)
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,

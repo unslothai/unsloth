@@ -918,15 +918,13 @@ def fit_old_thoughts_first(
         size = count_tokens(shown)
         before = size if before is None else before
         if size > target:
-            shown, low, high = None, 0, len(cuts)
-            while low < high:
-                middle = (low + high) // 2
-                kept = leaving_out(fitted, cuts[middle])
-                tokens = count_tokens(kept)
-                if tokens <= _with_headroom(target, kwargs.get("headroom_ratio")):
-                    shown, size, high = kept, tokens, middle
-                else:
-                    low = middle + 1
+            line, cuts = _with_headroom(target, kwargs.get("headroom_ratio")), [0, *cuts]
+            count = lambda at: count_tokens(leaving_out(fitted, cuts[at]))
+            shown = leaving_out(
+                fitted, cuts[_first_fit(count, 0, size, [1] * (len(cuts) - 1), len(cuts), line)]
+            )
+            size = count_tokens(shown)
+            shown = shown if size <= line else None
     if shown is None:
         shown, line = fitted, target + (window - target) // 4
         # What the switch may still add before the running turn's steps: empty tags, thoughts in the text.
@@ -1020,7 +1018,8 @@ def fit_checkpoint_context(
         return messages, None
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
-    hold_target = _with_headroom(prompt_target, headroom_ratio)
+    ratio = clamp_compaction_headroom_ratio(headroom_ratio)
+    hold_target = _with_headroom(prompt_target, ratio)
 
     # Adding or stripping a block would rewrite a pinned instruction.
     pinned_instruction = (

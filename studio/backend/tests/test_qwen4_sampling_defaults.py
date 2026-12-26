@@ -292,11 +292,10 @@ def test_nested_template_aliases_do_not_change_request_reasoning():
 
 def test_a_template_that_keeps_only_the_thoughts_of_tool_turns_takes_its_own_default():
     from core.inference.chat_templates import load_bundled_chat_template
-    from core.inference.llama_cpp import _template_replays_past_thought, detect_reasoning_flags
+    from core.inference.llama_cpp import _template_shows_thoughts, detect_reasoning_flags
 
     template = load_bundled_chat_template("gemma-4.jinja")
-    assert not _template_replays_past_thought(template, True)
-    assert _template_replays_past_thought(template, True, tool_turn = True)
+    assert _template_shows_thoughts(template, True) == (False, True)
     flags = detect_reasoning_flags(template, "unsloth/gemma-4-31B-it-GGUF")
     assert flags["supports_preserve_thinking"] and not flags["preserve_thinking_default"]
     keeps = "{% for m in messages %}{% if m.tool_calls and (preserve_thinking is undefined or preserve_thinking) %}{{ m.reasoning_content }}{% endif %}{{ m.content }}{% endfor %}"

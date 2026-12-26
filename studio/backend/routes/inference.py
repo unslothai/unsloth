@@ -208,6 +208,7 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_live_llama_timings,
     _report_stopping_word,
+    _switch_for_thoughts_that_fit,
     _with_thoughts_that_fit,
     register_serving_backend,
     reasoning_effort_is_off,
@@ -2807,11 +2808,9 @@ def _count_gguf_admission_prompt(
                 and trailing_assistant_resume_kind(messages) is not None
             )
             if _rolling_context_policy(payload) is None:
-                asked = {"messages": text_messages, "tools": tools}
-                asked["chat_template_kwargs"] = template_kwargs
-                template_kwargs = _with_thoughts_that_fit(llama_backend, asked)[
-                    "chat_template_kwargs"
-                ]
+                template_kwargs = _switch_for_thoughts_that_fit(
+                    llama_backend, text_messages, tools, template_kwargs
+                )
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -4974,40 +4973,29 @@ async def _fill_preserve_thinking(
     Studio adds need a fit, or half of the window."""
     if payload.preserve_thinking is not None or not flags.get("preserve_thinking_default"):
         return
-    if flags.get("adds_earlier_thoughts"):
-        if info.get("chat_template_override_requested") and not info.get(
-            "chat_template_override_reason"
+    added, window = flags.get("adds_earlier_thoughts"), info.get("context_length")
+    overridden = info.get("chat_template_override_requested")
+    if added and overridden and not info.get("chat_template_override_reason"):
+        return
+    thoughts = any(message.get("reasoning_content") for message in messages)
+    if added and window and thoughts and _rolling_context_policy(payload) is None:
+        from core.inference.checkpoint import earlier_thoughts_fit
+
+        count = lambda: backend.count_chat_tokens(
+            messages,
+            system_prompt,
+            tools = payload.tools,
+            enable_thinking = payload.enable_thinking,
+            reasoning_effort = payload.reasoning_effort,
+            preserve_thinking = True,
+        )[0]
+        prompt = [messages, system_prompt, payload.tools]
+        # An engine refuses a prompt over its window, and not every one can count.
+        counts = counts and not is_managed_engine(info.get("engine"))
+        if not counts or not await asyncio.to_thread(
+            earlier_thoughts_fit, window // 2, prompt, count
         ):
             return
-        window = info.get("context_length")
-        if (
-            _rolling_context_policy(payload) is None
-            and window
-            and any(message.get("reasoning_content") for message in messages)
-        ):
-            from core.inference.checkpoint import earlier_thoughts_fit
-            def count() -> int:
-                return backend.count_chat_tokens(
-                    messages,
-                    system_prompt,
-                    tools = payload.tools,
-                    enable_thinking = payload.enable_thinking,
-                    reasoning_effort = payload.reasoning_effort,
-                    preserve_thinking = True,
-                )[0]
-
-            # An engine refuses a prompt over its window, and not every one can count.
-            if (
-                not counts
-                or is_managed_engine(info.get("engine"))
-                or not await asyncio.to_thread(
-                    earlier_thoughts_fit,
-                    window // 2,
-                    [messages, system_prompt, payload.tools],
-                    count,
-                )
-            ):
-                return
     payload.preserve_thinking = True
 
 
@@ -53102,10 +53090,13 @@ async def chat_count_tokens(
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
     if _takes_passthrough or _rolling_context_policy(payload) is None:
-        _priced = {"messages": openai_messages, "tools": openai_tools}
-        _priced["chat_template_kwargs"] = _template_kwargs
-        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, _priced)
-        _template_kwargs = _priced["chat_template_kwargs"]
+        _template_kwargs = await asyncio.to_thread(
+            _switch_for_thoughts_that_fit,
+            llama_backend,
+            openai_messages,
+            openai_tools,
+            _template_kwargs,
+        )
 
     # Another tab's load can swap the tokenizer unseen by the caller's guard, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
