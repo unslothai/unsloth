@@ -231,6 +231,24 @@ def test_without_kernels_for_the_blocks_grpo_decodes_the_head_once(packed):
     assert type(packed.lm_head) is nn.Linear
 
 
+def test_an_older_unsloth_zoo_gets_the_unpacked_head_as_before(packed, kernels, monkeypatch):
+    from unsloth_zoo.fused_losses import packed_head as zoo_packed_head
+
+    from unsloth.models import rl_replacements as rr
+
+    for name in (
+        "PackedHeadWeight",
+        "packed_head_logprobs",
+        "PACKED_HEAD_LOGPROB_STATS",
+        "_LOGPROBS",
+    ):
+        monkeypatch.delattr(zoo_packed_head, name, raising = False)
+    want = packed.lm_head.dequantize_weight()
+    _init(packed)
+    assert type(packed.lm_head) is nn.Linear and torch.equal(packed.lm_head.weight, want)
+    assert not rr._unsloth_grpo_head_hooked(packed)
+
+
 def test_a_rollout_step_reads_the_packed_head_in_one_product(packed, kernels, monkeypatch):
     x = torch.randn(4, 1, packed.lm_head.in_features)
     with torch.no_grad():
