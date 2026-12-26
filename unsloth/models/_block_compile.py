@@ -6193,7 +6193,6 @@ def _norm_sums_in_fixed_blocks():
 
 
 def norm_sums_in_fixed_blocks():
-    """Also for models without regions (gpt-oss, DeepSeek-V4.1): zoo marks each norm it compiles with the same option."""
     if (
         os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1"
         and torch.cuda.is_available()

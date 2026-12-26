@@ -267,7 +267,6 @@ def _deepseek_v41():
 
 
 def _patch_on_a_gpu(monkeypatch, patch_model):
-    """`patch_model()` as on a machine with a CUDA card. Other test modules set some of these at import."""
     with monkeypatch.context() as patch:
         for name in ("UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32", "WORLD_SIZE"):
             patch.delenv(name, raising = False)
@@ -276,7 +275,6 @@ def _patch_on_a_gpu(monkeypatch, patch_model):
 
 
 def _norm_alone(monkeypatch, M, norm, grad):
-    """The kernels of a norm as zoo compiles it: on its own, with the option that marks it."""
     import copy
 
     norm = copy.deepcopy(norm).to_empty(device = "cpu").to(torch.bfloat16).requires_grad_(False)
@@ -293,7 +291,6 @@ def _norm_alone(monkeypatch, M, norm, grad):
 
 @pytest.mark.parametrize("build", [_gpt_oss, _deepseek_v41])
 def test_models_whose_layers_are_no_regions_get_one_size_too(monkeypatch, build):
-    """Their layers are never compiled as a whole, but each norm in them is compiled on its own."""
     with torch.device("meta"):
         model = build()
     M = _hooked(monkeypatch, "_ublock_no_regions", install = False)
