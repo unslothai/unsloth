@@ -112,7 +112,11 @@ def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        return "".join(
+            str(part["text"])
+            for part in content
+            if isinstance(part, dict) and part.get("text") is not None
+        )
     return "" if content is None else str(content)
 
 

@@ -672,6 +672,22 @@ def test_openmath_expected_answer_is_the_reference():
     assert (answer, mapped[0]["answer"]) == ("messages", "14")
 
 
+def test_grpo_skips_null_text_in_chat_content_blocks():
+    def content(text):
+        return [{"type": "thinking", "thinking": "draft"}, {"type": "text", "text": text}]
+
+    messages = [
+        {"role": "user", "content": content("Capital of France?")},
+        {"role": "assistant", "content": content("Paris")},
+    ]
+    rows = _dataset([{"messages": messages}])
+    spec = {"type": "exact_match"}
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, rewards = [spec])
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Capital of France?"}]
+    assert mapped[0]["answer"] == "Paris"
+    assert _score(spec, ["Paris", "NoneParis"], mapped["answer"][:] * 2) == [1, 0]
+
+
 def test_question_answer_columns_become_chat_prompts():
     grpo = _grpo_module()
     ds = _dataset([{"question": "1+1?", "answer": "#### 2", "extra": 1}])
