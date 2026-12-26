@@ -3506,7 +3506,6 @@ def _checkpoint_weight_names(
         with open(path, "r", encoding = "utf-8") as f:
             weight_map = json.load(f).get("weight_map", {})
         if offline and not local:
-            # An index cached without its shards says nothing about what a load would read.
             root = os.path.dirname(path)
             if not all(os.path.isfile(os.path.join(root, s)) for s in set(weight_map.values())):
                 return None
@@ -3550,7 +3549,7 @@ def _checkpoint_weight_names(
                 except EntryNotFoundError:
                     pass
                 except Exception:
-                    # huggingface_hub does not retry that request. The load waits out a busy Hub, and so does a dry run.
+                    # A failed range request doesn't establish that the single file is absent.
                     single = _find(single_name, dry_run = True)
                     if single:
                         try:
@@ -3571,7 +3570,6 @@ def _checkpoint_weight_names(
     except Exception:
         if local or local_files_only:
             return None
-        # Hub unreachable or rate limited: transformers loads from the cache, so read the names there too.
         return _cached_names()
 
 

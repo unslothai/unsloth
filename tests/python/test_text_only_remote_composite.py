@@ -1672,7 +1672,6 @@ def test_one_failed_header_request_is_settled_by_a_retried_one(
     }[layout]
     index = tmp_path / on_hub
     index.write_text(json.dumps({"weight_map": {"live.weight": "part"}}))
-    # An earlier use_safetensors = False load left the .bin files, with other names, in the cache.
     cached = tmp_path / "cached.json"
     cached.write_text(json.dumps({"weight_map": {"cached.weight": "part"}}))
     (tmp_path / "part").touch()
