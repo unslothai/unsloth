@@ -36,11 +36,11 @@ def _two(
     path = str(tmp_path / "model")
     checkpoint("llama", path)
     run = pp_gloo_train.RUN
-    assert run.count("\ntrainer.train()\n") == 1
+    assert run.count("\ntrainer.train(") == 1
     kw = dict(trainer = "sft", gc = True, rows = 80, eval = True, args = args)
     [one] = train(str(tmp_path), "one", path, **kw)
     monkeypatch.setattr(
-        pp_gloo_train, "RUN", run.replace("\ntrainer.train()\n", PATCH + "\ntrainer.train()\n")
+        pp_gloo_train, "RUN", run.replace("\ntrainer.train(", PATCH + "\ntrainer.train(")
     )
     env = dict(env or {}, TEST_FREE_GIB = free, TEST_LAUNCH_WORK = str(launch))
     two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
